@@ -1,5 +1,7 @@
+mod support;
 use faux_runtime::*;
 use serde_json::{Value as Json, json};
+use support::TestWorld;
 
 fn array(words: &[u64]) -> Value {
     Value::Array(words.iter().copied().map(Value::Word).collect())
@@ -10,8 +12,8 @@ fn decl(base: Layout) -> Declaration {
         extensions: vec![],
     }
 }
-fn init<S: Storage>() -> (World<S>, Vec<Place>) {
-    let mut world = World::default();
+fn init<S: TestWorld>() -> (S, Vec<Place>) {
+    let mut world = S::default();
     let seq = Layout::Array(Box::new(Layout::Word));
     let table = Layout::Map(Box::new(seq.clone()));
     world.declare(
@@ -46,7 +48,7 @@ fn init<S: Storage>() -> (World<S>, Vec<Place>) {
     world.finish(false);
     (world, vec![root, map, item, index, sum, case, ext, element])
 }
-fn step<S: Storage>(world: &mut World<S>, places: &mut Vec<Place>, code: u64) -> Result<Json> {
+fn step<S: TestWorld>(world: &mut S, places: &mut Vec<Place>, code: u64) -> Result<Json> {
     let pick = (code as usize / 32) % places.len();
     let index = (code % 5) as i32 - 1;
     let value = Value::Word(code % 99);
@@ -86,7 +88,7 @@ fn step<S: Storage>(world: &mut World<S>, places: &mut Vec<Place>, code: u64) ->
     };
     Ok(json!(world.edit(&places[edit.0], &edit.1)?))
 }
-fn observe<S: Storage>(world: &World<S>, places: &[Place]) -> Json {
+fn observe<S: TestWorld>(world: &S, places: &[Place]) -> Json {
     let values: Vec<_> = places
         .iter()
         .map(|place| json!(world.read(place)))
@@ -103,7 +105,7 @@ fn observe<S: Storage>(world: &World<S>, places: &[Place]) -> Json {
         world.events(3, 3).collect::<Vec<_>>()
     ])
 }
-fn run<S: Storage>(ops: &[u64], inject: usize) -> Vec<Json> {
+fn run<S: TestWorld>(ops: &[u64], inject: usize) -> Vec<Json> {
     let (mut world, saved) = init::<S>();
     let before = observe(&world, &saved);
     world.begin();
@@ -148,15 +150,15 @@ fn random_edits_and_fault_cuts() {
                 state >> 24
             })
             .collect();
-        let expected = run::<Simple>(&ops, 0);
+        let expected = run::<Oracle>(&ops, 0);
         for cut in 0..=ops.len() {
-            assert_eq!(expected, run::<Packed>(&ops, cut));
-            assert_eq!(expected, run::<Simple>(&ops, cut));
+            assert_eq!(expected, run::<Fast>(&ops, cut));
+            assert_eq!(expected, run::<Oracle>(&ops, cut));
         }
     }
 }
 
-fn invariants<S: Storage>() {
+fn invariants<S: TestWorld>() {
     let (mut world, places) = init::<S>();
     world.begin();
     let old = places[2].clone();
@@ -187,8 +189,8 @@ fn invariants<S: Storage>() {
 }
 #[test]
 fn continuous_existence() {
-    invariants::<Simple>();
-    invariants::<Packed>()
+    invariants::<Oracle>();
+    invariants::<Fast>()
 }
 
 fn rows<S: Storage>(world: &World<S>, cursor: &Cursor) -> Vec<u64> {

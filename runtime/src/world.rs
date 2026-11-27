@@ -1,6 +1,8 @@
 use super::*;
 use Fault::{AlreadyInstalled, InvalidLocation};
 use std::cell::Cell;
+mod oracle;
+pub use oracle::Oracle;
 
 struct Bank<K, V> {
     now: BTreeMap<K, V>,
@@ -49,7 +51,7 @@ impl<K: Ord + Clone, V: Clone> Bank<K, V> {
         self.active = false;
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Local(Id),
     Resource(Id),
@@ -148,18 +150,24 @@ struct Counters {
     input: u64,
 }
 pub struct World<S: Storage> {
+    word_undo: rustc_hash::FxHashMap<(PageKey, usize), WordUndo<S>>,
     columns: BTreeMap<Kind, Columns>,
     pages: Bank<PageKey, Page<S>>,
     alive: Bank<u64, ()>,
     mail: Bank<Serial, Envelope>,
     numbers: Counters,
     start: Option<Counters>,
-    cache: BTreeMap<Query, Cursor>,
-    old_cache: Option<BTreeMap<Query, Cursor>>,
+    cache: QueryCache,
+    old_cache: Option<QueryCache>,
     builds: u64,
     places: Cell<u64>,
 }
+struct WordUndo<S> {
+    saved: [u64; 64],
+    restore: fn(&mut S, usize, u64),
+}
 pub type Fast = World<Packed>;
+type QueryCache = BTreeMap<Query, (Cursor, Rc<Vec<(u64, u64)>>)>;
 pub struct Direct<'a>(&'a mut Packed);
 impl Direct<'_> {
     #[inline]
@@ -182,6 +190,7 @@ pub type Reference = World<Simple>;
 impl<S: Storage> Default for World<S> {
     fn default() -> Self {
         Self {
+            word_undo: Default::default(),
             columns: BTreeMap::new(),
             pages: Bank::default(),
             alive: Bank::default(),
@@ -240,6 +249,22 @@ impl<S: Storage> World<S> {
     pub fn finish(&mut self, rollback: bool) {
         let old = self.start.take().expect("没有打开帧");
         self.pages.finish(rollback);
+        for ((key, offset), undo) in self.word_undo.drain() {
+            if rollback {
+                for (cell, &value) in self
+                    .pages
+                    .now
+                    .get_mut(&key)
+                    .unwrap()
+                    .iter_mut()
+                    .zip(&undo.saved)
+                {
+                    if let Some(cell) = cell {
+                        (undo.restore)(&mut cell.data, offset, value)
+                    }
+                }
+            }
+        }
         self.alive.finish(rollback);
         self.mail.finish(rollback);
         if rollback {
@@ -312,6 +337,11 @@ impl<S: Storage> World<S> {
     fn create(&mut self, root: Root, value: &Value) {
         let (kind, _, install) = root.address();
         let cols = &self.columns[&kind];
+        if cols.sides.is_empty() {
+            let data = S::make(&cols.base, value, &mut self.numbers.witness);
+            *self.slot(root, None) = Some(RowData { install, data });
+            return;
+        }
         let mut base = value.clone();
         let mut extras = Vec::new();
         for (&id, (ty, default)) in &cols.sides {
@@ -505,27 +535,46 @@ impl<S: Storage> World<S> {
         self.update(place.root, side, tail, edit)
     }
     pub fn open(&mut self, query: &Query) -> Cursor {
-        if let Some(cursor) = self.cache.get(query) {
+        if let Some((cursor, _)) = self.cache.get(query) {
             return cursor.clone();
         }
         let mut candidates = Vec::new();
+        let mut masks: Vec<(u64, u64)> = Vec::new();
+        let mut last_page = None;
+        let mut required = Vec::new();
+        let mut without = Vec::new();
         for &born in self.alive.now.keys() {
-            if query
-                .without
+            let page = born / S::PAGE_ROWS;
+            let slot = (born % S::PAGE_ROWS) as usize;
+            if last_page != Some(page) {
+                let column = |id: &Id| self.pages.now.get(&(Kind::Component(*id), None, page));
+                required.clear();
+                required.extend(query.required.iter().map(column));
+                without.clear();
+                without.extend(query.without.iter().filter_map(column));
+                last_page = Some(page);
+            }
+            if without
                 .iter()
-                .any(|&id| self.component(born, id).is_ok())
+                .any(|col| col.get(slot).is_some_and(Option::is_some))
             {
                 continue;
             }
             let start = candidates.len();
             candidates.push(born);
-            for &id in &query.required {
-                if let Some(cell) = self.raw(Kind::Component(id), born, None) {
+            for col in &required {
+                if let Some(cell) = col.and_then(|rows| rows.get(slot)).and_then(Option::as_ref) {
                     candidates.push(cell.install)
                 } else {
                     candidates.truncate(start);
                     break;
                 }
+            }
+            if candidates.len() > start && S::PAGE_ROWS == 64 {
+                if masks.last().is_none_or(|item| item.0 != page) {
+                    masks.push((page, 0));
+                }
+                masks.last_mut().unwrap().1 |= 1u64 << slot;
             }
         }
         let cursor = Cursor {
@@ -533,11 +582,21 @@ impl<S: Storage> World<S> {
             candidates: Rc::new(Candidates(candidates)),
             next: 0,
         };
-        self.cache.insert(query.clone(), cursor.clone());
+        self.cache
+            .insert(query.clone(), (cursor.clone(), Rc::new(masks)));
         self.builds += 1;
         cursor
     }
     pub fn next_born(&self, cursor: &mut Cursor) -> Option<u64> {
+        if self
+            .cache
+            .get(cursor.query.as_ref())
+            .is_some_and(|(cached, _)| Rc::ptr_eq(&cached.candidates, &cursor.candidates))
+        {
+            let born = *cursor.candidates.0.get(cursor.next)?;
+            cursor.next += 1 + cursor.query.required.len();
+            return Some(born);
+        }
         while let Some(&born) = cursor.candidates.0.get(cursor.next) {
             let start = cursor.next + 1;
             cursor.next = start + cursor.query.required.len();
@@ -660,6 +719,108 @@ impl<S: Storage> World<S> {
     }
 }
 impl Fast {
+    pub fn collection_len(&self, place: &Place) -> Result<i32> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.collection_len(path)
+    }
+    pub fn has_key(&self, place: &Place, key: &Key) -> Result<bool> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.has_key(path, key)
+    }
+    pub fn text(&self, place: &Place) -> Result<&str> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.text(path)
+    }
+    pub fn array_first(&self, place: &Place) -> Result<Option<Value>> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.array_first(path)
+    }
+    pub fn array_contains(&self, place: &Place, item: &Value) -> Result<bool> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.array_contains(path, item)
+    }
+    pub fn array_push(&mut self, place: &Place, item: Value) -> Result<()> {
+        let len = self.collection_len(place)?;
+        self.edit(place, &Edit::Insert(len, item))?;
+        Ok(())
+    }
+    pub fn array_pop(&mut self, place: &Place) -> Result<Option<Value>> {
+        let len = self.collection_len(place)?;
+        if len == 0 {
+            return Ok(None);
+        }
+        let pos = self.project(place, Step::Index(len - 1))?;
+        let last = self.read(&pos)?;
+        self.edit(place, &Edit::Erase(len - 1))?;
+        Ok(Some(last))
+    }
+    /// 更新已证明为固定标量的格；回调不能编辑世界结构。
+    pub fn update_column_word(
+        &mut self,
+        query: &Query,
+        required: usize,
+        side: Option<Id>,
+        offset: usize,
+        mut update: impl FnMut(u64, &Packed) -> u64,
+    ) {
+        let kind = Kind::Component(query.required[required]);
+        if !self.cache.contains_key(query) {
+            self.open(query);
+        }
+        for &(number, mut mask) in self.cache[query].1.iter() {
+            let key = (kind, side, number);
+            let page = self.pages.now.get_mut(&key).unwrap();
+            if self.pages.active
+                && !self.pages.undo.contains_key(&key)
+                && let std::collections::hash_map::Entry::Vacant(entry) =
+                    self.word_undo.entry((key, offset))
+            {
+                let mut saved = [0; 64];
+                for (dst, cell) in saved.iter_mut().zip(page.iter()) {
+                    if let Some(cell) = cell {
+                        *dst = cell.data.word(offset)
+                    }
+                }
+                entry.insert(WordUndo {
+                    saved,
+                    restore: Packed::set_word,
+                });
+                self.pages.copies += 1;
+            }
+            while mask != 0 {
+                let slot = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                let row = &mut page[slot].as_mut().unwrap().data;
+                let value = update(number * 64 + slot as u64, row);
+                row.set_word(offset, value);
+            }
+        }
+    }
+    pub fn visit_column(
+        &mut self,
+        query: &Query,
+        required: usize,
+        side: Option<Id>,
+        mut visit: impl FnMut(u64, Direct<'_>),
+    ) {
+        let kind = Kind::Component(query.required[required]);
+        if !self.cache.contains_key(query) {
+            self.open(query);
+        }
+        for &(number, mut mask) in self.cache[query].1.iter() {
+            let key = (kind, side, number);
+            self.pages.barrier(&key);
+            let page = self.pages.now.get_mut(&key).unwrap();
+            while mask != 0 {
+                let slot = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                visit(
+                    number * 64 + slot as u64,
+                    Direct(&mut page[slot].as_mut().unwrap().data),
+                );
+            }
+        }
+    }
     pub fn root_data(&self, root: Root, side: Option<Id>) -> Result<&Packed> {
         self.cell(root, side)
     }

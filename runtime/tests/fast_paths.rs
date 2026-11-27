@@ -1,0 +1,133 @@
+use faux_runtime::*;
+use std::{
+    alloc::{GlobalAlloc, Layout as AllocLayout, System},
+    cell::Cell,
+    hint::black_box,
+};
+struct Meter;
+thread_local! { static ALLOCS:Cell<u64>=const {Cell::new(0)}; }
+unsafe impl GlobalAlloc for Meter {
+    unsafe fn alloc(&self, layout: AllocLayout) -> *mut u8 {
+        ALLOCS.with(|count| count.set(count.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: AllocLayout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Meter = Meter;
+#[test]
+fn warm_paths() {
+    let mut world = Fast::default();
+    world.declare(
+        Kind::Component(0),
+        &Declaration {
+            base: Layout::Word,
+            extensions: vec![],
+        },
+    );
+    for index in 0..146 {
+        let born = world.spawn();
+        world.install(born, 0, &Value::Word(index)).unwrap();
+    }
+    let query = Query {
+        required: vec![0],
+        ..Default::default()
+    };
+    world.open(&query);
+    let map = Packed::make(
+        &Layout::Map(Box::new(Layout::Word)).compile(),
+        &Value::Map(
+            [
+                (Key::Int(8), Value::Word(4)),
+                (Key::unsigned(8), Value::Word(5)),
+            ]
+            .into(),
+        ),
+        &mut 0,
+    );
+    let start = ALLOCS.with(Cell::get);
+    for _ in 0..1024 {
+        let mut cursor = world.open(black_box(&query));
+        black_box(world.next_born(&mut cursor));
+        assert_eq!(map.map_word(black_box(8)), Ok(4));
+        assert_eq!(map.map_number(black_box(8)), Ok(5));
+    }
+    assert_eq!(ALLOCS.with(Cell::get) - start, 0);
+    for rollback in [true, false] {
+        world.begin();
+        let copies = world.counts().0;
+        for _ in 0..2 {
+            world.update_column_word(&query, 0, None, 0, |_, row| row.word(0) + 1);
+        }
+        assert_eq!(world.counts().0 - copies, 3);
+        let root = world.component(65, 0).unwrap();
+        world.direct(root, None).unwrap().set_word(0, 999);
+        world.detach(67, 0).unwrap();
+        world.install(67, 0, &Value::Word(55)).unwrap();
+        world.destroy(3).unwrap();
+        world.finish(rollback);
+        for born in 1..=146 {
+            if !rollback && born == 3 {
+                assert!(world.component(born, 0).is_err());
+                continue;
+            }
+            let expected = if rollback {
+                born - 1
+            } else if born == 65 {
+                999
+            } else if born == 67 {
+                55
+            } else {
+                born + 1
+            };
+            assert_eq!(
+                world
+                    .root_data(world.component(born, 0).unwrap(), None)
+                    .unwrap()
+                    .word(0),
+                expected
+            );
+        }
+    }
+}
+#[test]
+fn standard_methods() {
+    let mut clock = 0;
+    let ty = Layout::Large(Box::new(Layout::Array(Box::new(Layout::Large(Box::new(
+        Layout::Text,
+    ))))));
+    let mut items = Packed::make(&ty.compile(), &Value::Array(vec![]), &mut clock);
+    assert_eq!(items.array_pop(&[], &mut clock), Ok(None));
+    let text = Value::Text("世界".into());
+    items.array_push(&[], text.clone(), &mut clock).unwrap();
+    let snapshot = items.clone();
+    assert!(items.array_contains(&[], &text).unwrap());
+    assert_eq!(items.array_first(&[]).unwrap(), Some(text.clone()));
+    let step = Step::Index(0);
+    let path = [(step.clone(), items.witness(&[], step).unwrap())];
+    assert_eq!(items.text(&path), Ok("世界"));
+    assert_eq!(items.array_pop(&[], &mut clock), Ok(Some(text)));
+    assert_eq!(items.text(&path), Err(Fault::InvalidLocation));
+    assert_eq!(snapshot.text(&path), Ok("世界"));
+    assert_eq!(items.collection_len(&[]), Ok(0));
+    let mut set = Packed::make(
+        &Layout::Large(Box::new(Layout::Set)).compile(),
+        &Value::Set(Default::default()),
+        &mut clock,
+    );
+    for key in [3, 1, 2] {
+        assert_eq!(
+            set.edit(&[], &Edit::Include(key.into()), &mut clock),
+            Ok(Some(Value::Word(1)))
+        );
+    }
+    assert_eq!(set.ordered_keys(), vec![1.into(), 2.into(), 3.into()]);
+    assert!(set.has_key(&[], &1.into()).unwrap());
+    assert_eq!(
+        set.edit(&[], &Edit::Exclude(1.into()), &mut clock),
+        Ok(Some(Value::Word(1)))
+    );
+    assert_eq!(set.collection_len(&[]), Ok(2));
+}
