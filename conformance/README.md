@@ -1,0 +1,41 @@
+# Faux 一致性测试集
+
+本目录包含 128 个独立的一致性测试用例，覆盖 11 个主题（`control`、`data`、`domains`、`frames`、`functions`、`numbers`、`patches`、`queries`、`shell`、`tasks`、`values`），用于检验不同编译器或执行引擎的可观察行为是否一致。
+
+## 运行方式
+
+驱动脚本可从任意工作目录调用，不会自动编译或修改被测实现。在仓库根目录运行：
+
+```sh
+python3 conformance/run.py
+python3 conformance/run.py 'queries/*'
+python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path/to/session-adapter
+```
+
+超时、崩溃、未匹配到任何用例或观察结果不符时返回非零退出码。脚本的进程超时属于测试失败，不等同于运行规范中的外壳放弃（`abandoned`）。
+
+## 用例目录与契约格式
+
+每个用例目录是一个完整程序。驱动按固定顺序向被测命令行传入 `std/core.fx`、`std/shell.fx`、`host.fx`、按文件名排序的 `--mod mod_*.fx`，再附带 `run.txt` 里的单行参数（按 shell 词法切分，不经过 shell 执行）。
+
+`expect.txt` 为 JSON，只声明必须满足的可观察契约，不比对整段标准输出：
+
+- `{"reject": ["host.fx", 5, "overlap"]}`：构建阶段拒绝，且至少有一条诊断匹配指定源文件、1 起算行号和错误类别；不约束首诊断顺序、列号和具体中文文案。
+- `{"frame": 1, "fields": {"resources.out.n": 7}}`：正常运行并提交 1 帧，指定路径字段与预期相等。
+- `{"frame": 0, "fault": "divide-zero", "fields": {"resources.out.n": 0, "events": []}}`：第 0 帧触发故障并停在帧首，提交帧号与故障帧号都必须匹配；`abandoned` 表示外壳超过整帧上限而放弃，与模组燃料耗尽不同。
+
+字段路径支持点分访问与数组下标；数组比较区分长度和元素顺序，布尔值不与整数相等。`saves` 核对帧提交后实际履行的存档槽序列，不看提交前的待履行意图。当前 `fauxc` 尚未输出统一错误码，`run.py` 的适配层将诊断与故障文案归类为短码；其他后端可以直接返回相同短码，或在适配层映射自己的诊断输出。
+
+## 单会话控制用例
+
+三条 `frames/*/control.json` 用例（`load-atomic`、`ready-retry`、`retry-input`）在同一会话内连续执行检查点建立、`retry`、预期失败的 `bad-load` 与 `snapshot` 读取。由于命令行工具目前没有交互式会话命令，`session.py` 在独立子进程中通过标准库 `ctypes` 调用同版本共享库的公开请求 ABI 完成核对（可用 `--session-lib` 指定库路径）。
+
+测试其他后端时，通过 `--session-driver` 指定适配器：它接收用例目录路径，输出初始检查点以及每次 `retry`/`snapshot` 后的状态组成的 JSON 数组。这类用例不能用重启进程代替会话内重试。
+
+## 语义依据与测试约定
+
+各用例对照 `spec/` 的核心条文（值与位置 A-1～A-4、所有权 B、织入 W、阶段构建 S、运行器与外壳 R）及 `lang/语言设计.md` 第八、九节编写：
+
+- `fuel-*` 按当前参考运行器的局部计量配置（每帧 5,000,000 单位）编写，跨引擎比对时需使用相同配置。
+- `event-*` 按 R-4 检验段末公开可见性。
+- 字面量范围用例按“目标类型不可表示即拒绝”检验；元组构造按各分量接收期望类型检验。

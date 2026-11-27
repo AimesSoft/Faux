@@ -1,0 +1,13 @@
+{
+  "name": "faux-language", "displayName": "Faux 语言支持", "version": "0.1.0",
+  "publisher": "faux-tools", "description": "Faux 高亮、代码片段与保存诊断",
+  "engines": {"vscode": "^1.80.0"}, "categories": ["Programming Languages"],
+  "capabilities": {"untrustedWorkspaces": {"supported": false}},
+  "activationEvents": ["onLanguage:faux", "workspaceContains:faux.json"], "main": "./extension.js",
+  "contributes": {
+    "languages": [{"id": "faux", "aliases": ["Faux"], "extensions": [".fx"], "configuration": "./language-configuration.json"}],
+    "grammars": [{"language": "faux", "scopeName": "source.faux", "path": "./syntaxes/faux.tmLanguage.json"}],
+    "snippets": [{"language": "faux", "path": "./snippets/faux.json"}],
+    "configuration": {"title": "Faux", "properties": {"faux.compilerPath": {"type": "string", "default": "fauxc", "scope": "resource", "description": "检查器命令名或路径；相对路径从工作区根目录解析。"}}}
+  }
+}

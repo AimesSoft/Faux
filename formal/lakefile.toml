@@ -1,0 +1,10 @@
+name = "faux"
+version = "0.1.0"
+defaultTargets = ["Faux", "fauxcore"]
+
+[[lean_lib]]
+name = "Faux"
+
+[[lean_exe]]
+name = "fauxcore"
+root = "Faux.Core.Main"

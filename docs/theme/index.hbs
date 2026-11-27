@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="{{ language }}" dir="{{ text_direction }}" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{#if (eq path "404.md")}}
+<title>找不到页面 - {{ book_title }}</title>
+<meta name="robots" content="noindex">
+{{else}}{{#if previous}}
+<title>{{ chapter_title }} - {{ book_title }}</title>
+{{else}}
+<title>{{ book_title }}</title>
+{{/if}}{{/if}}
+{{#if base_url}}<base href="{{ base_url }}">{{/if}}
+{{#if description}}<meta name="description" content="{{ description }}">{{/if}}
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+{{#if favicon_svg}}<link rel="icon" href="{{ resource "favicon.svg" }}" type="image/svg+xml">{{/if}}
+{{#if favicon_png}}<link rel="icon" href="{{ resource "favicon.png" }}" type="image/png" sizes="64x64">{{/if}}
+<link rel="stylesheet" href="{{ resource "css/variables.css" }}">
+<link rel="stylesheet" href="{{ resource "css/general.css" }}">
+<link rel="stylesheet" href="{{ resource "css/chrome.css" }}">
+{{#each additional_css}}
+<link rel="stylesheet" href="{{ resource this }}">
+{{/each}}
+<script>
+window.FAUX_PAGE = {
+  path: "{{ path }}",
+  root: "{{ path_to_root }}",
+  isIndex: {{#if is_index}}true{{else}}false{{/if}},
+  is404: {{#if (eq path "404.md")}}true{{else}}false{{/if}},
+  searchIndex: "{{#if search_js}}{{ resource "searchindex.js" }}{{/if}}",
+  mermaid: "{{ resource "theme/vendor/mermaid.min.js" }}",
+  hljs: "{{ resource "highlight.js" }}"
+};
+</script>
+<script src="{{ resource "toc.js" }}"></script>
+<script src="{{ resource "theme/fx-highlight.js" }}"></script>
+</head>
+<body class="{{#if (eq path "404.md")}}is-404{{else}}{{#unless previous}}is-home{{/unless}}{{/if}}">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="{{ path_to_root }}index.html" aria-label="{{ book_title }}首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    {{#if search_enabled}}
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    {{/if}}
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    {{#if git_repository_url}}
+    <a class="icon-btn" href="{{ git_repository_url }}" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+    {{/if}}
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="{{ path_to_root }}toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        {{#if (eq path "404.md")}}
+        <div class="prose" id="prose">
+          <h1 id="not-found">找不到这个页面</h1>
+          <p>这个地址没有对应的页面，可能是页面改了名或移动了位置。请从左侧目录找到要读的页面，或者按 <kbd>/</kbd> 搜索。</p>
+          <p><a href="{{ path_to_root }}index.html">回到文档首页</a></p>
+        </div>
+        {{else}}
+        <div class="prose" id="prose">
+{{{ content }}}
+        </div>
+        {{/if}}
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        {{#unless (eq path "404.md")}}
+        <nav class="pager" aria-label="上一篇与下一篇">
+          {{#if previous}}
+          <a class="pager-link pager-prev" rel="prev" href="{{ path_to_root }}{{ previous.link }}" data-path="{{ previous.link }}">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">{{ previous.title }}</span>
+          </a>
+          {{/if}}
+          {{#if next}}
+          <a class="pager-link pager-next" rel="next" href="{{ path_to_root }}{{ next.link }}" data-path="{{ next.link }}">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">{{ next.title }}</span>
+          </a>
+          {{/if}}
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+        {{/unless}}
+
+        {{#if git_repository_edit_url}}
+        <footer class="doc-foot">
+          <a href="{{ git_repository_edit_url }}" rel="edit">在仓库中编辑本页</a>
+        </footer>
+        {{/if}}
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+{{#if search_enabled}}
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+{{/if}}
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="{{ resource "book.js" }}"></script>
+{{#if live_reload_endpoint}}
+<script>
+(function () {
+  if (!/^https?:$/.test(location.protocol)) return;
+  var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  var socket = new WebSocket(proto + '//' + location.host + '/' + "{{{ live_reload_endpoint }}}");
+  socket.onmessage = function (event) { if (event.data === 'reload') { socket.close(); location.reload(); } };
+  window.addEventListener('beforeunload', function () { socket.close(); });
+})();
+</script>
+{{/if}}
+{{#if fragment_map}}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var map = {{{ fragment_map }}};
+  var target = map[window.location.hash];
+  if (target) window.location.replace(new URL(target, window.location.href).href);
+});
+</script>
+{{/if}}
+</body>
+</html>

@@ -1,0 +1,340 @@
+//! 类型，以及从声明里读出来的签名：结构有哪些字段，函数接收什么、返回什么。
+//!
+//! 这一遍只看声明，不看函数体。扩展加的字段和变体在这里并进被扩展的类型。
+
+use crate::ast::{self, DeclKind, Mode, Name};
+use crate::lexer::Pos;
+use crate::resolve::{Diagnostic, Program, Resolution, SymId, SymKind, Target};
+use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    Int { bits: u8, signed: bool },
+    /// 回绕或饱和的整数。
+    Wrap(Box<Ty>),
+    Sat(Box<Ty>),
+    F32,
+    F64,
+    Fix,
+    Bool,
+    Text,
+    Unit,
+    Entity,
+    Record(SymId),
+    Enum(SymId),
+    /// 注册表里一项内容的编号。
+    Id(SymId),
+    Array(Box<Ty>),
+    FixedArray(Box<Ty>, u64),
+    Tuple(Vec<Ty>),
+    Optional(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
+    OrderedMap(Box<Ty>, Box<Ty>),
+    Set(Box<Ty>),
+    /// 整数区间，`a..b`。
+    Range(Box<Ty>),
+    /// 函数的类型参数。
+    Param(Name),
+    /// 检查函数体时尚未确定的类型，如还没定宽度的整数字面量。
+    Var(u32),
+    /// 不会正常产生值的表达式：`return`、`???`。
+    Never,
+    /// 已经报过错的地方。它和任何类型都相容，免得一个错误引出一串。
+    Error,
+}
+
+pub struct Field {
+    pub name: Name,
+    pub ty: Ty,
+    pub has_default: bool,
+    /// 加这个字段的模块；本体自己的字段是 `None`。
+    pub added_by: Option<String>,
+}
+
+pub struct Variant {
+    pub name: Name,
+    pub payload: Vec<Ty>,
+    pub added_by: Option<String>,
+}
+
+pub struct Param {
+    pub name: Name,
+    pub mode: Mode,
+    pub ty: Ty,
+    pub has_default: bool,
+}
+
+pub struct Signature {
+    pub generics: Vec<Name>,
+    pub params: Vec<Param>,
+    pub result: Ty,
+}
+
+#[derive(Default)]
+pub struct Signatures {
+    pub fields: HashMap<SymId, Vec<Field>>,
+    pub variants: HashMap<SymId, Vec<Variant>>,
+    pub routines: HashMap<SymId, Signature>,
+    pub consts: HashMap<SymId, Ty>,
+    /// 注册表里每一项的类型。
+    pub registries: HashMap<SymId, Ty>,
+}
+
+pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Vec<Diagnostic>) {
+    let mut c = Collector { resolution, out: Signatures::default(), diagnostics: vec![] };
+    for (index, symbol) in resolution.symbols.iter().enumerate() {
+        let decl = &program.files[symbol.file].1.decls[symbol.decl];
+        c.declare(SymId(index), symbol.file, decl);
+    }
+    for (file, (_, ast)) in program.files.iter().enumerate() {
+        for (index, decl) in ast.decls.iter().enumerate() {
+            if let (DeclKind::Extend { fields, variants, .. }, Some(&target)) =
+                (&decl.kind, resolution.extends.get(&(file, index)))
+            {
+                c.extend(file, &ast.module.join("."), target, fields, variants, decl.pos);
+            }
+        }
+    }
+    (c.out, c.diagnostics)
+}
+
+/// 把函数体里写的一个类型标注变成类型。
+pub fn lower(resolution: &Resolution, file: usize, ty: &ast::Type, pos: Pos, diagnostics: &mut Vec<Diagnostic>) -> Ty {
+    let mut c = Collector { resolution, out: Signatures::default(), diagnostics: vec![] };
+    let ty = c.lower(file, ty, pos);
+    diagnostics.append(&mut c.diagnostics);
+    ty
+}
+
+struct Collector<'a> {
+    resolution: &'a Resolution,
+    out: Signatures,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Collector<'_> {
+    fn error(&mut self, file: usize, pos: Pos, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic { file, pos, message: message.into() });
+    }
+
+    fn declare(&mut self, id: SymId, file: usize, decl: &ast::Decl) {
+        let pos = decl.pos;
+        match &decl.kind {
+            DeclKind::Record { fields, .. } => {
+                let fields = self.fields(file, fields, None, pos);
+                self.out.fields.insert(id, fields);
+            }
+            DeclKind::Enum { variants, .. } => {
+                let variants = self.variants(file, variants, None, pos);
+                self.out.variants.insert(id, variants);
+            }
+            DeclKind::Registry { entry, .. } => {
+                let ty = self.lower(file, entry, pos);
+                self.out.registries.insert(id, ty);
+            }
+            DeclKind::Const { ty, .. } => {
+                let ty = self.lower(file, ty, pos);
+                self.out.consts.insert(id, ty);
+            }
+            DeclKind::Routine(routine) => {
+                let params = routine
+                    .params
+                    .iter()
+                    .map(|p| Param {
+                        name: p.binder.name.clone(),
+                        mode: p.mode,
+                        ty: self.lower(file, &p.ty, pos),
+                        has_default: p.default.is_some(),
+                    })
+                    .collect();
+                let result = routine.result.as_ref().map_or(Ty::Unit, |ty| self.lower(file, ty, pos));
+                self.out.routines.insert(id, Signature { generics: routine.generics.clone(), params, result });
+            }
+            _ => {}
+        }
+    }
+
+    fn fields(&mut self, file: usize, fields: &[ast::Field], added_by: Option<&str>, pos: Pos) -> Vec<Field> {
+        fields
+            .iter()
+            .map(|f| Field {
+                name: f.name.clone(),
+                ty: self.lower(file, &f.ty, pos),
+                has_default: f.default.is_some(),
+                added_by: added_by.map(Into::into),
+            })
+            .collect()
+    }
+
+    fn variants(&mut self, file: usize, variants: &[ast::Variant], added_by: Option<&str>, pos: Pos) -> Vec<Variant> {
+        variants
+            .iter()
+            .map(|v| Variant {
+                name: v.name.clone(),
+                payload: v.payload.iter().map(|(_, ty)| self.lower(file, ty, pos)).collect(),
+                added_by: added_by.map(Into::into),
+            })
+            .collect()
+    }
+
+    fn extend(
+        &mut self,
+        file: usize,
+        module: &str,
+        id: SymId,
+        fields: &[ast::Field],
+        variants: &[ast::Variant],
+        pos: Pos,
+    ) {
+        let name = &self.resolution.symbols[id.0].name;
+        let is_enum = self.out.variants.contains_key(&id);
+        if is_enum && !fields.is_empty() {
+            return self.error(file, pos, format!("`{name}` 是枚举，不能加字段"));
+        }
+        if !is_enum && !variants.is_empty() {
+            return self.error(file, pos, format!("`{name}` 是结构，不能加变体"));
+        }
+
+        // 一个一个地加：每加一个都和已有的成员比名字，本体的和别的扩展加的一视同仁。
+        for field in self.fields(file, fields, Some(module), pos) {
+            let existing = self.out.fields.get_mut(&id).unwrap();
+            if existing.iter().any(|e| e.name == field.name) {
+                self.error(file, pos, format!("字段 `{}` 已经存在", field.name));
+            } else {
+                existing.push(field);
+            }
+        }
+        for field in fields.iter().filter(|field| field.default.is_none()) {
+            self.error(file, pos, format!("扩展加的字段 `{}` 必须有默认值", field.name));
+        }
+
+        // 变体重名在名字解析时已经查过。
+        let added = self.variants(file, variants, Some(module), pos);
+        if let Some(existing) = self.out.variants.get_mut(&id) {
+            existing.extend(added);
+        }
+        for variant in variants.iter().filter(|variant| variant.fallback.is_none()) {
+            self.error(file, pos, format!("扩展加的变体 `{}` 必须有回退", variant.name));
+        }
+    }
+
+    fn lower(&mut self, file: usize, ty: &ast::Type, pos: Pos) -> Ty {
+        match ty {
+            ast::Type::Array(element) => Ty::Array(Box::new(self.lower(file, element, pos))),
+            ast::Type::Optional(inner) => Ty::Optional(Box::new(self.lower(file, inner, pos))),
+            ast::Type::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.lower(file, item, pos)).collect()),
+            ast::Type::FixedArray(element, length) => {
+                let element = Box::new(self.lower(file, element, pos));
+                match &length.kind {
+                    ast::ExprKind::Int(text) => match text.replace('_', "").parse() {
+                        Ok(length) => Ty::FixedArray(element, length),
+                        Err(_) => self.bad(file, pos, "数组长度太大"),
+                    },
+                    _ => self.bad(file, pos, "数组长度目前只能写整数"),
+                }
+            }
+            // `Id<R>`：R 是注册表而不是类型。
+            ast::Type::Named { path, args, .. } if path.len() == 1 && path[0] == "Id" => match args.as_slice() {
+                [ast::Type::Named { id, .. }] => match self.resolution.refs.get(&(file, *id)) {
+                    Some(Target::Sym(sym)) if self.resolution.symbols[sym.0].kind == SymKind::Registry => Ty::Id(*sym),
+                    _ => self.bad(file, pos, "`Id<…>` 的参数必须是注册表"),
+                },
+                _ => self.bad(file, pos, "`Id` 需要一个注册表作参数"),
+            },
+            ast::Type::Named { id, pos, path, args } => {
+                let pos = *pos;
+                let args: Vec<Ty> = args.iter().map(|arg| self.lower(file, arg, pos)).collect();
+                let name = path.last().unwrap().as_str();
+                match self.resolution.refs.get(&(file, *id)) {
+                    Some(Target::Generic) => Ty::Param(name.into()),
+                    Some(Target::Sym(sym)) => self.named(file, pos, name, *sym, &args),
+                    Some(Target::Intrinsic) => self.intrinsic(file, pos, name, args),
+                    // 名字解析已经报过错。
+                    _ => Ty::Error,
+                }
+            }
+        }
+    }
+
+    fn bad(&mut self, file: usize, pos: Pos, message: impl Into<String>) -> Ty {
+        self.error(file, pos, message);
+        Ty::Error
+    }
+
+    fn named(&mut self, file: usize, pos: Pos, name: &str, sym: SymId, args: &[Ty]) -> Ty {
+        let ty = match self.resolution.symbols[sym.0].kind {
+            SymKind::Record => Ty::Record(sym),
+            SymKind::Enum => Ty::Enum(sym),
+            _ => return self.bad(file, pos, format!("`{name}` 不是类型")),
+        };
+        if args.is_empty() { ty } else { self.bad(file, pos, format!("`{name}` 不接受类型参数")) }
+    }
+
+    fn intrinsic(&mut self, file: usize, pos: Pos, name: &str, mut args: Vec<Ty>) -> Ty {
+        let arity = match name {
+            "Map" | "OrderedMap" => 2,
+            "Set" | "Wrap" | "Sat" | "Array" => 1,
+            _ => 0,
+        };
+        if args.len() != arity {
+            return self.bad(file, pos, format!("`{name}` 需要 {arity} 个类型参数，这里给了 {}", args.len()));
+        }
+        let mut next = || Box::new(args.remove(0));
+        match name {
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => {
+                Ty::Int { bits: name[1..].parse().unwrap(), signed: name.starts_with('i') }
+            }
+            "f32" => Ty::F32,
+            "f64" => Ty::F64,
+            "fix" => Ty::Fix,
+            "bool" => Ty::Bool,
+            "Text" => Ty::Text,
+            "Entity" => Ty::Entity,
+            "Map" => Ty::Map(next(), next()),
+            "OrderedMap" => Ty::OrderedMap(next(), next()),
+            "Set" => Ty::Set(next()),
+            "Array" => Ty::Array(next()),
+            "Wrap" | "Sat" => match *next() {
+                int @ Ty::Int { .. } if name == "Wrap" => Ty::Wrap(Box::new(int)),
+                int @ Ty::Int { .. } => Ty::Sat(Box::new(int)),
+                Ty::Error => Ty::Error,
+                _ => self.bad(file, pos, format!("`{name}` 的参数必须是整数类型")),
+            },
+            _ => self.bad(file, pos, format!("`{name}` 不是类型")),
+        }
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Ty::Int { bits, signed } => write!(f, "{}{bits}", if *signed { 'i' } else { 'u' }),
+            Ty::Wrap(inner) => write!(f, "Wrap<{inner}>"),
+            Ty::Sat(inner) => write!(f, "Sat<{inner}>"),
+            Ty::F32 => write!(f, "f32"),
+            Ty::F64 => write!(f, "f64"),
+            Ty::Fix => write!(f, "fix"),
+            Ty::Bool => write!(f, "bool"),
+            Ty::Text => write!(f, "Text"),
+            Ty::Unit => write!(f, "()"),
+            Ty::Entity => write!(f, "Entity"),
+            Ty::Record(_) | Ty::Enum(_) | Ty::Id(_) => write!(f, "{self:?}"),
+            Ty::Array(element) => write!(f, "[{element}]"),
+            Ty::FixedArray(element, length) => write!(f, "[{element}; {length}]"),
+            Ty::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(Ty::to_string).collect();
+                write!(f, "({})", items.join(", "))
+            }
+            Ty::Optional(inner) => write!(f, "{inner}?"),
+            Ty::Map(k, v) => write!(f, "Map<{k}, {v}>"),
+            Ty::OrderedMap(k, v) => write!(f, "OrderedMap<{k}, {v}>"),
+            Ty::Set(element) => write!(f, "Set<{element}>"),
+            Ty::Range(element) => write!(f, "{element}..{element}"),
+            Ty::Param(name) => write!(f, "{name}"),
+            Ty::Var(_) => write!(f, "_"),
+            Ty::Never => write!(f, "!"),
+            Ty::Error => write!(f, "?"),
+        }
+    }
+}

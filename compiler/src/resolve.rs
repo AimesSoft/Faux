@@ -1,0 +1,916 @@
+//! 名字解析：每个名字指向哪个声明或哪个局部变量。
+//!
+//! 分两遍。第一遍收集所有模块的声明、类型上的函数、枚举的变体（含扩展加的）、
+//! 注册表的条目；第二遍走函数体。补丁落在本体的哪个节点上要等类型检查之后才能定，
+//! 不在这里做；这里只把补丁体当作普通代码解析，`host.x` 留给后面核对。
+
+use crate::ast::*;
+use crate::lexer::Pos;
+use std::collections::{HashMap, HashSet};
+
+pub struct Program {
+    pub files: Vec<(String, File)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SymId(pub usize);
+
+/// 一次局部绑定。同名的两次绑定是两个不同的变量。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug)]
+pub struct Symbol {
+    pub module: String,
+    pub name: String,
+    pub kind: SymKind,
+    pub file: usize,
+    pub decl: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SymKind {
+    Record,
+    Enum,
+    Registry,
+    Stage,
+    Phase,
+    Const,
+    Routine,
+    Patch,
+    Generate,
+}
+
+/// 一个名字解析出来的结果。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Local(LocalId),
+    Sym(SymId),
+    Module(String),
+    /// 编译器内建的名字，如 `world`、`query`、`i32`。
+    Intrinsic,
+    Variant(SymId, Name),
+    Entry(SymId, Name),
+    /// 类型上的函数，如 `Color.mix`。
+    Method(SymId),
+    /// 所在函数的类型参数。
+    Generic,
+    /// 补丁里的 `host.x`：被包节点处名为 x 的宿主变量。
+    Host(Name),
+    Next,
+}
+
+/// 类型上的函数挂在谁身上：一个声明的类型，或者内建类型（`Array`）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Owner {
+    Sym(SymId),
+    Intrinsic(Name),
+}
+
+#[derive(Debug)]
+pub struct Diagnostic {
+    pub file: usize,
+    pub pos: Pos,
+    pub message: String,
+}
+
+#[derive(Default)]
+pub struct Resolution {
+    pub symbols: Vec<Symbol>,
+    /// （文件，声明序号）对应的声明。
+    pub decl_syms: HashMap<(usize, usize), SymId>,
+    pub refs: HashMap<(usize, NodeId), Target>,
+    pub methods: HashMap<(Owner, Name), SymId>,
+    /// 每个补丁（文件，声明序号）改的是哪个声明。
+    pub patch_targets: HashMap<(usize, usize), SymId>,
+    /// 补丁的选择器里写的那个名字：`at call f` 的 f，`at match E` 的 E。
+    pub selectors: HashMap<(usize, usize), SymId>,
+    /// 每个 `extend` 声明扩展的是哪个类型。
+    pub extends: HashMap<(usize, usize), SymId>,
+    /// 每个引入名字的地方（文件，节点）对应的局部变量。
+    pub binders: HashMap<(usize, NodeId), LocalId>,
+    /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
+    pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
+    /// 每个声明（文件，位置）写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
+    pub orders: HashMap<(usize, Pos), Vec<(bool, SymId)>>,
+    /// 每个系统（文件，位置）所在的阶段。
+    pub phases: HashMap<(usize, Pos), SymId>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub const INTRINSIC_TYPES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
+    "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
+];
+const INTRINSIC_VALUES: &[&str] = &["world", "spawn", "destroy", "query", "pairs", "inputs", "events", "schedule", "todo"];
+
+/// 所有模块自动引入的模块。
+const PRELUDE: &str = "std.core";
+
+pub fn resolve(program: &Program) -> Resolution {
+    let mut r = Resolver {
+        program,
+        out: Resolution::default(),
+        modules: HashMap::new(),
+        variants: HashMap::new(),
+        entries: HashMap::new(),
+        imports: vec![],
+        locals: 0,
+    };
+    r.declare();
+    r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
+    r.members();
+    r.bodies();
+    r.out.diagnostics.sort_by_key(|d| (d.file, d.pos.line, d.pos.col));
+    r.out
+}
+
+struct Resolver<'a> {
+    program: &'a Program,
+    out: Resolution,
+    /// 模块名到它声明的名字。
+    modules: HashMap<String, HashMap<Name, SymId>>,
+    variants: HashMap<SymId, Vec<Name>>,
+    entries: HashMap<SymId, HashSet<Name>>,
+    imports: Vec<Imports>,
+    locals: u32,
+}
+
+#[derive(Default)]
+struct Imports {
+    named: HashMap<Name, Target>,
+    globs: Vec<String>,
+}
+
+/// 走一个函数体时的上下文。
+struct Ctx {
+    file: usize,
+    scopes: Vec<Vec<(Name, LocalId)>>,
+    generics: Vec<Name>,
+    /// 在类型上的函数里，可以写 `Self`。
+    has_self: bool,
+    /// 在补丁里：`Some(这里能不能用 next)`。
+    patch: Option<bool>,
+    anchors: HashSet<Name>,
+}
+
+impl Ctx {
+    fn new(file: usize) -> Ctx {
+        Ctx { file, scopes: vec![vec![]], generics: vec![], has_self: false, patch: None, anchors: HashSet::new() }
+    }
+
+    fn visible(&self) -> Vec<(Name, LocalId)> {
+        self.scopes.concat()
+    }
+}
+
+impl<'a> Resolver<'a> {
+    fn error(&mut self, file: usize, pos: Pos, message: impl Into<String>) {
+        self.out.diagnostics.push(Diagnostic { file, pos, message: message.into() });
+    }
+
+    fn module_name(&self, file: usize) -> String {
+        self.program.files[file].1.module.join(".")
+    }
+
+    fn kind(&self, id: SymId) -> SymKind {
+        self.out.symbols[id.0].kind
+    }
+
+    fn bind(&mut self, ctx: &mut Ctx, binder: &Binder) {
+        self.locals += 1;
+        let local = LocalId(self.locals);
+        self.out.binders.insert((ctx.file, binder.id), local);
+        ctx.scopes.last_mut().unwrap().push((binder.name.clone(), local));
+    }
+
+    fn scoped<T>(&mut self, ctx: &mut Ctx, f: impl FnOnce(&mut Self, &mut Ctx) -> T) -> T {
+        ctx.scopes.push(vec![]);
+        let result = f(self, ctx);
+        ctx.scopes.pop();
+        result
+    }
+
+    // ---- 第一遍：声明 ----
+
+    fn declare(&mut self) {
+        let program = self.program;
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            let module = ast.module.join(".");
+            if self.modules.contains_key(&module) {
+                self.error(file, Pos { line: 1, col: 1 }, format!("模块 `{module}` 已经在别的文件里声明过"));
+                continue;
+            }
+            let mut names = HashMap::new();
+            for (index, decl) in ast.decls.iter().enumerate() {
+                let (name, kind) = match &decl.kind {
+                    DeclKind::Record { name, .. } => (name.clone(), SymKind::Record),
+                    DeclKind::Enum { name, .. } => (name.clone(), SymKind::Enum),
+                    DeclKind::Registry { name, .. } => (name.clone(), SymKind::Registry),
+                    DeclKind::Stage { name, .. } => (name.clone(), SymKind::Stage),
+                    DeclKind::Phase { name, .. } => (name.clone(), SymKind::Phase),
+                    DeclKind::Const { name, .. } => (name.clone(), SymKind::Const),
+                    DeclKind::Generate { name, .. } => (name.clone(), SymKind::Generate),
+                    DeclKind::Patch(patch) => (patch.name.clone(), SymKind::Patch),
+                    DeclKind::Routine(routine) => (routine.name.join("."), SymKind::Routine),
+                    DeclKind::Define(_) | DeclKind::Extend { .. } => continue,
+                };
+                let id = SymId(self.out.symbols.len());
+                self.out.symbols.push(Symbol { module: module.clone(), name: name.clone(), kind, file, decl: index });
+                self.out.decl_syms.insert((file, index), id);
+
+                let on_type = matches!(&decl.kind, DeclKind::Routine(routine) if routine.name.len() > 1);
+                if on_type {
+                    // 挂到类型上要先知道那个类型是谁，等引入表建好再做。
+                } else if INTRINSIC_TYPES.contains(&name.as_str()) || INTRINSIC_VALUES.contains(&name.as_str()) {
+                    self.error(file, decl.pos, format!("`{name}` 是内建的名字，不能另行声明"));
+                } else if names.insert(name.clone(), id).is_some() {
+                    self.error(file, decl.pos, format!("`{name}` 在这个模块里声明了两次"));
+                }
+                if let DeclKind::Enum { variants, .. } = &decl.kind {
+                    let mut seen = vec![];
+                    for variant in variants {
+                        self.add_member(&mut seen, &variant.name, file, decl.pos, "变体");
+                    }
+                    self.variants.insert(id, seen);
+                }
+            }
+            self.modules.insert(module, names);
+        }
+    }
+
+    fn add_member(&mut self, members: &mut Vec<Name>, name: &Name, file: usize, pos: Pos, what: &str) {
+        if members.contains(name) {
+            self.error(file, pos, format!("{what} `{name}` 已经存在"));
+        } else {
+            members.push(name.clone());
+        }
+    }
+
+    /// 类型上的函数、扩展加的变体、`define` 登记的条目。它们要用到名字查找。
+    fn members(&mut self) {
+        let program = self.program;
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            let ctx = Ctx::new(file);
+            for (index, decl) in ast.decls.iter().enumerate() {
+                match &decl.kind {
+                    DeclKind::Routine(Routine { name, .. }) if name.len() > 1 => {
+                        let (method, owner_path) = name.split_last().unwrap();
+                        let owner = match self.lookup_path(&ctx, &owner_path.to_vec()) {
+                            Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
+                                Owner::Sym(id)
+                            }
+                            Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&owner_path[0].as_str()) => {
+                                Owner::Intrinsic(owner_path[0].clone())
+                            }
+                            _ => {
+                                self.error(file, decl.pos, format!("找不到类型 `{}`", owner_path.join(".")));
+                                continue;
+                            }
+                        };
+                        let id = self.out.decl_syms[&(file, index)];
+                        if self.out.methods.insert((owner, method.clone()), id).is_some() {
+                            self.error(file, decl.pos, format!("`{}` 声明了两次", name.join(".")));
+                        }
+                    }
+                    DeclKind::Extend { target, variants, .. } => match self.lookup_path(&ctx, target) {
+                        Some(Target::Sym(id)) if matches!(self.kind(id), SymKind::Record | SymKind::Enum) => {
+                            self.out.extends.insert((file, index), id);
+                            if self.kind(id) == SymKind::Enum {
+                                let mut all = self.variants.remove(&id).unwrap();
+                                for variant in variants {
+                                    self.add_member(&mut all, &variant.name, file, decl.pos, "变体");
+                                }
+                                self.variants.insert(id, all);
+                            }
+                        }
+                        _ => self.error(file, decl.pos, format!("找不到要扩展的类型 `{}`", target.join("."))),
+                    },
+                    DeclKind::Define(define) => {
+                        if let ExprKind::Field { base, name } = &define.target.kind
+                            && let ExprKind::Name(registry) = &base.kind
+                            && let Some(Target::Sym(id)) = self.lookup(&ctx, registry)
+                            && !self.entries.entry(id).or_default().insert(name.clone())
+                        {
+                            self.error(file, decl.pos, format!("`{registry}.{name}` 已经定义过"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn imports_of(&mut self, file: usize) -> Imports {
+        let mut imports = Imports::default();
+        let program = self.program;
+        for use_ in &program.files[file].1.uses {
+            let pos = use_.pos;
+            let path = use_.path.join(".");
+            match &use_.names {
+                Imported::All => {
+                    if self.modules.contains_key(&path) {
+                        imports.globs.push(path);
+                    } else {
+                        self.error(file, pos, format!("找不到模块 `{path}`"));
+                    }
+                }
+                Imported::Some(names) => match self.modules.get(&path) {
+                    Some(module) => {
+                        let found: Vec<_> = names.iter().map(|n| (n.clone(), module.get(n).copied())).collect();
+                        for (name, sym) in found {
+                            match sym {
+                                Some(id) => {
+                                    imports.named.insert(name, Target::Sym(id));
+                                }
+                                None => self.error(file, pos, format!("模块 `{path}` 里没有 `{name}`")),
+                            }
+                        }
+                    }
+                    None => self.error(file, pos, format!("找不到模块 `{path}`")),
+                },
+                Imported::Itself => {
+                    let (last, parent) = use_.path.split_last().unwrap();
+                    let in_parent = self.modules.get(&parent.join(".")).and_then(|m| m.get(last)).copied();
+                    if self.modules.contains_key(&path) {
+                        imports.named.insert(last.clone(), Target::Module(path));
+                    } else if let Some(id) = in_parent {
+                        imports.named.insert(last.clone(), Target::Sym(id));
+                    } else {
+                        self.error(file, pos, format!("找不到 `{path}`"));
+                    }
+                }
+            }
+        }
+        imports
+    }
+
+    // ---- 查找 ----
+
+    fn lookup(&self, ctx: &Ctx, name: &str) -> Option<Target> {
+        let local = ctx.scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|(n, _)| n == name);
+        if let Some((_, id)) = local {
+            return Some(Target::Local(*id));
+        }
+        if name == "next" && ctx.patch == Some(true) {
+            return Some(Target::Next);
+        }
+        let own = self.module_name(ctx.file);
+        let imports = self.imports.get(ctx.file);
+        if let Some(target) = imports.and_then(|i| i.named.get(name)) {
+            return Some(target.clone());
+        }
+        let globs = imports.into_iter().flat_map(|i| i.globs.iter().map(String::as_str));
+        for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
+            if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
+                return Some(Target::Sym(*id));
+            }
+        }
+        let intrinsic = INTRINSIC_TYPES.contains(&name) || INTRINSIC_VALUES.contains(&name);
+        intrinsic.then_some(Target::Intrinsic)
+    }
+
+    /// 名字链 `a.b.c`：先解析开头，再逐段取成员。开头是一个可见的名字，
+    /// 或者一个整段写出的模块名（不必先引入）。
+    fn lookup_path(&self, ctx: &Ctx, path: &Path) -> Option<Target> {
+        let (first, rest) = path.split_first()?;
+        if let Some(target) = self.lookup(ctx, first) {
+            return self.chain(target, first, rest);
+        }
+        let split = (1..path.len()).rev().find(|&split| self.modules.contains_key(&path[..split].join(".")))?;
+        self.chain(Target::Module(path[..split].join(".")), &path[split - 1], &path[split..])
+    }
+
+    fn chain<'p>(&self, mut target: Target, mut name: &'p Name, rest: &'p [Name]) -> Option<Target> {
+        for member in rest {
+            target = self.member(&target, name, member).ok()??;
+            name = member;
+        }
+        Some(target)
+    }
+
+    /// `base.member`。`Ok(None)` 表示 base 是一个值，member 是它的字段，留给类型检查。
+    fn member(&self, base: &Target, base_name: &str, member: &str) -> Result<Option<Target>, String> {
+        match base {
+            Target::Sym(id) => match self.kind(*id) {
+                SymKind::Enum if self.variants[id].iter().any(|v| v == member) => {
+                    Ok(Some(Target::Variant(*id, member.into())))
+                }
+                SymKind::Registry if self.entries.get(id).is_some_and(|e| e.contains(member)) => {
+                    Ok(Some(Target::Entry(*id, member.into())))
+                }
+                SymKind::Record | SymKind::Enum => match self.out.methods.get(&(Owner::Sym(*id), member.into())) {
+                    Some(method) => Ok(Some(Target::Method(*method))),
+                    None if self.kind(*id) == SymKind::Enum => Err(format!("枚举 `{base_name}` 没有变体 `{member}`")),
+                    None => Err(format!("`{base_name}` 上没有函数 `{member}`")),
+                },
+                SymKind::Registry => Err(format!("注册表 `{base_name}` 里没有 `{member}`")),
+                _ => Ok(None),
+            },
+            Target::Module(module) => match self.modules[module].get(member) {
+                Some(id) => Ok(Some(Target::Sym(*id))),
+                None => Err(format!("模块 `{module}` 里没有 `{member}`")),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    // ---- 第二遍：函数体 ----
+
+    fn bodies(&mut self) {
+        let program = self.program;
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                let ctx = &mut Ctx::new(file);
+                let pos = decl.pos;
+                match &decl.kind {
+                    DeclKind::Record { fields, .. } => self.fields(ctx, fields, pos),
+                    DeclKind::Enum { variants, .. } => self.variants(ctx, variants),
+                    DeclKind::Registry { entry, .. } => self.type_(ctx, entry),
+                    DeclKind::Stage { order, .. } => self.orders(ctx, order, SymKind::Stage, pos),
+                    DeclKind::Phase { order, .. } => self.orders(ctx, order, SymKind::Phase, pos),
+                    DeclKind::Define(define) => self.define(ctx, define),
+                    DeclKind::Generate { stage, order, body, .. } => {
+                        self.expect(ctx, stage, SymKind::Stage, "数据阶段", pos);
+                        if let Some(Target::Sym(id)) = self.lookup_path(ctx, stage) {
+                            self.out.phases.insert((file, pos), id);
+                        }
+                        self.stage_orders(ctx, order, pos);
+                        self.block(ctx, body);
+                    }
+                    DeclKind::Const { ty, value, .. } => {
+                        self.type_(ctx, ty);
+                        self.expr(ctx, value);
+                    }
+                    DeclKind::Routine(routine) => self.routine(ctx, routine, pos),
+                    DeclKind::Extend { fields, variants, .. } => {
+                        self.fields(ctx, fields, pos);
+                        self.variants(ctx, variants);
+                    }
+                    DeclKind::Patch(patch) => self.patch(ctx, patch, pos, index),
+                }
+            }
+        }
+    }
+
+    fn fields(&mut self, ctx: &mut Ctx, fields: &[Field], pos: Pos) {
+        let mut seen = vec![];
+        for field in fields {
+            self.add_member(&mut seen, &field.name, ctx.file, pos, "字段");
+            self.type_(ctx, &field.ty);
+            if let Some(default) = &field.default {
+                self.expr(ctx, default);
+            }
+        }
+    }
+
+    fn variants(&mut self, ctx: &mut Ctx, variants: &[Variant]) {
+        for variant in variants {
+            self.scoped(ctx, |r, ctx| {
+                for (name, ty) in &variant.payload {
+                    r.type_(ctx, ty);
+                    if let Some(name) = name {
+                        r.bind(ctx, name);
+                    }
+                }
+                if let Some(fallback) = &variant.fallback {
+                    r.expr(ctx, fallback);
+                }
+            });
+        }
+    }
+
+    fn expect(&mut self, ctx: &Ctx, path: &Path, kind: SymKind, what: &str, pos: Pos) {
+        let found = matches!(self.lookup_path(ctx, path), Some(Target::Sym(id)) if self.kind(id) == kind);
+        if !found {
+            self.error(ctx.file, pos, format!("找不到{what} `{}`", path.join(".")));
+        }
+    }
+
+    fn is_system(&self, id: SymId) -> bool {
+        let symbol = &self.out.symbols[id.0];
+        matches!(&self.program.files[symbol.file].1.decls[symbol.decl].kind,
+            DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }))
+    }
+
+    /// 先后约束的目标。`optional` 的目标所在的模块没装时，这条约束不生效。
+    fn orders(&mut self, ctx: &Ctx, orders: &[Order], kind: SymKind, pos: Pos) {
+        for order in orders {
+            // 函数里只有系统排先后。
+            let target = match self.lookup_path(ctx, &order.target) {
+                Some(Target::Sym(id)) if self.kind(id) == kind && (kind != SymKind::Routine || self.is_system(id)) => Some(id),
+                _ => None,
+            };
+            let found = target.is_some();
+            if let Some(id) = target {
+                self.out.orders.entry((ctx.file, pos)).or_default().push((order.after, id));
+            }
+            let module = order.target[..order.target.len() - 1].join(".");
+            let absent = order.target.len() > 1 && !self.modules.contains_key(&module);
+            if !(found || order.optional && absent) {
+                self.error(ctx.file, pos, format!("先后约束里找不到 `{}`", order.target.join(".")));
+            }
+        }
+    }
+
+    /// 数据生成器的先后约束写作 `模块.阶段`：那个模块在该阶段的全部贡献。
+    fn stage_orders(&mut self, ctx: &Ctx, orders: &[Order], pos: Pos) {
+        for order in orders {
+            let (stage, module) = order.target.split_last().unwrap();
+            if self.modules.contains_key(&module.join(".")) {
+                self.expect(ctx, &vec![stage.clone()], SymKind::Stage, "数据阶段", pos);
+            } else if !order.optional {
+                self.error(ctx.file, pos, format!("找不到模块 `{}`", module.join(".")));
+            }
+        }
+    }
+
+    fn routine(&mut self, ctx: &mut Ctx, routine: &Routine, pos: Pos) {
+        ctx.generics = routine.generics.clone();
+        ctx.has_self = routine.name.len() > 1;
+        if let Some(phase) = &routine.phase {
+            self.expect(ctx, &vec![phase.clone()], SymKind::Phase, "阶段", pos);
+            if let Some(Target::Sym(id)) = self.lookup(ctx, phase) {
+                self.out.phases.insert((ctx.file, pos), id);
+            }
+        }
+        self.orders(ctx, &routine.order, SymKind::Routine, pos);
+        for param in &routine.params {
+            self.type_(ctx, &param.ty);
+            if let Some(default) = &param.default {
+                self.expr(ctx, default);
+            }
+            self.bind(ctx, &param.binder);
+        }
+        if let Some(result) = &routine.result {
+            self.type_(ctx, result);
+        }
+        if let Some(body) = &routine.body {
+            self.block(ctx, body);
+        }
+    }
+
+    fn type_(&mut self, ctx: &Ctx, ty: &Type) {
+        match ty {
+            Type::Array(element) | Type::Optional(element) | Type::FixedArray(element, _) => self.type_(ctx, element),
+            Type::Tuple(items) => items.iter().for_each(|item| self.type_(ctx, item)),
+            Type::Named { id, pos, path, args } => {
+                let name = path.join(".");
+                let generic = path.len() == 1 && (ctx.generics.contains(&path[0]) || (ctx.has_self && path[0] == "Self"));
+                let target = if generic { Some(Target::Generic) } else { self.lookup_path(ctx, path) };
+                match &target {
+                    Some(Target::Generic) if !args.is_empty() => {
+                        self.error(ctx.file, *pos, format!("类型参数 `{name}` 不能再带类型参数"))
+                    }
+                    Some(Target::Generic) => {}
+                    Some(Target::Intrinsic) if INTRINSIC_TYPES.contains(&name.as_str()) => {}
+                    Some(Target::Sym(sym)) if matches!(self.kind(*sym), SymKind::Record | SymKind::Enum) => {}
+                    Some(_) => return self.error(ctx.file, *pos, format!("`{name}` 不是类型")),
+                    None => return self.error(ctx.file, *pos, format!("找不到类型 `{name}`")),
+                }
+                let is_id = target == Some(Target::Intrinsic) && name == "Id";
+                self.out.refs.insert((ctx.file, *id), target.unwrap());
+                if is_id {
+                    self.registry_arg(ctx, args, *pos);
+                } else {
+                    args.iter().for_each(|arg| self.type_(ctx, arg));
+                }
+            }
+        }
+    }
+
+    /// `Id<R>` 的参数是一个注册表，不是类型。
+    fn registry_arg(&mut self, ctx: &Ctx, args: &[Type], pos: Pos) {
+        if let [Type::Named { id, path, args, .. }] = args
+            && args.is_empty()
+            && let Some(Target::Sym(sym)) = self.lookup_path(ctx, path)
+            && self.kind(sym) == SymKind::Registry
+        {
+            self.out.refs.insert((ctx.file, *id), Target::Sym(sym));
+        } else {
+            self.error(ctx.file, pos, "`Id<…>` 的参数应当是一个注册表");
+        }
+    }
+
+    fn define(&mut self, ctx: &mut Ctx, define: &Define) {
+        // `R.name` 是在登记新条目，不是引用已有的；只解析注册表本身。
+        match &define.target.kind {
+            ExprKind::Field { base, .. } => self.expr(ctx, base),
+            _ => self.expr(ctx, &define.target),
+        }
+        self.expr(ctx, &define.value);
+    }
+
+    fn block(&mut self, ctx: &mut Ctx, block: &Block) {
+        self.scoped(ctx, |r, ctx| block.stmts.iter().for_each(|stmt| r.stmt(ctx, stmt)));
+    }
+
+    fn stmt(&mut self, ctx: &mut Ctx, stmt: &Stmt) {
+        if let Some(label) = &stmt.label {
+            if !ctx.anchors.insert(label.clone()) {
+                self.error(ctx.file, stmt.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
+            }
+            self.out.visible.insert((ctx.file, stmt.id), ctx.visible());
+        }
+        match &stmt.kind {
+            StmtKind::Let { pattern, ty, value, .. } => {
+                if let Some(ty) = ty {
+                    self.type_(ctx, ty);
+                }
+                if let Some(value) = value {
+                    self.expr(ctx, value);
+                }
+                self.out.visible.insert((ctx.file, stmt.id), ctx.visible());
+                self.pattern(ctx, pattern, stmt.pos);
+            }
+            StmtKind::Alias { binder, place } => {
+                self.expr(ctx, place);
+                self.bind(ctx, binder);
+            }
+            StmtKind::Assign { place, value, .. } => {
+                self.expr(ctx, place);
+                self.expr(ctx, value);
+            }
+            StmtKind::Guard { conds, otherwise } => {
+                // 条件里绑定的名字在 guard 之后可见，在 else 块里不可见。
+                self.block(ctx, otherwise);
+                self.conds(ctx, conds, stmt.pos);
+            }
+            StmtKind::While { conds, body } => self.scoped(ctx, |r, ctx| {
+                r.conds(ctx, conds, stmt.pos);
+                r.block(ctx, body);
+            }),
+            StmtKind::Loop(body) | StmtKind::Defer(body) => self.block(ctx, body),
+            StmtKind::For { pattern, iter, body } => {
+                self.expr(ctx, iter);
+                self.scoped(ctx, |r, ctx| {
+                    r.pattern(ctx, pattern, stmt.pos);
+                    r.block(ctx, body);
+                });
+            }
+            StmtKind::With { binder, source, body } => {
+                self.expr(ctx, source);
+                self.scoped(ctx, |r, ctx| {
+                    r.bind(ctx, binder);
+                    r.block(ctx, body);
+                });
+            }
+            StmtKind::Return(value) => value.iter().for_each(|value| self.expr(ctx, value)),
+            StmtKind::Emit(expr) | StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(ctx, expr),
+            StmtKind::Break | StmtKind::Continue | StmtKind::Yield { .. } => {}
+        }
+    }
+
+    fn conds(&mut self, ctx: &mut Ctx, conds: &[Cond], pos: Pos) {
+        for cond in conds {
+            match cond {
+                Cond::Test(expr) => self.expr(ctx, expr),
+                Cond::Let { pattern, value } => {
+                    self.expr(ctx, value);
+                    self.pattern(ctx, pattern, pos);
+                }
+                Cond::Alias { binder, place } => {
+                    self.expr(ctx, place);
+                    self.bind(ctx, binder);
+                }
+            }
+        }
+    }
+
+    fn pattern(&mut self, ctx: &mut Ctx, pattern: &Pattern, pos: Pos) {
+        match pattern {
+            Pattern::Wildcard => {}
+            Pattern::Bind(binder) => self.bind(ctx, binder),
+            Pattern::Literal(expr) => self.expr(ctx, expr),
+            Pattern::Tuple(items) => items.iter().for_each(|item| self.pattern(ctx, item, pos)),
+            Pattern::Variant { id, name, args } => {
+                match self.lookup_path(ctx, name) {
+                    Some(target @ Target::Variant(..)) => {
+                        self.out.refs.insert((ctx.file, *id), target);
+                    }
+                    _ => self.error(ctx.file, pos, format!("`{}` 不是枚举的变体", name.join("."))),
+                }
+                args.iter().for_each(|arg| self.pattern(ctx, arg, pos));
+            }
+        }
+    }
+
+    fn expr(&mut self, ctx: &mut Ctx, expr: &Expr) {
+        let key = (ctx.file, expr.id);
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Decimal(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => {}
+            ExprKind::Name(name) => match self.lookup(ctx, name) {
+                Some(target) => {
+                    self.out.refs.insert(key, target);
+                }
+                None if ctx.patch.is_some() && (name == "host" || name == "next") => {
+                    self.error(ctx.file, expr.pos, format!("`{name}` 不能用在这里"))
+                }
+                None => self.error(ctx.file, expr.pos, format!("找不到名字 `{name}`")),
+            },
+            ExprKind::Field { base, name } => self.field(ctx, expr, base, name),
+            ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter().for_each(|item| self.expr(ctx, item)),
+            ExprKind::Record { ty, fields } => {
+                match self.lookup_path(ctx, ty) {
+                    Some(target @ Target::Sym(_)) => {
+                        self.out.refs.insert(key, target);
+                    }
+                    _ => self.error(ctx.file, expr.pos, format!("找不到类型 `{}`", ty.join("."))),
+                }
+                fields.iter().for_each(|(_, value)| self.expr(ctx, value));
+            }
+            ExprKind::Update { base, fields } => {
+                self.expr(ctx, base);
+                fields.iter().for_each(|(_, value)| self.expr(ctx, value));
+            }
+            ExprKind::Index { base, index } => {
+                self.expr(ctx, base);
+                self.expr(ctx, index);
+            }
+            ExprKind::Call { callee, args } => {
+                self.out.visible.insert(key, ctx.visible());
+                self.expr(ctx, callee);
+                args.iter().for_each(|arg| self.expr(ctx, &arg.value));
+            }
+            ExprKind::Unary { operand, .. } => self.expr(ctx, operand),
+            ExprKind::Binary { left, right, .. } => {
+                self.expr(ctx, left);
+                self.expr(ctx, right);
+            }
+            ExprKind::Try(inner) | ExprKind::Force(inner) => self.expr(ctx, inner),
+            ExprKind::Labeled { label, inner } => {
+                if !ctx.anchors.insert(label.clone()) {
+                    self.error(ctx.file, expr.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
+                }
+                self.out.visible.insert(key, ctx.visible());
+                self.expr(ctx, inner);
+            }
+            ExprKind::If { conds, then, otherwise } => {
+                self.scoped(ctx, |r, ctx| {
+                    r.conds(ctx, conds, expr.pos);
+                    r.block(ctx, then);
+                });
+                if let Some(otherwise) = otherwise {
+                    self.expr(ctx, otherwise);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.out.visible.insert(key, ctx.visible());
+                self.expr(ctx, scrutinee);
+                for arm in arms {
+                    self.scoped(ctx, |r, ctx| {
+                        r.pattern(ctx, &arm.pattern, expr.pos);
+                        r.expr(ctx, &arm.body);
+                    });
+                }
+            }
+            ExprKind::Block(block) => self.block(ctx, block),
+            ExprKind::Lambda { params, body } => self.scoped(ctx, |r, ctx| {
+                params.iter().for_each(|param| r.bind(ctx, param));
+                r.expr(ctx, body);
+            }),
+            ExprKind::Define(define) => self.define(ctx, define),
+        }
+    }
+
+    fn field(&mut self, ctx: &mut Ctx, expr: &Expr, base: &Expr, name: &Name) {
+        let key = (ctx.file, expr.id);
+        if ctx.patch.is_some() && matches!(&base.kind, ExprKind::Name(host) if host == "host") {
+            self.out.refs.insert(key, Target::Host(name.clone()));
+            return;
+        }
+
+        if matches!(&base.kind, ExprKind::Name(world) if world == "world") && self.lookup(ctx, "world") == Some(Target::Intrinsic) {
+            self.out.refs.insert((ctx.file, base.id), Target::Intrinsic);
+            // `world.snapshot()` 是内建的；其余是资源的名字。
+            let resource = |sym: &Symbol| matches!(self.program.files[sym.file].1.decls[sym.decl].kind,
+                DeclKind::Record { flavor: Record::Resource, .. });
+            match self.lookup(ctx, name) {
+                Some(target @ Target::Sym(id)) if resource(&self.out.symbols[id.0]) => {
+                    self.out.refs.insert(key, target);
+                }
+                _ if name == "snapshot" => {}
+                _ => {
+                    let mut modules: Vec<_> = self.out.symbols.iter()
+                        .filter(|sym| sym.name == *name && resource(sym))
+                        .map(|sym| sym.module.as_str()).collect();
+                    modules.sort_unstable();
+                    modules.dedup();
+                    let message = if modules.is_empty() { format!("没有名为 `{name}` 的资源") }
+                        else { format!("没有引入资源 `{name}`；它在模块 `{}` 中", modules.join("`、`")) };
+                    self.error(ctx.file, expr.pos, message);
+                }
+            }
+            return;
+        }
+
+        // 整段写出的模块名开头的链，如 `lib.sub.f`。
+        if let Some(path) = as_path(expr)
+            && self.lookup(ctx, &path[0]).is_none()
+            && let Some(target) = self.lookup_path(ctx, &path)
+        {
+            self.out.refs.insert(key, target);
+            return;
+        }
+
+        self.expr(ctx, base);
+        // `world.资源` 是一个值，后面跟的是它的字段。
+        if matches!(&base.kind, ExprKind::Field { base: root, .. } if self.out.refs.get(&(ctx.file, root.id)) == Some(&Target::Intrinsic)) {
+            return;
+        }
+        let Some(target) = self.out.refs.get(&(ctx.file, base.id)).cloned() else { return };
+        let base_name = match &base.kind {
+            ExprKind::Name(name) | ExprKind::Field { name, .. } => name.as_str(),
+            _ => return,
+        };
+        match self.member(&target, base_name, name) {
+            Ok(Some(member)) => {
+                self.out.refs.insert(key, member);
+            }
+            Ok(None) => {}
+            Err(message) => self.error(ctx.file, expr.pos, message),
+        }
+    }
+
+    /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
+    fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
+        let patchable = [SymKind::Routine, SymKind::Const, SymKind::Patch, SymKind::Generate];
+        match self.lookup_path(ctx, &patch.target) {
+            Some(Target::Sym(id)) if patchable.contains(&self.kind(id)) => {
+                // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
+                self.out.patch_targets.insert((ctx.file, decl), id);
+                let host = Ctx::new(self.out.symbols[id.0].file);
+                let named = match &patch.site {
+                    Site::Call { callee, .. } => Some((callee, SymKind::Routine)),
+                    Site::Match { scrutinee } => Some((scrutinee, SymKind::Enum)),
+                    _ => None,
+                };
+                if let Some((path, wanted)) = named {
+                    match self.lookup_path(&host, path) {
+                        Some(Target::Sym(found) | Target::Method(found)) if self.kind(found) == wanted => {
+                            self.out.selectors.insert((ctx.file, decl), found);
+                        }
+                        _ => self.error(ctx.file, pos, format!("选择器里找不到 `{}`", path.join("."))),
+                    }
+                }
+            }
+            _ => self.error(ctx.file, pos, format!("找不到可以打补丁的 `{}`", patch.target.join("."))),
+        }
+        self.orders(ctx, &patch.order, SymKind::Patch, pos);
+        let statement = matches!(patch.site, Site::Anchor { ref name, .. } if self.out.patch_targets.get(&(ctx.file, decl))
+            .is_some_and(|target| {
+                let target = &self.out.symbols[target.0];
+                let mut found = false;
+                if let DeclKind::Routine(Routine { body: Some(body), .. }) = &self.program.files[target.file].1.decls[target.decl].kind {
+                    crate::walk::block(body, &mut |stmt| found |= stmt.label.as_ref() == Some(name), &mut |_| {});
+                }
+                found
+            }));
+        if let Some(when) = &patch.when {
+            self.expr(ctx, when);
+        }
+        for advice in &patch.advice {
+            ctx.patch = Some(matches!(advice, Advice::Around { .. }) || statement && matches!(advice, Advice::Replace { .. }));
+            self.scoped(ctx, |r, ctx| match advice {
+                Advice::Around { params, result, body } => {
+                    params.iter().for_each(|param| r.bind(ctx, param));
+                    if let Some(result) = result {
+                        r.type_(ctx, result);
+                    }
+                    r.block(ctx, body);
+                }
+                Advice::Replace { params, body } => {
+                    params.iter().for_each(|param| r.bind(ctx, param));
+                    r.block(ctx, body);
+                }
+                Advice::Before(body) => r.block(ctx, body),
+                Advice::After { result, body } => {
+                    result.iter().for_each(|result| r.bind(ctx, result));
+                    r.block(ctx, body);
+                }
+                Advice::Map { result, body } => {
+                    r.bind(ctx, result);
+                    r.block(ctx, body);
+                }
+                Advice::Case { pattern, body } => {
+                    r.pattern(ctx, pattern, pos);
+                    r.block(ctx, body);
+                }
+                Advice::Adjust { amount, .. } => r.expr(ctx, amount),
+            });
+        }
+    }
+}
+
+/// `a.b.c` 这样只由名字组成的表达式。
+fn as_path(expr: &Expr) -> Option<Path> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(vec![name.clone()]),
+        ExprKind::Field { base, name } => {
+            let mut path = as_path(base)?;
+            path.push(name.clone());
+            Some(path)
+        }
+        _ => None,
+    }
+}

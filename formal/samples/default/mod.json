@@ -1,0 +1,169 @@
+{
+  "imports": [
+    {
+      "anchor": "$entry",
+      "api": {
+        "captures": [],
+        "params": [
+          {
+            "mode": "val",
+            "defaultRoot": null,
+            "key": "x",
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            }
+          },
+          {
+            "mode": "val",
+            "defaultRoot": "1",
+            "key": "y",
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            }
+          }
+        ],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "pair"
+      },
+      "kind": "function",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    }
+  ],
+  "decls": [],
+  "extensions": [],
+  "patches": [
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "change"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "pair"
+        },
+        "key": "$entry"
+      },
+      "api": {
+        "captures": [],
+        "params": [
+          {
+            "mode": "val",
+            "defaultRoot": null,
+            "key": "x",
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            }
+          },
+          {
+            "mode": "val",
+            "defaultRoot": "1",
+            "key": "y",
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            }
+          }
+        ],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": "around",
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "lit": {
+                "v": 4
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "mod",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "2",
+            "op": {
+              "next": {
+                "replace": [
+                  "x"
+                ]
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "1",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "mod",
+              "file": "sample.fx",
+              "line": 2,
+              "column": 1
+            },
+            "tick": "next"
+          }
+        ],
+        "root": "2"
+      }
+    }
+  ],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "mod",
+  "domain": "sim"
+}

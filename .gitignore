@@ -1,0 +1,17 @@
+.DS_Store
+target/
+node_modules/
+dist/
+.lake/
+docs/book/
+shell/apple/out/
+shell/apple/build/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+__pycache__/
+*.vsix
+# 早期的草稿，仅本地留存
+lang/参考-初稿/
+demo/参考-初稿源码/
+docs/src.zip

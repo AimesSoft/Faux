@@ -1,0 +1,25 @@
+[
+  {
+    "frame": 1,
+    "resources": {
+      "out": 6
+    },
+    "tasks": 0,
+    "fault": null,
+    "events": [],
+    "entities": [],
+    "registries": {
+      "items": {
+        "first": 6,
+        "second": 6
+      }
+    },
+    "overlay": [],
+    "viewErrors": [],
+    "output": [],
+    "log": [],
+    "mods": [
+      "mod"
+    ]
+  }
+]

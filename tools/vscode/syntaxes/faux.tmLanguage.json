@@ -1,0 +1,120 @@
+{
+  "name": "Faux",
+  "scopeName": "source.faux",
+  "patterns": [
+    {
+      "match": "///.*",
+      "name": "comment.line.documentation.faux"
+    },
+    {
+      "match": "//.*",
+      "name": "comment.line.double-slash.faux"
+    },
+    {
+      "name": "string.quoted.double.faux",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "match": "\\\\[nt\"\\\\]",
+          "name": "constant.character.escape.faux"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.escape.faux"
+        }
+      ]
+    },
+    {
+      "match": "(?<![\\w.])(module|use)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.namespace.faux"
+        }
+      }
+    },
+    {
+      "match": "(?<![\\w.])(struct|component|resource|event|enum)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.type.faux"
+        }
+      }
+    },
+    {
+      "match": "(?<![\\w.])(fn|action|task|system)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.function.faux"
+        }
+      }
+    },
+    {
+      "match": "(?<![\\w.])(registry|stage|phase|generate|const|patch|🩹|extend)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.section.faux"
+        }
+      }
+    },
+    {
+      "match": "\\b(at)\\s+(call|expr|match|init)\\b",
+      "captures": {
+        "1": {
+          "name": "keyword.control.faux"
+        },
+        "2": {
+          "name": "keyword.control.selector.faux"
+        }
+      }
+    },
+    {
+      "match": "#[ \t]*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*",
+      "name": "entity.name.label.faux"
+    },
+    {
+      "match": "\\bhost(?=\\s*\\.)",
+      "name": "variable.language.faux"
+    },
+    {
+      "match": "\\bnext\\b",
+      "name": "support.function.faux"
+    },
+    {
+      "match": "\\b(true|false|faux|vrai|none)\\b|∅",
+      "name": "constant.language.faux"
+    },
+    {
+      "match": "(?<!\\w)[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?[\\p{Alphabetic}\\p{N}_]*",
+      "name": "constant.numeric.faux"
+    },
+    {
+      "match": "\\b(?:[iu](?:8|16|32|64)|f32|f64|fix|bool|Text|Entity|Map|OrderedMap|Set|Id|Wrap|Sat|Array)\\b",
+      "name": "support.type.faux"
+    },
+    {
+      "match": "(?<!\\.)\\b(?:let|var|if|else|guard|match|for|in|while|loop|break|continue|return|defer|emit|start|yield|zzz|with|and|or|not|move|fn|define|alias|extern|unique|when|on|before|after|optional|around|replace|case|map|add|scale|at_least|at_most|order|own|ref|inout|pure|nosuspend|touches|sim|view|any|gpu|at(?=\\s*#))\\b(?!\\s*:)",
+      "name": "keyword.control.faux"
+    },
+    {
+      "match": "\\?\\?\\?|…|\\btodo\\b",
+      "name": "support.function.faux"
+    },
+    {
+      "match": "\\.\\.|->|=>|!=|==|<=|>=|<<|>>|\\?\\?|[-+*/%]=?|[→⇒≠≤≥=<>?!&]",
+      "name": "keyword.operator.faux"
+    }
+  ]
+}

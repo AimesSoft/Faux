@@ -1,0 +1,23 @@
+[package]
+name = "faux"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "faux"
+path = "src/lib.rs"
+
+[workspace]
+members = ["web"]
+
+[dependencies]
+num-bigint = "0.4.6"
+
+[[bin]]
+name = "fauxc"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

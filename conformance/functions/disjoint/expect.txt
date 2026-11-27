@@ -1,0 +1,1 @@
+{"frame": 1, "fields": {"resources.out.xs": [2, 3]}}

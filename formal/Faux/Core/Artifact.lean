@@ -1,0 +1,210 @@
+import Lean.Data.Json
+
+namespace Faux.Core
+open Lean
+
+structure Id where
+  pkg : String
+  name : String
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+
+structure Anchor where
+  decl : Id
+  key : String
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+
+inductive Ty where
+  | prim (name : String) | var (name : String) | named (id : Id)
+  | app (head arg : Ty)
+  deriving BEq, Repr, ToJson, Inhabited
+
+private def readTy : Nat → Json → Except String Ty
+  | 0, _ => throw "type nesting"
+  | fuel+1, j => do
+    if let .ok obj := j.getObjVal? "prim" then return .prim (← obj.getObjValAs? String "name")
+    if let .ok obj := j.getObjVal? "var" then return .var (← obj.getObjValAs? String "name")
+    if let .ok obj := j.getObjVal? "named" then return .named (← obj.getObjValAs? Id "id")
+    let obj ← j.getObjVal? "app"
+    return .app (← readTy fuel (← obj.getObjVal? "head")) (← readTy fuel (← obj.getObjVal? "arg"))
+
+instance : FromJson Ty := ⟨fun j => readTy (j.compress.length+1) j⟩
+
+inductive Mode where
+  | val | ref | inout | own
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Access where
+  | value | read | write
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Use where
+  | read | forward | probe | consume
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Slot where
+  key : String
+  ty : Ty
+  mode : Mode := .val
+  defaultRoot : Option String := none
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Interface where
+  params : List Slot := []
+  result : Ty := .prim "unit"
+  captures : List Slot := []
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Effects where
+  read : Bool := false
+  write : Bool := false
+  suspend : Bool := false
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Domain where
+  | sim | view | gpu | any
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Kind where
+  | record | uniqueRecord | variant | component | resource | function | task | action
+  | constant | registry | stage | system | entry | generator
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Origin where
+  | receiver | arg (index : Nat) | defaultValue
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Plan where
+  target : Id
+  types : List Ty := []
+  receiver : Bool := false
+  slots : List (String × Origin) := []
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Exit where
+  | normal | returned | broken | continued | fault
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Tick where
+  | call | next | back | spawn | start
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+inductive Pattern where
+  | any | bind (slot : String) | tag (name : String) (payload : List Pattern)
+  | tuple (items : List Pattern) | literal (value : Json)
+  deriving Inhabited
+
+private def patternJson : Pattern → Json
+  | .any => "any" | .bind k => Json.mkObj [("bind",Json.mkObj [("slot",k)])]
+  | .literal v => Json.mkObj [("literal",Json.mkObj [("value",v)])]
+  | .tag k ps => Json.mkObj [("tag",Json.mkObj [("name",k),("payload",toJson (ps.map patternJson))])]
+  | .tuple ps => Json.mkObj [("tuple",Json.mkObj [("items",toJson (ps.map patternJson))])]
+
+instance : ToJson Pattern := ⟨patternJson⟩
+instance : BEq Pattern := ⟨fun a b => patternJson a == patternJson b⟩
+
+private def readPat : Nat → Json → Except String Pattern
+  | 0, _ => throw "pattern nesting"
+  | fuel+1, j => do
+    if j == toJson "any" then return .any
+    if let .ok obj := j.getObjVal? "bind" then return .bind (← obj.getObjValAs? String "slot")
+    if let .ok obj := j.getObjVal? "literal" then return .literal (← obj.getObjVal? "value")
+    if let .ok obj := j.getObjVal? "tuple" then return .tuple (← (← obj.getObjValAs? (List Json) "items").mapM (readPat fuel))
+    let obj ← j.getObjVal? "tag"
+    return .tag (← obj.getObjValAs? String "name") (← (← obj.getObjValAs? (List Json) "payload").mapM (readPat fuel))
+
+instance : FromJson Pattern := ⟨fun j => readPat (j.compress.length+1) j⟩
+inductive Op where
+  | lit (v : Json) | local (slot : String) | localPos (slot : String)
+  | field (name : String) | index | component (id : Id) | resource (id : Id) | inside
+  | load | store | insert | construct (form : String) (names : List String)
+  | binary (name : String) | convert | lift | arguments (plan : Plan) | apply (plan : Plan)
+  | branch | matchOn (patterns : List Pattern) | miss | loop | block
+  | bind (slot : Slot) | alias (slot : Slot) | ret | brk (depth : Nat) | cont (depth : Nat)
+  | yield | emit | events (eventType : Id) | inputs | constant (id : Id) | registryGet (id : Id)
+  | start (plan : Plan) | schedule (plan : Plan)
+  | spawn | destroy | install (id : Id) | remove (id : Id) | query (required : List Id) | advance
+  | register (registry : Id) (key : String) | withScope (onExit : List Exit)
+  | deferScope (onExit : List Exit) | mark (label : String) | next (replace : List String)
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Source where
+  pkg : String
+  file : String
+  line : Nat
+  column : Nat
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Edge where
+  child : String
+  use : Use := .read
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+structure Node where
+  key : String
+  op : Op
+  ty : Ty
+  access : Access := .value
+  edges : List Edge := []
+  site : Source
+  tick : Option Tick := none
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Body where
+  nodes : List Node
+  root : String
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Initial where
+  value : Json
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Member where
+  name : String
+  ty : Ty
+  initial : Option Initial := none
+  fallback : Option String := none
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Decl where
+  id : Id
+  kind : Kind
+  generics : List String := []
+  api : Interface := {}
+  members : List Member := []
+  initial : Option Initial := none
+  body : Option Body := none
+  effects : Effects := {}
+  stage : Option Id := none
+  after : List Id := []
+  nosuspend : Bool := false
+  deriving BEq, ToJson, FromJson, Inhabited
+inductive Usage where
+  | call | wrap (downstreamCounts : List Nat) | fields | construct | copy | compare | cases | wildcard
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Import where
+  target : Id
+  kind : Kind
+  anchor : Option String := none
+  api : Interface := {}
+  members : List Member := []
+  uses : List Usage := []
+  domain : Domain
+  allowed : Effects
+  deriving BEq, ToJson, FromJson, Inhabited
+inductive Advice where
+  | around | before | after | replace | map | add (n : Int) | scale (n : Int)
+  | atLeast (n : Int) | atMost (n : Int) | extraCase (pattern : Pattern)
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Patch where
+  id : Id
+  target : Anchor
+  api : Interface
+  advice : Advice
+  body : Option Body := none
+  after : List Id := []
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Extension where
+  target : Id
+  members : List Member
+  deriving BEq, ToJson, FromJson, Inhabited
+structure Artifact where
+  format : Nat
+  base : String
+  pkg : String
+  domain : Domain
+  imports : List Import := []
+  decls : List Decl := []
+  extensions : List Extension := []
+  patches : List Patch := []
+  deriving BEq, ToJson, FromJson, Inhabited
+
+def encode (a : Artifact) := (toJson a).compress
+def decode (s : String) : Except String Artifact := Json.parse s >>= fromJson?
+
+structure Woven where
+  original : Node
+  layers : List Patch
+  deriving Inhabited
+
+end Faux.Core

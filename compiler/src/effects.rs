@@ -1,0 +1,480 @@
+//! 世界效果沿调用和织入关系传播。位置形参上的写，等传到实参时再判断是否写世界。
+
+use crate::ast::*;
+use crate::check::{Binding, CallPlan, Checked, Source};
+use crate::resolve::{Diagnostic, LocalId, Program, Resolution, SymId, SymKind, Target};
+use crate::types::Ty;
+use crate::walk;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effect {
+    pub reads_world: bool,
+    pub writes_world: bool,
+    pub suspends: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Decl(SymId),
+    Expr(usize, NodeId),
+    Call(usize, NodeId),
+    Defer(usize, NodeId),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Alias {
+    World,
+    Local(LocalId),
+    Place(usize, NodeId),
+    Parameter(Parameter),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Parameter {
+    Routine(LocalId),
+    Call(usize, NodeId, usize),
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Summary {
+    world: Effect,
+    writes: HashSet<Parameter>,
+}
+
+#[derive(Default)]
+struct Fragment {
+    direct: Summary,
+    yield_at: Option<(usize, crate::lexer::Pos)>,
+    edges: Vec<Edge>,
+}
+
+struct Edge {
+    key: Key,
+    /// 调用时把位置形参换成实参；织入时沿用宿主的槽。
+    args: Option<HashMap<Parameter, Alias>>,
+}
+
+impl Summary {
+    fn write(&mut self, location: Alias) {
+        match location {
+            Alias::World => self.world.writes_world = true,
+            Alias::Parameter(param) => { self.writes.insert(param); }
+            Alias::Local(_) | Alias::Place(..) => unreachable!(),
+        }
+    }
+
+    fn inherit(&mut self, other: &Self, edge: &Edge) {
+        self.world.reads_world |= other.world.reads_world;
+        self.world.writes_world |= other.world.writes_world;
+        self.world.suspends |= other.world.suspends;
+        if let Some(args) = &edge.args {
+            for &param in &other.writes {
+                if let Some(&location) = args.get(&param) {
+                    self.write(location);
+                } else if let Key::Call(file, node) = edge.key
+                    && !matches!(param, Parameter::Call(owner, site, _) if owner == file && site == node)
+                {
+                    self.writes.insert(param);
+                }
+            }
+        } else {
+            self.writes.extend(&other.writes);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Part<'src> {
+    Expr(&'src Expr),
+    Block(&'src Block),
+}
+
+impl<'src> Part<'src> {
+    fn walk(self, stmt: &mut dyn FnMut(&'src Stmt), expr: &mut dyn FnMut(&'src Expr)) {
+        match self {
+            Self::Expr(value) => walk::expr(value, stmt, expr),
+            Self::Block(body) => walk::block(body, stmt, expr),
+        }
+    }
+}
+
+struct Analysis<'src> {
+    program: &'src Program,
+    res: &'src Resolution,
+    checked: &'src Checked,
+    expressions: HashMap<(usize, NodeId), &'src Expr>,
+    aliases: HashMap<LocalId, Alias>,
+    parameters: HashSet<LocalId>,
+    captures: HashMap<(usize, NodeId), LocalId>,
+    wrapped_calls: HashSet<(usize, NodeId)>,
+    defaults: HashMap<(SymId, &'src str), (usize, &'src Expr)>,
+    fallbacks: HashMap<SymId, Vec<Key>>,
+}
+
+pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mut Checked, aliases: HashMap<LocalId, Alias>) {
+    let mut analysis = Analysis {
+        program, res, checked, aliases, expressions: HashMap::new(), parameters: HashSet::new(),
+        captures: HashMap::new(), wrapped_calls: HashSet::new(), defaults: HashMap::new(), fallbacks: HashMap::new(),
+    };
+    let mut graph = HashMap::<Key, Fragment>::new();
+    let mut parts = Vec::new();
+    let mut consts = Vec::new();
+    let mut guards = Vec::new();
+    let mut synchronous = Vec::new();
+
+    for (file, (_, ast)) in program.files.iter().enumerate() {
+        for (index, decl) in ast.decls.iter().enumerate() {
+            let sym = || res.decl_syms[&(file, index)];
+            let expr = |expr: &Expr| Key::Expr(file, expr.id);
+            let mut fields_for = |owner, fields: &'src [Field]| {
+                for field in fields {
+                    if let Some(default) = &field.default {
+                        analysis.defaults.insert((owner, field.name.as_str()), (file, default));
+                        parts.push((expr(default), file, Part::Expr(default), None));
+                    }
+                }
+            };
+            match &decl.kind {
+                DeclKind::Routine(routine) => {
+                    if routine.claims.iter().any(|claim| matches!(claim, Claim::NoSuspend))
+                        || (routine.flavor == RoutineKind::System && ast.domain == "view")
+                    {
+                        synchronous.push((Key::Decl(sym()), file, decl.pos, "这个函数或表现域系统"));
+                    }
+                    let node = graph.entry(Key::Decl(sym())).or_default();
+                    for param in &routine.params {
+                        if matches!(param.mode, Mode::Ref | Mode::Inout) {
+                            let local = analysis.binder(file, &param.binder);
+                            analysis.parameters.insert(local);
+                            // 外部函数不直接读写世界；标准库的 push 会写调用者给的位置。
+                            if ast.module == ["std", "core"] && routine.body.is_none() && param.mode == Mode::Inout {
+                                node.direct.write(Alias::Parameter(Parameter::Routine(local)));
+                            }
+                        }
+                        if let Some(default) = &param.default {
+                            parts.push((expr(default), file, Part::Expr(default), None));
+                        }
+                    }
+                    if let Some(body) = &routine.body {
+                        parts.push((Key::Decl(sym()), file, Part::Block(body), None));
+                    }
+                }
+                DeclKind::Const { value, .. } => {
+                    synchronous.push((Key::Decl(sym()), file, value.pos, "常量的初值"));
+                    consts.push((sym(), file, value.pos));
+                    parts.push((Key::Decl(sym()), file, Part::Expr(value), None));
+                }
+                DeclKind::Generate { body, .. } => {
+                    synchronous.push((Key::Decl(sym()), file, decl.pos, "数据阶段的生成器"));
+                    parts.push((Key::Decl(sym()), file, Part::Block(body), None));
+                }
+                DeclKind::Record { fields, .. } => fields_for(sym(), fields),
+                DeclKind::Extend { fields, variants, .. } => {
+                    if let Some(&owner) = res.extends.get(&(file, index)) {
+                        fields_for(owner, fields);
+                        for variant in variants {
+                            if let Some(fallback) = &variant.fallback {
+                                analysis.fallbacks.entry(owner).or_default().push(expr(fallback));
+                                parts.push((expr(fallback), file, Part::Expr(fallback), None));
+                            }
+                        }
+                    }
+                }
+                DeclKind::Patch(patch) => {
+                    let Some(binding) = checked.bindings.iter().find(|binding| binding.patch == sym()) else { continue };
+                    let host = res.symbols[binding.target.0].file;
+                    let key = if let Some(node) = binding.node && !binding.whole && checked.calls.contains_key(&(host, node)) {
+                        analysis.wrapped_calls.insert((host, node));
+                        Key::Call(host, node)
+                    } else {
+                        Key::Decl(binding.target)
+                    };
+                    if let Some(when) = &patch.when {
+                        synchronous.push((expr(when), file, when.pos, "补丁的 `when`"));
+                        guards.push((expr(when), file, when.pos));
+                        graph.entry(key).or_default().edges.push(Edge { key: expr(when), args: None });
+                        parts.push((expr(when), file, Part::Expr(when), None));
+                    }
+                    for advice in &patch.advice {
+                        let part = match advice {
+                            Advice::Around { body, .. } | Advice::Replace { body, .. } | Advice::Before(body)
+                            | Advice::After { body, .. } | Advice::Map { body, .. } | Advice::Case { body, .. } => Part::Block(body),
+                            Advice::Adjust { amount, .. } => Part::Expr(amount),
+                        };
+                        parts.push((key, file, part, Some(binding)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut defer_parts = Vec::new();
+    for &(_, file, part, binding) in &parts {
+        part.walk(&mut |stmt| {
+            if let StmtKind::Defer(body) = &stmt.kind {
+                let key = Key::Defer(file, stmt.id);
+                synchronous.push((key, file, stmt.pos, "`defer` 块"));
+                defer_parts.push((key, file, Part::Block(body), binding));
+            }
+        }, &mut |_| {});
+        part.walk(&mut |_| {}, &mut |expr| {
+            analysis.expressions.insert((file, expr.id), expr);
+            if let (Some(binding), Some(Target::Host(name))) = (binding, res.refs.get(&(file, expr.id)))
+                && let Some((_, local)) = binding.captures.iter().rev().find(|(capture, _)| capture == name)
+            {
+                analysis.captures.insert((file, expr.id), *local);
+            }
+        });
+    }
+    parts.extend(defer_parts);
+    for binding in &checked.bindings {
+        analysis.bind_patch(binding);
+    }
+    for &(file, node) in &analysis.wrapped_calls {
+        let plan = &checked.calls[&(file, node)];
+        let (owner, DeclKind::Routine(routine)) = analysis.declaration(plan.target) else { unreachable!() };
+        let args = routine.params.iter().enumerate().map(|(index, param)| {
+            (analysis.parameter(owner, param), Alias::Parameter(Parameter::Call(file, node, index)))
+        }).collect();
+        graph.entry(Key::Call(file, node)).or_default().edges.push(Edge { key: Key::Decl(plan.target), args: Some(args) });
+    }
+    for (key, file, part, binding) in parts {
+        let fragment = graph.entry(key).or_default();
+        part.walk(&mut |stmt| match &stmt.kind {
+            StmtKind::Assign { place, .. } => {
+                if let Some(location) = analysis.place(file, place) { fragment.direct.write(location); }
+            }
+            StmtKind::Start(_) | StmtKind::Emit(_) => fragment.direct.world.writes_world = true,
+            StmtKind::Yield { .. } => {
+                fragment.direct.world.suspends = true;
+                fragment.yield_at = Some((file, stmt.pos));
+            }
+            _ => {}
+        }, &mut |_| {});
+        part.walk(&mut |_| {}, &mut |expr| analysis.expression(fragment, file, expr, binding));
+    }
+
+    let mut summaries: HashMap<_, _> = graph.iter().map(|(&key, part)| (key, part.direct.clone())).collect();
+    loop {
+        let mut changed = false;
+        for (&key, fragment) in &graph {
+            let mut summary = fragment.direct.clone();
+            for edge in &fragment.edges {
+                summary.inherit(&summaries[&edge.key], edge);
+            }
+            let prior = summaries.get_mut(&key).unwrap();
+            changed |= *prior != summary;
+            *prior = summary;
+        }
+        if !changed { break; }
+    }
+    let mut suspension_diagnostics = vec![];
+    for (key, file, pos, context) in synchronous {
+        if !summaries[&key].world.suspends { continue; }
+        let mut pending = std::collections::VecDeque::from([(key, vec![])]);
+        let mut seen = HashSet::new();
+        while let Some((key, mut path)) = pending.pop_front() {
+            if !seen.insert(key) { continue; }
+            match key {
+                Key::Decl(id) => {
+                    let sym = &res.symbols[id.0];
+                    path.push(format!("{}.{}", sym.module, sym.name));
+                }
+                Key::Expr(file, node) | Key::Call(file, node) => {
+                    let at = analysis.expressions[&(file, node)].pos;
+                    path.push(format!("{}:{}:{}", program.files[file].0, at.line, at.col));
+                }
+                Key::Defer(..) => path.push("defer".into()),
+            }
+            let part = &graph[&key];
+            if let Some((owner, at)) = part.yield_at {
+                path.push(format!("yield（{}:{}:{}）", program.files[owner].0, at.line, at.col));
+                suspension_diagnostics.push(Diagnostic { file, pos, message: format!("{context}不能让出：{}", path.join(" → ")) });
+                break;
+            }
+            pending.extend(part.edges.iter().filter(|edge| summaries[&edge.key].world.suspends)
+                .map(|edge| (edge.key, path.clone())));
+        }
+    }
+    checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
+        .map(|(index, _)| (SymId(index), summaries[&Key::Decl(SymId(index))].world)).collect();
+    checked.diagnostics.extend(suspension_diagnostics);
+    for (key, file, pos) in guards {
+        if summaries[&key].world.writes_world {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "补丁的 `when` 不能改世界".into() });
+        }
+    }
+    for (id, file, pos) in consts {
+        let effect = summaries[&Key::Decl(id)].world;
+        if effect.reads_world || effect.writes_world {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "常量的初值不能读写世界".into() });
+        }
+    }
+}
+
+impl<'src> Analysis<'src> {
+    fn declaration(&self, id: SymId) -> (usize, &'src DeclKind) {
+        let symbol = &self.res.symbols[id.0];
+        (symbol.file, &self.program.files[symbol.file].1.decls[symbol.decl].kind)
+    }
+
+    fn binder(&self, file: usize, binder: &Binder) -> LocalId {
+        self.res.binders[&(file, binder.id)]
+    }
+
+    fn parameter(&self, file: usize, param: &Param) -> Parameter {
+        Parameter::Routine(self.binder(file, &param.binder))
+    }
+
+    fn local(&self, local: LocalId) -> Option<Alias> {
+        match self.aliases.get(&local) {
+            Some(Alias::Place(file, node)) => self.place(*file, self.expressions[&(*file, *node)]),
+            Some(Alias::World) => Some(Alias::World),
+            Some(Alias::Local(source)) => self.local(*source),
+            Some(param @ Alias::Parameter(_)) => Some(*param),
+            None => self.parameters.contains(&local).then_some(Alias::Parameter(Parameter::Routine(local))),
+        }
+    }
+
+    fn place(&self, file: usize, expr: &Expr) -> Option<Alias> {
+        match self.res.refs.get(&(file, expr.id)) {
+            Some(Target::Local(local)) => return self.local(*local),
+            Some(Target::Host(_)) => return self.captures.get(&(file, expr.id)).and_then(|local| self.local(*local)),
+            _ => {}
+        }
+        match &expr.kind {
+            ExprKind::Field { base, .. } if self.world(file, base) => Some(Alias::World),
+            ExprKind::Index { base, .. } if self.entity(file, base) => Some(Alias::World),
+            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) | ExprKind::Try(base)
+            | ExprKind::Labeled { inner: base, .. } | ExprKind::Unary { op: UnOp::Place, operand: base } => self.place(file, base),
+            _ => None,
+        }
+    }
+
+    fn entity(&self, file: usize, expr: &Expr) -> bool {
+        self.checked.types.get(&(file, expr.id)) == Some(&Ty::Entity)
+    }
+
+    fn world(&self, file: usize, expr: &Expr) -> bool {
+        matches!(&expr.kind, ExprKind::Name(name) if name == "world") && self.res.refs.get(&(file, expr.id)) == Some(&Target::Intrinsic)
+    }
+
+    fn call_expr(&self, binding: &Binding) -> Option<(usize, &'src Expr, &'src CallPlan)> {
+        let file = self.res.symbols[binding.target.0].file;
+        let id = binding.node?;
+        if binding.whole { return None; }
+        let plan = self.checked.calls.get(&(file, id))?;
+        Some((file, self.expressions[&(file, id)], plan))
+    }
+
+    fn bind_patch(&mut self, binding: &Binding) {
+        let (file, DeclKind::Patch(patch)) = self.declaration(binding.patch) else { unreachable!() };
+        for advice in &patch.advice {
+            let (Advice::Around { params, .. } | Advice::Replace { params, .. }) = advice else { continue };
+            if let Some((host_file, call, plan)) = self.call_expr(binding) {
+                for (index, (param, slot)) in params.iter().zip(&plan.slots).enumerate() {
+                    if matches!(slot.mode, Mode::Ref | Mode::Inout) {
+                        let origin = Alias::Parameter(Parameter::Call(host_file, call.id, index));
+                        self.aliases.insert(self.binder(file, param), origin);
+                    }
+                }
+            } else if binding.node.is_none() {
+                let (host_file, decl) = self.declaration(binding.target);
+                if let DeclKind::Routine(routine) = decl {
+                    for (param, host) in params.iter().zip(&routine.params) {
+                        if matches!(host.mode, Mode::Ref | Mode::Inout) {
+                            self.aliases.insert(self.binder(file, param), Alias::Local(self.binder(host_file, &host.binder)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>) {
+        if matches!(self.place(file, expr), Some(Alias::World)) {
+            part.direct.world.reads_world = true;
+        }
+        let target = self.res.refs.get(&(file, expr.id));
+        if let Some(Target::Sym(id)) = target && self.res.symbols[id.0].kind == SymKind::Const {
+            part.edges.push(Edge { key: Key::Decl(*id), args: None });
+        }
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                let key = (file, expr.id);
+                if let Some(plan) = self.checked.calls.get(&key) {
+                    let (owner, DeclKind::Routine(routine)) = self.declaration(plan.target) else { unreachable!() };
+                    let positions = routine.params.iter().zip(&plan.slots).filter_map(|(param, slot)| {
+                        let arg = argument(expr, slot.from)?;
+                        self.place(file, arg).map(|place| (self.parameter(owner, param), place))
+                    }).collect::<HashMap<_, _>>();
+                    for (param, slot) in routine.params.iter().zip(&plan.slots) {
+                        if slot.from == Source::Default {
+                            let default = param.default.as_ref().unwrap();
+                            part.edges.push(Edge { key: Key::Expr(owner, default.id), args: Some(positions.clone()) });
+                        }
+                    }
+                    if self.wrapped_calls.contains(&key) {
+                        let positions = routine.params.iter().enumerate().filter_map(|(index, param)| {
+                            positions.get(&self.parameter(owner, param)).map(|&place| (Parameter::Call(file, expr.id, index), place))
+                        }).collect();
+                        part.edges.push(Edge { key: Key::Call(file, expr.id), args: Some(positions) });
+                    } else {
+                        part.edges.push(Edge { key: Key::Decl(plan.target), args: Some(positions) });
+                    }
+                } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {
+                    if !args.is_empty() && let Some(binding) = binding {
+                        if let Some((host, call, _)) = self.call_expr(binding) {
+                            let positions = args.iter().enumerate().filter_map(|(index, arg)| {
+                                self.place(file, &arg.value).map(|place| (Parameter::Call(host, call.id, index), place))
+                            }).collect();
+                            part.edges.push(Edge { key: Key::Call(host, call.id), args: Some(positions) });
+                        } else if binding.node.is_none() {
+                            let (owner, DeclKind::Routine(routine)) = self.declaration(binding.target) else { return };
+                            let positions = routine.params.iter().zip(args).filter_map(|(param, arg)| {
+                                self.place(file, &arg.value).map(|place| (self.parameter(owner, param), place))
+                            }).collect();
+                            part.edges.push(Edge { key: Key::Decl(binding.target), args: Some(positions) });
+                        }
+                    }
+                } else if let ExprKind::Name(name) = &callee.kind && self.res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic) {
+                    part.direct.world.reads_world |= matches!(name.as_str(), "query" | "pairs" | "inputs" | "events");
+                    part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule");
+                } else if let ExprKind::Field { base, name } = &callee.kind {
+                    let entity = self.entity(file, base);
+                    part.direct.world.reads_world |= (entity && name == "has") || (self.world(file, base) && name == "snapshot");
+                    part.direct.world.writes_world |= entity && matches!(name.as_str(), "add" | "remove");
+                }
+            }
+            ExprKind::Record { fields, .. } => {
+                if let Some(Target::Sym(id)) = target {
+                    for (&(owner, name), &(file, default)) in &self.defaults {
+                        if owner == *id && !fields.iter().any(|(field, _)| field == name) {
+                            part.edges.push(Edge { key: Key::Expr(file, default.id), args: None });
+                        }
+                    }
+                }
+            }
+            ExprKind::Match { scrutinee, .. } => {
+                if let Some(Ty::Enum(id)) = self.checked.types.get(&(file, scrutinee.id)) {
+                    part.edges.extend(self.fallbacks.get(id).into_iter().flatten().map(|&key| Edge { key, args: None }));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn argument(call: &Expr, source: Source) -> Option<&Expr> {
+    let ExprKind::Call { callee, args } = &call.kind else { unreachable!() };
+    match source {
+        Source::Receiver => {
+            let ExprKind::Field { base, .. } = &callee.kind else { unreachable!() };
+            Some(base)
+        }
+        Source::Arg(index) => Some(&args[index].value),
+        Source::Default => None,
+    }
+}

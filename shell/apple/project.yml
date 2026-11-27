@@ -1,0 +1,40 @@
+name: TideGarden
+options:
+  deploymentTarget:
+    iOS: '16.0'
+    macOS: '13.0'
+settings:
+  ARCHS: arm64
+  SWIFT_VERSION: '5.0'
+  GENERATE_INFOPLIST_FILE: YES
+  INFOPLIST_KEY_CFBundleDisplayName: 潮庭
+  PRODUCT_BUNDLE_IDENTIFIER: org.faux.tidegarden
+  SWIFT_OBJC_BRIDGING_HEADER: include/Faux.h
+  OTHER_LDFLAGS: -lfaux_apple
+  LIBRARY_SEARCH_PATHS[sdk=macosx*]: $(SRCROOT)/out/lib/aarch64-apple-darwin
+  LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/out/lib/aarch64-apple-ios
+  LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/out/lib/aarch64-apple-ios-sim
+targetTemplates:
+  Game:
+    type: application
+    sources:
+      - App
+      - path: out/Web
+        type: folder
+        buildPhase: resources
+      - path: out/FauxSources
+        type: folder
+        buildPhase: resources
+    scheme: {}
+targets:
+  TideMac:
+    templates: [Game]
+    platform: macOS
+    settings:
+      ENABLE_HARDENED_RUNTIME: YES
+  TidePhone:
+    templates: [Game]
+    platform: iOS
+    settings:
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

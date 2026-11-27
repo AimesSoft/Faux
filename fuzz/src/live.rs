@@ -1,0 +1,92 @@
+use super::{Random, source};
+use faux::{SourceFile, build, run::Session};
+
+fn load(files: &[SourceFile], active: &[usize]) -> Result<Session, String> {
+    let selected = files
+        .iter()
+        .filter(|file| !file.is_mod)
+        .chain(active.iter().map(|index| &files[*index]))
+        .map(|file| source(&file.path, file.text.clone(), file.is_mod))
+        .collect::<Vec<_>>();
+    let built = build(&selected).map_err(|errors| errors.join("\n"))?;
+    Session::new(built.code).map_err(|error| error.message)
+}
+
+pub fn run(seed: u64) -> Result<usize, String> {
+    let mut random = Random(seed);
+    let batch = (0..2 + random.pick(5))
+        .map(|index| format!("let initial{index} = spawn(Item {{ n:{index} }})"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let body = include_str!("live.fx")
+        .replace("OFFSET", &random.pick(12).to_string())
+        .replace("LIMIT", &(6 + random.pick(9)).to_string())
+        .replace("BATCH", &batch);
+    let mut files = vec![source("sample.fx", body, false)];
+    for (name, change) in [
+        ("alpha", "add 1"),
+        ("beta", "scale 2"),
+        ("gamma", "at_most 28"),
+    ] {
+        files.push(source(&format!("{name}.fx"), format!("module {name} : sim\nuse sample.*\npatch effect on adjust at expr #amount {{ {change} }}"), true));
+    }
+    files.push(source("silent.fx", "module silent : sim\nuse sample.*\npatch nop when false on adjust { replace(value) { 900 } }".into(), true));
+    let mut base = vec![
+        load(&files[..1], &[])?,
+        load(&files, &[])?,
+        load(&files, &[4])?,
+    ];
+    let orders = [
+        [1, 2, 3],
+        [1, 3, 2],
+        [2, 1, 3],
+        [2, 3, 1],
+        [3, 1, 2],
+        [3, 2, 1],
+    ];
+    let mut permutations = orders
+        .iter()
+        .map(|order| load(&files, order))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.push(source("layers.fx", include_str!("layers.fx").into(), true));
+    files.push(source("outer.fx", "module outer : sim\nuse sample.*\npatch wrapper on score { around(value) { next(value) + next(value + 1) } }".into(), true));
+    let mut order = [1, 5, 6];
+    for index in (1..order.len()).rev() {
+        order.swap(index, random.pick((index + 1) as u64) as usize);
+    }
+    let mut layered = vec![load(&files, &order)?, load(&files, &order)?];
+    let frames = 40 + random.pick(89) as usize;
+    for frame in 0..=frames {
+        for (label, sessions) in [
+            ("base/empty/false", &mut base),
+            ("order", &mut permutations),
+            ("layered replay", &mut layered),
+        ] {
+            let mut reference = None;
+            for (index, session) in sessions.iter_mut().enumerate() {
+                if frame > 0 && !session.step(vec![]) {
+                    return Err(format!(
+                        "unexpected fault: {label}/{index} frame {frame}: {:?}",
+                        session.snapshot()
+                    ));
+                }
+                let snapshot = session.snapshot();
+                let state = snapshot
+                    .rsplit_once(",\"mods\":[")
+                    .expect("snapshot mod list")
+                    .0
+                    .to_owned();
+                if reference
+                    .as_ref()
+                    .is_some_and(|expected| expected != &state)
+                {
+                    return Err(format!("{label}/{index} frame {frame}"));
+                }
+                if reference.is_none() {
+                    reference = Some(state);
+                }
+            }
+        }
+    }
+    Ok(frames)
+}

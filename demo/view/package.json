@@ -1,0 +1,16 @@
+{
+  "name": "tidegarden-view",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "cargo build --release --lib --target wasm32-unknown-unknown --manifest-path ../../compiler/web/Cargo.toml",
+    "build": "npm run wasm && esbuild src/main.js --bundle --format=iife --loader:.fx=text --loader:.wasm=binary --outfile=dist/view.js --minify",
+    "watch": "esbuild src/main.js --bundle --format=iife --loader:.fx=text --loader:.wasm=binary --outfile=dist/view.js --sourcemap --watch"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

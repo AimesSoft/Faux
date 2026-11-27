@@ -1,0 +1,105 @@
+{
+  "imports": [
+    {
+      "anchor": "$entry",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "f"
+      },
+      "kind": "function",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    }
+  ],
+  "decls": [],
+  "extensions": [],
+  "patches": [
+    {
+      "after": [],
+      "id": {
+        "pkg": "a",
+        "name": "scale"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "f"
+        },
+        "key": "$entry"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "scale": {
+          "n": 2
+        }
+      },
+      "body": null
+    },
+    {
+      "after": [],
+      "id": {
+        "pkg": "a",
+        "name": "atLeast"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "f"
+        },
+        "key": "$entry"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "atLeast": {
+          "n": 4
+        }
+      },
+      "body": null
+    }
+  ],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "a",
+  "domain": "sim"
+}

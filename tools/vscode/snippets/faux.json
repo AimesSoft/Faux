@@ -1,0 +1,155 @@
+{
+  "带条件与排序的锚点补丁": {
+    "prefix": "patch-anchor",
+    "body": ["patch ${1:change} when ${2:true} on ${3:target} at #${4:anchor} {", "\torder after optional ${5:other}", "\tbefore { $0 }", "}"],
+    "description": "按锚点选择，指定条件和执行顺序"
+  },
+  "声明阶段系统": {
+    "prefix": "system",
+    "body": [
+      "system ${1:update} in ${2:logic} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "声明阶段系统"
+  },
+  "声明可挂起任务": {
+    "prefix": "task",
+    "body": [
+      "task ${1:work}() {",
+      "\tyield #${2:pause}",
+      "\t$0",
+      "}"
+    ],
+    "description": "声明可挂起任务"
+  },
+  "扩展字段": {
+    "prefix": "extend",
+    "body": [
+      "extend ${1:Record} { ${2:field}: ${3:i32} = ${4:0} }"
+    ],
+    "description": "扩展字段"
+  },
+  "扩展变体": {
+    "prefix": "extend-case",
+    "body": [
+      "extend ${1:State} { ${2:New} else ${1:State}.${3:Idle} }"
+    ],
+    "description": "扩展变体"
+  },
+  "定义注册表条目": {
+    "prefix": "define",
+    "body": [
+      "define ${1:Items}.${2:key} = ${3:value}"
+    ],
+    "description": "定义注册表条目"
+  },
+  "声明数据生成器": {
+    "prefix": "generate",
+    "body": [
+      "generate ${1:fill} in ${2:content} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "声明数据生成器"
+  },
+  "补丁：around": {
+    "prefix": "patch-around",
+    "body": [
+      "patch ${1:change} on ${2:target} {",
+      "\taround(${3:value}) { next(${3:value}) }",
+      "}"
+    ],
+    "description": "补丁：around"
+  },
+  "补丁：before": {
+    "prefix": "patch-before",
+    "body": [
+      "patch ${1:change} on ${2:target} {",
+      "\tbefore { $0 }",
+      "}"
+    ],
+    "description": "补丁：before"
+  },
+  "补丁：after": {
+    "prefix": "patch-after",
+    "body": [
+      "patch ${1:change} on ${2:target} {",
+      "\tafter(${3:result}) { $0 }",
+      "}"
+    ],
+    "description": "补丁：after"
+  },
+  "补丁：map": {
+    "prefix": "patch-map",
+    "body": [
+      "patch ${1:change} on ${2:target} at expr #${3:anchor} {",
+      "\tmap(${4:value}) { ${4:value} }",
+      "}"
+    ],
+    "description": "补丁：map"
+  },
+  "补丁：replace": {
+    "prefix": "patch-replace",
+    "body": [
+      "patch ${1:change} on ${2:target} at call ${3:callee}[${4:1}] {",
+      "\treplace(${5:value}) { ${5:value} }",
+      "}"
+    ],
+    "description": "补丁：replace"
+  },
+  "补丁：case": {
+    "prefix": "patch-case",
+    "body": [
+      "patch ${1:change} on ${2:target} at match ${3:State} {",
+      "\tcase ${3:State}.${4:Idle} { $0 }",
+      "}"
+    ],
+    "description": "补丁：case"
+  },
+  "补丁：init": {
+    "prefix": "patch-init",
+    "body": [
+      "patch ${1:change} on ${2:target} at init ${3:local} {",
+      "\tmap(${4:value}) { ${4:value} }",
+      "}"
+    ],
+    "description": "补丁：init"
+  },
+  "补丁：add": {
+    "prefix": "patch-add",
+    "body": [
+      "patch ${1:change} on ${2:target} at expr #${3:anchor} {",
+      "\tadd ${4:1}",
+      "}"
+    ],
+    "description": "补丁：add"
+  },
+  "补丁：scale": {
+    "prefix": "patch-scale",
+    "body": [
+      "patch ${1:change} on ${2:target} at expr #${3:anchor} {",
+      "\tscale ${4:1}",
+      "}"
+    ],
+    "description": "补丁：scale"
+  },
+  "补丁：at_least": {
+    "prefix": "patch-at_least",
+    "body": [
+      "patch ${1:change} on ${2:target} at expr #${3:anchor} {",
+      "\tat_least ${4:1}",
+      "}"
+    ],
+    "description": "补丁：at_least"
+  },
+  "补丁：at_most": {
+    "prefix": "patch-at_most",
+    "body": [
+      "patch ${1:change} on ${2:target} at expr #${3:anchor} {",
+      "\tat_most ${4:1}",
+      "}"
+    ],
+    "description": "补丁：at_most"
+  }
+}
