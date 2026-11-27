@@ -232,52 +232,64 @@ pub unsafe extern "C" fn n3_v1_assign(
 pub unsafe extern "C" fn n3_v1_snapshot_free(value: *mut Packed) {
     drop(unsafe { Box::from_raw(value) })
 }
-impl Command {
-    fn apply<S: Storage>(self, world: &mut World<S>) -> Result<Bytes> {
-        use Command::*;
-        Ok(match self {
-            Layout(layout) => Bytes::json(&layout.compile()),
-            Field(kind, id) => Bytes::json(&world.field_access(kind, id)),
-            Declare(kind, decl) => {
-                world.declare(kind, &decl);
-                Bytes::json(&())
-            }
-            Spawn => Bytes::json(&world.spawn()),
-            Destroy(born) => Bytes::json(&world.destroy(born)?),
-            Local(act, id, val) => Bytes::json(&world.local(act, id, &val)),
-            Resource(id, val) => Bytes::json(&world.resource(id, &val)),
-            Leave(act) => {
-                world.leave(act);
-                Bytes::json(&())
-            }
-            Install(born, id, val) => Bytes::json(&world.install(born, id, &val)?),
-            Component(born, id) => Bytes::json(&world.component(born, id)?),
-            Detach(born, id) => Bytes::json(&world.detach(born, id)?),
-            Place(root) => Bytes::json(&world.place(root)?),
-            Project(place, step) => Bytes::json(&world.project(&place, step)?),
-            Read(place) => Bytes::json(&world.read(&place)?),
-            TryRead(place) => Bytes::json(&world.try_read(&place)),
-            Edit(place, edit) => Bytes::json(&world.edit(&place, &edit)?),
-            Overlap(left, right) => Bytes::json(&left.overlaps(&right)),
-            Open(query) => Bytes::json(&world.open(&query)),
-            Row(mut cursor) => {
-                let row = world.row(&mut cursor);
-                Bytes::json(&(row, cursor))
-            }
-            Enqueue(segment, packet) => Bytes::json(&world.enqueue(segment, packet)),
-            Publish(segment) => {
-                world.publish(segment);
-                Bytes::json(&())
-            }
-            Take(id) => Bytes::json(&world.take(id)),
-            Events(seg, id) => Bytes::json(&world.events(seg, id).collect::<Vec<_>>()),
-            Resume(id, session, schemas) => Bytes::json(&world.resume(id, &session, &schemas)?),
-            Random => Bytes::json(&world.random()),
-            Input => Bytes::json(&world.next_input()),
-            Counts => Bytes::json(&world.counts()),
-        })
-    }
+trait Commands {
+    fn apply(&mut self, command: Command) -> Result<Bytes>;
 }
+macro_rules! commands {
+    ($world:ty) => {
+        impl Commands for $world {
+            fn apply(&mut self, command: Command) -> Result<Bytes> {
+                let world = self;
+                use Command::*;
+                Ok(match command {
+                    Layout(layout) => Bytes::json(&layout.compile()),
+                    Field(kind, id) => Bytes::json(&world.field_access(kind, id)),
+                    Declare(kind, decl) => {
+                        world.declare(kind, &decl);
+                        Bytes::json(&())
+                    }
+                    Spawn => Bytes::json(&world.spawn()),
+                    Destroy(born) => Bytes::json(&world.destroy(born)?),
+                    Local(act, id, val) => Bytes::json(&world.local(act, id, &val)),
+                    Resource(id, val) => Bytes::json(&world.resource(id, &val)),
+                    Leave(act) => {
+                        world.leave(act);
+                        Bytes::json(&())
+                    }
+                    Install(born, id, val) => Bytes::json(&world.install(born, id, &val)?),
+                    Component(born, id) => Bytes::json(&world.component(born, id)?),
+                    Detach(born, id) => Bytes::json(&world.detach(born, id)?),
+                    Place(root) => Bytes::json(&world.place(root)?),
+                    Project(place, step) => Bytes::json(&world.project(&place, step)?),
+                    Read(place) => Bytes::json(&world.read(&place)?),
+                    TryRead(place) => Bytes::json(&world.try_read(&place)),
+                    Edit(place, edit) => Bytes::json(&world.edit(&place, &edit)?),
+                    Overlap(left, right) => Bytes::json(&left.overlaps(&right)),
+                    Open(query) => Bytes::json(&world.open(&query)),
+                    Row(mut cursor) => {
+                        let row = world.row(&mut cursor);
+                        Bytes::json(&(row, cursor))
+                    }
+                    Enqueue(segment, packet) => Bytes::json(&world.enqueue(segment, packet)),
+                    Publish(segment) => {
+                        world.publish(segment);
+                        Bytes::json(&())
+                    }
+                    Take(id) => Bytes::json(&world.take(id)),
+                    Events(seg, id) => Bytes::json(&world.events(seg, id).collect::<Vec<_>>()),
+                    Resume(id, session, schemas) => {
+                        Bytes::json(&world.resume(id, &session, &schemas)?)
+                    }
+                    Random => Bytes::json(&world.random()),
+                    Input => Bytes::json(&world.next_input()),
+                    Counts => Bytes::json(&world.counts()),
+                })
+            }
+        }
+    };
+}
+commands!(Fast);
+commands!(Oracle);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n3_v1_command(
     world: *mut Fast,
@@ -287,17 +299,12 @@ pub unsafe extern "C" fn n3_v1_command(
 ) -> u32 {
     unsafe { command(&mut *world, data, len, out) }
 }
-unsafe fn command<S: Storage>(
-    world: &mut World<S>,
-    data: *const u8,
-    len: usize,
-    out: *mut Bytes,
-) -> u32 {
+unsafe fn command(world: &mut impl Commands, data: *const u8, len: usize, out: *mut Bytes) -> u32 {
     let command: Command = match unsafe { decode(data, len) } {
         Ok(command) => command,
         Err(err) => return err,
     };
-    match command.apply(world) {
+    match world.apply(command) {
         Ok(result) => {
             unsafe { out.write(result) };
             0
@@ -306,24 +313,24 @@ unsafe fn command<S: Storage>(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn n3_v1_reference_new() -> *mut Reference {
+pub extern "C" fn n3_v1_reference_new() -> *mut Oracle {
     Box::into_raw(Box::default())
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn n3_v1_reference_free(world: *mut Reference) {
+pub unsafe extern "C" fn n3_v1_reference_free(world: *mut Oracle) {
     drop(unsafe { Box::from_raw(world) })
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn n3_v1_reference_begin(world: *mut Reference) {
+pub unsafe extern "C" fn n3_v1_reference_begin(world: *mut Oracle) {
     unsafe { &mut *world }.begin()
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn n3_v1_reference_finish(world: *mut Reference, rollback: u32) {
+pub unsafe extern "C" fn n3_v1_reference_finish(world: *mut Oracle, rollback: u32) {
     unsafe { &mut *world }.finish(rollback != 0)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn n3_v1_reference_command(
-    world: *mut Reference,
+    world: *mut Oracle,
     data: *const u8,
     len: usize,
     out: *mut Bytes,

@@ -1,8 +1,10 @@
+mod support;
 use faux_runtime::*;
 use serde_json::{Value as Json, json};
+use support::TestWorld;
 
-fn setup<S: Storage>() -> (World<S>, Place, Cursor, Serial) {
-    let mut world = World::default();
+fn setup<S: TestWorld>() -> (S, Place, Cursor, Serial) {
+    let mut world = S::default();
     for kind in [Kind::Component(1), Kind::Component(2), Kind::Local(1)] {
         world.declare(
             kind,
@@ -35,7 +37,7 @@ fn setup<S: Storage>() -> (World<S>, Place, Cursor, Serial) {
     world.finish(false);
     (world, place, cursor, id)
 }
-fn inspect<S: Storage>(world: &mut World<S>, place: &Place, cursor: &Cursor) -> Json {
+fn inspect<S: TestWorld>(world: &mut S, place: &Place, cursor: &Cursor) -> Json {
     let all = world.open(&Query::default());
     let mut all = all;
     let mut live = vec![];
@@ -69,8 +71,8 @@ fn inspect<S: Storage>(world: &mut World<S>, place: &Place, cursor: &Cursor) -> 
         world.events(8, 1).collect::<Vec<_>>()
     ])
 }
-fn perform<S: Storage>(
-    world: &mut World<S>,
+fn perform<S: TestWorld>(
+    world: &mut S,
     place: &Place,
     cursor: &mut Cursor,
     task: Serial,
@@ -110,7 +112,7 @@ fn perform<S: Storage>(
         _ => unreachable!(),
     })
 }
-fn run<S: Storage>(cut: usize) -> Vec<Json> {
+fn run<S: TestWorld>(cut: usize) -> Vec<Json> {
     let (mut world, place, cursor, task) = setup::<S>();
     let start = inspect(&mut world, &place, &cursor);
     let mut prefix = vec![];
@@ -145,16 +147,16 @@ fn run<S: Storage>(cut: usize) -> Vec<Json> {
 }
 #[test]
 fn cut_world_at_every_operation() {
-    let expected = run::<Simple>(0);
+    let expected = run::<Oracle>(0);
     for cut in 0..=16 {
-        assert_eq!(run::<Simple>(cut), expected);
-        assert_eq!(run::<Packed>(cut), expected);
+        assert_eq!(run::<Oracle>(cut), expected);
+        assert_eq!(run::<Fast>(cut), expected);
     }
 }
 
 #[test]
 fn frozen_candidate_oracle() {
-    let (mut world, _, _, _) = setup::<Packed>();
+    let (mut world, _, _, _) = setup::<Fast>();
     let mut model = std::collections::BTreeMap::from([(1, (Some(1u64), false))]);
     let mut serial = 1;
     let mut seed = 222u64;

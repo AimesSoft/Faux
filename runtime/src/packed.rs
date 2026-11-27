@@ -1,6 +1,7 @@
 use super::*;
 use Fault::InvalidLocation;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
+use smallvec::{SmallVec, smallvec};
 
 #[derive(Clone)]
 pub struct Packed {
@@ -9,7 +10,7 @@ pub struct Packed {
 }
 #[derive(Clone, Default)]
 struct Grid {
-    words: Vec<u64>,
+    words: SmallVec<[u64; 2]>,
     heaps: BTreeMap<usize, Rc<Heap>>,
     epochs: BTreeMap<usize, Serial>,
 }
@@ -20,16 +21,40 @@ struct Entry {
 }
 #[derive(Clone, Default)]
 struct Table {
-    index: HashMap<Key, usize>,
+    index: FxHashMap<IndexKey, usize>,
     slots: Vec<Option<Entry>>,
     free: Vec<usize>,
 }
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum IndexKey {
+    Int(i32),
+    Number(u64),
+    Bytes(Rc<[u8]>),
+}
+impl IndexKey {
+    fn of(key: &Key) -> Self {
+        match key {
+            Key::Int(value) => Self::Int(*value),
+            Key::Bytes(bytes) if bytes.len() == 8 => {
+                Self::Number(u64::from_be_bytes(bytes.as_ref().try_into().unwrap()))
+            }
+            Key::Bytes(bytes) => Self::Bytes(bytes.clone()),
+        }
+    }
+    fn key(&self) -> Key {
+        match self {
+            Self::Int(value) => Key::Int(*value),
+            Self::Number(value) => Key::unsigned(*value),
+            Self::Bytes(bytes) => Key::Bytes(bytes.clone()),
+        }
+    }
+}
 impl Table {
     fn get(&self, key: &Key) -> Option<&Entry> {
-        self.slots[*self.index.get(key)?].as_ref()
+        self.slots[*self.index.get(&IndexKey::of(key))?].as_ref()
     }
     fn get_mut(&mut self, key: &Key) -> Option<&mut Entry> {
-        self.slots[*self.index.get(key)?].as_mut()
+        self.slots[*self.index.get(&IndexKey::of(key))?].as_mut()
     }
     fn add(&mut self, key: Key, entry: Entry) {
         let slot = if let Some(slot) = self.free.pop() {
@@ -39,10 +64,10 @@ impl Table {
             self.slots.push(Some(entry));
             self.slots.len() - 1
         };
-        self.index.insert(key, slot);
+        self.index.insert(IndexKey::of(&key), slot);
     }
     fn remove(&mut self, key: &Key) -> Option<Entry> {
-        let slot = self.index.remove(key)?;
+        let slot = self.index.remove(&IndexKey::of(key))?;
         self.free.push(slot);
         self.slots[slot].take()
     }
@@ -65,7 +90,7 @@ impl Grid {
     fn copy_range(&self, at: usize, len: usize) -> Self {
         let range = at..at + len;
         Self {
-            words: self.words[range.clone()].to_vec(),
+            words: SmallVec::from_slice(&self.words[range.clone()]),
             heaps: self
                 .heaps
                 .range(range.clone())
@@ -238,8 +263,10 @@ impl Grid {
                 Heap::Map(table) => Value::Map(
                     table
                         .index
-                        .keys()
-                        .map(|key| (key.clone(), table.get(key).unwrap().item.value()))
+                        .iter()
+                        .map(|(key, slot)| {
+                            (key.key(), table.slots[*slot].as_ref().unwrap().item.value())
+                        })
                         .collect(),
                 ),
                 Heap::Set(keys) => Value::Set(keys.clone()),
@@ -529,6 +556,85 @@ impl Grid {
     }
 }
 impl Packed {
+    fn collection(&self, path: &[(Step, Witness)]) -> Result<(&Heap, &AbiShape)> {
+        let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
+        match &*grid.heaps[&at] {
+            Heap::Large(inner) => inner.collection(&[]),
+            heap => Ok((heap, shape)),
+        }
+    }
+    pub fn text(&self, path: &[(Step, Witness)]) -> Result<&str> {
+        let (Heap::Text(text), _) = self.collection(path)? else {
+            unreachable!()
+        };
+        Ok(text)
+    }
+    pub fn collection_len(&self, path: &[(Step, Witness)]) -> Result<i32> {
+        let count = match self.collection(path)?.0 {
+            Heap::Array(items) => items.len(),
+            Heap::Words(_, stamps) => stamps.len(),
+            Heap::Map(table) => table.index.len(),
+            Heap::Set(keys) => keys.len(),
+            _ => unreachable!(),
+        };
+        Ok(count.try_into().expect("集合长度超过 i32"))
+    }
+    pub fn has_key(&self, path: &[(Step, Witness)], key: &Key) -> Result<bool> {
+        Ok(match self.collection(path)?.0 {
+            Heap::Map(table) => table.index.contains_key(&IndexKey::of(key)),
+            Heap::Set(keys) => keys.contains(key),
+            _ => unreachable!(),
+        })
+    }
+    pub fn array_first(&self, path: &[(Step, Witness)]) -> Result<Option<Value>> {
+        Ok(match self.collection(path)?.0 {
+            Heap::Array(items) => items.first().map(|entry| entry.item.value()),
+            Heap::Words(grid, _) => grid.words.first().copied().map(Value::Word),
+            _ => unreachable!(),
+        })
+    }
+    pub fn array_contains(&self, path: &[(Step, Witness)], needle: &Value) -> Result<bool> {
+        let (heap, shape) = self.collection(path)?;
+        let Plan::Array(elem) = &shape.plan else {
+            unreachable!()
+        };
+        Ok(match heap {
+            Heap::Array(items) => items
+                .iter()
+                .any(|entry| equal_value(elem, &entry.item.value(), needle)),
+            Heap::Words(grid, _) => grid
+                .words
+                .iter()
+                .any(|word| equal_value(elem, &Value::Word(*word), needle)),
+            _ => unreachable!(),
+        })
+    }
+    pub fn array_push(
+        &mut self,
+        path: &[(Step, Witness)],
+        value: Value,
+        clock: &mut Serial,
+    ) -> Result<()> {
+        let end = self.collection_len(path)?;
+        self.edit(path, &Edit::Insert(end, value), clock)?;
+        Ok(())
+    }
+    pub fn array_pop(
+        &mut self,
+        path: &[(Step, Witness)],
+        clock: &mut Serial,
+    ) -> Result<Option<Value>> {
+        let last = match self.collection(path)?.0 {
+            Heap::Array(items) => items.last().map(|entry| entry.item.value()),
+            Heap::Words(grid, _) => grid.words.last().copied().map(Value::Word),
+            _ => unreachable!(),
+        };
+        if last.is_some() {
+            let end = self.collection_len(path)? - 1;
+            self.edit(path, &Edit::Erase(end), clock)?;
+        }
+        Ok(last)
+    }
     pub(crate) fn slice(&self, at: usize, shape: &Rc<AbiShape>) -> Self {
         Self {
             shape: shape.clone(),
@@ -605,20 +711,11 @@ impl Packed {
         self.grid.value(0, &self.shape)
     }
     pub fn semantic_eq(&self, other: &Self) -> bool {
-        match self.shape.scalar {
-            Some(Scalar::F32) => {
-                f32::from_bits(self.word(0) as u32) == f32::from_bits(other.word(0) as u32)
-            }
-            Some(Scalar::F64) => f64::from_bits(self.word(0)) == f64::from_bits(other.word(0)),
-            _ => self.value() == other.value(),
-        }
+        equal_value(&self.shape, &self.value(), &other.value())
     }
     pub fn semantic_hash(&self) -> u64 {
-        let value = match self.shape.scalar {
-            Some(Scalar::F32) if f32::from_bits(self.word(0) as u32) == 0.0 => Value::Word(0),
-            Some(Scalar::F64) if f64::from_bits(self.word(0)) == 0.0 => Value::Word(0),
-            _ => self.value(),
-        };
+        let mut value = self.value();
+        normalize(&self.shape, &mut value);
         serde_json::to_vec(&value)
             .unwrap()
             .into_iter()
@@ -638,12 +735,32 @@ impl Packed {
         let Heap::Map(table) = &*self.grid.heaps[&0] else {
             unreachable!()
         };
-        Ok(table.get(&key.into()).ok_or(InvalidLocation)?.item.word(0))
+        let slot = table
+            .index
+            .get(&IndexKey::Int(key))
+            .ok_or(InvalidLocation)?;
+        Ok(table.slots[*slot].as_ref().unwrap().item.word(0))
+    }
+    pub fn map_number(&self, key: u64) -> Result<u64> {
+        let Heap::Map(table) = &*self.grid.heaps[&0] else {
+            unreachable!()
+        };
+        let slot = table
+            .index
+            .get(&IndexKey::Number(key))
+            .ok_or(InvalidLocation)?;
+        Ok(table.slots[*slot].as_ref().unwrap().item.word(0))
     }
     pub fn ordered_keys(&self) -> Vec<Key> {
+        if let Plan::Large(_) = self.shape.plan {
+            let Heap::Large(inner) = &*self.grid.heaps[&0] else {
+                unreachable!()
+            };
+            return inner.ordered_keys();
+        }
         match (&self.shape.plan, &*self.grid.heaps[&0]) {
             (Plan::Map(_, true), Heap::Map(table)) => {
-                let mut keys: Vec<_> = table.index.keys().cloned().collect();
+                let mut keys: Vec<_> = table.index.keys().map(IndexKey::key).collect();
                 keys.sort_unstable();
                 keys
             }
@@ -652,11 +769,51 @@ impl Packed {
         }
     }
 }
+fn normalize(shape: &AbiShape, value: &mut Value) -> bool {
+    match (&shape.plan, value) {
+        (Plan::Large(inner), value) => normalize(inner, value),
+        (Plan::Word, Value::Word(bits)) => match shape.scalar {
+            Some(Scalar::F32) => {
+                let value = f32::from_bits(*bits as u32);
+                if value == 0.0 {
+                    *bits = 0
+                }
+                !value.is_nan()
+            }
+            Some(Scalar::F64) => {
+                let value = f64::from_bits(*bits);
+                if value == 0.0 {
+                    *bits = 0
+                }
+                !value.is_nan()
+            }
+            _ => true,
+        },
+        (Plan::Fields(fields), Value::Record(items)) => {
+            items.iter_mut().fold(true, |valid, (id, item)| {
+                normalize(&fields[id].1, item) & valid
+            })
+        }
+        (Plan::Arms(arms), Value::Case(tag, item)) => normalize(&arms[tag], item),
+        (Plan::Array(elem), Value::Array(items)) => items
+            .iter_mut()
+            .fold(true, |valid, item| normalize(elem, item) & valid),
+        (Plan::Map(elem, _), Value::Map(items)) => items
+            .values_mut()
+            .fold(true, |valid, item| normalize(elem, item) & valid),
+        _ => true,
+    }
+}
+fn equal_value(shape: &AbiShape, left: &Value, right: &Value) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    normalize(shape, &mut left) && normalize(shape, &mut right) && left == right
+}
 impl Storage for Packed {
     const PAGE_ROWS: u64 = 64;
     fn make(shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Self {
         let mut grid = Grid {
-            words: vec![0; shape.cells],
+            words: smallvec![0; shape.cells],
             ..Default::default()
         };
         grid.init(0, shape, value, clock);
