@@ -1,5 +1,6 @@
 use faux::{SourceFile, build, run::Session};
 mod live;
+mod syntax;
 
 struct Random(u64);
 
@@ -163,6 +164,21 @@ fn check(seed: u64) -> Result<(bool, usize, bool), String> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("syntax") {
+        use std::io::Read;
+        args.next();
+        let seed = args.next().expect("需要种子").parse().expect("种子应为整数");
+        let mut totals = [0; 10];
+        if args.next().as_deref() == Some("generated") {
+            for file in generate(seed).0 { syntax::check(&file.text, seed, &mut totals); }
+        } else {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text).unwrap();
+            syntax::check(&text, seed, &mut totals);
+        }
+        println!("{totals:?}");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("live") {
         args.next();
         let seed = args.next().expect("seed").parse().expect("numeric seed");

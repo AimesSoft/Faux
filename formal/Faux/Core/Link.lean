@@ -1,4 +1,4 @@
-import Faux.Core.Artifact
+import Faux.Core.Numeric
 
 namespace Faux.Core
 open Lean
@@ -23,13 +23,11 @@ def specialize (types : List (String × Ty)) : Ty → Ty
 def Decl.instanceFor (d : Decl) (p : Plan) : Decl := Id.run do
   let sub := specialize (d.generics.zip p.types)
   return {d with api := {d.api with result := sub d.api.result, params := d.api.params.map fun s => {s with ty := sub s.ty}}}
-def fitsInt (v : Int) := v >= -2147483648 && v <= 2147483647
 def literalFits (ty : Ty) (v : Json) : Bool := match ty with
   | .prim "unit" => v == .null
   | .prim "bool" => v.getBool?.isOk
-  | .prim "i32" => v.getInt?.toOption.any fitsInt
   | .prim "text" => v.getStr?.isOk
-  | _ => false
+  | _ => (numericLiteral ty v).isOk
 
 def expectedTick : Op → Option Tick
   | .apply _ => some .call | .next _ => some .next | .loop => some .back
@@ -111,7 +109,7 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
     for id in required do require ((← lookup ds id).kind == .component) "query requires component"
     pure (distinct required && same [] (.prim "cursor"))
   | .advance => pure (same [.prim "cursor"] (optionTy (.prim "entity")))
-  | .convert => pure ((ts == [intTy] && n.ty == boolTy) || (ts == [boolTy] && n.ty == intTy) || ts == [n.ty])
+  | .convert => pure ((ts == [intTy] && n.ty == boolTy) || (ts == [boolTy] && n.ty == intTy) || ts == [n.ty] || (ts.length == 1 && ts.all isNumeric && isNumeric n.ty))
   | .insert => pure (match kids with
     | [table,key,v] => table.ty == .app (.app (.prim "map") key.ty) v.ty && table.access == .write && key.access == .value && v.access == .value && n.ty == unitTy | _ => false)
   | .destroy => pure (same [.prim "entity"] unitTy)
@@ -122,7 +120,7 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
       | .remove _ => same [.prim "entity"] unitTy | _ => same [.prim "entity"] (.named id)))
   | .load => pure (kids.length == 1 && kids.head?.any (fun c => c.access != .value && (c.ty == n.ty || optionTy c.ty == n.ty)))
   | .store => pure (ts.length == 2 && ts[0]? == ts[1]? && n.ty == unitTy && kids.head?.any (·.access == .write))
-  | .binary op => pure (["add","sub","mul","div","eq","lt"].contains op && same [intTy,intTy] (if ["eq","lt"].contains op then boolTy else intTy))
+  | .binary op => pure (match ts with | [left,right] => numericSignature op left right n.ty | _ => false)
   | .branch => pure (same [boolTy,n.ty,n.ty] n.ty)
   | .block => pure (n.ty == (ts.getLast?.getD unitTy))
   | .mark label => pure (same [n.ty] n.ty && n.key == label)

@@ -1,0 +1,26 @@
+{"session":"f.v2+old","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"count":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"},"y":{"Value":"i32"}},"owner":null,"lower":null}
+args:0 - Int ["x",4]
+args.default:0 ! Call ["y","effect",{}]
+invoke:0 ! Call ["x","old",{"x":"x","y":"y"}]
+main:0 - Return "x"
+region effect {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+effect:0 - Resource ["p","count"]
+effect:1 ! Read ["v","p"]
+effect:2 - Int ["one",1]
+effect:3 ! Add ["v","v","one"]
+effect:4 ! Write ["p","v"]
+effect:5 - Return "v"
+region old {"signature":{"params":[["x",{"Value":"i32"}],["y",{"Value":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":"old","lower":"body"}
+old:0 - Int ["v",1]
+old:1 ! Add ["v","x","v"]
+old.next:0 ! Next ["v",{"x":"v"}]
+old:2 - Return "v"
+region body {"signature":{"params":[["x",{"Value":"i32"}],["y",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+body:0 - Yield
+body:1 ! Add ["x","x","y"]
+body.echo:0 ! Call ["x","echo",{"value":"x"}]
+body.pause:0 - Yield
+body:2 - Return "x"
+region echo {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+echo:0 - Return "value"

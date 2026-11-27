@@ -1,0 +1,1700 @@
+use crate::ast::{self, DeclKind, Expr, ExprKind, StmtKind};
+use crate::check::{self, Checked};
+use crate::core::*;
+use crate::lexer::Pos;
+use crate::resolve::{LocalId, Program, Resolution, SymId, Target};
+use crate::types::{Signatures, Ty as Type};
+use serde_json::{Value, json};
+use std::{collections::HashMap, path::Path};
+
+fn prim(name: &str) -> Ty {
+    Ty::Prim { name: name.into() }
+}
+fn app(head: Ty, arg: Ty) -> Ty {
+    Ty::App {
+        head: Box::new(head),
+        arg: Box::new(arg),
+    }
+}
+fn unit() -> Ty {
+    prim("unit")
+}
+fn interface(result: Ty) -> Interface {
+    Interface {
+        params: vec![],
+        captures: vec![],
+        result,
+    }
+}
+fn mode(mode: ast::Mode) -> Mode {
+    match mode {
+        ast::Mode::Value => Mode::Val,
+        ast::Mode::Ref => Mode::Ref,
+        ast::Mode::Inout => Mode::Inout,
+        ast::Mode::Own => Mode::Own,
+    }
+}
+
+struct Context<'a> {
+    keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), String>>,
+    names: std::cell::RefCell<HashMap<LocalId, String>>,
+    program: &'a Program,
+    res: &'a Resolution,
+    sigs: &'a Signatures,
+    checked: &'a Checked,
+}
+
+impl Context<'_> {
+    fn tree(&self, file: usize, result: Ty) -> Tree<'_> {
+        Tree {
+            ctx: self,
+            file,
+            pkg: self.program.files[file].1.module.join("."),
+            nodes: vec![],
+            locals: HashMap::new(),
+            result,
+            params: vec![],
+            hosts: HashMap::new(),
+        }
+    }
+    fn id(&self, sym: SymId) -> Id {
+        let symbol = &self.res.symbols[sym.0];
+        Id {
+            pkg: symbol.module.clone(),
+            name: symbol.name.clone(),
+        }
+    }
+
+    fn ty(&self, ty: &Type) -> Ty {
+        let unary = |name, inner| app(prim(name), self.ty(inner));
+        match ty {
+            Type::Record(sym) | Type::Enum(sym) => Ty::Named { id: self.id(*sym) },
+            Type::Id(sym) => app(prim("Id"), Ty::Named { id: self.id(*sym) }),
+            Type::Array(inner) => unary("array", inner),
+            Type::Optional(inner) => unary("optional", inner),
+            Type::Set(inner) => unary("set", inner),
+            Type::Range(inner) => unary("range", inner),
+            Type::Wrap(inner) => unary("Wrap", inner),
+            Type::Sat(inner) => unary("Sat", inner),
+            Type::FixedArray(inner, size) => app(unary("fixedArray", inner), prim(&size.to_string())),
+            Type::Tuple(items) => items.iter().fold(prim("tuple"), |head, item| app(head, self.ty(item))),
+            Type::Map(key, val) | Type::OrderedMap(key, val) => app(
+                unary(if matches!(ty, Type::Map(..)) { "map" } else { "orderedMap" }, key),
+                self.ty(val),
+            ),
+            Type::Param(name) => Ty::Var { name: name.clone() },
+            Type::Unit => unit(),
+            Type::Never => prim("never"),
+            Type::Var(_) | Type::Error => unreachable!("检查后的类型未定"),
+            _ => prim(&ty.to_string().to_ascii_lowercase()),
+        }
+    }
+
+    fn literal(&self, file: usize, expr: &Expr) -> Result<Value, String> {
+        use crate::code::Value as Literal;
+        match self.checked.literals.get(&(file, expr.id)) {
+            Some(Literal::Int(value)) => return Ok(json!(value)),
+            Some(Literal::Float(value)) => {
+                return serde_json::Number::from_f64(value.0)
+                    .map(Value::Number)
+                    .ok_or("非有限浮点数没有 JSON 表示".into());
+            }
+            Some(Literal::Fix(raw)) => {
+                let digits = num_bigint::BigInt::from(raw.unsigned_abs()) * num_bigint::BigInt::from(5u8).pow(32);
+                let text = format!("{digits:0>33}");
+                let (whole, fraction) = text.split_at(text.len() - 32);
+                let fraction = fraction.trim_end_matches('0');
+                return format!(
+                    "{}{whole}{}{fraction}",
+                    if *raw < 0 { "-" } else { "" },
+                    if fraction.is_empty() { "" } else { "." }
+                )
+                .parse()
+                .map_err(|_| "定点数编码失败".into());
+            }
+            _ => {}
+        }
+        match &expr.kind {
+            ExprKind::Bool(value) => Ok(json!(value)),
+            ExprKind::Str(value) => Ok(json!(value)),
+            ExprKind::None => Ok(Value::Null),
+            _ => Err("初值不是已检查的字面量；格式 1 没有初值表达式根".into()),
+        }
+    }
+
+    fn zero(&self, ty: &Type) -> Result<Value, String> {
+        Ok(match ty {
+            Type::Int { .. } | Type::F32 | Type::F64 | Type::Fix | Type::Wrap(_) | Type::Sat(_) | Type::Entity | Type::Id(_) => json!(0),
+            Type::Bool => json!(false),
+            Type::Text => json!(""),
+            Type::Optional(_) | Type::Unit => Value::Null,
+            Type::Array(_) | Type::Map(..) | Type::OrderedMap(..) | Type::Set(_) => json!([]),
+            Type::FixedArray(inner, n) => Value::Array(vec![self.zero(inner)?; *n as usize]),
+            Type::Tuple(items) => Value::Array(items.iter().map(|ty| self.zero(ty)).collect::<Result<_, _>>()?),
+            Type::Record(sym) => {
+                let mut fields = serde_json::Map::new();
+                for field in self.sigs.fields[sym].iter().filter(|field| field.added_by.is_none()) {
+                    fields.insert(field.name.clone(), self.zero(&field.ty)?);
+                }
+                Value::Object(fields)
+            }
+            Type::Enum(sym) => {
+                let first = &self.sigs.variants[sym][0];
+                json!({"tag":first.name,"args":first.payload.iter().map(|ty| self.zero(ty)).collect::<Result<Vec<_>,_>>()?})
+            }
+            _ => return Err(format!("没有 `{ty}` 的初值")),
+        })
+    }
+
+    fn declaration(&self, file: usize, index: usize) -> Result<Decl, String> {
+        let source = &self.program.files[file].1.decls[index];
+        let sym = self.res.decl_syms[&(file, index)];
+        let id = self.id(sym);
+        let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
+        let mut decl = Decl {
+            id: id.clone(),
+            api: interface(unit()),
+            kind: Kind::Stage,
+            generics: vec![],
+            members: vec![],
+            initial: None,
+            body: None,
+            effects: Effects {
+                read: effect.reads_world,
+                write: effect.writes_world,
+                suspend: effect.suspends,
+            },
+            stage: self.res.phases.get(&(file, source.pos)).map(|sym| self.id(*sym)),
+            after: vec![],
+            nosuspend: false,
+        };
+        for ((owner, pos), orders) in &self.res.orders {
+            for &(after, other) in orders {
+                if after && (*owner, *pos) == (file, source.pos) {
+                    decl.after.push(self.id(other));
+                }
+                if !after
+                    && other == sym
+                    && let Some((idx, _)) = self.program.files[*owner].1.decls.iter().enumerate().find(|(_, d)| d.pos == *pos)
+                {
+                    decl.after.push(self.id(self.res.decl_syms[&(*owner, idx)]));
+                }
+            }
+        }
+        decl.after
+            .sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
+        match &source.kind {
+            DeclKind::Phase { .. } | DeclKind::Stage { .. } => {}
+            DeclKind::Record { flavor, fields, .. } => {
+                decl.kind = match flavor {
+                    ast::Record::Component => Kind::Component,
+                    ast::Record::Resource => Kind::Resource,
+                    ast::Record::Unique => Kind::UniqueRecord,
+                    _ => Kind::Record,
+                };
+                decl.api.result = Ty::Named { id };
+                let mut values = serde_json::Map::new();
+                for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
+                    let initial = field.default.as_ref().map(|expr| self.literal(file, expr)).transpose()?;
+                    if decl.kind == Kind::Resource {
+                        values.insert(
+                            field.name.clone(),
+                            match &initial {
+                                Some(value) => value.clone(),
+                                None => self.zero(&signature.ty)?,
+                            },
+                        );
+                    }
+                    decl.members.push(Member {
+                        name: field.name.clone(),
+                        ty: self.ty(&signature.ty),
+                        initial: initial.map(|value| Initial { value }),
+                        fallback: None,
+                    });
+                }
+                if decl.kind == Kind::Resource {
+                    decl.initial = Some(Initial {
+                        value: Value::Object(values),
+                    });
+                }
+            }
+            DeclKind::Enum { variants, .. } => {
+                decl.kind = Kind::Variant;
+                decl.api.result = Ty::Named { id };
+                for variant in self.sigs.variants[&sym].iter().take(variants.len()) {
+                    let ty = match variant.payload.as_slice() {
+                        [] => unit(),
+                        [one] => self.ty(one),
+                        many => self.ty(&Type::Tuple(many.to_vec())),
+                    };
+                    decl.members.push(Member {
+                        name: variant.name.clone(),
+                        ty,
+                        initial: None,
+                        fallback: None,
+                    });
+                }
+            }
+            DeclKind::Registry { .. } => {
+                decl.kind = Kind::Registry;
+                decl.api.result = self.ty(&self.sigs.registries[&sym]);
+            }
+            DeclKind::Const { value, .. } => {
+                decl.kind = Kind::Constant;
+                decl.api.result = self.ty(&self.sigs.consts[&sym]);
+                decl.initial = Some(Initial {
+                    value: self.literal(file, value)?,
+                });
+            }
+            DeclKind::Generate { body, .. } => {
+                decl.kind = Kind::Generator;
+                let mut tree = self.tree(file, unit());
+                let root = tree.block(&body.stmts, source.pos, &unit())?;
+                decl.body = Some(Body {
+                    root: tree.nodes[root].key.clone(),
+                    nodes: tree.nodes,
+                });
+            }
+            DeclKind::Routine(routine) => {
+                decl.kind = match routine.flavor {
+                    ast::RoutineKind::Fn => Kind::Function,
+                    ast::RoutineKind::Task => Kind::Task,
+                    ast::RoutineKind::Action => Kind::Action,
+                    ast::RoutineKind::System => Kind::System,
+                };
+                let signature = &self.sigs.routines[&sym];
+                decl.generics = signature.generics.clone();
+                decl.api.result = self.ty(&signature.result);
+                decl.nosuspend = routine.claims.iter().any(|claim| matches!(claim, ast::Claim::NoSuspend));
+                let mut tree = Tree {
+                    ctx: self,
+                    file,
+                    pkg: decl.id.pkg.clone(),
+                    nodes: vec![],
+                    locals: HashMap::new(),
+                    result: decl.api.result.clone(),
+                    params: vec![],
+                    hosts: HashMap::new(),
+                };
+                for (param, slot) in routine.params.iter().zip(&signature.params) {
+                    if routine.body.is_none() && param.default.is_some() {
+                        return Err("格式 1 不能为无函数体的外部声明保存缺省表达式".into());
+                    }
+                    let default_root = param
+                        .default
+                        .as_ref()
+                        .map(|expr| tree.expr(expr, false))
+                        .transpose()?
+                        .map(|index| tree.nodes[index].key.clone());
+                    tree.locals.insert(self.res.binders[&(file, param.binder.id)], slot.name.clone());
+                    decl.api.params.push(Slot {
+                        key: slot.name.clone(),
+                        ty: self.ty(&slot.ty),
+                        mode: mode(slot.mode),
+                        default_root,
+                    });
+                }
+                if let Some(body) = &routine.body {
+                    let root = tree.block(&body.stmts, source.pos, &decl.api.result)?;
+                    decl.body = Some(Body {
+                        root: tree.nodes[root].key.clone(),
+                        nodes: tree.nodes,
+                    });
+                }
+                self.names.borrow_mut().extend(tree.locals);
+            }
+            _ => return Err("这一类声明尚未实现核心形发射".into()),
+        }
+        Ok(decl)
+    }
+}
+
+struct Tree<'a> {
+    ctx: &'a Context<'a>,
+    file: usize,
+    pkg: String,
+    nodes: Vec<Node>,
+    locals: HashMap<LocalId, String>,
+    result: Ty,
+    params: Vec<Slot>,
+    hosts: HashMap<String, String>,
+}
+impl Tree<'_> {
+    fn register(&mut self, define: &ast::Define) -> Result<usize, String> {
+        let (base, key) = match &define.target.kind {
+            ExprKind::Field { base, name } => (base, name),
+            ExprKind::Index { base, index } => {
+                let ExprKind::Str(key) = &index.kind else {
+                    return Err("格式 1 的登记键不能是动态表达式".into());
+                };
+                (base, key)
+            }
+            _ => unreachable!(),
+        };
+        let Target::Sym(sym) = self.ctx.res.refs[&(self.file, base.id)] else {
+            unreachable!()
+        };
+        let value = self.expr(&define.value, false)?;
+        Ok(self.val(
+            Op::Register {
+                registry: self.ctx.id(sym),
+                key: key.clone(),
+            },
+            unit(),
+            define.target.pos,
+            &[value],
+        ))
+    }
+    fn slot(&self, name: &str, ty: Ty, mode: Mode) -> Slot {
+        Slot {
+            key: format!("${name}{}", self.nodes.len()),
+            ty,
+            mode,
+            default_root: None,
+        }
+    }
+    fn local(&mut self, slot: &Slot, pos: Pos, place: bool) -> usize {
+        if place {
+            self.node(
+                Op::LocalPos { slot: slot.key.clone() },
+                slot.ty.clone(),
+                if slot.mode == Mode::Inout { Access::Write } else { Access::Read },
+                pos,
+                &[],
+            )
+        } else {
+            self.val(Op::Local { slot: slot.key.clone() }, slot.ty.clone(), pos, &[])
+        }
+    }
+    fn scope(&mut self, slot: Slot, init: usize, body: usize, pos: Pos, alias: bool) -> usize {
+        self.val(
+            if alias { Op::Alias { slot } } else { Op::Bind { slot } },
+            self.nodes[body].ty.clone(),
+            pos,
+            &[init, body],
+        )
+    }
+    fn variable(&mut self, pattern: &ast::Pattern) -> Result<Option<Slot>, String> {
+        match pattern {
+            ast::Pattern::Wildcard => Ok(None),
+            ast::Pattern::Bind(binder) => {
+                let local = self.ctx.res.binders[&(self.file, binder.id)];
+                let key = format!("{}@{}", binder.name, binder.id.0);
+                self.locals.insert(local, key.clone());
+                let (ty, access) = &self.ctx.checked.locals[&local];
+                Ok(Some(Slot {
+                    key,
+                    ty: self.ctx.ty(ty),
+                    mode: if *access == check::Access::Write { Mode::Inout } else { Mode::Val },
+                    default_root: None,
+                }))
+            }
+            _ => Err("遍历项的解构尚未发射".into()),
+        }
+    }
+    fn optional_branch(&mut self, subject: usize, empty: usize, present: usize, ty: Ty, pos: Pos) -> usize {
+        let miss = self.val(Op::Miss, ty.clone(), pos, &[]);
+        self.val(
+            Op::MatchOn {
+                patterns: vec![Pattern::Literal { value: Value::Null }, Pattern::Any],
+            },
+            ty,
+            pos,
+            &[subject, empty, present, miss],
+        )
+    }
+    fn inside(&mut self, slot: &Slot, ty: Ty, pos: Pos) -> usize {
+        let root = self.local(slot, pos, true);
+        let index = self.node(Op::Inside, ty.clone(), self.nodes[root].access.clone(), pos, &[root]);
+        self.val(Op::Load, ty, pos, &[index])
+    }
+    fn increment(&mut self, slot: &Slot, pos: Pos) -> usize {
+        let dest = self.local(slot, pos, true);
+        let left = self.local(slot, pos, false);
+        let one = self.val(Op::Lit { v: json!(1) }, slot.ty.clone(), pos, &[]);
+        let sum = self.val(Op::Binary { name: "add".into() }, slot.ty.clone(), pos, &[left, one]);
+        self.val(Op::Store, unit(), pos, &[dest, sum])
+    }
+    fn iteration(&mut self, pat: &ast::Pattern, iter: &Expr, body: &ast::Block, pos: Pos) -> Result<usize, String> {
+        if let ExprKind::Binary {
+            op: ast::BinOp::Range,
+            left,
+            right,
+        } = &iter.kind
+        {
+            let start = self.expr(left, false)?;
+            let end = self.expr(right, false)?;
+            let cursor = self.slot("index", self.nodes[start].ty.clone(), Mode::Inout);
+            let stop = self.slot("end", cursor.ty.clone(), Mode::Val);
+            let current = self.local(&cursor, pos, false);
+            let bound = self.local(&stop, pos, false);
+            let test = self.val(Op::Binary { name: "lt".into() }, prim("bool"), pos, &[current, bound]);
+            let variable = self.variable(pat)?;
+            let value = variable.as_ref().map(|_| self.local(&cursor, pos, false));
+            let inc = self.increment(&cursor, pos);
+            let run = self.block(&body.stmts, pos, &unit())?;
+            let run = self.val(Op::Block, unit(), pos, &[inc, run]);
+            let run = if let Some((slot, value)) = variable.zip(value) {
+                self.scope(slot, value, run, pos, false)
+            } else {
+                run
+            };
+            let stop_loop = self.val(Op::Brk { depth: 0 }, unit(), pos, &[]);
+            let branch = self.val(Op::Branch, unit(), pos, &[test, run, stop_loop]);
+            let looping = self.val(Op::Loop, unit(), pos, &[branch]);
+            let tail = self.scope(stop, end, looping, pos, false);
+            return Ok(self.scope(cursor, start, tail, pos, false));
+        }
+        let ExprKind::Call { callee, args } = &iter.kind else {
+            return Err("这种遍历尚未发射".into());
+        };
+        let ExprKind::Name(name) = &callee.kind else {
+            return Err("这种游标尚未发射".into());
+        };
+        if name == "query" {
+            let ast::Pattern::Tuple(items) = pat else {
+                return Err("查询行需要元组".into());
+            };
+            let mut components = vec![];
+            for arg in args {
+                let expr = match &arg.value.kind {
+                    ExprKind::Unary {
+                        op: ast::UnOp::Place,
+                        operand,
+                    } => operand,
+                    _ => &arg.value,
+                };
+                let Some(Target::Sym(id)) = self.ctx.res.refs.get(&(self.file, expr.id)) else {
+                    return Err("格式 1 的查询只描述必需组件".into());
+                };
+                components.push(self.ctx.id(*id));
+            }
+            let open = self.val(
+                Op::Query {
+                    required: components.clone(),
+                },
+                prim("cursor"),
+                iter.pos,
+                &[],
+            );
+            let cursor = self.slot("cursor", prim("cursor"), Mode::Val);
+            let current = self.local(&cursor, pos, false);
+            let optional = app(prim("optional"), prim("entity"));
+            let advance = self.val(Op::Advance, optional.clone(), pos, &[current]);
+            let row = self.slot("row", optional, Mode::Val);
+            let mut slots = vec![];
+            for (index, item) in items.iter().enumerate() {
+                if let Some(mut slot) = self.variable(item)? {
+                    let entity = self.inside(&row, prim("entity"), pos);
+                    let value = if index == 0 {
+                        entity
+                    } else {
+                        if slot.mode != Mode::Inout {
+                            slot.mode = Mode::Ref
+                        }
+                        self.node(
+                            Op::Component {
+                                id: components[index - 1].clone(),
+                            },
+                            slot.ty.clone(),
+                            Access::Write,
+                            pos,
+                            &[entity],
+                        )
+                    };
+                    slots.push((slot, value, index != 0));
+                }
+            }
+            let mut run = self.block(&body.stmts, pos, &unit())?;
+            for (slot, value, alias) in slots.into_iter().rev() {
+                run = self.scope(slot, value, run, pos, alias);
+            }
+            let done = self.val(Op::Brk { depth: 0 }, unit(), pos, &[]);
+            let subject = self.local(&row, pos, false);
+            let branch = self.optional_branch(subject, done, run, unit(), pos);
+            let row = self.scope(row, advance, branch, pos, false);
+            let looping = self.val(Op::Loop, unit(), pos, &[row]);
+            return Ok(self.scope(cursor, open, looping, pos, false));
+        }
+        if name == "inputs" {
+            return Err("格式 1 的 inputs 没有输入类型参数，不能表示按类型筛选和解码".into());
+        }
+        if name == "events" {
+            let Target::Sym(event) = self.ctx.res.refs[&(self.file, args[0].value.id)] else {
+                unreachable!()
+            };
+            let element = Ty::Named { id: self.ctx.id(event) };
+            let array = app(prim("array"), element.clone());
+            let events = self.val(
+                Op::Events {
+                    event_type: self.ctx.id(event),
+                },
+                array.clone(),
+                iter.pos,
+                &[],
+            );
+            let table = self.slot("events", array, Mode::Val);
+            let zero = self.val(Op::Lit { v: json!(0) }, prim("i32"), pos, &[]);
+            let cursor = self.slot("index", prim("i32"), Mode::Inout);
+            let base = self.local(&table, pos, true);
+            let index = self.local(&cursor, pos, false);
+            let item = self.node(Op::Index, element.clone(), Access::Read, pos, &[base, index]);
+            let ty = app(prim("optional"), element.clone());
+            let probe = self.val(Op::Load, ty.clone(), pos, &[item]);
+            self.nodes[probe].edges[0].r#use = Use::Probe;
+            let row = self.slot("row", ty, Mode::Val);
+            let var = self.variable(pat)?;
+            let inc = self.increment(&cursor, pos);
+            let run = self.block(&body.stmts, pos, &unit())?;
+            let run = if let Some(slot) = var {
+                let value = self.inside(&row, element, pos);
+                self.scope(slot, value, run, pos, false)
+            } else {
+                run
+            };
+            let run = self.val(Op::Block, unit(), pos, &[inc, run]);
+            let subject = self.local(&row, pos, false);
+            let done = self.val(Op::Brk { depth: 0 }, unit(), pos, &[]);
+            let branch = self.optional_branch(subject, done, run, unit(), pos);
+            let body = self.scope(row, probe, branch, pos, false);
+            let looping = self.val(Op::Loop, unit(), pos, &[body]);
+            let loop_scope = self.scope(cursor, zero, looping, pos, false);
+            return Ok(self.scope(table, events, loop_scope, pos, false));
+        }
+        Err(format!("遍历 `{name}` 尚未发射"))
+    }
+    fn pattern(&mut self, pattern: &ast::Pattern) -> Result<Pattern, String> {
+        Ok(match pattern {
+            ast::Pattern::Wildcard => Pattern::Any,
+            ast::Pattern::Literal(expr) => Pattern::Literal {
+                value: self.ctx.literal(self.file, expr)?,
+            },
+            ast::Pattern::Bind(binder) => {
+                let slot = format!("{}@{}", binder.name, binder.id.0);
+                self.locals.insert(self.ctx.res.binders[&(self.file, binder.id)], slot.clone());
+                Pattern::Bind { slot }
+            }
+            ast::Pattern::Tuple(items) => Pattern::Tuple {
+                items: items.iter().map(|item| self.pattern(item)).collect::<Result<_, _>>()?,
+            },
+            ast::Pattern::Variant { id, args, .. } => {
+                let Target::Variant(_, name) = &self.ctx.res.refs[&(self.file, *id)] else {
+                    unreachable!()
+                };
+                Pattern::Tag {
+                    name: name.clone(),
+                    payload: args.iter().map(|item| self.pattern(item)).collect::<Result<_, _>>()?,
+                }
+            }
+        })
+    }
+    fn node(&mut self, op: Op, ty: Ty, access: Access, pos: Pos, children: &[usize]) -> usize {
+        let index = self.nodes.len();
+        let edges = children
+            .iter()
+            .map(|&child| Edge {
+                child: self.nodes[child].key.clone(),
+                r#use: if self.nodes[child].access == Access::Value {
+                    Use::Read
+                } else {
+                    Use::Forward
+                },
+            })
+            .collect();
+        let tick = match op {
+            Op::Apply { .. } => Some(Tick::Call),
+            Op::Next { .. } => Some(Tick::Next),
+            Op::Loop => Some(Tick::Back),
+            Op::Spawn => Some(Tick::Spawn),
+            Op::Start { .. } => Some(Tick::Start),
+            _ => None,
+        };
+        self.nodes.push(Node {
+            key: (index + 1).to_string(),
+            op,
+            ty,
+            access,
+            edges,
+            site: Source {
+                pkg: self.pkg.clone(),
+                file: self.ctx.program.files[self.file].0.clone(),
+                line: pos.line.into(),
+                column: pos.col.into(),
+            },
+            tick,
+        });
+        index
+    }
+    fn val(&mut self, op: Op, ty: Ty, pos: Pos, children: &[usize]) -> usize {
+        self.node(op, ty, Access::Value, pos, children)
+    }
+    fn empty(&mut self, pos: Pos) -> usize {
+        self.val(Op::Block, unit(), pos, &[])
+    }
+    fn lift(&mut self, index: usize, want: &Ty, pos: Pos) -> usize {
+        if *want == app(prim("optional"), self.nodes[index].ty.clone()) {
+            self.val(Op::Lift, want.clone(), pos, &[index])
+        } else {
+            index
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr, place: bool) -> Result<usize, String> {
+        use ExprKind::*;
+        let ctx = self.ctx;
+        let key = (self.file, expr.id);
+        let pos = expr.pos;
+        let ty = ctx.checked.types.get(&key).map(|ty| ctx.ty(ty));
+        let access = match ctx.checked.access.get(&key) {
+            Some(check::Access::Read) => Access::Read,
+            Some(check::Access::Write) => Access::Write,
+            _ => Access::Value,
+        };
+        let target = ctx.res.refs.get(&key);
+        let index = match &expr.kind {
+            _ if ctx.checked.literals.contains_key(&key) => self.val(
+                Op::Lit {
+                    v: ctx.literal(self.file, expr)?,
+                },
+                ty.unwrap(),
+                pos,
+                &[],
+            ),
+            Int(_) | Decimal(_) | Bool(_) | Str(_) => self.val(
+                Op::Lit {
+                    v: ctx.literal(self.file, expr)?,
+                },
+                ty.unwrap(),
+                pos,
+                &[],
+            ),
+            None => self.val(
+                Op::Construct {
+                    form: "none".into(),
+                    names: vec![],
+                },
+                ty.unwrap(),
+                pos,
+                &[],
+            ),
+            Name(_) | Field { .. } if matches!(target, Some(Target::Sym(_))) && ty.is_some() => {
+                let Some(Target::Sym(sym)) = target else { unreachable!() };
+                if ctx.sigs.consts.contains_key(sym) {
+                    self.val(Op::Constant { id: ctx.id(*sym) }, ty.unwrap(), pos, &[])
+                } else {
+                    self.node(Op::Resource { id: ctx.id(*sym) }, ty.unwrap(), access, pos, &[])
+                }
+            }
+            Name(_) | Field { .. } if matches!(target, Some(Target::Variant(..))) => {
+                let Some(Target::Variant(_, tag)) = target else { unreachable!() };
+                self.val(
+                    Op::Construct {
+                        form: "variant".into(),
+                        names: vec![tag.clone()],
+                    },
+                    ty.unwrap(),
+                    pos,
+                    &[],
+                )
+            }
+            Field { .. } if matches!(target, Some(Target::Host(_))) => {
+                let Some(Target::Host(name)) = target else { unreachable!() };
+                let slot = format!("host.{}", self.hosts[name]);
+                if place {
+                    self.node(Op::LocalPos { slot }, ty.unwrap(), access, pos, &[])
+                } else {
+                    self.val(Op::Local { slot }, ty.unwrap(), pos, &[])
+                }
+            }
+            Name(_) if matches!(target, Some(Target::Local(_))) => {
+                let Some(Target::Local(local)) = target else { unreachable!() };
+                let slot = self.locals[local].clone();
+                if place {
+                    self.node(Op::LocalPos { slot }, ty.unwrap(), access, pos, &[])
+                } else {
+                    self.val(Op::Local { slot }, ty.unwrap(), pos, &[])
+                }
+            }
+            Field { base, name } => {
+                let base = self.expr(base, true)?;
+                if self.nodes[base].access == Access::Value {
+                    let slot = Slot {
+                        key: format!("$record{}", expr.id.0),
+                        ty: self.nodes[base].ty.clone(),
+                        mode: Mode::Val,
+                        default_root: Option::None,
+                    };
+                    let root = self.node(Op::LocalPos { slot: slot.key.clone() }, slot.ty.clone(), Access::Read, pos, &[]);
+                    let ty = ty.unwrap();
+                    let field = self.node(Op::Field { name: name.clone() }, ty.clone(), Access::Read, pos, &[root]);
+                    let value = self.val(Op::Load, ty.clone(), pos, &[field]);
+                    self.val(Op::Bind { slot }, ty, pos, &[base, value])
+                } else {
+                    self.node(Op::Field { name: name.clone() }, ty.unwrap(), access, pos, &[base])
+                }
+            }
+            Index { base, index } => {
+                if let Some(Target::Sym(registry)) = ctx.res.refs.get(&(self.file, base.id))
+                    && ctx.sigs.registries.contains_key(registry)
+                {
+                    let Some(Target::Entry(_, name)) = ctx.res.refs.get(&(self.file, index.id)) else {
+                        return Err("注册表动态编号尚未发射".into());
+                    };
+                    let key = self.val(Op::Lit { v: json!(name) }, prim("text"), index.pos, &[]);
+                    self.val(Op::RegistryGet { id: ctx.id(*registry) }, ty.unwrap(), pos, &[key])
+                } else if let Some(Target::Sym(component)) = ctx.res.refs.get(&(self.file, index.id))
+                    && matches!(ctx.checked.types.get(&(self.file, base.id)), Some(Type::Entity))
+                {
+                    let entity = self.expr(base, false)?;
+                    self.node(Op::Component { id: ctx.id(*component) }, ty.unwrap(), access, pos, &[entity])
+                } else {
+                    let base = self.expr(base, true)?;
+                    let index = self.expr(index, false)?;
+                    self.node(Op::Index, ty.unwrap(), access, pos, &[base, index])
+                }
+            }
+            Array(items) | Tuple(items) => {
+                let form = if matches!(expr.kind, Array(_)) { "array" } else { "tuple" };
+                let kids = items.iter().map(|expr| self.expr(expr, false)).collect::<Result<Vec<_>, _>>()?;
+                self.val(
+                    Op::Construct {
+                        form: form.into(),
+                        names: vec![],
+                    },
+                    ty.unwrap(),
+                    pos,
+                    &kids,
+                )
+            }
+            Record { fields, .. } => {
+                let kids = fields
+                    .iter()
+                    .map(|(_, expr)| self.expr(expr, false))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.val(
+                    Op::Construct {
+                        form: "record".into(),
+                        names: fields.iter().map(|(name, _)| name.clone()).collect(),
+                    },
+                    ty.unwrap(),
+                    pos,
+                    &kids,
+                )
+            }
+            Binary { op, left, right } => {
+                let left = self.expr(left, false)?;
+                let right = self.expr(right, false)?;
+                let ty = ty.unwrap();
+                match op {
+                    ast::BinOp::Or | ast::BinOp::And => {
+                        let or = matches!(op, ast::BinOp::Or);
+                        let literal = self.val(Op::Lit { v: json!(or) }, ty.clone(), pos, &[]);
+                        self.val(
+                            Op::Branch,
+                            ty,
+                            pos,
+                            if or { [left, literal, right] } else { [left, right, literal] }.as_slice(),
+                        )
+                    }
+                    ast::BinOp::Else => {
+                        let slot = self.slot("optional", self.nodes[left].ty.clone(), Mode::Val);
+                        let present = self.inside(&slot, ty.clone(), pos);
+                        let subject = self.local(&slot, pos, false);
+                        let branch = self.optional_branch(subject, right, present, ty, pos);
+                        self.scope(slot, left, branch, pos, false)
+                    }
+                    _ => self.val(
+                        Op::Binary {
+                            name: format!("{op:?}").to_lowercase(),
+                        },
+                        ty,
+                        pos,
+                        &[left, right],
+                    ),
+                }
+            }
+            Labeled { label, inner } => {
+                let child = self.expr(inner, place)?;
+                self.nodes[child].key = label.clone();
+                ctx.keys.borrow_mut().insert((self.file, inner.id, false), label.clone());
+                if matches!(self.nodes[child].op, Op::Apply { .. }) {
+                    let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
+                    self.nodes[outer].key = format!("{label}$expr");
+                    ctx.keys
+                        .borrow_mut()
+                        .insert((self.file, inner.id, true), self.nodes[outer].key.clone());
+                    outer
+                } else {
+                    ctx.keys.borrow_mut().insert((self.file, inner.id, true), label.clone());
+                    child
+                }
+            }
+            Unary {
+                op: ast::UnOp::Place | ast::UnOp::Move,
+                operand,
+            } => return self.expr(operand, true),
+            Unary {
+                op: ast::UnOp::Neg,
+                operand,
+            } => {
+                let ty = ty.unwrap();
+                let zero = self.val(Op::Lit { v: json!(0) }, ty.clone(), pos, &[]);
+                let value = self.expr(operand, false)?;
+                self.val(Op::Binary { name: "sub".into() }, ty, pos, &[zero, value])
+            }
+            Force(inner) => {
+                let src = self.expr(inner, true)?;
+                self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
+            }
+            Try(inner) => {
+                let src = self.expr(inner, true)?;
+                let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);
+                self.nodes[load].edges[0].r#use = Use::Probe;
+                load
+            }
+            Call { callee, args } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
+                let params = self.params.clone();
+                let mut children = vec![];
+                for (arg, slot) in args.iter().zip(&params) {
+                    let child = self.expr(&arg.value, slot.mode != Mode::Val)?;
+                    children.push(self.lift(child, &slot.ty, pos))
+                }
+                self.val(
+                    Op::Next {
+                        replace: params.iter().take(args.len()).map(|slot| slot.key.clone()).collect(),
+                    },
+                    ty.unwrap(),
+                    pos,
+                    &children,
+                )
+            }
+            Call { callee, args } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
+                let Name(name) = &callee.kind else { unreachable!() };
+                match (name.as_str(), args.as_slice()) {
+                    ("spawn", args) => {
+                        let mut slots = vec![];
+                        for arg in args {
+                            let item = self.expr(&arg.value, false)?;
+                            let slot = self.slot("component", self.nodes[item].ty.clone(), Mode::Val);
+                            slots.push((slot, item));
+                        }
+                        let entity = self.val(Op::Spawn, prim("entity"), pos, &[]);
+                        if slots.is_empty() {
+                            entity
+                        } else {
+                            let slot = self.slot("new", prim("entity"), Mode::Val);
+                            let mut kids = vec![];
+                            for (component, _) in &slots {
+                                let Ty::Named { id } = &component.ty else { unreachable!() };
+                                let target = self.local(&slot, pos, false);
+                                let value = self.local(component, pos, false);
+                                kids.push(self.val(Op::Install { id: id.clone() }, unit(), pos, &[target, value]));
+                            }
+                            kids.push(self.local(&slot, pos, false));
+                            let result = self.val(Op::Block, prim("entity"), pos, &kids);
+                            let mut result = self.scope(slot, entity, result, pos, false);
+                            for (slot, item) in slots.into_iter().rev() {
+                                result = self.scope(slot, item, result, pos, false)
+                            }
+                            result
+                        }
+                    }
+                    ("destroy", [arg]) => {
+                        let entity = self.expr(&arg.value, false)?;
+                        self.val(Op::Destroy, unit(), pos, &[entity])
+                    }
+                    ("schedule", [action, frames]) => {
+                        let delay = self.expr(&frames.value, false)?;
+                        let call = self.expr(&action.value, false)?;
+                        let Op::Apply { plan } = self.nodes[call].op.clone() else {
+                            unreachable!()
+                        };
+                        let node = &mut self.nodes[call];
+                        node.op = Op::Schedule { plan };
+                        node.tick = Option::None;
+                        node.edges.insert(
+                            0,
+                            Edge {
+                                child: (delay + 1).to_string(),
+                                r#use: Use::Read,
+                            },
+                        );
+                        call
+                    }
+                    (_, [arg]) if crate::resolve::INTRINSIC_TYPES.contains(&name.as_str()) => {
+                        let child = self.expr(&arg.value, false)?;
+                        self.val(Op::Convert, ty.unwrap(), pos, &[child])
+                    }
+                    _ => return Err(format!("内建 `{name}` 尚未发射")),
+                }
+            }
+            Call { callee, args } if ctx.checked.calls.contains_key(&key) => {
+                let checked = &ctx.checked.calls[&key];
+                let sig = &ctx.sigs.routines[&checked.target];
+                let mut kids = vec![];
+                let mut uses = vec![];
+                let receiver = checked.slots.iter().any(|slot| slot.from == check::Source::Receiver);
+                let mut arg = |expr: &Expr, from| -> Result<(), String> {
+                    let slot = checked.slots.iter().find(|slot| slot.from == from).unwrap();
+                    let child = self.expr(expr, slot.mode != ast::Mode::Value)?;
+                    kids.push(self.lift(child, &ctx.ty(&slot.ty), expr.pos));
+                    uses.push(mode(slot.mode));
+                    Ok(())
+                };
+                if receiver {
+                    let Field { base, .. } = &callee.kind else { unreachable!() };
+                    arg(base, check::Source::Receiver)?;
+                }
+                for (index, value) in args.iter().enumerate() {
+                    arg(&value.value, check::Source::Arg(index))?;
+                }
+                let slots = sig
+                    .params
+                    .iter()
+                    .zip(&checked.slots)
+                    .map(|(param, slot)| {
+                        (
+                            param.name.clone(),
+                            match slot.from {
+                                check::Source::Arg(index) => Origin::Arg { index: index as u64 },
+                                check::Source::Receiver => Origin::Receiver,
+                                check::Source::Default => Origin::DefaultValue,
+                            },
+                        )
+                    })
+                    .collect();
+                let plan = Plan {
+                    target: ctx.id(checked.target),
+                    types: checked.types.iter().map(|ty| ctx.ty(ty)).collect(),
+                    receiver,
+                    slots,
+                };
+                let arguments = self.val(Op::Arguments { plan: plan.clone() }, prim("args"), pos, &kids);
+                for (edge, mode) in self.nodes[arguments].edges.iter_mut().zip(uses) {
+                    if mode == Mode::Own {
+                        edge.r#use = Use::Consume;
+                    }
+                }
+                self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
+            }
+            Block(body) => return self.block(&body.stmts, pos, &ty.unwrap()),
+            Call { callee, args } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+                let Field { base, name } = &callee.kind else { unreachable!() };
+                let entity = self.expr(base, false)?;
+                let arg = &args[0].value;
+                if name == "add" {
+                    let value = self.expr(arg, false)?;
+                    let Ty::Named { id } = self.nodes[value].ty.clone() else {
+                        unreachable!()
+                    };
+                    self.val(Op::Install { id }, unit(), pos, &[entity, value])
+                } else {
+                    let Target::Sym(id) = ctx.res.refs[&(self.file, arg.id)] else {
+                        unreachable!()
+                    };
+                    self.val(Op::Remove { id: ctx.id(id) }, unit(), pos, &[entity])
+                }
+            }
+            Match { scrutinee, arms } => {
+                let ty = ty.unwrap();
+                let mut kids = vec![self.expr(scrutinee, false)?];
+                let mut patterns = vec![];
+                for arm in arms {
+                    patterns.push(self.pattern(&arm.pattern)?);
+                    kids.push(self.expr(&arm.body, false)?);
+                }
+                kids.push(self.val(Op::Miss, ty.clone(), pos, &[]));
+                self.val(Op::MatchOn { patterns }, ty, pos, &kids)
+            }
+            If { conds, then, otherwise } if matches!(conds.as_slice(), [ast::Cond::Test(_)]) => {
+                let [ast::Cond::Test(test)] = conds.as_slice() else {
+                    unreachable!()
+                };
+                let ty = ty.unwrap();
+                let test = self.expr(test, false)?;
+                let yes = self.block(&then.stmts, pos, &ty)?;
+                let no = if let Some(other) = otherwise {
+                    self.expr(other, false)?
+                } else {
+                    self.empty(pos)
+                };
+                self.val(Op::Branch, ty, pos, &[test, yes, no])
+            }
+            If { conds, then, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { .. }]) => {
+                let [ast::Cond::Let { pattern, value }] = conds.as_slice() else {
+                    unreachable!()
+                };
+                let ty = ty.unwrap();
+                let init = self.expr(value, false)?;
+                let subject = self.slot("optional", self.nodes[init].ty.clone(), Mode::Val);
+                let Ty::App { head, arg } = &subject.ty else {
+                    return Err("条件模式尚未发射".into());
+                };
+                if **head != prim("optional") {
+                    return Err("条件模式不是可选值".into());
+                }
+                let slot = self.variable(pattern)?;
+                let yes = self.block(&then.stmts, pos, &ty)?;
+                let yes = if let Some(slot) = slot {
+                    let value = self.inside(&subject, *arg.clone(), pos);
+                    self.scope(slot, value, yes, pos, false)
+                } else {
+                    yes
+                };
+                let no = if let Some(other) = otherwise {
+                    self.expr(other, false)?
+                } else {
+                    self.empty(pos)
+                };
+                let read = self.local(&subject, pos, false);
+                let branch = self.optional_branch(read, no, yes, ty, pos);
+                self.scope(subject, init, branch, pos, false)
+            }
+            _ => return Err(format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)),
+        };
+        let index = if !place && self.nodes[index].access != Access::Value {
+            self.val(Op::Load, self.nodes[index].ty.clone(), pos, &[index])
+        } else {
+            index
+        };
+        for whole in [false, true] {
+            ctx.keys
+                .borrow_mut()
+                .insert((self.file, expr.id, whole), self.nodes[index].key.clone());
+        }
+        Ok(index)
+    }
+
+    fn block(&mut self, stmts: &[ast::Stmt], pos: Pos, result: &Ty) -> Result<usize, String> {
+        let mut children = vec![];
+        for (offset, stmt) in stmts.iter().enumerate() {
+            let pos = stmt.pos;
+            let index = match &stmt.kind {
+                StmtKind::Expr(Expr {
+                    kind: ExprKind::Define(define),
+                    ..
+                }) => self.register(define)?,
+                StmtKind::Expr(expr) => self.expr(expr, false)?,
+                StmtKind::Assign { place, op: None, value } => {
+                    if let ExprKind::Index { base, index } = &place.kind
+                        && matches!(
+                            self.ctx.checked.types.get(&(self.file, base.id)),
+                            Some(Type::Map(..) | Type::OrderedMap(..))
+                        )
+                    {
+                        let table = self.expr(base, true)?;
+                        let key = self.expr(index, false)?;
+                        let src = self.expr(value, false)?;
+                        self.val(Op::Insert, unit(), pos, &[table, key, src])
+                    } else {
+                        let dst = self.expr(place, true)?;
+                        let src = self.expr(value, false)?;
+                        let src = self.lift(src, &self.nodes[dst].ty.clone(), pos);
+                        self.val(Op::Store, unit(), pos, &[dst, src])
+                    }
+                }
+                StmtKind::Assign {
+                    place,
+                    op: Some(op),
+                    value,
+                } => {
+                    let dst = self.expr(place, true)?;
+                    let ty = self.nodes[dst].ty.clone();
+                    let slot = Slot {
+                        key: format!("$dst{}", stmt.id.0),
+                        ty: ty.clone(),
+                        mode: Mode::Inout,
+                        default_root: None,
+                    };
+                    let write = self.node(Op::LocalPos { slot: slot.key.clone() }, ty.clone(), Access::Write, pos, &[]);
+                    let read = self.val(Op::Local { slot: slot.key.clone() }, ty.clone(), pos, &[]);
+                    let right = self.expr(value, false)?;
+                    let calc = self.val(
+                        Op::Binary {
+                            name: format!("{op:?}").to_ascii_lowercase(),
+                        },
+                        ty,
+                        pos,
+                        &[read, right],
+                    );
+                    let store = self.val(Op::Store, unit(), pos, &[write, calc]);
+                    self.val(Op::Alias { slot }, unit(), pos, &[dst, store])
+                }
+                StmtKind::Let {
+                    pattern: ast::Pattern::Bind(binder),
+                    value: Some(value),
+                    ..
+                }
+                | StmtKind::Alias { binder, place: value }
+                    if stmt.label.is_none() =>
+                {
+                    let alias = matches!(stmt.kind, StmtKind::Alias { .. });
+                    let child = self.expr(value, alias)?;
+                    let local = self.ctx.res.binders[&(self.file, binder.id)];
+                    let key = format!("{}@{}", binder.name, stmt.id.0);
+                    self.locals.insert(local, key.clone());
+                    let writable = if let StmtKind::Let { mutable, .. } = &stmt.kind {
+                        *mutable
+                    } else {
+                        self.nodes[child].access == Access::Write
+                    };
+                    let ty = self.ctx.ty(&self.ctx.checked.locals[&local].0);
+                    let child = self.lift(child, &ty, pos);
+                    let slot = Slot {
+                        key,
+                        ty,
+                        default_root: None,
+                        mode: if writable {
+                            Mode::Inout
+                        } else if alias {
+                            Mode::Ref
+                        } else {
+                            Mode::Val
+                        },
+                    };
+                    let tail = self.block(&stmts[offset + 1..], pos, result)?;
+                    let op = if alias { Op::Alias { slot } } else { Op::Bind { slot } };
+                    children.push(self.val(op, result.clone(), pos, &[child, tail]));
+                    break;
+                }
+                StmtKind::Return(value) => {
+                    let child = if let Some(value) = value {
+                        self.expr(value, false)?
+                    } else {
+                        self.empty(pos)
+                    };
+                    self.val(Op::Ret, self.result.clone(), pos, &[child])
+                }
+                StmtKind::Yield { .. } => self.val(Op::Yield, unit(), pos, &[]),
+                StmtKind::Start(expr) => {
+                    let index = self.expr(expr, false)?;
+                    let Op::Apply { plan } = self.nodes[index].op.clone() else {
+                        unreachable!()
+                    };
+                    self.nodes[index].op = Op::Start { plan };
+                    self.nodes[index].tick = Some(Tick::Start);
+                    index
+                }
+                StmtKind::Break | StmtKind::Continue => self.val(
+                    if matches!(stmt.kind, StmtKind::Break) {
+                        Op::Brk { depth: 0 }
+                    } else {
+                        Op::Cont { depth: 0 }
+                    },
+                    unit(),
+                    pos,
+                    &[],
+                ),
+                StmtKind::Loop(body) => {
+                    let body = self.block(&body.stmts, pos, &unit())?;
+                    self.val(Op::Loop, unit(), pos, &[body])
+                }
+                StmtKind::For { pattern, iter, body } => self.iteration(pattern, iter, body, pos)?,
+                StmtKind::Guard { conds, otherwise } if matches!(conds.as_slice(), [ast::Cond::Test(_)]) => {
+                    let [ast::Cond::Test(test)] = conds.as_slice() else {
+                        unreachable!()
+                    };
+                    let test = self.expr(test, false)?;
+                    let yes = self.empty(pos);
+                    let no = self.block(&otherwise.stmts, pos, &unit())?;
+                    self.val(Op::Branch, unit(), pos, &[test, yes, no])
+                }
+                StmtKind::Guard { conds, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { .. }]) => {
+                    let [ast::Cond::Let { pattern, value }] = conds.as_slice() else {
+                        unreachable!()
+                    };
+                    let init = self.expr(value, false)?;
+                    let subject = self.slot("guard", self.nodes[init].ty.clone(), Mode::Val);
+                    let Some(slot) = self.variable(pattern)? else {
+                        return Err("guard 模式尚未发射".into());
+                    };
+                    let yes = self.block(&stmts[offset + 1..], pos, result)?;
+                    let value = self.inside(&subject, slot.ty.clone(), pos);
+                    let yes = self.scope(slot, value, yes, pos, false);
+                    let no = self.block(&otherwise.stmts, pos, result)?;
+                    let read = self.local(&subject, pos, false);
+                    let branch = self.optional_branch(read, no, yes, result.clone(), pos);
+                    children.push(self.scope(subject, init, branch, pos, false));
+                    break;
+                }
+                StmtKind::Emit(value) => {
+                    let value = self.expr(value, false)?;
+                    self.val(Op::Emit, unit(), pos, &[value])
+                }
+                _ => return Err(format!("{}:{} 的语句尚未实现核心形发射", pos.line, pos.col)),
+            };
+            children.push(if let Some(label) = &stmt.label {
+                let mark = self.val(Op::Mark { label: label.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
+                self.nodes[mark].key = label.clone();
+                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), label.clone());
+                mark
+            } else {
+                index
+            });
+        }
+        if result == &unit() && children.last().is_some_and(|&idx| self.nodes[idx].ty != unit()) {
+            children.push(self.empty(pos));
+        }
+        if let Some(last) = children.last_mut() {
+            *last = self.lift(*last, result, pos);
+        }
+        Ok(self.val(Op::Block, result.clone(), pos, &children))
+    }
+}
+
+fn declaration_order(ctx: &Context<'_>, file: usize, pos: Pos, sym: SymId) -> Vec<Id> {
+    let mut result = vec![];
+    for ((owner, at), orders) in &ctx.res.orders {
+        for &(after, other) in orders {
+            if after && (*owner, *at) == (file, pos) {
+                result.push(ctx.id(other))
+            }
+            if !after
+                && other == sym
+                && let Some(index) = ctx.program.files[*owner].1.decls.iter().position(|decl| decl.pos == *at)
+            {
+                result.push(ctx.id(ctx.res.decl_syms[&(*owner, index)]));
+            }
+        }
+    }
+    result.sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
+    result
+}
+
+fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<Vec<Import>, String> {
+    fn types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
+        match ty {
+            Ty::Named { id } => refs.push((id.clone(), None, vec![])),
+            Ty::App { head, arg } => {
+                types(head, refs);
+                types(arg, refs)
+            }
+            _ => {}
+        }
+    }
+    let mut refs = vec![];
+    for decl in &artifact.decls {
+        for id in decl.after.iter().chain(&decl.stage) {
+            refs.push((id.clone(), None, vec![]));
+        }
+        types(&decl.api.result, &mut refs);
+        for slot in &decl.api.params {
+            types(&slot.ty, &mut refs)
+        }
+        for member in &decl.members {
+            types(&member.ty, &mut refs)
+        }
+    }
+    for extension in &artifact.extensions {
+        refs.push((extension.target.clone(), None, vec![]));
+        for member in &extension.members {
+            types(&member.ty, &mut refs)
+        }
+    }
+    for body in artifact
+        .decls
+        .iter()
+        .filter_map(|decl| decl.body.as_ref())
+        .chain(artifact.patches.iter().filter_map(|patch| patch.body.as_ref()))
+    {
+        for node in &body.nodes {
+            types(&node.ty, &mut refs);
+            match &node.op {
+                Op::Arguments { plan } => {
+                    for ty in &plan.types {
+                        types(ty, &mut refs)
+                    }
+                    refs.push((plan.target.clone(), Some(Usage::Call), vec![]))
+                }
+                Op::Construct { form, names } if form == "record" || form == "variant" => {
+                    if let Ty::Named { id } = &node.ty {
+                        refs.push((id.clone(), Some(Usage::Construct), names.clone()))
+                    }
+                }
+                Op::Field { name } => {
+                    let base = body.nodes.iter().find(|child| child.key == node.edges[0].child).unwrap();
+                    if let Ty::Named { id } = &base.ty {
+                        refs.push((id.clone(), Some(Usage::Fields), vec![name.clone()]));
+                    }
+                }
+                Op::Resource { id }
+                | Op::Component { id }
+                | Op::Install { id }
+                | Op::Remove { id }
+                | Op::Constant { id }
+                | Op::RegistryGet { id }
+                | Op::Events { event_type: id }
+                | Op::Register { registry: id, .. } => refs.push((id.clone(), None, vec![])),
+                Op::Query { required } => refs.extend(required.iter().map(|id| (id.clone(), None, vec![]))),
+                _ => {}
+            }
+        }
+    }
+    let mut imports: Vec<Import> = vec![];
+    for (id, usage, names) in refs {
+        if id.pkg == artifact.pkg {
+            continue;
+        }
+        let decl = shapes
+            .get(&(id.pkg.clone(), id.name.clone()))
+            .ok_or_else(|| format!("找不到引入：{}.{}", id.pkg, id.name))?;
+        let index = if let Some(index) = imports.iter().position(|import| import.target == id) {
+            index
+        } else {
+            imports.push(Import {
+                target: id,
+                kind: decl.kind.clone(),
+                anchor: None,
+                api: interface(decl.api.result.clone()),
+                members: vec![],
+                uses: vec![],
+                domain: artifact.domain.clone(),
+                allowed: Effects {
+                    read: matches!(artifact.domain, Domain::View | Domain::Sim),
+                    write: artifact.domain == Domain::Sim,
+                    suspend: true,
+                },
+            });
+            imports.len() - 1
+        };
+        let import = &mut imports[index];
+        if let Some(usage) = usage {
+            if usage == Usage::Call {
+                import.api.params = decl.api.params.clone();
+            }
+            if !import.uses.contains(&usage) {
+                import.uses.push(usage);
+            }
+        }
+        for name in names {
+            if let Some(member) = decl.members.iter().find(|member| member.name == name)
+                && !import.members.contains(member)
+            {
+                import.members.push(member.clone());
+            }
+        }
+    }
+    Ok(imports)
+}
+
+pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
+    let (program, res, sigs, checked) = crate::frontend(sources).map_err(|messages| messages.join("\n"))?;
+    let mods = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, source)| source.is_mod.then_some(index))
+        .collect::<Vec<_>>();
+    crate::lower::lower(&program, &res, &sigs, &checked, &mods).map_err(|errors| crate::report(&program, &errors).join("\n"))?;
+    let ctx = Context {
+        program: &program,
+        res: &res,
+        sigs: &sigs,
+        checked: &checked,
+        keys: Default::default(),
+        names: Default::default(),
+    };
+    let mut artifacts = vec![];
+    for (file, (path, module)) in program.files.iter().enumerate() {
+        let pkg = module.module.join(".");
+        let domain = match module.domain.as_str() {
+            "sim" => Domain::Sim,
+            "view" => Domain::View,
+            "gpu" => Domain::Gpu,
+            "any" => Domain::Any,
+            _ => return Err(format!("未知域：{}", module.domain)),
+        };
+        let mut artifact = Artifact {
+            format: 1,
+            base: "1".into(),
+            pkg,
+            domain,
+            imports: vec![],
+            decls: vec![],
+            extensions: vec![],
+            patches: vec![],
+        };
+        for (index, source) in module.decls.iter().enumerate() {
+            if let DeclKind::Define(define) = &source.kind {
+                let stage = Id {
+                    pkg: artifact.pkg.clone(),
+                    name: "$entries".into(),
+                };
+                let mut decl = Decl {
+                    id: stage.clone(),
+                    kind: Kind::Stage,
+                    generics: vec![],
+                    api: interface(unit()),
+                    members: vec![],
+                    initial: None,
+                    body: None,
+                    effects: Effects {
+                        read: false,
+                        write: false,
+                        suspend: false,
+                    },
+                    stage: None,
+                    after: vec![],
+                    nosuspend: false,
+                };
+                if !artifact.decls.iter().any(|decl| decl.id == stage) {
+                    artifact.decls.push(decl.clone());
+                }
+                let mut tree = ctx.tree(file, unit());
+                let root = tree.register(define)?;
+                decl.kind = Kind::Entry;
+                decl.id.name = format!("$entry{index}");
+                decl.stage = Some(stage);
+                decl.body = Some(Body {
+                    root: tree.nodes[root].key.clone(),
+                    nodes: tree.nodes,
+                });
+                artifact.decls.push(decl);
+                continue;
+            }
+            if let DeclKind::Extend { fields, variants, .. } = &source.kind {
+                let sym = res.extends[&(file, index)];
+                let mut members = vec![];
+                for field in fields {
+                    let ty = &sigs.fields[&sym].iter().find(|member| member.name == field.name).unwrap().ty;
+                    let initial = field
+                        .default
+                        .as_ref()
+                        .map(|expr| ctx.literal(file, expr))
+                        .transpose()?
+                        .map(|value| Initial { value });
+                    members.push(Member {
+                        name: field.name.clone(),
+                        ty: ctx.ty(ty),
+                        initial,
+                        fallback: None,
+                    });
+                }
+                for variant in variants {
+                    let item = sigs.variants[&sym].iter().find(|member| member.name == variant.name).unwrap();
+                    let ty = match item.payload.as_slice() {
+                        [] => unit(),
+                        [one] => ctx.ty(one),
+                        many => ctx.ty(&Type::Tuple(many.to_vec())),
+                    };
+                    let fallback = variant.fallback.as_ref().and_then(|expr| res.refs.get(&(file, expr.id)));
+                    let Some(Target::Variant(_, name)) = fallback else {
+                        return Err(format!("{path}:{}: 格式 1 的变体回退只接受标签", source.pos.line));
+                    };
+                    members.push(Member {
+                        name: item.name.clone(),
+                        ty,
+                        initial: None,
+                        fallback: Some(name.clone()),
+                    });
+                }
+                artifact.extensions.push(Extension {
+                    target: ctx.id(sym),
+                    members,
+                });
+                continue;
+            }
+            if let DeclKind::Patch(patch) = &source.kind {
+                let sym = res.decl_syms[&(file, index)];
+                let binding = checked.bindings.iter().find(|binding| binding.patch == sym).unwrap();
+                if let Some(when) = &patch.when {
+                    match when.kind {
+                        ExprKind::Bool(false) => continue,
+                        ExprKind::Bool(true) => {}
+                        _ => return Err(format!("{path}:{}: 格式 1 没有补丁启用条件", source.pos.line)),
+                    }
+                }
+                let target = ctx.id(binding.target);
+                let host = &res.symbols[binding.target.0];
+                let declaration = ctx.declaration(host.file, host.decl)?;
+                let key = match binding.node {
+                    Some(node) => ctx
+                        .keys
+                        .borrow()
+                        .get(&(host.file, node, binding.whole))
+                        .cloned()
+                        .ok_or("选中的节点没有发射身份")?,
+                    None => "$entry".into(),
+                };
+                let anchor = Anchor { decl: target.clone(), key };
+                let mut api = if binding.node.is_none() {
+                    declaration.api.clone()
+                } else {
+                    interface(ctx.ty(&binding.result))
+                };
+                if let Some(node) = binding.node
+                    && !binding.whole
+                    && let Some(plan) = checked.calls.get(&(host.file, node))
+                {
+                    for (param, slot) in sigs.routines[&plan.target].params.iter().zip(&plan.slots) {
+                        api.params.push(Slot {
+                            key: param.name.clone(),
+                            ty: ctx.ty(&slot.ty),
+                            mode: mode(slot.mode),
+                            default_root: None,
+                        });
+                    }
+                }
+                let mut uses = vec![];
+                for (number, advice) in patch.advice.iter().enumerate() {
+                    let mut id = ctx.id(sym);
+                    if number > 0 {
+                        id.name = format!("{}@{}", id.name, number + 1)
+                    }
+                    let (advice, body, count) = if let ast::Advice::Adjust { op, amount } = advice {
+                        let Some(crate::code::Value::Int(n)) = checked.literals.get(&(file, amount.id)) else {
+                            return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line));
+                        };
+                        let advice = match op {
+                            ast::Adjust::Add => Advice::Add { n: *n },
+                            ast::Adjust::Scale => Advice::Scale { n: *n },
+                            ast::Adjust::AtLeast => Advice::AtLeast { n: *n },
+                            ast::Adjust::AtMost => Advice::AtMost { n: *n },
+                        };
+                        (advice, None, 1)
+                    } else {
+                        let mut tree = Tree {
+                            ctx: &ctx,
+                            file,
+                            pkg: id.pkg.clone(),
+                            nodes: vec![],
+                            locals: HashMap::new(),
+                            result: api.result.clone(),
+                            params: api.params.clone(),
+                            hosts: HashMap::new(),
+                        };
+                        let (advice, block) = match advice {
+                            ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
+                                for (binder, slot) in params.iter().zip(&api.params) {
+                                    tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
+                                }
+                                (
+                                    if matches!(advice, ast::Advice::Around { .. }) {
+                                        Advice::Around
+                                    } else {
+                                        Advice::Replace
+                                    },
+                                    body,
+                                )
+                            }
+                            ast::Advice::Map { result, body } => {
+                                tree.locals.insert(res.binders[&(file, result.id)], "$result".into());
+                                (Advice::Map, body)
+                            }
+                            ast::Advice::Before(body) => {
+                                tree.result = unit();
+                                (Advice::Before, body)
+                            }
+                            ast::Advice::After { result: None, body } => {
+                                tree.result = unit();
+                                (Advice::After, body)
+                            }
+                            _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
+                        };
+                        crate::walk::block(block, &mut |_| {}, &mut |expr| {
+                            if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
+                                && !tree.hosts.contains_key(name)
+                            {
+                                let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
+                                let key = ctx.names.borrow()[local].clone();
+                                let (ty, access) = &checked.locals[local];
+                                tree.hosts.insert(name.clone(), key.clone());
+                                let slot = Slot {
+                                    key,
+                                    ty: ctx.ty(ty),
+                                    mode: if *access == check::Access::Write { Mode::Inout } else { Mode::Ref },
+                                    default_root: None,
+                                };
+                                if !api.captures.contains(&slot) {
+                                    api.captures.push(slot);
+                                }
+                            }
+                        });
+                        let root = tree.block(&block.stmts, source.pos, &tree.result.clone())?;
+                        let count = match advice {
+                            Advice::Around | Advice::Replace => {
+                                tree.nodes.iter().filter(|node| matches!(node.op, Op::Next { .. })).count() as u64
+                            }
+                            _ => 1,
+                        };
+                        (
+                            advice,
+                            Some(Body {
+                                root: tree.nodes[root].key.clone(),
+                                nodes: tree.nodes,
+                            }),
+                            count,
+                        )
+                    };
+                    uses.push(Usage::Wrap {
+                        downstream_counts: vec![count],
+                    });
+                    artifact.patches.push(Patch {
+                        id,
+                        target: anchor.clone(),
+                        api: api.clone(),
+                        advice,
+                        body,
+                        after: declaration_order(&ctx, file, source.pos, sym),
+                    });
+                }
+                if target.pkg != artifact.pkg {
+                    artifact.imports.push(Import {
+                        target,
+                        kind: declaration.kind,
+                        anchor: Some(anchor.key),
+                        api,
+                        members: vec![],
+                        uses,
+                        domain: artifact.domain.clone(),
+                        allowed: Effects {
+                            read: artifact.domain == Domain::Sim || artifact.domain == Domain::View,
+                            write: artifact.domain == Domain::Sim,
+                            suspend: true,
+                        },
+                    })
+                }
+                continue;
+            }
+            let decl = ctx
+                .declaration(file, index)
+                .map_err(|err| format!("{path}:{}:{}: {err}", source.pos.line, source.pos.col))?;
+            artifact.decls.push(decl);
+        }
+        artifacts.push(artifact);
+    }
+    let entries = artifacts
+        .iter()
+        .flat_map(|artifact| &artifact.decls)
+        .filter(|decl| decl.kind == Kind::Stage && decl.id.name == "$entries")
+        .map(|decl| decl.id.clone())
+        .collect::<Vec<_>>();
+    for artifact in &mut artifacts {
+        for decl in &mut artifact.decls {
+            if decl.kind == Kind::Stage && decl.id.name != "$entries" {
+                decl.after.extend_from_slice(&entries);
+            }
+        }
+    }
+    let shapes = artifacts
+        .iter()
+        .flat_map(|artifact| artifact.decls.iter())
+        .map(|decl| ((decl.id.pkg.clone(), decl.id.name.clone()), decl))
+        .collect();
+    let imported = artifacts
+        .iter()
+        .map(|artifact| imports(artifact, &shapes))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (artifact, imports) in artifacts.iter_mut().zip(imported) {
+        artifact.imports.extend(imports);
+    }
+    std::fs::create_dir_all(dir).map_err(|err| format!("不能创建制品目录：{err}"))?;
+    for artifact in artifacts {
+        let text = encode(&artifact)?;
+        if decode(&text)? != artifact {
+            return Err(format!("{} 的制品往返不一致", artifact.pkg));
+        }
+        let path = dir.join(format!("{}.json", artifact.pkg));
+        std::fs::write(&path, text).map_err(|err| format!("不能写入 {}：{err}", path.display()))?;
+    }
+    Ok(())
+}

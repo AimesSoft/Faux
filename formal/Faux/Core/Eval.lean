@@ -1,4 +1,4 @@
-import Faux.Core.Link
+import Faux.Core.Verify
 import Faux.Core.Places
 import Faux.WeaveSugar
 
@@ -6,6 +6,9 @@ namespace Faux.Core
 open Lean
 
 abbrev Env := List (String × Json)
+structure EventValue where
+  type : Id
+  data : Json
 structure Launch where
   target : Id
   args : Env := []
@@ -15,8 +18,8 @@ structure Work extends Heap where
   frame : Nat := 0
   registries : List (Id × Env) := []
   timers : List (Nat × Launch) := []
-  publicEvents : List Json := []
-  pendingEvents : List Json := []
+  visibleEvents : List EventValue := []
+  pendingEvents : List EventValue := []
   inputs : List Json := []
   cursors : Table Nat (List (Nat × List (Id × Nat))) := []
   started : List Launch := []
@@ -169,10 +172,14 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let v ← ev c e.child
     if e.use == .consume then transferValue c.owner n v else pure v
   let checked {α : Type} (result : Check α) := checkedAt c.owner n result
+  let operandTy := fun (idx : Nat) => do
+    let edge ← checked (need n.edges[idx]? "缺少操作数")
+    return (← checked (c.body.get edge.child)).ty
+  let initial := fun ty (v : Json) => checked (initialValue prog.ds (prog.ds.length + v.compress.length + 100) ty v)
   let paid := c.metered || c.owner.pkg != prog.host
   let tick := charge c.owner n paid
   match n.op with
-  | .lit v => return v
+  | .lit v => if isNumeric n.ty then checked (numericLiteral n.ty v) else pure v
   | .local k =>
     if let some pos := c.addresses.lookup k then checked (need ((← readWork).resolve pos) "stale position")
     else checked (need (c.env.lookup k) ("uninitialized " ++ k))
@@ -226,6 +233,8 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     return valid.head?.elim .null (fun row => Json.mkObj [("some",toJson row.1)])
   | .convert =>
     let v ← child 0
+    let src ← operandTy 0
+    if isNumeric src && isNumeric n.ty then return ← checked (convertNumeric src n.ty v)
     if n.ty == boolTy && v.getInt?.isOk then return toJson (v != toJson (0 : Int))
     if n.ty == intTy && v.getBool?.isOk then return toJson (if (← checked v.getBool?) then (1 : Int) else 0)
     return v
@@ -256,14 +265,7 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     return .null
   | .branch => if ← checked (← child 0).getBool? then child 1 else child 2
   | .binary name =>
-    let left ← checked (← child 0).getInt?
-    let right ← checked (← child 1).getInt?
-    if name == "eq" then return toJson (left == right)
-    if name == "lt" then return toJson (decide (left < right))
-    if name == "div" && right == 0 then abortAt c.owner n "divide-zero"
-    let v := match name with | "add" => left+right | "mul" => left*right | "sub" => left-right | _ => left.tdiv right
-    unless fitsInt v do abortAt c.owner n "overflow"
-    return toJson v
+    checked (binaryNumeric name (← operandTy 0) (← child 0) (← child 1))
   | .ret => throw (.returned (← child 0))
   | .brk depth => throw (.broken depth)
   | .cont depth => throw (.continued depth)
@@ -273,13 +275,12 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let v ← child 0
     let input ← checked (c.body.get ((n.edges.head?.map Edge.child).getD ""))
     let .named id := input.ty | abortAt c.owner n "event type"
-    let event := Json.mkObj [("type",toJson id.name),("data",v)]
-    changeWork fun s => {s with pendingEvents := s.pendingEvents ++ [event]}; return .null
-  | .events id => return toJson ((← readWork).publicEvents.filterMap fun event => do
-      guard ((event.getObjValAs? String "type").toOption == some id.name)
-      (event.getObjVal? "data").toOption)
+    changeWork fun s => {s with pendingEvents := s.pendingEvents ++ [⟨id,v⟩]}; return .null
+  | .events id => return toJson (((← readWork).visibleEvents.filter (·.type == id)).map EventValue.data)
   | .inputs => return toJson (← readWork).inputs
-  | .constant id => return (← checked (need (← checked (lookup prog.ds id)).initial "constant without value")).value
+  | .constant id =>
+    let decl ← checked (lookup prog.ds id)
+    initial decl.api.result (← checked (need decl.initial "constant without value")).value
   | .registryGet id =>
     let key ← checked (← child 0).getStr?
     checked (need (((← readWork).registries.lookup id).bind (List.lookup key)) "unknown registry entry")
@@ -287,7 +288,9 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let .named id := n.ty | abortAt c.owner n "record type"
     let d ← checked (lookup prog.ds id)
     let explicit := names.zip (← children ())
-    return Json.mkObj (d.members.map fun m => (m.name,((explicit.lookup m.name).orElse fun _ => m.initial.map Initial.value).getD .null))
+    return Json.mkObj (← d.members.mapM fun m => do
+      if let some v := explicit.lookup m.name then return (m.name,v)
+      return (m.name,← initial m.ty (← checked (need m.initial "缺少字段初值")).value))
   | .construct "array" _ | .construct "tuple" _ => return toJson (← children ())
   | .construct "none" _ => return .null
   | .lift => return Json.mkObj [("some",← child 0)]

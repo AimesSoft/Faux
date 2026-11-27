@@ -37,7 +37,8 @@ def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
       let rows ← fromJson? (α := List (Json × Json)) v
       require (distinct (rows.map Prod.fst)) "duplicate map key"
       return toJson (← rows.mapM fun (key,val) => do return (← initialValue ds fuel k key,← initialValue ds fuel t val))
-    | _ => require (literalFits ty v) "literal type"; return v
+    | _ =>
+      if isNumeric ty then numericLiteral ty v else do require (literalFits ty v) "literal type"; return v
 
 def directEffect : Op → Effects
   | .yield => {suspend := true}

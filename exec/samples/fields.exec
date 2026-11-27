@@ -1,0 +1,16 @@
+{"session":"fields","entry":"main","layouts":{"i32":"I32","bool":"Bool","Pair":{"Record":{"x":"i32","y":"i32"}}},"resources":{"seed":["Pair",{"x":1,"y":2}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"Pair"},"v":{"Value":"Pair"},"x":{"Inout":"i32"},"y":{"Inout":"i32"},"a":{"Value":"i32"},"b":{"Value":"i32"},"limit":{"Value":"i32"},"more":{"Value":"bool"}},"owner":null,"lower":null}
+init:0 - Resource ["p","seed"]
+init:1 ! Read ["v","p"]
+init:2 - Local ["p","v"]
+init:3 - Int ["limit",5]
+loop:0 ! Field ["x","p","x"]
+loop:1 ! Field ["y","p","y"]
+loop:2 ! Read ["a","x"]
+loop:3 ! Read ["b","y"]
+loop:4 ! Add ["a","a","b"]
+loop:5 ! Write ["x","a"]
+loop:6 - Less ["more","a","limit"]
+loop:7 - Branch ["more","again:0","end:0"]
+again:0 ! Back "loop:0"
+end:0 - Return "a"

@@ -1,0 +1,13 @@
+{"session":"reinsert","entry":"main","layouts":{"i32":"I32","bool":"Bool","Table":{"Map":"i32"}},"resources":{"table":["Table",{"2":10,"3":11}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"m":{"Inout":"Table"},"p":{"Inout":"i32"},"q":{"Inout":"i32"},"k":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+table:0 - Resource ["m","table"]
+table:1 - Int ["k",3]
+table:2 ! Key ["q","m","k"]
+table:3 - Int ["k",2]
+table:4 ! Key ["p","m","k"]
+table:5 ! Read ["v","p"]
+table:6 ! Remove ["m","k"]
+table:7 ! Put ["m","k","v"]
+table:8 ! Read ["v","q"]
+table:9 ! Read ["v","p"]
+table:10 - Return "v"

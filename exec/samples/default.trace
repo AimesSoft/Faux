@@ -1,0 +1,31 @@
+1.0 args:0 Int 4
+1.0 args.default:0 Disjoint
+1.0 args.default:1 Charge base 7/4
+1.0 args.default:2 Call effect
+1.0 effect:0 Resource
+1.0 effect:1 Read 0
+1.0 effect:2 Int 1
+1.0 effect:3 Add 1
+1.0 effect:4 Write 1
+1.0 effect:5 Return 1
+1.0 invoke:0 Disjoint
+1.0 invoke:1 Charge base 6/4
+1.0 invoke:2 Call old
+1.0 old:0 Int 1
+1.0 old:1 Add 5
+1.0 old.next:0 Disjoint
+1.0 old.next:1 Charge old 5/3
+1.0 old.next:2 Next body
+1.0 body:0 Yield
+commit 1
+2.0 body:1 Add 6
+2.0 body.echo:0 Disjoint
+2.0 body.echo:1 Charge old 7/3
+2.0 body.echo:2 Call echo
+2.0 echo:0 Return 6
+2.0 body.pause:0 Yield
+commit 2
+3.0 body:2 Return 6
+3.0 old:2 Return 6
+3.0 main:0 Return 6
+commit 3

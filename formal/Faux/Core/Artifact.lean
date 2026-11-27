@@ -199,7 +199,21 @@ structure Artifact where
   patches : List Patch := []
   deriving BEq, ToJson, FromJson, Inhabited
 
-def encode (a : Artifact) := (toJson a).compress
+mutual
+  private def wireJson : Json → String
+    | .num number => if number.exponent == 0 then toString number.mantissa else
+        toString number.mantissa ++ "e-" ++ toString number.exponent
+    | .arr ⟨items⟩ => "[" ++ String.intercalate "," (wireItems items) ++ "]"
+    | .obj ⟨⟨tree⟩⟩ => "{" ++ String.intercalate "," (wireFields tree) ++ "}"
+    | value => value.compress
+  private def wireItems : List Json → List String
+    | [] => [] | value :: rest => wireJson value :: wireItems rest
+  private def wireFields : Std.DTreeMap.Internal.Impl String (fun _ => Json) → List String
+    | .leaf => []
+    | .inner _ key value left right => wireFields left ++ (Json.renderString key ++ ":" ++ wireJson value) :: wireFields right
+end
+
+def encode (a : Artifact) := wireJson (toJson a)
 def decode (s : String) : Except String Artifact := Json.parse s >>= fromJson?
 
 structure Woven where

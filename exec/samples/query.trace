@@ -1,0 +1,20 @@
+1.0 init:0 Int 0
+1.0 init:1 Int 1
+1.0 init:2 Open
+1.0 each:0 Row
+1.0 each:1 Read 7
+1.0 each:2 Add 8
+1.0 each:3 Write 8
+1.0 each:4 Add 8
+1.0 again:0 Charge base 7/4
+1.0 again:1 Back
+1.0 each:0 Row
+1.0 each:1 Read 4
+1.0 each:2 Add 5
+1.0 each:3 Write 5
+1.0 each:4 Add 13
+1.0 again:0 Charge base 6/4
+1.0 again:1 Back
+1.0 each:0 Row end
+1.0 end:0 Return 13
+commit 1
