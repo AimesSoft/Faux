@@ -55,6 +55,7 @@ pub enum Instr {
     Put(Slot, Slot, Slot),
     /// 位置不存在时得到 `none`。
     TryLoad(Slot, Slot),
+    Require(Slot),
     Exists(Slot, Slot),
 
     Record(Slot, SymId, Vec<Slot>),
@@ -78,9 +79,10 @@ pub enum Instr {
     Range(Slot, Slot, Slot),
 
     Jump(usize),
+    ChargeBack,
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
-    Call { func: usize, args: Vec<Slot>, dst: Slot },
+    Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
     Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num> },
     Ret(Slot),
     /// 函数内部的跳转，`Back` 回到跳出的地方。织入后的 `next` 就是它。
@@ -145,6 +147,7 @@ pub struct Func {
     pub code: Vec<Instr>,
     /// 每条指令出自哪里：（文件，位置）。织进来的补丁体出自模组的文件。
     pub origin: Vec<(usize, Pos)>,
+    pub sites: Vec<(String, Vec<serde_json::Value>)>,
 }
 
 pub struct System {
@@ -222,7 +225,7 @@ pub enum Value {
     Record(SymId, Vec<Value>),
     Variant(SymId, u32, Vec<Value>),
     Tuple(Vec<Value>),
-    Array(Tag, Vec<Value>),
+    Array(Tag, Vec<(Tag, Value)>),
     Optional(Tag, Option<Box<Value>>),
     Map(Tag, BTreeMap<Value, (Tag, Value)>),
     Set(BTreeSet<Value>),
@@ -252,9 +255,23 @@ pub enum Root {
 pub enum Step {
     Field(u32),
     /// 下标，以及形成位置时那个容器的标记。
-    Index(Value, Tag),
+    Index(Value, Tag, Option<Tag>),
     Key(Value, Tag, Option<Tag>),
     Inner(Tag),
+}
+
+impl Step {
+    pub fn agrees(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Field(left), Self::Field(right)) => left == right,
+            (Self::Index(left, era, entry), Self::Index(right, other, install)) |
+            (Self::Key(left, era, entry), Self::Key(right, other, install)) => {
+                left == right && era.0 == other.0 && entry.map(|tag| tag.0) == install.map(|tag| tag.0)
+            }
+            (Self::Inner(left), Self::Inner(right)) => left.0 == right.0,
+            _ => false,
+        }
+    }
 }
 
 /// 容器这一次存进去时得到的标记。整个换掉之后标记就变了，指向旧成员的位置随之失效。

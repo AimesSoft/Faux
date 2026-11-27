@@ -29,6 +29,16 @@ pub enum Ty {
     App { head: Box<Ty>, arg: Box<Ty> },
 }
 
+impl Ty {
+    pub(crate) fn instance(&self, types: &[(String, Ty)]) -> Ty {
+        match self {
+            Ty::Var { name } => types.iter().find(|(key, _)| key == name).unwrap().1.clone(),
+            Ty::App { head, arg } => Ty::App { head: Box::new(head.instance(types)), arg: Box::new(arg.instance(types)) },
+            _ => self.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Mode {
@@ -157,6 +167,21 @@ pub enum Pattern {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorSource {
+    Registry { id: Id }, Sequence, Inputs { id: Id },
+    Rows { terms: Vec<(Id, QueryTerm)>, pairs: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueryTerm { Read, Write, Optional, Without }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Condition { Test, Present { pattern: Pattern }, Probe { slot: Slot } }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Op {
     Lit { v: Value },
@@ -192,6 +217,10 @@ pub enum Op {
     Inputs,
     Constant { id: Id },
     RegistryGet { id: Id },
+    EntryId { registry: Id, key: String },
+    EntryName,
+    RegisterValue { registry: Id },
+    Snapshot,
     Start { plan: Plan },
     Schedule { plan: Plan },
     Spawn,
@@ -199,6 +228,9 @@ pub enum Op {
     Install { id: Id },
     Remove { id: Id },
     Query { required: Vec<Id> },
+    OpenCursor { source: CursorSource },
+    AdvanceRow { pattern: Pattern, slots: Vec<Slot> },
+    Conditions { checks: Vec<Condition> },
     Advance,
     Register { registry: Id, key: String },
     WithScope { on_exit: Vec<Exit> },
@@ -263,6 +295,8 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decl {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_nodes: Vec<Node>,
     pub id: Id,
     pub kind: Kind,
     pub generics: Vec<String>,

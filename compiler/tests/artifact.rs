@@ -2,6 +2,23 @@ use faux::core::{decode, encode};
 use std::{fs, path::Path};
 
 #[test]
+fn declaration_owns_default_forest() {
+    let dir = std::env::temp_dir().join(format!("faux-forest-{}", std::process::id()));
+    let source = faux::SourceFile { path: "test.fx".into(), is_mod: false, text: "module base : sim\nextern fn host(a:i32, b:i32?=a+1) -> i32\nfn local(a:i32=3)->i32 { a }".into() };
+    faux::emit::write(&[source], &dir).unwrap();
+    let artifact = decode(&fs::read_to_string(dir.join("base.json")).unwrap()).unwrap();
+    for decl in artifact.decls {
+        let root = decl.api.params.last().unwrap().default_root.as_ref().unwrap();
+        assert_eq!(decl.default_nodes.iter().find(|node| node.key == *root).unwrap().ty, decl.api.params.last().unwrap().ty);
+        assert_eq!(decl.body.is_none(), decl.id.name == "host");
+        if let Some(body) = decl.body {
+            assert!(!body.nodes.iter().any(|node| decl.default_nodes.iter().any(|default| default.key == node.key)));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn exact_literals_and_explicit_nulls() {
     let text = r#"{"lit":{"v":12345678901234567890123456789012345678901234567890}}"#;
     let literal: faux::core::Op = serde_json::from_str(text).unwrap();
