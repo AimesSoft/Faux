@@ -1,0 +1,17 @@
+1.0 sum.a:0 Disjoint
+1.0 sum.a:1 Charge base 7/4
+1.0 sum.a:2 Call a
+1.0 a:0 Int 5
+1.0 a:1 Return 5
+1.0 sum.b:0 Disjoint
+1.0 sum.b:1 Charge base 6/4
+1.0 sum.b:2 Call old
+1.0 old:0 Component
+1.0 old:1 Yield
+commit 1
+2.0 replace:0 Detach
+2.0 replace:1 Int 3
+2.0 replace:2 Install
+2.0 replace:3 Return 3
+2.1 old:2 Read ! InvalidLocation owner=old chain=main/old
+rollback 2

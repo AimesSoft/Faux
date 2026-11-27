@@ -1,0 +1,266 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type Id = String;
+pub type Names<T> = BTreeMap<Id, T>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    I32,
+    Bool,
+    Record(Names<Id>),
+    Array(Id),
+    Map(Id),
+    Sum(Names<Id>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldAccess {
+    Inline { layout: Id, offset_bytes: u64 },
+    SideColumn { owner: Id, field: Id },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbiShape {
+    pub merged_layout: Id,
+    pub target_layout: Id,
+    pub size_bytes: u64,
+    pub alignment_bytes: u32,
+    pub fields: Names<FieldAccess>,
+    pub copy_plan: Id,
+    pub drop_plan: Id,
+    pub compare_plan: Id,
+    pub hash_plan: Id,
+    pub save_plan: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ty {
+    Value(Id),
+    Maybe(Id),
+    Inout(Id),
+    ReadOnly(Id),
+    Cursor(Id),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signature {
+    pub params: Vec<(Id, Ty)>,
+    pub result: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Domain {
+    Sim,
+    View,
+    Gpu,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Meter {
+    Base,
+    Inherited,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum EntryKind {
+    Root,
+    Call,
+    FunctionValue,
+    QueuedAction,
+    Resume { point: Id, schema: Id },
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EntryKey {
+    pub region: Id,
+    pub instance: Vec<Id>,
+    pub domain: Domain,
+    pub meter: Meter,
+    pub kind: EntryKind,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Fact {
+    Body(Id),
+    Layers(Id),
+    Constant(Id),
+    Registry(Id),
+    Variants(Id),
+    Field(Id, Id),
+    Layout(Id),
+    Effects(Id),
+    Abi(Id),
+    Handler(Id),
+    Direct(EntryKey),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Premise {
+    pub key: Fact,
+    pub expected: Id,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub key: Fact,
+    pub before: Id,
+    pub after: Id,
+    pub patch: Id,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Version {
+    pub symbol: Id,
+    pub entry: EntryKey,
+    pub requires: Vec<Premise>,
+    pub direct_edges: Vec<(EntryKey, Id)>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Binding {
+    Signed(Id),
+    Bridge(Id),
+    CheckedCode(Id),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionPlan {
+    pub session: Id,
+    pub entries: Vec<(EntryKey, Binding)>,
+}
+
+impl SessionPlan {
+    pub fn check(
+        &self,
+        facts: &BTreeMap<Fact, Id>,
+        versions: &Names<Version>,
+    ) -> Result<(), String> {
+        let entries: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .map(|(key, binding)| (key, binding))
+            .collect();
+        if entries.len() != self.entries.len() {
+            return Err("会话入口键重复".into());
+        }
+        for (key, binding) in &self.entries {
+            let symbol = match binding {
+                Binding::Signed(symbol) | Binding::Bridge(symbol) => symbol,
+                Binding::CheckedCode(_) => continue,
+            };
+            let version = versions
+                .get(symbol)
+                .ok_or_else(|| format!("未声明的原生版本：{symbol}"))?;
+            if &version.entry != key || version.symbol != *symbol {
+                return Err(format!("原生入口和签版不符：{symbol}"));
+            }
+            for premise in &version.requires {
+                if facts.get(&premise.key) != Some(&premise.expected) {
+                    return Err(format!("版本 {symbol} 缺事实：{:?}", premise.key));
+                }
+            }
+            for (callee, expected) in &version.direct_edges {
+                if !matches!(entries.get(callee),Some(Binding::Signed(actual)|Binding::Bridge(actual)) if actual==expected)
+                {
+                    return Err(format!("版本 {symbol} 的直接目标不是 {expected}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResumeSchema {
+    pub session: Id,
+    pub region: Id,
+    pub point: Id,
+    pub schema: Id,
+    pub slots: Names<Ty>,
+    pub parameters: Signature,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Exit {
+    Done,
+    LayerReturn,
+    Return(Id),
+    Break(Id),
+    Continue(Id),
+    Fault,
+    Abandoned,
+    Suspend(Id),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Mode {
+    Snapshot,
+    Borrow,
+    Exclusive,
+    Consume,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Port {
+    pub identity: Id,
+    pub layout: Id,
+    pub mode: Mode,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RegionAbi {
+    pub region: Id,
+    pub domain: Domain,
+    pub parameters: Vec<Port>,
+    pub result: Port,
+    pub host_slots: Vec<Port>,
+    pub exits: Vec<Exit>,
+    pub resumes: Vec<ResumeSchema>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ChargeEvent {
+    Call,
+    Next,
+    BackEdge,
+    SpawnEntity,
+    StartTask,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LayerReturn {
+    pub node: Id,
+    pub lower: Id,
+    pub successor: Id,
+    pub destination: Id,
+    pub previous_owner: Option<Id>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Cleanup {
+    pub block: Id,
+    pub entry: Id,
+    pub captures: Vec<Id>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LogicalFrame<T> {
+    pub activation: u64,
+    pub schema: ResumeSchema,
+    pub successor: Id,
+    pub result_slot: Option<Id>,
+    pub live: Names<T>,
+    pub owned: Vec<Id>,
+    pub operands: Names<T>,
+    pub parameter_window: Names<T>,
+    pub layers: Vec<LayerReturn>,
+    pub cleanup: Vec<Cleanup>,
+    pub meter_owner: Option<Id>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Evidence {
+    Counterexample { entry: EntryKey, trace: Id },
+    ProofInvalid { premise: Fact },
+    MissingVersion { entry: EntryKey },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BuildWitness {
+    pub version: Id,
+    pub target: Id,
+    pub lowering: Id,
+    pub grants: Vec<Premise>,
+    pub imports: Vec<Id>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionWitness {
+    pub session: Id,
+    pub version: Id,
+    pub checked: Vec<EntryKey>,
+    pub evidence: Vec<Evidence>,
+}

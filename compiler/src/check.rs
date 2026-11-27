@@ -31,6 +31,7 @@ pub enum Access {
 #[derive(Clone, Debug)]
 pub struct CallPlan {
     pub target: SymId,
+    pub types: Vec<Ty>,
     /// 被调函数的各个参数，按声明的顺序。`x.f(…)` 的 x 是第一个。
     pub slots: Vec<Slot>,
 }
@@ -69,6 +70,7 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub locals: HashMap<LocalId, (Ty, Access)>,
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
     pub calls: HashMap<(usize, NodeId), CallPlan>,
@@ -79,7 +81,7 @@ pub struct Checked {
 }
 
 pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
-    let mut c = Checker {
+    let checker = || Checker {
         program,
         res: resolution,
         sigs,
@@ -101,7 +103,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         bindings: vec![],
         aliases: HashMap::new(),
         literals: HashMap::new(),
+        skippable: HashSet::new(),
     };
+    let mut c = checker();
     for file in 0..program.files.len() {
         c.file = file;
         c.file_decls();
@@ -110,6 +114,20 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     for file in 0..program.files.len() {
         c.file = file;
         c.file_patches();
+    }
+    if c.diagnostics.is_empty() && !c.skippable.is_empty() {
+        let mut woven = checker();
+        woven.skippable = std::mem::take(&mut c.skippable);
+        for file in 0..program.files.len() {
+            if woven.skippable.iter().any(|(host, _)| *host == file) {
+                woven.file = file;
+                woven.file_decls();
+            }
+        }
+        for mut diagnostic in woven.diagnostics {
+            diagnostic.message = format!("织入后：{}", diagnostic.message);
+            c.diagnostics.push(diagnostic);
+        }
     }
     for (file, node, pos) in std::mem::take(&mut c.uniques) {
         let ty = &c.types[&(file, node)];
@@ -141,10 +159,11 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         .iter()
         .map(|(key, plan)| {
             let slots = plan.slots.iter().map(|slot| Slot { ty: c.resolve(&slot.ty), ..slot.clone() }).collect();
-            (*key, CallPlan { target: plan.target, slots })
+            (*key, CallPlan { target: plan.target, slots, types: plan.types.iter().map(|ty| c.resolve(ty)).collect() })
         })
         .collect();
-    let mut checked = Checked { types, access: c.access, calls, bindings: c.bindings, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
+    let mut checked = Checked { locals, types, access: c.access, calls, bindings: c.bindings, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -203,6 +222,7 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    skippable: HashSet<(usize, NodeId)>,
     program: &'a Program,
     res: &'a Resolution,
     sigs: &'a Signatures,
@@ -596,6 +616,7 @@ impl<'a> Checker<'a> {
                 self.check(expr, want);
                 self.types[&(self.file, expr.id)].clone()
             } else { self.stmt(stmt) };
+            if self.skippable.contains(&(self.file, stmt.id)) { last = Ty::Unit; }
             diverged |= last == Ty::Never;
             // 块末尾的表达式是块的值，它的类型由用到这个值的地方决定。
             let is_value = index + 1 == block.stmts.len() && stmt.label.is_none() && matches!(stmt.kind, StmtKind::Expr(_));
@@ -1499,7 +1520,7 @@ impl<'a> Checker<'a> {
                 self.error(pos, format!("缺少参数 `{}`", param.name));
             }
         }
-        self.calls.insert((self.file, call.id), CallPlan { target: id, slots });
+        self.calls.insert((self.file, call.id), CallPlan { target: id, slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
         inst(&sig.result)
     }
 
@@ -1809,6 +1830,21 @@ impl<'a> Checker<'a> {
                 result: interface.result.clone(),
             });
             for advice in &patch.advice {
+                if interface.statement && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
+                    && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
+                {
+                    let mut entered = false;
+                    for stmt in &body.stmts {
+                        if matches!(&stmt.kind, StmtKind::Expr(expr) if matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next))) {
+                            entered = true;
+                            break;
+                        }
+                        let mut exits = false;
+                        crate::walk::stmt(stmt, &mut |inner| exits |= matches!(inner.kind, StmtKind::Return(_)), &mut |_| {});
+                        if exits { break; }
+                    }
+                    if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
+                }
                 self.advice(advice, &interface, decl.pos);
             }
         }

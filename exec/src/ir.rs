@@ -1,0 +1,155 @@
+use crate::abi::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Site {
+    pub node: Id,
+    pub ordinal: u32,
+}
+impl std::fmt::Display for Site {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}:{}", self.node, self.ordinal)
+    }
+}
+impl std::str::FromStr for Site {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (node, num) = text.rsplit_once(':').ok_or("操作缺节点内序号")?;
+        if node.is_empty() {
+            return Err("缺源节点身份".into());
+        }
+        Ok(Self {
+            node: node.into(),
+            ordinal: num.parse().map_err(|_| "节点内序号不合法")?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Op {
+    Int(Id, i32),
+    Add(Id, Id, Id),
+    Less(Id, Id, Id),
+    Copy(Id, Id),
+    Local(Id, Id),
+    Resource(Id, Id),
+    Component(Id, u64, Id),
+    Field(Id, Id, Id),
+    Case(Id, Id, Id),
+    Index(Id, Id, Id),
+    Key(Id, Id, Id),
+    Read(Id, Id),
+    TryRead(Id, Id),
+    Write(Id, Id),
+    Put(Id, Id, Id),
+    Remove(Id, Id),
+    Insert(Id, Id, Id),
+    Erase(Id, Id),
+    Sort(Id),
+    Clear(Id),
+    Install(u64, Id, Id),
+    Detach(u64, Id),
+    Open(Id, Id),
+    Row(Id, Id, Id),
+    Call(Id, Id, Names<Id>),
+    Next(Id, Names<Id>),
+    Yield,
+    Return(Id),
+    Jump(Id),
+    Back(Id),
+    Branch(Id, Id, Id),
+}
+impl Op {
+    pub fn can_fail(&self) -> bool {
+        !matches!(
+            self,
+            Self::Int(..)
+                | Self::Less(..)
+                | Self::Copy(..)
+                | Self::Local(..)
+                | Self::Resource(..)
+                | Self::Open(..)
+                | Self::Row(..)
+                | Self::Return(..)
+                | Self::Jump(..)
+                | Self::Branch(..)
+                | Self::Yield
+                | Self::TryRead(..)
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub site: Site,
+    pub failure: bool,
+    pub op: Op,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Header {
+    pub signature: Signature,
+    pub slots: Names<Ty>,
+    pub owner: Option<Id>,
+    pub lower: Option<Id>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub header: Header,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub session: Id,
+    pub entry: Id,
+    pub layouts: Names<Layout>,
+    pub resources: Names<(Id, Value)>,
+    pub components: Names<Id>,
+    pub installed: Vec<(u64, Id, Value)>,
+    pub before_resume: Option<Id>,
+    pub budget: u64,
+    pub fuel: u64,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub config: Config,
+    pub regions: Names<Region>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Disjoint,
+    Charge,
+    Perform,
+}
+
+impl Op {
+    pub fn phases(&self) -> &'static [Phase] {
+        use Phase::*;
+        match self {
+            Self::Call(..) | Self::Next(..) => &[Disjoint, Charge, Perform],
+            Self::Back(..) => &[Charge, Perform],
+            _ => &[Perform],
+        }
+    }
+}
+impl Step {
+    pub fn micro_ops(&self) -> impl Iterator<Item = Result<(Site, Phase), String>> {
+        self.op.phases().iter().enumerate().map(|(index, phase)| {
+            Ok((
+                Site {
+                    node: self.site.node.clone(),
+                    ordinal: self
+                        .site
+                        .ordinal
+                        .checked_add(index as u32)
+                        .ok_or("节点内序号溢出")?,
+                },
+                *phase,
+            ))
+        })
+    }
+}

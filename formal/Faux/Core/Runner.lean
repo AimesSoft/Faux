@@ -8,6 +8,7 @@ abbrev Job := Eval Json
 structure Session where
   world : Work := {}
   sleeping : List Job := []
+  published : List (Nat × EventValue) := []
   fault : Option Fault := none
   viewErrors : List Fault := []
 
@@ -35,18 +36,19 @@ def launch (prog : Program) (depth : Nat) (job : Launch) : Job := do
   let b ← checkedAt d.id default (need d.body "entry has no body")
   call prog (eval prog depth) d b job.args job.metered
 
-def publish (st : Work) := {st with publicEvents := st.publicEvents ++ st.pendingEvents, pendingEvents := [], started := []}
-
-def drain (prog : Program) (depth : Nat) : Nat → List Job → Session → Except Fault Session
-  | _, [], tx => return tx
-  | 0, _::_, _ => throw ⟨"abandoned",default,default⟩
-  | limit+1, job::jobs, tx => do
-    let (work, later) ← match job tx.world with
+def drain (prog : Program) (depth : Nat) (previous : List (Nat × EventValue)) : Nat → Nat → List Job → Session → Except Fault Session
+  | _, _, [], tx => return {tx with world.visibleEvents := tx.published.map Prod.snd}
+  | 0, _, _::_, _ => throw ⟨"abandoned",default,default⟩
+  | limit+1, position, job::jobs, tx => do
+    let visible := ((previous.filter (·.1 >= position)) ++ tx.published).map Prod.snd
+    let (work, later) ← match job {tx.world with visibleEvents := visible} with
       | .done (.ok _) st => pure (st,tx.sleeping)
       | .sleep st resume => pure (st,tx.sleeping ++ [(show Job from resume)])
       | .done (.error (.fault f)) _ => throw f
       | .done (.error _) _ => throw ⟨"escaped control",default,default⟩
-    drain prog depth limit (jobs ++ work.started.map (launch prog depth)) {tx with world := publish work, sleeping := later}
+    let published := tx.published ++ work.pendingEvents.map (position,·)
+    drain prog depth previous limit (position+1) (jobs ++ work.started.map (launch prog depth))
+      {tx with world := {work with pendingEvents := [], started := []}, sleeping := later, published}
 
 def commitOrStop (checkpoint : Session) : Except Fault Session → Session
   | .error fault => {checkpoint with fault := some fault}
@@ -60,8 +62,8 @@ def frame (prog : Program) (systems : List Decl) (s : Script) (inputs : List Jso
   if ck.fault.isSome then return ck
   let (due,waiting) := ck.world.timers.partition (·.1 <= ck.world.frame)
   let jobs := due.map (fun t => launch prog s.depth t.2) ++ systems.map (fun d => launch prog s.depth ⟨d.id,[],false⟩) ++ ck.sleeping
-  let tx : Session := {world := {ck.world with fuel := s.fuel, budget := s.budget, timers := waiting, publicEvents := [], inputs := inputs}}
-  return commitOrStop ck (drain prog s.depth (jobs.length+s.budget+1) jobs tx)
+  let tx : Session := {world := {ck.world with fuel := s.fuel, budget := s.budget, timers := waiting, inputs := inputs}}
+  return commitOrStop ck (drain prog s.depth ck.published (jobs.length+s.budget+1) 0 jobs tx)
 
 def postCommit (prog : Program) (systems : List Decl) (script : Script) (s : Session) : Session := Id.run do
   if s.fault.isSome then return s
@@ -128,6 +130,7 @@ def dumpValue (ds : List Decl) : Nat → Ty → Json → Json
   | 0, _, value => value
   | depth+1, ty, value => Id.run do
     let dump := dumpValue ds depth
+    if (floatWidth ty).isSome && value.getObj?.isOk then return toJson (0 : Nat)
     match ty with
     | .named key =>
       let some decl := (lookup ds key).toOption | return value
@@ -149,7 +152,9 @@ def snapshot (prog : Program) (s : Session) : Json :=
   let display := fun id v => ((lookup prog.ds id).toOption.map fun d => dumpValue prog.ds (v.compress.length+1) d.api.result v).getD v
   Json.mkObj [("frame",toJson s.world.frame),("fault",toJson fault),("resources",Json.mkObj (s.world.resources.map fun (id,v) => (id.name,display id v))),
     ("entities",toJson (s.world.entities.map fun ent => Json.mkObj (("id",toJson ent)::(s.world.components.filterMap fun ((entity,id),(_,val)) => if entity == ent then some (id.name,dumpValue prog.ds (val.compress.length+1) (.named id) val) else none)))),("registries",Json.mkObj (s.world.registries.map fun (id,entries) => (id.name,Json.mkObj (entries.map fun (key,v) => (key,display id v))))),
-    ("events",toJson s.world.publicEvents),("overlay",.arr #[]),("viewErrors",toJson (s.viewErrors.map (record prog (s.world.frame-1)))),("log",.arr #[]),
+    ("events",toJson (s.published.map fun (_,event) => Json.mkObj [("type",toJson event.type.name),
+      ("data",dumpValue prog.ds (event.data.compress.length+1) (.named event.type) event.data)])),
+    ("overlay",.arr #[]),("viewErrors",toJson (s.viewErrors.map (record prog (s.world.frame-1)))),("log",.arr #[]),
     ("output",.arr #[]),("tasks",toJson s.sleeping.length),("mods",toJson prog.mods)]
 
 end Faux.Core

@@ -1,0 +1,23 @@
+{"session":"add.v2+old","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{"HP":"i32"},"installed":[[7,"HP",3]],"before_resume":"replace","budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"}},"owner":null,"lower":null}
+sum.a:0 ! Call ["left","a",{}]
+sum.b:0 ! Call ["right","old",{}]
+sum:0 ! Add ["left","left","right"]
+sum:1 - Return "left"
+region a {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+a:0 - Int ["n",5]
+a:1 - Return "n"
+region old {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"n":{"Value":"i32"}},"owner":"old","lower":"b"}
+old:0 ! Component ["p",7,"HP"]
+old:1 - Yield
+old:2 ! Read ["n","p"]
+old.next:0 ! Next ["n",{}]
+old:3 - Return "n"
+region b {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+b:0 - Int ["n",7]
+b:1 - Return "n"
+region replace {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+replace:0 ! Detach [7,"HP"]
+replace:1 - Int ["n",3]
+replace:2 ! Install [7,"HP","n"]
+replace:3 - Return "n"

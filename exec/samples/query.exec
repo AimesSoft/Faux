@@ -1,0 +1,12 @@
+{"session":"query","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{"HP":"i32"},"installed":[[8,"HP",4],[2,"HP",7]],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"q":{"Cursor":"HP"},"p":{"Inout":"i32"},"sum":{"Value":"i32"},"v":{"Value":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+init:0 - Int ["sum",0]
+init:1 - Int ["one",1]
+init:2 - Open ["q","HP"]
+each:0 - Row ["p","q","end:0"]
+each:1 ! Read ["v","p"]
+each:2 ! Add ["v","v","one"]
+each:3 ! Write ["p","v"]
+each:4 ! Add ["sum","sum","v"]
+again:0 ! Back "each:0"
+end:0 - Return "sum"

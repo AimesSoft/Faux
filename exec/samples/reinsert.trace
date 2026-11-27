@@ -1,0 +1,11 @@
+1.0 table:0 Resource
+1.0 table:1 Int 3
+1.0 table:2 Key
+1.0 table:3 Int 2
+1.0 table:4 Key
+1.0 table:5 Read 10
+1.0 table:6 Remove
+1.0 table:7 Put
+1.0 table:8 Read 11
+1.0 table:9 Read ! InvalidLocation owner=base chain=main
+rollback 1

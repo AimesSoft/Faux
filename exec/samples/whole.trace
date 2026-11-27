@@ -1,0 +1,9 @@
+1.0 whole:0 Resource
+1.0 whole:1 Field
+1.0 whole:2 Int 0
+1.0 whole:3 Index
+1.0 whole:4 Read {"items":[9]}
+1.0 whole:5 Write {"items":[9]}
+1.0 whole:6 Read [9]
+1.0 whole:7 Read ! InvalidLocation owner=base chain=main
+rollback 1

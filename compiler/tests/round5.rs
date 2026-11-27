@@ -36,6 +36,27 @@ fn call(session: &mut Session, name: &str) -> String {
 }
 
 #[test]
+fn woven_exit_needs_value() {
+    let patch = &["module m : sim\nuse t.*\npatch omit on f at #exit { replace {} }"];
+    assert!(reject("fn f() -> i32 { #exit: return 4 }", patch).contains("织入后"));
+    assert_eq!(call(&mut load("fn f() -> i32 { #exit: return 4; 7 }", patch), "t.f"), "7");
+}
+
+#[test]
+fn whole_store_invalidates_nested_member() {
+    let mut session = load("struct Box { items: [i32] }\nfn f() { var s = Box { items: [3] }; alias p = s.items[0]; let t = s; s = t; print(format(p)) }", &[]);
+    assert!(session.call("t.f", vec![]).unwrap_err().message.contains("位置不存在"));
+}
+
+#[test]
+fn stale_argument_precedes_overlap() {
+    let mut session = load("fn take(a:inout i32,b:inout i32,c:inout i32) {}\nfn f() { var xs = [0]; alias p = xs[0]; xs = [0]; let i = 0; take(&xs[0], &xs[i], &p) }", &[]);
+    assert!(session.call("t.f", vec![]).unwrap_err().message.contains("位置不存在"));
+    let mut session = load("fn take(a:inout i32,b:inout i32,c:ref i32) {}\nfn f() { var xs = [0]; alias p = xs[0]; xs = [0]; let i = 0; take(&xs[0], &xs[i], &p) }", &[]);
+    assert!(session.call("t.f", vec![]).unwrap_err().message.contains("位置不存在"));
+}
+
+#[test]
 fn events_use_actual_segment_positions() {
     let mut session = load(r#"
 event Ping { n: i32 }

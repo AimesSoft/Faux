@@ -302,13 +302,20 @@ impl Machine {
         Ok(at)
     }
 
-    /// 写一个已经存在的位置。存进去的容器得到新的标记：指向旧容器成员的位置从此失效。
+    /// 字段仍是原来的位置，穿过字段后遇到的第一个容器则是新容器。
+    fn renew(value: &mut Value, fresh: Tag) {
+        match value {
+            Value::Array(tag, _) | Value::Optional(tag, _) | Value::Map(tag, _) => *tag = fresh,
+            Value::Record(_, fields) | Value::Variant(_, _, fields) | Value::Tuple(fields) => {
+                for field in fields { Self::renew(field, fresh); }
+            }
+            _ => {}
+        }
+    }
+
     fn store(&mut self, place: &Place, mut value: Value) -> Step_<()> {
         self.state.world.tags += 1;
-        let fresh = Tag(self.state.world.tags);
-        if let Value::Array(tag, _) | Value::Optional(tag, _) | Value::Map(tag, _) = &mut value {
-            *tag = fresh;
-        }
+        Self::renew(&mut value, Tag(self.state.world.tags));
         *self.find_mut(&place.root, &place.path)? = value;
         Ok(())
     }
@@ -434,10 +441,11 @@ impl Machine {
                     self.store(&place, value)?;
                 }
                 Instr::Put(table, key, src) => {
-                    let (key, value) = (self.value(*key)?, self.value(*src)?);
+                    let (key, mut value) = (self.value(*key)?, self.value(*src)?);
                     let place = self.place(*table)?.clone();
                     self.state.world.tags += 1;
                     let fresh = Tag(self.state.world.tags);
+                    Self::renew(&mut value, fresh);
                     match self.find_mut(&place.root, &place.path)? {
                         Value::Map(_, map) => {
                             match map.entry(key) {
@@ -618,6 +626,7 @@ impl Machine {
                 }
                 Instr::Disjoint(slots) => {
                     let places: Vec<&Place> = slots.iter().map(|slot| self.place(*slot)).collect::<Step_<_>>()?;
+                    for place in &places { self.find(place)?; }
                     for (index, place) in places.iter().enumerate() {
                         let overlaps = |other: &&Place| {
                             other.root == place.root && (other.path.starts_with(&place.path) || place.path.starts_with(&other.path))

@@ -1836,7 +1836,10 @@ impl<'a> Lower<'a> {
     /// 可写的实参不止一个时，运行时检查它们互不重叠。
     fn disjoint(&mut self, slots: &[Slot], modes: &[Mode]) {
         let writable: Vec<Slot> = slots.iter().zip(modes).filter(|(_, mode)| **mode == Mode::Inout).map(|(slot, _)| *slot).collect();
-        if writable.len() > 1 {
+        for (&slot, mode) in slots.iter().zip(modes) {
+            if *mode == Mode::Ref { self.emit(Instr::Disjoint(vec![slot])); }
+        }
+        if !writable.is_empty() {
             self.emit(Instr::Disjoint(writable));
         }
     }

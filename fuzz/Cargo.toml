@@ -2,6 +2,7 @@
 name = "faux-properties"
 version = "0.1.0"
 edition = "2024"
+default-run = "faux-properties"
 
 [dependencies]
 faux = { path = "../compiler" }

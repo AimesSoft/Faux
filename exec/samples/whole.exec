@@ -1,0 +1,11 @@
+{"session":"whole","entry":"main","layouts":{"i32":"I32","bool":"Bool","Ints":{"Array":"i32"},"Box":{"Record":{"items":"Ints"}}},"resources":{"box":["Box",{"items":[9]}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"s":{"Inout":"Box"},"field":{"Inout":"Ints"},"p":{"Inout":"i32"},"copy":{"Value":"Box"},"items":{"Value":"Ints"},"i":{"Value":"i32"}},"owner":null,"lower":null}
+whole:0 - Resource ["s","box"]
+whole:1 ! Field ["field","s","items"]
+whole:2 - Int ["i",0]
+whole:3 ! Index ["p","field","i"]
+whole:4 ! Read ["copy","s"]
+whole:5 ! Write ["s","copy"]
+whole:6 ! Read ["items","field"]
+whole:7 ! Read ["i","p"]
+whole:8 - Return "i"

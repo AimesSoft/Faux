@@ -1,6 +1,8 @@
 //! Faux 的编译器和解释器。
 
 pub mod ast;
+pub mod core;
+pub mod emit;
 pub mod check;
 pub mod code;
 pub mod lexer;
@@ -32,6 +34,19 @@ pub struct Built {
 
 /// 从源码一路做到可以执行的程序。出错时返回各条错误信息。
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
+    let (program, resolution, signatures, checked) = frontend(sources)?;
+    let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
+    match lower::lower(&program, &resolution, &signatures, &checked, &mods) {
+        Ok(code) => Ok(Built { program, resolution, signatures, checked, code }),
+        Err(diagnostics) => Err(report(&program, &diagnostics)),
+    }
+}
+
+fn report(program: &resolve::Program, diagnostics: &[resolve::Diagnostic]) -> Vec<String> {
+    diagnostics.iter().map(|d| format!("{}:{}:{}: {}", program.files[d.file].0, d.pos.line, d.pos.col, d.message)).collect()
+}
+
+fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolution, types::Signatures, check::Checked), Vec<String>> {
     let mut files = vec![];
     let mut errors = vec![];
     for source in sources {
@@ -48,9 +63,6 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
         return Err(errors);
     }
     let program = resolve::Program { files };
-    let report = |program: &resolve::Program, diagnostics: &[resolve::Diagnostic]| -> Vec<String> {
-        diagnostics.iter().map(|d| format!("{}:{}:{}: {}", program.files[d.file].0, d.pos.line, d.pos.col, d.message)).collect()
-    };
     let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
@@ -63,9 +75,5 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));
     }
-    let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
-    match lower::lower(&program, &resolution, &signatures, &checked, &mods) {
-        Ok(code) => Ok(Built { program, resolution, signatures, checked, code }),
-        Err(diagnostics) => Err(report(&program, &diagnostics)),
-    }
+    Ok((program, resolution, signatures, checked))
 }

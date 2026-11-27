@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "用法：
     fauxc <源文件>…                          检查
+    fauxc emit <源文件>… [--mod 文件] -o 目录  写出核心形
     fauxc run [选项] <源文件>…               检查并运行
         --mod <文件>      这个文件属于模组（可以写多次）
         --call <函数>     开局先调用这个函数，如 tidegarden.setup.new_game
@@ -22,7 +23,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let running = args[0] == "run";
-    if running {
+    let emitting = args[0] == "emit";
+    let mut directory = None;
+    if running || emitting {
         args.remove(0);
     }
 
@@ -30,6 +33,7 @@ fn main() -> ExitCode {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "-o" if emitting => directory = args.next(),
             "--mod" => paths.extend(args.next().map(|path| (path, true))),
             "--call" => call = args.next(),
             "--frames" => frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(frames),
@@ -48,6 +52,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+    if emitting {
+        let Some(dir) = directory else { eprintln!("emit 需要 -o 目录"); return ExitCode::FAILURE; };
+        return match faux::emit::write(&sources, dir.as_ref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => { eprintln!("{message}"); ExitCode::FAILURE }
+        };
     }
     let built = match build(&sources) {
         Ok(built) => built,
