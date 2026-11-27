@@ -25,14 +25,21 @@ structure Work extends Heap where
   started : List Launch := []
   fuel : Nat := 5000000
   budget : Nat := 10000000
+  output : List String := []
+  saves : List (String × String) := []
+  log : List String := []
   deriving Inhabited
 structure Fault where
   message : String
   owner : Id
   site : Source
+  key : String := ""
+  operation : Nat := 0
+  segment : Nat := 0
+  derivation : List Json := []
   deriving Inhabited
 inductive Signal where
-  | fault (info : Fault) | returned (v : Json)
+  | fault (info : Fault) | returned (owner : Id) (v : Json)
   | broken (depth : Nat) | continued (depth : Nat)
 inductive Segment (α : Type) where
   | done (value : α) (state : Work)
@@ -50,28 +57,43 @@ abbrev Eval := ExceptT Signal Process
 def readWork : Eval Work := fun st => .done (.ok st) st
 def changeWork (f : Work → Work) : Eval Unit := fun st => .done (.ok ()) (f st)
 def pause : Eval Unit := fun st => .sleep st (fun fresh => .done (.ok ()) fresh)
-def abortAt (id : Id) (n : Node) (msg : String) : Eval α := throw (.fault ⟨msg,id,n.site⟩)
+def abortAt (id : Id) (n : Node) (msg : String) (operation := 0) : Eval α :=
+  throw (.fault {message := msg, owner := id, site := n.site, key := n.key, operation})
 def checkedAt (id : Id) (n : Node) (m : Check α) : Eval α := match m with
   | .ok v => pure v | .error msg => abortAt id n msg
-def boundary (m : Eval Json) : Eval Json := try m catch
-  | .returned v => pure v | other => throw other
+def boundary (owner : Id) (m : Eval Json) : Eval Json := try m catch
+  | .returned target v => if target == owner then pure v else throw (.returned target v)
+  | other => throw other
+
+def derived (owner : Id) (path : List Json) (run : Eval Json) : Eval Json := try run catch
+  | .fault info => throw (.fault (if info.owner == owner && info.derivation.isEmpty then {info with derivation := path} else info))
+  | other => throw other
 
 def charge (id : Id) (n : Node) (metered : Bool) : Eval Unit := do
   let st ← readWork
-  if st.budget == 0 then abortAt id n "abandoned"
-  if metered && st.fuel == 0 then abortAt id n "fuel-exhausted"
+  let operation := if n.tick == some .call || n.tick == some .next then 1 else 0
+  if st.budget == 0 then abortAt id n "abandoned" operation
+  if metered && st.fuel == 0 then abortAt id n "fuel-exhausted" operation
   changeWork fun s => {s with budget := s.budget-1, fuel := if metered then s.fuel-1 else s.fuel}
 
-def iterations (body : Eval Json) (back exhausted : Eval Unit) : Nat → Eval Json
-  | 0 => do exhausted; return .null
-  | limit+1 => do
+def loopStep (body : Eval Json) (back : Eval Unit) : Eval Bool := do
     let finish ← try let _ ← body; pure false catch
       | .broken 0 => pure true | .broken (depth+1) => throw (.broken depth)
       | .continued 0 => pure false | .continued (depth+1) => throw (.continued depth)
       | other => throw other
-    if finish then return .null
-    back
-    iterations body back exhausted limit
+    unless finish do back
+    return finish
+
+def iterations (step : Eval Bool) (exhausted : Eval Json) : Nat → Work → Segment (Except Signal Json)
+  | 0, state => exhausted state
+  | limit+1, state => match step state with
+    | .done (.ok false) fresh => iterations step exhausted limit fresh
+    | .done (.ok true) fresh => .done (.ok .null) fresh
+    | .done (.error signal) fresh => .done (.error signal) fresh
+    | .sleep fresh resume => .sleep fresh (fun next => (resume next).bind fun result after => match result with
+      | .ok false => iterations step exhausted limit after
+      | .ok true => .done (.ok .null) after
+      | .error signal => .done (.error signal) after)
 
 abbrev Down := Env → Bool → Eval Json
 structure Cursor where
@@ -81,14 +103,20 @@ structure Cursor where
   metered : Bool
   downstream : Option Down := none
   addresses : List (String × Place) := []
+  window : List Slot := []
 
-def matchDepth : Nat → Pattern → Json → Bool
-  | 0, _, _ => false
-  | fuel+1, pat, v => match pat with
-  | .any | .bind _ => true | .literal x => v == x
-  | .tuple pats => (v.getArr?.toOption.map Array.toList).any fun xs => xs.length == pats.length && (pats.zip xs).all (fun (p,x) => matchDepth fuel p x)
-  | .tag name pats => (v.getObjValAs? String "tag").toOption == some name &&
-    ((v.getObjValAs? (List Json) "args").toOption.any fun xs => xs.length == pats.length && (pats.zip xs).all (fun (p,x) => matchDepth fuel p x))
+def matchDepth : Nat → Pattern → Json → Option Env
+  | 0, _, _ => none
+  | fuel+1, pat, value => do
+    let group := fun (patterns : List Pattern) (items : List Json) => do
+      guard (patterns.length == items.length)
+      return (← (patterns.zip items).mapM fun (item,subject) => matchDepth fuel item subject).flatten
+    match pat with
+    | .any => return [] | .bind key => return [(key,value)] | .literal expected => guard (value == expected); return []
+    | .tuple items => group items (← value.getArr?.toOption).toList
+    | .tag name items =>
+      guard ((value.getObjValAs? String "tag").toOption == some name)
+      group items (← (value.getObjValAs? (List Json) "args").toOption)
 
 def matchPat (pat : Pattern) := matchDepth ((toJson pat).compress.length+1) pat
 
@@ -129,23 +157,72 @@ def adjust (ps : List Patch) (v : Json) (id : Id) (n : Node) : Eval Json := do
   let mods := ps.filterMap modifier
   if mods.isEmpty then return v
   let raw ← checkedAt id n v.getInt?
-  let value ← checkedAt id n (need (Faux.Sugar.modify mods raw (-2147483648) 2147483647) "overflow")
+  let fmt ← checkedAt id n (need (intFormat n.ty) "调整需要整数类型")
+  let value ← checkedAt id n (need (Faux.Sugar.modify mods raw fmt.lower fmt.upper) "overflow")
   return toJson value
+
+def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eval Json := do
+  let check {α : Type} (result : Check α) := checkedAt caller node result
+  let arg := fun key => check (need (values.lookup key) ("外部调用缺少参数：" ++ key))
+  match target.id.pkg,target.id.name with
+  | "std.core","print" =>
+    let line ← check ((← arg "line").getStr?)
+    changeWork fun state => {state with output := state.output ++ [line]}
+    return .null
+  | "std.shell","SaveSlot.custom" => arg "path"
+  | "std.shell","save_ticket" => return Json.mkObj [("issued",← arg "slot")]
+  | "std.shell","write_save" =>
+    let issued ← check ((← arg "ticket").getObjValAs? String "issued")
+    let slot ← check ((← arg "slot").getStr?)
+    changeWork fun state => {state with saves := state.saves ++ [(issued,slot)]}
+    return .null
+  | "std.core","abs" =>
+    let value ← arg "x"
+    let negative ← check (binaryNumeric "lt" target.api.result value (toJson (0 : Int)))
+    if negative == toJson true then check (binaryNumeric "sub" target.api.result (toJson (0 : Int)) value) else pure value
+  | "std.core","Map.has" | "std.core","Map.len" | "std.core","Map.remove"
+  | "std.core","OrderedMap.has" | "std.core","OrderedMap.len" | "std.core","OrderedMap.remove" =>
+    let pos ← check (fromJson? (← arg "self"))
+    let world ← readWork
+    let entries : List (Json × Json) ← check (fromJson? (← check (need (world.resolve pos) "stale position")))
+    if target.id.name.endsWith ".len" then return toJson entries.length
+    let key ← arg "key"
+    let existing := entries.lookup key
+    if target.id.name.endsWith ".has" then return toJson existing.isSome
+    let some old := existing | return .null
+    let heap ← check (world.writeAt pos (toJson (entries.filter (·.1 != key))) [])
+    changeWork fun state => {state with toHeap := heap.installKey pos key}
+    return Json.mkObj [("some",old)]
+  | "std.core","Set.len" | "std.core","Set.has" | "std.core","Set.insert" | "std.core","Set.remove" =>
+    let pos ← check (fromJson? (← arg "self"))
+    let world ← readWork
+    let items : List Json ← check (fromJson? (← check (need (world.resolve pos) "stale position")))
+    if target.id.name == "Set.len" then return toJson items.length
+    let item ← arg "item"
+    let present := items.contains item
+    if target.id.name == "Set.has" then return toJson present
+    let insert := target.id.name == "Set.insert"
+    if present == insert then return toJson false
+    let heap ← check (world.writeAt pos (toJson (if insert then items ++ [item] else items.erase item)) [])
+    changeWork fun state => {state with toHeap := heap}
+    return toJson true
+  | _,_ => abortAt caller node ("未提供外部函数：" ++ target.id.label) 2
 
 theorem adjustment_order {left right : List Patch} (perm : left.Perm right) (value : Int) :
     Faux.Sugar.modify (left.filterMap modifier) value (-2147483648) 2147483647 =
     Faux.Sugar.modify (right.filterMap modifier) value (-2147483648) 2147483647 :=
   Faux.Sugar.modify_perm (perm.filterMap modifier) ..
 
-def layers (ev : Cursor → String → Eval Json) (id : Id) (node : Node) (hostSlots : List (String × Place)) (bottom : Down) : List Patch → Down
-  | [], args, meter => bottom args meter
-  | p::rest, args, meter => do
-    let nextLayer : Down := fun args meter => do disjointArgs p.id node p.api.params args; layers ev id node hostSlots bottom rest args meter
+def layers (ev : Cursor → String → Eval Json) (id : Id) (node : Node) (hostSlots : List (String × Place)) (bottom : Down) : List Patch → Nat → Down
+  | [], _, args, meter => bottom args meter
+  | p::rest, layer, args, meter => do
+    let nextLayer : Down := fun args meter => layers ev id node hostSlots bottom rest (layer+1) args meter
     let some b := p.body | return ← nextLayer args meter
     let run := fun env => do
       let locals ← addressesFor p.id node p.api.params env
       let captured := hostSlots.map fun (key,pos) => ("host." ++ key,pos)
-      boundary (ev ⟨p.id,b,env,true,some nextLayer,locals ++ captured⟩ b.root)
+      derived p.id [Json.mkObj [("patch",toJson p.id),("layer",toJson layer)]]
+        (boundary p.id (ev ⟨p.id,b,env,true,some nextLayer,locals ++ captured,p.api.params⟩ b.root))
     match p.advice with
     | .around | .replace => run args
     | .before => let _ ← run args; nextLayer args meter
@@ -156,14 +233,14 @@ def layers (ev : Cursor → String → Eval Json) (id : Id) (node : Node) (hostS
 def enter (prog : Program) (ev : Cursor → String → Eval Json) (id : Id) (node : Node)
     (bottom : Down) (args : Env) (meter : Bool) (hostSlots : List (String × Place)) : Eval Json := do
   let ps := ((prog.regions.lookup ⟨id,node.key⟩).map Woven.layers).getD []
-  adjust ps (← layers ev id node hostSlots bottom ps args meter) id node
+  adjust ps (← layers ev id node hostSlots bottom ps 0 args meter) id node
 
 def call (prog : Program) (ev : Cursor → String → Eval Json) (d : Decl) (b : Body) (args : Env) (meter : Bool) : Eval Json := do
   let root := (b.get b.root).toOption.getD default
   disjointArgs d.id root d.api.params args
   let run : Down := fun env paid => do
     let locals ← addressesFor d.id root d.api.params env
-    boundary (ev ⟨d.id,b,env,paid || d.id.pkg != prog.host,none,locals⟩ b.root)
+    boundary d.id (ev ⟨d.id,b,env,paid || d.id.pkg != prog.host,none,locals,[]⟩ b.root)
   enter prog ev d.id {root with key := "$entry"} run args meter (← addressesFor d.id root d.api.params args)
 
 def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor) (n : Node) : Eval Json := do
@@ -196,7 +273,10 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
   | .resource id => return toJson ({root := .resource id} : Place)
   | .field _ | .index | .inside =>
     let pos ← checked (fromJson? (← child 0))
-    let part ← match n.op with | .field k => pure (.field k) | .inside => pure .inside | _ => do pure (.index (← checked (← child 1).getNat?))
+    let part ← match n.op with | .field k => pure (.field k) | .inside => pure .inside | _ => do
+      let ty ← operandTy 0
+      let key ← child 1
+      if let .app (.app (.prim "map") _) _ := ty then pure (.entry key) else pure (.index (← checked key.getNat?))
     return toJson (← checked ((← readWork).extend pos part))
   | .load => do
     if n.edges.head?.any (·.use == .probe) then
@@ -210,12 +290,12 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     checked (need ((← readWork).resolve pos) "stale position")
   | .store => do
     let pos ← checked (fromJson? (← child 0)); let value ← child 1
-    let heap ← checked ((← readWork).store pos value)
+    let heap ← checked ((← readWork).store prog.ds (← operandTy 0) pos value)
     changeWork fun s => {s with toHeap := heap}; return .null
   | .spawn =>
     tick
-    let ent := (← readWork).serial
-    changeWork fun s => {s with entities := s.entities ++ [ent], serial := ent+1}
+    let ent := (← readWork).nextEntity
+    changeWork fun s => {s with entities := s.entities ++ [ent], nextEntity := ent+1}
     return toJson ent
   | .query ids =>
     let st ← readWork
@@ -242,7 +322,11 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let pos ← checked (fromJson? (← child 0)); let key ← child 1; let value ← child 2
     let st ← readWork
     let table : List (Json × Json) ← checked (fromJson? (← checked (need (st.resolve pos) "stale map")))
-    let heap ← checked (st.store pos (toJson (put table key value)))
+    let entries := if (table.lookup key).isSome then table.map (fun (k,old) => (k,if k == key then value else old)) else table ++ [(key,value)]
+    let heap ← if let some old := table.lookup key then do
+      let zones ← checked (replacedZones prog.ds (old.compress.length+1) (← operandTy 2) old value (pos.path ++ [.entry key]))
+      checked (st.writeAt pos (toJson entries) zones)
+    else do pure ((← checked (st.writeAt pos (toJson entries) [])).installKey pos key)
     changeWork fun s => {s with toHeap := heap}; return .null
   | .destroy =>
     let ent ← checked (← child 0).getNat?
@@ -266,10 +350,19 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
   | .branch => if ← checked (← child 0).getBool? then child 1 else child 2
   | .binary name =>
     checked (binaryNumeric name (← operandTy 0) (← child 0) (← child 1))
-  | .ret => throw (.returned (← child 0))
+  | .ret => throw (.returned c.owner (← child 0))
   | .brk depth => throw (.broken depth)
   | .cont depth => throw (.continued depth)
-  | .loop => iterations (child 0) tick (abortAt c.owner n "abandoned") ((← readWork).budget+1)
+  | .loop =>
+    let edge ← checked (need n.edges.head? "循环缺少循环体")
+    let body ← checked (c.body.get edge.child)
+    if body.op == .block && body.edges.isEmpty && ((prog.regions.lookup ⟨c.owner,body.key⟩).all (·.layers.isEmpty)) then
+      let state ← readWork
+      let backs := if paid then min state.budget state.fuel else state.budget
+      changeWork fun st => {st with budget := st.budget-backs, fuel := if paid then st.fuel-backs else st.fuel}
+      tick
+      return .null
+    iterations (loopStep (child 0) tick) (abortAt c.owner n "abandoned") ((← readWork).budget+1)
   | .yield => pause; return .null
   | .emit =>
     let v ← child 0
@@ -298,26 +391,32 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let xs ← children ()
     let d ← checked (lookup prog.ds p.target)
     let mut args : Env := []
-    for (slot,(_,origin)) in d.api.params.zip p.slots do
+    for (slot,(_,origin)) in d.api.params.zip (← checked (completePlan d.api.params p)) do
       let v ← match origin with
       | .arg i => checked (need xs[i + (if p.receiver then 1 else 0)]? "argument")
       | .receiver => checked (need xs.head? "receiver")
       | .defaultValue => do
-        let b ← checked (need d.body "default body")
+        let key ← checked (need slot.defaultRoot "缺少默认值根")
+        let b ← if d.defaultNodes.isEmpty then checked (need d.body "缺少默认值节点表") else pure ⟨d.defaultNodes,key⟩
         let prior := d.api.params.takeWhile (·.key != slot.key)
-        ev ⟨d.id,b,args,paid,none,← addressesFor d.id n prior args⟩ (← checked (need slot.defaultRoot "default"))
+        ev ⟨d.id,b,args,paid,none,← addressesFor d.id n prior args,[]⟩ key
       args := put args slot.key v
     return toJson args
   | .apply p =>
     let args ← checked (fromJson? (← child 0))
     let d ← checked (lookup prog.ds p.target)
-    let b ← checked (need d.body "missing function")
-    tick
     disjointArgs c.owner n d.api.params args
-    enter prog ev c.owner n (call prog ev d b) args paid c.addresses
+    tick
+    let run : Down := fun window meter => do
+      if let some body := d.body then
+        return ← derived d.id (if p.types.isEmpty then [] else [Json.mkObj [("types",toJson p.types)]]) (call prog ev d body window meter)
+      let external : Down := fun values _ => runExternal c.owner n (d.instanceFor p) values
+      enter prog ev d.id {n with key := "$entry"} external window meter (← addressesFor d.id n d.api.params window)
+    enter prog ev c.owner n run args paid c.addresses
   | .next names =>
     let mut args := c.env
     for (k,v) in names.zip (← children ()) do args := put args k v
+    disjointArgs c.owner n c.window args
     tick
     (← checked (need c.downstream "next outside layer")) args paid
   | .start p | .schedule p =>
@@ -336,20 +435,27 @@ def evalNode (prog : Program) (ev : Cursor → String → Eval Json) (c : Cursor
     let candidates := ((prog.regions.lookup ⟨c.owner,n.key⟩).map Woven.layers).getD []
     let members := (match input.ty with | .named id => ((lookup prog.ds id).toOption.map Decl.members).getD [] | _ => [])
     for _ in [0:members.length+1] do
-      if let some (_,i) := pats.zipIdx.find? (fun (pat,_) => matchPat pat value) then return ← child (i+1)
+      for (pat,index) in pats.zipIdx do
+        if let some env := matchPat pat value then
+          let slots ← checked (patternSlots prog.ds ((toJson pat).compress.length+1) pat input.ty)
+          let addresses ← addressesFor c.owner n slots env
+          let edge ← checked (need n.edges[index+1]? "匹配分支缺少体")
+          return ← ev {c with addresses := addresses ++ c.addresses} edge.child
       for p in candidates do
         if let .extraCase pat := p.advice then
-          if matchPat pat value then
+          if let some env := matchPat pat value then
             let b ← checked (need p.body "case body")
-            return ← boundary (ev ⟨p.id,b,c.env,true,none,c.addresses⟩ b.root)
+            let slots ← checked (patternSlots prog.ds ((toJson pat).compress.length+1) pat input.ty)
+            let addresses ← addressesFor p.id n slots env
+            return ← boundary p.id (ev ⟨p.id,b,c.env,true,none,addresses ++ c.addresses,[]⟩ b.root)
       let tag ← checked (value.getObjValAs? String "tag")
       let fallback ← checked (need ((members.find? (·.name == tag)).bind Member.fallback) "nonexhaustive match")
       value := value.setObjVal! "tag" (toJson fallback)
     abortAt c.owner n "fallback cycle"
   | .withScope exits | .deferScope exits =>
     let res ← try pure (.ok (← child 0) : Except Signal Json) catch e => pure (.error e)
-    let exit := match res with | .ok _ => Exit.normal | .error (.returned _) => .returned | .error (.broken _) => .broken | .error (.continued _) => .continued | _ => .fault
-    if exits.contains exit then let _ ← child 1
+    let exit := match res with | .ok _ => Exit.normal | .error (.returned ..) => .returned | .error (.broken _) => .broken | .error (.continued _) => .continued | _ => .fault
+    if exit != .fault && exits.contains exit then let _ ← child 1
     match res with | .ok v => return v | .error e => throw e
   | .register id key =>
     let v ← child 0

@@ -106,7 +106,7 @@ def fixtures():
     t=Tree(); sys=decl('tick','system',body=t.body(t.call('start','worker',ty=U)))
     p=Tree('mod'); body=p.body(p.n('block',I,p.n('yield',U),p.n(op('next',replace=[]),I,tick='next')))
     write('yield',[task,sys],dict(patches=[patch('sleep','worker',a['key'],api(I),'around',body)]),[(1,0,1,None),(2,7,1,None)])
-    t=Tree(); first=t.write(t.num(8)); bad=t.binary('div',t.num(1),t.num(0)); fault=dict(message='divide-zero',module='base',file='sample.fx',line=bad['site']['line'],col=1,function='tick',frame=0,isMod=False)
+    t=Tree(); first=t.write(t.num(8)); bad=t.binary('div',t.num(1),t.num(0)); fault=dict(message='divide-zero',kind='DivideZero',segment=0,semanticSite=dict(decl=ident('tick'),key=bad['key'],path=[],operation=0),module='base',file='sample.fx',line=bad['site']['line'],col=1,function='tick',frame=0,isMod=False)
     sys=decl('tick','system',body=t.body(t.n('block',U,first,t.write(bad))))
     write('rollback',[sys],None,[(0,0,0,fault)])
     t=Tree(); en=decl('Color','variant',members=[dict(name='Red',ty=U)])

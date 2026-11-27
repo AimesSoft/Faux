@@ -1,0 +1,647 @@
+use faux_exec::{
+    abi::{Names, Ty},
+    ir::{Config, Op, Program, Site},
+};
+use serde::{Deserialize, Serialize};
+
+pub(crate) type Reg = usize;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Ins {
+    Literal(Reg, serde_json::Value),
+    Record(Reg, Vec<(String, Reg)>),
+    MulImm(Reg, Reg, i32),
+    RemImm(Reg, Reg, i32),
+    Spawn(String, Reg),
+    DestroyRow(Reg),
+    Fixed(Fixed, Reg, Reg, Reg),
+    Start {
+        dst: Reg,
+        target: usize,
+        args: Vec<(Reg, Reg)>,
+    },
+    Int(Reg, i32),
+    Add(Reg, Reg, Reg),
+    Less(Reg, Reg, Reg),
+    Copy(Reg, Reg),
+    Move(Reg, Reg),
+    Local(Reg, Reg),
+    Resource(Reg, String),
+    Component(Reg, u64, String),
+    Field(Reg, Reg, String),
+    Case(Reg, Reg, String),
+    Index(Reg, Reg, Reg),
+    Key(Reg, Reg, Reg),
+    Read(Reg, Reg),
+    TryRead(Reg, Reg),
+    Write(Reg, Reg),
+    Put(Reg, Reg, Reg),
+    Remove(Reg, Reg),
+    Insert(Reg, Reg, Reg),
+    Erase(Reg, Reg),
+    Sort(Reg),
+    Clear(Reg),
+    Install(u64, String, Reg),
+    Detach(u64, String),
+    Open(Reg, String),
+    Row(Reg, Reg, usize),
+    Enter {
+        dst: Reg,
+        target: usize,
+        layer: bool,
+        args: Vec<(Reg, Reg)>,
+    },
+    Yield(usize),
+    Return(Reg),
+    Jump(usize),
+    Back(usize),
+    Branch(Reg, usize, usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Fixed {
+    FromInt,
+    ToInt,
+    Quarter,
+    Add,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Function {
+    pub name: String,
+    pub owner: Option<String>,
+    pub params: usize,
+    pub names: Vec<String>,
+    pub types: Vec<Ty>,
+    pub sites: Vec<Site>,
+    pub labels: Vec<String>,
+    pub ops: Vec<Ins>,
+    pub direct: Vec<Option<usize>>,
+}
+#[derive(Serialize, PartialEq)]
+pub struct Code {
+    pub(crate) cfg: Config,
+    pub(crate) funcs: Vec<Function>,
+    pub(crate) root: usize,
+    pub(crate) before: Option<usize>,
+    pub(crate) version: u32,
+}
+impl Code {
+    pub fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap()
+    }
+}
+
+/// 私有文本扩展：两种立即数算术的读写集合与整数加法相同，共用其控制流类型检查。
+pub fn compile_text(text: &str) -> Result<Code, String> {
+    let mut base = String::new();
+    let mut declarations = String::new();
+    let mut constructors = Names::new();
+    let lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let cfg: Config = serde_json::from_str(lines.clone().next().ok_or("缺会话头")?)
+        .map_err(|err| format!("会话头错误：{err}"))?;
+    let mut extension = std::collections::BTreeMap::new();
+    let mut region = "";
+    for raw in lines {
+        let line = raw.trim();
+        if let Some(head) = line.strip_prefix("region ") {
+            region = head.split_once(' ').ok_or("缺区域头")?.0;
+        }
+        let parts: Vec<_> = line.splitn(4, ' ').collect();
+        match parts.as_slice() {
+            [site, "-", opcode @ ("Literal" | "Record"), args] => {
+                let (dst, pool, fields): (String, String, Names<String>) =
+                    serde_json::from_str(args).map_err(|_| "构造操作数错误")?;
+                let (ty, initial) = cfg.resources.get(&pool).ok_or("构造的常量池项不存在")?;
+                let mut params = vec![];
+                if *opcode == "Record" {
+                    let Some(faux_exec::abi::Layout::Record(shape)) = cfg.layouts.get(ty) else {
+                        return Err("构造要求记录布局".into());
+                    };
+                    if fields.keys().ne(shape.keys()) {
+                        return Err("记录构造字段不全".into());
+                    }
+                    for (field, layout) in shape {
+                        params.push((field.clone(), Ty::Value(layout.clone())));
+                    }
+                } else if !fields.is_empty() {
+                    return Err("字面量没有实参".into());
+                }
+                let helper = format!("$construct{}", constructors.len());
+                let header = faux_exec::ir::Header {
+                    signature: faux_exec::abi::Signature {
+                        params,
+                        result: ty.clone(),
+                    },
+                    slots: Names::from([
+                        ("$root".into(), Ty::Inout(ty.clone())),
+                        ("$value".into(), Ty::Value(ty.clone())),
+                    ]),
+                    lower: None,
+                    owner: None,
+                };
+                declarations += &format!(
+                    "region {helper} {}\n{helper}:0 - Resource {}\n{helper}:1 ! Read [\"$value\",\"$root\"]\n{helper}:2 - Return \"$value\"\n",
+                    serde_json::to_string(&header).unwrap(),
+                    serde_json::json!(["$root", pool])
+                );
+                base += &format!(
+                    "{site} ! Call {}\n",
+                    serde_json::json!([dst, helper, fields])
+                );
+                constructors.insert(helper, initial.clone());
+                extension.insert((region.to_owned(), site.to_string()), *opcode);
+            }
+            [
+                site,
+                "!",
+                op @ ("ToFix" | "FromFix" | "Quarter" | "FixAdd"),
+                args,
+            ] => {
+                let mut names: Vec<String> =
+                    serde_json::from_str(args).map_err(|_| "定点操作数格式错误")?;
+                if names.len() != if *op == "FixAdd" { 3 } else { 2 } {
+                    return Err("定点操作数数量不符".into());
+                }
+                if names.len() == 2 {
+                    names.push(names[1].clone());
+                }
+                base += &format!("{site} ! Add {}\n", serde_json::json!(names));
+                extension.insert((region.to_owned(), site.to_string()), *op);
+            }
+            [site, "!", "Start", args] => {
+                base += &format!("{site} ! Call {args}\n");
+                extension.insert((region.to_owned(), site.to_string()), "Start");
+            }
+            _ => {
+                base += line;
+                base.push('\n');
+            }
+        }
+    }
+    base += &declarations;
+    let mut lines = base.lines();
+    let mut cfg: faux_exec::ir::Config =
+        serde_json::from_str(lines.next().ok_or("缺会话头")?).map_err(|_| "会话头不合法")?;
+    let before = cfg.before_resume.take();
+    let checked = format!(
+        "{}\n{}",
+        serde_json::to_string(&cfg).unwrap(),
+        lines.collect::<Vec<_>>().join("\n")
+    );
+    let mut code = compile_base(&checked)?;
+    for index in 0..code.funcs.len() {
+        let func = &code.funcs[index];
+        let mut fixed = std::collections::BTreeSet::new();
+        let mut changes = vec![];
+        for (pc, site) in func.sites.iter().enumerate() {
+            if let Some(&name) = extension.get(&(func.name.clone(), site.to_string())) {
+                let new = match &func.ops[pc] {
+                    Ins::Enter {
+                        dst, target, args, ..
+                    } if name == "Record" || name == "Literal" => {
+                        let helper = &code.funcs[*target];
+                        if name == "Record" {
+                            Ins::Record(
+                                *dst,
+                                args.iter()
+                                    .map(|(param, src)| (helper.names[*param].clone(), *src))
+                                    .collect(),
+                            )
+                        } else {
+                            Ins::Literal(*dst, constructors[&helper.name].clone())
+                        }
+                    }
+                    Ins::Enter {
+                        dst, target, args, ..
+                    } => {
+                        let callee = &code.funcs[*target];
+                        if !callee.types[..callee.params]
+                            .iter()
+                            .all(|ty| matches!(ty, Ty::Value(_)))
+                        {
+                            return Err("任务只能接收值参数".into());
+                        }
+                        Ins::Start {
+                            dst: *dst,
+                            target: *target,
+                            args: args.clone(),
+                        }
+                    }
+                    Ins::Add(dst, left, right) => {
+                        let kind = match name {
+                            "ToFix" => Fixed::FromInt,
+                            "FromFix" => Fixed::ToInt,
+                            "Quarter" => Fixed::Quarter,
+                            "FixAdd" => Fixed::Add,
+                            _ => unreachable!(),
+                        };
+                        if !matches!(kind, Fixed::ToInt) {
+                            fixed.insert(*dst);
+                        }
+                        if !matches!(kind, Fixed::FromInt) {
+                            fixed.insert(*left);
+                            fixed.insert(*right);
+                        }
+                        Ins::Fixed(kind, *dst, *left, *right)
+                    }
+                    _ => unreachable!(),
+                };
+                changes.push((pc, name, new));
+            }
+        }
+        let func = &mut code.funcs[index];
+        for (pc, name, op) in changes {
+            func.ops[pc] = op;
+            func.labels[pc] = name.into();
+        }
+        for reg in fixed {
+            if reg < func.params
+                || func.ops.iter().any(|op| match op {
+                    Ins::Fixed(kind, dst, left, _) => {
+                        matches!(kind, Fixed::ToInt) && *dst == reg
+                            || matches!(kind, Fixed::FromInt) && *left == reg
+                    }
+                    _ => uses(op, reg),
+                })
+            {
+                return Err("定点寄存器用于不同类型的操作".into());
+            }
+            func.types[reg] = Ty::Value("Q32.32".into());
+        }
+    }
+    // 扩展操作也在全会话共享的节点内序号空间分配位点。
+    let mut sites = std::collections::BTreeSet::new();
+    for func in &code.funcs {
+        for (site, op) in func.sites.iter().zip(&func.ops) {
+            let phases = match op {
+                Ins::Enter { .. } => 3,
+                Ins::Start { .. } | Ins::Spawn(..) | Ins::Back(_) => 2,
+                _ => 1,
+            };
+            for phase in 0..phases {
+                let ordinal = site.ordinal.checked_add(phase).ok_or("节点内序号溢出")?;
+                if !sites.insert((&site.node, ordinal)) {
+                    return Err("扩展操作的语义位点重叠".into());
+                }
+            }
+        }
+    }
+    if let Some(name) = before {
+        let entry = code
+            .funcs
+            .iter()
+            .position(|func| func.name == name && func.params == 0)
+            .ok_or("帧首入口不存在或需要参数")?;
+        let mut pending = vec![entry];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(index) = pending.pop() {
+            if seen.insert(index) {
+                for op in &code.funcs[index].ops {
+                    match op {
+                        Ins::Yield(_) => return Err("帧首系统不能让出".into()),
+                        Ins::Enter { target, .. } => pending.push(*target),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        code.before = Some(entry);
+        code.cfg.before_resume = Some(name);
+    }
+    Ok(code)
+}
+fn compile_base(text: &str) -> Result<Code, String> {
+    let mut core = String::new();
+    let mut extras = Names::new();
+    let mut world_ops = Names::new();
+    let mut region = "";
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(header) = line.strip_prefix("region ") {
+            region = header.split_once(' ').ok_or("缺区域头")?.0;
+        }
+        let parts: Vec<_> = line.splitn(4, ' ').collect();
+        if let [site, "!", op @ ("Spawn" | "DestroyRow"), args] = parts.as_slice() {
+            let (key, src): (String, String) =
+                serde_json::from_str(args).map_err(|_| "世界操作数错误")?;
+            world_ops.insert(format!("{region} {site}"), *op);
+            if *op == "Spawn" {
+                core += &format!("{site} ! Install {}\n", serde_json::json!([0, key, src]));
+            } else {
+                core += &format!("{site} ! Read {}\n", serde_json::json!([key, src]));
+            }
+        } else if let [site, "!", op @ ("MulImm" | "RemImm"), args] = parts.as_slice() {
+            let (dst, src, imm): (String, String, i32) =
+                serde_json::from_str(args).map_err(|_| "立即数运算格式错误")?;
+            if *op == "RemImm" && imm <= 0 {
+                return Err("取余的立即数须为正数".into());
+            }
+            extras.insert(format!("{region} {site}"), (*op, imm));
+            core += &format!("{site} ! Add {}\n", serde_json::json!([dst, src, src]));
+        } else {
+            core += line;
+            core.push('\n');
+        }
+    }
+    let mut code = compile(&core.parse()?)?;
+    for func in &mut code.funcs {
+        for (pc, site) in func.sites.iter().enumerate() {
+            let key = format!("{} {site}", func.name);
+            if let Some((name, imm)) = extras.get(&key) {
+                let Ins::Add(dst, src, _) = func.ops[pc] else {
+                    unreachable!()
+                };
+                func.ops[pc] = if *name == "RemImm" {
+                    Ins::RemImm(dst, src, *imm)
+                } else {
+                    Ins::MulImm(dst, src, *imm)
+                };
+                func.labels[pc] = name.to_string();
+            }
+            if let Some(name) = world_ops.get(&key) {
+                func.ops[pc] = match &func.ops[pc] {
+                    Ins::Install(_, key, src) => Ins::Spawn(key.clone(), *src),
+                    Ins::Read(dst, src) => {
+                        if !matches!(func.types[*src], Ty::Inout(_))
+                            || func
+                                .ops
+                                .iter()
+                                .filter(|op| matches!(op,Ins::Row(reg,..) if reg==src))
+                                .count()
+                                != 1
+                        {
+                            return Err("销毁需要独占查询行".into());
+                        }
+                        if func
+                            .ops
+                            .iter()
+                            .enumerate()
+                            .any(|(other, op)| other != pc && uses(op, *dst))
+                        {
+                            return Err("销毁行的类型检查暂存不得复用".into());
+                        }
+                        Ins::DestroyRow(*src)
+                    }
+                    _ => unreachable!(),
+                };
+                func.labels[pc] = name.to_string();
+            }
+        }
+    }
+    Ok(code)
+}
+fn uses(op: &Ins, reg: Reg) -> bool {
+    use Ins::*;
+    match op {
+        Literal(dst, _) => *dst == reg,
+        Record(dst, args) => *dst == reg || args.iter().any(|(_, src)| *src == reg),
+        Int(dst, _)
+        | Resource(dst, _)
+        | Component(dst, ..)
+        | Open(dst, _)
+        | Clear(dst)
+        | Sort(dst)
+        | Return(dst)
+        | DestroyRow(dst) => *dst == reg,
+        Fixed(_, dst, left, right)
+        | Add(dst, left, right)
+        | Less(dst, left, right)
+        | Index(dst, left, right)
+        | Key(dst, left, right)
+        | Put(dst, left, right)
+        | Insert(dst, left, right) => [*dst, *left, *right].contains(&reg),
+        Copy(dst, src)
+        | Move(dst, src)
+        | Local(dst, src)
+        | Field(dst, src, _)
+        | Case(dst, src, _)
+        | Read(dst, src)
+        | TryRead(dst, src)
+        | Write(dst, src)
+        | Remove(dst, src)
+        | Erase(dst, src)
+        | Row(dst, src, _)
+        | MulImm(dst, src, _)
+        | RemImm(dst, src, _) => *dst == reg || *src == reg,
+        Spawn(_, src) | Install(_, _, src) | Branch(src, ..) => *src == reg,
+        Start { dst, args, .. } | Enter { dst, args, .. } => {
+            *dst == reg || args.iter().any(|(_, src)| *src == reg)
+        }
+        Detach(..) | Yield(_) | Back(_) | Jump(_) => false,
+    }
+}
+
+/// 缓存不可信；以会话给出的执行形重新降级，不用缓存中的任何字段驱动降级。
+/// ① 执行形校验保证布局、读写权限、各入边初始化和返回类型；游标不能复制。
+/// ② 每个寄存器编号唯一对应参数或槽，窗口搬运两端同型，未覆盖的下层参数来自原窗口。
+/// ③ 跳转和恢复后继属于本区域；只有显式回边收费，操作位点和首错顺序不变。
+/// ④ 层目标、返回槽、恢复图及降级版本均与重新生成的内容一致。
+/// ⑤ Move 只在直线区域的最后一次使用处产生，源和目标不同；旧窗口不被消耗。
+/// ⑥ 直接偏移只涉及不逃逸的局部纯整数记录或定长数组；无整体替换、结构编辑或挂起。
+/// ⑦ 不可信缓存不能构造 Code；只执行会话重新生成并逐字节核对过的映像。
+pub fn verify(source: &Program, bytes: &[u8]) -> Result<Code, String> {
+    let code = compile(source)?;
+    verify_image(code, bytes)
+}
+pub fn verify_text(source: &str, bytes: &[u8]) -> Result<Code, String> {
+    verify_image(compile_text(source)?, bytes)
+}
+fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
+    if code.bytes() != bytes {
+        return Err("字节码与本会话执行形不符".into());
+    }
+    Ok(code)
+}
+pub fn compile(source: &Program) -> Result<Code, String> {
+    source.check()?;
+    let entries: Names<_> = source.regions.keys().cloned().zip(0..).collect();
+    let mut funcs = Vec::new();
+    for (name, region) in &source.regions {
+        let header = &region.header;
+        let params = &header.signature.params;
+        let slots: Vec<_> = params
+            .iter()
+            .map(|(key, ty)| (key, ty))
+            .chain(header.slots.iter())
+            .collect();
+        let regs: Names<_> = slots
+            .iter()
+            .map(|(key, _)| (*key).clone())
+            .zip(0..)
+            .collect();
+        let targets: Names<_> = region
+            .steps
+            .iter()
+            .map(|step| step.site.to_string())
+            .zip(0..)
+            .collect();
+        let mut function = Function {
+            name: name.clone(),
+            owner: header.owner.clone(),
+            names: slots.iter().map(|(key, _)| (*key).clone()).collect(),
+            types: slots.iter().map(|(_, ty)| (*ty).clone()).collect(),
+            params: params.len(),
+            sites: vec![],
+            labels: vec![],
+            ops: vec![],
+            direct: vec![None; region.steps.len()],
+        };
+        for (pc, step) in region.steps.iter().enumerate() {
+            use Op::*;
+            let reg = |key: &String| regs[key];
+            let addr = |key: &String| targets[key];
+            let ins = match &step.op {
+                Int(dst, num) => Ins::Int(reg(dst), *num),
+                Add(dst, left, right) => Ins::Add(reg(dst), reg(left), reg(right)),
+                Less(dst, left, right) => Ins::Less(reg(dst), reg(left), reg(right)),
+                Copy(dst, src) => Ins::Copy(reg(dst), reg(src)),
+                Local(dst, src) => Ins::Local(reg(dst), reg(src)),
+                Resource(dst, key) => Ins::Resource(reg(dst), key.clone()),
+                Component(dst, born, key) => Ins::Component(reg(dst), *born, key.clone()),
+                Field(dst, src, key) => Ins::Field(reg(dst), reg(src), key.clone()),
+                Case(dst, src, key) => Ins::Case(reg(dst), reg(src), key.clone()),
+                Index(dst, src, key) => Ins::Index(reg(dst), reg(src), reg(key)),
+                Key(dst, src, key) => Ins::Key(reg(dst), reg(src), reg(key)),
+                Read(dst, src) => Ins::Read(reg(dst), reg(src)),
+                TryRead(dst, src) => Ins::TryRead(reg(dst), reg(src)),
+                Write(dst, src) => Ins::Write(reg(dst), reg(src)),
+                Put(dst, key, src) => Ins::Put(reg(dst), reg(key), reg(src)),
+                Remove(dst, key) => Ins::Remove(reg(dst), reg(key)),
+                Insert(dst, key, src) => Ins::Insert(reg(dst), reg(key), reg(src)),
+                Erase(dst, key) => Ins::Erase(reg(dst), reg(key)),
+                Sort(dst) => Ins::Sort(reg(dst)),
+                Clear(dst) => Ins::Clear(reg(dst)),
+                Install(born, key, src) => Ins::Install(*born, key.clone(), reg(src)),
+                Detach(born, key) => Ins::Detach(*born, key.clone()),
+                Open(dst, key) => Ins::Open(reg(dst), key.clone()),
+                Row(dst, cur, end) => Ins::Row(reg(dst), reg(cur), addr(end)),
+                Call(dst, _, args) | Next(dst, args) => {
+                    let layer = matches!(step.op, Next(..));
+                    let target = if let Call(_, key, _) = &step.op {
+                        key
+                    } else {
+                        header.lower.as_ref().unwrap()
+                    };
+                    let args = source.regions[target]
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, (key, _))| args.get(key).map(|src| (index, reg(src))))
+                        .collect();
+                    Ins::Enter {
+                        dst: reg(dst),
+                        target: entries[target],
+                        args,
+                        layer,
+                    }
+                }
+                Yield => Ins::Yield(pc + 1),
+                Return(src) => Ins::Return(reg(src)),
+                Jump(key) => Ins::Jump(addr(key)),
+                Back(key) => Ins::Back(addr(key)),
+                Branch(test, yes, no) => Ins::Branch(reg(test), addr(yes), addr(no)),
+            };
+            let repr = serde_json::to_value(&step.op).unwrap();
+            function.labels.push(match repr {
+                serde_json::Value::Object(map) => map.into_iter().next().unwrap().0,
+                serde_json::Value::String(key) => key,
+                _ => unreachable!(),
+            });
+            function.sites.push(step.site.clone());
+            function.ops.push(ins);
+        }
+        plan_direct(&mut function, &source.config);
+        if !function.ops.iter().any(|op| {
+            matches!(
+                op,
+                Ins::Branch(..) | Ins::Row(..) | Ins::Jump(..) | Ins::Back(..) | Ins::Yield(_)
+            )
+        }) {
+            for pc in 0..function.ops.len() {
+                if let Ins::Copy(dst, src) = function.ops[pc]
+                    && dst != src
+                    && !function.ops[pc + 1..].iter().any(|op| uses(op, src))
+                {
+                    function.ops[pc] = Ins::Move(dst, src);
+                }
+            }
+        }
+        funcs.push(function);
+    }
+    if funcs
+        .iter()
+        .any(|func| func.ops.iter().any(|op| matches!(op, Ins::Yield(_))))
+    {
+        for func in &mut funcs {
+            func.direct.fill(None);
+        }
+    }
+    Ok(Code {
+        root: entries[&source.config.entry],
+        before: source.config.before_resume.as_ref().map(|key| entries[key]),
+        cfg: source.config.clone(),
+        funcs,
+        version: 1,
+    })
+}
+fn plan_direct(func: &mut Function, cfg: &Config) {
+    use Ins::*;
+    use faux_exec::abi::Layout;
+    if func
+        .ops
+        .iter()
+        .any(|op| matches!(op, Yield(_) | Enter { layer: true, .. }))
+    {
+        return;
+    }
+    for (pc, op) in func.ops.iter().enumerate() {
+        let Local(root, src) = op else { continue };
+        let Ty::Value(ty) = &func.types[*src] else {
+            continue;
+        };
+        let shape = &cfg.layouts[ty];
+        if !matches!(shape,Layout::Array(key) if key=="i32")
+            && !matches!(shape,Layout::Record(fields) if fields.values().all(|key|key=="i32"))
+        {
+            continue;
+        }
+        let mut changes = vec![(pc, 0)];
+        let mut valid = true;
+        for (offset, other) in func.ops.iter().enumerate() {
+            if offset == pc || !uses(other, *root) {
+                continue;
+            }
+            let (dst, field) = match other {
+                Field(dst, parent, field) if parent == root => {
+                    let Layout::Record(fields) = shape else {
+                        valid = false;
+                        break;
+                    };
+                    (*dst, fields.keys().position(|key| key == field).unwrap())
+                }
+                Index(dst, parent, _) if parent == root => (*dst, 0),
+                _ => {
+                    valid = false;
+                    break;
+                }
+            };
+            if func.ops.iter().any(|op| {
+                uses(op, dst)
+                    && !matches!(op,Read(_,key)|Write(key,_) if *key==dst)
+                    && !matches!(op,Index(key,..)|Field(key,..) if *key==dst)
+            }) {
+                valid = false;
+                break;
+            }
+            changes.push((offset, field))
+        }
+        if valid {
+            for (at, field) in changes {
+                func.direct[at] = Some(field);
+            }
+        }
+    }
+}

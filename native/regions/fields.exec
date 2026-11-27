@@ -1,0 +1,10 @@
+seed Point.left
+int Point.right $initial_right
+loop 512
+add tmp Point.left Point.right
+rem Point.left tmp 1009
+add tmp Point.left index
+rem Point.right tmp 1009
+back
+add result Point.left Point.right
+return result

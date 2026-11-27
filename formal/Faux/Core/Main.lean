@@ -7,6 +7,10 @@ private def readChecked (path : String) (parse : String → Except String α) : 
   IO.ofExcept ((parse (← IO.FS.readFile path)).mapError (fun e => path ++ ": " ++ e))
 
 def main (args : List String) : IO Unit := do
+  if let ["lineage",prior,later] := args then
+    let step ← IO.ofExcept (inferRevision (← readChecked prior decode) (← readChecked later decode))
+    IO.println (toJson step).compress
+    return
   let scriptFile::base::mods := args | throw (IO.userError "usage: lake exe fauxcore SCRIPT BASE [MOD ...]")
   let script : Script ← readChecked scriptFile (fun text => Json.parse text >>= fromJson?)
   let artifacts ← (base::mods).mapM fun path => readChecked path decode

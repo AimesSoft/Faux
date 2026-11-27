@@ -26,7 +26,7 @@ def probe(case, edit, message=None, fault=None):
         elif proc.returncode or json.loads(proc.stdout)['fault']['message'] != fault: raise AssertionError((case,proc))
 
 
-probe('around', lambda _,b,m: m.update(base='old'), 'version mismatch')
+probe('around', lambda _,b,m: m.update(base='old'), '身份账')
 probe('around', lambda _,b,m: m.update(imports=[]), 'not imported')
 probe('around', lambda _,b,m: m['patches'][0]['target'].update(key='gone'), 'unknown node')
 probe('around', lambda _,b,m: b['decls'][-1]['body']['nodes'][0].update(ty={'prim':{'name':'bool'}}), 'operand/result mismatch')

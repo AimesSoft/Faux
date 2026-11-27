@@ -1,0 +1,8 @@
+parent Call left a arg
+parent Call right b
+parent Add result left right
+parent Return result
+b Yield b.after_yield
+b Int result 9
+b Return result
+a Return arg

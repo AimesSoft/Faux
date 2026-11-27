@@ -11,6 +11,7 @@ structure Session where
   published : List (Nat × EventValue) := []
   fault : Option Fault := none
   viewErrors : List Fault := []
+  segmentCount : Nat := 0
 
 def systemOrder (prog : Program) : Check (List Decl) := do
   let stages ← topo Decl.id Decl.after (prog.ds.filter (·.kind == .stage))
@@ -37,22 +38,27 @@ def launch (prog : Program) (depth : Nat) (job : Launch) : Job := do
   call prog (eval prog depth) d b job.args job.metered
 
 def drain (prog : Program) (depth : Nat) (previous : List (Nat × EventValue)) : Nat → Nat → List Job → Session → Except Fault Session
-  | _, _, [], tx => return {tx with world.visibleEvents := tx.published.map Prod.snd}
-  | 0, _, _::_, _ => throw ⟨"abandoned",default,default⟩
+  | _, position, [], tx => return {tx with world.visibleEvents := tx.published.map Prod.snd, segmentCount := position}
+  | 0, position, _::_, _ => throw {message := "abandoned", owner := default, site := default, segment := position}
   | limit+1, position, job::jobs, tx => do
     let visible := ((previous.filter (·.1 >= position)) ++ tx.published).map Prod.snd
     let (work, later) ← match job {tx.world with visibleEvents := visible} with
       | .done (.ok _) st => pure (st,tx.sleeping)
       | .sleep st resume => pure (st,tx.sleeping ++ [(show Job from resume)])
-      | .done (.error (.fault f)) _ => throw f
-      | .done (.error _) _ => throw ⟨"escaped control",default,default⟩
+      | .done (.error (.fault f)) _ => throw {f with segment := position}
+      | .done (.error _) _ => throw {message := "escaped control", owner := default, site := default, segment := position}
     let published := tx.published ++ work.pendingEvents.map (position,·)
     drain prog depth previous limit (position+1) (jobs ++ work.started.map (launch prog depth))
       {tx with world := {work with pendingEvents := [], started := []}, sleeping := later, published}
 
+def Work.commitRequests (state : Work) : Work :=
+  {state with saves := [], log := state.log ++ state.saves.map fun (issued,slot) =>
+    if issued == slot then s!"第 {state.frame} 帧：已存档到「{slot}」" else
+      s!"第 {state.frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"}
+
 def commitOrStop (checkpoint : Session) : Except Fault Session → Session
   | .error fault => {checkpoint with fault := some fault}
-  | .ok next => {next with world.frame := checkpoint.world.frame+1}
+  | .ok next => {next with world := ({next.world with frame := checkpoint.world.frame+1} : Work).commitRequests}
 
 theorem fault_restores_checkpoint (checkpoint : Session) (f : Fault) :
     (commitOrStop checkpoint (.error f)).world = checkpoint.world ∧
@@ -68,11 +74,13 @@ def frame (prog : Program) (systems : List Decl) (s : Script) (inputs : List Jso
 def postCommit (prog : Program) (systems : List Decl) (script : Script) (s : Session) : Session := Id.run do
   if s.fault.isSome then return s
   let mut errors := []
-  for sys in systems do
-    match launch prog script.depth ⟨sys.id,[],false⟩ {s.world with fuel := script.fuel, budget := script.budget} with
-    | .done (.error (.fault f)) _ => errors := errors ++ [f]
+  let mut output := s.world.output
+  for (sys,index) in systems.zipIdx do
+    match launch prog script.depth ⟨sys.id,[],false⟩ {s.world with fuel := script.fuel, budget := script.budget, output := []} with
+    | .done (.error (.fault f)) _ => errors := errors ++ [{f with segment := s.segmentCount+index}]
+    | .done (.ok _) state => output := output ++ state.output
     | _ => pure ()
-  return {s with viewErrors := errors}
+  return {s with viewErrors := errors, world.output := output}
 
 def initial (as : List Artifact) (prog : Program) (depth budget : Nat) : Check Session := do
   let mut world : Work := {budget := budget, fuel := budget}
@@ -112,7 +120,7 @@ def initial (as : List Artifact) (prog : Program) (depth budget : Nat) : Check S
           for (key,val) in entries do
             unless ((tables.lookup reg).getD []).lookup key |>.isSome do
               proposals := (g.id,reg,key,val) :: proposals
-        world := {world with budget := changed.budget, fuel := changed.fuel}
+        world := {world with budget := changed.budget, fuel := changed.fuel, output := changed.output, saves := changed.saves}
       | .done (.error (.fault f)) _ => throw ("stage " ++ stage.id.label ++ ": " ++ f.message)
       | _ => throw "generator escaped or suspended"
     for (_,reg,key,val) in proposals do
@@ -120,9 +128,16 @@ def initial (as : List Artifact) (prog : Program) (depth budget : Nat) : Check S
       require ((entries.lookup key).isNone) ("freeze: duplicate " ++ reg.label ++ "/" ++ key)
       world := {world with registries := put world.registries reg ((put entries key val).mergeSort (fun a b => a.1 <= b.1))}
       frozen := (stage.id,reg,key,val) :: frozen
-  return {world := world}
+  return {world := world.commitRequests}
+
+def Fault.kind (f : Fault) := match f.message with
+  | "stale position" | "absent position" | "stale parent position" | "stale root" | "absent component" | "dead entity" => "InvalidLocation"
+  | "overflow" => "Overflow" | "divide-zero" => "DivideZero" | "abandoned" => "Abandoned"
+  | "overlapping-inout" => "Overlap" | "fuel-exhausted" => "FuelExhausted" | _ => "Internal"
 
 def record (prog : Program) (frameNo : Nat) (f : Fault) := Json.mkObj [("message",toJson f.message),("module",toJson f.site.pkg),
+    ("kind",toJson f.kind),("segment",toJson f.segment),("semanticSite",Json.mkObj [("decl",toJson f.owner),
+      ("key",toJson f.key),("path",toJson f.derivation),("operation",toJson f.operation)]),
     ("file",toJson f.site.file),("line",toJson f.site.line),("col",toJson f.site.column),
     ("function",toJson f.owner.name),("frame",toJson frameNo),("isMod",toJson (f.site.pkg != prog.host))]
 
@@ -154,7 +169,7 @@ def snapshot (prog : Program) (s : Session) : Json :=
     ("entities",toJson (s.world.entities.map fun ent => Json.mkObj (("id",toJson ent)::(s.world.components.filterMap fun ((entity,id),(_,val)) => if entity == ent then some (id.name,dumpValue prog.ds (val.compress.length+1) (.named id) val) else none)))),("registries",Json.mkObj (s.world.registries.map fun (id,entries) => (id.name,Json.mkObj (entries.map fun (key,v) => (key,display id v))))),
     ("events",toJson (s.published.map fun (_,event) => Json.mkObj [("type",toJson event.type.name),
       ("data",dumpValue prog.ds (event.data.compress.length+1) (.named event.type) event.data)])),
-    ("overlay",.arr #[]),("viewErrors",toJson (s.viewErrors.map (record prog (s.world.frame-1)))),("log",.arr #[]),
-    ("output",.arr #[]),("tasks",toJson s.sleeping.length),("mods",toJson prog.mods)]
+    ("overlay",.arr #[]),("viewErrors",toJson (s.viewErrors.map (record prog (s.world.frame-1)))),("log",toJson s.world.log),
+    ("output",toJson s.world.output),("tasks",toJson s.sleeping.length),("mods",toJson prog.mods)]
 
 end Faux.Core

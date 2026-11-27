@@ -30,10 +30,14 @@ def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
         let val ← need ((v.getObjVal? m.name).toOption.orElse (fun _ => m.initial.map Initial.value)) ("missing field " ++ m.name)
         return (m.name,← initialValue ds fuel m.ty val))
     | .app (.prim "array") t => return toJson (← (← v.getArr?).toList.mapM (initialValue ds fuel t))
+    | .app (.prim "set") t =>
+      let items ← (← v.getArr?).toList.mapM (initialValue ds fuel t)
+      require (distinct items) "集合初值有重复元素"
+      return toJson items
     | .app (.prim "optional") t =>
       if v == .null then return .null
       return Json.mkObj [("some",← initialValue ds fuel t (← v.getObjVal? "some"))]
-    | .app (.app (.prim "map") k) t =>
+    | .app (.app (.prim "map") k) t | .app (.app (.prim "orderedMap") k) t =>
       let rows ← fromJson? (α := List (Json × Json)) v
       require (distinct (rows.map Prod.fst)) "duplicate map key"
       return toJson (← rows.mapM fun (key,val) => do return (← initialValue ds fuel k key,← initialValue ds fuel t val))
@@ -52,7 +56,7 @@ def closure [BEq α] (edges : List (α × List α)) (seed : List α) : List α :
   edges.foldl (fun found _ => (found ++ found.flatMap (fun k => (edges.lookup k).getD [])).eraseDups) seed
 
 def bodies (ds : List Decl) (ps : List Patch) : List (Id × List Node) :=
-  ds.map (fun d => (d.id,(d.body.map Body.nodes).getD [])) ++ ps.map (fun p => (p.id,(p.body.map Body.nodes).getD []))
+  ds.map (fun d => (d.id,d.defaultNodes ++ (d.body.map Body.nodes).getD [])) ++ ps.map (fun p => (p.id,(p.body.map Body.nodes).getD []))
 
 def effectsOf (ds : List Decl) (ps : List Patch) : List (Id × Effects) := Id.run do
   let bs := bodies ds ps
@@ -64,15 +68,15 @@ def effectsOf (ds : List Decl) (ps : List Patch) : List (Id × Effects) := Id.ru
 def checkAdvice (p : Program) (ps : List Patch) : Check Unit := do
   for patch in ps do
     let host ← lookup p.ds patch.target.decl
-    let b ← need host.body "patch host has no body"
-    let n ← b.get (if patch.target.key == "$entry" then b.root else patch.target.key)
     let ops := ((patch.body.map Body.nodes).getD []).map Node.op
-    if patch.api.params.any (·.mode == .own) then
+    if (← anchorApi p.ds patch.target).params.any (·.mode == .own) then
       let nexts := ops.filter (fun o => match o with | .next _ => true | _ => false)
       require (nexts.length <= 1 && (nexts.isEmpty || !ops.contains .loop)) "repeated next with ownership"
     match patch.advice with
-    | .add _ | .scale _ | .atLeast _ | .atMost _ => require (patch.body.isNone && patch.api.result == intTy) "invalid adjustment"
+    | .add _ | .scale _ | .atLeast _ | .atMost _ => require (patch.body.isNone && (intFormat patch.api.result).any (·.mode == .checked)) "invalid adjustment"
     | .extraCase pat =>
+      let b ← need host.body "分支补丁目标没有函数体"
+      let n ← b.get patch.target.key
       let .matchOn old := n.op | throw "case target is not match"
       require (!old.contains .any && !old.contains pat) "unreachable patch case"
     | .before | .after => require (!ops.contains .ret) "return from before/after"
@@ -96,7 +100,7 @@ def verify (as : List Artifact) (p : Program) : Check Unit := do
       for n in nodes do require ((n.op.refs ++ n.ty.refs).all imported) (id.label ++ "/" ++ n.key ++ ": missing import")
     for d in a.decls do
       let executable := [Kind.function,.task,.action,.system,.generator,.entry].contains d.kind
-      require (d.body.isSome == executable) ("declaration body: " ++ d.id.label)
+      require (d.kind == .function || d.body.isSome == executable) ("declaration body: " ++ d.id.label)
       require (distinct (d.api.params.map Slot.key) && distinct (d.members.map Member.name) && distinct d.generics) "duplicate slot/member/type parameter"
       require ((d.api.result.refs ++ d.api.params.flatMap (·.ty.refs) ++ d.members.flatMap (·.ty.refs) ++ d.after ++ d.stage.toList).all imported) "declaration import missing"
       if [.system,.generator,.entry].contains d.kind then require (d.api.params.isEmpty && d.api.result == unitTy) "entry signature"
@@ -109,6 +113,7 @@ def verify (as : List Artifact) (p : Program) : Check Unit := do
         if let some init := m.initial then
           let _ ← initialValue p.ds (p.ds.length + init.value.compress.length + 100) m.ty init.value
       if d.nosuspend then require (!fx.suspend) ("nosuspend: " ++ d.id.label)
+      if d.kind == .system && a.domain == .view then require (!fx.suspend) "表现域系统不能让出"
       if [.generator,.entry,.constant].contains d.kind then require (permits {} fx) ("impure data stage: " ++ d.id.label)
       if a.domain != .sim then require (!fx.write && (a.domain == .view || !fx.read)) "domain effect violation"
     for i in a.imports do
@@ -116,7 +121,7 @@ def verify (as : List Artifact) (p : Program) : Check Unit := do
       let fx := (effects.lookup i.target).getD {}
       require (permits i.allowed fx && i.domain == a.domain) ("woven import effect/domain: " ++ i.target.label)
       if i.uses.contains .copy then require (d.kind != .uniqueRecord) "copy unique record"
-      if i.uses.contains .construct then require (d.members.all fun m => m.initial.isSome || i.members.any (·.name == m.name)) "missing construction default"
+      if i.uses.contains .construct && d.kind != .variant then require (d.members.all fun m => m.initial.isSome || i.members.any (·.name == m.name)) "missing construction default"
       if i.uses.contains .call then require (d.api.params.all fun s => s.defaultRoot.isSome || i.api.params.any (·.key == s.key)) "missing required parameter"
 
 def checkedWeave (as : List Artifact) : Check Program := do

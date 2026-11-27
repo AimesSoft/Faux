@@ -1,0 +1,11 @@
+seed state
+fix amount 0
+loop 512
+inline mix
+tofix delta state
+fixmul delta delta 1073741824
+fixadd amount amount delta
+back
+toi32 whole amount
+add result whole state
+return result

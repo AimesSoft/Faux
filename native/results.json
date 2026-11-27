@@ -1,0 +1,267 @@
+{
+  "host": "arm64-apple-darwin27.2.0",
+  "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "rustc": "rustc 1.92.0 (ded5c06cf 2025-12-08)",
+  "oracle": "1f1b526862ae5bea2e05597f5ee9f1e1315e80dd",
+  "probe": "\u7269\u7406\u6062\u590d\u3001\u8de8\u8fdb\u7a0b\u903b\u8f91\u6062\u590d\u3001\u6ea2\u51fa\u548c\u62d2\u63a5\u65e7\u7eed\u4f53\u901a\u8fc7",
+  "reuse": {
+    "available": {
+      "calls": false,
+      "calls_alternate": true,
+      "fields": true,
+      "fields_alternate": true,
+      "math": false,
+      "math_alternate": true
+    },
+    "change": {
+      "after": "19",
+      "before": "17",
+      "key": {
+        "Constant": "factor"
+      },
+      "patch": "base.edit"
+    }
+  },
+  "count": 34000,
+  "proof": {
+    "sealed-only": {
+      "math": [
+        "e73e3f300bd0cb1ceafecf58cb8880e91640d3b3137e5bd035bb256641e52046",
+        "bacbcd80e413e4eb0256b09394bee1b72e1ecd392781eb8038d6cd97eb2ae500",
+        52
+      ],
+      "run_math": [
+        "c43d0bb0ab44a9bfe387a1fb5aad5ac9986487d9ae4ab562c8157cc8e2271802",
+        "e3abfd6a1dd4a26442a3cfc54060ea6aee458e8e30b1869f311b42a3c18a1c6e",
+        43
+      ],
+      "calls": [
+        "943a77a9a2898e42b5b6d53d27925a859d833799cda4dcb0d94e157574db2ba6",
+        "a4774d31e989cc1a2401c68721ddf29d8772d20e4ed4a412f530ac5c0b6845e1",
+        32
+      ],
+      "run_calls": [
+        "896e498db5fdf00da158bfa08af2a8d3c6b264c75f93037f201d9fbaab9020f6",
+        "abdbe1bd24f1e02fb0735d088da46be0a7ace48a7661f390fd70dd49cd1cd0be",
+        43
+      ],
+      "fields": [
+        "2bb15506c6933341f120512e33bb6f0007737f841dd7c7f0523beb7e34a4fc39",
+        "f487dc113e08adbed0a80ad1cc6381e5a9f35751ada832f514b71e8b29e04d3b",
+        39
+      ],
+      "run_fields": [
+        "740eb4be3ffebad8dbd5b5a71b1fb35c10a53ad112eb50543f8c94aa62459624",
+        "8e6dd3a43004c4755b5c32e397dd1cf4f72c108c0acd2def98369b80918f2033",
+        43
+      ]
+    },
+    "patch-capable": {
+      "math": [
+        "e73e3f300bd0cb1ceafecf58cb8880e91640d3b3137e5bd035bb256641e52046",
+        "bacbcd80e413e4eb0256b09394bee1b72e1ecd392781eb8038d6cd97eb2ae500",
+        52
+      ],
+      "run_math": [
+        "c43d0bb0ab44a9bfe387a1fb5aad5ac9986487d9ae4ab562c8157cc8e2271802",
+        "e3abfd6a1dd4a26442a3cfc54060ea6aee458e8e30b1869f311b42a3c18a1c6e",
+        43
+      ],
+      "calls": [
+        "943a77a9a2898e42b5b6d53d27925a859d833799cda4dcb0d94e157574db2ba6",
+        "a4774d31e989cc1a2401c68721ddf29d8772d20e4ed4a412f530ac5c0b6845e1",
+        32
+      ],
+      "run_calls": [
+        "896e498db5fdf00da158bfa08af2a8d3c6b264c75f93037f201d9fbaab9020f6",
+        "abdbe1bd24f1e02fb0735d088da46be0a7ace48a7661f390fd70dd49cd1cd0be",
+        43
+      ],
+      "fields": [
+        "2bb15506c6933341f120512e33bb6f0007737f841dd7c7f0523beb7e34a4fc39",
+        "f487dc113e08adbed0a80ad1cc6381e5a9f35751ada832f514b71e8b29e04d3b",
+        39
+      ],
+      "run_fields": [
+        "740eb4be3ffebad8dbd5b5a71b1fb35c10a53ad112eb50543f8c94aa62459624",
+        "8e6dd3a43004c4755b5c32e397dd1cf4f72c108c0acd2def98369b80918f2033",
+        43
+      ]
+    }
+  },
+  "prefixes": {
+    "math": [
+      65101,
+      129457,
+      193068,
+      256942,
+      320323,
+      385229,
+      447877,
+      511545,
+      577243,
+      640682,
+      704637,
+      769108,
+      833590,
+      898336,
+      962085,
+      27103,
+      91127
+    ],
+    "calls": [
+      833,
+      1040,
+      1630,
+      2603,
+      2950,
+      3680,
+      3784,
+      4271,
+      5141,
+      5385,
+      6012,
+      6013,
+      6397,
+      7164,
+      7305,
+      7829,
+      8736
+    ],
+    "fields": [
+      1264,
+      1775,
+      2542,
+      3565,
+      4844,
+      5370,
+      6152,
+      7190,
+      8484,
+      9025,
+      9822,
+      10875,
+      12184,
+      12740,
+      13552,
+      14620,
+      15944
+    ]
+  },
+  "timings": {
+    "math": {
+      "sealed-only": {
+        "ns": [
+          58514000,
+          58865000,
+          61886000,
+          59597000,
+          59465000,
+          60873000,
+          59306000
+        ],
+        "us_per_unit": 1.7489705882352942
+      },
+      "patch-capable": {
+        "ns": [
+          60588000,
+          61500000,
+          59627000,
+          59514000,
+          58548000,
+          59880000,
+          58267000
+        ],
+        "us_per_unit": 1.7537352941176472
+      },
+      "Rust": {
+        "ns": [
+          58145541,
+          57807041,
+          58128042,
+          59867500,
+          57893292,
+          57944375,
+          57845625
+        ],
+        "us_per_unit": 1.7042463235294116
+      }
+    },
+    "calls": {
+      "sealed-only": {
+        "ns": [
+          57482000,
+          57110000,
+          56439000,
+          58337000,
+          57278000,
+          60078000,
+          57904000
+        ],
+        "us_per_unit": 1.6906470588235296
+      },
+      "patch-capable": {
+        "ns": [
+          57131000,
+          58052000,
+          56447000,
+          56859000,
+          56526000,
+          56426000,
+          64256000
+        ],
+        "us_per_unit": 1.6723235294117647
+      },
+      "Rust": {
+        "ns": [
+          56664875,
+          56546958,
+          56301292,
+          56839959,
+          56088750,
+          56224625,
+          56292542
+        ],
+        "us_per_unit": 1.6559203529411763
+      }
+    },
+    "fields": {
+      "sealed-only": {
+        "ns": [
+          102074000,
+          103568000,
+          102124000,
+          104105000,
+          106694000,
+          104793000,
+          102745000
+        ],
+        "us_per_unit": 3.0461176470588236
+      },
+      "patch-capable": {
+        "ns": [
+          102040000,
+          103138000,
+          102390000,
+          104774000,
+          111726000,
+          102679000,
+          102726000
+        ],
+        "us_per_unit": 3.021352941176471
+      },
+      "Rust": {
+        "ns": [
+          97560542,
+          97340542,
+          97223792,
+          99141583,
+          99712500,
+          100101583,
+          97466125
+        ],
+        "us_per_unit": 2.869427705882353
+      }
+    }
+  }
+}
