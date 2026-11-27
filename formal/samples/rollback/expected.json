@@ -7,6 +7,9 @@
     "tasks": 0,
     "fault": {
       "message": "divide-zero",
+      "kind": "DivideZero",
+      "segment": 0,
+      "semanticSite": {"decl":{"pkg":"base","name":"tick"},"key":"6","path":[],"operation":0},
       "module": "base",
       "file": "sample.fx",
       "line": 6,

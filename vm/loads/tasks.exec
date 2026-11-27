@@ -1,0 +1,60 @@
+{"session": "tasks", "entry": "tick", "layouts": {"i32": "I32", "bool": "Bool", "Ints": {"Array": "i32"}, "Point": {"Record": {"left": "i32", "right": "i32"}}, "Motion": {"Record": {"pos": "i32", "speed": "i32"}}, "Table": {"Map": "i32"}}, "resources": {"turn": ["i32", 0], "total": ["i32", 0], "cells": ["Ints", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]], "point": ["Point", {"left": 0, "right": 1}], "motion": ["Motion", {"pos": 0, "speed": 0}], "blank": ["Table", {}], "partial": ["i32", 0], "pending": ["bool", false]}, "components": {"Motion": "Motion"}, "installed": [], "before_resume": "tick", "budget": 100000, "fuel": 100000}
+region seed {"signature": {"params": [], "result": "i32"}, "slots": {"ptr": {"Inout": "i32"}, "value": {"Value": "i32"}, "one": {"Value": "i32"}}, "owner": null, "lower": null}
+seed.0:0 - Resource ["ptr", "turn"]
+seed.1:0 ! Read ["value", "ptr"]
+seed.2:0 ! RemImm ["value", "value", 17]
+seed.3:0 - Int ["one", 1]
+seed.4:0 ! Add ["value", "value", "one"]
+seed.5:0 - Return "value"
+region finish {"signature": {"params": [["value", {"Value": "i32"}]], "result": "i32"}, "slots": {"ptr": {"Inout": "i32"}, "total": {"Value": "i32"}, "turn": {"Value": "i32"}, "one": {"Value": "i32"}}, "owner": null, "lower": null}
+finish.0:0 - Resource ["ptr", "total"]
+finish.1:0 ! Read ["total", "ptr"]
+finish.2:0 ! Add ["total", "total", "value"]
+finish.3:0 ! RemImm ["total", "total", 1000003]
+finish.4:0 ! Write ["ptr", "total"]
+finish.5:0 - Resource ["ptr", "turn"]
+finish.6:0 ! Read ["turn", "ptr"]
+finish.7:0 - Int ["one", 1]
+finish.8:0 ! Add ["turn", "turn", "one"]
+finish.9:0 ! Write ["ptr", "turn"]
+finish.10:0 - Return "total"
+region worker {"signature": {"params": [["value", {"Value": "i32"}], ["last", {"Value": "bool"}]], "result": "i32"}, "slots": {"saved": {"Value": "i32"}, "ptr": {"Inout": "i32"}, "part": {"Value": "i32"}}, "owner": null, "lower": null}
+worker.0:0 ! MulImm ["saved", "value", 3]
+worker.1:0 - Resource ["ptr", "partial"]
+worker.2:0 ! Read ["part", "ptr"]
+worker.3:0 ! Add ["part", "part", "value"]
+worker.4:0 ! Write ["ptr", "part"]
+worker.pause:0 - Yield
+worker.5:0 ! Read ["part", "ptr"]
+worker.6:0 ! Add ["part", "part", "saved"]
+worker.7:0 ! Write ["ptr", "part"]
+worker.8:0 - Branch ["last", "worker.9:0", "worker.10:0"]
+worker.9:0 ! Call ["part", "finish", {"value": "part"}]
+worker.10:0 - Return "part"
+region tick {"signature": {"params": [], "result": "i32"}, "slots": {"one": {"Value": "i32"}, "start": {"Value": "i32"}, "sum": {"Value": "i32"}, "a": {"Value": "i32"}, "b": {"Value": "i32"}, "temp": {"Value": "i32"}, "i": {"Value": "i32"}, "limiti": {"Value": "i32"}, "pass": {"Value": "i32"}, "limitpass": {"Value": "i32"}, "more": {"Value": "bool"}, "pending": {"Inout": "bool"}, "last": {"Value": "bool"}, "trig": {"Value": "bool"}, "rr": {"Inout": "Point"}, "point": {"Value": "Point"}, "x": {"Inout": "i32"}, "y": {"Inout": "i32"}, "ra": {"Inout": "Ints"}, "cells": {"Value": "Ints"}, "rm": {"Inout": "Table"}, "table": {"Value": "Table"}, "row": {"Inout": "Motion"}, "dead": {"Inout": "Motion"}, "motion": {"Value": "Motion"}, "cursor": {"Cursor": "Motion"}, "discarded": {"Value": "Motion"}, "initialrr": {"Inout": "Point"}, "initialra": {"Inout": "Ints"}, "initialrow": {"Inout": "Motion"}, "initialrm": {"Inout": "Table"}}, "owner": null, "lower": null}
+tick.0:0 - Resource ["pending", "pending"]
+tick.1:0 ! Read ["trig", "pending"]
+tick.2:0 - Branch ["trig", "tick.22:0", "tick.3:0"]
+tick.3:0 - Resource ["x", "partial"]
+tick.4:0 - Int ["a", 0]
+tick.5:0 ! Write ["x", "a"]
+tick.6:0 - Int ["one", 1]
+tick.7:0 ! Call ["start", "seed", {}]
+tick.8:0 - Int ["sum", 0]
+tick.9:0 - Int ["b", 62]
+tick.10:0 - Int ["i", 0]
+tick.11:0 - Int ["limiti", 64]
+tick.12:0 - Less ["more", "i", "limiti"]
+tick.13:0 - Branch ["more", "tick.14:0", "tick.19:0"]
+tick.14:0 ! Add ["a", "start", "i"]
+tick.15:0 - Less ["last", "b", "i"]
+tick.16:0 ! Start ["temp", "worker", {"value": "a", "last": "last"}]
+tick.17:0 ! Add ["i", "i", "one"]
+tick.18:0 ! Back "tick.12:0"
+tick.19:0 - Less ["trig", "b", "i"]
+tick.20:0 ! Write ["pending", "trig"]
+tick.21:0 - Return "sum"
+tick.22:0 - Int ["a", 0]
+tick.23:0 - Less ["trig", "a", "a"]
+tick.24:0 ! Write ["pending", "trig"]
+tick.25:0 - Return "a"

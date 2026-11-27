@@ -79,7 +79,8 @@ def convertNumeric (src dst : Ty) (value : Json) : Except String Json := do
 def comparison (op : String) := ["eq","ne","lt","le","gt","ge"].contains op
 
 def numericSignature (op : String) (left right result : Ty) :=
-  if op == "shl" || op == "shr" then (intFormat left).isSome && (intFormat right).isSome && left == result
+  if left == .prim "entity" then left == right && result == .prim "bool" && ["eq","ne"].contains op
+  else if op == "shl" || op == "shr" then (intFormat left).isSome && (intFormat right).isSome && left == result
   else isNumeric left && left == right && (if comparison op then result == .prim "bool"
     else ["add","sub","mul","div","rem"].contains op && result == left)
 

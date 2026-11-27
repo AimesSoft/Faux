@@ -1,0 +1,21 @@
+define ptr @start_NAME(ptr %logical) presplitcoroutine {
+entry:
+  %id = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)
+  %size = call i64 @llvm.coro.size.i64()
+  %mem = call ptr @malloc(i64 %size)
+  %handle = call ptr @llvm.coro.begin(token %id, ptr %mem)
+  BEFORE
+  %way = call i8 @llvm.coro.suspend(token none, i1 false)
+  switch i8 %way, label %park [ i8 0, label %resume
+                                i8 1, label %release ]
+resume:
+  call void @restore_NAME(ptr %logical)
+  br label %release
+release:
+  %scratch = call ptr @llvm.coro.free(token %id, ptr %handle)
+  call void @free(ptr %scratch)
+  br label %park
+park:
+  %end = call i1 @llvm.coro.end(ptr null, i1 false, token none)
+  ret ptr %handle
+}

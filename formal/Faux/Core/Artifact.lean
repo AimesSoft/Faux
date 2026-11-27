@@ -13,6 +13,11 @@ structure Anchor where
   key : String
   deriving BEq, Repr, ToJson, FromJson, Inhabited
 
+theorem id_json_roundtrip (id : Id) : fromJson? (toJson id) = .ok id := by cases id; rfl
+
+theorem anchor_json_roundtrip (anchor : Anchor) : fromJson? (toJson anchor) = .ok anchor := by
+  cases anchor with | mk id key => cases id; rfl
+
 inductive Ty where
   | prim (name : String) | var (name : String) | named (id : Id)
   | app (head arg : Ty)
@@ -154,11 +159,18 @@ structure Decl where
   members : List Member := []
   initial : Option Initial := none
   body : Option Body := none
+  defaultNodes : List Node := []
   effects : Effects := {}
   stage : Option Id := none
   after : List Id := []
   nosuspend : Bool := false
   deriving BEq, ToJson, FromJson, Inhabited
+private def readDecl : Json → Except String Decl := fromJson?
+instance (priority := high) : FromJson Decl where
+  fromJson? value := do
+    let fields ← value.getObj?
+    readDecl (if fields.contains "defaultNodes" then value else value.setObjVal! "defaultNodes" (.arr #[]))
+
 inductive Usage where
   | call | wrap (downstreamCounts : List Nat) | fields | construct | copy | compare | cases | wildcard
   deriving BEq, ToJson, FromJson, Inhabited
@@ -188,6 +200,13 @@ structure Extension where
   target : Id
   members : List Member
   deriving BEq, ToJson, FromJson, Inhabited
+structure Revision where
+  prior : String
+  later : String
+  declarations : List Id
+  anchors : List Anchor
+  deriving BEq, FromJson, ToJson, Inhabited
+
 structure Artifact where
   format : Nat
   base : String
@@ -197,6 +216,7 @@ structure Artifact where
   decls : List Decl := []
   extensions : List Extension := []
   patches : List Patch := []
+  lineage : Option (List Revision) := none
   deriving BEq, ToJson, FromJson, Inhabited
 
 mutual
@@ -217,7 +237,7 @@ def encode (a : Artifact) := wireJson (toJson a)
 def decode (s : String) : Except String Artifact := Json.parse s >>= fromJson?
 
 structure Woven where
-  original : Node
+  original : Option Node
   layers : List Patch
   deriving Inhabited
 

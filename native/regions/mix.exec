@@ -1,0 +1,3 @@
+mul tmp state $factor
+add tmp tmp 3
+rem state tmp 1009

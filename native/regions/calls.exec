@@ -1,0 +1,5 @@
+seed state
+loop 256
+inline pair
+back
+return state
