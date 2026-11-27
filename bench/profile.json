@@ -1,0 +1,635 @@
+{
+  "math": {
+    "samples": 1897,
+    "counts": {
+      "值复制/释放": 745,
+      "数值": 429,
+      "分派/其余VM": 369,
+      "位置": 216,
+      "调用/返回": 15,
+      "迭代/实体": 34,
+      "其他": 19,
+      "分配器": 70
+    },
+    "top": [
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        356
+      ],
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        340
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        88
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        83
+      ],
+      [
+        "_$LT$core..result..Result$LT$T$C$E$GT$$u20$as$u20$core..ops..try_trait..Try$GT$::branch::h7b3767f17b86c9f5 (in fauxc) (result.rs:0)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        68
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:943)",
+        68
+      ],
+      [
+        "faux::vm::Machine::value::h78ffa3c820bb0110 (in fauxc) (vm.rs:191)",
+        66
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        51
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        40
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:988)",
+        37
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::hd3387e62434cc4bc (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hdc2bc241b1a88979 (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h772e46f22694fc2d (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        31
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        30
+      ]
+    ]
+  },
+  "calls": {
+    "samples": 1838,
+    "counts": {
+      "其他": 97,
+      "分配器": 104,
+      "值复制/释放": 727,
+      "分派/其余VM": 285,
+      "位置": 111,
+      "数值": 248,
+      "调用/返回": 237,
+      "迭代/实体": 27,
+      "帧/任务": 2
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        383
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        308
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        78
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        62
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:943)",
+        55
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        44
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:555)",
+        43
+      ],
+      [
+        "faux::vm::Machine::charge::ha756fbdad7831330 (in fauxc) (vm.rs:308)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:539)",
+        42
+      ],
+      [
+        "_$LT$core..result..Result$LT$T$C$E$GT$$u20$as$u20$core..ops..try_trait..Try$GT$::branch::h7b3767f17b86c9f5 (in fauxc) (result.rs:0)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        40
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        33
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::hd3387e62434cc4bc (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hdc2bc241b1a88979 (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h772e46f22694fc2d (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        31
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        30
+      ]
+    ]
+  },
+  "fields": {
+    "samples": 1806,
+    "counts": {
+      "位置": 377,
+      "值复制/释放": 515,
+      "分派/其余VM": 277,
+      "数值": 225,
+      "其他": 102,
+      "分配器": 282,
+      "迭代/实体": 22,
+      "调用/返回": 6
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        231
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        203
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        95
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:332)",
+        73
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        59
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:389)",
+        59
+      ],
+      [
+        "compiler_builtins::int::specialized_div_rem::u128_div_rem::hb8b6b550bb9332ed (in fauxc) + 48",
+        50
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:393)",
+        49
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        47
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:358)",
+        44
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_xzone_malloc_tiny",
+        44
+      ],
+      [
+        "_$LT$core..result..Result$LT$T$C$E$GT$$u20$as$u20$core..ops..try_trait..Try$GT$::branch::h7b3767f17b86c9f5 (in fauxc) (result.rs:0)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        34
+      ]
+    ]
+  },
+  "array": {
+    "samples": 1812,
+    "counts": {
+      "分派/其余VM": 349,
+      "数值": 180,
+      "值复制/释放": 564,
+      "其他": 59,
+      "位置": 311,
+      "分配器": 313,
+      "迭代/实体": 24,
+      "调用/返回": 12
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        252
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        235
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        102
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        80
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:0)",
+        70
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:358)",
+        60
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_xzone_malloc_tiny",
+        56
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        56
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        47
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:__xzm_xzone_free_to_freelist_chunk",
+        34
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        33
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:332)",
+        32
+      ]
+    ]
+  },
+  "map": {
+    "samples": 1809,
+    "counts": {
+      "值复制/释放": 574,
+      "分派/其余VM": 278,
+      "位置": 320,
+      "其他": 148,
+      "数值": 308,
+      "迭代/实体": 40,
+      "分配器": 126,
+      "调用/返回": 15
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        295
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        241
+      ],
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..cmp..Ord$GT$::cmp::h0b828d02bf40ca58 (in fauxc) (code.rs:208)",
+        123
+      ],
+      [
+        "alloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::find_key_index::hfd2c5d0517f39ecc (in fauxc) (search.rs:0)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::search_node::h4ca1c743d75cdb85 (in fauxc) (search.rs:203)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$alloc..collections..btree..node..marker..LeafOrInternal$GT$$GT$::search_tree::h4081bd2c86039ef2 (in fauxc) (search.rs:58)\nalloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get::hb9ff8d48d5b7d1c2 (in fauxc) (map.rs:724)\nfaux::vm::Machine::find::h82f19a0182a2e78d (in fauxc) (vm.rs:236)",
+        117
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        63
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:943)",
+        53
+      ],
+      [
+        "faux::vm::Machine::value::h78ffa3c820bb0110 (in fauxc) (vm.rs:191)",
+        49
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        49
+      ],
+      [
+        "_$LT$core..result..Result$LT$T$C$E$GT$$u20$as$u20$core..ops..try_trait..Try$GT$::branch::h7b3767f17b86c9f5 (in fauxc) (result.rs:0)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        45
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        35
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        30
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        30
+      ]
+    ]
+  },
+  "query": {
+    "samples": 1749,
+    "counts": {
+      "分配器": 390,
+      "值复制/释放": 432,
+      "分派/其余VM": 180,
+      "迭代/实体": 147,
+      "数值": 102,
+      "位置": 427,
+      "其他": 59,
+      "调用/返回": 11,
+      "帧/任务": 1
+    },
+    "top": [
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        171
+      ],
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        133
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        86
+      ],
+      [
+        "_$LT$core..slice..iter..Iter$LT$T$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h7a39cdcb1da4fad4 (in fauxc) (macros.rs:179)\n_$LT$core..iter..adapters..enumerate..Enumerate$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h6756f071c167ecc1 (in fauxc) (enumerate.rs:80)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::find_key_index::hd0dc17dff7755396 (in fauxc) (search.rs:225)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::search_node::hb58365dbd86ceff1 (in fauxc) (search.rs:203)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$alloc..collections..btree..node..marker..LeafOrInternal$GT$$GT$::search_tree::hbf74d3fc0a12b79d (in fauxc) (search.rs:58)\nalloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get::h54965c1a531548c7 (in fauxc) (map.rs:724)\nfaux::vm::Machine::find::h82f19a0182a2e78d (in fauxc) (vm.rs:223)",
+        71
+      ],
+      [
+        "alloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::find_key_index::hd0dc17dff7755396 (in fauxc) (search.rs:226)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::search_node::hb58365dbd86ceff1 (in fauxc) (search.rs:203)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$alloc..collections..btree..node..marker..LeafOrInternal$GT$$GT$::search_tree::hbf74d3fc0a12b79d (in fauxc) (search.rs:58)\nalloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get::h54965c1a531548c7 (in fauxc) (map.rs:724)\nfaux::vm::Machine::find::h82f19a0182a2e78d (in fauxc) (vm.rs:223)",
+        68
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        64
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        44
+      ],
+      [
+        "core::cmp::impls::_$LT$impl$u20$core..cmp..Ord$u20$for$u20$u64$GT$::cmp::hdd47116c5dfc5b1d (in fauxc) (cmp.rs:1998)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::find_key_index::hd0dc17dff7755396 (in fauxc) (search.rs:226)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$Type$GT$$GT$::search_node::hb58365dbd86ceff1 (in fauxc) (search.rs:203)\nalloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$V$C$alloc..collections..btree..node..marker..LeafOrInternal$GT$$GT$::search_tree::hbf74d3fc0a12b79d (in fauxc) (search.rs:58)\nalloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get::h54965c1a531548c7 (in fauxc) (map.rs:724)\nfaux::vm::Machine::find::h82f19a0182a2e78d (in fauxc) (vm.rs:223)",
+        42
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:xzm_malloc_zone_malloc_type_realloc",
+        35
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        33
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_xzone_malloc_tiny",
+        32
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_malloc_zone_malloc",
+        31
+      ]
+    ]
+  },
+  "tasks": {
+    "samples": 1827,
+    "counts": {
+      "值复制/释放": 1035,
+      "其他": 64,
+      "分派/其余VM": 179,
+      "分配器": 305,
+      "数值": 80,
+      "调用/返回": 16,
+      "位置": 121,
+      "迭代/实体": 4,
+      "帧/任务": 23
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        442
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        369
+      ],
+      [
+        "_$LT$core..slice..iter..Iter$LT$T$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h073f422901e20743 (in fauxc) (macros.rs:179)\n_$LT$core..iter..adapters..enumerate..Enumerate$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::hd574bed881cbe74d (in fauxc) (enumerate.rs:80)\n_$LT$core..iter..adapters..take..Take$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h3ad4f9bdf9bb1c66 (in fauxc) (take.rs:39)\n_$LT$T$u20$as$u20$alloc..slice..$LT$impl$u20$$u5b$T$u5d$$GT$..to_vec_in..ConvertVec$GT$::to_vec::heac49faeb645c86a (in fauxc) (slice.rs:428)\nalloc::slice::_$LT$impl$u20$$u5b$T$u5d$$GT$::to_vec_in::h6ba094e7b2f75c00 (in fauxc) (slice.rs:398)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone::h5bc03e39967b7155 (in fauxc) (mod.rs:3573)\n_$LT$faux..vm..Frame$u20$as$u20$core..clone..Clone$GT$::clone::h11cfd9da617adf4a (in fauxc) (vm.rs:44)\n_$LT$T$u20$as$u20$alloc..slice..$LT$impl$u20$$u5b$T$u5d$$GT$..to_vec_in..ConvertVec$GT$::to_vec::hb62cfd2f604b61e0 (in fauxc) (slice.rs:430)\nalloc::slice::_$LT$impl$u20$$u5b$T$u5d$$GT$::to_vec_in::h4f0c436882ae7d43 (in fauxc) (slice.rs:398)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone::h160e05f868560da8 (in fauxc) (mod.rs:3573)",
+        82
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        76
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        58
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_xzone_malloc_tiny",
+        53
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        38
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:__xzm_xzone_free_to_freelist_chunk",
+        33
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_malloc_zone_malloc",
+        28
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_free",
+        25
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        20
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::hd3387e62434cc4bc (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hdc2bc241b1a88979 (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h772e46f22694fc2d (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        20
+      ]
+    ]
+  },
+  "patch0": {
+    "samples": 1824,
+    "counts": {
+      "数值": 255,
+      "值复制/释放": 756,
+      "分派/其余VM": 319,
+      "其他": 56,
+      "调用/返回": 123,
+      "分配器": 117,
+      "迭代/实体": 52,
+      "位置": 146
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        385
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        335
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        93
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        61
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        59
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        55
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:943)",
+        50
+      ],
+      [
+        "_$LT$core..result..Result$LT$T$C$E$GT$$u20$as$u20$core..ops..try_trait..Try$GT$::branch::h7b3767f17b86c9f5 (in fauxc) (result.rs:0)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        34
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        32
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:477)",
+        32
+      ],
+      [
+        "faux::vm::Machine::value::h78ffa3c820bb0110 (in fauxc) (vm.rs:191)",
+        27
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::extend_with::h86dc35ed49eda3fd (in fauxc) (mod.rs:3427)\nalloc::vec::Vec$LT$T$C$A$GT$::resize::h66a8cc3ae50e5299 (in fauxc) (mod.rs:3298)",
+        21
+      ]
+    ]
+  },
+  "patch1": {
+    "samples": 1785,
+    "counts": {
+      "值复制/释放": 722,
+      "分派/其余VM": 379,
+      "分配器": 180,
+      "数值": 190,
+      "调用/返回": 112,
+      "迭代/实体": 20,
+      "位置": 118,
+      "其他": 64
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        354
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        334
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        85
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        70
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        65
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        43
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        40
+      ],
+      [
+        "faux::vm::Machine::value::h78ffa3c820bb0110 (in fauxc) (vm.rs:191)",
+        36
+      ],
+      [
+        "faux::vm::binary::h0268899ed47e7081 (in fauxc) (vm.rs:943)",
+        32
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_free",
+        32
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::hd3387e62434cc4bc (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hdc2bc241b1a88979 (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h772e46f22694fc2d (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        30
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_malloc_zone_malloc",
+        30
+      ]
+    ]
+  },
+  "patch3": {
+    "samples": 1778,
+    "counts": {
+      "调用/返回": 135,
+      "分派/其余VM": 409,
+      "值复制/释放": 706,
+      "其他": 75,
+      "分配器": 209,
+      "数值": 109,
+      "位置": 118,
+      "迭代/实体": 17
+    },
+    "top": [
+      [
+        "_$LT$faux..code..Value$u20$as$u20$core..clone..Clone$GT$::clone::hc5639a235207df3f (in fauxc) (code.rs:208)",
+        356
+      ],
+      [
+        "core::ptr::drop_in_place$LT$faux..code..Value$GT$::hd6b9b734a93849c9 (in fauxc) (mod.rs:805)",
+        315
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:331)",
+        91
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::len::haceec0d0a64fedc0 (in fauxc) (mod.rs:2912)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:326)",
+        73
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_free_tc",
+        70
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_xzm_malloc_tc",
+        66
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::as_slice::h9e51dc84785ad8d8 (in fauxc) (mod.rs:1637)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..deref..Deref$GT$::deref::hed9c19e3f778b3fd (in fauxc) (mod.rs:3553)\n_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..index..Index$LT$I$GT$$GT$::index::h5e38d43a465b10f7 (in fauxc) (mod.rs:3628)\nfaux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:329)",
+        48
+      ],
+      [
+        "alloc::vec::Vec$LT$T$C$A$GT$::extend_with::h86dc35ed49eda3fd (in fauxc) (mod.rs:3427)\nalloc::vec::Vec$LT$T$C$A$GT$::resize::h66a8cc3ae50e5299 (in fauxc) (mod.rs:3298)",
+        38
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:577)",
+        37
+      ],
+      [
+        "faux::vm::Machine::execute::h2fc5246ecaac26c3 (in fauxc) (vm.rs:527)",
+        37
+      ],
+      [
+        "/usr/lib/system/libsystem_malloc.dylib:_malloc_zone_malloc",
+        36
+      ],
+      [
+        "faux::vm::Machine::value::h78ffa3c820bb0110 (in fauxc) (vm.rs:191)",
+        27
+      ]
+    ]
+  }
+}

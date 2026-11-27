@@ -1,0 +1,76 @@
+{
+  "imports": [
+    {
+      "anchor": "1",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "produce"
+      },
+      "kind": "generator",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    }
+  ],
+  "decls": [],
+  "extensions": [],
+  "patches": [
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "boost"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "produce"
+        },
+        "key": "1"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "scale": {
+          "n": 3
+        }
+      },
+      "body": null
+    }
+  ],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "mod",
+  "domain": "sim"
+}

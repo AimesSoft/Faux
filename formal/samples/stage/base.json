@@ -1,0 +1,444 @@
+{
+  "imports": [],
+  "decls": [
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "initial": {
+        "value": 0
+      },
+      "body": null,
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "out"
+      },
+      "kind": "resource"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": null,
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "catalog"
+      },
+      "kind": "stage"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": null,
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "items"
+      },
+      "kind": "registry"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "lit": {
+                "v": "first"
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "text"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "2",
+            "op": {
+              "registryGet": {
+                "id": {
+                  "pkg": "base",
+                  "name": "items"
+                }
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "1",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 2,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "3",
+            "op": {
+              "register": {
+                "registry": {
+                  "pkg": "base",
+                  "name": "items"
+                },
+                "key": "second"
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "unit"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "2",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 3,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "3"
+      },
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": {
+        "pkg": "base",
+        "name": "catalog"
+      },
+      "after": [
+        {
+          "pkg": "base",
+          "name": "produce"
+        }
+      ],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "copy"
+      },
+      "kind": "generator"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "lit": {
+                "v": 2
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "2",
+            "op": {
+              "register": {
+                "registry": {
+                  "pkg": "base",
+                  "name": "items"
+                },
+                "key": "first"
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "unit"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "1",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 2,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "2"
+      },
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": {
+        "pkg": "base",
+        "name": "catalog"
+      },
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "produce"
+      },
+      "kind": "generator"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "lit": {
+                "v": "second"
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "text"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "2",
+            "op": {
+              "registryGet": {
+                "id": {
+                  "pkg": "base",
+                  "name": "items"
+                }
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "1",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 2,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "3",
+            "op": {
+              "resource": {
+                "id": {
+                  "pkg": "base",
+                  "name": "out"
+                }
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "write",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 3,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "4",
+            "op": "store",
+            "ty": {
+              "prim": {
+                "name": "unit"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "3",
+                "use": "forward"
+              },
+              {
+                "child": "2",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 4,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "4"
+      },
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system"
+    }
+  ],
+  "extensions": [],
+  "patches": [],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "base",
+  "domain": "sim"
+}

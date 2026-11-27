@@ -1,0 +1,1 @@
+--frames 1 --dump --input '0:In:{"small":3,"big":7,"arr":[1]}'

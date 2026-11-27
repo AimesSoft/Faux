@@ -1,0 +1,226 @@
+{
+  "imports": [],
+  "decls": [
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "initial": {
+        "value": 0
+      },
+      "body": null,
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "out"
+      },
+      "kind": "resource"
+    },
+    {
+      "generics": [],
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "initial": null,
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "resource": {
+                "id": {
+                  "pkg": "base",
+                  "name": "out"
+                }
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "write",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "2",
+            "op": "load",
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "1",
+                "use": "forward"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 2,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "3",
+            "op": {
+              "lit": {
+                "v": 1
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 3,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "4",
+            "op": {
+              "binary": {
+                "name": "add"
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "2",
+                "use": "read"
+              },
+              {
+                "child": "3",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 4,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "5",
+            "op": {
+              "resource": {
+                "id": {
+                  "pkg": "base",
+                  "name": "out"
+                }
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "write",
+            "edges": [],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 5,
+              "column": 1
+            },
+            "tick": null
+          },
+          {
+            "key": "6",
+            "op": "store",
+            "ty": {
+              "prim": {
+                "name": "unit"
+              }
+            },
+            "access": "value",
+            "edges": [
+              {
+                "child": "5",
+                "use": "forward"
+              },
+              {
+                "child": "4",
+                "use": "read"
+              }
+            ],
+            "site": {
+              "pkg": "base",
+              "file": "sample.fx",
+              "line": 6,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "6"
+      },
+      "effects": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      },
+      "stage": null,
+      "after": [],
+      "nosuspend": false,
+      "id": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system"
+    }
+  ],
+  "extensions": [],
+  "patches": [],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "base",
+  "domain": "sim"
+}

@@ -1,0 +1,204 @@
+{
+  "imports": [
+    {
+      "anchor": "1",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    },
+    {
+      "anchor": "1",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    },
+    {
+      "anchor": "1",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    }
+  ],
+  "decls": [],
+  "extensions": [],
+  "patches": [
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "scale"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "1"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "scale": {
+          "n": 3
+        }
+      },
+      "body": null
+    },
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "add"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "1"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "add": {
+          "n": 2
+        }
+      },
+      "body": null
+    },
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "atMost"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "1"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "atMost": {
+          "n": 16
+        }
+      },
+      "body": null
+    }
+  ],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "mod",
+  "domain": "sim"
+}

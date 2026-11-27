@@ -1,0 +1,8 @@
+#show-mods, .mod-switch { display: none; }
+@media (max-width: 900px) {
+  #show-mods { display: block; position: fixed; opacity: 0; }
+  .mod-switch { display: block; pointer-events: auto; left: 14px; top: 64px; padding: 6px 12px; background: #14303a; border-radius: 6px; }
+  #show-mods:checked ~ .modlist { display: block; left: 14px; right: auto; top: 104px; max-height: calc(100% - 184px); background: #0a2029; }
+  #tools { width: calc(100% - 20px); bottom: 5px; overflow-x: auto; pointer-events: auto; }
+  .ledger { bottom: 56px; left: 10px; }
+}

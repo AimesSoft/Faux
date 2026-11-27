@@ -1,0 +1,22 @@
+[book]
+title = "Faux 文档"
+language = "zh-CN"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+# Layout, styles and scripts live in theme/ (see BUILDING.md).
+no-section-label = true
+additional-js = ["theme/fx-highlight.js", "theme/vendor/mermaid.min.js"]
+
+[output.html.print]
+enable = false
+
+[output.html.search]
+# mdBook builds the index; theme/book.js does the searching (works for Chinese).
+enable = true
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"

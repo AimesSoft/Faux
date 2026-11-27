@@ -1,0 +1,27 @@
+[
+  {
+    "frame": 0,
+    "resources": {
+      "out": 0
+    },
+    "tasks": 0,
+    "fault": {
+      "message": "divide-zero",
+      "module": "base",
+      "file": "sample.fx",
+      "line": 6,
+      "col": 1,
+      "function": "tick",
+      "frame": 0,
+      "isMod": false
+    },
+    "events": [],
+    "entities": [],
+    "registries": {},
+    "overlay": [],
+    "viewErrors": [],
+    "output": [],
+    "log": [],
+    "mods": []
+  }
+]

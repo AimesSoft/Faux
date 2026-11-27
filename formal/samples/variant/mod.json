@@ -1,0 +1,357 @@
+{
+  "imports": [
+    {
+      "anchor": "4",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    },
+    {
+      "anchor": "1",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "named": {
+            "id": {
+              "pkg": "base",
+              "name": "Color"
+            }
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    },
+    {
+      "anchor": "5",
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "named": {
+            "id": {
+              "pkg": "base",
+              "name": "Color"
+            }
+          }
+        }
+      },
+      "members": [],
+      "uses": [
+        {
+          "wrap": {
+            "downstreamCounts": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      ],
+      "target": {
+        "pkg": "base",
+        "name": "tick"
+      },
+      "kind": "system",
+      "domain": "sim",
+      "allowed": {
+        "read": true,
+        "write": true,
+        "suspend": true
+      }
+    },
+    {
+      "anchor": null,
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "unit"
+          }
+        }
+      },
+      "members": [],
+      "uses": [],
+      "target": {
+        "pkg": "base",
+        "name": "Color"
+      },
+      "kind": "variant",
+      "domain": "sim",
+      "allowed": {
+        "read": false,
+        "write": false,
+        "suspend": false
+      }
+    }
+  ],
+  "decls": [],
+  "extensions": [
+    {
+      "target": {
+        "pkg": "base",
+        "name": "Color"
+      },
+      "members": [
+        {
+          "initial": null,
+          "fallback": "Red",
+          "name": "Blue",
+          "ty": {
+            "prim": {
+              "name": "unit"
+            }
+          }
+        },
+        {
+          "initial": null,
+          "fallback": "Red",
+          "name": "Green",
+          "ty": {
+            "prim": {
+              "name": "unit"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "patches": [
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "blue"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "4"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "prim": {
+            "name": "i32"
+          }
+        }
+      },
+      "advice": {
+        "extraCase": {
+          "pattern": {
+            "tag": {
+              "name": "Blue",
+              "payload": []
+            }
+          }
+        }
+      },
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "lit": {
+                "v": 5
+              }
+            },
+            "ty": {
+              "prim": {
+                "name": "i32"
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "mod",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "1"
+      }
+    },
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "makeBlue"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "1"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "named": {
+            "id": {
+              "pkg": "base",
+              "name": "Color"
+            }
+          }
+        }
+      },
+      "advice": "replace",
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "construct": {
+                "form": "variant",
+                "names": [
+                  "Blue"
+                ]
+              }
+            },
+            "ty": {
+              "named": {
+                "id": {
+                  "pkg": "base",
+                  "name": "Color"
+                }
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "mod",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "1"
+      }
+    },
+    {
+      "after": [],
+      "id": {
+        "pkg": "mod",
+        "name": "makeGreen"
+      },
+      "target": {
+        "decl": {
+          "pkg": "base",
+          "name": "tick"
+        },
+        "key": "5"
+      },
+      "api": {
+        "captures": [],
+        "params": [],
+        "result": {
+          "named": {
+            "id": {
+              "pkg": "base",
+              "name": "Color"
+            }
+          }
+        }
+      },
+      "advice": "replace",
+      "body": {
+        "nodes": [
+          {
+            "key": "1",
+            "op": {
+              "construct": {
+                "form": "variant",
+                "names": [
+                  "Green"
+                ]
+              }
+            },
+            "ty": {
+              "named": {
+                "id": {
+                  "pkg": "base",
+                  "name": "Color"
+                }
+              }
+            },
+            "access": "value",
+            "edges": [],
+            "site": {
+              "pkg": "mod",
+              "file": "sample.fx",
+              "line": 1,
+              "column": 1
+            },
+            "tick": null
+          }
+        ],
+        "root": "1"
+      }
+    }
+  ],
+  "format": 1,
+  "base": "demo-1",
+  "pkg": "mod",
+  "domain": "sim"
+}

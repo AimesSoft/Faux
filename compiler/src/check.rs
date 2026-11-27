@@ -1,0 +1,2123 @@
+//! 函数体的类型检查。
+//!
+//! 每个表达式得到一个类型，以及它是不是一个位置、能不能写。字面量的类型在它所在的
+//! 那条语句里确定：先记成一个待定的类型，语句里的其他部分给出依据就用依据，
+//! 语句结束时还没有依据就取默认值。
+//!
+//! 先检查没打补丁的本体和模组里的普通函数，再定每个补丁落在本体的哪个节点上，
+//! 并对照那个节点检查补丁体。检查的结果连同每次调用的安排一起交给后面的阶段。
+
+use crate::ast::*;
+use crate::effects::{self, Alias, Effect};
+use crate::lexer::Pos;
+use crate::number::{fixed, integer, num};
+use crate::code::{Float, Num, Value};
+use crate::resolve::{Diagnostic, INTRINSIC_TYPES, LocalId, Owner, Program, Resolution, SymId, SymKind, Target};
+use crate::types::{Signatures, Ty};
+use std::collections::{HashMap, HashSet};
+
+/// 一个表达式是不是位置。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    /// 一个值，没有可以指回去的地方。
+    Value,
+    /// 只读的位置。
+    Read,
+    /// 可写的位置。
+    Write,
+}
+
+/// 一次调用怎样把实参交给被调函数。
+#[derive(Clone, Debug)]
+pub struct CallPlan {
+    pub target: SymId,
+    /// 被调函数的各个参数，按声明的顺序。`x.f(…)` 的 x 是第一个。
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub ty: Ty,
+    pub mode: Mode,
+    /// 这个参数取自哪里。
+    pub from: Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// `x.f(…)` 里的 x。
+    Receiver,
+    /// 源码里的第几个实参。实参按源码的顺序求值，与参数的顺序无关。
+    Arg(usize),
+    /// 没写，用参数的默认值。
+    Default,
+}
+
+/// 一个补丁落在了哪里。
+pub struct Binding {
+    pub patch: SymId,
+    pub target: SymId,
+    /// `None` 表示整个声明。
+    pub node: Option<NodeId>,
+    /// 包住的是整个表达式（`next()` 重新求值它），而不是参数求好之后的那一步。
+    pub whole: bool,
+    /// 节点处可见的宿主变量，内层的在后。
+    pub captures: Vec<(Name, LocalId)>,
+    /// 节点收到的各个参数和它交出的类型。
+    pub params: Vec<(Ty, Mode)>,
+    pub result: Ty,
+}
+
+pub struct Checked {
+    pub types: HashMap<(usize, NodeId), Ty>,
+    pub access: HashMap<(usize, NodeId), Access>,
+    pub calls: HashMap<(usize, NodeId), CallPlan>,
+    pub bindings: Vec<Binding>,
+    pub effects: HashMap<SymId, Effect>,
+    pub(crate) literals: HashMap<(usize, NodeId), Value>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
+    let mut c = Checker {
+        program,
+        res: resolution,
+        sigs,
+        vars: vec![],
+        types: HashMap::new(),
+        access: HashMap::new(),
+        calls: HashMap::new(),
+        locals: HashMap::new(),
+        moved: HashSet::new(),
+        diagnostics: vec![],
+        file: 0,
+        result: Ty::Unit,
+        loops: vec![],
+        patch: None,
+        extended: false,
+        placed: HashSet::new(),
+        uniques: vec![],
+        held: HashSet::new(),
+        bindings: vec![],
+        aliases: HashMap::new(),
+        literals: HashMap::new(),
+    };
+    for file in 0..program.files.len() {
+        c.file = file;
+        c.file_decls();
+    }
+    // 本体的每个节点都有类型了，现在可以定补丁落在哪里，并检查补丁体。
+    for file in 0..program.files.len() {
+        c.file = file;
+        c.file_patches();
+    }
+    for (file, node, pos) in std::mem::take(&mut c.uniques) {
+        let ty = &c.types[&(file, node)];
+        if c.contains_unique(ty) && !c.placed.contains(&(file, node)) && !c.held.contains(&(file, node)) {
+            c.file = file;
+            c.error(pos, "`unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数");
+        }
+    }
+    let types = c.types.iter().map(|(key, ty)| (*key, c.resolve(ty))).collect();
+    let mut literals = HashMap::new();
+    for (&(file, node), (pos, text)) in &c.literals {
+        let ty = c.resolve(&c.types[&(file, node)]);
+        let digits = text.replace('_', "");
+        let value = match num(&ty) {
+            Some(Num::Int { bits, signed, .. }) => integer(&digits, bits, signed).map(Value::Int),
+            Some(Num::Fix) => fixed(&digits).map(Value::Fix),
+            Some(Num::F32) => digits.parse::<f32>().ok().map(|value| Value::Float(Float(value as f64))),
+            Some(Num::F64) => digits.parse().ok().map(|value| Value::Float(Float(value))),
+            None => continue,
+        };
+        if let Some(value) = value {
+            literals.insert((file, node), value);
+        } else {
+            c.diagnostics.push(Diagnostic { file, pos: *pos, message: format!("字面量 `{text}` 超出 `{ty}` 的范围") });
+        }
+    }
+    let calls = c
+        .calls
+        .iter()
+        .map(|(key, plan)| {
+            let slots = plan.slots.iter().map(|slot| Slot { ty: c.resolve(&slot.ty), ..slot.clone() }).collect();
+            (*key, CallPlan { target: plan.target, slots })
+        })
+        .collect();
+    let mut checked = Checked { types, access: c.access, calls, bindings: c.bindings, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    if checked.diagnostics.is_empty() {
+        effects::infer(program, resolution, &mut checked, c.aliases);
+    }
+    checked.diagnostics.sort_by_key(|d| (d.file, d.pos.line, d.pos.col));
+    checked
+}
+
+/// 待定类型能取哪些值。
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Any,
+    /// 整数字面量：任何数值类型。
+    Int,
+    /// 小数字面量：定点或浮点。
+    Decimal,
+}
+
+struct Var {
+    kind: Kind,
+    pos: Pos,
+    bound: Option<Ty>,
+}
+
+#[derive(Clone)]
+struct Local {
+    ty: Ty,
+    access: Access,
+    /// 声明它的地方在几层循环里。
+    depth: usize,
+}
+
+/// 循环或解构时一个模式要对上的东西。
+#[derive(Clone)]
+enum Item {
+    Leaf(Ty, Access),
+    /// 查询的一行：各项的访问方式不同。
+    Row(Vec<Item>),
+}
+
+/// 被包节点对补丁呈现的样子：收到什么，交出什么，周围有哪些变量。
+#[derive(Clone)]
+struct Interface {
+    node: Option<NodeId>,
+    whole: bool,
+    params: Vec<(Ty, Mode)>,
+    result: Ty,
+    /// 节点处可见的宿主变量，内层的在后。
+    slots: Vec<(Name, LocalId)>,
+    /// 节点是一个匹配时，被匹配的值的类型。
+    matched: Option<(Ty, Vec<Vec<Pat>>)>,
+    /// 这段补丁里能不能用 `next`、能不能用 `return` 交出节点的结果。
+    has_next: bool,
+    may_return: bool,
+    statement: bool,
+    binds: bool,
+}
+
+struct Checker<'a> {
+    program: &'a Program,
+    res: &'a Resolution,
+    sigs: &'a Signatures,
+    vars: Vec<Var>,
+    types: HashMap<(usize, NodeId), Ty>,
+    access: HashMap<(usize, NodeId), Access>,
+    calls: HashMap<(usize, NodeId), CallPlan>,
+    locals: HashMap<LocalId, Local>,
+    aliases: HashMap<LocalId, Alias>,
+    literals: HashMap<(usize, NodeId), (Pos, String)>,
+    /// 已经用 `move` 交出去的变量。
+    moved: HashSet<LocalId>,
+    diagnostics: Vec<Diagnostic>,
+    file: usize,
+    /// 正在检查的函数（或补丁）用 `return` 交出的类型。
+    result: Ty,
+    /// 所在的各层循环；值表示里面有没有 `break`。
+    loops: Vec<bool>,
+    /// 正在检查补丁体时：被包节点的接口。
+    patch: Option<Interface>,
+    /// 算覆盖时把模组加的变体也算进去。
+    extended: bool,
+    /// 被当作位置来用的表达式：赋值的左边、取别名的、取字段或下标的、交出去的。
+    placed: HashSet<(usize, NodeId)>,
+    /// 类型不可复制的位置表达式。检查完后，其中没被当作位置用的就是一次复制。
+    uniques: Vec<(usize, NodeId, Pos)>,
+    held: HashSet<(usize, NodeId)>,
+    bindings: Vec<Binding>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Domain {
+    Sim,
+    View,
+    /// `gpu` 与 `any`：这里没有世界。
+    Other,
+}
+
+impl<'a> Checker<'a> {
+    fn error(&mut self, pos: Pos, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic { file: self.file, pos, message: message.into() });
+    }
+
+    fn bad(&mut self, pos: Pos, message: impl Into<String>) -> (Ty, Access) {
+        self.error(pos, message);
+        (Ty::Error, Access::Value)
+    }
+
+    fn domain(&self) -> Domain {
+        match self.program.files[self.file].1.domain.as_str() {
+            "sim" => Domain::Sim,
+            "view" => Domain::View,
+            _ => Domain::Other,
+        }
+    }
+
+    /// 世界里的东西在这个域里能怎么用。
+    fn world(&mut self, pos: Pos) -> Access {
+        match self.domain() {
+            Domain::Sim => Access::Write,
+            Domain::View => Access::Read,
+            Domain::Other => {
+                self.error(pos, "这个域里没有世界");
+                Access::Value
+            }
+        }
+    }
+
+    /// 改变世界的操作（生成、销毁、发事件……）只能在模拟域里做。
+    fn mutates(&mut self, pos: Pos, what: &str) {
+        if self.domain() != Domain::Sim {
+            self.error(pos, format!("{what}只能在模拟域里做"));
+        }
+    }
+
+    fn target(&self, expr: &Expr) -> Option<&'a Target> {
+        self.res.refs.get(&(self.file, expr.id))
+    }
+
+    fn kind(&self, id: SymId) -> SymKind {
+        self.res.symbols[id.0].kind
+    }
+
+    /// 一个结构声明成了哪一种：普通结构、组件、资源、事件。
+    fn flavor(&self, id: SymId) -> Option<&'a Record> {
+        let symbol = &self.res.symbols[id.0];
+        match &self.program.files[symbol.file].1.decls[symbol.decl].kind {
+            DeclKind::Record { flavor, .. } => Some(flavor),
+            _ => None,
+        }
+    }
+
+    fn routine(&self, id: SymId) -> Option<&'a Routine> {
+        let symbol = &self.res.symbols[id.0];
+        match &self.program.files[symbol.file].1.decls[symbol.decl].kind {
+            DeclKind::Routine(routine) => Some(routine),
+            _ => None,
+        }
+    }
+
+    fn declare(&mut self, binder: &Binder, ty: Ty, access: Access) {
+        let local = self.res.binders[&(self.file, binder.id)];
+        self.locals.insert(local, Local { ty, access, depth: self.loops.len() });
+    }
+
+    // ---- 待定类型 ----
+
+    fn fresh(&mut self, kind: Kind, pos: Pos) -> Ty {
+        self.vars.push(Var { kind, pos, bound: None });
+        Ty::Var(self.vars.len() as u32 - 1)
+    }
+
+    /// 顺着已经确定的待定类型走到头，只看最外层。
+    fn shallow(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Var(v) => match &self.vars[*v as usize].bound {
+                Some(bound) => self.shallow(bound),
+                None => ty.clone(),
+            },
+            _ => ty.clone(),
+        }
+    }
+
+    fn resolve(&self, ty: &Ty) -> Ty {
+        let re = |inner: &Ty| Box::new(self.resolve(inner));
+        match self.shallow(ty) {
+            Ty::Wrap(t) => Ty::Wrap(re(&t)),
+            Ty::Sat(t) => Ty::Sat(re(&t)),
+            Ty::Array(t) => Ty::Array(re(&t)),
+            Ty::FixedArray(t, n) => Ty::FixedArray(re(&t), n),
+            Ty::Optional(t) => Ty::Optional(re(&t)),
+            Ty::Set(t) => Ty::Set(re(&t)),
+            Ty::Range(t) => Ty::Range(re(&t)),
+            Ty::Map(k, v) => Ty::Map(re(&k), re(&v)),
+            Ty::OrderedMap(k, v) => Ty::OrderedMap(re(&k), re(&v)),
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.resolve(item)).collect()),
+            other => other,
+        }
+    }
+
+    fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
+        match (self.shallow(a), self.shallow(b)) {
+            (Ty::Never | Ty::Error, _) | (_, Ty::Never | Ty::Error) => true,
+            (Ty::Var(x), Ty::Var(y)) if x == y => true,
+            (Ty::Var(x), other) | (other, Ty::Var(x)) => self.bind_var(x, other),
+            (Ty::Wrap(a), Ty::Wrap(b))
+            | (Ty::Sat(a), Ty::Sat(b))
+            | (Ty::Array(a), Ty::Array(b))
+            | (Ty::Optional(a), Ty::Optional(b))
+            | (Ty::Set(a), Ty::Set(b))
+            | (Ty::Range(a), Ty::Range(b)) => self.unify(&a, &b),
+            (Ty::FixedArray(a, n), Ty::FixedArray(b, m)) => n == m && self.unify(&a, &b),
+            (Ty::Map(ak, av), Ty::Map(bk, bv)) | (Ty::OrderedMap(ak, av), Ty::OrderedMap(bk, bv)) => {
+                self.unify(&ak, &bk) && self.unify(&av, &bv)
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| self.unify(a, b)),
+            (a, b) => a == b,
+        }
+    }
+
+    fn bind_var(&mut self, var: u32, ty: Ty) -> bool {
+        let kind = self.vars[var as usize].kind;
+        match &ty {
+            // 两个待定类型合成一个，取要求更严的那一种。
+            Ty::Var(other) => {
+                let theirs = &mut self.vars[*other as usize].kind;
+                if kind == Kind::Decimal || *theirs == Kind::Any {
+                    *theirs = kind;
+                }
+            }
+            Ty::Int { .. } | Ty::Wrap(_) | Ty::Sat(_) if kind == Kind::Decimal => return false,
+            Ty::Int { .. } | Ty::Wrap(_) | Ty::Sat(_) | Ty::Fix | Ty::F32 | Ty::F64 => {}
+            _ if kind != Kind::Any => return false,
+            _ => {}
+        }
+        self.vars[var as usize].bound = Some(ty);
+        true
+    }
+
+    /// 一条语句结束：其中还没有依据的字面量取默认类型。
+    fn settle(&mut self, from: usize) {
+        for index in from..self.vars.len() {
+            if self.vars[index].bound.is_some() {
+                continue;
+            }
+            let pos = self.vars[index].pos;
+            let default = match (self.vars[index].kind, self.domain()) {
+                (Kind::Int, _) => Ty::Int { bits: 32, signed: true },
+                (Kind::Decimal, Domain::Sim) => Ty::Fix,
+                (Kind::Decimal, Domain::View) => Ty::F32,
+                // 域无关的代码里，小数按调用它的域取类型，所以这里不能替它选。
+                (Kind::Decimal, Domain::Other) | (Kind::Any, _) => self.bad(pos, "这里的类型定不下来，请写出类型").0,
+            };
+            self.vars[index].bound = Some(default);
+        }
+    }
+
+    /// 还没有任何依据的类型（如 `none` 里面的类型）。
+    fn open(&self, ty: &Ty) -> bool {
+        matches!(self.shallow(ty), Ty::Var(v) if self.vars[v as usize].kind == Kind::Any)
+    }
+
+    fn optional(&self, ty: &Ty) -> bool {
+        matches!(self.shallow(ty), Ty::Optional(_))
+    }
+
+    /// 要求一个值能用在需要 `want` 的地方。需要 `T?` 的地方可以直接给 `T`。
+    fn expect(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        let plain = !self.optional(got) && !self.open(got) && !matches!(self.shallow(got), Ty::Never | Ty::Error);
+        let ok = match self.shallow(want) {
+            Ty::Optional(inner) if plain => self.unify(got, &inner),
+            _ => self.unify(got, want),
+        };
+        if !ok {
+            self.mismatch(got, want, pos);
+        }
+    }
+
+    /// 要求两个类型完全相同。位置的类型不能像值那样放宽。
+    fn same(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        if !self.unify(got, want) {
+            self.mismatch(got, want, pos);
+        }
+    }
+
+    fn mismatch(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        let (got, want) = (self.show(got), self.show(want));
+        self.error(pos, format!("这里需要 `{want}`，实际是 `{got}`"));
+    }
+
+    fn show(&self, ty: &Ty) -> String {
+        let name = |id: &SymId| self.res.symbols[id.0].name.clone();
+        match self.resolve(ty) {
+            Ty::Record(id) | Ty::Enum(id) => name(&id),
+            Ty::Id(id) => format!("Id<{}>", name(&id)),
+            Ty::Array(t) => format!("[{}]", self.show(&t)),
+            Ty::FixedArray(t, n) => format!("[{}; {n}]", self.show(&t)),
+            Ty::Optional(t) => format!("{}?", self.show(&t)),
+            Ty::Map(k, v) => format!("Map<{}, {}>", self.show(&k), self.show(&v)),
+            Ty::OrderedMap(k, v) => format!("OrderedMap<{}, {}>", self.show(&k), self.show(&v)),
+            Ty::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|item| self.show(item)).collect();
+                format!("({})", items.join(", "))
+            }
+            Ty::Var(v) => match self.vars[v as usize].kind {
+                Kind::Int => "整数".into(),
+                Kind::Decimal => "小数".into(),
+                Kind::Any => "_".into(),
+            },
+            other => other.to_string(),
+        }
+    }
+
+    fn numeric(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Int { .. } | Ty::Wrap(_) | Ty::Sat(_) | Ty::Fix | Ty::F32 | Ty::F64 | Ty::Error | Ty::Never => true,
+            Ty::Var(v) => self.vars[v as usize].kind != Kind::Any,
+            _ => false,
+        }
+    }
+
+    fn integer(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Int { .. } | Ty::Wrap(_) | Ty::Sat(_) | Ty::Error | Ty::Never => true,
+            Ty::Var(v) => self.vars[v as usize].kind == Kind::Int,
+            _ => false,
+        }
+    }
+
+    // ---- 声明 ----
+
+    fn file_decls(&mut self) {
+        let program = self.program;
+        let sigs = self.sigs;
+        for (index, decl) in program.files[self.file].1.decls.iter().enumerate() {
+            let sym = self.res.decl_syms.get(&(self.file, index)).copied();
+            self.result = Ty::Unit;
+            let from = self.vars.len();
+            match &decl.kind {
+                DeclKind::Const { value, .. } => self.check(value, &sigs.consts[&sym.unwrap()]),
+                DeclKind::Define(define) => {
+                    self.define(define, decl.pos);
+                }
+                DeclKind::Generate { body, .. } => {
+                    self.block(body);
+                }
+                DeclKind::Record { fields, .. } => self.defaults(sym.unwrap(), fields, decl.pos),
+                DeclKind::Extend { fields, variants, .. } => {
+                    let Some(&target) = self.res.extends.get(&(self.file, index)) else { continue };
+                    self.defaults(target, fields, decl.pos);
+                    self.fallbacks(target, variants);
+                }
+                DeclKind::Routine(routine) => {
+                    let sig = &sigs.routines[&sym.unwrap()];
+                    for (param, declared) in routine.params.iter().zip(&sig.params) {
+                        if matches!(routine.flavor, RoutineKind::Task | RoutineKind::Action) && matches!(param.mode, Mode::Ref | Mode::Inout) {
+                            self.error(decl.pos, "任务和动作的参数必须是值，不能是位置");
+                        }
+                        if let Some(default) = &param.default {
+                            self.check(default, &declared.ty);
+                        }
+                        self.declare(&param.binder, declared.ty.clone(), access_of(declared.mode));
+                    }
+                    self.result = sig.result.clone();
+                    if let Some(body) = &routine.body {
+                        if self.contains_unique(&sig.result) {
+                            self.error(decl.pos, "票据等 `unique struct` 值不能由有函数体的函数返回");
+                        }
+                        self.body_gives(body, &sig.result, decl.pos);
+                    }
+                }
+                // 补丁在本体检查完之后另行处理。
+                _ => {}
+            }
+            self.settle(from);
+        }
+    }
+
+    /// 字段的默认值要和字段的类型相符。
+    fn defaults(&mut self, record: SymId, fields: &[Field], pos: Pos) {
+        let sigs = self.sigs;
+        for field in fields {
+            let declared = sigs.fields[&record].iter().find(|f| f.name == field.name);
+            if declared.is_some_and(|field| self.contains_unique(&field.ty)) {
+                self.error(pos, format!("字段 `{}` 不能存放 `unique struct` 值", field.name));
+            }
+            if let (Some(default), Some(declared)) = (&field.default, declared) {
+                self.check(default, &declared.ty);
+            }
+        }
+    }
+
+    /// 新变体的回退：用它的负载算出一个同一枚举的值。
+    fn fallbacks(&mut self, owner: SymId, variants: &[Variant]) {
+        for variant in variants {
+            let payload = self.payload(owner, &variant.name);
+            for ((binder, _), ty) in variant.payload.iter().zip(payload) {
+                if let Some(binder) = binder {
+                    self.declare(binder, ty, Access::Read);
+                }
+            }
+            if let Some(fallback) = &variant.fallback {
+                self.check(fallback, &Ty::Enum(owner));
+            }
+        }
+    }
+
+    /// `define R.name = v` 或 `define R[text] = v`：登记一项内容，值是它的编号。
+    fn define(&mut self, define: &Define, pos: Pos) -> Ty {
+        let registry = match &define.target.kind {
+            ExprKind::Field { base, .. } => base,
+            ExprKind::Index { base, index } => {
+                self.check(index, &Ty::Text);
+                base
+            }
+            _ => return self.bad(pos, "`define` 的目标应当是 `注册表.名字` 或 `注册表[文本]`").0,
+        };
+        match self.target(registry) {
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::Registry => {
+                self.check(&define.value, &self.sigs.registries[id].clone());
+                Ty::Id(*id)
+            }
+            _ => self.bad(pos, "`define` 的目标应当是一个注册表").0,
+        }
+    }
+
+    /// 一段代码交出的值要是 `want`。不交出值的（`want` 是 `()`）不管它最后一句是什么。
+    fn body_gives(&mut self, body: &Block, want: &Ty, pos: Pos) {
+        let got = self.block_expected(body, Some(want));
+        if *want != Ty::Unit {
+            let at = body.stmts.last().map_or(pos, |stmt| stmt.pos);
+            self.expect(&got, want, at);
+        }
+    }
+
+    // ---- 语句 ----
+
+    /// 块的类型是最后一个表达式的类型。走不到末尾的块（中途 `return` 了）不产生值。
+    fn block(&mut self, block: &Block) -> Ty {
+        self.block_expected(block, None)
+    }
+
+    fn block_expected(&mut self, block: &Block, want: Option<&Ty>) -> Ty {
+        let mut last = Ty::Unit;
+        let mut diverged = false;
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let from = self.vars.len();
+            last = if let (true, StmtKind::Expr(expr), Some(want)) = (index + 1 == block.stmts.len() && stmt.label.is_none(), &stmt.kind, want)
+                && *want != Ty::Unit
+            {
+                self.check(expr, want);
+                self.types[&(self.file, expr.id)].clone()
+            } else { self.stmt(stmt) };
+            diverged |= last == Ty::Never;
+            // 块末尾的表达式是块的值，它的类型由用到这个值的地方决定。
+            let is_value = index + 1 == block.stmts.len() && stmt.label.is_none() && matches!(stmt.kind, StmtKind::Expr(_));
+            if !is_value {
+                self.settle(from);
+            }
+        }
+        if diverged { Ty::Never } else { last }
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> Ty {
+        let pos = stmt.pos;
+        match &stmt.kind {
+            StmtKind::Let { mutable, pattern, ty, value } => {
+                let declared = ty.as_ref().map(|ty| self.lower(ty, pos));
+                let ty = match (declared, value) {
+                    (Some(declared), Some(value)) => {
+                        self.check(value, &declared);
+                        declared
+                    }
+                    (None, Some(value)) => self.infer(value).0,
+                    // 没有初值的变量可能在赋值之前被读到。
+                    (declared, None) => {
+                        self.error(pos, "变量要有初值");
+                        declared.unwrap_or(Ty::Error)
+                    }
+                };
+                if let (Pattern::Bind(_), Some(value)) = (pattern, value)
+                    && matches!(peel(value).kind, ExprKind::Record { .. })
+                    && matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Unique))
+                {
+                    self.held.insert((self.file, value.id));
+                    self.held.insert((self.file, peel(value).id));
+                }
+                if !irrefutable(pattern) {
+                    self.error(pos, "这个模式可能对不上；请写成 `if let` 或 `guard let`");
+                }
+                let access = if *mutable { Access::Write } else { Access::Read };
+                self.pattern(pattern, &Item::Leaf(ty, access), pos);
+            }
+            StmtKind::Alias { binder, place } => {
+                if matches!(peel(place).kind, ExprKind::Try(_)) {
+                    self.error(pos, "这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`");
+                }
+                let (ty, access) = self.place(place, pos);
+                self.declare(binder, ty, access);
+                self.note_alias(binder, Alias::Place(self.file, place.id));
+            }
+            StmtKind::Assign { place, op, value } => self.assign(place, *op, value, pos),
+            StmtKind::Guard { conds, otherwise } => {
+                self.conds(conds, pos);
+                // `else` 块走不到后面，它交出去的东西不影响后面。
+                let kept = self.moved.clone();
+                if self.block(otherwise) != Ty::Never {
+                    self.error(pos, "`guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束");
+                }
+                self.moved = kept;
+            }
+            // 条件每一圈都要再算一遍，所以它也在循环里面。
+            StmtKind::While { conds, body } => {
+                self.loops.push(false);
+                self.conds(conds, pos);
+                self.block(body);
+                self.loops.pop();
+            }
+            StmtKind::Loop(body) => {
+                // 没有 `break` 的 `loop` 不会走到它后面。
+                if !self.loop_(body) {
+                    return Ty::Never;
+                }
+            }
+            StmtKind::Defer(body) => {
+                crate::walk::block(body, &mut |stmt| {
+                    let forbidden = match stmt.kind {
+                        StmtKind::Return(_) => "return",
+                        StmtKind::Break => "break",
+                        StmtKind::Continue => "continue",
+                        StmtKind::Yield { .. } => "yield",
+                        _ => return,
+                    };
+                    self.error(stmt.pos, format!("`defer` 块里不能写 `{forbidden}`"));
+                }, &mut |_| {});
+                self.block(body);
+            }
+            StmtKind::For { pattern, iter, body } => {
+                let item = self.iterate(iter);
+                self.pattern(pattern, &item, pos);
+                let origin = match &iter.kind {
+                    ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Intrinsic)
+                        && matches!(&callee.kind, ExprKind::Name(name) if name == "query" || name == "pairs") => Alias::World,
+                    _ => Alias::Place(self.file, iter.id),
+                };
+                self.iter_aliases(pattern, &item, origin);
+                self.loop_(body);
+            }
+            StmtKind::With { binder, source, body } => {
+                let (ty, access) = self.infer(source);
+                if access == Access::Value && matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Unique)) {
+                    self.held.insert((self.file, source.id));
+                }
+                self.declare(binder, ty, Access::Write);
+                self.block(body);
+            }
+            StmtKind::Return(value) => {
+                if matches!(&self.patch, Some(interface) if !interface.may_return) {
+                    self.error(pos, "`before` 和 `after` 里不能 `return`：它们不交出节点的结果");
+                }
+                let want = self.result.clone();
+                match value {
+                    Some(value) => self.check(value, &want),
+                    None if want != Ty::Unit => self.error(pos, format!("这里要返回 `{}`", self.show(&want))),
+                    None => {}
+                }
+                return Ty::Never;
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                match self.loops.last_mut() {
+                    Some(broke) => *broke |= matches!(stmt.kind, StmtKind::Break),
+                    None => self.error(pos, "这里不在循环里"),
+                }
+                return Ty::Never;
+            }
+            StmtKind::Yield { .. } => {}
+            StmtKind::Emit(event) => {
+                self.mutates(pos, "发事件");
+                let ty = self.infer(event).0;
+                let is_event = matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Event));
+                if !is_event && self.shallow(&ty) != Ty::Error {
+                    self.error(pos, "`emit` 后面应当是一个事件");
+                }
+            }
+            StmtKind::Start(call) => {
+                self.mutates(pos, "启动任务");
+                self.infer(call);
+                if !self.calls_a(call, RoutineKind::Task) {
+                    self.error(pos, "`start` 后面应当是对一个任务的调用");
+                }
+            }
+            StmtKind::Expr(expr) => {
+                let ty = self.infer(expr).0;
+                if stmt.label.is_none() || ty == Ty::Never { return ty; }
+            }
+        }
+        Ty::Unit
+    }
+
+    /// 检查一个循环体。返回里面有没有 `break`。
+    fn loop_(&mut self, body: &Block) -> bool {
+        self.loops.push(false);
+        self.block(body);
+        self.loops.pop().unwrap()
+    }
+
+    /// 这个表达式是不是对某一种函数（任务、动作）的调用。
+    fn calls_a(&self, call: &Expr, flavor: RoutineKind) -> bool {
+        self.calls.get(&(self.file, call.id)).and_then(|plan| self.routine(plan.target)).is_some_and(|r| r.flavor == flavor)
+    }
+
+    /// 记下一个表达式在这里是当作位置用的。`#名` 标的是同一个东西。
+    fn mark(&mut self, expr: &Expr) {
+        self.placed.insert((self.file, expr.id));
+        if let ExprKind::Labeled { inner, .. } = &expr.kind {
+            self.mark(inner);
+        }
+    }
+
+    /// 一个必须是位置的表达式。
+    fn place(&mut self, expr: &Expr, pos: Pos) -> (Ty, Access) {
+        self.mark(expr);
+        let (ty, access) = self.infer(expr);
+        if access == Access::Value && self.shallow(&ty) != Ty::Error {
+            self.error(pos, "这里应当是一个位置");
+        }
+        (ty, access)
+    }
+
+    fn assign(&mut self, place: &Expr, op: Option<BinOp>, value: &Expr, pos: Pos) {
+        // 给 Map 的下标赋值是插入或覆盖：位置只是一条路径，写的时候键不在就插入。
+        let _ = op;
+        self.mark(place);
+        let (ty, access) = self.infer(place);
+        if access != Access::Write && self.shallow(&ty) != Ty::Error {
+            self.error(pos, "这里不能写：左边不是一个可写的位置");
+        }
+        self.check(value, &ty);
+        if op.is_some() && !self.numeric(&ty) {
+            self.error(pos, format!("`{}` 不能做这种运算", self.show(&ty)));
+        }
+    }
+
+    fn conds(&mut self, conds: &[Cond], pos: Pos) {
+        for cond in conds {
+            match cond {
+                Cond::Test(test) => self.check(test, &Ty::Bool),
+                Cond::Let { pattern, value } => {
+                    let ty = self.infer(value).0;
+                    // 可选值取出里面的；其他类型直接和模式比。
+                    let inner = match self.shallow(&ty) {
+                        Ty::Optional(inner) => *inner,
+                        other => other,
+                    };
+                    self.pattern(pattern, &Item::Leaf(inner, Access::Read), pos);
+                }
+                // `alias x = e?`：e 存在时 x 就是那个位置。
+                Cond::Alias { binder, place } => match &peel(place).kind {
+                    ExprKind::Try(inner) => {
+                        let (ty, access) = self.place(inner, pos);
+                        self.types.insert((self.file, place.id), ty.clone());
+                        self.declare(binder, ty, access);
+                        self.note_alias(binder, Alias::Place(self.file, inner.id));
+                    }
+                    _ => {
+                        self.error(pos, "条件里的 `alias` 用于可能不存在的位置，右边应当以 `?` 结尾");
+                        let (ty, access) = self.place(place, pos);
+                        self.declare(binder, ty, access);
+                    }
+                },
+            }
+        }
+    }
+
+    fn note_alias(&mut self, binder: &Binder, alias: Alias) {
+        self.aliases.insert(self.res.binders[&(self.file, binder.id)], alias);
+    }
+
+    fn iter_aliases(&mut self, pattern: &Pattern, item: &Item, alias: Alias) {
+        match (pattern, item) {
+            (Pattern::Bind(binder), Item::Leaf(_, Access::Write)) => self.note_alias(binder, alias),
+            (Pattern::Tuple(patterns), Item::Row(items)) => {
+                for (pattern, item) in patterns.iter().zip(items) { self.iter_aliases(pattern, item, alias); }
+            }
+            _ => {}
+        }
+    }
+
+    fn pattern(&mut self, pattern: &Pattern, item: &Item, pos: Pos) {
+        match (pattern, item) {
+            (Pattern::Wildcard, _) => {}
+            (Pattern::Bind(binder), Item::Leaf(ty, access)) => self.declare(binder, ty.clone(), *access),
+            (Pattern::Bind(binder), Item::Row(_)) => {
+                let ty = item_type(item);
+                self.declare(binder, ty, Access::Read);
+            }
+            (Pattern::Tuple(patterns), Item::Row(items)) if patterns.len() == items.len() => {
+                for (pattern, item) in patterns.iter().zip(items) {
+                    self.pattern(pattern, item, pos);
+                }
+            }
+            (Pattern::Tuple(patterns), Item::Leaf(ty, access)) => match self.shallow(ty) {
+                Ty::Tuple(items) if items.len() == patterns.len() => {
+                    for (pattern, item) in patterns.iter().zip(items) {
+                        self.pattern(pattern, &Item::Leaf(item, *access), pos);
+                    }
+                }
+                other => self.error(pos, format!("模式有 {} 项，对不上 `{}`", patterns.len(), self.show(&other))),
+            },
+            (Pattern::Tuple(patterns), Item::Row(items)) => {
+                self.error(pos, format!("模式有 {} 项，这里每一轮得到 {} 项", patterns.len(), items.len()));
+            }
+            (Pattern::Literal(literal), _) => self.check(literal, &item_type(item)),
+            (Pattern::Variant { id, args, .. }, _) => {
+                let Some(Target::Variant(owner, variant)) = self.res.refs.get(&(self.file, *id)) else { return };
+                self.same(&Ty::Enum(*owner), &item_type(item), pos);
+                let payload = self.payload(*owner, variant);
+                if payload.len() != args.len() {
+                    return self.error(pos, format!("`{variant}` 带 {} 项数据，这里写了 {} 项", payload.len(), args.len()));
+                }
+                for (arg, ty) in args.iter().zip(payload) {
+                    self.pattern(arg, &Item::Leaf(ty, Access::Read), pos);
+                }
+            }
+        }
+    }
+
+    fn payload(&self, owner: SymId, variant: &str) -> Vec<Ty> {
+        self.sigs.variants[&owner].iter().find(|v| v.name == variant).map_or(vec![], |v| v.payload.clone())
+    }
+
+    /// `for … in e` 里每一轮得到什么。
+    fn iterate(&mut self, iter: &Expr) -> Item {
+        let pos = iter.pos;
+        if let ExprKind::Call { callee, args } = &iter.kind
+            && let ExprKind::Name(name) = &callee.kind
+            && self.target(callee) == Some(&Target::Intrinsic)
+        {
+            match (name.as_str(), args.as_slice()) {
+                ("query", terms) => return self.query(terms, pos),
+                ("events", [Arg { label: None, value }]) => {
+                    self.world(pos);
+                    return match self.target(value) {
+                        Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Event) => Item::Leaf(Ty::Record(*id), Access::Read),
+                        _ => Item::Leaf(self.bad(pos, "`events` 的参数应当是一个事件类型").0, Access::Value),
+                    };
+                }
+                ("pairs", [Arg { value, .. }]) => {
+                    let item = self.iterate(value);
+                    return Item::Row(vec![item.clone(), item]);
+                }
+                ("inputs", [Arg { value, .. }]) => {
+                    return match self.target(value) {
+                        Some(Target::Sym(id)) if self.kind(*id) == SymKind::Enum => Item::Leaf(Ty::Enum(*id), Access::Read),
+                        Some(Target::Sym(id)) if self.kind(*id) == SymKind::Record => Item::Leaf(Ty::Record(*id), Access::Read),
+                        _ => Item::Leaf(self.bad(pos, "`inputs` 的参数应当是一个类型").0, Access::Value),
+                    };
+                }
+                _ => {}
+            }
+        }
+        if let Some(Target::Sym(id)) = self.target(iter)
+            && self.kind(*id) == SymKind::Registry
+        {
+            let entry = self.sigs.registries[id].clone();
+            return Item::Row(vec![Item::Leaf(Ty::Id(*id), Access::Read), Item::Leaf(entry, Access::Read)]);
+        }
+
+        let (ty, access) = self.infer(iter);
+        let element = if access == Access::Value { Access::Read } else { access };
+        match self.shallow(&ty) {
+            Ty::Range(element) => Item::Leaf(*element, Access::Read),
+            Ty::Array(inner) | Ty::FixedArray(inner, _) => Item::Leaf(*inner, element),
+            Ty::Set(inner) => Item::Leaf(*inner, Access::Read),
+            Ty::OrderedMap(key, value) => Item::Row(vec![Item::Leaf(*key, Access::Read), Item::Leaf(*value, element)]),
+            Ty::Map(..) => Item::Leaf(self.bad(pos, "`Map` 只能查找，不能遍历；要遍历请用 `OrderedMap`").0, Access::Value),
+            Ty::Error => Item::Leaf(Ty::Error, Access::Value),
+            other => Item::Leaf(self.bad(pos, format!("`{}` 不能用 `for` 遍历", self.show(&other))).0, Access::Value),
+        }
+    }
+
+    /// `query(C, &D, E?, not F)`：每一轮得到实体和各项组件。
+    fn query(&mut self, terms: &[Arg], pos: Pos) -> Item {
+        let world = self.world(pos);
+        let mut items = vec![Item::Leaf(Ty::Entity, Access::Read)];
+        for term in terms {
+            let (inner, writes, optional) = match &term.value.kind {
+                ExprKind::Unary { op: UnOp::Not, operand } => {
+                    self.component(operand);
+                    continue;
+                }
+                ExprKind::Unary { op: UnOp::Place, operand } => (operand.as_ref(), true, false),
+                ExprKind::Try(inner) => (inner.as_ref(), false, true),
+                _ => (&term.value, false, false),
+            };
+            let Some(component) = self.component(inner) else { continue };
+            if writes && world != Access::Write {
+                self.error(term.value.pos, "这个域里不能写模拟的状态");
+            }
+            let ty = Ty::Record(component);
+            items.push(match (optional, writes) {
+                (true, _) => Item::Leaf(Ty::Optional(Box::new(ty)), Access::Read),
+                (false, true) => Item::Leaf(ty, Access::Write),
+                (false, false) => Item::Leaf(ty, Access::Read),
+            });
+        }
+        Item::Row(items)
+    }
+
+    fn component(&mut self, expr: &Expr) -> Option<SymId> {
+        match self.target(expr) {
+            Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Component) => Some(*id),
+            _ => {
+                self.error(expr.pos, "这里应当是一个组件");
+                None
+            }
+        }
+    }
+
+    fn lower(&mut self, ty: &Type, pos: Pos) -> Ty {
+        crate::types::lower(self.res, self.file, ty, pos, &mut self.diagnostics)
+    }
+
+    // ---- 表达式 ----
+
+    fn check(&mut self, expr: &Expr, want: &Ty) {
+        if self.contextual_tuple(expr, want).is_some() { return; }
+        let got = self.infer(expr).0;
+        self.expect(&got, want, expr.pos);
+    }
+
+    fn contextual_tuple(&mut self, expr: &Expr, want: &Ty) -> Option<Ty> {
+        if let ExprKind::Labeled { inner, .. } = &expr.kind {
+            let ty = self.contextual_tuple(inner, want)?;
+            self.types.insert((self.file, expr.id), ty.clone());
+            self.access.insert((self.file, expr.id), Access::Value);
+            return Some(ty);
+        }
+        let context = match self.shallow(want) {
+            Ty::Optional(inner) => self.shallow(&inner),
+            ty => ty,
+        };
+        if let (ExprKind::Tuple(items), Ty::Tuple(types)) = (&expr.kind, context)
+            && items.len() == types.len()
+        {
+            for (item, ty) in items.iter().zip(&types) {
+                self.check(item, ty);
+            }
+            let ty = Ty::Tuple(types);
+            self.types.insert((self.file, expr.id), ty.clone());
+            self.access.insert((self.file, expr.id), Access::Value);
+            return Some(ty);
+        }
+        None
+    }
+
+    fn contains_unique(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Record(id) => self.flavor(id) == Some(&Record::Unique),
+            Ty::Array(inner) | Ty::FixedArray(inner, _) | Ty::Optional(inner) | Ty::Set(inner) => self.contains_unique(&inner),
+            Ty::Tuple(items) => items.iter().any(|item| self.contains_unique(item)),
+            Ty::Map(key, value) | Ty::OrderedMap(key, value) => self.contains_unique(&key) || self.contains_unique(&value),
+            _ => false,
+        }
+    }
+
+    fn infer(&mut self, expr: &Expr) -> (Ty, Access) {
+        let (ty, access) = self.infer_kind(expr);
+        if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
+            | Ty::Tuple(_) | Ty::Set(_) | Ty::Map(..) | Ty::OrderedMap(..))
+        {
+            self.uniques.push((self.file, expr.id, expr.pos));
+        }
+        self.types.insert((self.file, expr.id), ty.clone());
+        self.access.insert((self.file, expr.id), access);
+        (ty, access)
+    }
+
+    fn infer_kind(&mut self, expr: &Expr) -> (Ty, Access) {
+        let pos = expr.pos;
+        let value = |ty| (ty, Access::Value);
+        match &expr.kind {
+            ExprKind::Int(text) | ExprKind::Decimal(text) => {
+                self.literals.insert((self.file, expr.id), (pos, text.clone()));
+                let kind = if matches!(expr.kind, ExprKind::Int(_)) { Kind::Int } else { Kind::Decimal };
+                value(self.fresh(kind, pos))
+            }
+            ExprKind::Str(_) => value(Ty::Text),
+            ExprKind::Bool(_) => value(Ty::Bool),
+            ExprKind::None => {
+                let inner = self.fresh(Kind::Any, pos);
+                value(Ty::Optional(Box::new(inner)))
+            }
+            ExprKind::Name(name) => self.name(expr, name),
+            ExprKind::Field { base, name } => self.field(expr, base, name),
+            ExprKind::Index { base, index } => {
+                self.mark(base);
+                let (base_ty, access) = self.registry_or(base);
+                self.index_into(&base_ty, access, index, pos)
+            }
+            ExprKind::Call { callee, args } => value(self.call(expr, callee, args)),
+            ExprKind::Tuple(items) => value(Ty::Tuple(items.iter().map(|item| self.infer(item).0).collect())),
+            ExprKind::Array(items) => {
+                let element = self.fresh(Kind::Any, pos);
+                for item in items {
+                    self.check(item, &element);
+                }
+                value(Ty::Array(Box::new(element)))
+            }
+            ExprKind::Record { fields, .. } => value(self.record(expr, fields)),
+            ExprKind::Update { base, fields } => {
+                let ty = self.infer(base).0;
+                match self.shallow(&ty) {
+                    Ty::Record(id) => self.record_fields(id, fields, false, pos),
+                    Ty::Error => {}
+                    _ => self.error(pos, "`with` 的左边应当是一个结构"),
+                }
+                value(ty)
+            }
+            ExprKind::Unary { op, operand } => self.unary(*op, operand, expr),
+            ExprKind::Binary { op, left, right } => value(self.binary(*op, left, right, pos)),
+            // `e?`：e 不存在时得到 `none`。得到的是一个值；要拿位置，用 `if alias` 或 `guard alias`。
+            ExprKind::Try(inner) => {
+                if !matches!(peel(inner).kind, ExprKind::Index { .. }) {
+                    self.error(pos, "`?` 只能跟在下标或组件访问后面");
+                }
+                self.mark(inner);
+                let ty = self.infer(inner).0;
+                value(Ty::Optional(Box::new(ty)))
+            }
+            ExprKind::Force(inner) => {
+                self.mark(inner);
+                let (ty, access) = self.infer(inner);
+                match self.shallow(&ty) {
+                    Ty::Optional(inner) => (*inner, access),
+                    Ty::Error => (Ty::Error, Access::Value),
+                    _ => self.bad(pos, "`!` 只能用在可选值上"),
+                }
+            }
+            ExprKind::Labeled { inner, .. } => self.infer(inner),
+            ExprKind::If { conds, then, otherwise } => {
+                self.conds(conds, pos);
+                // 两个分支各自从同一个起点出发；之后，任何一支交出去的值都算交出去了。
+                let before = self.moved.clone();
+                let then_ty = self.block(then);
+                let after_then = std::mem::replace(&mut self.moved, before);
+                let ty = match otherwise {
+                    Some(otherwise) => {
+                        let other = self.infer(otherwise).0;
+                        // 走不到后面的那一支不算。
+                        if other == Ty::Never && then_ty != Ty::Never {
+                            self.moved.clear();
+                        }
+                        self.join(&then_ty, &other, pos)
+                    }
+                    None => Ty::Unit,
+                };
+                if then_ty != Ty::Never {
+                    self.moved.extend(after_then);
+                }
+                value(ty)
+            }
+            ExprKind::Match { scrutinee, arms } => value(self.match_(scrutinee, arms, pos)),
+            ExprKind::Block(block) => value(self.block(block)),
+            ExprKind::Lambda { .. } => self.bad(pos, "匿名函数还不支持"),
+            ExprKind::Define(define) => value(self.define(define, pos)),
+        }
+    }
+
+    /// 两个分支的类型合成一个，与分支的先后无关。不产生值的分支不参与；
+    /// 一个分支是 `T?`、另一个是 `T` 时合成 `T?`。
+    fn join(&mut self, a: &Ty, b: &Ty, pos: Pos) -> Ty {
+        match (self.shallow(a), self.shallow(b)) {
+            (Ty::Never, other) | (other, Ty::Never) => other,
+            _ if self.optional(b) && !self.optional(a) => {
+                self.expect(a, b, pos);
+                b.clone()
+            }
+            _ => {
+                self.expect(b, a, pos);
+                a.clone()
+            }
+        }
+    }
+
+    fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
+        match self.target(expr) {
+            Some(Target::Local(id)) => match self.locals.get(id) {
+                Some(_) if self.moved.contains(id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
+                Some(local) => (local.ty.clone(), local.access),
+                None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
+            },
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
+            Some(Target::Intrinsic) if name == "todo" => (Ty::Never, Access::Value),
+            Some(Target::Intrinsic) if name == "world" => self.bad(expr.pos, "`world` 后面要跟资源的名字"),
+            _ => self.bad(expr.pos, format!("`{name}` 不能当作值来用")),
+        }
+    }
+
+    fn field(&mut self, expr: &Expr, base: &Expr, name: &Name) -> (Ty, Access) {
+        let pos = expr.pos;
+        match self.target(expr) {
+            Some(Target::Variant(owner, variant)) => {
+                if !self.payload(*owner, variant).is_empty() {
+                    self.error(pos, format!("`{variant}` 带数据，要写成 `{variant}(…)`"));
+                }
+                return (Ty::Enum(*owner), Access::Value);
+            }
+            Some(Target::Entry(registry, _)) => return (Ty::Id(*registry), Access::Value),
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => {
+                return (self.sigs.consts[id].clone(), Access::Read);
+            }
+            // `world.资源`
+            Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Resource) && is_world(base) => {
+                return (Ty::Record(*id), self.world(pos));
+            }
+            Some(Target::Host(name)) => {
+                let slot = self.patch.as_ref().and_then(|i| i.slots.iter().rev().find(|(n, _)| n == name)).map(|(_, id)| *id);
+                return match slot.and_then(|id| self.locals.get(&id)) {
+                    Some(local) => (local.ty.clone(), local.access),
+                    None => self.bad(pos, format!("被包的位置上没有变量 `{name}`")),
+                };
+            }
+            Some(_) => return self.bad(pos, format!("`{name}` 不能当作值来用")),
+            None => {}
+        }
+
+        self.mark(base);
+        let (base_ty, access) = self.infer(base);
+        match self.shallow(&base_ty) {
+            Ty::Record(id) => match self.sigs.fields[&id].iter().find(|field| &field.name == name) {
+                Some(field) => (field.ty.clone(), access),
+                None => self.bad(pos, format!("`{}` 没有字段 `{name}`", self.show(&base_ty))),
+            },
+            Ty::Wrap(inner) | Ty::Sat(inner) if name == "value" => (*inner, Access::Value),
+            Ty::Id(_) if name == "name" => (Ty::Text, Access::Value),
+            Ty::Error => (Ty::Error, Access::Value),
+            _ => self.bad(pos, format!("`{}` 没有字段 `{name}`", self.show(&base_ty))),
+        }
+    }
+
+    /// 下标的左边：注册表本身不是值，其余照常求类型。
+    fn registry_or(&mut self, base: &Expr) -> (Ty, Access) {
+        match self.target(base) {
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::Registry => (Ty::Id(*id), Access::Value),
+            _ => self.infer(base),
+        }
+    }
+
+    /// `base[index]`。`base` 的类型和访问方式已经求出。
+    fn index_into(&mut self, base_ty: &Ty, access: Access, index: &Expr, pos: Pos) -> (Ty, Access) {
+        match self.shallow(base_ty) {
+            // `注册表[编号]`：`registry_or` 把注册表记成了它的编号类型。
+            Ty::Id(registry) if access == Access::Value && self.kind(registry) == SymKind::Registry => {
+                self.check(index, &Ty::Id(registry));
+                (self.sigs.registries[&registry].clone(), Access::Read)
+            }
+            // `实体[组件]`：位置在世界里，和 `实体` 这个变量能不能写无关。
+            Ty::Entity => match self.component(index) {
+                Some(component) => (Ty::Record(component), self.world(pos)),
+                None => (Ty::Error, Access::Value),
+            },
+            Ty::Array(element) | Ty::FixedArray(element, _) => {
+                let index_ty = self.infer(index).0;
+                if !self.integer(&index_ty) {
+                    self.error(index.pos, "数组的下标应当是整数");
+                }
+                (*element, access)
+            }
+            Ty::Map(key, value) | Ty::OrderedMap(key, value) => {
+                self.check(index, &key);
+                (*value, access)
+            }
+            Ty::Error => (Ty::Error, Access::Value),
+            other => self.bad(pos, format!("`{}` 不能取下标", self.show(&other))),
+        }
+    }
+
+    fn unary(&mut self, op: UnOp, operand: &Expr, expr: &Expr) -> (Ty, Access) {
+        let pos = expr.pos;
+        let ty = self.infer(operand).0;
+        if op == UnOp::Neg && matches!(operand.kind, ExprKind::Int(_) | ExprKind::Decimal(_)) {
+            let (_, text) = self.literals.remove(&(self.file, operand.id)).unwrap();
+            self.literals.insert((self.file, expr.id), (pos, format!("-{text}")));
+        }
+        match op {
+            UnOp::Neg if self.numeric(&ty) => (ty, Access::Value),
+            UnOp::Neg => self.bad(pos, format!("`{}` 不能取负", self.show(&ty))),
+            UnOp::Not => {
+                self.same(&ty, &Ty::Bool, pos);
+                (Ty::Bool, Access::Value)
+            }
+            UnOp::Place | UnOp::Move => self.bad(pos, "`&` 和 `move` 只能写在实参前面"),
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, left: &Expr, right: &Expr, pos: Pos) -> Ty {
+        let l = self.infer(left).0;
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.same(&l, &Ty::Bool, left.pos);
+                self.check(right, &Ty::Bool);
+                Ty::Bool
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let r = self.infer(right).0;
+                self.same(&r, &l, right.pos);
+                Ty::Bool
+            }
+            BinOp::Else => match self.shallow(&l) {
+                Ty::Optional(inner) => {
+                    self.check(right, &inner);
+                    *inner
+                }
+                Ty::Error => Ty::Error,
+                _ => self.bad(pos, "`??` 的左边应当是可选值").0,
+            },
+            BinOp::Range => {
+                let r = self.infer(right).0;
+                self.same(&r, &l, right.pos);
+                if !self.integer(&l) {
+                    self.error(pos, "区间的两端应当是整数");
+                }
+                Ty::Range(Box::new(l))
+            }
+            BinOp::Shl | BinOp::Shr => {
+                // 移多少位是单独的一个整数，和左边的类型无关。
+                let count = self.infer(right).0;
+                if !self.integer(&l) || !self.integer(&count) {
+                    self.error(pos, "移位的两边都应当是整数");
+                }
+                l
+            }
+            BinOp::Add if self.shallow(&l) == Ty::Text => {
+                self.check(right, &Ty::Text);
+                Ty::Text
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                let r = self.infer(right).0;
+                self.same(&r, &l, right.pos);
+                if !self.numeric(&l) {
+                    self.error(pos, format!("`{}` 不能做算术", self.show(&l)));
+                }
+                l
+            }
+        }
+    }
+
+    fn record(&mut self, expr: &Expr, fields: &[(Name, Expr)]) -> Ty {
+        match self.target(expr) {
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::Record => {
+                self.record_fields(*id, fields, true, expr.pos);
+                Ty::Record(*id)
+            }
+            _ => self.bad(expr.pos, "这不是一个结构").0,
+        }
+    }
+
+    /// 核对写出的字段。`complete` 时没有默认值的字段必须都写上。
+    fn record_fields(&mut self, id: SymId, fields: &[(Name, Expr)], complete: bool, pos: Pos) {
+        let sigs = self.sigs;
+        let declared = &sigs.fields[&id];
+        for (index, (name, value)) in fields.iter().enumerate() {
+            if fields[..index].iter().any(|(earlier, _)| earlier == name) {
+                self.error(value.pos, format!("字段 `{name}` 写了两次"));
+            }
+            match declared.iter().find(|field| &field.name == name) {
+                Some(field) => self.check(value, &field.ty),
+                None => self.error(value.pos, format!("`{}` 没有字段 `{name}`", self.res.symbols[id.0].name)),
+            }
+        }
+        if complete {
+            for field in declared.iter().filter(|f| !f.has_default && !fields.iter().any(|(name, _)| name == &f.name)) {
+                self.error(pos, format!("缺少字段 `{}`", field.name));
+            }
+        }
+    }
+
+    fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], pos: Pos) -> Ty {
+        let subject = self.infer(scrutinee).0;
+        let mut result = Ty::Never;
+        let mut rows: Vec<Vec<Pat>> = vec![];
+        let before = self.moved.clone();
+        let mut after = before.clone();
+        for arm in arms {
+            self.moved = before.clone();
+            self.pattern(&arm.pattern, &Item::Leaf(subject.clone(), Access::Read), pos);
+            let row = vec![self.pat(&arm.pattern)];
+            if !self.useful(&rows, &row, std::slice::from_ref(&subject)) {
+                self.error(arm.body.pos, "这个分支永远走不到：前面的分支已经覆盖了它");
+            }
+            rows.push(row);
+            let body = self.infer(&arm.body).0;
+            result = self.join(&result, &body, arm.body.pos);
+            if body == Ty::Never {
+                self.moved.clear();
+            }
+            after.extend(self.moved.drain());
+        }
+        self.moved = after;
+        if self.useful(&rows, &[Pat::Any], std::slice::from_ref(&subject)) {
+            self.error(pos, format!("这个匹配没有覆盖 `{}` 的所有情况", self.show(&subject)));
+        }
+        result
+    }
+
+    // ---- 调用 ----
+
+    fn call(&mut self, call: &Expr, callee: &Expr, args: &[Arg]) -> Ty {
+        let pos = call.pos;
+        match self.target(callee).cloned() {
+            Some(Target::Sym(id)) if self.kind(id) == SymKind::Routine => self.apply(call, id, None, args),
+            Some(Target::Method(id)) => self.apply(call, id, None, args),
+            Some(Target::Variant(owner, variant)) => {
+                let payload = self.payload(owner, &variant);
+                if payload.len() != args.len() {
+                    self.error(pos, format!("`{variant}` 带 {} 项数据，这里给了 {} 项", payload.len(), args.len()));
+                }
+                for (arg, ty) in args.iter().zip(&payload) {
+                    self.check(&arg.value, ty);
+                }
+                Ty::Enum(owner)
+            }
+            Some(Target::Intrinsic) => {
+                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                self.intrinsic(name, args, pos)
+            }
+            Some(Target::Next) => self.next(args, pos),
+            Some(_) => self.bad(pos, "这不是一个可以调用的东西").0,
+            // 没有解析到声明：`值.函数(…)`。
+            None => match &callee.kind {
+                ExprKind::Field { base, name } => self.method(call, base, name, args),
+                _ => self.bad(pos, "这不是一个可以调用的东西").0,
+            },
+        }
+    }
+
+    /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
+    fn method(&mut self, call: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
+        let pos = call.pos;
+        if is_world(base) && name == "snapshot" {
+            self.world(pos);
+            if !args.is_empty() {
+                self.error(pos, "`world.snapshot()` 不带参数");
+            }
+            let snapshot = self.res.symbols.iter().position(|s| s.module == "std.shell" && s.name == "WorldSnapshot");
+            return match snapshot {
+                Some(index) => Ty::Record(SymId(index)),
+                None => self.bad(pos, "取快照需要标准库的 `std.shell`").0,
+            };
+        }
+        self.mark(base);
+        let (base_ty, access) = self.infer(base);
+        let owner = match self.shallow(&base_ty) {
+            Ty::Entity => return self.entity_method(name, args, pos),
+            Ty::Array(_) | Ty::FixedArray(..) => Owner::Intrinsic("Array".into()),
+            Ty::Map(..) => Owner::Intrinsic("Map".into()),
+            Ty::OrderedMap(..) => Owner::Intrinsic("OrderedMap".into()),
+            Ty::Set(..) => Owner::Intrinsic("Set".into()),
+            Ty::Record(id) | Ty::Enum(id) => Owner::Sym(id),
+            Ty::Error => return Ty::Error,
+            other => return self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&other))).0,
+        };
+        match self.res.methods.get(&(owner, name.clone())) {
+            Some(id) => self.apply(call, *id, Some((base_ty, access, base)), args),
+            None => self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&base_ty))).0,
+        }
+    }
+
+    fn entity_method(&mut self, name: &str, args: &[Arg], pos: Pos) -> Ty {
+        match (name, args) {
+            ("add", [component]) => {
+                self.mutates(pos, "增删组件");
+                let ty = self.infer(&component.value).0;
+                let ok = matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Component));
+                if !ok && self.shallow(&ty) != Ty::Error {
+                    self.error(pos, "`add` 的参数应当是一个组件");
+                }
+                Ty::Unit
+            }
+            ("remove", [component]) => {
+                self.mutates(pos, "增删组件");
+                self.component(&component.value);
+                Ty::Unit
+            }
+            ("has", [component]) => {
+                self.world(pos);
+                self.component(&component.value);
+                Ty::Bool
+            }
+            _ => self.bad(pos, format!("实体上没有函数 `{name}`，或者参数个数不对")).0,
+        }
+    }
+
+    /// 按签名检查一次调用，并记下实参怎样对到参数上。`receiver` 是 `x.f(…)` 里的 x。
+    fn apply(&mut self, call: &Expr, id: SymId, receiver: Option<(Ty, Access, &Expr)>, args: &[Arg]) -> Ty {
+        let pos = call.pos;
+        let sigs = self.sigs;
+        let sig = &sigs.routines[&id];
+        // 每次调用给类型参数各取一个新的待定类型。
+        let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|g| (g.clone(), self.fresh(Kind::Any, pos))).collect();
+        let inst = |ty: &Ty| instantiate(ty, &generics);
+
+        let mut slots: Vec<Slot> =
+            sig.params.iter().map(|p| Slot { ty: inst(&p.ty), mode: p.mode, from: Source::Default }).collect();
+        let mut first = 0;
+        let mut places: Vec<(Vec<String>, Pos)> = vec![];
+        if let Some((ty, access, base)) = receiver {
+            let at = base.pos;
+            match sig.params.first() {
+                Some(this) if this.name == "self" => {
+                    self.same(&ty, &slots[0].ty, at);
+                    if this.mode == Mode::Inout && access != Access::Write {
+                        self.error(at, "这个函数要修改它的对象，但这里不是可写的位置");
+                    }
+                    if this.mode == Mode::Inout {
+                        places.extend(place_path(base).map(|path| (path, at)));
+                    }
+                    slots[0].from = Source::Receiver;
+                    first = 1;
+                }
+                _ => return self.bad(pos, "这个函数没有 `self`，要用 `类型.函数(…)` 来调用").0,
+            }
+        }
+
+        let mut positional = first;
+        for (index, arg) in args.iter().enumerate() {
+            let slot = match &arg.label {
+                Some(label) => sig.params.iter().skip(first).position(|p| &p.name == label).map(|i| i + first),
+                None => {
+                    positional += 1;
+                    Some(positional - 1).filter(|slot| *slot < slots.len())
+                }
+            };
+            let Some(slot) = slot else {
+                self.arg(&arg.value);
+                self.error(arg.value.pos, "多出来的参数，或者没有这个名字的参数");
+                continue;
+            };
+            if slots[slot].from != Source::Default {
+                self.error(arg.value.pos, format!("参数 `{}` 给了两次", sig.params[slot].name));
+            }
+            slots[slot].from = Source::Arg(index);
+            let (want, mode) = (slots[slot].ty.clone(), slots[slot].mode);
+            let (ty, access) = self.argument(&arg.value, mode, &want);
+            self.pass(mode, &arg.value, &ty, access, &want);
+            if mode == Mode::Inout {
+                places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
+            }
+        }
+        self.disjoint(&places);
+        for (slot, param) in slots.iter().zip(&sig.params) {
+            if slot.from == Source::Default && !param.has_default {
+                self.error(pos, format!("缺少参数 `{}`", param.name));
+            }
+        }
+        self.calls.insert((self.file, call.id), CallPlan { target: id, slots });
+        inst(&sig.result)
+    }
+
+    /// 一个实参。前面的 `&` 或 `move` 说的是怎么交出去，不改变它是什么。
+    fn arg(&mut self, arg: &Expr) -> (Ty, Access) {
+        let ExprKind::Unary { op: UnOp::Place | UnOp::Move, operand } = &arg.kind else { return self.infer(arg) };
+        self.mark(operand);
+        let (ty, access) = self.infer(operand);
+        self.types.insert((self.file, arg.id), ty.clone());
+        self.access.insert((self.file, arg.id), access);
+        (ty, access)
+    }
+
+    fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty) -> (Ty, Access) {
+        if mode == Mode::Value && let Some(tuple) = self.contextual_tuple(expr, ty) {
+            (tuple, Access::Value)
+        } else {
+            self.arg(expr)
+        }
+    }
+
+    /// 同一次施用里，两个可写的实参不能指向同一个位置或互相包含。
+    fn disjoint(&mut self, places: &[(Vec<String>, Pos)]) {
+        for (index, (path, at)) in places.iter().enumerate() {
+            if places[..index].iter().any(|(earlier, _)| earlier.starts_with(path) || path.starts_with(earlier)) {
+                self.error(*at, "这个位置和前面一个可写的实参重叠");
+            }
+        }
+    }
+
+    /// 把一个实参交给一个参数：写法要和传递方式相符，类型要对得上。
+    fn pass(&mut self, mode: Mode, arg: &Expr, ty: &Ty, access: Access, want: &Ty) {
+        let marker = match &arg.kind {
+            ExprKind::Unary { op: op @ (UnOp::Place | UnOp::Move), .. } => Some(*op),
+            _ => None,
+        };
+        // 值可以从 `T` 放宽到 `T?`；位置交出去的是那个槽本身，类型必须相同。
+        match mode {
+            Mode::Value => self.expect(ty, want, arg.pos),
+            _ => self.same(ty, want, arg.pos),
+        }
+        let problem = match (mode, marker) {
+            (Mode::Value, None) | (Mode::Own, Some(UnOp::Move)) => None,
+            (Mode::Ref, Some(UnOp::Place)) if access != Access::Value => None,
+            (Mode::Inout, Some(UnOp::Place)) if access == Access::Write => None,
+            (Mode::Inout, Some(UnOp::Place)) => Some("这个参数要可写的位置，但这里不能写"),
+            (Mode::Ref, Some(UnOp::Place)) => Some("`&` 后面应当是一个位置"),
+            (Mode::Ref | Mode::Inout, _) => Some("这个参数要的是位置，请在实参前写 `&`"),
+            (Mode::Own, _) => Some("这个参数要接管这个值，请在实参前写 `move`"),
+            (Mode::Value, Some(_)) => Some("这个参数要的是值，不需要 `&` 或 `move`"),
+        };
+        if let Some(problem) = problem {
+            self.error(arg.pos, problem);
+        }
+        // 补丁能读写宿主的变量，但不能把它拿走：宿主后面还要不要用，补丁这里看不出来。
+        if let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
+            && matches!(self.target(operand), Some(Target::Host(_)))
+        {
+            self.error(arg.pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用");
+        }
+        // `move x`：x 从此不能再用。
+        if let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
+            && let Some(Target::Local(id)) = self.target(operand)
+            && let Some(local) = self.locals.get(id)
+        {
+            // 循环体会再走一遍，那时这个值已经不在了。
+            if local.depth < self.loops.len() {
+                self.error(arg.pos, "循环里不能交出循环外面的值");
+            }
+            self.moved.insert(*id);
+        }
+    }
+
+    fn intrinsic(&mut self, name: &str, args: &[Arg], pos: Pos) -> Ty {
+        if INTRINSIC_TYPES.contains(&name) {
+            return self.construct(name, args, pos);
+        }
+        match name {
+            "spawn" => {
+                self.mutates(pos, "生成实体");
+                for arg in args {
+                    let ty = self.infer(&arg.value).0;
+                    let ok = matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Component));
+                    if !ok && self.shallow(&ty) != Ty::Error {
+                        self.error(arg.value.pos, "`spawn` 的参数应当是组件");
+                    }
+                }
+                Ty::Entity
+            }
+            "destroy" => {
+                self.mutates(pos, "销毁实体");
+                match args {
+                    [entity] => self.check(&entity.value, &Ty::Entity),
+                    _ => self.error(pos, "`destroy` 要一个实体"),
+                }
+                Ty::Unit
+            }
+            // `schedule(动作(…), frames: n)`：动作连同已经求好的参数留到以后执行。
+            "schedule" => {
+                self.mutates(pos, "安排动作");
+                match args {
+                    [action, Arg { label: Some(label), value: frames }] if label == "frames" => {
+                        self.infer(&action.value);
+                        if !self.calls_a(&action.value, RoutineKind::Action) {
+                            self.error(action.value.pos, "这里应当是对一个动作的调用");
+                        }
+                        let ty = self.infer(frames).0;
+                        if !self.integer(&ty) {
+                            self.error(frames.pos, "帧数应当是整数");
+                        }
+                    }
+                    _ => self.error(pos, "写法是 `schedule(动作(…), frames: 帧数)`"),
+                }
+                Ty::Unit
+            }
+            _ => self.bad(pos, format!("`{name}` 只能用在 `for … in` 的右边")).0,
+        }
+    }
+
+    /// 类型名作被调者：构造一个空集合，或者把一个数转成另一种数。
+    fn construct(&mut self, name: &str, args: &[Arg], pos: Pos) -> Ty {
+        let var = |c: &mut Self| Box::new(c.fresh(Kind::Any, pos));
+        let ty = match name {
+            "Map" => Ty::Map(var(self), var(self)),
+            "OrderedMap" => Ty::OrderedMap(var(self), var(self)),
+            "Set" => Ty::Set(var(self)),
+            "f32" => Ty::F32,
+            "f64" => Ty::F64,
+            "fix" => Ty::Fix,
+            "bool" | "Text" | "Entity" | "Id" | "Wrap" | "Sat" | "Array" => {
+                return self.bad(pos, format!("`{name}` 不能这样构造")).0;
+            }
+            _ => Ty::Int { bits: name[1..].parse().unwrap(), signed: name.starts_with('i') },
+        };
+        let collection = matches!(ty, Ty::Map(..) | Ty::OrderedMap(..) | Ty::Set(_));
+        match args {
+            [] if collection => {}
+            [number] if !collection => {
+                let from = self.infer(&number.value).0;
+                if !self.numeric(&from) {
+                    self.error(number.value.pos, format!("`{}` 不能转成 `{name}`", self.show(&from)));
+                }
+            }
+            _ if collection => self.error(pos, format!("`{name}()` 不带参数")),
+            _ => self.error(pos, format!("`{name}(…)` 要一个数")),
+        }
+        ty
+    }
+
+    /// `next(…)`：进入被包住的那部分。实参与节点收到的东西一一对应。
+    fn next(&mut self, args: &[Arg], pos: Pos) -> Ty {
+        let Some(interface) = self.patch.clone().filter(|interface| interface.has_next) else {
+            return self.bad(pos, "`next` 只能用在 `around` 里").0;
+        };
+        if args.len() != interface.params.len() {
+            self.error(pos, format!("`next` 需要 {} 个参数，这里给了 {} 个", interface.params.len(), args.len()));
+        }
+        let mut places = vec![];
+        for (arg, (want, mode)) in args.iter().zip(&interface.params) {
+            let (ty, access) = self.argument(&arg.value, *mode, want);
+            self.pass(*mode, &arg.value, &ty, access, want);
+            if *mode == Mode::Inout {
+                places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
+            }
+        }
+        self.disjoint(&places);
+        interface.result
+    }
+}
+
+// ---- 匹配覆盖了哪些情况 ----
+
+/// 模式的骨架：只留下和"覆盖了哪些情况"有关的部分。
+#[derive(Clone, PartialEq)]
+enum Pat {
+    Any,
+    Make(Ctor, Vec<Pat>),
+}
+
+/// 一个值可能的构成方式。
+#[derive(Clone, PartialEq)]
+enum Ctor {
+    Variant(Name),
+    Bool(bool),
+    None,
+    /// 可选值里有东西。没有专门的模式写法，只会由通配的模式覆盖。
+    Some,
+    Tuple,
+    /// 数、文本这类取值无穷的字面量。
+    Literal(String),
+}
+
+impl<'a> Checker<'a> {
+    fn pat(&self, pattern: &Pattern) -> Pat {
+        match pattern {
+            Pattern::Wildcard | Pattern::Bind(_) => Pat::Any,
+            Pattern::Tuple(items) => Pat::Make(Ctor::Tuple, items.iter().map(|item| self.pat(item)).collect()),
+            Pattern::Variant { name, args, .. } => {
+                Pat::Make(Ctor::Variant(name.last().unwrap().clone()), args.iter().map(|arg| self.pat(arg)).collect())
+            }
+            Pattern::Literal(literal) => match &literal.kind {
+                ExprKind::Bool(value) => Pat::Make(Ctor::Bool(*value), vec![]),
+                ExprKind::None => Pat::Make(Ctor::None, vec![]),
+                other => Pat::Make(Ctor::Literal(format!("{other:?}")), vec![]),
+            },
+        }
+    }
+
+    /// 一个类型的值有哪几种构成方式，各带什么。取值无穷的类型返回 `None`。
+    fn ctors(&self, ty: &Ty) -> Option<Vec<(Ctor, Vec<Ty>)>> {
+        match self.shallow(ty) {
+            Ty::Bool => Some(vec![(Ctor::Bool(true), vec![]), (Ctor::Bool(false), vec![])]),
+            Ty::Optional(inner) => Some(vec![(Ctor::None, vec![]), (Ctor::Some, vec![*inner])]),
+            Ty::Tuple(items) => Some(vec![(Ctor::Tuple, items)]),
+            // 模组加的变体带着回退，匹配不必写出它们。
+            Ty::Enum(id) => Some(
+                self.sigs.variants[&id]
+                    .iter()
+                    .filter(|v| self.extended || v.added_by.is_none())
+                    .map(|v| (Ctor::Variant(v.name.clone()), v.payload.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn payload_of(&self, ctor: &Ctor, ty: &Ty) -> Vec<Ty> {
+        match (ctor, self.shallow(ty)) {
+            (Ctor::Variant(name), Ty::Enum(id)) => self.payload(id, name),
+            (Ctor::Tuple, Ty::Tuple(items)) => items,
+            (Ctor::Some, Ty::Optional(inner)) => vec![*inner],
+            _ => vec![],
+        }
+    }
+
+    /// 有没有一个值，`rows` 里的每一行都对不上，而 `row` 对得上。
+    /// 匹配穷尽，就是"通配的一行"不再有用；一个分支走得到，就是它相对前面的分支有用。
+    fn useful(&self, rows: &[Vec<Pat>], row: &[Pat], types: &[Ty]) -> bool {
+        let Some((head, rest)) = row.split_first() else { return rows.is_empty() };
+        let (ty, rest_types) = (&types[0], &types[1..]);
+        let narrow = |ctor: &Ctor, fields: &[Ty]| -> bool {
+            let narrowed: Vec<Vec<Pat>> = rows.iter().filter_map(|r| specialize(r, ctor, fields.len())).collect();
+            let row = specialize(row, ctor, fields.len()).unwrap();
+            self.useful(&narrowed, &row, &[fields, rest_types].concat())
+        };
+        match head {
+            Pat::Make(ctor, _) => narrow(ctor, &self.payload_of(ctor, ty)),
+            Pat::Any => {
+                let seen = |ctor: &Ctor| rows.iter().any(|r| matches!(&r[0], Pat::Make(c, _) if c == ctor));
+                match self.ctors(ty) {
+                    // 每种构成方式都有人写了：逐个看下去。
+                    Some(all) if all.iter().all(|(ctor, _)| seen(ctor)) => all.iter().any(|(ctor, fields)| narrow(ctor, fields)),
+                    // 有没人写的构成方式：只有通配的那些行还挡得住。
+                    _ => {
+                        let wild: Vec<Vec<Pat>> =
+                            rows.iter().filter(|r| r[0] == Pat::Any).map(|r| r[1..].to_vec()).collect();
+                        self.useful(&wild, rest, rest_types)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 假定第一个位置是 `ctor` 构成的，把一行展开成它里面的各项加上其余的。对不上则没有这一行。
+fn specialize(row: &[Pat], ctor: &Ctor, arity: usize) -> Option<Vec<Pat>> {
+    let inner = match &row[0] {
+        Pat::Any => vec![Pat::Any; arity],
+        Pat::Make(c, args) if c == ctor => args.clone(),
+        Pat::Make(..) => return None,
+    };
+    Some([inner.as_slice(), &row[1..]].concat())
+}
+
+/// 一定对得上的模式：普通的 `let` 只能用这种。
+fn irrefutable(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Wildcard | Pattern::Bind(_) => true,
+        Pattern::Tuple(items) => items.iter().all(irrefutable),
+        Pattern::Literal(_) | Pattern::Variant { .. } => false,
+    }
+}
+
+// ---- 补丁 ----
+
+impl<'a> Checker<'a> {
+    fn file_patches(&mut self) {
+        let program = self.program;
+        for (index, decl) in program.files[self.file].1.decls.iter().enumerate() {
+            let DeclKind::Patch(patch) = &decl.kind else { continue };
+            let Some(&target) = self.res.patch_targets.get(&(self.file, index)) else { continue };
+            if let Some(when) = &patch.when {
+                let from = self.vars.len();
+                self.check(when, &Ty::Bool);
+                self.settle(from);
+            }
+            let named = self.res.selectors.get(&(self.file, index)).copied();
+            let Some(interface) = self.interface(target, &patch.site, named, decl.pos) else { continue };
+            let patch_sym = self.res.decl_syms[&(self.file, index)];
+            self.bindings.push(Binding {
+                patch: patch_sym,
+                target,
+                node: interface.node,
+                whole: interface.whole,
+                captures: interface.slots.clone(),
+                params: interface.params.clone(),
+                result: interface.result.clone(),
+            });
+            for advice in &patch.advice {
+                self.advice(advice, &interface, decl.pos);
+            }
+        }
+    }
+
+    /// 找到选择器选中的节点，读出它的接口。
+    fn interface(&mut self, target: SymId, site: &Site, named: Option<SymId>, pos: Pos) -> Option<Interface> {
+        let symbol = &self.res.symbols[target.0];
+        let host = symbol.file;
+        let program = self.program;
+        let decl = &program.files[host].1.decls[symbol.decl];
+        let sigs = self.sigs;
+        let res = self.res;
+
+        let base = Interface {
+            node: None,
+            whole: false,
+            params: vec![],
+            result: Ty::Unit,
+            slots: vec![],
+            matched: None,
+            has_next: false,
+            may_return: true,
+            statement: false,
+            binds: false,
+        };
+        if matches!(site, Site::Boundary) {
+            return Some(match &decl.kind {
+                DeclKind::Routine(routine) => {
+                    let sig = &sigs.routines[&target];
+                    let slots = routine.params.iter().map(|p| (p.binder.name.clone(), res.binders[&(host, p.binder.id)]));
+                    Interface {
+                        params: sig.params.iter().map(|p| (p.ty.clone(), p.mode)).collect(),
+                        result: sig.result.clone(),
+                        slots: slots.collect(),
+                        ..base
+                    }
+                }
+                DeclKind::Const { .. } => Interface { result: sigs.consts[&target].clone(), ..base },
+                _ => {
+                    self.error(pos, "这种声明目前还不能打补丁");
+                    return None;
+                }
+            });
+        }
+
+        // 候选节点：(节点, 查可见变量用的节点, 是不是整个表达式)。
+        // 语句和表达式两个回调都要往里记，所以放在 RefCell 里。
+        let hits: std::cell::RefCell<Vec<(&Expr, NodeId, bool)>> = Default::default();
+        let mut statement = None;
+        let mut on_stmt = |stmt: &'a Stmt| {
+            if matches!(site, Site::Anchor { name, .. } if stmt.label.as_ref() == Some(name)) {
+                statement = Some(stmt);
+            }
+            if let (Site::Init { local }, StmtKind::Let { pattern: Pattern::Bind(binder), value: Some(value), .. }) =
+                (site, &stmt.kind)
+                && &binder.name == local
+            {
+                hits.borrow_mut().push((value, stmt.id, true));
+            }
+        };
+        let mut on_expr = |expr: &'a Expr| match (site, &expr.kind) {
+            (Site::Anchor { name, whole }, ExprKind::Labeled { label, inner }) if name == label => {
+                hits.borrow_mut().push((inner, expr.id, *whole));
+            }
+            (Site::Call { .. }, ExprKind::Call { .. }) | (Site::Match { .. }, ExprKind::Match { .. }) => {
+                hits.borrow_mut().push((expr, expr.id, false));
+            }
+            _ => {}
+        };
+        match &decl.kind {
+            DeclKind::Routine(Routine { body: Some(body), .. }) => crate::walk::block(body, &mut on_stmt, &mut on_expr),
+            DeclKind::Const { value, .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
+            _ => {}
+        }
+        if let Some(stmt) = statement {
+            return Some(Interface {
+                node: Some(stmt.id),
+                whole: true,
+                slots: res.visible[&(host, stmt.id)].clone(),
+                statement: true,
+                binds: matches!(stmt.kind, StmtKind::Let { .. }),
+                ..base
+            });
+        }
+        let mut hits = hits.into_inner();
+        // `at call f`：调的是 f。`at match E`：被匹配的值是 E。
+        hits.retain(|(expr, _, _)| match (site, &expr.kind) {
+            (Site::Call { .. }, _) => self.calls.get(&(host, expr.id)).map(|plan| plan.target) == named,
+            (Site::Match { .. }, ExprKind::Match { scrutinee, .. }) => {
+                let subject = self.types.get(&(host, scrutinee.id)).map(|ty| self.resolve(ty));
+                subject == named.map(Ty::Enum)
+            }
+            _ => true,
+        });
+
+        let found = hits.len();
+        let nth = match site {
+            Site::Call { nth, .. } => *nth,
+            _ => None,
+        };
+        let (expr, at, whole) = match nth {
+            Some(n) if n >= 1 && n as usize <= found => hits.swap_remove(n as usize - 1),
+            Some(n) => {
+                self.error(pos, format!("要第 {n} 处，但只有 {found} 处"));
+                return None;
+            }
+            None if found == 1 => hits.pop().unwrap(),
+            None => {
+                self.error(pos, format!("选择器应当恰好选中一处，实际选中 {found} 处"));
+                return None;
+            }
+        };
+
+        // 节点收到什么：一次调用（不是取整个表达式时）收到被调函数的各个参数；其余什么也不收。
+        let params = match self.calls.get(&(host, expr.id)) {
+            Some(plan) if !whole => plan.slots.iter().map(|slot| (self.resolve(&slot.ty), slot.mode)).collect(),
+            _ => vec![],
+        };
+        let matched = match &expr.kind {
+            ExprKind::Match { scrutinee, arms } => self.types.get(&(host, scrutinee.id)).map(|ty| {
+                (self.resolve(ty), arms.iter().map(|arm| vec![self.pat(&arm.pattern)]).collect())
+            }),
+            _ => None,
+        };
+        // 补丁交回的是一个值。节点原本是个被写入或被取位置的东西时，值顶替不了它。
+        if self.placed.contains(&(host, expr.id)) && params.is_empty() {
+            self.error(pos, "选中的是一个位置，目前只能给产生值的节点打补丁");
+            return None;
+        }
+        Some(Interface {
+            node: Some(expr.id),
+            whole,
+            params,
+            result: self.types.get(&(host, expr.id)).map_or(Ty::Error, |ty| self.resolve(ty)),
+            slots: res.visible.get(&(host, at)).cloned().unwrap_or_default(),
+            matched,
+            ..base
+        })
+    }
+
+    fn advice(&mut self, advice: &Advice, interface: &Interface, pos: Pos) {
+        if interface.statement && !matches!(advice, Advice::Before(_) | Advice::After { result: None, .. }
+            | Advice::Around { result: None, .. } | Advice::Replace { .. })
+        {
+            self.error(pos, "语句不交出值，只能使用不绑定结果的 `before`、`after`、`around` 或 `replace`");
+            return;
+        }
+        if interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice {
+            let mut entered = false;
+            let mut valid = true;
+            for stmt in &body.stmts {
+                let next = |expr: &Expr| matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next));
+                let direct = matches!(&stmt.kind, StmtKind::Expr(expr) if next(expr));
+                let mut exits = false;
+                let mut calls = 0;
+                crate::walk::stmt(stmt, &mut |stmt| exits |= matches!(stmt.kind, StmtKind::Return(_)),
+                    &mut |expr| calls += usize::from(next(expr)));
+                valid &= (entered || !exits) && calls == usize::from(direct) && !(direct && entered);
+                entered |= direct;
+            }
+            if !valid || !entered {
+                self.error(pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
+            }
+        }
+        let from = self.vars.len();
+        let result = interface.result.clone();
+        let exits = !matches!(advice, Advice::Before(_) | Advice::After { .. });
+        self.patch = Some(Interface {
+            has_next: matches!(advice, Advice::Around { .. }) || interface.statement && matches!(advice, Advice::Replace { .. }),
+            may_return: exits,
+            ..interface.clone()
+        });
+        self.result = if exits { result.clone() } else { Ty::Unit };
+        self.loops.clear();
+
+        let bind_params = |c: &mut Self, binders: &[Binder]| {
+            if binders.len() != interface.params.len() {
+                c.error(pos, format!("被包的节点收到 {} 个参数，这里写了 {} 个", interface.params.len(), binders.len()));
+            }
+            for (binder, (ty, mode)) in binders.iter().zip(&interface.params) {
+                c.declare(binder, ty.clone(), access_of(*mode));
+            }
+        };
+        match advice {
+            Advice::Around { params, result: declared, body } => {
+                bind_params(self, params);
+                if let Some(declared) = declared {
+                    let declared = self.lower(declared, pos);
+                    self.same(&declared, &result, pos);
+                }
+                self.body_gives(body, &result, pos);
+            }
+            Advice::Replace { params, body } => {
+                bind_params(self, params);
+                self.body_gives(body, &result, pos);
+            }
+            Advice::Before(body) => {
+                self.block(body);
+            }
+            Advice::After { result: binder, body } => {
+                if let Some(binder) = binder {
+                    self.declare(binder, result, Access::Read);
+                }
+                self.block(body);
+            }
+            Advice::Map { result: binder, body } => {
+                self.declare(binder, result.clone(), Access::Read);
+                self.body_gives(body, &result, pos);
+            }
+            Advice::Case { pattern, body } => match &interface.matched {
+                Some((subject, arms)) => {
+                    self.pattern(pattern, &Item::Leaf(subject.clone(), Access::Read), pos);
+                    // 原有的分支先比；加的分支只接得到它们没接住的情况，比如模组加的变体。
+                    self.extended = true;
+                    if !self.useful(arms, &[self.pat(pattern)], std::slice::from_ref(subject)) {
+                        self.error(pos, "这个分支永远走不到：原有的分支已经覆盖了它");
+                    }
+                    self.extended = false;
+                    self.body_gives(body, &result, pos);
+                }
+                None => self.error(pos, "`case` 只能加在一个匹配上"),
+            },
+            Advice::Adjust { amount, .. } => {
+                if !self.numeric(&result) {
+                    self.error(pos, format!("这类修改只能用在数值上，这里是 `{}`", self.show(&result)));
+                }
+                // 这类修改的结果与模组的先后无关，所以量不能依赖运行时的状态。
+                if !self.constant(amount) {
+                    self.error(amount.pos, "这里的量应当是常量：字面量、常量的名字，以及它们的算术");
+                }
+                self.check(amount, &result);
+            }
+        }
+        self.settle(from);
+        self.patch = None;
+    }
+
+    fn constant(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Decimal(_) => true,
+            ExprKind::Name(_) | ExprKind::Field { .. } => {
+                matches!(self.target(expr), Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const)
+            }
+            ExprKind::Unary { op: UnOp::Neg, operand } => self.constant(operand),
+            ExprKind::Binary { op, left, right } => {
+                matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) && self.constant(left) && self.constant(right)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn access_of(mode: Mode) -> Access {
+    match mode {
+        Mode::Value | Mode::Ref => Access::Read,
+        Mode::Inout | Mode::Own => Access::Write,
+    }
+}
+
+fn item_type(item: &Item) -> Ty {
+    match item {
+        Item::Leaf(ty, _) => ty.clone(),
+        Item::Row(items) => Ty::Tuple(items.iter().map(item_type).collect()),
+    }
+}
+
+fn is_world(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Name(name) if name == "world")
+}
+
+/// 去掉 `#名`：标记不改变被标记的是什么。
+fn peel(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Labeled { inner, .. } => peel(inner),
+        _ => expr,
+    }
+}
+
+/// 一个实参指向的位置，写成从根开始的名字路径。只认变量和字段；
+/// 下标要到运行时才知道是不是同一个，这里不判断。
+fn place_path(arg: &Expr) -> Option<Vec<String>> {
+    match &peel(arg).kind {
+        ExprKind::Unary { op: UnOp::Place, operand } => place_path(operand),
+        ExprKind::Name(name) => Some(vec![name.clone()]),
+        ExprKind::Field { base, name } => {
+            let mut path = place_path(base)?;
+            path.push(name.clone());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// 把签名里的类型参数换成这次调用的待定类型。
+fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
+    let re = |inner: &Ty| Box::new(instantiate(inner, generics));
+    match ty {
+        Ty::Param(name) => generics.iter().find(|(g, _)| g == name).map_or(ty.clone(), |(_, var)| var.clone()),
+        Ty::Wrap(t) => Ty::Wrap(re(t)),
+        Ty::Sat(t) => Ty::Sat(re(t)),
+        Ty::Array(t) => Ty::Array(re(t)),
+        Ty::FixedArray(t, n) => Ty::FixedArray(re(t), *n),
+        Ty::Optional(t) => Ty::Optional(re(t)),
+        Ty::Set(t) => Ty::Set(re(t)),
+        Ty::Range(t) => Ty::Range(re(t)),
+        Ty::Map(k, v) => Ty::Map(re(k), re(v)),
+        Ty::OrderedMap(k, v) => Ty::OrderedMap(re(k), re(v)),
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| instantiate(item, generics)).collect()),
+        other => other.clone(),
+    }
+}

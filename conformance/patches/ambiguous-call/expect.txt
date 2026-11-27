@@ -1,0 +1,1 @@
+{"reject": ["mod_1.fx", 3, "selector-count"]}

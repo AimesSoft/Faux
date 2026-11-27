@@ -1,0 +1,1925 @@
+//! 把检查过的程序变成指令，同时把补丁织进去。
+//!
+//! 一个被补丁包住的节点展开成几层：最外层的补丁体直接排在节点原来的位置，
+//! 其余各层和节点原本的代码排在后面，各自是函数内部的一小段。`next(…)` 把实参放进
+//! 下一层的参数槽，跳进去，回来时结果在这个节点的结果槽里。所有层共用宿主函数的槽，
+//! 所以 `host.x` 就是宿主的那个槽，补丁里的 `yield` 也和宿主自己写的没有区别。
+
+use crate::ast::*;
+use crate::check::{Access, Binding, Checked, Source as From};
+use crate::code::{Func, Instr, Num, Program as Code, RecordInfo, Slot, Source, System, Tag, Term, Value};
+use crate::lexer::Pos;
+use crate::number::num;
+use crate::resolve::{Diagnostic, LocalId, Program, Resolution, SymId, SymKind, Target};
+use crate::types::{Signatures, Ty};
+use std::collections::HashMap;
+
+/// `mods` 是属于模组的文件；其余是本体和标准库。
+pub fn lower(
+    program: &Program,
+    res: &Resolution,
+    sigs: &Signatures,
+    checked: &Checked,
+    mods: &[usize],
+) -> Result<Code, Vec<Diagnostic>> {
+    let mut l = Lower {
+        program,
+        res,
+        sigs,
+        checked,
+        out: Code::default(),
+        woven: HashMap::new(),
+        defaults: HashMap::new(),
+        fallbacks: HashMap::new(),
+        externs: Vec::new(),
+        diagnostics: vec![],
+        f: Body::default(),
+        file: 0,
+        pos: Pos { line: 0, col: 0 },
+    };
+    l.prepare(mods);
+    l.schedule();
+    if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
+    l.declarations();
+    l.resource_initializers();
+    l.extern_bodies();
+    if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
+}
+
+/// 包在一个节点外面的一层。
+#[derive(Clone)]
+struct Layer<'a> {
+    file: usize,
+    when: Option<&'a Expr>,
+    advice: &'a Advice,
+    binding: &'a Binding,
+}
+
+/// `return` 从哪里出去：把值放进 `result`，回到 `depth` 层内部跳转，跳到 `end`。
+#[derive(Clone)]
+struct Exit {
+    result: Slot,
+    depth: u32,
+    end: usize,
+    ty: Ty,
+    defers: usize,
+}
+
+struct Loop {
+    brk: usize,
+    cont: usize,
+    depth: u32,
+    defers: usize,
+}
+
+/// 补丁体里的 `next` 进到哪里。
+struct Below<'a> {
+    params: Vec<Slot>,
+    enter: usize,
+    result: Slot,
+    binding: &'a Binding,
+}
+
+/// 正在生成的一个函数。
+#[derive(Default)]
+struct Body<'a> {
+    code: Vec<Instr>,
+    origin: Vec<(usize, Pos)>,
+    slots: u32,
+    /// 标号指向的指令；跳转指令里先放标号，函数生成完再换成地址。
+    labels: Vec<usize>,
+    locals: HashMap<LocalId, Slot>,
+    loops: Vec<Loop>,
+    exits: Vec<Exit>,
+    nexts: Vec<Below<'a>>,
+    captures: Vec<&'a [(Name, LocalId)]>,
+    depth: u32,
+    defers: Vec<usize>,
+    result: Option<Ty>,
+}
+
+/// 遍历每一轮得到的东西的形状。
+enum Shape {
+    Leaf,
+    Row(Vec<Shape>),
+}
+
+impl Shape {
+    fn leaves(&self) -> usize {
+        match self {
+            Shape::Leaf => 1,
+            Shape::Row(items) => items.iter().map(Shape::leaves).sum(),
+        }
+    }
+}
+
+struct Lower<'a> {
+    program: &'a Program,
+    res: &'a Resolution,
+    sigs: &'a Signatures,
+    checked: &'a Checked,
+    out: Code,
+    /// 每个节点（文件，节点；`None` 是整个声明，用声明的符号区分）上的补丁，外层在前。
+    woven: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>>,
+    /// 字段的默认值写在哪里。
+    defaults: HashMap<(SymId, Name), (usize, &'a Expr)>,
+    /// 每个被扩展过的枚举有一个函数，把新变体换成它的回退。
+    fallbacks: HashMap<SymId, usize>,
+    externs: Vec<(SymId, Ty, usize)>,
+    diagnostics: Vec<Diagnostic>,
+    f: Body<'a>,
+    file: usize,
+    pos: Pos,
+}
+
+/// 按约束排序：`edges` 里的 (a, b) 表示 a 在 b 前面；没有约束的保持原来的先后。
+fn ordered(count: usize, edges: &[(usize, usize)]) -> Result<Vec<usize>, Vec<usize>> {
+    let mut placed = vec![false; count];
+    let mut order = vec![];
+    while order.len() < count {
+        let ready = |i: &usize| !placed[*i] && edges.iter().all(|(a, b)| b != i || placed[*a]);
+        let Some(next) = (0..count).find(ready) else {
+            let mut path = vec![];
+            let mut at = (0..count).find(|i| !placed[*i]).unwrap();
+            loop {
+                if let Some(start) = path.iter().position(|node| *node == at) {
+                    return Err(path[start..].to_vec());
+                }
+                path.push(at);
+                at = edges.iter().find(|(from, to)| *to == at && !placed[*from]).unwrap().0;
+            }
+        };
+        placed[next] = true;
+        order.push(next);
+    }
+    Ok(order)
+}
+
+impl<'a> Lower<'a> {
+    fn order(&mut self, symbols: &[SymId], edges: &[(usize, usize)]) -> Vec<usize> {
+        match ordered(symbols.len(), edges) {
+            Ok(order) => order,
+            Err(cycle) => {
+                let names = cycle.iter().map(|index| self.qualified(symbols[*index])).collect::<Vec<_>>().join("、");
+                for index in cycle {
+                    let (file, decl) = self.symbol_decl(symbols[index]);
+                    self.diagnostics.push(Diagnostic { file, pos: decl.pos, message: format!("先后约束成环：{names}") });
+                }
+                vec![]
+            }
+        }
+    }
+    fn error(&mut self, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic { file: self.file, pos: self.pos, message: message.into() });
+    }
+
+    fn symbol_decl(&self, id: SymId) -> (usize, &'a Decl) {
+        let symbol = &self.res.symbols[id.0];
+        (symbol.file, &self.program.files[symbol.file].1.decls[symbol.decl])
+    }
+
+    fn qualified(&self, id: SymId) -> String {
+        let symbol = &self.res.symbols[id.0];
+        format!("{}.{}", symbol.module, symbol.name)
+    }
+
+    // ---- 准备：各种表 ----
+
+    fn prepare(&mut self, mods: &[usize]) {
+        let program = self.program;
+        let res = self.res;
+        for (file, (path, ast)) in program.files.iter().enumerate() {
+            let module = ast.module.join(".");
+            if mods.contains(&file) && !self.out.mods.contains(&module) {
+                self.out.mods.push(module.clone());
+            }
+            self.out.files.push((path.clone(), module));
+            for (index, decl) in ast.decls.iter().enumerate() {
+                let sym = res.decl_syms.get(&(file, index)).copied();
+                match &decl.kind {
+                    DeclKind::Record { fields, .. } => self.note_defaults(sym.unwrap(), file, fields),
+                    DeclKind::Extend { fields, .. } => {
+                        if let Some(&target) = res.extends.get(&(file, index)) {
+                            self.note_defaults(target, file, fields);
+                        }
+                    }
+                    // 每个有函数体的函数先占一个位置，这样调用可以指向还没生成的函数。
+                    DeclKind::Routine(Routine { body: Some(_), .. }) => {
+                        let func = self.reserve(self.qualified(sym.unwrap()), file);
+                        self.out.by_sym.insert(sym.unwrap(), func);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (id, symbol) in res.symbols.iter().enumerate() {
+            let id = SymId(id);
+            match &program.files[symbol.file].1.decls[symbol.decl].kind {
+                DeclKind::Record { flavor, .. } => {
+                    let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
+                    let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component };
+                    self.out.records.insert(id, info);
+                    self.out.field_types.insert(id, self.sigs.fields[&id].iter().map(|f| f.ty.clone()).collect());
+                    if *flavor == Record::Resource {
+                        let zero = self.zero(&Ty::Record(id));
+                        self.out.resources.push((id, symbol.name.clone(), zero));
+                    }
+                }
+                DeclKind::Enum { .. } => {
+                    let variants = self.sigs.variants[&id].iter().map(|v| v.name.clone()).collect();
+                    self.out.enums.insert(id, (symbol.name.clone(), variants));
+                    let payloads = self.sigs.variants[&id].iter().map(|v| v.payload.clone()).collect();
+                    self.out.payload_types.insert(id, payloads);
+                }
+                DeclKind::Registry { .. } => self.out.registries.push((id, symbol.name.clone())),
+                _ => {}
+            }
+        }
+
+        // 同一个节点上的补丁排成一串。没有约束时，模组列表里靠前的在外面；
+        // `order after X` 表示排在 X 之后进入，也就是在 X 里面。
+        let patches: Vec<_> = self.checked.bindings.iter().map(|binding| binding.patch).collect();
+        let edges = self.order_edges(&patches);
+        self.order(&patches, &edges);
+        if !self.diagnostics.is_empty() { return; }
+        let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
+        for binding in &self.checked.bindings {
+            groups.entry((binding.target, binding.node)).or_default().push(binding);
+        }
+        for (key, chain) in groups {
+            let patches: Vec<_> = chain.iter().map(|binding| binding.patch).collect();
+            let edges = self.order_edges(&patches);
+            let chain = self.order(&patches, &edges).into_iter().map(|i| chain[i]).collect();
+            self.woven.insert(key, chain);
+        }
+    }
+
+    fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
+        let mut edges = vec![];
+        for (index, &sym) in symbols.iter().enumerate() {
+            let (file, decl) = self.symbol_decl(sym);
+            for (after, other) in self.res.orders.get(&(file, decl.pos)).into_iter().flatten() {
+                if let Some(other) = symbols.iter().position(|sym| sym == other) {
+                    edges.push(if *after { (other, index) } else { (index, other) });
+                }
+            }
+        }
+        edges
+    }
+
+    fn note_defaults(&mut self, record: SymId, file: usize, fields: &'a [Field]) {
+        for field in fields {
+            if let Some(default) = &field.default {
+                self.defaults.insert((record, field.name.clone()), (file, default));
+            }
+        }
+    }
+
+    fn reserve(&mut self, name: String, file: usize) -> usize {
+        let module = self.program.files[file].1.module.join(".");
+        self.out.funcs.push(Func { name, module, slots: 0, code: vec![], origin: vec![] });
+        self.out.funcs.len() - 1
+    }
+
+    /// 一个类型没有写初值时的值。
+    fn zero(&self, ty: &Ty) -> Value {
+        match ty {
+            Ty::Int { .. } | Ty::Wrap(_) | Ty::Sat(_) => Value::Int(0),
+            Ty::Fix => Value::Fix(0),
+            Ty::F32 | Ty::F64 => Value::Float(crate::code::Float(0.0)),
+            Ty::Bool => Value::Bool(false),
+            Ty::Text => Value::Text(String::new()),
+            Ty::Entity => Value::Entity(0),
+            Ty::Id(registry) => Value::Id(*registry, 0),
+            Ty::Record(id) => Value::Record(*id, self.sigs.fields[id].iter().map(|f| self.zero(&f.ty)).collect()),
+            Ty::Enum(id) => {
+                let first = &self.sigs.variants[id][0];
+                Value::Variant(*id, 0, first.payload.iter().map(|ty| self.zero(ty)).collect())
+            }
+            Ty::Array(_) => Value::Array(Tag::default(), vec![]),
+            Ty::FixedArray(inner, count) => Value::Array(Tag::default(), vec![self.zero(inner); *count as usize]),
+            Ty::Tuple(items) => Value::Tuple(items.iter().map(|ty| self.zero(ty)).collect()),
+            Ty::Optional(_) => Value::Optional(Tag::default(), None),
+            Ty::Map(..) | Ty::OrderedMap(..) => Value::Map(Tag::default(), Default::default()),
+            Ty::Set(_) => Value::Set(Default::default()),
+            Ty::Range(_) => Value::Range(0, 0),
+            _ => Value::Unit,
+        }
+    }
+
+    // ---- 生成一个函数 ----
+
+    fn begin(&mut self, file: usize, params: u32, result: Ty) -> Body<'a> {
+        self.file = file;
+        std::mem::replace(&mut self.f, Body { slots: params, result: Some(result), ..Body::default() })
+    }
+
+    /// 结束当前函数，把它放进 `func` 这个位置，恢复之前在生成的那个。
+    fn end(&mut self, func: usize, outer: Body<'a>, file: usize) {
+        let mut body = std::mem::replace(&mut self.f, outer);
+        self.file = file;
+        for instr in &mut body.code {
+            match instr {
+                Instr::Jump(to) | Instr::JumpIf(_, to) | Instr::JumpUnless(_, to) | Instr::Sub(to)
+                | Instr::Cleanup(to) | Instr::Next(_, _, to) => {
+                    *to = body.labels[*to]
+                }
+                _ => {}
+            }
+        }
+        let target = &mut self.out.funcs[func];
+        target.slots = body.slots;
+        target.code = body.code;
+        target.origin = body.origin;
+    }
+
+    fn emit(&mut self, instr: Instr) {
+        self.f.code.push(instr);
+        self.f.origin.push((self.file, self.pos));
+    }
+
+    fn slot(&mut self) -> Slot {
+        self.f.slots += 1;
+        self.f.slots - 1
+    }
+
+    fn label(&mut self) -> usize {
+        self.f.labels.push(usize::MAX);
+        self.f.labels.len() - 1
+    }
+
+    fn mark(&mut self, label: usize) {
+        self.f.labels[label] = self.f.code.len();
+    }
+
+    fn constant(&mut self, value: Value) -> Slot {
+        let dst = self.slot();
+        self.emit(Instr::Const(dst, value));
+        dst
+    }
+
+    fn declare(&mut self, binder: &Binder, slot: Slot) {
+        let local = self.res.binders[&(self.file, binder.id)];
+        self.f.locals.insert(local, slot);
+    }
+
+    fn ty(&self, expr: &Expr) -> Ty {
+        self.checked.types.get(&(self.file, expr.id)).cloned().unwrap_or(Ty::Error)
+    }
+
+    fn target(&self, expr: &Expr) -> Option<&'a Target> {
+        self.res.refs.get(&(self.file, expr.id))
+    }
+
+    fn kind(&self, id: SymId) -> SymKind {
+        self.res.symbols[id.0].kind
+    }
+
+    /// 在另一个文件的上下文里生成一段代码（补丁体、默认值）。
+    fn within<T>(&mut self, file: usize, f: impl FnOnce(&mut Self) -> T) -> T {
+        let (outer, pos) = (std::mem::replace(&mut self.file, file), self.pos);
+        let result = f(self);
+        self.file = outer;
+        self.pos = pos;
+        result
+    }
+
+    // ---- 声明 ----
+
+    fn declarations(&mut self) {
+        let program = self.program;
+        let mut defines = vec![];
+        let mut generates = vec![];
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                self.pos = decl.pos;
+                let sym = self.res.decl_syms.get(&(file, index)).copied();
+                match &decl.kind {
+                    DeclKind::Routine(routine) => {
+                        if let Some(body) = &routine.body {
+                            self.routine(file, sym.unwrap(), routine, body);
+                        }
+                    }
+                    DeclKind::Const { value, .. } => {
+                        let sym = sym.unwrap();
+                        let ty = self.sigs.consts[&sym].clone();
+                        let func = self.reserve(self.qualified(sym), file);
+                        let outer = self.begin(file, 0, ty.clone());
+                        let result = self.node(sym, None, false, vec![], None, &mut |l, _| l.coerced(value, &ty));
+                        self.emit(Instr::Ret(result));
+                        self.end(func, outer, file);
+                        self.out.consts.push((sym, func));
+                    }
+                    DeclKind::Define(define) => defines.push((file, define)),
+                    DeclKind::Generate { order, body, .. } => generates.push((file, sym.unwrap(), order, body)),
+                    _ => {}
+                }
+            }
+        }
+
+        // 直接写出来的内容先登记，然后是各个生成器。
+        let func = self.reserve("define".into(), 0);
+        let outer = self.begin(0, 0, Ty::Unit);
+        for (file, define) in defines {
+            self.within(file, |l| l.define(define));
+        }
+        let unit = self.constant(Value::Unit);
+        self.emit(Instr::Ret(unit));
+        self.end(func, outer, 0);
+        self.out.stages.push((func, vec![]));
+
+        let stage_of = |sym| {
+            let (file, decl) = self.symbol_decl(sym);
+            self.res.phases[&(file, decl.pos)]
+        };
+        // `after m.stage`：排在模块 m 在该阶段的生成器后面。
+        let module_of = |file: usize| &program.files[file].1.module;
+        let mut edges = vec![];
+        for (index, (_, _, order, _)) in generates.iter().enumerate() {
+            for constraint in order.iter() {
+                let module = &constraint.target[..constraint.target.len() - 1];
+                for (other, (file, sym, ..)) in generates.iter().enumerate() {
+                    if module_of(*file).as_slice() == module && self.res.symbols[stage_of(*sym).0].name == constraint.target[constraint.target.len() - 1] {
+                        edges.push(if constraint.after { (other, index) } else { (index, other) });
+                    }
+                }
+            }
+        }
+        let stages: Vec<_> = self.res.symbols.iter().enumerate().filter(|(_, sym)| sym.kind == SymKind::Stage)
+            .map(|(index, _)| SymId(index)).collect();
+        let stage_edges = self.order_edges(&stages);
+        let generated_stages: Vec<_> = generates.iter().map(|(_, sym, ..)| stage_of(*sym)).collect();
+        let stage_order = self.order(&stages, &stage_edges);
+        if !self.diagnostics.is_empty() { return; }
+        let ranks: Vec<_> = generated_stages.iter().map(|stage| stage_order.iter().position(|index| stages[*index] == *stage).unwrap()).collect();
+        for (index, rank) in ranks.iter().enumerate() {
+            for (other, later) in ranks.iter().enumerate() {
+                if rank < later { edges.push((index, other)); }
+            }
+        }
+        for index in self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges) {
+            let (file, sym, order, body) = generates[index];
+            let after = order.iter().filter(|constraint| constraint.after)
+                .map(|constraint| constraint.target[..constraint.target.len() - 1].join(".")).collect();
+            let func = self.reserve(self.qualified(sym), file);
+            let outer = self.begin(file, 0, Ty::Unit);
+            let result = self.block(body);
+            self.emit(Instr::Ret(result));
+            self.end(func, outer, file);
+            self.out.stages.push((func, after));
+        }
+    }
+
+    fn resource_initializers(&mut self) {
+        for (id, _, _) in self.out.resources.clone() {
+            let file = self.res.symbols[id.0].file;
+            let fields = &self.sigs.fields[&id];
+            if !fields.iter().any(|field| field.has_default) {
+                continue;
+            }
+            let ty = Ty::Record(id);
+            let func = self.reserve(format!("初始值 {}", self.qualified(id)), file);
+            let outer_file = self.file;
+            let outer = self.begin(file, 0, ty);
+            let slots = fields.iter().map(|field| match self.defaults.get(&(id, field.name.clone())).copied() {
+                Some((file, default)) => self.within(file, |lower| lower.coerced(default, &field.ty)),
+                None => self.constant(self.zero(&field.ty)),
+            }).collect();
+            let result = self.slot();
+            self.emit(Instr::Record(result, id, slots));
+            self.emit(Instr::Ret(result));
+            self.end(func, outer, outer_file);
+            self.out.resource_initializers.push((id, func));
+        }
+    }
+
+    fn routine(&mut self, file: usize, sym: SymId, routine: &'a Routine, body: &'a Block) {
+        let func = self.out.by_sym[&sym];
+        let result_ty = self.sigs.routines[&sym].result.clone();
+        let count = routine.params.len() as u32;
+        let outer = self.begin(file, count, result_ty.clone());
+        let incoming: Vec<Slot> = (0..count).collect();
+        // 函数体从自己的一组槽里读参数：`next` 换了实参时写的是这一组。
+        // 没有补丁时这一组就是传进来的那一组。
+        let patched = self.woven.contains_key(&(sym, None));
+        let own: Vec<Slot> = if patched { incoming.iter().map(|_| self.slot()).collect() } else { incoming.clone() };
+        for (param, slot) in routine.params.iter().zip(&own) {
+            self.declare(&param.binder, *slot);
+        }
+        if patched {
+            for (slot, from) in own.iter().zip(&incoming) {
+                self.emit(Instr::Bind(*slot, *from));
+            }
+        }
+        let result = self.node(sym, None, true, incoming, Some(own), &mut |l, _| l.block_as(body, &result_ty));
+        self.emit(Instr::Ret(result));
+        self.end(func, outer, file);
+    }
+
+    /// 系统按阶段排，阶段内按它们写的先后约束排。
+    fn schedule(&mut self) {
+        let program = self.program;
+        let res = self.res;
+        let mut phases = vec![];
+        let mut systems = vec![];
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                let Some(&sym) = res.decl_syms.get(&(file, index)) else { continue };
+                match &decl.kind {
+                    DeclKind::Phase { .. } => phases.push((sym, file, decl.pos)),
+                    DeclKind::Routine(Routine { flavor: RoutineKind::System, .. }) => systems.push((sym, file, decl.pos)),
+                    _ => {}
+                }
+            }
+        }
+        let edges = |items: &[(SymId, usize, Pos)]| {
+            let mut edges = vec![];
+            for (index, (_, file, pos)) in items.iter().enumerate() {
+                for (after, other) in res.orders.get(&(*file, *pos)).into_iter().flatten() {
+                    if let Some(other) = items.iter().position(|(sym, ..)| sym == other) {
+                        edges.push(if *after { (other, index) } else { (index, other) });
+                    }
+                }
+            }
+            edges
+        };
+        let phase_order = self.order(&phases.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&phases));
+        let system_order = self.order(&systems.iter().map(|entry| entry.0).collect::<Vec<_>>(), &edges(&systems));
+        for phase in phase_order {
+            for &index in &system_order {
+                let (sym, file, pos) = systems[index];
+                if res.phases.get(&(file, pos)) != Some(&phases[phase].0) {
+                    continue;
+                }
+                let symbol = &res.symbols[sym.0];
+                self.out.systems.push(System {
+                    func: self.out.by_sym[&sym],
+                    name: symbol.name.clone(),
+                    module: symbol.module.clone(),
+                    view: program.files[file].1.domain == "view",
+                });
+            }
+        }
+    }
+
+    // ---- 织入 ----
+
+    /// 生成一个可能被补丁包住的节点。`original` 生成节点原本的代码，参数在给它的那些槽里。
+    /// `boundary` 表示节点是整个函数体：它里面的 `return` 交出的是节点的结果。
+    fn node(
+        &mut self,
+        target: SymId,
+        node: Option<NodeId>,
+        boundary: bool,
+        params: Vec<Slot>,
+        own: Option<Vec<Slot>>,
+        original: &mut dyn FnMut(&mut Self, &[Slot]) -> Slot,
+    ) -> Slot {
+        self.weave(target, node, None, boundary, params, own, original)
+    }
+
+    /// `whole` 限定只取包住整个表达式的补丁，或只取包住调用那一步的补丁。
+    #[allow(clippy::too_many_arguments)]
+    fn weave(
+        &mut self,
+        target: SymId,
+        node: Option<NodeId>,
+        whole: Option<bool>,
+        boundary: bool,
+        params: Vec<Slot>,
+        own: Option<Vec<Slot>>,
+        original: &mut dyn FnMut(&mut Self, &[Slot]) -> Slot,
+    ) -> Slot {
+        let program = self.program;
+        let mut layers: Vec<Layer<'a>> = vec![];
+        let mut adjusts = vec![];
+        let chain = self.woven.get(&(target, node)).cloned().unwrap_or_default();
+        for binding in chain.into_iter().filter(|b| whole.is_none_or(|whole| b.whole == whole)) {
+            let symbol = &self.res.symbols[binding.patch.0];
+            let DeclKind::Patch(patch) = &program.files[symbol.file].1.decls[symbol.decl].kind else { continue };
+            for advice in &patch.advice {
+                let layer = Layer { file: symbol.file, when: patch.when.as_ref(), advice, binding };
+                match advice {
+                    Advice::Case { .. } => {}
+                    Advice::Adjust { .. } => adjusts.push(layer),
+                    _ => layers.push(layer),
+                }
+            }
+        }
+        let rank = |layer: &Layer| match layer.advice {
+            Advice::Adjust { op: Adjust::Add, .. } => 0,
+            Advice::Adjust { op: Adjust::Scale, .. } => 1,
+            Advice::Adjust { op: Adjust::AtLeast, .. } => 2,
+            _ => 3,
+        };
+        adjusts.sort_by_key(rank);
+        if layers.is_empty() && adjusts.is_empty() {
+            return original(self, own.as_deref().unwrap_or(&params));
+        }
+
+        let ty = layers.first().or(adjusts.first()).unwrap().binding.result.clone();
+        let result = self.slot();
+        let count = layers.len();
+        // 第 k 层的参数槽。第 0 层用传进来的；最里面是节点原本的代码。
+        let mut slots = vec![params.clone()];
+        for layer in 1..=count {
+            let fresh = match (&own, layer == count) {
+                (Some(own), true) => own.clone(),
+                _ => params.iter().map(|_| self.slot()).collect(),
+            };
+            slots.push(fresh);
+        }
+        let enter: Vec<usize> = (0..=count).map(|_| self.label()).collect();
+        let leave: Vec<usize> = (0..=count).map(|_| self.label()).collect();
+        let done = self.label();
+        let base = self.f.depth;
+
+        for layer in 0..=count {
+            self.mark(enter[layer]);
+            self.f.depth = base + layer as u32;
+            let exit = Exit { result, depth: self.f.depth, end: leave[layer], ty: ty.clone(), defers: self.f.defers.len() };
+            if layer == count {
+                let finish = self.label();
+                if boundary {
+                    self.f.exits.push(Exit { end: finish, ..exit });
+                }
+                let raw = original(self, &slots[layer]);
+                self.emit(Instr::Copy(result, raw));
+                self.mark(finish);
+                let mut value = result;
+                for adjust in &adjusts {
+                    value = self.adjust(adjust, value, &ty);
+                }
+                if let (Some(kind @ Num::Int { .. }), false) = (num(&ty), adjusts.is_empty()) {
+                    let exact = value;
+                    value = self.slot();
+                    self.emit(Instr::FinishInt(value, exact, kind));
+                }
+                self.emit(Instr::Copy(result, value));
+                if boundary {
+                    self.f.exits.pop();
+                }
+            } else {
+                self.f.exits.push(exit);
+                let below = Below { params: slots[layer + 1].clone(), enter: enter[layer + 1], result, binding: layers[layer].binding };
+                self.layer(&layers[layer], &slots[layer], below, &ty);
+                self.f.exits.pop();
+            }
+            self.mark(leave[layer]);
+            self.emit(if layer == 0 { Instr::Jump(done) } else { Instr::Back });
+        }
+        self.f.depth = base;
+        self.mark(done);
+        result
+    }
+
+    /// 一层补丁体。`mine` 是这一层收到的参数。
+    fn layer(&mut self, layer: &Layer<'a>, mine: &[Slot], below: Below<'a>, ty: &Ty) {
+        let (outer_file, outer_pos) = (std::mem::replace(&mut self.file, layer.file), self.pos);
+        self.f.captures.push(&layer.binding.captures);
+        let result = below.result;
+        let (enter, params) = (below.enter, below.params.clone());
+        // 原样进入下一层。
+        let pass = |l: &mut Self| {
+            for (to, from) in params.iter().zip(mine) {
+                l.emit(Instr::Bind(*to, *from));
+            }
+            l.emit(Instr::Sub(enter));
+        };
+        // `when` 不成立时这一层不起作用。
+        let skipped = layer.when.map(|when| {
+            let test = self.expr(when);
+            let (skip, after) = (self.label(), self.label());
+            self.emit(Instr::JumpUnless(test, skip));
+            (skip, after)
+        });
+        let bind = |l: &mut Self, binders: &[Binder]| {
+            for (binder, slot) in binders.iter().zip(mine) {
+                l.declare(binder, *slot);
+            }
+        };
+        let loops = std::mem::take(&mut self.f.loops);
+        match layer.advice {
+            Advice::Around { params, body, .. } => {
+                bind(self, params);
+                self.f.nexts.push(below);
+                let value = self.block_as(body, ty);
+                self.f.nexts.pop();
+                self.emit(Instr::Copy(result, value));
+            }
+            Advice::Replace { params, body } => {
+                bind(self, params);
+                self.f.nexts.push(below);
+                let value = self.block_as(body, ty);
+                self.f.nexts.pop();
+                self.emit(Instr::Copy(result, value));
+            }
+            Advice::Before(body) => {
+                self.block(body);
+                pass(self);
+            }
+            Advice::After { result: binder, body } => {
+                pass(self);
+                if let Some(binder) = binder {
+                    let seen = self.slot();
+                    self.emit(Instr::Copy(seen, result));
+                    self.declare(binder, seen);
+                }
+                self.block(body);
+            }
+            Advice::Map { result: binder, body } => {
+                pass(self);
+                let seen = self.slot();
+                self.emit(Instr::Copy(seen, result));
+                self.declare(binder, seen);
+                let value = self.block_as(body, ty);
+                self.emit(Instr::Copy(result, value));
+            }
+            Advice::Case { .. } | Advice::Adjust { .. } => unreachable!("这两种不单独成层"),
+        }
+        self.f.loops = loops;
+        if let Some((skip, after)) = skipped {
+            self.emit(Instr::Jump(after));
+            self.mark(skip);
+            pass(self);
+            self.mark(after);
+        }
+        self.f.captures.pop();
+        self.file = outer_file;
+        self.pos = outer_pos;
+    }
+
+    /// 可交换的数值修改。所有加的先加，再乘，最后夹到上下限里；各模组谁先谁后结果一样，
+    /// 因为这里先把同一类的排在一起。
+    fn adjust(&mut self, layer: &Layer<'a>, value: Slot, ty: &Ty) -> Slot {
+        let Advice::Adjust { op, amount } = layer.advice else { unreachable!() };
+        self.within(layer.file, |l| {
+            let after = layer.when.map(|when| {
+                let test = l.expr(when);
+                let after = l.label();
+                (test, after)
+            });
+            let dst = l.slot();
+            l.emit(Instr::Copy(dst, value));
+            if let Some((test, after)) = after {
+                l.emit(Instr::JumpUnless(test, after));
+            }
+            let amount = l.coerced(amount, ty);
+            // 整数的中间结果按精确值算，全部改完再看是否越界。
+            let kind = num(ty);
+            if matches!(kind, Some(Num::Int { .. })) {
+                l.emit(Instr::AdjustInt(*op, dst, value, amount));
+            } else {
+                match op {
+                    Adjust::Add => l.emit(Instr::Bin(BinOp::Add, kind, dst, value, amount)),
+                    Adjust::Scale => l.emit(Instr::Bin(BinOp::Mul, kind, dst, value, amount)),
+                    Adjust::AtLeast | Adjust::AtMost => {
+                        let name = if *op == Adjust::AtLeast { "std.core.max" } else { "std.core.min" };
+                        l.emit(Instr::Extern { name: name.into(), args: vec![value, amount], dst, result: None });
+                    }
+                }
+            }
+            if let Some((_, after)) = after {
+                l.mark(after);
+            }
+            dst
+        })
+    }
+
+    // ---- 语句 ----
+
+    fn block(&mut self, block: &'a Block) -> Slot {
+        let defers = self.f.defers.len();
+        let mut last = None;
+        for stmt in &block.stmts {
+            last = self.stmt(stmt);
+        }
+        self.run_defers(defers);
+        self.f.defers.truncate(defers);
+        last.unwrap_or_else(|| self.constant(Value::Unit))
+    }
+
+    /// 块的值要用在需要 `want` 的地方。
+    fn block_as(&mut self, block: &'a Block, want: &Ty) -> Slot {
+        let Some((last, rest)) = block.stmts.split_last() else { return self.constant(Value::Unit) };
+        let defers = self.f.defers.len();
+        for stmt in rest {
+            self.stmt(stmt);
+        }
+        let result = match &last.kind {
+            StmtKind::Expr(expr) if last.label.is_none() => {
+                self.pos = last.pos;
+                self.coerced(expr, want)
+            }
+            _ => {
+                self.stmt(last);
+                self.constant(Value::Unit)
+            }
+        };
+        self.run_defers(defers);
+        self.f.defers.truncate(defers);
+        result
+    }
+
+    /// 一条语句。是表达式语句时返回它的值所在的槽。
+    fn stmt(&mut self, stmt: &'a Stmt) -> Option<Slot> {
+        if stmt.label.is_some() && let Some(target) = self.anchor_host(stmt.id) {
+            self.node(target, Some(stmt.id), false, vec![], None, &mut |lower, _| {
+                lower.plain_stmt(stmt);
+                lower.constant(Value::Unit)
+            });
+            return None;
+        }
+        let result = self.plain_stmt(stmt);
+        if stmt.label.is_none() { result } else { None }
+    }
+
+    fn plain_stmt(&mut self, stmt: &'a Stmt) -> Option<Slot> {
+        self.pos = stmt.pos;
+        match &stmt.kind {
+            StmtKind::Let { pattern, ty, value, .. } => {
+                let Some(value) = value else { return None };
+                let slot = match ty {
+                    Some(ty) => {
+                        let mut ignored = vec![];
+                        let want = crate::types::lower(self.res, self.file, ty, stmt.pos, &mut ignored);
+                        self.coerced(value, &want)
+                    }
+                    None => self.expr(value),
+                };
+                self.bind(pattern, &Shape::Leaf, &[slot]);
+            }
+            StmtKind::Alias { binder, place } => {
+                let place = self.place(place);
+                self.declare(binder, place);
+            }
+            // `表[键] = 值`：键不在就插入。
+            StmtKind::Assign { place, op: None, value }
+                if matches!(&peel(place).kind, ExprKind::Index { base, .. } if matches!(self.ty(base), Ty::Map(..) | Ty::OrderedMap(..))) =>
+            {
+                let ExprKind::Index { base, index } = &peel(place).kind else { unreachable!() };
+                let want = self.ty(place);
+                let table = self.place(base);
+                let key = self.expr(index);
+                let value = self.coerced(value, &want);
+                self.pos = stmt.pos;
+                self.emit(Instr::Put(table, key, value));
+            }
+            StmtKind::Assign { place, op, value } => {
+                let want = self.ty(place);
+                let target = self.place(place);
+                match op {
+                    None => {
+                        let value = self.coerced(value, &want);
+                        self.emit(Instr::Store(target, value));
+                    }
+                    Some(op) => {
+                        let (old, new) = (self.slot(), self.slot());
+                        self.emit(Instr::Load(old, target));
+                        let value = self.expr(value);
+                        self.pos = stmt.pos;
+                        self.emit(Instr::Bin(*op, num(&want), new, old, value));
+                        self.emit(Instr::Store(target, new));
+                    }
+                }
+            }
+            StmtKind::Guard { conds, otherwise } => {
+                let (fail, ok) = (self.label(), self.label());
+                self.conds(conds, fail);
+                self.emit(Instr::Jump(ok));
+                self.mark(fail);
+                self.block(otherwise);
+                self.mark(ok);
+            }
+            StmtKind::While { conds, body } => {
+                let (top, done) = (self.label(), self.label());
+                self.mark(top);
+                self.conds(conds, done);
+                self.loop_body(body, top, done);
+            }
+            StmtKind::Loop(body) => {
+                let (top, done) = (self.label(), self.label());
+                self.mark(top);
+                self.loop_body(body, top, done);
+            }
+            StmtKind::For { pattern, iter, body } => {
+                let (source, shape) = self.source(iter);
+                let state = self.slot();
+                self.emit(Instr::Iter(state, source));
+                let (top, done) = (self.label(), self.label());
+                self.mark(top);
+                let leaves: Vec<Slot> = (0..shape.leaves()).map(|_| self.slot()).collect();
+                self.emit(Instr::Next(state, leaves.clone(), done));
+                self.bind(pattern, &shape, &leaves);
+                self.loop_body(body, top, done);
+            }
+            StmtKind::With { binder, source, body } => {
+                let value = self.expr(source);
+                self.declare(binder, value);
+                self.block(body);
+            }
+            StmtKind::Return(value) => {
+                let want = self.f.exits.last().map(|exit| exit.ty.clone()).or(self.f.result.clone()).unwrap_or(Ty::Unit);
+                let value = match value {
+                    Some(value) => self.coerced(value, &want),
+                    None => self.constant(Value::Unit),
+                };
+                self.pos = stmt.pos;
+                match self.f.exits.last().cloned() {
+                    Some(exit) => {
+                        self.emit(Instr::Copy(exit.result, value));
+                        self.run_defers(exit.defers);
+                        self.leave(exit.depth);
+                        self.emit(Instr::Jump(exit.end));
+                    }
+                    None => {
+                        self.run_defers(0);
+                        self.emit(Instr::Ret(value));
+                    }
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let Loop { brk, cont, depth, defers } = self.f.loops.last()?;
+                let (to, depth) = (if matches!(stmt.kind, StmtKind::Break) { *brk } else { *cont }, *depth);
+                self.run_defers(*defers);
+                self.leave(depth);
+                self.emit(Instr::Jump(to));
+            }
+            StmtKind::Defer(body) => {
+                let (enter, done) = (self.label(), self.label());
+                self.emit(Instr::Jump(done));
+                self.mark(enter);
+                self.f.depth += 1;
+                self.block(body);
+                self.f.depth -= 1;
+                self.emit(Instr::Back);
+                self.mark(done);
+                self.f.defers.push(enter);
+            }
+            StmtKind::Yield { .. } => self.emit(Instr::Yield),
+            StmtKind::Emit(event) => {
+                let event = self.expr(event);
+                self.emit(Instr::Emit(event));
+            }
+            StmtKind::Start(call) => {
+                if let Some((func, args)) = self.deferred_call(call) {
+                    self.emit(Instr::Start(func, args));
+                }
+            }
+            StmtKind::Expr(expr) => return Some(self.expr(expr)),
+        }
+        None
+    }
+
+    /// 跳到 `depth` 层去之前，丢掉比它深的内部跳转。
+    fn leave(&mut self, depth: u32) {
+        if self.f.depth != depth {
+            self.emit(Instr::Unwind(depth));
+        }
+    }
+
+    fn run_defers(&mut self, from: usize) {
+        for index in (from..self.f.defers.len()).rev() {
+            self.emit(Instr::Cleanup(self.f.defers[index]));
+        }
+    }
+
+    fn loop_body(&mut self, body: &'a Block, top: usize, done: usize) {
+        self.f.loops.push(Loop { brk: done, cont: top, depth: self.f.depth, defers: self.f.defers.len() });
+        self.block(body);
+        self.f.loops.pop();
+        self.emit(Instr::Jump(top));
+        self.mark(done);
+    }
+
+    /// 依次检验各个条件，有一个不成立就跳到 `fail`。
+    fn conds(&mut self, conds: &'a [Cond], fail: usize) {
+        for cond in conds {
+            match cond {
+                Cond::Test(test) => {
+                    let test = self.expr(test);
+                    self.emit(Instr::JumpUnless(test, fail));
+                }
+                Cond::Let { pattern, value } => {
+                    let optional = matches!(self.ty(value), Ty::Optional(_));
+                    let mut slot = self.expr(value);
+                    if optional {
+                        let (some, inner) = (self.slot(), self.slot());
+                        self.emit(Instr::IsSome(some, slot));
+                        self.emit(Instr::JumpUnless(some, fail));
+                        self.emit(Instr::Unwrap(inner, slot));
+                        slot = inner;
+                    }
+                    self.test(pattern, slot, fail);
+                }
+                Cond::Alias { binder, place } => {
+                    let inner = match &peel(place).kind {
+                        ExprKind::Try(inner) => inner,
+                        _ => place,
+                    };
+                    let place = self.place(inner);
+                    let exists = self.slot();
+                    self.emit(Instr::Exists(exists, place));
+                    self.emit(Instr::JumpUnless(exists, fail));
+                    self.declare(binder, place);
+                }
+            }
+        }
+    }
+
+    /// 一定对得上的模式：把名字对到各个槽上。名字就是那个槽，槽里是位置的话它就是那个位置的别名。
+    fn bind(&mut self, pattern: &'a Pattern, shape: &Shape, leaves: &[Slot]) {
+        match (pattern, shape) {
+            (Pattern::Wildcard, _) => {}
+            (Pattern::Bind(binder), Shape::Leaf) => self.declare(binder, leaves[0]),
+            (Pattern::Bind(binder), Shape::Row(_)) => {
+                let items: Vec<Slot> = leaves
+                    .iter()
+                    .map(|leaf| {
+                        let item = self.slot();
+                        self.emit(Instr::Copy(item, *leaf));
+                        item
+                    })
+                    .collect();
+                let tuple = self.slot();
+                self.emit(Instr::Tuple(tuple, items));
+                self.declare(binder, tuple);
+            }
+            (Pattern::Tuple(patterns), Shape::Row(shapes)) => {
+                let mut at = 0;
+                for (pattern, shape) in patterns.iter().zip(shapes) {
+                    let count = shape.leaves();
+                    self.bind(pattern, shape, &leaves[at..at + count]);
+                    at += count;
+                }
+            }
+            (Pattern::Tuple(patterns), Shape::Leaf) => {
+                let whole = self.slot();
+                self.emit(Instr::Local(whole, leaves[0]));
+                for (index, pattern) in patterns.iter().enumerate() {
+                    let item = self.slot();
+                    self.emit(Instr::Field(item, whole, index as u32));
+                    self.bind(pattern, &Shape::Leaf, &[item]);
+                }
+            }
+            (Pattern::Literal(_) | Pattern::Variant { .. }, _) => self.error("这里的模式必须一定对得上"),
+        }
+    }
+
+    /// 可能对不上的模式：对不上就跳到 `fail`。对上的名字得到值的副本。
+    fn test(&mut self, pattern: &'a Pattern, value: Slot, fail: usize) {
+        match pattern {
+            Pattern::Wildcard => {}
+            Pattern::Bind(binder) => {
+                let copy = self.slot();
+                self.emit(Instr::Copy(copy, value));
+                self.declare(binder, copy);
+            }
+            Pattern::Literal(literal) => {
+                let hit = self.slot();
+                if matches!(literal.kind, ExprKind::None) {
+                    self.emit(Instr::IsSome(hit, value));
+                    self.emit(Instr::JumpIf(hit, fail));
+                } else {
+                    let literal = self.expr(literal);
+                    self.emit(Instr::Bin(BinOp::Eq, None, hit, value, literal));
+                    self.emit(Instr::JumpUnless(hit, fail));
+                }
+            }
+            Pattern::Tuple(patterns) => {
+                for (index, pattern) in patterns.iter().enumerate() {
+                    let item = self.slot();
+                    self.emit(Instr::Part(item, value, index as u32));
+                    self.test(pattern, item, fail);
+                }
+            }
+            Pattern::Variant { id, args, .. } => {
+                let Some(Target::Variant(owner, name)) = self.res.refs.get(&(self.file, *id)) else { return };
+                let index = self.variant_index(*owner, name);
+                let hit = self.slot();
+                self.emit(Instr::Is(hit, value, index));
+                self.emit(Instr::JumpUnless(hit, fail));
+                for (at, pattern) in args.iter().enumerate() {
+                    let item = self.slot();
+                    self.emit(Instr::Part(item, value, at as u32));
+                    self.test(pattern, item, fail);
+                }
+            }
+        }
+    }
+
+    fn variant_index(&self, owner: SymId, name: &str) -> u32 {
+        self.sigs.variants[&owner].iter().position(|v| v.name == name).unwrap() as u32
+    }
+
+    /// `for … in e` 的 e。
+    fn source(&mut self, iter: &'a Expr) -> (Source, Shape) {
+        let row = |count: usize| Shape::Row((0..count).map(|_| Shape::Leaf).collect());
+        if let ExprKind::Call { callee, args } = &iter.kind
+            && let ExprKind::Name(name) = &callee.kind
+            && self.target(callee) == Some(&Target::Intrinsic)
+        {
+            match (name.as_str(), args.as_slice()) {
+                ("query", terms) => {
+                    let terms = self.terms(terms);
+                    let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
+                    return (Source::Query(terms), row(count));
+                }
+                ("pairs", [Arg { value, .. }]) => {
+                    if let ExprKind::Call { callee, args } = &value.kind
+                        && matches!(&callee.kind, ExprKind::Name(name) if name == "query")
+                    {
+                        let terms = self.terms(args);
+                        let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
+                        return (Source::Pairs(terms), Shape::Row(vec![row(count), row(count)]));
+                    }
+                    self.error("`pairs` 目前只能用在查询上");
+                }
+                ("inputs", [Arg { value, .. }]) => {
+                    if let Some(Target::Sym(id)) = self.target(value) {
+                        return (Source::Inputs(*id), Shape::Leaf);
+                    }
+                }
+                ("events", [Arg { value, .. }]) => {
+                    let Some(Target::Sym(id)) = self.target(value) else { unreachable!() };
+                    return (Source::Events(*id), Shape::Leaf);
+                }
+                _ => {}
+            }
+        }
+        if let Some(Target::Sym(id)) = self.target(iter)
+            && self.kind(*id) == SymKind::Registry
+        {
+            return (Source::Registry(*id), row(2));
+        }
+        match self.ty(iter) {
+            Ty::Range(_) => (Source::Range(self.expr(iter)), Shape::Leaf),
+            Ty::OrderedMap(..) => (Source::Sequence(self.place(iter)), row(2)),
+            _ => (Source::Sequence(self.place(iter)), Shape::Leaf),
+        }
+    }
+
+    fn terms(&mut self, terms: &'a [Arg]) -> Vec<(SymId, Term)> {
+        let mut out = vec![];
+        for arg in terms {
+            let (inner, term) = match &arg.value.kind {
+                ExprKind::Unary { op: UnOp::Not, operand } => (operand.as_ref(), Term::Without),
+                ExprKind::Unary { op: UnOp::Place, operand } => (operand.as_ref(), Term::Write),
+                ExprKind::Try(inner) => (inner.as_ref(), Term::Optional),
+                _ => (&arg.value, Term::Read),
+            };
+            if let Some(Target::Sym(id)) = self.target(inner) {
+                out.push((*id, term));
+            }
+        }
+        out
+    }
+
+    // ---- 表达式 ----
+
+    /// 表达式的值要用在需要 `want` 的地方：需要 `T?` 而给的是 `T` 时包一层。
+    fn coerced(&mut self, expr: &'a Expr, want: &Ty) -> Slot {
+        let got = self.ty(expr);
+        let value = self.expr(expr);
+        if matches!(want, Ty::Optional(_)) && !matches!(got, Ty::Optional(_) | Ty::Never | Ty::Error) {
+            let some = self.slot();
+            self.emit(Instr::Some(some, value));
+            return some;
+        }
+        value
+    }
+
+    /// 求值。返回的槽归这个表达式所有，里面是值，不是位置。
+    fn expr(&mut self, expr: &'a Expr) -> Slot {
+        // 包住整个表达式的补丁。调用的"参数求好之后那一步"上的补丁在生成调用时处理。
+        if let Some(host) = self.host_of(expr) {
+            let whole = matches!(expr.kind, ExprKind::Call { .. }).then_some(true);
+            return self.weave(host, Some(expr.id), whole, false, vec![], None, &mut |l, _| l.plain(expr));
+        }
+        self.plain(expr)
+    }
+
+    /// 这个表达式上有补丁的话，它在哪个声明里。
+    fn host_of(&self, expr: &Expr) -> Option<SymId> {
+        self.anchor_host(expr.id)
+    }
+
+    fn anchor_host(&self, id: NodeId) -> Option<SymId> {
+        self.woven.keys().find(|(sym, node)| *node == Some(id) && self.res.symbols[sym.0].file == self.file).map(|key| key.0)
+    }
+
+    fn plain(&mut self, expr: &'a Expr) -> Slot {
+        self.pos = expr.pos;
+        if let Some(value) = self.checked.literals.get(&(self.file, expr.id)) {
+            return self.constant(value.clone());
+        }
+        let ty = self.ty(expr);
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Decimal(_) => unreachable!(),
+            ExprKind::Str(text) => self.constant(Value::Text(text.clone())),
+            ExprKind::Bool(value) => self.constant(Value::Bool(*value)),
+            ExprKind::None => self.constant(Value::Optional(Tag::default(), None)),
+            // 读 `a.b.c`：取到 a 的位置，一次走完后面的字段。
+            ExprKind::Field { .. } if self.is_place(expr) => {
+                let (base, fields) = self.field_chain(expr);
+                let place = self.raw_place(base);
+                let dst = self.slot();
+                self.pos = expr.pos;
+                self.emit(if fields.is_empty() { Instr::Load(dst, place) } else { Instr::LoadField(dst, place, fields) });
+                dst
+            }
+            ExprKind::Name(_) | ExprKind::Index { .. } | ExprKind::Force(_) if self.is_place(expr) => {
+                let place = self.raw_place(expr);
+                let dst = self.slot();
+                self.emit(Instr::Load(dst, place));
+                dst
+            }
+            ExprKind::Name(name) => match self.target(expr) {
+                Some(Target::Intrinsic) if name == "todo" => {
+                    self.emit(Instr::Todo);
+                    self.constant(Value::Unit)
+                }
+                _ => {
+                    self.error(format!("`{name}` 还不能这样用"));
+                    self.constant(Value::Unit)
+                }
+            },
+            ExprKind::Field { base, name } => self.field_value(expr, base, name),
+            ExprKind::Index { base, index } => match self.target(base) {
+                Some(Target::Sym(id)) if self.kind(*id) == SymKind::Registry => {
+                    let index = self.expr(index);
+                    let dst = self.slot();
+                    self.emit(Instr::Entry(dst, *id, index));
+                    dst
+                }
+                // 一个临时值的下标：先把它放进槽里。
+                _ => {
+                    let whole = self.place(base);
+                    let index = self.expr(index);
+                    let (place, dst) = (self.slot(), self.slot());
+                    self.pos = expr.pos;
+                    self.emit(Instr::Index(place, whole, index));
+                    self.emit(Instr::Load(dst, place));
+                    dst
+                }
+            },
+            ExprKind::Force(inner) => {
+                let value = self.expr(inner);
+                let dst = self.slot();
+                self.emit(Instr::Unwrap(dst, value));
+                dst
+            }
+            ExprKind::Try(inner) => {
+                let place = self.place(inner);
+                let dst = self.slot();
+                self.emit(Instr::TryLoad(dst, place));
+                dst
+            }
+            ExprKind::Call { callee, args } => self.call(expr, callee, args),
+            ExprKind::Tuple(items) => {
+                let Ty::Tuple(types) = ty else { unreachable!() };
+                let items = items.iter().zip(&types).map(|(item, ty)| self.coerced(item, ty)).collect();
+                let dst = self.slot();
+                self.emit(Instr::Tuple(dst, items));
+                dst
+            }
+            ExprKind::Array(items) => {
+                let element = match &ty {
+                    Ty::Array(element) => (**element).clone(),
+                    _ => Ty::Error,
+                };
+                let items = items.iter().map(|item| self.coerced(item, &element)).collect();
+                let dst = self.slot();
+                self.emit(Instr::Array(dst, items));
+                dst
+            }
+            ExprKind::Record { fields, .. } => self.record(expr, fields),
+            ExprKind::Update { base, fields } => {
+                let value = self.expr(base);
+                let Ty::Record(id) = ty else { return value };
+                let whole = self.slot();
+                self.emit(Instr::Local(whole, value));
+                for (name, field) in fields {
+                    let Some(index) = self.sigs.fields[&id].iter().position(|f| &f.name == name) else { continue };
+                    let want = self.sigs.fields[&id][index].ty.clone();
+                    let field = self.coerced(field, &want);
+                    let place = self.slot();
+                    self.emit(Instr::Field(place, whole, index as u32));
+                    self.emit(Instr::Store(place, field));
+                }
+                value
+            }
+            ExprKind::Unary { op, operand } => {
+                let value = self.expr(operand);
+                let dst = self.slot();
+                self.pos = expr.pos;
+                match op {
+                    UnOp::Neg => self.emit(Instr::Neg(num(&ty).unwrap_or(Num::F64), dst, value)),
+                    UnOp::Not => self.emit(Instr::Not(dst, value)),
+                    UnOp::Place | UnOp::Move => return value,
+                }
+                dst
+            }
+            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            ExprKind::Labeled { inner, .. } => self.expr(inner),
+            ExprKind::If { conds, then, otherwise } => {
+                let (fail, done, dst) = (self.label(), self.label(), self.slot());
+                self.conds(conds, fail);
+                let value = self.block_as(then, &ty);
+                self.emit(Instr::Copy(dst, value));
+                self.emit(Instr::Jump(done));
+                self.mark(fail);
+                let value = match otherwise {
+                    Some(otherwise) => self.coerced(otherwise, &ty),
+                    None => self.constant(Value::Unit),
+                };
+                self.emit(Instr::Copy(dst, value));
+                self.mark(done);
+                dst
+            }
+            ExprKind::Match { scrutinee, arms } => self.match_(expr, scrutinee, arms),
+            ExprKind::Block(block) => self.block_as(block, &ty),
+            ExprKind::Lambda { .. } => {
+                self.error("匿名函数还不支持");
+                self.constant(Value::Unit)
+            }
+            ExprKind::Define(define) => self.define(define),
+        }
+    }
+
+    /// 能不能直接取位置。注册表里的条目只能读出值来。
+    fn is_place(&self, expr: &Expr) -> bool {
+        let entry = matches!(&expr.kind, ExprKind::Index { base, .. }
+            if matches!(self.target(base), Some(Target::Sym(id)) if self.kind(*id) == SymKind::Registry));
+        !entry && self.checked.access.get(&(self.file, expr.id)).is_some_and(|access| *access != Access::Value)
+    }
+
+    /// `a.b.c` 拆成最里面的 a 和它后面的字段序号。只拆结构的字段；别的留在 a 里。
+    fn field_chain(&self, expr: &'a Expr) -> (&'a Expr, Vec<u32>) {
+        if let ExprKind::Field { base, name } = &expr.kind
+            && self.target(expr).is_none()
+            && self.is_place(base)
+            && self.host_of(base).is_none()
+            && let Ty::Record(id) = self.ty(base)
+            && let Some(index) = self.sigs.fields[&id].iter().position(|f| &f.name == name)
+        {
+            let (root, mut fields) = self.field_chain(base);
+            fields.push(index as u32);
+            return (root, fields);
+        }
+        (expr, vec![])
+    }
+
+    /// 不是位置的 `a.b`：变体、注册表的条目，或者一个临时值的字段。
+    fn field_value(&mut self, expr: &'a Expr, base: &'a Expr, name: &Name) -> Slot {
+        let dst = self.slot();
+        match self.target(expr) {
+            Some(Target::Variant(owner, variant)) => {
+                let index = self.variant_index(*owner, variant);
+                self.emit(Instr::Variant(dst, *owner, index, vec![]));
+            }
+            Some(Target::Entry(registry, entry)) => self.emit(Instr::EntryId(dst, *registry, entry.clone())),
+            _ => {
+                let base_ty = self.ty(base);
+                let value = self.expr(base);
+                self.pos = expr.pos;
+                match base_ty {
+                    Ty::Wrap(_) | Ty::Sat(_) => return value,
+                    Ty::Id(_) => self.emit(Instr::IdName(dst, value)),
+                    Ty::Record(id) => {
+                        let index = self.sigs.fields[&id].iter().position(|f| &f.name == name).unwrap_or(0);
+                        let (whole, place) = (self.slot(), self.slot());
+                        self.emit(Instr::Local(whole, value));
+                        self.emit(Instr::Field(place, whole, index as u32));
+                        self.emit(Instr::Load(dst, place));
+                    }
+                    _ => self.error(format!("`.{name}` 还不能这样用")),
+                }
+            }
+        }
+        dst
+    }
+
+    /// 求一个位置。返回的槽里是位置。不是位置的表达式先求值放进一个槽，再取那个槽。
+    fn place(&mut self, expr: &'a Expr) -> Slot {
+        if !self.is_place(expr) || self.host_of(expr).is_some() {
+            let value = self.expr(expr);
+            let dst = self.slot();
+            self.emit(Instr::Local(dst, value));
+            return dst;
+        }
+        self.raw_place(expr)
+    }
+
+    fn raw_place(&mut self, expr: &'a Expr) -> Slot {
+        self.pos = expr.pos;
+        let dst = self.slot();
+        match &expr.kind {
+            ExprKind::Name(name) => match self.target(expr) {
+                Some(Target::Local(id)) => match self.f.locals.get(id) {
+                    Some(slot) => self.emit(Instr::Local(dst, *slot)),
+                    None => self.error(format!("`{name}` 在这里没有槽")),
+                },
+                Some(Target::Sym(id)) => self.global(dst, *id),
+                _ => self.error(format!("`{name}` 不是位置")),
+            },
+            ExprKind::Field { base, name } => match self.target(expr) {
+                Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => self.global(dst, *id),
+                Some(Target::Sym(id)) => self.emit(Instr::Resource(dst, *id)),
+                Some(Target::Host(name)) => {
+                    let captures = self.f.captures.last().copied().unwrap_or(&[]);
+                    let slot = captures.iter().rev().find(|(n, _)| n == name).and_then(|(_, id)| self.f.locals.get(id));
+                    match slot {
+                        Some(slot) => self.emit(Instr::Local(dst, *slot)),
+                        None => self.error(format!("被包的位置上没有变量 `{name}`")),
+                    }
+                }
+                _ => {
+                    let base_ty = self.ty(base);
+                    let whole = self.place(base);
+                    self.pos = expr.pos;
+                    match base_ty {
+                        Ty::Record(id) => {
+                            let index = self.sigs.fields[&id].iter().position(|f| &f.name == name).unwrap_or(0);
+                            self.emit(Instr::Field(dst, whole, index as u32));
+                        }
+                        // 回绕和饱和的整数，`.value` 就是它本身。
+                        _ => return whole,
+                    }
+                }
+            },
+            ExprKind::Index { base, index } => match self.ty(base) {
+                Ty::Entity => {
+                    let entity = self.expr(base);
+                    if let Some(Target::Sym(component)) = self.target(index) {
+                        self.emit(Instr::Component(dst, entity, *component));
+                    }
+                }
+                _ => {
+                    let whole = self.place(base);
+                    let index = self.expr(index);
+                    self.pos = expr.pos;
+                    self.emit(Instr::Index(dst, whole, index));
+                }
+            },
+            ExprKind::Force(inner) => {
+                let whole = self.place(inner);
+                self.emit(Instr::Inner(dst, whole));
+            }
+            ExprKind::Labeled { inner, .. } => return self.place(inner),
+            ExprKind::Unary { op: UnOp::Place | UnOp::Move, operand } => return self.place(operand),
+            _ => {
+                let value = self.expr(expr);
+                self.emit(Instr::Local(dst, value));
+            }
+        }
+        dst
+    }
+
+    /// 常量的值放进一个槽，再取那个槽作位置。
+    fn global(&mut self, dst: Slot, id: SymId) {
+        let value = self.slot();
+        self.emit(Instr::Global(value, id));
+        self.emit(Instr::Local(dst, value));
+    }
+
+    fn binary(&mut self, expr: &'a Expr, op: BinOp, left: &'a Expr, right: &'a Expr) -> Slot {
+        let dst = self.slot();
+        let left_ty = self.ty(left);
+        let l = self.expr(left);
+        match op {
+            BinOp::And | BinOp::Or => {
+                let done = self.label();
+                self.emit(Instr::Copy(dst, l));
+                self.emit(if op == BinOp::And { Instr::JumpUnless(l, done) } else { Instr::JumpIf(l, done) });
+                let r = self.expr(right);
+                self.emit(Instr::Copy(dst, r));
+                self.mark(done);
+            }
+            BinOp::Else => {
+                let (some, missing, done) = (self.slot(), self.label(), self.label());
+                self.emit(Instr::IsSome(some, l));
+                self.emit(Instr::JumpUnless(some, missing));
+                self.emit(Instr::Unwrap(dst, l));
+                self.emit(Instr::Jump(done));
+                self.mark(missing);
+                let want = self.ty(expr);
+                let r = self.coerced(right, &want);
+                self.emit(Instr::Copy(dst, r));
+                self.mark(done);
+            }
+            BinOp::Range => {
+                let r = self.expr(right);
+                self.emit(Instr::Range(dst, l, r));
+            }
+            _ => {
+                let r = self.expr(right);
+                self.pos = expr.pos;
+                self.emit(Instr::Bin(op, num(&left_ty), dst, l, r));
+            }
+        }
+        dst
+    }
+
+    fn record(&mut self, expr: &'a Expr, fields: &'a [(Name, Expr)]) -> Slot {
+        let Some(Target::Sym(id)) = self.target(expr) else { return self.constant(Value::Unit) };
+        let sigs = self.sigs;
+        let declared = &sigs.fields[id];
+        // 写出来的字段按写的顺序求值，然后补上没写的默认值。
+        let mut slots: Vec<Option<Slot>> = vec![None; declared.len()];
+        for (name, value) in fields {
+            if let Some(index) = declared.iter().position(|f| &f.name == name) {
+                slots[index] = Some(self.coerced(value, &declared[index].ty));
+            }
+        }
+        let slots = slots
+            .into_iter()
+            .zip(declared)
+            .map(|(slot, field)| {
+                slot.unwrap_or_else(|| match self.defaults.get(&(*id, field.name.clone())).copied() {
+                    Some((file, default)) => self.within(file, |l| l.coerced(default, &field.ty)),
+                    None => self.constant(Value::Unit),
+                })
+            })
+            .collect();
+        let dst = self.slot();
+        self.pos = expr.pos;
+        self.emit(Instr::Record(dst, *id, slots));
+        dst
+    }
+
+    fn define(&mut self, define: &'a Define) -> Slot {
+        let (registry, key) = match &define.target.kind {
+            ExprKind::Field { base, name } => (base, self.constant(Value::Text(name.clone()))),
+            ExprKind::Index { base, index } => (base, self.expr(index)),
+            _ => return self.constant(Value::Unit),
+        };
+        let Some(Target::Sym(id)) = self.target(registry) else { return self.constant(Value::Unit) };
+        let value = self.coerced(&define.value, &self.sigs.registries[id].clone());
+        let dst = self.slot();
+        self.pos = define.target.pos;
+        self.emit(Instr::Define(dst, *id, key, value));
+        dst
+    }
+
+    fn match_(&mut self, expr: &'a Expr, scrutinee: &'a Expr, arms: &'a [Arm]) -> Slot {
+        let program = self.program;
+        let ty = self.ty(expr);
+        let subject_ty = self.ty(scrutinee);
+        let value = self.expr(scrutinee);
+        let (dst, done, retry) = (self.slot(), self.label(), self.label());
+        self.mark(retry);
+        for arm in arms {
+            let fail = self.label();
+            self.test(&arm.pattern, value, fail);
+            let body = self.coerced(&arm.body, &ty);
+            self.emit(Instr::Copy(dst, body));
+            self.emit(Instr::Jump(done));
+            self.mark(fail);
+        }
+        // 模组给这个匹配加的分支排在原有的后面。
+        let cases: Vec<&'a Binding> = self
+            .host_of(expr)
+            .and_then(|host| self.woven.get(&(host, Some(expr.id))))
+            .cloned()
+            .unwrap_or_default();
+        for binding in cases {
+            let symbol = &self.res.symbols[binding.patch.0];
+            let DeclKind::Patch(patch) = &program.files[symbol.file].1.decls[symbol.decl].kind else { continue };
+            for advice in &patch.advice {
+                let Advice::Case { pattern, body } = advice else { continue };
+                let fail = self.label();
+                let (outer_file, outer_pos) = (std::mem::replace(&mut self.file, symbol.file), self.pos);
+                self.f.captures.push(&binding.captures);
+                self.f.exits.push(Exit { result: dst, depth: self.f.depth, end: done, ty: ty.clone(), defers: self.f.defers.len() });
+                let loops = std::mem::take(&mut self.f.loops);
+                self.test(pattern, value, fail);
+                if let Some(when) = &patch.when {
+                    let enabled = self.expr(when);
+                    self.emit(Instr::JumpUnless(enabled, fail));
+                }
+                let body = self.block_as(body, &ty);
+                self.emit(Instr::Copy(dst, body));
+                self.f.loops = loops;
+                self.f.exits.pop();
+                self.f.captures.pop();
+                self.file = outer_file;
+                self.pos = outer_pos;
+                self.emit(Instr::Jump(done));
+                self.mark(fail);
+            }
+        }
+        // 都没对上：只可能是模组加的变体。换成它的回退再比一遍。
+        match subject_ty {
+            Ty::Enum(id) if self.sigs.variants[&id].iter().any(|v| v.added_by.is_some()) => {
+                let func = self.fallback(id);
+                let replaced = self.slot();
+                self.emit(Instr::Call { func, args: vec![value], dst: replaced });
+                self.emit(Instr::Bind(value, replaced));
+                self.emit(Instr::Jump(retry));
+            }
+            _ => self.emit(Instr::Todo),
+        }
+        self.mark(done);
+        dst
+    }
+
+    /// 把模组加的变体换成回退值的函数。
+    fn fallback(&mut self, owner: SymId) -> usize {
+        if let Some(func) = self.fallbacks.get(&owner) {
+            return *func;
+        }
+        let program = self.program;
+        let func = self.reserve(format!("{}.fallback", self.qualified(owner)), self.res.symbols[owner.0].file);
+        self.fallbacks.insert(owner, func);
+        let (file, pos) = (self.file, self.pos);
+        let outer = self.begin(file, 1, Ty::Enum(owner));
+        for (at, (_, ast)) in program.files.iter().enumerate() {
+            for (index, decl) in ast.decls.iter().enumerate() {
+                let DeclKind::Extend { variants, .. } = &decl.kind else { continue };
+                if self.res.extends.get(&(at, index)) != Some(&owner) {
+                    continue;
+                }
+                self.file = at;
+                for variant in variants {
+                    let Some(fallback) = &variant.fallback else { continue };
+                    self.pos = fallback.pos;
+                    let (hit, next) = (self.slot(), self.label());
+                    self.emit(Instr::Is(hit, 0, self.variant_index(owner, &variant.name)));
+                    self.emit(Instr::JumpUnless(hit, next));
+                    for (part, (binder, _)) in variant.payload.iter().enumerate() {
+                        if let Some(binder) = binder {
+                            let item = self.slot();
+                            self.emit(Instr::Part(item, 0, part as u32));
+                            self.declare(binder, item);
+                        }
+                    }
+                    let value = self.expr(fallback);
+                    self.emit(Instr::Ret(value));
+                    self.mark(next);
+                }
+            }
+        }
+        self.emit(Instr::Todo);
+        self.end(func, outer, file);
+        self.pos = pos;
+        func
+    }
+
+    // ---- 调用 ----
+
+    fn call(&mut self, call: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> Slot {
+        match self.target(callee) {
+            Some(Target::Variant(owner, variant)) => {
+                let payload = self.sigs.variants[owner].iter().find(|v| &v.name == variant).map(|v| v.payload.clone());
+                let slots = args.iter().zip(payload.unwrap_or_default()).map(|(arg, ty)| self.coerced(&arg.value, &ty)).collect();
+                let dst = self.slot();
+                self.emit(Instr::Variant(dst, *owner, self.variant_index(*owner, variant), slots));
+                dst
+            }
+            Some(Target::Intrinsic) => {
+                let ExprKind::Name(name) = &callee.kind else { unreachable!("内建的名字总是单个名字") };
+                self.intrinsic(call, name, args)
+            }
+            Some(Target::Next) => self.next(args),
+            Some(_) => self.apply(call, None, args),
+            None => match &callee.kind {
+                ExprKind::Field { base, name } => self.method(call, base, name, args),
+                _ => self.constant(Value::Unit),
+            },
+        }
+    }
+
+    fn method(&mut self, call: &'a Expr, base: &'a Expr, name: &Name, args: &'a [Arg]) -> Slot {
+        let dst = self.slot();
+        if matches!(&base.kind, ExprKind::Name(world) if world == "world") && name == "snapshot" {
+            self.emit(Instr::Snapshot(dst));
+            return dst;
+        }
+        if self.ty(base) != Ty::Entity {
+            return self.apply(call, Some(base), args);
+        }
+        let entity = self.expr(base);
+        let component = |l: &Self| match l.target(&args[0].value) {
+            Some(Target::Sym(id)) => *id,
+            _ => SymId(0),
+        };
+        match name.as_str() {
+            "add" => {
+                let value = self.expr(&args[0].value);
+                self.pos = call.pos;
+                self.emit(Instr::Attach(entity, value));
+                self.emit(Instr::Const(dst, Value::Unit));
+            }
+            "remove" => {
+                self.emit(Instr::Detach(entity, component(self)));
+                self.emit(Instr::Const(dst, Value::Unit));
+            }
+            _ => self.emit(Instr::Has(dst, entity, component(self))),
+        }
+        dst
+    }
+
+    /// 按调用的安排求各个实参：实参按源码里的先后求值，放进参数的顺序里。
+    fn arguments(&mut self, call: &'a Expr, receiver: Option<&'a Expr>, args: &'a [Arg]) -> Option<(SymId, Vec<Slot>)> {
+        let plan = self.checked.calls.get(&(self.file, call.id))?;
+        let mut slots: Vec<Option<Slot>> = vec![None; plan.slots.len()];
+        let mut pass = |l: &mut Self, index: usize, value: &'a Expr| {
+            let slot = &plan.slots[index];
+            slots[index] = Some(match slot.mode {
+                Mode::Value => l.coerced(value, &slot.ty),
+                Mode::Ref | Mode::Inout => l.place(value),
+                Mode::Own => match &value.kind {
+                    ExprKind::Unary { op: UnOp::Move, operand } => l.expr(operand),
+                    _ => l.expr(value),
+                },
+            });
+        };
+        if let (Some(receiver), Some(index)) = (receiver, plan.slots.iter().position(|s| s.from == From::Receiver)) {
+            pass(self, index, receiver);
+        }
+        for (at, arg) in args.iter().enumerate() {
+            if let Some(index) = plan.slots.iter().position(|s| s.from == From::Arg(at)) {
+                pass(self, index, &arg.value);
+            }
+        }
+        // 没写的参数用被调函数声明里的默认值。
+        let (file, decl) = self.symbol_decl(plan.target);
+        let mut bound = Vec::new();
+        let mut saved = Vec::new();
+        for (index, slot) in slots.into_iter().enumerate() {
+            let DeclKind::Routine(routine) = &decl.kind else { unreachable!() };
+            let param = &routine.params[index];
+            let slot = slot.unwrap_or_else(|| self.within(file, |l| l.coerced(param.default.as_ref().unwrap(), &plan.slots[index].ty)));
+            let local = self.res.binders[&(file, param.binder.id)];
+            saved.push((local, self.f.locals.insert(local, slot)));
+            bound.push(slot);
+        }
+        for (local, previous) in saved {
+            if let Some(slot) = previous { self.f.locals.insert(local, slot); } else { self.f.locals.remove(&local); }
+        }
+        Some((plan.target, bound))
+    }
+
+    fn apply(&mut self, call: &'a Expr, receiver: Option<&'a Expr>, args: &'a [Arg]) -> Slot {
+        let Some((target, slots)) = self.arguments(call, receiver, args) else {
+            self.error("这次调用没有检查过");
+            return self.constant(Value::Unit);
+        };
+        let pos = call.pos;
+        let result = self.ty(call);
+        let plan = &self.checked.calls[&(self.file, call.id)];
+        let modes: Vec<Mode> = plan.slots.iter().map(|slot| slot.mode).collect();
+        self.disjoint(&slots, &modes);
+        let mut invoke = |l: &mut Self, slots: &[Slot]| {
+            let dst = l.slot();
+            l.pos = pos;
+            if let Some(&func) = l.out.by_sym.get(&target) {
+                l.emit(Instr::Call { func, args: slots.to_vec(), dst });
+            } else if l.woven.contains_key(&(target, None)) {
+                let func = l.extern_boundary(target, &result);
+                l.emit(Instr::Call { func, args: slots.to_vec(), dst });
+            } else {
+                l.emit_extern(target, &result, slots, dst);
+            }
+            dst
+        };
+        match self.host_of(call) {
+            Some(host) => self.weave(host, Some(call.id), Some(false), false, slots, None, &mut invoke),
+            None => invoke(self, &slots),
+        }
+    }
+
+    fn emit_extern(&mut self, target: SymId, ty: &Ty, args: &[Slot], dst: Slot) {
+        let result = num(ty).filter(|num| matches!(num, Num::Int { .. }));
+        self.emit(Instr::Extern { name: self.qualified(target), args: args.to_vec(), dst, result });
+    }
+
+    fn extern_boundary(&mut self, target: SymId, ty: &Ty) -> usize {
+        if let Some((_, _, func)) = self.externs.iter().find(|(sym, result, _)| *sym == target && result == ty) {
+            return *func;
+        }
+        let file = self.res.symbols[target.0].file;
+        let func = self.reserve(format!("外部边界 {}: {ty}", self.qualified(target)), file);
+        self.externs.push((target, ty.clone(), func));
+        func
+    }
+
+    /// 外部调用的边界链按结果类型共用；先占槽再生成，补丁里的递归调用也能指回同一条链。
+    fn extern_bodies(&mut self) {
+        let mut index = 0;
+        while let Some((target, ty, func)) = self.externs.get(index).cloned() {
+            index += 1;
+            let file = self.res.symbols[target.0].file;
+            let outer_file = self.file;
+            let (_, decl) = self.symbol_decl(target);
+            let DeclKind::Routine(routine) = &decl.kind else { unreachable!() };
+            let count = routine.params.len() as u32;
+            let outer = self.begin(file, count, ty.clone());
+            let incoming: Vec<_> = (0..count).collect();
+            let own = routine.params.iter().zip(&incoming).map(|(param, &from)| {
+                let slot = self.slot();
+                self.declare(&param.binder, slot);
+                self.emit(Instr::Bind(slot, from));
+                slot
+            }).collect();
+            let result = self.node(target, None, false, incoming, Some(own), &mut |lower, args| {
+                let dst = lower.slot();
+                lower.emit_extern(target, &ty, args, dst);
+                dst
+            });
+            self.emit(Instr::Ret(result));
+            self.end(func, outer, outer_file);
+        }
+    }
+
+    /// 可写的实参不止一个时，运行时检查它们互不重叠。
+    fn disjoint(&mut self, slots: &[Slot], modes: &[Mode]) {
+        let writable: Vec<Slot> = slots.iter().zip(modes).filter(|(_, mode)| **mode == Mode::Inout).map(|(slot, _)| *slot).collect();
+        if writable.len() > 1 {
+            self.emit(Instr::Disjoint(writable));
+        }
+    }
+
+    /// `start f(…)` 和 `schedule(f(…), …)` 里的调用：只求实参，不调用。
+    fn deferred_call(&mut self, call: &'a Expr) -> Option<(usize, Vec<Slot>)> {
+        let ExprKind::Call { args, .. } = &peel(call).kind else { return None };
+        let (target, slots) = self.arguments(peel(call), None, args)?;
+        match self.out.by_sym.get(&target) {
+            Some(func) => Some((*func, slots)),
+            None => {
+                self.error("这里要一个有函数体的任务或动作");
+                None
+            }
+        }
+    }
+
+    fn intrinsic(&mut self, call: &'a Expr, name: &str, args: &'a [Arg]) -> Slot {
+        let dst = self.slot();
+        match name {
+            "Map" | "OrderedMap" => self.emit(Instr::Const(dst, Value::Map(Tag::default(), Default::default()))),
+            "Set" => self.emit(Instr::Const(dst, Value::Set(Default::default()))),
+            "spawn" => {
+                let components = args.iter().map(|arg| self.expr(&arg.value)).collect();
+                self.pos = call.pos;
+                self.emit(Instr::Spawn(dst, components));
+            }
+            "destroy" => {
+                let entity = self.expr(&args[0].value);
+                self.pos = call.pos;
+                self.emit(Instr::Destroy(entity));
+                self.emit(Instr::Const(dst, Value::Unit));
+            }
+            "schedule" => {
+                if let Some((func, slots)) = self.deferred_call(&args[0].value) {
+                    let frames = self.expr(&args[1].value);
+                    self.emit(Instr::Schedule(func, slots, frames));
+                }
+                self.emit(Instr::Const(dst, Value::Unit));
+            }
+            _ => match num(&self.ty(call)) {
+                Some(to) => {
+                    let value = self.expr(&args[0].value);
+                    self.pos = call.pos;
+                    self.emit(Instr::Convert(dst, value, to));
+                }
+                None => self.error(format!("`{name}` 还不能这样用")),
+            },
+        }
+        dst
+    }
+
+    /// `next(…)`：实参放进下一层的参数槽，进去，回来取结果。
+    fn next(&mut self, args: &'a [Arg]) -> Slot {
+        let Some(below) = self.f.nexts.last() else { return self.constant(Value::Unit) };
+        let (params, enter, result, binding) = (below.params.clone(), below.enter, below.result, below.binding);
+        // 先求完所有实参再放进去：后面的实参可能还要读前面的参数。
+        let values: Vec<Slot> = args
+            .iter()
+            .zip(&binding.params)
+            .map(|(arg, (ty, mode))| match mode {
+                Mode::Value => self.coerced(&arg.value, ty),
+                Mode::Ref | Mode::Inout => self.place(&arg.value),
+                Mode::Own => self.expr(&arg.value),
+            })
+            .collect();
+        // 换了实参就是一次新的调用，可写的实参要重新过一遍重叠检查。
+        let modes: Vec<Mode> = binding.params.iter().map(|(_, mode)| *mode).collect();
+        self.disjoint(&values, &modes);
+        for (to, from) in params.iter().zip(values) {
+            self.emit(Instr::Bind(*to, from));
+        }
+        self.emit(Instr::Sub(enter));
+        let dst = self.slot();
+        self.emit(Instr::Copy(dst, result));
+        dst
+    }
+}
+
+/// 去掉 `#名`。
+fn peel(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Labeled { inner, .. } => peel(inner),
+        _ => expr,
+    }
+}

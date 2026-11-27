@@ -1,0 +1,43 @@
+==================
+外部类型与注册表
+==================
+module std.shell : sim
+/// 一张票。
+extern unique struct SaveTicket
+registry Tickets: SaveTicket
+---
+(source_file (module_header (path (identifier))) (doc_comment) (external (identifier)) (registry (identifier) (type (path (identifier)))))
+
+==================
+选择器与创可贴别名
+==================
+module tide : sim
+🩹 changed on damage at expr #net {
+  add 2
+}
+---
+(source_file (module_header (path (identifier))) (patch (identifier) (path (identifier)) (selector (anchor (identifier))) (advice (expression (number)))))
+
+==================
+挂起与边界保留的字符串
+==================
+module game : sim
+task wait() {
+  zzz #pause
+  emit "///"
+}
+---
+(source_file (module_header (path (identifier))) (routine (signature (path (identifier)) (parameters)) (block (yield_statement (anchor (identifier))) (effect_statement (expression (string))))))
+
+==================
+泛型闭合与字段默认值
+==================
+module 庭园 : sim
+resource 库存 {
+  items: Map<Text, Id<Item>>
+  enabled: bool = vrai
+}
+---
+(source_file (module_header (path (identifier))) (record (identifier)
+  (record_field (identifier) (type (path (identifier)) (type (path (identifier))) (type (path (identifier)) (type (path (identifier))))))
+  (record_field (identifier) (type (path (identifier))) (expression (literal)))))

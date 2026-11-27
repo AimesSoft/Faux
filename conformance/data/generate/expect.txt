@@ -1,0 +1,1 @@
+{"frame": 1, "fields": {"registries.Stock.extra.n": 5}}

@@ -1,0 +1,13 @@
+[package]
+name = "faux-apple"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+faux = { path = "../../../compiler" }
+
+[profile.release]
+panic = "abort"
