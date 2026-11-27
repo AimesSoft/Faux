@@ -49,6 +49,7 @@ pub fn lower(
 /// 包在一个节点外面的一层。
 #[derive(Clone)]
 struct Layer<'a> {
+    notice: usize,
     file: usize,
     when: Option<&'a Expr>,
     advice: &'a Advice,
@@ -84,6 +85,9 @@ struct Below<'a> {
 #[derive(Default)]
 struct Body<'a> {
     code: Vec<Instr>,
+    key: String,
+    path: Vec<serde_json::Value>,
+    sites: Vec<(String, Vec<serde_json::Value>)>,
     origin: Vec<(usize, Pos)>,
     slots: u32,
     /// 标号指向的指令；跳转指令里先放标号，函数生成完再换成地址。
@@ -277,7 +281,7 @@ impl<'a> Lower<'a> {
 
     fn reserve(&mut self, name: String, file: usize) -> usize {
         let module = self.program.files[file].1.module.join(".");
-        self.out.funcs.push(Func { name, module, slots: 0, code: vec![], origin: vec![] });
+        self.out.funcs.push(Func { name, module, slots: 0, code: vec![], origin: vec![], sites: vec![] });
         self.out.funcs.len() - 1
     }
 
@@ -297,7 +301,7 @@ impl<'a> Lower<'a> {
                 Value::Variant(*id, 0, first.payload.iter().map(|ty| self.zero(ty)).collect())
             }
             Ty::Array(_) => Value::Array(Tag::default(), vec![]),
-            Ty::FixedArray(inner, count) => Value::Array(Tag::default(), vec![self.zero(inner); *count as usize]),
+            Ty::FixedArray(inner, count) => Value::Array(Tag::default(), vec![(Tag::default(), self.zero(inner)); *count as usize]),
             Ty::Tuple(items) => Value::Tuple(items.iter().map(|ty| self.zero(ty)).collect()),
             Ty::Optional(_) => Value::Optional(Tag::default(), None),
             Ty::Map(..) | Ty::OrderedMap(..) => Value::Map(Tag::default(), Default::default()),
@@ -311,7 +315,7 @@ impl<'a> Lower<'a> {
 
     fn begin(&mut self, file: usize, params: u32, result: Ty) -> Body<'a> {
         self.file = file;
-        std::mem::replace(&mut self.f, Body { slots: params, result: Some(result), ..Body::default() })
+        std::mem::replace(&mut self.f, Body { key: "$entry".into(), slots: params, result: Some(result), ..Body::default() })
     }
 
     /// 结束当前函数，把它放进 `func` 这个位置，恢复之前在生成的那个。
@@ -331,11 +335,13 @@ impl<'a> Lower<'a> {
         target.slots = body.slots;
         target.code = body.code;
         target.origin = body.origin;
+        target.sites = body.sites;
     }
 
     fn emit(&mut self, instr: Instr) {
         self.f.code.push(instr);
         self.f.origin.push((self.file, self.pos));
+        self.f.sites.push((self.f.key.clone(), self.f.path.clone()));
     }
 
     fn slot(&mut self) -> Slot {
@@ -597,8 +603,8 @@ impl<'a> Lower<'a> {
         for binding in chain.into_iter().filter(|b| whole.is_none_or(|whole| b.whole == whole)) {
             let symbol = &self.res.symbols[binding.patch.0];
             let DeclKind::Patch(patch) = &program.files[symbol.file].1.decls[symbol.decl].kind else { continue };
-            for advice in &patch.advice {
-                let layer = Layer { file: symbol.file, when: patch.when.as_ref(), advice, binding };
+            for (notice, advice) in patch.advice.iter().enumerate() {
+                let layer = Layer { notice, file: symbol.file, when: patch.when.as_ref(), advice, binding };
                 match advice {
                     Advice::Case { .. } => {}
                     Advice::Adjust { .. } => adjusts.push(layer),
@@ -662,7 +668,11 @@ impl<'a> Lower<'a> {
             } else {
                 self.f.exits.push(exit);
                 let below = Below { params: slots[layer + 1].clone(), enter: enter[layer + 1], result, binding: layers[layer].binding };
+                let symbol = &self.res.symbols[layers[layer].binding.patch.0];
+                let name = if layers[layer].notice == 0 { symbol.name.clone() } else { format!("{}@{}", symbol.name, layers[layer].notice + 1) };
+                self.f.path.push(serde_json::json!({"patch":{"pkg":symbol.module,"name":name},"layer":layer}));
                 self.layer(&layers[layer], &slots[layer], below, &ty);
+                self.f.path.pop();
                 self.f.exits.pop();
             }
             self.mark(leave[layer]);
@@ -823,6 +833,13 @@ impl<'a> Lower<'a> {
 
     /// 一条语句。是表达式语句时返回它的值所在的槽。
     fn stmt(&mut self, stmt: &'a Stmt) -> Option<Slot> {
+        let previous = std::mem::replace(&mut self.f.key, stmt.label.clone().unwrap_or_else(|| format!("s{}", stmt.id.0)));
+        let value = self.stmt_node(stmt);
+        self.f.key = previous;
+        value
+    }
+
+    fn stmt_node(&mut self, stmt: &'a Stmt) -> Option<Slot> {
         if stmt.label.is_some() && let Some(target) = self.anchor_host(stmt.id) {
             self.node(target, Some(stmt.id), false, vec![], None, &mut |lower, _| {
                 lower.plain_stmt(stmt);
@@ -985,9 +1002,12 @@ impl<'a> Lower<'a> {
     }
 
     fn loop_body(&mut self, body: &'a Block, top: usize, done: usize) {
-        self.f.loops.push(Loop { brk: done, cont: top, depth: self.f.depth, defers: self.f.defers.len() });
+        let back = self.label();
+        self.f.loops.push(Loop { brk: done, cont: back, depth: self.f.depth, defers: self.f.defers.len() });
         self.block(body);
         self.f.loops.pop();
+        self.mark(back);
+        self.emit(Instr::ChargeBack);
         self.emit(Instr::Jump(top));
         self.mark(done);
     }
@@ -1017,7 +1037,7 @@ impl<'a> Lower<'a> {
                         ExprKind::Try(inner) => inner,
                         _ => place,
                     };
-                    let place = self.place(inner);
+                    let place = self.probe_place(inner);
                     let exists = self.slot();
                     self.emit(Instr::Exists(exists, place));
                     self.emit(Instr::JumpUnless(exists, fail));
@@ -1191,6 +1211,13 @@ impl<'a> Lower<'a> {
 
     /// 求值。返回的槽归这个表达式所有，里面是值，不是位置。
     fn expr(&mut self, expr: &'a Expr) -> Slot {
+        let previous = std::mem::replace(&mut self.f.key, format!("e{}", expr.id.0));
+        let value = self.expr_node(expr);
+        self.f.key = previous;
+        value
+    }
+
+    fn expr_node(&mut self, expr: &'a Expr) -> Slot {
         // 包住整个表达式的补丁。调用的"参数求好之后那一步"上的补丁在生成调用时处理。
         if let Some(host) = self.host_of(expr) {
             let whole = matches!(expr.kind, ExprKind::Call { .. }).then_some(true);
@@ -1270,7 +1297,7 @@ impl<'a> Lower<'a> {
                 dst
             }
             ExprKind::Try(inner) => {
-                let place = self.place(inner);
+                let place = self.probe_place(inner);
                 let dst = self.slot();
                 self.emit(Instr::TryLoad(dst, place));
                 dst
@@ -1412,6 +1439,22 @@ impl<'a> Lower<'a> {
     }
 
     fn raw_place(&mut self, expr: &'a Expr) -> Slot {
+        let previous = std::mem::replace(&mut self.f.key, format!("e{}", expr.id.0));
+        let dst = self.project(expr);
+        if matches!(expr.kind, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Force(_)) {
+            self.pos = expr.pos;
+            self.emit(Instr::Require(dst));
+        }
+        self.f.key = previous;
+        dst
+    }
+
+    fn probe_place(&mut self, expr: &'a Expr) -> Slot {
+        let expr = peel(expr);
+        if self.is_place(expr) && self.host_of(expr).is_none() { self.project(expr) } else { self.place(expr) }
+    }
+
+    fn project(&mut self, expr: &'a Expr) -> Slot {
         self.pos = expr.pos;
         let dst = self.slot();
         match &expr.kind {
@@ -1614,7 +1657,7 @@ impl<'a> Lower<'a> {
             Ty::Enum(id) if self.sigs.variants[&id].iter().any(|v| v.added_by.is_some()) => {
                 let func = self.fallback(id);
                 let replaced = self.slot();
-                self.emit(Instr::Call { func, args: vec![value], dst: replaced });
+                self.emit(Instr::Call { func, args: vec![value], types: vec![], dst: replaced });
                 self.emit(Instr::Bind(value, replaced));
                 self.emit(Instr::Jump(retry));
             }
@@ -1770,15 +1813,16 @@ impl<'a> Lower<'a> {
         let result = self.ty(call);
         let plan = &self.checked.calls[&(self.file, call.id)];
         let modes: Vec<Mode> = plan.slots.iter().map(|slot| slot.mode).collect();
+        let types: Vec<_> = self.sigs.routines[&target].generics.iter().cloned().zip(plan.types.iter().map(|ty| crate::emit::core_type(self.res, ty))).collect();
         self.disjoint(&slots, &modes);
         let mut invoke = |l: &mut Self, slots: &[Slot]| {
             let dst = l.slot();
             l.pos = pos;
             if let Some(&func) = l.out.by_sym.get(&target) {
-                l.emit(Instr::Call { func, args: slots.to_vec(), dst });
+                l.emit(Instr::Call { func, args: slots.to_vec(), types: types.clone(), dst });
             } else if l.woven.contains_key(&(target, None)) {
                 let func = l.extern_boundary(target, &result);
-                l.emit(Instr::Call { func, args: slots.to_vec(), dst });
+                l.emit(Instr::Call { func, args: slots.to_vec(), types: types.clone(), dst });
             } else {
                 l.emit_extern(target, &result, slots, dst);
             }
@@ -1836,10 +1880,7 @@ impl<'a> Lower<'a> {
     /// 可写的实参不止一个时，运行时检查它们互不重叠。
     fn disjoint(&mut self, slots: &[Slot], modes: &[Mode]) {
         let writable: Vec<Slot> = slots.iter().zip(modes).filter(|(_, mode)| **mode == Mode::Inout).map(|(slot, _)| *slot).collect();
-        for (&slot, mode) in slots.iter().zip(modes) {
-            if *mode == Mode::Ref { self.emit(Instr::Disjoint(vec![slot])); }
-        }
-        if !writable.is_empty() {
+        if writable.len() > 1 {
             self.emit(Instr::Disjoint(writable));
         }
     }

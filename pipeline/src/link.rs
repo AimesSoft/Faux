@@ -1,0 +1,358 @@
+use faux::core::*;
+use faux_exec::abi::{Change, Fact, Names};
+use std::collections::BTreeSet;
+
+pub type Check<T> = Result<T, String>;
+pub fn key(id: &Id) -> String {
+    format!("{}::{}", id.pkg, id.name)
+}
+pub trait IdentityLedger {
+    fn translate(&self, artifact: Artifact, base: &str) -> Check<Artifact>;
+}
+pub struct Linked {
+    pub decls: Names<Decl>,
+    pub order: Vec<String>,
+    pub patches: Vec<Patch>,
+    pub changes: Vec<Change>,
+    pub mods: Vec<String>,
+    pub domains: Names<Domain>,
+}
+pub fn topo(items: &[(String, Vec<String>)], prior: &BTreeSet<String>) -> Check<Vec<String>> {
+    let mut seen = prior.clone();
+    let mut order = vec![];
+    while order.len() < items.len() {
+        let (id, _) = items
+            .iter()
+            .find(|(id, after)| !seen.contains(id) && after.iter().all(|k| seen.contains(k)))
+            .ok_or("顺序有环、身份重复或前驱缺失")?;
+        seen.insert(id.clone());
+        order.push(id.clone());
+    }
+    Ok(order)
+}
+fn unique(items: impl IntoIterator<Item = String>) -> bool {
+    let mut seen = BTreeSet::new();
+    items.into_iter().all(|id| seen.insert(id))
+}
+fn permits(cap: &Effects, actual: &Effects) -> bool {
+    (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
+}
+pub fn link(mut artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
+    let base = artifacts.first().ok_or("缺本体制品")?.base.clone();
+    for art in &mut artifacts {
+        if art.base != base {
+            *art = ledger
+                .ok_or("跨版本装载需要身份账")?
+                .translate(art.clone(), &base)?;
+        }
+        if art.format != 1 || art.base != base {
+            return Err("格式或本体版本不符".into());
+        }
+    }
+    if !unique(artifacts.iter().map(|a| a.pkg.clone())) {
+        return Err("模块身份重复".into());
+    }
+    let mods = artifacts.iter().skip(1).map(|a| a.pkg.clone()).collect();
+    let domains = artifacts
+        .iter()
+        .map(|a| (a.pkg.clone(), a.domain.clone()))
+        .collect();
+    let mut decls = Names::new();
+    let mut patches = Names::new();
+    let mut patch_order = vec![];
+    let mut order = vec![];
+    let mut changes = vec![];
+    for art in &artifacts {
+        for decl in &art.decls {
+            let id = key(&decl.id);
+            if decl.id.pkg != art.pkg
+                || decls.insert(id.clone(), decl.clone()).is_some()
+                || !unique(decl.members.iter().map(|m| m.name.clone()))
+                || !unique(decl.api.params.iter().map(|p| p.key.clone()))
+            {
+                return Err(format!("声明身份或成员不合法：{id}"));
+            }
+            order.push(id);
+        }
+        for patch in &art.patches {
+            let id = key(&patch.id);
+            if patch.id.pkg != art.pkg || patches.insert(id.clone(), patch.clone()).is_some() {
+                return Err("补丁身份不合法".into());
+            }
+            patch_order.push((id, patch.after.iter().map(key).collect()));
+        }
+    }
+    if patches.keys().any(|k| decls.contains_key(k)) {
+        return Err("声明与补丁重名".into());
+    }
+    for art in &artifacts {
+        for ext in &art.extensions {
+            let id = key(&ext.target);
+            let decl = decls.get_mut(&id).ok_or("扩展目标不存在")?;
+            if !matches!(
+                decl.kind,
+                Kind::Variant
+                    | Kind::Record
+                    | Kind::Resource
+                    | Kind::Component
+                    | Kind::UniqueRecord
+            ) {
+                return Err("不可扩展的声明".into());
+            }
+            let before = serde_json::to_string(&decl.members).unwrap();
+            for member in &ext.members {
+                if decl.members.iter().any(|m| m.name == member.name) {
+                    return Err("扩展成员重名".into());
+                }
+                if decl.kind == Kind::Variant {
+                    if !decl
+                        .members
+                        .iter()
+                        .any(|m| Some(&m.name) == member.fallback.as_ref() && m.ty == member.ty)
+                    {
+                        return Err("回退变体不兼容".into());
+                    }
+                } else if member.initial.is_none() {
+                    return Err("扩展字段缺默认值".into());
+                }
+                decl.members.push(member.clone());
+                changes.push(Change {
+                    key: Fact::Field(id.clone(), member.name.clone()),
+                    before: "null".into(),
+                    after: serde_json::to_string(member).unwrap(),
+                    patch: art.pkg.clone(),
+                });
+            }
+            changes.push(Change {
+                key: if decl.kind == Kind::Variant {
+                    Fact::Variants(id)
+                } else {
+                    Fact::Layout(id)
+                },
+                before,
+                after: serde_json::to_string(&decl.members).unwrap(),
+                patch: art.pkg.clone(),
+            });
+        }
+    }
+    for art in &artifacts {
+        for import in &art.imports {
+            let id = key(&import.target);
+            let target = decls
+                .get(&id)
+                .ok_or_else(|| format!("引入目标不存在：{id}"))?;
+            if target.kind != import.kind
+                || !permits(&import.allowed, &target.effects)
+                || !import.members.iter().all(|m| {
+                    target
+                        .members
+                        .iter()
+                        .any(|n| m.name == n.name && m.ty == n.ty)
+                })
+            {
+                return Err(format!("引入形状不兼容：{id}"));
+            }
+            if import.anchor.is_none()
+                && (target.api.result != import.api.result
+                    || !import
+                        .api
+                        .params
+                        .iter()
+                        .all(|s| target.api.params.contains(s)))
+            {
+                return Err(format!("引入签名不兼容：{id}"));
+            }
+        }
+        for ext in &art.extensions {
+            if ext.target.pkg != art.pkg
+                && !art.imports.iter().any(|import| import.target == ext.target)
+            {
+                return Err("扩展目标未引入".into());
+            }
+        }
+        for patch in &art.patches {
+            if patch.target.decl.pkg != art.pkg
+                && !art.imports.iter().any(|import| {
+                    import.target == patch.target.decl
+                        && import.anchor.as_deref() == Some(patch.target.key.as_str())
+                })
+            {
+                return Err("补丁锚点未引入".into());
+            }
+        }
+    }
+    let patches = topo(&patch_order, &BTreeSet::new())?
+        .into_iter()
+        .map(|id| patches.remove(&id).unwrap())
+        .collect::<Vec<_>>();
+    for patch in &patches {
+        let id = key(&patch.target.decl);
+        let host = decls.get(&id).ok_or("补丁目标不存在")?;
+        if let Some(body) = &patch.body {
+            let nexts = body
+                .nodes
+                .iter()
+                .filter(|node| matches!(node.op, Op::Next { .. }))
+                .count();
+            if nexts > 0 && patch.advice != Advice::Around {
+                return Err("只有包围通知可以进入下层".into());
+            }
+            if matches!(patch.advice, Advice::Before | Advice::After)
+                && body.nodes.iter().any(|node| matches!(node.op, Op::Ret))
+            {
+                return Err("前后通知不可返回节点结果".into());
+            }
+            if patch.api.params.iter().any(|slot| slot.mode == Mode::Own)
+                && (nexts > 1 || (nexts > 0 && body.nodes.iter().any(|node| node.op == Op::Loop)))
+            {
+                return Err("拥有参数不可重复进入下层".into());
+            }
+        }
+        if patch.target.key == "$entry" {
+            if host.api.params != patch.api.params || host.api.result != patch.api.result {
+                return Err("边界签名不符".into());
+            }
+        } else if !host
+            .body
+            .as_ref()
+            .is_some_and(|b| b.nodes.iter().any(|n| n.key == patch.target.key))
+        {
+            return Err("锚点不存在".into());
+        }
+    }
+    let linked = Linked {
+        decls,
+        order,
+        patches,
+        mods,
+        domains,
+        changes,
+    };
+    Ok(linked)
+}
+impl Linked {
+    pub fn verify_effects(&mut self, artifacts: &[Artifact]) -> Check<()> {
+        let mut graph = Names::new();
+        let mut effects = Names::new();
+        for (id, body) in self
+            .decls
+            .iter()
+            .map(|(id, d)| (id.clone(), d.body.as_ref()))
+            .chain(self.patches.iter().map(|p| (key(&p.id), p.body.as_ref())))
+        {
+            let mut fx = Effects {
+                read: false,
+                write: false,
+                suspend: false,
+            };
+            let mut edges = vec![];
+            {
+                let defaults = self
+                    .decls
+                    .get(&id)
+                    .map(|decl| decl.default_nodes.as_slice())
+                    .unwrap_or(&[]);
+                let nodes = defaults
+                    .iter()
+                    .chain(body.into_iter().flat_map(|tree| &tree.nodes));
+                if !unique(nodes.clone().map(|n| n.key.clone())) {
+                    return Err("节点身份重复".into());
+                }
+                for node in nodes {
+                    let tick = match node.op {
+                        Op::Apply { .. } => Some(Tick::Call),
+                        Op::Next { .. } => Some(Tick::Next),
+                        Op::Loop => Some(Tick::Back),
+                        Op::Start { .. } => Some(Tick::Start),
+                        Op::Spawn => Some(Tick::Spawn),
+                        _ => None,
+                    };
+                    if node.tick != tick {
+                        return Err(format!("{id}/{} 计量事件不符", node.key));
+                    }
+                    match &node.op {
+                        Op::Apply { plan } | Op::Arguments { plan } => {
+                            edges.push(key(&plan.target))
+                        }
+                        Op::Yield => fx.suspend = true,
+                        Op::Store
+                        | Op::Insert
+                        | Op::Spawn
+                        | Op::Destroy
+                        | Op::Install { .. }
+                        | Op::Remove { .. }
+                        | Op::Emit
+                        | Op::Start { .. }
+                        | Op::Schedule { .. } => fx.write = true,
+                        Op::Resource { .. }
+                        | Op::Component { .. }
+                        | Op::Events { .. }
+                        | Op::Inputs
+                        | Op::Query { .. }
+                        | Op::Advance => fx.read = true,
+                        _ => (),
+                    }
+                }
+            }
+            edges.extend(
+                self.patches
+                    .iter()
+                    .filter(|p| key(&p.target.decl) == id)
+                    .map(|p| key(&p.id)),
+            );
+            graph.insert(id.clone(), edges);
+            effects.insert(id, fx);
+        }
+        loop {
+            let prev = effects.clone();
+            for (id, edges) in &graph {
+                let fx = effects.get_mut(id).unwrap();
+                for edge in edges {
+                    let callee = prev
+                        .get(edge)
+                        .ok_or_else(|| format!("调用目标不存在：{edge}"))?;
+                    fx.read |= callee.read;
+                    fx.write |= callee.write;
+                    fx.suspend |= callee.suspend;
+                }
+            }
+            if prev == effects {
+                break;
+            }
+        }
+        for (id, d) in &self.decls {
+            let fx = &effects[id];
+            if (d.nosuspend
+                || matches!(d.kind, Kind::Generator | Kind::Entry)
+                || self.domains[&d.id.pkg] == Domain::View)
+                && fx.suspend
+            {
+                return Err(format!("让出到达不可挂起入口：{id}"));
+            }
+            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write) {
+                return Err(format!("数据阶段有世界效果：{id}"));
+            }
+            if self.domains[&d.id.pkg] != Domain::Sim
+                && (fx.write || (fx.read && self.domains[&d.id.pkg] != Domain::View))
+            {
+                return Err(format!("域不允许效果：{id}"));
+            }
+            if *fx != d.effects {
+                self.changes.push(Change {
+                    key: Fact::Effects(id.clone()),
+                    before: serde_json::to_string(&d.effects).unwrap(),
+                    after: serde_json::to_string(fx).unwrap(),
+                    patch: id.clone(),
+                })
+            }
+        }
+        for art in artifacts {
+            for import in &art.imports {
+                if !permits(&import.allowed, &effects[&key(&import.target)]) {
+                    return Err("织入后超出引入效果".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

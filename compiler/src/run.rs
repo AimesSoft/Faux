@@ -22,6 +22,9 @@ const BUDGET_PER_FRAME: u64 = 200_000_000;
 /// 一次故障的记录。
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub kind: &'static str,
+    pub segment: usize,
+    pub semantic_site: serde_json::Value,
     pub message: String,
     /// 出故障的那条指令属于哪个模块，在哪个文件的哪里。
     pub module: String,
@@ -39,6 +42,7 @@ enum Status {
 }
 
 pub struct Session {
+    segment_index: usize,
     machine: Machine,
     status: Status,
     /// 上一个提交的帧里发出的事件。
@@ -54,20 +58,20 @@ pub struct Session {
 
 impl Session {
     /// 装载：登记内容，算出常量，建立资源。
-    pub fn new(code: Program) -> Result<Session, Record> {
+    pub fn new(code: Program) -> Result<Session, Box<Record>> {
         let code = Rc::new(code);
         let mut machine = Machine::new(code.clone());
         for (id, _, zero) in &code.resources {
             machine.state.world.resources.insert(*id, zero.clone());
         }
         let mut session =
-            Session { machine, status: Status::Ready, events: vec![], published: vec![], log: vec![], output: vec![], overlay: vec![], view_errors: vec![] };
+            Session { machine, segment_index: 0, status: Status::Ready, events: vec![], published: vec![], log: vec![], output: vec![], overlay: vec![], view_errors: vec![] };
         session.machine.budget = BUDGET_PER_FRAME;
-        let load = |session: &mut Session, task: Task, func: usize| -> Result<Value, Record> {
+        let load = |session: &mut Session, task: Task, func: usize| -> Result<Value, Box<Record>> {
             match session.machine.run(task) {
                 Ok(Outcome::Done(value)) => Ok(value),
-                Ok(Outcome::Suspended(_)) => Err(session.record(&Fault { trouble: Trouble::Internal("装载时不能让出".into()), func, pc: 0 })),
-                Err(fault) => Err(session.record(&fault)),
+                Ok(Outcome::Suspended(_)) => Err(Box::new(session.record(&Fault { trouble: Trouble::Internal("装载时不能让出".into()), func, pc: 0, types: vec![] }))),
+                Err(fault) => Err(Box::new(session.record(&fault))),
             }
         };
         // 数据可以按需求常量；装载结束前也求出还未被使用的常量。
@@ -117,7 +121,26 @@ impl Session {
             Trouble::Todo => "走到了还没写的地方".into(),
             Trouble::Internal(message) => format!("内部错误：{message}"),
         };
+        let kind = match fault.trouble {
+            Trouble::DivideByZero => "DivideZero", Trouble::Overflow => "Overflow",
+            Trouble::Missing | Trouble::Nothing => "InvalidLocation", Trouble::Overlap => "Overlap",
+            Trouble::Fuel => "FuelExhausted", Trouble::Abandoned => "Abandoned",
+            Trouble::ConstantCycle => "ConstantCycle", Trouble::Todo => "Todo", Trouble::Internal(_) => "Internal",
+        };
+        let (key, derivation) = &func.sites[fault.pc];
+        let name = func.name.strip_prefix(&format!("{}.", func.module)).unwrap_or(&func.name);
+        let operation = match func.code[fault.pc] {
+            crate::code::Instr::Call { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
+                if matches!(fault.trouble, Trouble::Fuel | Trouble::Abandoned) { 1 } else { 2 },
+            _ => 0,
+        };
+        let decl = derivation.last().map_or_else(|| serde_json::json!({"pkg":func.module,"name":name}), |layer| layer["patch"].clone());
+        let mut path_steps = Vec::new();
+        if !fault.types.is_empty() { path_steps.push(serde_json::json!({"types":fault.types})); }
+        path_steps.extend_from_slice(derivation);
         Record {
+            kind, segment: self.segment_index,
+            semantic_site: serde_json::json!({"decl":decl,"key":key,"path":path_steps,"operation":operation}),
             message,
             is_mod: code.mods.contains(&module),
             module,
@@ -144,10 +167,12 @@ impl Session {
     }
 
     /// 在帧与帧之间调用一个函数，例如开局布置。它算作单独提交的一段。
-    pub fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, Record> {
+    pub fn call(&mut self, name: &str, args: Vec<Value>) -> Result<Value, Box<Record>> {
+        self.segment_index = 0;
         let code = self.machine.code.clone();
         let Some(func) = code.funcs.iter().position(|func| func.name == name) else {
-            return Err(Record {
+            return Err(Box::new(Record {
+                kind: "UnknownFunction", segment: 0, semantic_site: serde_json::Value::Null,
                 message: format!("没有函数 `{name}`"),
                 module: String::new(),
                 file: String::new(),
@@ -156,7 +181,7 @@ impl Session {
                 function: name.into(),
                 frame: self.frame(),
                 is_mod: false,
-            });
+            }));
         };
         let checkpoint = self.machine.state.clone();
         self.machine.fuel = FUEL_PER_FRAME;
@@ -174,7 +199,7 @@ impl Session {
             Err(fault) => {
                 let record = self.record(&fault);
                 self.rollback(checkpoint);
-                Err(record)
+                Err(Box::new(record))
             }
         }
     }
@@ -230,12 +255,14 @@ impl Session {
         let mut queue = std::mem::take(&mut self.machine.state.tasks);
         let mut position = 0;
         let segment = |session: &mut Self, task, events: &mut Vec<(usize, Value)>, queue: &mut Vec<Task>, later: &mut Vec<Task>, position: &mut usize| {
+            session.segment_index = *position;
             session.machine.visible_events = session.published.iter().filter(|(publisher, _)| publisher >= position)
                 .chain(events.iter()).map(|(_, value)| value.clone()).collect();
             let mut emitted = vec![];
             session.segment(task, &mut emitted, queue, later)?;
             events.extend(emitted.into_iter().map(|value| (*position, value)));
             *position += 1;
+            session.segment_index = *position;
             Ok::<_, Fault>(())
         };
 
@@ -304,6 +331,7 @@ impl Session {
             }
             self.machine.events.clear();
             self.machine.started.clear();
+            self.segment_index += 1;
         }
     }
 
@@ -391,7 +419,8 @@ impl Session {
     fn write_record(&self, out: &mut String, record: &Record) {
         let _ = write!(
             out,
-            "{{\"message\":{},\"module\":{},\"file\":{},\"line\":{},\"col\":{},\"function\":{},\"frame\":{},\"isMod\":{}}}",
+            "{{\"kind\":{},\"segment\":{},\"semanticSite\":{},\"message\":{},\"module\":{},\"file\":{},\"line\":{},\"col\":{},\"function\":{},\"frame\":{},\"isMod\":{}}}",
+            quote(record.kind), record.segment, record.semantic_site,
             quote(&record.message),
             quote(&record.module),
             quote(&record.file),
@@ -458,7 +487,8 @@ impl Session {
                 list(out, &mut payload.iter());
                 out.push('}');
             }
-            Value::Tuple(items) | Value::Array(_, items) => list(out, &mut items.iter()),
+            Value::Tuple(items) => list(out, &mut items.iter()),
+            Value::Array(_, items) => list(out, &mut items.iter().map(|(_, item)| item)),
             Value::Optional(_, Some(inner)) => self.write(out, inner),
             Value::Set(items) => list(out, &mut items.iter()),
             Value::Map(_, map) => {
@@ -523,7 +553,7 @@ impl Session {
                 if let Ty::FixedArray(_, length) = ty && items.len() as u64 != *length {
                     return Err(format!("定长数组应有 {length} 项，实际有 {} 项", items.len()));
                 }
-                Value::Array(Tag::default(), items.iter().map(|item| self.decode(inner, item)).collect::<Result<_, _>>()?)
+                Value::Array(Tag::default(), items.iter().map(|item| Ok((Tag::default(), self.decode(inner, item)?))).collect::<Result<_, String>>()?)
             }
             (Ty::Tuple(types), Json::List(items)) if types.len() == items.len() => {
                 Value::Tuple(types.iter().zip(items).map(|(ty, item)| self.decode(ty, item)).collect::<Result<_, _>>()?)

@@ -32,6 +32,7 @@ pub enum Trouble {
 
 #[derive(Clone, Debug)]
 pub struct Fault {
+    pub types: Vec<crate::core::Ty>,
     pub trouble: Trouble,
     pub func: usize,
     pub pc: usize,
@@ -39,6 +40,7 @@ pub struct Fault {
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    types: Vec<(String, crate::core::Ty)>,
     func: usize,
     pc: usize,
     slots: Vec<Value>,
@@ -152,7 +154,7 @@ impl Machine {
         let mut slots = self.spare.pop().unwrap_or_default();
         slots.extend(args);
         slots.resize(self.code.funcs[func].slots as usize, Value::Unit);
-        Frame { func, pc: 0, slots, subs: vec![], dst, metered, constant: None }
+        Frame { func, pc: 0, slots, subs: vec![], dst, metered, constant: None, types: vec![] }
     }
 
     pub fn task(&mut self, func: usize, args: Vec<Value>) -> Task {
@@ -185,7 +187,8 @@ impl Machine {
             Ok(None) => Ok(Outcome::Suspended(Task { frames })),
             Err(trouble) => {
                 let (func, pc) = top.unwrap_or((0, 0));
-                Err(Fault { trouble, func, pc })
+                let types = frames.last().unwrap().types.iter().map(|(_, ty)| ty.clone()).collect();
+                Err(Fault { trouble, func, pc, types })
             }
         }
     }
@@ -248,8 +251,8 @@ impl Machine {
                 (Step::Field(index), Value::Record(_, items) | Value::Variant(_, _, items) | Value::Tuple(items)) => {
                     items.get(*index as usize)
                 }
-                (Step::Index(Value::Int(index), tag), Value::Array(now, items)) if tag.0 == now.0 => {
-                    usize::try_from(*index).ok().and_then(|i| items.get(i))
+                (Step::Index(Value::Int(index), tag, Some(entry)), Value::Array(now, items)) if tag.0 == now.0 => {
+                    usize::try_from(*index).ok().and_then(|index| items.get(index)).filter(|(current, _)| current.0 == entry.0).map(|(_, value)| value)
                 }
                 (Step::Key(key, table, Some(entry)), Value::Map(now, map)) if table.0 == now.0 => {
                     map.get(key).filter(|(current, _)| current.0 == entry.0).map(|(_, value)| value)
@@ -275,7 +278,7 @@ impl Machine {
         for step in path {
             // 先看标记对不对得上，再往里走。
             let current = match (step, &*at) {
-                (Step::Index(_, tag) | Step::Inner(tag), Value::Array(now, _) | Value::Optional(now, _)) => {
+                (Step::Index(_, tag, _) | Step::Inner(tag), Value::Array(now, _) | Value::Optional(now, _)) => {
                     tag.0 == now.0
                 }
                 (Step::Key(_, tag, _), Value::Map(now, _)) => tag.0 == now.0,
@@ -288,8 +291,8 @@ impl Machine {
                 (Step::Field(index), Value::Record(_, items) | Value::Variant(_, _, items) | Value::Tuple(items)) => {
                     items.get_mut(*index as usize)
                 }
-                (Step::Index(Value::Int(index), _), Value::Array(_, items)) => {
-                    usize::try_from(*index).ok().and_then(|i| items.get_mut(i))
+                (Step::Index(Value::Int(index), _, Some(entry)), Value::Array(_, items)) => {
+                    usize::try_from(*index).ok().and_then(|index| items.get_mut(index)).filter(|(current, _)| current.0 == entry.0).map(|(_, value)| value)
                 }
                 (Step::Key(key, _, Some(entry)), Value::Map(_, map)) => {
                     map.get_mut(key).filter(|(current, _)| current.0 == entry.0).map(|(_, value)| value)
@@ -303,11 +306,16 @@ impl Machine {
     }
 
     /// 字段仍是原来的位置，穿过字段后遇到的第一个容器则是新容器。
-    fn renew(value: &mut Value, fresh: Tag) {
-        match value {
-            Value::Array(tag, _) | Value::Optional(tag, _) | Value::Map(tag, _) => *tag = fresh,
-            Value::Record(_, fields) | Value::Variant(_, _, fields) | Value::Tuple(fields) => {
-                for field in fields { Self::renew(field, fresh); }
+    fn renew(old: &Value, value: &mut Value, fresh: Tag) {
+        match (old, value) {
+            (Value::Optional(previous, Some(left)), Value::Optional(tag, Some(right))) => {
+                *tag = *previous;
+                Self::renew(left, right, fresh);
+            }
+            (_, Value::Array(tag, _) | Value::Optional(tag, _) | Value::Map(tag, _)) => *tag = fresh,
+            (Value::Record(_, previous) | Value::Variant(_, _, previous) | Value::Tuple(previous),
+             Value::Record(_, fields) | Value::Variant(_, _, fields) | Value::Tuple(fields)) => {
+                for (left, right) in previous.iter().zip(fields) { Self::renew(left, right, fresh); }
             }
             _ => {}
         }
@@ -315,8 +323,10 @@ impl Machine {
 
     fn store(&mut self, place: &Place, mut value: Value) -> Step_<()> {
         self.state.world.tags += 1;
-        Self::renew(&mut value, Tag(self.state.world.tags));
-        *self.find_mut(&place.root, &place.path)? = value;
+        let fresh = Tag(self.state.world.tags);
+        let previous = self.find_mut(&place.root, &place.path)?;
+        Self::renew(previous, &mut value, fresh);
+        *previous = value;
         Ok(())
     }
 
@@ -402,7 +412,12 @@ impl Machine {
                     let key = self.value(*index)?;
                     let step = match self.find(&place)? {
                         Value::Map(tag, map) => Step::Key(key.clone(), *tag, map.get(&key).map(|(entry, _)| *entry)),
-                        _ => Step::Index(key, self.tag(&place)?),
+                        Value::Array(era, items) => {
+                            let Value::Int(index) = key else { unreachable!() };
+                            let tag = usize::try_from(index).ok().and_then(|index| items.get(index)).map(|(tag, _)| *tag);
+                            Step::Index(key, *era, tag)
+                        }
+                        _ => unreachable!(),
                     };
                     place.path.push(step);
                     self.set(*dst, Value::Place(place));
@@ -445,11 +460,13 @@ impl Machine {
                     let place = self.place(*table)?.clone();
                     self.state.world.tags += 1;
                     let fresh = Tag(self.state.world.tags);
-                    Self::renew(&mut value, fresh);
                     match self.find_mut(&place.root, &place.path)? {
                         Value::Map(_, map) => {
                             match map.entry(key) {
-                                std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().1 = value,
+                                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                                    Self::renew(&entry.get().1, &mut value, fresh);
+                                    entry.get_mut().1 = value;
+                                }
                                 std::collections::btree_map::Entry::Vacant(entry) => { entry.insert((fresh, value)); }
                             }
                         }
@@ -468,6 +485,7 @@ impl Machine {
                     let exists = self.find(self.place(*src)?).is_ok();
                     self.set(*dst, Value::Bool(exists));
                 }
+                Instr::Require(src) => { self.find(self.place(*src)?)?; }
 
                 Instr::Record(dst, id, fields) => {
                     let fields = self.values(fields)?;
@@ -483,7 +501,7 @@ impl Machine {
                 }
                 Instr::Array(dst, items) => {
                     let items = self.values(items)?;
-                    self.set(*dst, Value::Array(Tag::default(), items));
+                    self.set(*dst, Value::Array(Tag::default(), items.into_iter().map(|value| (Tag::default(), value)).collect()));
                 }
                 Instr::Some(dst, src) => {
                     let value = self.value(*src)?;
@@ -564,22 +582,24 @@ impl Machine {
                     self.set(*dst, range);
                 }
 
-                Instr::Jump(to) => self.jump(*to, at)?,
+                Instr::ChargeBack => self.charge()?,
+                Instr::Jump(to) => self.top().pc = *to,
                 Instr::JumpIf(test, to) => {
                     if self.value(*test)? == Value::Bool(true) {
-                        self.jump(*to, at)?;
+                        self.top().pc = *to;
                     }
                 }
                 Instr::JumpUnless(test, to) => {
                     if self.value(*test)? != Value::Bool(true) {
-                        self.jump(*to, at)?;
+                        self.top().pc = *to;
                     }
                 }
-                Instr::Call { func, args, dst } => {
+                Instr::Call { func, args, types, dst } => {
                     self.charge()?;
                     let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
-                    let frame = self.frame(*func, args.into_iter(), *dst, metered);
+                    let mut frame = self.frame(*func, args.into_iter(), *dst, metered);
+                    frame.types = types.iter().map(|(name, ty)| (name.clone(), ty.instance(&self.top().types))).collect();
                     self.stack.push(frame);
                 }
                 Instr::Extern { name, args, dst, result } => {
@@ -626,10 +646,9 @@ impl Machine {
                 }
                 Instr::Disjoint(slots) => {
                     let places: Vec<&Place> = slots.iter().map(|slot| self.place(*slot)).collect::<Step_<_>>()?;
-                    for place in &places { self.find(place)?; }
                     for (index, place) in places.iter().enumerate() {
                         let overlaps = |other: &&Place| {
-                            other.root == place.root && (other.path.starts_with(&place.path) || place.path.starts_with(&other.path))
+                            other.root == place.root && other.path.iter().zip(&place.path).all(|(left, right)| left.agrees(right))
                         };
                         if places[..index].iter().any(overlaps) {
                             return Err(Trouble::Overlap);
@@ -759,15 +778,6 @@ impl Machine {
         slots.iter().map(|slot| self.value(*slot)).collect()
     }
 
-    /// 往回跳要计燃料：循环每转一圈算一次。
-    fn jump(&mut self, to: usize, from: usize) -> Step_<()> {
-        if to <= from {
-            self.charge()?;
-        }
-        self.top().pc = to;
-        Ok(())
-    }
-
     // ---- 遍历 ----
 
     /// 一个组件现在是第几次安装的；没有就是 0，和哪一次都对不上。
@@ -845,13 +855,12 @@ impl Machine {
                 let index = *at;
                 *at += 1;
                 let tag = self.tag(place)?;
-                let item = |key: Value| {
-                    let mut item = place.clone();
-                    item.path.push(Step::Index(key, tag));
-                    Value::Place(item)
-                };
                 match (self.find(place)?, keys) {
-                    (Value::Array(_, items), _) => (index < items.len()).then(|| vec![item(Value::Int(index as i128))]),
+                    (Value::Array(_, items), _) => items.get(index).map(|(entry, _)| {
+                        let mut item = place.clone();
+                        item.path.push(Step::Index(Value::Int(index as i128), tag, Some(*entry)));
+                        vec![Value::Place(item)]
+                    }),
                     (Value::Set(_), Some(keys)) => keys.get(index).map(|key| vec![key.clone()]),
                     (Value::Map(_, map), Some(keys)) => keys.get(index).map(|key| {
                         let mut value = place.clone();
@@ -919,8 +928,8 @@ impl Machine {
             ("std.core.cos_turns", [Value::Fix(turns)]) => Value::Fix(sin_turns(turns.wrapping_add(1 << 30))),
             ("std.core.format", [value, Value::Int(digits)]) => Value::Text(format_value(value, *digits as usize)),
             ("std.core.Array.len", [Value::Array(_, items)]) => Value::Int(items.len() as i128),
-            ("std.core.Array.first", [Value::Array(_, items)]) => Value::Optional(Tag::default(), items.first().cloned().map(Box::new)),
-            ("std.core.Array.contains", [Value::Array(_, items), item]) => Value::Bool(items.contains(item)),
+            ("std.core.Array.first", [Value::Array(_, items)]) => Value::Optional(Tag::default(), items.first().map(|(_, value)| Box::new(value.clone()))),
+            ("std.core.Array.contains", [Value::Array(_, items), item]) => Value::Bool(items.iter().any(|(_, value)| value == item)),
             ("std.core.Map.has" | "std.core.OrderedMap.has", [Value::Map(_, map), key]) => Value::Bool(map.contains_key(key)),
             ("std.core.Map.len" | "std.core.OrderedMap.len", [Value::Map(_, map)]) => Value::Int(map.len() as i128),
             ("std.core.Set.has", [Value::Set(set), item]) => Value::Bool(set.contains(item)),
@@ -929,7 +938,7 @@ impl Machine {
                 | "std.core.Set.insert" | "std.core.Set.remove", _) => {
                 let Value::Place(place) = &args[0] else { unreachable!() };
                 match (name, self.find_mut(&place.root, &place.path)?, values.get(1)) {
-                    ("std.core.Array.pop", Value::Array(_, items), None) => Value::Optional(Tag::default(), items.pop().map(Box::new)),
+                    ("std.core.Array.pop", Value::Array(_, items), None) => Value::Optional(Tag::default(), items.pop().map(|(_, value)| Box::new(value))),
                     ("std.core.Array.clear", Value::Array(_, items), None) => { items.clear(); Value::Unit }
                     (_, Value::Map(_, map), Some(key)) => Value::Optional(Tag::default(), map.remove(key).map(|(_, value)| Box::new(value))),
                     ("std.core.Set.insert", Value::Set(set), Some(item)) => Value::Bool(set.insert(item.clone())),
@@ -939,8 +948,10 @@ impl Machine {
             }
             ("std.core.Array.push", [_, item]) => {
                 let Value::Place(place) = &args[0] else { return Err(Trouble::Internal("这里应当是位置".into())) };
+                self.state.world.tags += 1;
+                let fresh = Tag(self.state.world.tags);
                 match self.find_mut(&place.root, &place.path)? {
-                    Value::Array(_, items) => items.push(item.clone()),
+                    Value::Array(_, items) => items.push((fresh, item.clone())),
                     _ => return Err(Trouble::Internal("这里应当是数组".into())),
                 }
                 Value::Unit

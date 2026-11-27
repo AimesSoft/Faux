@@ -49,11 +49,11 @@ fn whole_store_invalidates_nested_member() {
 }
 
 #[test]
-fn stale_argument_precedes_overlap() {
+fn overlap_gate_does_not_read_the_stale_argument() {
     let mut session = load("fn take(a:inout i32,b:inout i32,c:inout i32) {}\nfn f() { var xs = [0]; alias p = xs[0]; xs = [0]; let i = 0; take(&xs[0], &xs[i], &p) }", &[]);
-    assert!(session.call("t.f", vec![]).unwrap_err().message.contains("位置不存在"));
+    assert_eq!(session.call("t.f", vec![]).unwrap_err().kind, "Overlap");
     let mut session = load("fn take(a:inout i32,b:inout i32,c:ref i32) {}\nfn f() { var xs = [0]; alias p = xs[0]; xs = [0]; let i = 0; take(&xs[0], &xs[i], &p) }", &[]);
-    assert!(session.call("t.f", vec![]).unwrap_err().message.contains("位置不存在"));
+    assert_eq!(session.call("t.f", vec![]).unwrap_err().kind, "Overlap");
 }
 
 #[test]
