@@ -1,0 +1,28 @@
+typedef __INT32_TYPE__ i32;
+enum { ABANDON=4, FUEL };
+enum { ARITHMETIC_CODES };
+typedef struct { u32 opcode, dst, left, right; u64 imm; } Instruction;
+typedef struct {
+    const Instruction *code;
+    u64 *live;
+    u64 budget, fuel, steps, copied;
+    u32 pc, metered;
+} Context;
+
+#define CC __attribute__((preserve_none))
+#define ARGS Context *ctx, const Instruction *ins, u64 *frame, u64 budget, u64 fuel
+typedef unsigned CC Handler(ARGS);
+static Handler h_host;
+DECLARATIONS
+static Handler *const handlers[]={TABLE};
+#define ENTER() const Instruction *next=ins+1; ++ctx->steps
+#define EXIT(why) do {ctx->pc=(u32)(ins-ctx->code); ctx->budget=budget; ctx->fuel=fuel; return (why);} while(0)
+#define DISPATCH() __attribute__((musttail)) return handlers[next->opcode](ctx,next,frame,budget,fuel)
+#define STORE(value) do {frame[ins->dst]=(u64)(value); ctx->live[ins->dst/64]|=(u64)1<<(ins->dst%64);} while(0)
+#define CHARGE() do {if(!budget) EXIT(ABANDON); --budget; if(ctx->metered){if(!fuel) EXIT(FUEL); --fuel;}} while(0)
+static CC unsigned h_host(ARGS) { EXIT(HOST); }
+HANDLERS
+unsigned faux_vm_portable_enter(Context *ctx, u64 *frame) {
+    const Instruction *ins=ctx->code+ctx->pc;
+    return handlers[ins->opcode](ctx,ins,frame,ctx->budget,ctx->fuel);
+}

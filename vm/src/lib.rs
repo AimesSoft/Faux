@@ -1,7 +1,13 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 mod code;
 mod machine;
 mod runtime;
 mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
-pub use machine::{Failure, Run, Session, Simulation};
+pub use machine::{
+    Failure, MixedArgument, MixedCall, MixedContinuation, MixedEffect, MixedEntry, MixedFrame,
+    MixedLaunch, MixedNative, MixedNativeContext, MixedNativeOutcome, MixedNativeResult,
+    MixedNativeResume, MixedOutcome, MixedQuery, MixedSession, MixedVmContinuation, MixedVmOutcome, MixedWorld,
+    Run, Session, Simulation,
+};
+pub use runtime::World;

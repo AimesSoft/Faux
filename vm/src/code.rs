@@ -4,8 +4,57 @@ use faux_exec::{
     number::NumericOp,
 };
 use serde::{Deserialize, Serialize};
+use std::rc::Rc;
 
 pub(crate) type Reg = usize;
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Register {
+    Word(usize, WordLayout),
+    Side(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum WordLayout {
+    Int,
+    Bool,
+    BoolObject,
+    Signed32,
+    Signed,
+    Unsigned,
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RegisterLayout {
+    pub entries: Vec<Register>,
+    pub words: usize,
+    pub sides: usize,
+}
+impl RegisterLayout {
+    fn new(slots: &[(&String, &Ty)], cfg: &Config) -> Self {
+        use faux_exec::{abi::Layout, number::Number};
+        let (mut words, mut sides) = (0, 0);
+        let entries = slots.iter().map(|(_, ty)| {
+            let word = match ty {
+                Ty::Value(key) => match &cfg.layouts[key] {
+                    Layout::I32 if key == "i32" => Some(WordLayout::Int),
+                    Layout::I32 => Some(WordLayout::Signed32),
+                    Layout::Bool if key == "bool" => Some(WordLayout::Bool),
+                    Layout::Bool => Some(WordLayout::BoolObject),
+                    Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => Some(WordLayout::Signed),
+                    Layout::Entity | Layout::Snapshot | Layout::Number(_) => Some(WordLayout::Unsigned),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(word) = word {
+                words += 1;
+                Register::Word(words - 1, word)
+            } else {
+                sides += 1;
+                Register::Side(sides - 1)
+            }
+        }).collect();
+        Self { entries, words, sides }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Project {
     Identity,
@@ -121,6 +170,7 @@ pub(crate) struct Function {
     pub params: usize,
     pub names: Vec<String>,
     pub types: Vec<Ty>,
+    pub registers: Rc<RegisterLayout>,
     pub sites: Vec<Site>,
     pub labels: Vec<String>,
     pub ops: Vec<Ins>,
@@ -131,6 +181,9 @@ pub(crate) struct Function {
 pub struct Code {
     #[serde(skip)]
     pub(crate) leaf_cache: bool,
+    #[cfg(feature = "portable")]
+    #[serde(skip)]
+    pub(crate) portable_enabled: bool,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) root: usize,
@@ -138,6 +191,11 @@ pub struct Code {
     pub(crate) version: u32,
 }
 impl Code {
+    /// 关闭生成式标量引擎，让同一份执行形走 Rust 快路径。
+    #[cfg(feature = "portable")]
+    pub fn disable_portable(&mut self) {
+        self.portable_enabled = false;
+    }
     /// 仅影响随后创建的驱动；缓存不随字节码或续体传递。
     pub fn set_leaf_cache(&mut self, enabled: bool) {
         self.leaf_cache = enabled;
@@ -575,8 +633,11 @@ pub fn verify_text(source: &str, bytes: &[u8]) -> Result<Code, String> {
     verify_image(compile_text(source)?, bytes)
 }
 fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
-    let image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
+    let mut image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
     code.check_stream(&image)?;
+    image.leaf_cache = code.leaf_cache;
+    #[cfg(feature = "portable")]
+    { image.portable_enabled = code.portable_enabled; }
     if code != image {
         return Err("字节码与本会话执行形不符".into());
     }
@@ -612,6 +673,7 @@ pub fn compile(source: &Program) -> Result<Code, String> {
             owner: header.owner.clone(),
             names: slots.iter().map(|(key, _)| (*key).clone()).collect(),
             types: slots.iter().map(|(_, ty)| (*ty).clone()).collect(),
+            registers: Rc::new(RegisterLayout::new(&slots, &source.config)),
             params: params.len(),
             sites: vec![],
             labels: vec![],
@@ -846,11 +908,13 @@ pub fn compile(source: &Program) -> Result<Code, String> {
     }
     Ok(Code {
         leaf_cache: false,
+        #[cfg(feature = "portable")]
+        portable_enabled: true,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),
         funcs,
-        version: 4,
+        version: 6,
     })
 }
 pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {

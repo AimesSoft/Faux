@@ -241,6 +241,12 @@ pub struct World {
     pub(crate) witnesses: u64,
 }
 impl World {
+    pub(crate) fn native_read(&self) -> &rt::Fast { &self.data }
+    pub(crate) fn native_data(&mut self) -> &mut rt::Fast { &mut self.data }
+
+    pub(crate) fn native_shape(&self, cfg: &Config, layout: &str) -> Rc<rt::AbiShape> {
+        self.symbols.shape(cfg, layout).compile()
+    }
     pub(crate) fn column_order(&self) -> bool {
         !self.ordered
     }

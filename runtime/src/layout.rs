@@ -30,7 +30,7 @@ pub enum Scalar {
     Entity,
     Registry,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AbiShape {
     pub cells: usize,
     pub plan: Plan,
@@ -45,7 +45,7 @@ impl AbiShape {
         }
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Plan {
     Unit,
     Word,

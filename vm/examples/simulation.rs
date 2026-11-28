@@ -12,12 +12,25 @@ fn main() -> Result<(), String> {
         .parse()
         .map_err(|_| "帧数不合法")?;
     let mut systems: Vec<_> = args.collect();
-    let scripted = systems.last().is_some_and(|flag| flag == "--script");
-    if scripted {
+    let (mut scripted, mut rust) = (false, false);
+    while let Some(flag) = systems.last() {
+        match flag.as_str() {
+            "--script" => scripted = true,
+            "--rust" => rust = true,
+            _ => break,
+        }
         systems.pop();
     }
     let (source, inputs, warmup) = support::load(&path, frames, scripted)?;
     let code = faux_vm::compile(&source)?;
+    #[cfg(feature = "portable")]
+    let code = {
+        let mut code = code;
+        if rust { code.disable_portable(); }
+        code
+    };
+    #[cfg(not(feature = "portable"))]
+    let _ = rust;
     let meter = || FrameMeter {
         budget: source.config.budget,
         fuel: source.config.fuel,
@@ -116,6 +129,7 @@ fn main() -> Result<(), String> {
         samples.get(samples.len() / 2),
         reference_samples.get(reference_samples.len() / 2)
     );
+    println!("生成段（进入次数、操作数）{:?}", vm.portable_stats());
     if !samples.is_empty() {
         println!("稳态 {} 帧；快版均值 {:.6} ms，exec 均值 {:.6} ms", samples.len(),
             samples.iter().sum::<f64>() / samples.len() as f64,

@@ -113,7 +113,7 @@ pub(super) struct Engine {
     pub(super) locations: Vec<Vec<Option<Rc<FieldLocation>>>>,
     pub(super) flat_leaves: Vec<Option<flat_leaf::Leaf>>,
     pub(super) leaf_words: [i64;128],
-    pub(super) field_reads: Vec<Vec<Option<(Reg, FieldWord, Option<(u32, faux_runtime::FieldSpan)>)>>>,
+    pub(super) field_reads: Vec<Vec<Option<(Reg, Option<(u32, faux_runtime::FieldSpan)>)>>>,
     pub(super) field_stores: Vec<Vec<Option<(Reg, u32, faux_runtime::FieldSpan)>>>,
     pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
     pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
@@ -134,8 +134,6 @@ pub(super) struct Engine {
     offsets: Vec<Option<usize>>,
     leaves: Vec<Option<LeafPlan>>,
 }
-#[derive(Clone, Copy)]
-pub(super) enum FieldWord { Cell, Signed, Unsigned, Bool, Signed32 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Entry { Ordinary, Spawn, Column, Words }
 pub(super) struct FieldLocation {
@@ -156,11 +154,11 @@ pub(super) struct Memo {
     pub budget: u64,
     pub value: Slot,
 }
-pub(super) fn memo_key(regs: &[Slot], args: &[(Reg, Reg)]) -> Option<([u64; 4], usize)> {
+pub(super) fn memo_key(regs: &Registers, args: &[(Reg, Reg)]) -> Option<([u64; 4], usize)> {
     let mut key = [0; 4];
     let mut hash = 0u64;
     for &(arg, src) in args {
-        let words = match &regs[src] {
+        let words = match &*regs.get(src) {
             Slot::Cell(word) | Slot::Pair(word, _) => [*word, 0],
             Slot::WidePair(words, _) => [words[0] as u64, words[1] as u64],
             _ => return None,
@@ -802,19 +800,9 @@ impl Engine {
             leaves,
         };
         engine.field_reads = code.funcs.iter().enumerate().map(|(index,func)| (0..func.ops.len()).map(|pc| {
-            use faux_exec::number::Number;
             let [Ins::Field(place,parent,_),Ins::Read(dst,src),..] = &func.ops[pc..] else {return None};
             if src != place || engine.frame_locals[index][*parent] || func.direct[pc].is_some() || !unused(func,pc+2,*place) {return None;}
-            let Ty::Value(id) = &func.types[*dst] else {return None};
-            let kind = match &code.cfg.layouts[id] {
-                Layout::I32 if id=="i32" => FieldWord::Cell,
-                Layout::Bool if id=="bool" => FieldWord::Cell,
-                Layout::I32 => FieldWord::Signed32,
-                Layout::Bool => FieldWord::Bool,
-                Layout::I64 | Layout::Number(Number::Integer{signed:true,..}|Number::Fix) => FieldWord::Signed,
-                Layout::Number(_) | Layout::Entity | Layout::Snapshot => FieldWord::Unsigned,
-                _ => return None,
-            };
+            let Register::Word(..) = func.registers.entries[*dst] else { return None };
             let field = engine.symbols[index][pc];
             let span = if let Ty::Inout(layout) | Ty::ReadOnly(layout) = &func.types[*parent] {
                 code.cfg.components.iter().find(|(_, ty)| *ty == layout).and_then(|(key, _)| {
@@ -822,14 +810,13 @@ impl Engine {
                     world.link_field_span(component, field).map(|span| (component, span))
                 })
             } else { None };
-            Some((*dst,kind,span))
+            Some((*dst,span))
         }).collect()).collect();
         engine.field_stores = code.funcs.iter().enumerate().map(|(index, func)| (0..func.ops.len()).map(|pc| {
             let [Ins::Field(place,parent,_),Ins::Write(target,value),..] = &func.ops[pc..] else {return None};
             if place != target || place == parent || func.direct[pc].is_some() || engine.frame_locals[index][*parent] || !unused(func,pc+2,*place) {return None}
             let (Ty::Inout(layout)|Ty::ReadOnly(layout)) = &func.types[*parent] else {return None};
-            let Ty::Value(id) = &func.types[*value] else {return None};
-            if !matches!(code.cfg.layouts[id],Layout::Bool|Layout::I32|Layout::I64|Layout::Number(_)|Layout::Entity|Layout::Snapshot) {return None}
+            let Register::Word(..) = func.registers.entries[*value] else { return None };
             let (key,_)=code.cfg.components.iter().find(|(_,ty)|*ty==layout)?;
             let component=world.id(key);
             Some((*value,component,world.link_field_span(component,engine.symbols[index][pc])?))
@@ -915,8 +902,8 @@ impl Engine {
         }
         self.offsets.clear();
         self.offsets.resize(len, None);
-        for (reg, slot) in frame.regs.iter().enumerate() {
-            match slot {
+        for reg in 0..len {
+            match &*frame.regs.get(reg) {
                 Slot::Cell(num) => {
                     self.words[reg] = *num;
                     *copied += 8
@@ -977,7 +964,7 @@ impl Engine {
                         map = Some((
                             root,
                             world
-                                .map_snapshot(frame.regs[root].place())
+                                .map_snapshot(frame.regs.side(root).place())
                                 .map_err(|kind| fail!(kind, 0, 0))?,
                         ))
                     }
@@ -1002,7 +989,7 @@ impl Engine {
                         let scaled = checked!(div.remainder(first).checked_mul(scale), 2);
                         let key = checked!(scaled.checked_add(shift), 3);
                         if table.is_none() {
-                            table = Some(world.map_snapshot(frame.regs[root].place()).map_err(|kind| fail!(kind, 4, 0))?);
+                            table = Some(world.map_snapshot(frame.regs.side(root).place()).map_err(|kind| fail!(kind, 4, 0))?);
                         }
                         let value = table.as_ref().unwrap().map_word(key).map_err(|_| fail!(Fault::InvalidLocation, 4, 0))?;
                         sum = checked!(sum.checked_add(value as i32), 6);
@@ -1030,7 +1017,7 @@ impl Engine {
                         let scaled = checked!(current.checked_mul(scale), 0);
                         let entry = checked!(scaled.checked_add(shift), 1);
                         let payload = checked!(start.checked_add(current), 2);
-                        world.put_word(frame.regs[root].place(), entry, payload as u64)
+                        world.put_word(frame.regs.side(root).place(), entry, payload as u64)
                             .map_err(|kind| fail!(kind, 3, 0))?;
                         current = checked!(current.checked_add(stride), 4);
                         charge!(5, 0);
@@ -1047,7 +1034,7 @@ impl Engine {
                 W::MapPut(root, key, src) => {
                     map = None;
                     world
-                        .put_word(frame.regs[root].place(), word!(key) as i32, word!(src))
+                        .put_word(frame.regs.side(root).place(), word!(key) as i32, word!(src))
                         .map_err(|kind| fail!(kind, 0, 0))?;
                     pc += 1
                 }
@@ -1450,12 +1437,12 @@ impl Engine {
                 }
             }
         }
-        for (reg, slot) in frame.regs.iter_mut().enumerate() {
+        for reg in 0..len {
             if let Some(block) = self.offsets[reg] {
-                *slot = Slot::Offset(block, self.words[reg] as usize)
+                frame.regs.set(reg, Slot::Offset(block, self.words[reg] as usize))
             } else if matches!(&code.funcs[func].types[reg],Ty::Value(id) if id=="bool" || id=="i32" || id=="Q32.32")
             {
-                *slot = Slot::Cell(self.words[reg]);
+                frame.regs.set(reg, Slot::Cell(self.words[reg]));
                 *copied += 8
             }
         }

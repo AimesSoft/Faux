@@ -1055,6 +1055,22 @@ impl<S: Storage> World<S> {
     }
 }
 impl Fast {
+    /// 检查逻辑位置的声明布局，不提前查活性或动态见证；见证故障归实际访存位点。
+    pub fn check_place_shape(&self, place: &Place, expected: &AbiShape) -> Result<()> {
+        let columns = self.columns.get(&place.root.address().0).ok_or(InvalidLocation)?;
+        let mut shape = columns.merged.as_ref();
+        for (step, _) in &place.path {
+            while let Plan::Large(inner) = &shape.plan { shape = inner; }
+            shape = match (&shape.plan, step) {
+                (Plan::Fields(fields), Step::Field(id)) => &fields.get(id).ok_or(InvalidLocation)?.1,
+                (Plan::Arms(arms), Step::Case(id)) => arms.get(id).ok_or(InvalidLocation)?,
+                (Plan::Array(item), Step::Index(_)) | (Plan::Map(item, _), Step::Key(_)) => item,
+                _ => return Err(InvalidLocation),
+            };
+        }
+        if shape == expected { Ok(()) } else { Err(InvalidLocation) }
+    }
+
     /// 校验全部动态见证，不构造快照、不复制格子。
     pub fn check_place(&self, place: &Place) -> Result<()> {
         let (side,path) = self.route(place);
@@ -1089,6 +1105,9 @@ impl Fast {
         self.load_place_word(place)?;
         self.edit(place,&Edit::Write(Value::Word(word))).map(|_| ())
     }
+    /// 装载时把固定路径解析成物理列和格区间。调用者保留句柄和带见证的根，
+    /// 每次访问再借用格区间；不能缓存列或页的地址。此句柄不是可供生成代码
+    /// 解引用的 C ABI，不能据此依赖 Rust 页目录的内存布局。
     pub fn link_field_span(&self, component: Id, path: &[Id]) -> Result<FieldSpan> {
         let cols = self.columns.get(&Kind::Component(component)).ok_or(InvalidLocation)?;
         let (side, layout, rest) = match path.split_first() {

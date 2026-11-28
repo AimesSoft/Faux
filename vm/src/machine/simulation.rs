@@ -31,6 +31,10 @@ impl Code {
 }
 
 impl Simulation<'_> {
+    /// 返回生成式核心的累计进入次数和所执行的操作数。
+    pub fn portable_stats(&self) -> (u64, u64) {
+        (self.driver.portable_entries, self.driver.portable_steps)
+    }
     /// 返回探测数、实际复用数和已分配的桶数组字节数。
     pub fn leaf_cache_stats(&self) -> (u64, u64, usize) {
         let hot = &self.driver.hot;

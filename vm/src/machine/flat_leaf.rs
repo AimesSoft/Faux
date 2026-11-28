@@ -1,6 +1,7 @@
 //! 无副作用直线区域的按布局格窗口。局部取址只消去静态固定字段，常量只从
 //! 全制品证明不变的资源取得。预算不足或算术不成功时，不提交结果或账本，
 //! 由原指令在正确的位点和计费次序执行。条目不存调用结果。
+use super::Registers;
 use super::*;
 use faux_exec::number::{Number, NumericOp, Overflow};
 
@@ -209,9 +210,9 @@ impl Leaf {
         }
         None
     }
-    pub fn run(&self, words: &mut [i64; 128], regs: &[Slot], args: &[(Reg, Reg)]) -> Option<Slot> {
+    pub fn run(&self, words: &mut [i64; 128], regs: &Registers, args: &[(Reg, Reg)]) -> Option<Slot> {
         for &(arg, src) in args {
-            match (&self.args[arg], &regs[src]) {
+            match (&self.args[arg], &*regs.get(src)) {
                 ((Cells::Pair(left, right), Kind::Narrow(_)), Slot::Pair(bits, _)) => {
                     words[*left] = *bits as i32 as i64;
                     words[*right] = (*bits >> 32) as i32 as i64;

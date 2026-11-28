@@ -9,12 +9,13 @@ fn main() -> Result<(), String> {
     let root = args.next().ok_or("缺开局入口")?;
     let frames: usize = args.next().ok_or("缺帧数")?.parse().map_err(|_| "帧数不合法")?;
     let mut systems: Vec<_> = args.collect();
-    let (mut reference, mut scripted, mut cache) = (false, false, false);
+    let (mut reference, mut scripted, mut cache, mut rust) = (false, false, false, false);
     while let Some(flag) = systems.last() {
         match flag.as_str() {
             "--exec" => reference = true,
             "--script" => scripted = true,
             "--leaf-cache" => cache = true,
+            "--rust" => rust = true,
             _ => break,
         }
         systems.pop();
@@ -29,6 +30,10 @@ fn main() -> Result<(), String> {
         return measure(inputs, warmup, |input| session.step(&systems, input, meter())?.map(|_| ()).map_err(|error| format!("帧故障：{error:?}")));
     }
     let mut code = faux_vm::compile(&source)?;
+    if rust {
+        #[cfg(feature = "portable")]
+        code.disable_portable();
+    }
     if cache {
         code.set_leaf_cache(true);
     }
@@ -39,6 +44,7 @@ fn main() -> Result<(), String> {
     measure(inputs, warmup, |input| vm.step::<true>(&systems, input, meter())?.map(|_| ()).map_err(|error| format!("帧故障：{error:?}")))?;
     println!("实体 {}", vm.entities().len());
     println!("叶缓存（探测、命中、桶字节）{:?}", vm.leaf_cache_stats());
+    println!("生成段（进入次数、操作数）{:?}", vm.portable_stats());
     Ok(())
 }
 

@@ -10,6 +10,10 @@ use faux_runtime::{Place, Root, Step as Projection};
 use serde_json::{Value, json};
 mod hot;
 mod flat_leaf;
+mod mixed;
+#[cfg(feature = "portable")]
+mod portable;
+pub use mixed::*;
 mod numeric;
 mod simulation;
 pub use simulation::Simulation;
@@ -93,12 +97,6 @@ impl Slot {
             _ => None,
         }
     }
-    fn integer(&self) -> i32 {
-        let Self::Cell(bits) = self else {
-            unreachable!()
-        };
-        *bits as i32
-    }
     fn value(&self, ty: &Ty) -> Value {
         match self {
             Self::Pair(bits, keys) => json!({&keys[0]: *bits as i32, &keys[1]: (*bits >> 32) as i32}),
@@ -129,6 +127,7 @@ struct Frame {
     window: Option<Rc<Vec<Slot>>>,
     regs: Registers,
     blocks: Vec<Vec<u64>>,
+    native: Option<mixed::NativeState>,
 }
 impl Frame {
     fn new(
@@ -141,8 +140,7 @@ impl Frame {
         window: Vec<Slot>,
     ) -> Self {
         let original = code.funcs[func].lower.is_some().then(|| Rc::new(window.clone()));
-        let mut regs = window;
-        regs.resize(code.funcs[func].types.len(), Slot::Empty);
+        let regs = Registers::new(&code.funcs[func], window, Banks::default());
         Self {
             func,
             pc: 0,
@@ -151,11 +149,9 @@ impl Frame {
             result,
             layer,
             window: original,
-            regs: Registers {
-                storage: RegisterStorage::Active(regs),
-                copied: 0,
-            },
+            regs,
             blocks: vec![],
+            native: None,
         }
     }
 }
@@ -209,7 +205,8 @@ impl Stack {
             self.frames.push(Frame {
                 func: frame.func, pc: frame.pc, activation: frame.activation, owner: frame.owner,
                 result: frame.result, layer: frame.layer, window: frame.window.clone(),
-                blocks: frame.blocks.clone(), regs: Registers { storage: RegisterStorage::Borrowed(source), copied: frame.regs.copied },
+                blocks: frame.blocks.clone(), regs: Registers { layout: frame.regs.layout.clone(), storage: RegisterStorage::Borrowed(source), copied: frame.regs.copied },
+                native: frame.native.clone(),
             });
             if top.len == 0 {
                 self.head = top.chunk.parent.clone()
@@ -232,33 +229,159 @@ impl Stack {
             .join("/")
     }
 }
-enum RegisterStorage { Active(Vec<Slot>), Borrowed(Frozen) }
-struct Registers {
-    storage: RegisterStorage,
-    copied: u64,
+#[derive(Clone, Default)]
+struct Banks {
+    words: Vec<u64>,
+    live: Vec<u64>,
+    side: Vec<Slot>,
 }
-impl std::ops::Deref for Registers {
-    type Target = Vec<Slot>;
-    fn deref(&self) -> &Self::Target {
-        match &self.storage {
-            RegisterStorage::Active(slots) => slots,
-            RegisterStorage::Borrowed(source) => &source.chunk.frames[source.len - 1].regs,
+impl WordLayout {
+    fn decode(self, bits: u64) -> Slot {
+        match self {
+            Self::Int | Self::Bool => Slot::Cell(bits),
+            Self::BoolObject => Slot::Object(Value::from(bits != 0)),
+            Self::Signed32 => Slot::Object(Value::from(bits as i32)),
+            Self::Signed => Slot::Object(Value::from(bits as i64)),
+            Self::Unsigned => Slot::Object(Value::from(bits)),
+        }
+    }
+
+    fn encode(self, value: Value) -> u64 {
+        match self {
+            Self::Bool | Self::BoolObject => value.as_bool().unwrap() as u64,
+            Self::Int | Self::Signed32 | Self::Signed => value.as_i64().unwrap() as u64,
+            Self::Unsigned => value.as_u64().unwrap(),
         }
     }
 }
-impl std::ops::DerefMut for Registers {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        if let RegisterStorage::Borrowed(_) = self.storage { self.detach(); }
-        let RegisterStorage::Active(slots) = &mut self.storage else { unreachable!() };
-        slots
+impl Banks {
+    #[inline]
+    fn write_word(&mut self, index: usize, bits: u64) {
+        self.words[index] = bits;
+        self.live[index / 64] |= 1 << (index % 64);
     }
 }
+enum RegisterStorage { Active(Banks), Borrowed(Frozen) }
+struct Registers {
+    layout: Rc<RegisterLayout>,
+    storage: RegisterStorage,
+    copied: u64,
+}
 impl Registers {
+    fn new(func: &Function, args: Vec<Slot>, banks: Banks) -> Self {
+        let mut regs = Self { layout: func.registers.clone(), storage: RegisterStorage::Active(banks), copied: 0 };
+        regs.reset(func);
+        for (reg, value) in args.into_iter().enumerate() { regs.set(reg, value); }
+        regs
+    }
+    fn reset(&mut self, func: &Function) {
+        self.layout = func.registers.clone();
+        let banks = self.active();
+        banks.words.resize(func.registers.words, 0);
+        banks.live.clear();
+        banks.live.resize(func.registers.words.div_ceil(64), 0);
+        banks.side.clear();
+        banks.side.resize(func.registers.sides, Slot::Empty);
+        self.copied = 0;
+    }
+    #[inline]
+    fn banks(&self) -> &Banks {
+        match &self.storage {
+            RegisterStorage::Active(banks) => banks,
+            RegisterStorage::Borrowed(source) => source.chunk.frames[source.len - 1].regs.banks(),
+        }
+    }
+    #[inline]
+    fn active(&mut self) -> &mut Banks {
+        if let RegisterStorage::Borrowed(_) = self.storage { self.detach(); }
+        let RegisterStorage::Active(banks) = &mut self.storage else { unreachable!() };
+        banks
+    }
+    fn len(&self) -> usize { self.layout.entries.len() }
+    #[inline]
+    fn get(&self, reg: Reg) -> std::borrow::Cow<'_, Slot> {
+        let banks = self.banks();
+        match self.layout.entries[reg] {
+            Register::Word(index, layout) => std::borrow::Cow::Owned(if banks.live[index / 64] & (1 << (index % 64)) != 0 {
+                layout.decode(banks.words[index])
+            } else { Slot::Empty }),
+            Register::Side(index) => std::borrow::Cow::Borrowed(&banks.side[index]),
+        }
+    }
+    #[inline]
+    fn side(&self, reg: Reg) -> &Slot {
+        let Register::Side(index) = self.layout.entries[reg] else { unreachable!() };
+        &self.banks().side[index]
+    }
+    #[inline]
+    fn side_mut(&mut self, reg: Reg) -> &mut Slot {
+        let Register::Side(index) = self.layout.entries[reg] else { unreachable!() };
+        &mut self.active().side[index]
+    }
+    #[inline]
+    fn borrowed(&self, reg: Reg) -> Option<&Value> {
+        match self.layout.entries[reg] {
+            Register::Word(..) => None,
+            Register::Side(index) => self.banks().side[index].borrowed(),
+        }
+    }
+    #[inline]
+    fn word(&self, reg: Reg) -> u64 {
+        match self.layout.entries[reg] {
+            Register::Word(index, _) => {
+                let banks = self.banks();
+                debug_assert!(banks.live[index / 64] & (1 << (index % 64)) != 0);
+                banks.words[index]
+            }
+            Register::Side(_) => unreachable!(),
+        }
+    }
+    #[inline]
+    fn integer(&self, reg: Reg) -> i32 {
+        self.word(reg) as i32
+    }
+    #[inline]
+    fn set_word(&mut self, reg: Reg, bits: u64) {
+        let Register::Word(index, _) = self.layout.entries[reg] else { unreachable!() };
+        self.active().write_word(index, bits);
+    }
+    #[inline]
+    fn is_word(&self, reg: Reg) -> bool {
+        matches!(self.layout.entries[reg], Register::Word(..))
+    }
+    #[inline]
+    fn set(&mut self, reg: Reg, value: Slot) {
+        match self.layout.entries[reg] {
+            Register::Word(index, layout) => {
+                let banks = self.active();
+                let bit = 1 << (index % 64);
+                let bits = match value {
+                    Slot::Cell(word) => word,
+                    Slot::Object(value) => layout.encode(value),
+                    Slot::Empty => { banks.live[index / 64] &= !bit; return; }
+                    _ => unreachable!(),
+                };
+                banks.write_word(index, bits);
+            }
+            Register::Side(index) => self.active().side[index] = value,
+        }
+    }
+    fn take(&mut self, reg: Reg) -> Slot {
+        match self.layout.entries[reg] {
+            Register::Word(..) => {
+                let value = self.get(reg).into_owned();
+                self.set(reg, Slot::Empty);
+                value
+            }
+            Register::Side(_) => std::mem::replace(self.side_mut(reg), Slot::Empty),
+        }
+    }
     #[cold]
     fn detach(&mut self) {
-        let slots = self.to_vec();
-        self.copied += slots.iter().map(Slot::bytes).sum::<u64>();
-        self.storage = RegisterStorage::Active(slots);
+        let banks = self.banks().clone();
+        self.copied += banks.live.iter().map(|bits| u64::from(bits.count_ones()) * 8).sum::<u64>()
+            + banks.side.iter().map(Slot::bytes).sum::<u64>();
+        self.storage = RegisterStorage::Active(banks);
     }
 }
 impl Code {
@@ -286,6 +409,13 @@ impl Code {
     }
 }
 struct Driver<'a> {
+    routes: Option<mixed::Routes>,
+    mixed_identity: Option<Rc<()>>,
+    mixed_commit: Option<Rc<std::cell::Cell<bool>>>,
+    #[cfg(feature = "portable")]
+    portable: Vec<portable::VerifiedImage>,
+    portable_entries: u64,
+    portable_steps: u64,
     hot: hot::Engine,
     code: &'a Code,
     world: World,
@@ -303,7 +433,8 @@ struct Driver<'a> {
     ready: std::collections::VecDeque<Stack>,
     suspended: Vec<Stack>,
     task_frames: Vec<Frame>,
-    call_slots: Vec<Vec<Slot>>,
+    call_slots: Vec<Banks>,
+    argument_slots: Vec<Slot>,
     task_stacks: Vec<Vec<Frame>>,
     inputs: Vec<faux_exec::reference::Event>,
     visible_events: Option<Vec<faux_exec::reference::Event>>,
@@ -324,6 +455,9 @@ struct Launch {
     args: Vec<Slot>,
 }
 impl Driver<'_> {
+    fn resolve_call(&self, target: usize, owner: Option<usize>) -> (usize, Option<mixed::NativeState>) {
+        self.routes.as_ref().map_or((target, None), |routes| routes.resolve(target, owner.is_some()))
+    }
     fn start_task(
         &mut self,
         target: usize,
@@ -344,20 +478,21 @@ impl Driver<'_> {
         frame.layer = false;
         frame.regs.copied = 0;
         frame.blocks.clear();
+        frame.native = None;
         if func.lower.is_none() {
             frame.window = None;
         } else {
             Rc::make_mut(frame.window.get_or_insert_with(Default::default)).resize(func.params, Slot::Empty);
         }
         let slots = &mut frame.regs;
-        slots.resize(func.types.len(), Slot::Empty);
+        slots.reset(func);
         for &(arg, src) in args {
             if let Some(window) = &mut frame.window {
-                self.copied += regs[src].bytes();
-                Rc::make_mut(window)[arg] = regs[src].clone();
+                self.copied += regs.get(src).bytes();
+                Rc::make_mut(window)[arg] = regs.get(src).into_owned();
             }
-            self.copied += regs[src].bytes();
-            slots[arg] = regs[src].clone();
+            self.copied += regs.get(src).bytes();
+            slots.set(arg, regs.get(src).into_owned());
         }
         let mut frames = self.task_stacks.pop().unwrap_or_default();
         frames.push(frame);
@@ -462,8 +597,56 @@ impl Driver<'_> {
         loop {
             let frame = stack.last_mut().unwrap();
             let func = &self.code.funcs[frame.func];
+            if let Some(native) = frame.native.take() {
+                let args = match &native {
+                    mixed::NativeState::Enter(_) => Some(func.types[..func.params].iter().enumerate().map(|(reg, ty)| {
+                        let value = frame.regs.get(reg);
+                        match ty {
+                            Ty::Value(_) => MixedArgument::Value(value.value(ty)),
+                            Ty::Inout(_) | Ty::ReadOnly(_) => MixedArgument::Place(value.materialized().into_owned()),
+                            _ => unreachable!(),
+                        }
+                    }).collect()),
+                    mixed::NativeState::Resume(_) => None,
+                };
+                let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func };
+                let result = match native {
+                    mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
+                    mixed::NativeState::Resume(resume) => resume(&mut context),
+                }?;
+                match result {
+                    MixedNativeOutcome::Suspended(resume) => {
+                        frame.native = Some(mixed::NativeState::Resume(resume));
+                        return Ok(Status::Suspended);
+                    }
+                    MixedNativeOutcome::Returned(value) => {
+                        assert!(crate::verify::fits(&value, &func.result, &self.code.cfg.layouts), "原生入口返回值不合布局");
+                        let exited = stack.frames.pop().unwrap();
+                        if !exited.layer { self.world.leave(exited.activation); }
+                        let Some(parent) = stack.last_mut() else { return Ok(Status::Done(value)); };
+                        parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
+                        continue;
+                    }
+                }
+            }
             let pc = frame.pc;
             let entry = if FAST && !TRACE { self.hot.entries[frame.func][pc] } else { hot::Entry::Ordinary };
+            #[cfg(feature = "portable")]
+            if FAST && !TRACE && self.code.portable_enabled && self.portable[frame.func].starts(pc) {
+                let mut meter = portable::Meter { budget: self.budget, fuel: self.fuel, metered: frame.owner.is_some() };
+                let exit = self.portable[frame.func].enter(frame.regs.active(), pc, &mut meter);
+                self.budget = meter.budget;
+                self.fuel = meter.fuel;
+                self.count += exit.steps;
+                self.copied += exit.copied;
+                self.portable_entries += 1;
+                self.portable_steps += exit.steps;
+                frame.pc = exit.pc;
+                if let Some(kind) = exit.fault {
+                    return Err(Failure { kind, frame: self.frame - 1, segment: self.segment, site: func.sites[exit.pc].clone() });
+                }
+                continue;
+            }
             if entry == hot::Entry::Spawn {
                 let plan = self.hot.spawns[frame.func][pc].as_mut().unwrap();
                 self.count += 1;
@@ -483,7 +666,7 @@ impl Driver<'_> {
                 }
                 let faux_runtime::Value::Record(fields) = &mut plan.value else { unreachable!() };
                 for &(key, reg) in &plan.inputs {
-                    let Slot::Cell(word) = frame.regs[reg] else { unreachable!() };
+                    let Slot::Cell(word) = *frame.regs.get(reg) else { unreachable!() };
                     *fields.get_mut(&key).unwrap() = faux_runtime::Value::Word(word);
                 }
                 self.serial += 1;
@@ -495,7 +678,7 @@ impl Driver<'_> {
             }
             if entry == hot::Entry::Column {
                 let plan = self.hot.columns[frame.func][pc].as_ref().unwrap();
-                let mut total = frame.regs[plan.total].integer();
+                let mut total = frame.regs.integer(plan.total);
                 let mut last = None;
                 let mut fault = None;
                 let metered = frame.owner.is_some();
@@ -538,9 +721,9 @@ impl Driver<'_> {
                     });
                 }
                 if let Some((left, right)) = last {
-                    frame.regs[plan.lhs] = Slot::Cell(left as u64);
-                    frame.regs[plan.rhs] = Slot::Cell(right);
-                    frame.regs[plan.total] = Slot::Cell(total as u64)
+                    frame.regs.set(plan.lhs, Slot::Cell(left as u64));
+                    frame.regs.set(plan.rhs, Slot::Cell(right));
+                    frame.regs.set(plan.total, Slot::Cell(total as u64))
                 }
                 frame.pc = plan.end;
                 continue;
@@ -603,28 +786,35 @@ impl Driver<'_> {
             };
             macro_rules! val {
                 ($reg:expr) => {
-                    regs[*$reg].value(&func.types[*$reg])
+                    regs.get(*$reg).value(&func.types[*$reg])
                 };
             }
             macro_rules! int {
                 ($reg:expr) => {
-                    regs[*$reg].integer()
+                    regs.integer(*$reg)
                 };
             }
             macro_rules! place {
                 ($reg:expr) => {
-                    &*regs[*$reg].materialized()
+                    &*regs.side(*$reg).materialized()
                 };
             }
             macro_rules! store {
                 ($dst:expr,$value:expr) => {{
-                    regs[*$dst] = $value;
-                    if matches!(regs[*$dst], Slot::Location(_)) {
+                    let value = $value;
+                    if matches!(value, Slot::Location(_)) {
                         self.places += 1;
                     }
-                    if TRACE && matches!(regs[*$dst], Slot::Object(_) | Slot::Shared(_) | Slot::Cell(_)) {
+                    regs.set(*$dst, value);
+                    if TRACE && matches!(*regs.get(*$dst), Slot::Object(_) | Slot::Shared(_) | Slot::Cell(_)) {
                         suffix!(" {}", val!($dst));
                     }
+                }};
+            }
+            macro_rules! store_word {
+                ($dst:expr,$bits:expr) => {{
+                    regs.set_word(*$dst, $bits);
+                    suffix!(" {}", val!($dst));
                 }};
             }
             let result = (|| -> Outcome<()> {
@@ -686,14 +876,14 @@ impl Driver<'_> {
                         let value = match (builtin, args.as_slice()) {
                             (ArrayLength | ArrayFirst | ArrayContains | ArrayPush | ArrayPop | ArrayClear, [array, ..])
                                 if FAST && !TRACE && self.hot.frame_locals[frame.func][*array] => {
-                                let items = regs[*array].borrowed().and_then(Value::as_array).ok_or(Fault::InvalidLocation)?;
+                                let items = regs.borrowed(*array).and_then(Value::as_array).ok_or(Fault::InvalidLocation)?;
                                 match builtin {
                                     ArrayLength => json!(i32::try_from(items.len()).expect("集合长度超过 i32")),
                                     ArrayFirst => opt(items.first().cloned()),
                                     ArrayContains => json!(items.contains(&val!(&args[1]))),
                                     _ => {
                                         let pushed = (*builtin == ArrayPush).then(|| val!(&args[1]));
-                                        let value = match &mut regs[*array] {
+                                        let value = match regs.side_mut(*array) {
                                             Slot::Object(value) => value,
                                             Slot::Shared(value) => Rc::make_mut(value),
                                             _ => unreachable!(),
@@ -772,7 +962,7 @@ impl Driver<'_> {
                                     val!(ticket).as_str().unwrap().to_owned(),
                                     val!(slot).as_str().unwrap().to_owned(),
                                 ));
-                                regs[*ticket] = Slot::Empty;
+                                regs.set(*ticket, Slot::Empty);
                                 json!({})
                             }
                             (FillCell, [layer, index, color]) => {
@@ -849,7 +1039,7 @@ impl Driver<'_> {
                         mark!("Disjoint");
                         if let GuardInout(slots, _) = op {
                             for (index, src) in slots.iter().enumerate() {
-                                if slots[..index].iter().any(|other| regs[*src].overlaps(&regs[*other])) {
+                                if slots[..index].iter().any(|other| regs.get(*src).overlaps(&*regs.get(*other))) {
                                     return Err(Fault::OverlappingInout);
                                 }
                             }
@@ -866,9 +1056,9 @@ impl Driver<'_> {
                         }
                     }
                     TakeLocal(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
-                        let value = std::mem::replace(&mut regs[*src], Slot::Empty);
+                        let value = regs.take(*src);
                         if matches!(value, Slot::Empty) { return Err(Fault::InvalidLocation); }
-                        regs[*dst] = value;
+                        regs.set(*dst, value);
                     }
                     TakeLocal(dst, src) => {
                         let value = self.world.take_local(
@@ -877,7 +1067,7 @@ impl Driver<'_> {
                             cfg,
                             layout(*dst),
                         )?;
-                        regs[*src] = Slot::Empty;
+                        regs.set(*src, Slot::Empty);
                         store!(dst, Slot::data(value, &func.types[*dst]));
                     }
                     Todo => return Err(Fault::Todo),
@@ -887,7 +1077,7 @@ impl Driver<'_> {
                         store!(dst, Slot::Cell(val!(src).get(tag).is_some() as u64))
                     }
                     BorrowRead(dst, src) | IntegerRepr(dst, src) => {
-                        regs[*dst] = regs[*src].clone();
+                        regs.set(*dst, regs.get(*src).into_owned());
                         self.places += 1;
                     }
                     ProbePlace(dst, src, step, end) => {
@@ -944,7 +1134,7 @@ impl Driver<'_> {
                         store!(dst, Slot::ArrayCursor(place.clone(), 0));
                     }
                     AdvanceArray(cursor, dst, end) => {
-                        let Slot::ArrayCursor(place, index) = &mut regs[*cursor] else {
+                        let Slot::ArrayCursor(place, index) = regs.side_mut(*cursor) else {
                             unreachable!()
                         };
                         if *index < self.world.collection_len(place)? {
@@ -966,7 +1156,7 @@ impl Driver<'_> {
                         store!(dst, Slot::FrozenCursor(rows, 0));
                     }
                     AdvanceFrozen(cursor, dst, end) | AdvanceInput(cursor, dst, end) => {
-                        let Slot::FrozenCursor(rows, index) = &mut regs[*cursor] else {
+                        let Slot::FrozenCursor(rows, index) = regs.side_mut(*cursor) else {
                             unreachable!()
                         };
                         if let Some(row) = rows.get(*index) {
@@ -1003,12 +1193,10 @@ impl Driver<'_> {
                         store!(dst, Slot::Object(events));
                     }
                     Add64(dst, left, right) => {
-                        let sum = val!(left)
-                            .as_i64()
-                            .unwrap()
-                            .checked_add(val!(right).as_i64().unwrap())
+                        let sum = (regs.word(*left) as i64)
+                            .checked_add(regs.word(*right) as i64)
                             .ok_or(Fault::Overflow)?;
-                        store!(dst, Slot::Object(json!(sum)));
+                        store_word!(dst, sum as u64);
                     }
                     Adjust(dst, src, coefficients) => {
                         let result = numeric::adjust(number(*src), &val!(src), coefficients)?;
@@ -1027,7 +1215,7 @@ impl Driver<'_> {
                             Rem => Some(left.wrapping_rem(right)),
                         }
                         .ok_or(Fault::Overflow)?;
-                        store!(dst, Slot::Cell(result as u64));
+                        store_word!(dst, result as u64);
                     }
                     Numeric(dst, kind, left, right) => {
                         let result = number(*left).binary(*kind, &val!(left), &val!(right))?;
@@ -1038,11 +1226,11 @@ impl Driver<'_> {
                         store!(dst, Slot::data(result, &func.types[*dst]));
                     }
                     Equal(dst, left, right, negate) => {
-                        if let (Slot::MaybeEntity(first), Slot::MaybeEntity(second)) = (&regs[*left], &regs[*right]) {
-                            regs[*dst] = Slot::Cell(((first == second) != *negate) as u64);
+                        if let (Slot::MaybeEntity(first), Slot::MaybeEntity(second)) = (&*regs.get(*left), &*regs.get(*right)) {
+                            regs.set(*dst, Slot::Cell(((first == second) != *negate) as u64));
                             return Ok(());
                         }
-                        let same = match (regs[*left].borrowed(), regs[*right].borrowed()) {
+                        let same = match (regs.borrowed(*left), regs.borrowed(*right)) {
                             (Some(left), Some(right)) => left == right,
                             _ => val!(left) == val!(right),
                         };
@@ -1053,35 +1241,35 @@ impl Driver<'_> {
                         store!(dst, Slot::data(value.clone(), &func.types[*dst]));
                     }
                     Record(dst, args) if FAST && !TRACE && self.hot.pairs[frame.func][*dst].is_some() => {
-                        let part = |reg| match &regs[reg] {
+                        let part = |reg| match &*regs.get(reg) {
                             Slot::Cell(bits) => *bits as u32,
                             Slot::Object(value) => value.as_i64().unwrap() as u32,
                             _ => unreachable!(),
                         };
                         let bits = u64::from(part(args[0].1)) | (u64::from(part(args[1].1)) << 32);
                         let bits = bits.rotate_left(self.hot.pair_shifts[frame.func][pc].into());
-                        regs[*dst] = Slot::Pair(bits, self.hot.pairs[frame.func][*dst].as_ref().unwrap().clone());
+                        regs.set(*dst, Slot::Pair(bits, self.hot.pairs[frame.func][*dst].as_ref().unwrap().clone()));
                     }
                     Record(dst, args) => {
                         if FAST && !TRACE && let Some(keys) = &self.hot.wide_pairs[frame.func][*dst] {
                             let mut words = [val!(&args[0].1).as_i64().unwrap(), val!(&args[1].1).as_i64().unwrap()];
                             if self.hot.pair_shifts[frame.func][pc] != 0 { words.swap(0, 1); }
-                            regs[*dst] = Slot::WidePair(words, keys.clone());
+                            regs.set(*dst, Slot::WidePair(words, keys.clone()));
                             return Ok(());
                         }
                         let mut fields = serde_json::Map::new();
                         for (key, src) in args {
-                            self.copied += regs[*src].bytes();
+                            self.copied += regs.get(*src).bytes();
                             fields.insert(key.clone(), val!(src));
                         }
                         store!(dst, Slot::object(Value::Object(fields)));
                     }
                     Fixed(kind, dst, left, right) => {
                         use crate::code::Fixed as F;
-                        let Slot::Cell(lhs) = regs[*left] else {
+                        let Slot::Cell(lhs) = *regs.get(*left) else {
                             unreachable!()
                         };
-                        let Slot::Cell(rhs) = regs[*right] else {
+                        let Slot::Cell(rhs) = *regs.get(*right) else {
                             unreachable!()
                         };
                         let word = match kind {
@@ -1094,7 +1282,7 @@ impl Driver<'_> {
                                 .checked_add(rhs as i64)
                                 .ok_or(Fault::Overflow)?,
                         };
-                        regs[*dst] = Slot::Cell(word as u64);
+                        regs.set(*dst, Slot::Cell(word as u64));
                         suffix!(" {word}");
                     }
                     Start { dst, target, args } => {
@@ -1111,7 +1299,7 @@ impl Driver<'_> {
                         mark!("Start {}", target_func.name);
                         let task = self.start_task(*target, frame.owner.clone(), args, regs);
                         self.started.push(task);
-                        regs[*dst] = Slot::Cell(0);
+                        regs.set(*dst, Slot::Cell(0));
                     }
                     Queue(target, args, delay) => {
                         let due = if let Some(delay) = delay {
@@ -1134,8 +1322,8 @@ impl Driver<'_> {
                         if self.publish_events {
                             let mut window = vec![Slot::Empty; self.code.funcs[*target].params];
                             for (arg, src) in args {
-                                self.copied += regs[*src].bytes();
-                                window[*arg] = regs[*src].clone();
+                                self.copied += regs.get(*src).bytes();
+                                window[*arg] = regs.get(*src).into_owned();
                             }
                             self.launches.push((
                                 due,
@@ -1148,19 +1336,20 @@ impl Driver<'_> {
                         }
                     }
                     Local(dst, src) | ReadOnlyLocal(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*dst] => {
-                        regs[*dst] = if cfg.layouts[layout(*src)] == Layout::SaveTicket {
-                            std::mem::replace(&mut regs[*src], Slot::Empty)
-                        } else { regs[*src].clone() };
+                        let value = if cfg.layouts[layout(*src)] == Layout::SaveTicket {
+                            regs.take(*src)
+                        } else { regs.get(*src).into_owned() };
+                        regs.set(*dst, value);
                     }
                     Local(dst, src) if FAST && func.direct[pc].is_some() => {
-                        if let Slot::Pair(bits, _) = regs[*src] {
+                        if let Slot::Pair(bits, _) = *regs.get(*src) {
                             let words = vec![bits as i32 as u64, (bits >> 32) as i32 as u64];
                             self.copied += 16;
-                            regs[*dst] = Slot::Block(frame.blocks.len());
+                            regs.set(*dst, Slot::Block(frame.blocks.len()));
                             frame.blocks.push(words);
                             return Ok(());
                         }
-                        let Some(value) = regs[*src].borrowed() else {
+                        let Some(value) = regs.borrowed(*src) else {
                             unreachable!()
                         };
                         let words: Vec<_> = match value {
@@ -1174,33 +1363,33 @@ impl Driver<'_> {
                             _ => unreachable!(),
                         };
                         self.copied += words.len() as u64 * 8;
-                        regs[*dst] = Slot::Block(frame.blocks.len());
+                        regs.set(*dst, Slot::Block(frame.blocks.len()));
                         frame.blocks.push(words);
                     }
-                    Field(dst, src, _) if FAST && matches!(regs[*src], Slot::Block(_)) => {
-                        let Slot::Block(block) = regs[*src] else {
+                    Field(dst, src, _) if FAST && matches!(*regs.get(*src), Slot::Block(_)) => {
+                        let Slot::Block(block) = *regs.get(*src) else {
                             unreachable!()
                         };
-                        regs[*dst] = Slot::Offset(block, func.direct[pc].unwrap());
+                        regs.set(*dst, Slot::Offset(block, func.direct[pc].unwrap()));
                     }
-                    Index(dst, src, key) if FAST && matches!(regs[*src], Slot::Block(_)) => {
-                        let Slot::Block(block) = regs[*src] else {
+                    Index(dst, src, key) if FAST && matches!(*regs.get(*src), Slot::Block(_)) => {
+                        let Slot::Block(block) = *regs.get(*src) else {
                             unreachable!()
                         };
                         let index = int!(key) as usize;
                         if index >= frame.blocks[block].len() {
                             return Err(Fault::InvalidLocation);
                         }
-                        regs[*dst] = Slot::Offset(block, index);
+                        regs.set(*dst, Slot::Offset(block, index));
                     }
-                    Read(dst, src) if FAST && matches!(regs[*src], Slot::Offset(..)) => {
-                        let Slot::Offset(block, index) = regs[*src] else {
+                    Read(dst, src) if FAST && matches!(*regs.get(*src), Slot::Offset(..)) => {
+                        let Slot::Offset(block, index) = *regs.get(*src) else {
                             unreachable!()
                         };
                         store!(dst, Slot::Cell(frame.blocks[block][index]));
                     }
-                    Write(dst, src) if FAST && matches!(regs[*dst], Slot::Offset(..)) => {
-                        let Slot::Offset(block, index) = regs[*dst] else {
+                    Write(dst, src) if FAST && matches!(*regs.get(*dst), Slot::Offset(..)) => {
+                        let Slot::Offset(block, index) = *regs.get(*dst) else {
                             unreachable!()
                         };
                         frame.blocks[block][index] = int!(src) as u64;
@@ -1276,7 +1465,7 @@ impl Driver<'_> {
                         );
                     }
                     AdvanceEntity(dst, src) => {
-                        let Slot::Entities(rows) = &mut regs[*src] else {
+                        let Slot::Entities(rows) = regs.side_mut(*src) else {
                             unreachable!()
                         };
                         let out = self.world.advance_entities(rows, false);
@@ -1284,11 +1473,11 @@ impl Driver<'_> {
                             let entity = out.and_then(|row|row[0]);
                             if let Some(plan) = self.hot.entity_loops[frame.func][pc] {
                                 let [value,local,actual,none,test] = plan.writes;
-                                for reg in [value,local,actual].into_iter().flatten() { regs[reg] = Slot::MaybeEntity(entity); }
-                                if let Some(reg) = none { regs[reg] = Slot::MaybeEntity(None); }
-                                if let Some(reg) = test { regs[reg] = Slot::Cell(u64::from(entity.is_none() != plan.inverted)); }
+                                for reg in [value,local,actual].into_iter().flatten() { regs.set(reg, Slot::MaybeEntity(entity)); }
+                                if let Some(reg) = none { regs.set(reg, Slot::MaybeEntity(None)); }
+                                if let Some(reg) = test { regs.set(reg, Slot::Cell(u64::from(entity.is_none() != plan.inverted))); }
                                 frame.pc = if entity.is_none() {plan.none} else {plan.some};
-                            } else { regs[*dst] = Slot::MaybeEntity(entity); }
+                            } else { regs.set(*dst, Slot::MaybeEntity(entity)); }
                             return Ok(());
                         }
                         store!(
@@ -1303,7 +1492,7 @@ impl Driver<'_> {
                         let Ty::QueryCursor(terms, pairs) = &func.types[*src] else {
                             unreachable!()
                         };
-                        let Slot::Entities(rows) = &mut regs[*src] else {
+                        let Slot::Entities(rows) = regs.side_mut(*src) else {
                             unreachable!()
                         };
                         if let Some(entities) = self.world.advance_entities(rows, *pairs)
@@ -1311,7 +1500,7 @@ impl Driver<'_> {
                             let mut bindings = bindings.iter();
                             for entity in entities.into_iter().flatten() {
                                 if let Some(dst) = bindings.next().unwrap() {
-                                    regs[*dst] = Slot::Object(json!(entity));
+                                    regs.set(*dst, Slot::Object(json!(entity)));
                                 }
                                 for (key, access) in terms {
                                     if *access == QueryAccess::Without {
@@ -1325,9 +1514,9 @@ impl Driver<'_> {
                                         let value = place.and_then(|place| {
                                             self.world.read(&place, cfg, &cfg.components[key])
                                         });
-                                        regs[*dst] = Slot::Object(optional(value)?);
+                                        regs.set(*dst, Slot::Object(optional(value)?));
                                     } else {
-                                        regs[*dst] = Slot::Location(place?);
+                                        regs.set(*dst, Slot::Location(place?));
                                         self.places += 1;
                                     }
                                 }
@@ -1344,23 +1533,25 @@ impl Driver<'_> {
                         dst,
                         Slot::Cell(int!(src).checked_mul(*imm).ok_or(Fault::Overflow)? as u64)
                     ),
-                    RemImm(dst, src, imm) => store!(dst, Slot::Cell((int!(src) % imm) as u64)),
-                    Int(dst, num) => store!(dst, Slot::Cell(*num as u64)),
-                    Add(dst, left, right) => store!(
+                    RemImm(dst, src, imm) => store_word!(dst, (int!(src) % imm) as u64),
+                    Int(dst, num) => store_word!(dst, *num as u64),
+                    Add(dst, left, right) => store_word!(
                         dst,
-                        Slot::Cell(
-                            int!(left).checked_add(int!(right)).ok_or(Fault::Overflow)? as u64
-                        )
+                        int!(left).checked_add(int!(right)).ok_or(Fault::Overflow)? as u64
                     ),
                     Less(dst, left, right) => {
-                        store!(dst, Slot::Cell((int!(left) < int!(right)) as u64))
+                        store_word!(dst, (int!(left) < int!(right)) as u64)
+                    }
+                    Copy(dst, src) if !TRACE && regs.is_word(*src) => {
+                        self.copied += 8;
+                        regs.set_word(*dst, regs.word(*src));
                     }
                     Copy(dst, src) => {
-                        self.copied += regs[*src].bytes();
-                        store!(dst, regs[*src].clone());
+                        self.copied += regs.get(*src).bytes();
+                        store!(dst, regs.get(*src).into_owned());
                     }
                     Move(dst, src) => {
-                        let moved = std::mem::replace(&mut regs[*src], Slot::Empty);
+                        let moved = regs.take(*src);
                         store!(dst, moved);
                     }
                     Local(dst, src) | ReadOnlyLocal(dst, src) => {
@@ -1368,13 +1559,13 @@ impl Driver<'_> {
                             self.world
                                 .local(frame.activation, layout(*src), &val!(src), cfg);
                         if cfg.layouts[layout(*src)] == faux_exec::abi::Layout::SaveTicket {
-                            regs[*src] = Slot::Empty;
+                            regs.set(*src, Slot::Empty);
                         }
                         store!(dst, Slot::Location(place));
                     }
                     Resource(_, _) if FAST && !TRACE && self.hot.constant_reads[frame.func][pc].is_some() => {
                         let (dst, value) = self.hot.constant_reads[frame.func][pc].as_ref().unwrap();
-                        regs[*dst] = value.clone();
+                        regs.set(*dst, value.clone());
                         frame.pc += 1;
                     }
                     Resource(dst, _) => store!(
@@ -1393,75 +1584,62 @@ impl Driver<'_> {
                     ),
                     Field(_, src, key) | Case(_, src, key) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
                         let Ins::Read(dst, _) = func.ops[frame.pc] else { unreachable!() };
-                        if let Slot::MaybeEntity(entity) = regs[*src] {
-                            regs[dst] = match (entity, key.as_str()) {
+                        if let Slot::MaybeEntity(entity) = *regs.get(*src) {
+                            regs.set(dst, match (entity, key.as_str()) {
                                 (Some(entity), "some") => Slot::Object(Value::from(entity)),
                                 (None, "none") => Slot::object(json!({})),
                                 _ => return Err(Fault::InvalidLocation),
-                            };
+                            });
                             frame.pc += 1;
                             return Ok(());
                         }
-                        if let Slot::WidePair(words, _) = regs[*src] {
+                        if let Slot::WidePair(words, _) = *regs.get(*src) {
                             let index = usize::from(self.hot.pair_shifts[frame.func][pc] != 0);
-                            regs[dst] = Slot::data(Value::from(words[index]), &func.types[dst]);
+                            regs.set(dst, Slot::data(Value::from(words[index]), &func.types[dst]));
                             self.copied += 8;
                             frame.pc += 1;
                             return Ok(());
                         }
-                        if let Slot::Pair(bits, _) = regs[*src] {
+                        if let Slot::Pair(bits, _) = *regs.get(*src) {
                             let shift = self.hot.pair_shifts[frame.func][pc];
-                            regs[dst] = Slot::data(Value::from((bits >> shift) as i32), &func.types[dst]);
+                            regs.set(dst, Slot::data(Value::from((bits >> shift) as i32), &func.types[dst]));
                             self.copied += 8;
                             frame.pc += 1;
                             return Ok(());
                         }
-                        let Some(record) = regs[*src].borrowed() else { return Err(Fault::InvalidLocation) };
+                        let Some(record) = regs.borrowed(*src) else { return Err(Fault::InvalidLocation) };
                         let value = record.get(key).ok_or(Fault::InvalidLocation)?.clone();
                         self.copied += crate::runtime::payload(&value);
-                        regs[dst] = Slot::data(value, &func.types[dst]);
+                        regs.set(dst, Slot::data(value, &func.types[dst]));
                         frame.pc += 1;
                     }
                     Field(_, src, _) if FAST && !TRACE && self.hot.field_reads[frame.func][pc].is_some() => {
-                        let (dst,kind,span) = self.hot.field_reads[frame.func][pc].as_ref().unwrap();
+                        let (dst,span) = self.hot.field_reads[frame.func][pc].as_ref().unwrap();
                         let dst = *dst;
                         let place = place!(src);
                         let bits = if let Some((component, span)) = span && place.path.is_empty()
                             && matches!(place.root, Root::Component(_, id, _) if id == *component) {
                             self.world.read_linked_word(place.root, span)?
                         } else { self.world.read_field_word(place, self.hot.symbols[frame.func][pc])? };
-                        regs[dst] = match kind {
-                            hot::FieldWord::Cell => Slot::Cell(bits),
-                            hot::FieldWord::Signed32 => Slot::Object(Value::from(bits as i32)),
-                            hot::FieldWord::Signed => Slot::Object(Value::from(bits as i64)),
-                            hot::FieldWord::Unsigned => Slot::Object(Value::from(bits)),
-                            hot::FieldWord::Bool => Slot::Object(Value::Bool(bits != 0)),
-                        };
+                        regs.set_word(dst, bits);
                         frame.pc += 1;
                     }
                     Field(dst, src, _) | Case(dst, src, _) => {
                         if FAST && !TRACE && let Some((source,component,span)) = self.hot.field_stores[frame.func][pc].as_ref()
-                            && let Slot::Location(place) = &regs[*src] && place.path.is_empty()
+                            && let Slot::Location(place) = &*regs.get(*src) && place.path.is_empty()
                             && matches!(place.root,Root::Component(_,id,_) if id == *component)
                         {
-                            let bits = match &regs[*source] {
-                                Slot::Cell(word) => Some(*word),
-                                Slot::Object(value) => value.as_u64().or_else(||value.as_i64().map(|n|n as u64)).or_else(||value.as_bool().map(u64::from)),
-                                _ => None,
-                            };
-                            if let Some(word) = bits {
-                                self.world.store_linked_word(place.root,span,word)?;
-                                frame.pc += 1;
-                                return Ok(());
-                            }
+                            self.world.store_linked_word(place.root,span,regs.word(*source))?;
+                            frame.pc += 1;
+                            return Ok(());
                         }
                         let step = if matches!(op, Field(..)) {
                             if FAST && !TRACE && let Some(plan) = &self.hot.locations[frame.func][pc]
-                                && let Slot::Location(parent) = &regs[*src] && parent.path.is_empty()
+                                && let Slot::Location(parent) = &*regs.get(*src) && parent.path.is_empty()
                                 && matches!(parent.root, Root::Component(_, id, _) if id == plan.component) {
                                 let root = parent.root;
                                 self.world.linked_words(root, &plan.span)?;
-                                regs[*dst] = Slot::FieldLocation(root, plan.clone());
+                                regs.set(*dst, Slot::FieldLocation(root, plan.clone()));
                                 self.places += 1;
                                 return Ok(())
                             }
@@ -1480,18 +1658,18 @@ impl Driver<'_> {
                         store!(dst, Slot::Location(self.world.project(place!(src), step)?));
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
-                        if matches!(regs[*src], Slot::Empty) { return Err(Fault::InvalidLocation); }
-                        self.copied += regs[*src].bytes();
-                        regs[*dst] = regs[*src].clone();
+                        if matches!(*regs.get(*src), Slot::Empty) { return Err(Fault::InvalidLocation); }
+                        self.copied += regs.get(*src).bytes();
+                        regs.set(*dst, regs.get(*src).into_owned());
                     }
                     Write(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*dst] => {
-                        if matches!(regs[*dst], Slot::Empty) { return Err(Fault::InvalidLocation); }
-                        self.copied += regs[*src].bytes();
-                        regs[*dst] = regs[*src].clone();
+                        if matches!(*regs.get(*dst), Slot::Empty) { return Err(Fault::InvalidLocation); }
+                        self.copied += regs.get(*src).bytes();
+                        regs.set(*dst, regs.get(*src).into_owned());
                     }
                     Read(dst, src)
-                        if FAST && !TRACE && matches!(regs[*src], Slot::FieldLocation(..)) => {
-                        let Slot::FieldLocation(root, plan) = &regs[*src] else { unreachable!() };
+                        if FAST && !TRACE && matches!(*regs.get(*src), Slot::FieldLocation(..)) => {
+                        let Slot::FieldLocation(root, plan) = &*regs.get(*src) else { unreachable!() };
                         let words = self.world.linked_words(*root, &plan.span)?;
                         let value = if let Some(keys) = &self.hot.pairs[frame.func][*dst] {
                             Slot::Pair(u64::from(words[0] as u32) | (words[1] << 32), keys.clone())
@@ -1505,16 +1683,15 @@ impl Driver<'_> {
                                 Layout::Bool => Slot::Object(Value::Bool(words[0] != 0)),
                                 Layout::I64 | Layout::Number(faux_exec::number::Number::Fix | faux_exec::number::Number::Integer { signed: true, .. }) => Slot::Object(Value::from(words[0] as i64)),
                                 Layout::Entity | Layout::Number(_) | Layout::Snapshot => Slot::Object(Value::from(words[0])),
-                                _ => { regs[*dst] = Slot::data(self.world.read_typed(place!(src), self.hot.symbols[frame.func][pc])?, &func.types[*dst]); return Ok(()) }
+                                _ => { regs.set(*dst, Slot::data(self.world.read_typed(place!(src), self.hot.symbols[frame.func][pc])?, &func.types[*dst])); return Ok(()) }
                             }
                         };
                         self.world.copied += words.len() as u64 * 8;
-                        regs[*dst] = value;
+                        regs.set(*dst, value);
                     }
-                    Read(dst, src)
-                        if FAST && !TRACE && matches!(layout(*dst), "i32" | "bool") =>
-                    {
-                        store!(dst, Slot::Cell(self.world.read_word(place!(src))?));
+                    Read(dst, src) if FAST && !TRACE && regs.is_word(*dst) => {
+                        let bits = self.world.read_word(place!(src))?;
+                        regs.set_word(*dst, bits);
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.pairs[frame.func][*dst].is_some() => {
                         let bits = self.world.read_pair_i32(place!(src))?;
@@ -1545,9 +1722,9 @@ impl Driver<'_> {
                         };
                         store!(dst, Slot::Object(value))
                     }
-                    Write(dst, src) if FAST && !TRACE && matches!(regs[*dst], Slot::FieldLocation(..)) => {
-                        let Slot::FieldLocation(root, plan) = &regs[*dst] else { unreachable!() };
-                        match &regs[*src] {
+                    Write(dst, src) if FAST && !TRACE && matches!(*regs.get(*dst), Slot::FieldLocation(..)) => {
+                        let Slot::FieldLocation(root, plan) = &*regs.get(*dst) else { unreachable!() };
+                        match &*regs.get(*src) {
                             Slot::Cell(word) => self.world.store_linked_word(*root, &plan.span, *word)?,
                             Slot::Pair(bits, _) => self.world.store_linked_pair(*root, &plan.span, [*bits as i32 as u64, (*bits >> 32) as i32 as u64])?,
                             Slot::WidePair(words, _) => self.world.store_linked_pair(*root, &plan.span, words.map(|word| word as u64))?,
@@ -1558,13 +1735,12 @@ impl Driver<'_> {
                             _ => self.world.write(place!(dst), layout(*src), &val!(src), cfg)?,
                         }
                     }
-                    Write(dst, src) if FAST && !TRACE && matches!(regs[*src], Slot::Cell(_)) => {
-                        let Slot::Cell(word) = regs[*src] else { unreachable!() };
-                        self.world.write_word(place!(dst), word)?;
+                    Write(dst, src) if FAST && !TRACE && regs.is_word(*src) => {
+                        self.world.write_word(place!(dst), regs.word(*src))?;
                     }
                     Write(dst, src) => {
                         if FAST && !TRACE {
-                            let words = match &regs[*src] {
+                            let words = match &*regs.get(*src) {
                                 Slot::Pair(bits, _) => Some([*bits as i32 as i64, (*bits >> 32) as i32 as i64]),
                                 Slot::WidePair(words, _) => Some(*words),
                                 _ => None,
@@ -1597,7 +1773,7 @@ impl Driver<'_> {
                     Detach(born, key) => self.world.detach(*born, key)?,
                     Open(dst, key) => store!(dst, Slot::Cursor(self.world.open(key))),
                     Row(dst, cur, end) => {
-                        let Slot::Cursor(rows) = &mut regs[*cur] else {
+                        let Slot::Cursor(rows) = regs.side_mut(*cur) else {
                             unreachable!()
                         };
                         if let Some(place) = self.world.row(rows) {
@@ -1617,7 +1793,7 @@ impl Driver<'_> {
                         } = op
                         {
                             let callee = &self.code.funcs[*target];
-                            if FAST && !TRACE && self.code.leaf_cache && !*layer && args.len() == callee.params
+                            if FAST && !TRACE && self.routes.is_none() && self.code.leaf_cache && !*layer && args.len() == callee.params
                                 && let Some(cache) = &self.hot.memo[*target]
                                 && let Some((key, bucket)) = hot::memo_key(regs, args)
                             {
@@ -1631,12 +1807,12 @@ impl Driver<'_> {
                                     self.budget -= hit.budget + 1;
                                     self.fuel -= caller_fuel + if callee.owner.is_some() || caller_fuel != 0 {hit.budget} else {0};
                                     self.serial += 1;
-                                    regs[*dst] = hit.value.clone();
+                                    regs.set(*dst, hit.value.clone());
                                     return Ok(());
                                 }
                                 memo_fill = Some((*target, bucket, key, self.budget));
                             }
-                            if FAST && !TRACE && !*layer && args.len() == callee.params
+                            if FAST && !TRACE && self.routes.is_none() && !*layer && args.len() == callee.params
                                 && let Some(plan) = &self.hot.flat_leaves[*target]
                             {
                                 let caller_charge = u64::from(frame.owner.is_some());
@@ -1650,25 +1826,23 @@ impl Driver<'_> {
                                     if let Some((target, bucket, key, _)) = memo_fill.take() {
                                         self.hot.memo[target].as_mut().unwrap()[bucket] = Some(hot::Memo {key,budget:plan.charges,value:value.clone()});
                                     }
-                                    regs[*dst] = value;
+                                    regs.set(*dst, value);
                                     return Ok(());
                                 }
                             }
-                            let mut storage = if FAST && !TRACE && !*layer && callee.lower.is_none() {
-                                self.call_slots.pop().unwrap_or_default()
-                            } else { Vec::new() };
+                            let mut storage = std::mem::take(&mut self.argument_slots);
+                            storage.clear();
                             let window = &mut storage;
                             if *layer {
                                 let original = frame.window.as_deref().unwrap();
                                 self.copied += original.iter().map(Slot::bytes).sum::<u64>();
                                 window.clone_from(original);
                             } else {
-                                window.reserve(callee.types.len());
                                 window.resize(callee.params, Slot::Empty);
                             }
                             for (arg, src) in args {
-                                self.copied += regs[*src].bytes();
-                                window[*arg] = regs[*src].clone();
+                                self.copied += regs.get(*src).bytes();
+                                window[*arg] = regs.get(*src).into_owned();
                             }
                             mark!("Disjoint");
                             for (index, ty) in callee.types[..callee.params].iter().enumerate() {
@@ -1695,6 +1869,7 @@ impl Driver<'_> {
                         emit!();
                         phase += 1;
                         if let Some((target, dst, layer, mut window)) = prepared {
+                            let (target, native) = self.resolve_call(target, frame.owner);
                             if self.code.funcs[target].lower.is_some() {
                                 self.copied += window.iter().map(Slot::bytes).sum::<u64>();
                             }
@@ -1711,10 +1886,15 @@ impl Driver<'_> {
                             );
                             let callee = &self.code.funcs[target];
                             let original = callee.lower.is_some().then(|| Rc::new(window.clone()));
-                            window.resize(callee.types.len(), Slot::Empty);
+                            let banks = if FAST && !TRACE && !layer && callee.lower.is_none() {
+                                self.call_slots.pop().unwrap_or_default()
+                            } else { Banks::default() };
+                            let mut regs = Registers::new(callee, vec![], banks);
+                            for (reg, value) in window.drain(..).enumerate() { regs.set(reg, value); }
+                            self.argument_slots = window;
                             enter = Some(Frame { func: target, pc: 0, activation,
                                 owner: callee.owner.as_ref().map(|_| target).or(frame.owner), result: Some(dst), layer,
-                                window: original, regs: Registers { storage: RegisterStorage::Active(window), copied: 0 }, blocks: vec![] });
+                                window: original, regs, blocks: vec![], native });
                         } else if let Back(target) = op {
                             frame.pc = *target;
                             mark!("Back");
@@ -1726,7 +1906,7 @@ impl Driver<'_> {
                     }
                     Return(src) => {
                         suffix!(" {}", val!(src));
-                        returned = Some((*src, std::mem::replace(&mut regs[*src], Slot::Empty)));
+                        returned = Some((*src, regs.take(*src)));
                     }
                     Jump(next) => frame.pc = *next,
                     Branch(test, yes, no) => {
@@ -1767,10 +1947,10 @@ impl Driver<'_> {
                     self.world.leave(exited.activation);
                 }
                 if let Some(parent) = stack.last_mut() {
-                    parent.regs[exited.result.unwrap()] = value;
+                    parent.regs.set(exited.result.unwrap(), value);
                     if FAST && !TRACE && !exited.layer && exited.window.is_none() {
                         if let RegisterStorage::Active(mut slots) = exited.regs.storage {
-                            slots.clear();
+                            slots.side.clear();
                             self.call_slots.push(slots);
                         }
                     }
@@ -1791,7 +1971,7 @@ impl Driver<'_> {
                 && dst == test
             {
                 let frame = stack.last_mut().unwrap();
-                frame.pc = if frame.regs[*test].integer() != 0 {
+                frame.pc = if frame.regs.integer(*test) != 0 {
                     *yes
                 } else {
                     *no
@@ -1840,8 +2020,19 @@ impl Code {
     }
     fn driver(&self) -> Driver<'_> {
         let world = World::new(self);
+        let hot = hot::Engine::new(self, &world);
         Driver {
-            hot: hot::Engine::new(self, &world),
+            routes: None,
+            mixed_identity: None,
+            mixed_commit: None,
+            #[cfg(feature = "portable")]
+            portable: if self.portable_enabled {
+                self.funcs.iter().zip(&hot.entries).map(|(func, entries)|
+                    portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary)).collect()
+            } else { Vec::new() },
+            portable_entries: 0,
+            portable_steps: 0,
+            hot,
             code: self,
             world,
             trace: vec![],
@@ -1866,6 +2057,7 @@ impl Code {
             suspended: vec![],
             task_frames: vec![],
             call_slots: vec![],
+            argument_slots: vec![],
             task_stacks: vec![],
             inputs: vec![],
             visible_events: None,
@@ -1938,20 +2130,20 @@ mod tests {
         let code = crate::compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
         let schema = code.bytes().into();
         let mut frame = Frame::new(&code, code.root, 1, None, None, false, vec![]);
-        frame.regs[0] = Slot::Cell(13);
+        frame.regs.set(0, Slot::Cell(13));
         let saved = code.suspend(Stack::one(frame), &schema);
         let mut reader = code.resume(saved.clone(), &schema).unwrap();
-        assert_eq!(reader.last_mut().unwrap().regs[0].integer(), 13);
+        assert_eq!(reader.last_mut().unwrap().regs.integer(0), 13);
         let saved_again = code.suspend(reader, &schema);
         let mut writer = code.resume(saved_again.clone(), &schema).unwrap();
         let regs = &mut writer.last_mut().unwrap().regs;
         assert_eq!(regs.copied, 0);
-        regs[0] = Slot::Cell(21);
-        regs[0] = Slot::Cell(34);
+        regs.set(0, Slot::Cell(21));
+        regs.set(0, Slot::Cell(34));
         assert_eq!(regs.copied, 8);
         for checkpoint in [saved, saved_again] {
             let mut retry = code.resume(checkpoint, &schema).unwrap();
-            assert_eq!(retry.last_mut().unwrap().regs[0].integer(), 13);
+            assert_eq!(retry.last_mut().unwrap().regs.integer(0), 13);
         }
     }
     #[test]

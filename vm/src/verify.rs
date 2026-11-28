@@ -58,6 +58,7 @@ impl Code {
                 || func.lower != decl.lower
                 || func.names != decl.names
                 || func.types != decl.types
+                || func.registers != decl.registers
                 || func.params != decl.params
                 || func.sites != decl.sites
                 || func.ops.len() != func.sites.len()

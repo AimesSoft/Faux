@@ -47,6 +47,16 @@ fn load_all() {
 }
 
 #[test]
+fn rejects_changed_register_layout() {
+    let code = compile_text(include_str!("../loads/fields.exec")).unwrap();
+    let mut image: Value = serde_json::from_slice(&code.bytes()).unwrap();
+    let function = image["funcs"].as_array_mut().unwrap().iter_mut()
+        .find(|func| func["name"] == "tick").unwrap();
+    function["registers"]["words"] = json!(0);
+    assert!(code.check_cache(&serde_json::to_vec(&image).unwrap()).is_err());
+}
+
+#[test]
 fn fused_exits() {
     for (name, source, before, after, expected) in [
         (

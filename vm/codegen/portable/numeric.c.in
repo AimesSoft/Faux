@@ -1,0 +1,37 @@
+typedef __INT64_TYPE__ i64;
+typedef __UINT64_TYPE__ u64;
+typedef __UINT32_TYPE__ u32;
+typedef __int128 wide;
+typedef unsigned __int128 uwide;
+
+enum { OK, OVERFLOW, DIVIDE_ZERO, HOST };
+enum { CHECK, SATURATE, WRAP, FIX, FLOAT };
+
+static wide extend(u64 word, unsigned bits, unsigned sign) {
+    const uwide modulus = (uwide)1 << bits;
+    const uwide low = word & (modulus - 1);
+    return sign && low >= modulus / 2 ? (wide)low - (wide)modulus : (wide)low;
+}
+
+static unsigned finish(wide exact, unsigned fits_wide, uwide wrapped, unsigned bits,
+                       unsigned sign, unsigned policy, u64 *out) {
+    const wide max = ((wide)1 << (bits - sign)) - 1;
+    const wide min = sign ? -max - 1 : 0;
+    if (fits_wide && exact >= min && exact <= max) *out = (u64)exact;
+    else if (policy == WRAP) *out = (u64)extend((u64)wrapped, bits, sign);
+    else if (policy == SATURATE) *out = (u64)(fits_wide && exact < min ? min : max);
+    else return OVERFLOW;
+    return OK;
+}
+
+static double decode_float(u64 word, unsigned bits) {
+    if (bits == 32) return (double)((union {u32 raw; float value;}){.raw = (u32)word}).value;
+    return ((union {u64 raw; double value;}){.raw = word}).value;
+}
+
+static unsigned finish_float(double value, unsigned bits, u64 *out) {
+    if (__builtin_isnan(value)) return HOST;
+    if (bits == 32) *out = ((union {float value; u32 raw;}){.value = (float)value}).raw;
+    else *out = ((union {double value; u64 raw;}){.value = value}).raw;
+    return OK;
+}
