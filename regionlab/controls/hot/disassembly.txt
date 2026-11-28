@@ -1,0 +1,101 @@
+
+controls/hot/control.o:	file format mach-o arm64
+
+Disassembly of section __TEXT,__text:
+
+0000000000000000 <ltmp0>:
+       0: 31000429     	adds	w9, w1, #0x1
+       4: 54000067     	b.vc	0x10 <ltmp0+0x10>
+       8: 52800080     	mov	w0, #0x4                ; =4
+       c: d65f03c0     	ret
+      10: aa0003e8     	mov	x8, x0
+      14: 52800000     	mov	w0, #0x0                ; =0
+      18: b9000d09     	str	w9, [x8, #0xc]
+      1c: d65f03c0     	ret
+
+0000000000000020 <_iterate>:
+      20: a9bd57f6     	stp	x22, x21, [sp, #-0x30]!
+      24: a9014ff4     	stp	x20, x19, [sp, #0x10]
+      28: a9027bfd     	stp	x29, x30, [sp, #0x20]
+      2c: b9400414     	ldr	w20, [x0, #0x4]
+      30: 34000314     	cbz	w20, 0x90 <_iterate+0x70>
+      34: aa0003f3     	mov	x19, x0
+      38: b9400015     	ldr	w21, [x0]
+      3c: b9400c08     	ldr	w8, [x0, #0xc]
+      40: 340002d5     	cbz	w21, 0x98 <_iterate+0x78>
+      44: 90000016     	adrp	x22, 0x0 <ltmp0>
+      48: 93407d09     	sxtw	x9, w8
+      4c: 8b28d128     	add	x8, x9, w8, sxtw #4
+      50: eb28c11f     	cmp	x8, w8, sxtw
+      54: 54000321     	b.ne	0xb8 <_iterate+0x98>
+      58: 11000d08     	add	w8, w8, #0x3
+      5c: 1ad50d09     	sdiv	w9, w8, w21
+      60: 1b15a121     	msub	w1, w9, w21, w8
+      64: f94002c8     	ldr	x8, [x22]
+      68: aa1303e0     	mov	x0, x19
+      6c: d63f0100     	blr	x8
+      70: 350002a0     	cbnz	w0, 0xc4 <_iterate+0xa4>
+      74: b9400a69     	ldr	w9, [x19, #0x8]
+      78: 34000249     	cbz	w9, 0xc0 <_iterate+0xa0>
+      7c: b9400e68     	ldr	w8, [x19, #0xc]
+      80: 51000529     	sub	w9, w9, #0x1
+      84: b9000a69     	str	w9, [x19, #0x8]
+      88: 51000694     	sub	w20, w20, #0x1
+      8c: 35fffdf4     	cbnz	w20, 0x48 <_iterate+0x28>
+      90: 52800000     	mov	w0, #0x0                ; =0
+      94: 1400000c     	b	0xc4 <_iterate+0xa4>
+      98: 528f0f09     	mov	w9, #0x7878             ; =30840
+      9c: 72bf0f09     	movk	w9, #0xf878, lsl #16
+      a0: 3204cfea     	mov	w10, #-0xf0f0f10        ; =-252645136
+      a4: 0b090108     	add	w8, w8, w9
+      a8: 6b0a011f     	cmp	w8, w10
+      ac: 52800068     	mov	w8, #0x3                ; =3
+      b0: 1a9f8500     	csinc	w0, w8, wzr, hi
+      b4: 14000004     	b	0xc4 <_iterate+0xa4>
+      b8: 52800020     	mov	w0, #0x1                ; =1
+      bc: 14000002     	b	0xc4 <_iterate+0xa4>
+      c0: 528000a0     	mov	w0, #0x5                ; =5
+      c4: a9427bfd     	ldp	x29, x30, [sp, #0x20]
+      c8: a9414ff4     	ldp	x20, x19, [sp, #0x10]
+      cc: a8c357f6     	ldp	x22, x21, [sp], #0x30
+      d0: d65f03c0     	ret
+
+00000000000000d4 <_joined>:
+      d4: 52807e28     	mov	w8, #0x3f1              ; =1009
+      d8: b9000008     	str	w8, [x0]
+      dc: b9400409     	ldr	w9, [x0, #0x4]
+      e0: 340002c9     	cbz	w9, 0x138 <_joined+0x64>
+      e4: b9400c0b     	ldr	w11, [x0, #0xc]
+      e8: 5284586a     	mov	w10, #0x22c3            ; =8899
+      ec: 72b03cea     	movk	w10, #0x81e7, lsl #16
+      f0: 93407d6c     	sxtw	x12, w11
+      f4: 8b2bd18b     	add	x11, x12, w11, sxtw #4
+      f8: eb2bc17f     	cmp	x11, w11, sxtw
+      fc: 54000221     	b.ne	0x140 <_joined+0x6c>
+     100: 11000d6b     	add	w11, w11, #0x3
+     104: 9b2a7d6c     	smull	x12, w11, w10
+     108: 8b4c816c     	add	x12, x11, x12, lsr #32
+     10c: 13097d8d     	asr	w13, w12, #9
+     110: 0b4c7dac     	add	w12, w13, w12, lsr #31
+     114: 1b08ad8b     	msub	w11, w12, w8, w11
+     118: 1100056b     	add	w11, w11, #0x1
+     11c: b9000c0b     	str	w11, [x0, #0xc]
+     120: b940080c     	ldr	w12, [x0, #0x8]
+     124: 3400012c     	cbz	w12, 0x148 <_joined+0x74>
+     128: 5100058c     	sub	w12, w12, #0x1
+     12c: b900080c     	str	w12, [x0, #0x8]
+     130: 51000529     	sub	w9, w9, #0x1
+     134: 35fffde9     	cbnz	w9, 0xf0 <_joined+0x1c>
+     138: 52800000     	mov	w0, #0x0                ; =0
+     13c: d65f03c0     	ret
+     140: 52800020     	mov	w0, #0x1                ; =1
+     144: d65f03c0     	ret
+     148: 528000a0     	mov	w0, #0x5                ; =5
+     14c: d65f03c0     	ret
+
+0000000000000150 <_split>:
+     150: 52807e28     	mov	w8, #0x3f1              ; =1009
+     154: b9000008     	str	w8, [x0]
+     158: 90000008     	adrp	x8, 0x0 <ltmp0>
+     15c: f9400101     	ldr	x1, [x8]
+     160: d61f0020     	br	x1

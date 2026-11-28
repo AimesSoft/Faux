@@ -1,0 +1,36 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/nearest_mote/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/nearest_mote/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/nearest_mote/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/nearest_mote/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/nearest_mote/fixture/dedicated.o', assuming: macOS
+nearest_mote 10 [324562, 328834, 328438, 326167, 328292]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/shelter_at/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/shelter_at/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/shelter_at/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/shelter_at/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/shelter_at/fixture/dedicated.o', assuming: macOS
+shelter_at 10 [290875, 292104, 303208, 295124, 294416]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/absorb/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/absorb/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/absorb/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/absorb/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/absorb/fixture/dedicated.o', assuming: macOS
+absorb 10 [627270, 636479, 641980, 638646, 631562]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/harvest/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/harvest/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/harvest/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/harvest/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/harvest/fixture/dedicated.o', assuming: macOS
+harvest 10 [297834, 295666, 294812, 300396, 302167]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/drift/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/drift/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/drift/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/drift/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/drift/fixture/dedicated.o', assuming: macOS
+drift 10 [1104208, 1229854, 1203458, 1220542, 1209062]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/advance_tide/fixture/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/advance_tide/fixture/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/advance_tide/fixture/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/advance_tide/fixture/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/advance_tide/fixture/dedicated.o', assuming: macOS
+advance_tide 10 [11430104, 11105750, 11234750, 11262667, 11019979]

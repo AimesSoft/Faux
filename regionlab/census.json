@@ -1,0 +1,165 @@
+{
+  "functions": 42,
+  "nodes": 1922,
+  "text_bytes": {
+    "tidegarden.commands::harvest": 3820,
+    "tidegarden.currents::advance_tide": 6308,
+    "tidegarden.currents::drift": 4736,
+    "tidegarden.currents::inlet": 2184,
+    "tidegarden.currents::random_nutrient": 1676,
+    "tidegarden.currents::swell": 748,
+    "tidegarden.model::cell_of": 500,
+    "tidegarden.model::deposit": 992,
+    "tidegarden.model::distance": 784,
+    "tidegarden.model::in_bounds": 1204,
+    "tidegarden.model::index_of": 492,
+    "tidegarden.model::roll": 820,
+    "tidegarden.model::withdraw": 1276,
+    "tidegarden.production::absorb": 5204,
+    "tidegarden.production::catch_chance": 588,
+    "tidegarden.rays::nearest_mote": 2552,
+    "tidegarden.weather::shelter_at": 2432
+  },
+  "extrapolated_bytes_per_node": 46.14485387547649,
+  "estimated_base": 88690.40914866581,
+  "estimates": {
+    "all": {
+      "sites": 1922,
+      "models": [
+        {
+          "extra_versions": 1880,
+          "ratio": 10.794921320448395
+        },
+        {
+          "extra_versions": 1900,
+          "ratio": 33.853597399374
+        },
+        {
+          "extra_versions": 1922,
+          "ratio": 76.90566479757577
+        }
+      ],
+      "compact_shell_assumption": [
+        {
+          "extra_versions": 1207,
+          "ratio": 1.6255831989502354
+        },
+        {
+          "extra_versions": 1531,
+          "ratio": 28.665336834211214
+        },
+        {
+          "extra_versions": 1922,
+          "ratio": 76.90566479757577
+        }
+      ]
+    },
+    "anchor": {
+      "sites": 4,
+      "models": [
+        {
+          "extra_versions": 13,
+          "ratio": 1.1251317120537163
+        },
+        {
+          "extra_versions": 13,
+          "ratio": 1.1251317120537163
+        },
+        {
+          "extra_versions": 4,
+          "ratio": 1.1677419010995977
+        }
+      ],
+      "compact_shell_assumption": [
+        {
+          "extra_versions": 12,
+          "ratio": 1.0065356911622905
+        },
+        {
+          "extra_versions": 12,
+          "ratio": 1.0065356911622905
+        },
+        {
+          "extra_versions": 4,
+          "ratio": 1.1677419010995977
+        }
+      ]
+    },
+    "call": {
+      "sites": 94,
+      "models": [
+        {
+          "extra_versions": 365,
+          "ratio": 3.613289453951557
+        },
+        {
+          "extra_versions": 226,
+          "ratio": 4.162675188369084
+        },
+        {
+          "extra_versions": 94,
+          "ratio": 5.011148355646627
+        }
+      ],
+      "compact_shell_assumption": [
+        {
+          "extra_versions": 312,
+          "ratio": 1.1635629703924075
+        },
+        {
+          "extra_versions": 189,
+          "ratio": 2.1820073014278596
+        },
+        {
+          "extra_versions": 94,
+          "ratio": 5.011148355646627
+        }
+      ]
+    },
+    "boundary": {
+      "sites": 42,
+      "models": [
+        {
+          "extra_versions": 0,
+          "ratio": 1.0
+        },
+        {
+          "extra_versions": 0,
+          "ratio": 1.0
+        },
+        {
+          "extra_versions": 42,
+          "ratio": 1.9999999999999998
+        }
+      ],
+      "compact_shell_assumption": [
+        {
+          "extra_versions": 0,
+          "ratio": 1.0
+        },
+        {
+          "extra_versions": 0,
+          "ratio": 1.0
+        },
+        {
+          "extra_versions": 42,
+          "ratio": 1.9999999999999998
+        }
+      ]
+    }
+  },
+  "artifact_sha256": {
+    "std.tide.json": "d85cdac739f387fcf6dabb01328a3d7f59b980f083fd322f90a7f76850d26bc4",
+    "tidegarden.setup.json": "3a6c959880c73ed22121988d5b15c025a7ec9d34398f2c209c4cab6c56527a72",
+    "tidegarden.weather.json": "77a758b39552d7d04e98e20ade7e771536e5fc8e0665c4773e258c4b89a96753",
+    "tidegarden.model.json": "c02043907512f5927ee1559b698c28b410dcb55962196261e421771baa89fa01",
+    "tidegarden.render.json": "5d6ae92ac533ef85bac1ff5d71cd55223c6be9c18ad941f806466fd0d735fc02",
+    "tidegarden.data.json": "c05503dc264a0d65672aaad13b1a9584b9dcac5782dad8e2a71dd86837a26902",
+    "tidegarden.production.json": "6792a3f6b269de641641d1eef3a181e85e47fca95b00845296d0c52dfc6e645a",
+    "tidegarden.commands.json": "edfa1de10f154122bfe773f28261b560f69e71a451825c2f13c099aaf84627c4",
+    "std.core.json": "8d172da56fe6c118296034493892638ad35cccf7ba4e8ba4a058b2efddbde8df",
+    "std.shell.json": "f9dcaf164180ccf71cb8730db28e8857bbf848f35d11aead057a12cf1520e22e",
+    "tidegarden.rays.json": "39773c42f44a8300dcb5b282e041db056027d97c52de0ff09be3d2422a303705",
+    "tidegarden.currents.json": "67982642f1db69d760fb95b21179ae28ea491fedd2f1521fc962a146f79b23da"
+  }
+}

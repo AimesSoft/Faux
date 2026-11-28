@@ -1,0 +1,118 @@
+{
+  "all": {
+    "shared": {
+      "base": 88690.40914866581,
+      "measured_extra": 615796,
+      "estimated_extra": 601935.1356261721,
+      "estimated_ratio": 14.730133250202632,
+      "extra_open_versions": 1880,
+      "fragments_including_measured_originals": 2328,
+      "unmeasured_sites": 1468
+    },
+    "hybrid": {
+      "base": 88690.40914866581,
+      "measured_extra": 1374964,
+      "estimated_extra": 1698734.7960617037,
+      "estimated_ratio": 35.65649584398092,
+      "extra_open_versions": 1892,
+      "fragments_including_measured_originals": 2340,
+      "unmeasured_sites": 1468
+    },
+    "dedicated": {
+      "base": 88690.40914866581,
+      "measured_extra": 2144052,
+      "estimated_extra": 4579022.058449809,
+      "estimated_ratio": 76.80384534228914,
+      "extra_open_versions": 1880,
+      "fragments_including_measured_originals": 2328,
+      "unmeasured_sites": 1468
+    }
+  },
+  "anchor": {
+    "shared": {
+      "base": 88690.40914866581,
+      "measured_extra": 11988,
+      "estimated_extra": 1661.2147395171537,
+      "estimated_ratio": 1.1538973026569073,
+      "extra_open_versions": 13,
+      "fragments_including_measured_originals": 15,
+      "unmeasured_sites": 2
+    },
+    "hybrid": {
+      "base": 88690.40914866581,
+      "measured_extra": 11988,
+      "estimated_extra": 1661.2147395171537,
+      "estimated_ratio": 1.1538973026569073,
+      "extra_open_versions": 13,
+      "fragments_including_measured_originals": 15,
+      "unmeasured_sites": 2
+    },
+    "dedicated": {
+      "base": 88690.40914866581,
+      "measured_extra": 12968,
+      "estimated_extra": 2261.0978398983484,
+      "estimated_ratio": 1.1717107631600936,
+      "extra_open_versions": 4,
+      "fragments_including_measured_originals": 6,
+      "unmeasured_sites": 2
+    }
+  },
+  "call": {
+    "shared": {
+      "base": 88690.40914866581,
+      "measured_extra": 58176,
+      "estimated_extra": 189946.5646272319,
+      "estimated_ratio": 3.7976256622214994,
+      "extra_open_versions": 361,
+      "fragments_including_measured_originals": 381,
+      "unmeasured_sites": 74
+    },
+    "hybrid": {
+      "base": 88690.40914866581,
+      "measured_extra": 81408,
+      "estimated_extra": 207460.38483053562,
+      "estimated_ratio": 4.257041968837068,
+      "extra_open_versions": 225,
+      "fragments_including_measured_originals": 245,
+      "unmeasured_sites": 74
+    },
+    "dedicated": {
+      "base": 88690.40914866581,
+      "measured_extra": 97792,
+      "estimated_extra": 262174.3888182973,
+      "estimated_ratio": 5.05868449896211,
+      "extra_open_versions": 94,
+      "fragments_including_measured_originals": 114,
+      "unmeasured_sites": 74
+    }
+  },
+  "boundary": {
+    "shared": {
+      "base": 88690.40914866581,
+      "measured_extra": 0,
+      "estimated_extra": 0.0,
+      "estimated_ratio": 1.0,
+      "extra_open_versions": 0,
+      "fragments_including_measured_originals": 0,
+      "unmeasured_sites": 36
+    },
+    "hybrid": {
+      "base": 88690.40914866581,
+      "measured_extra": 0,
+      "estimated_extra": 0.0,
+      "estimated_ratio": 1.0,
+      "extra_open_versions": 0,
+      "fragments_including_measured_originals": 0,
+      "unmeasured_sites": 36
+    },
+    "dedicated": {
+      "base": 88690.40914866581,
+      "measured_extra": 0,
+      "estimated_extra": 0.0,
+      "estimated_ratio": 1.0,
+      "extra_open_versions": 0,
+      "fragments_including_measured_originals": 0,
+      "unmeasured_sites": 36
+    }
+  }
+}

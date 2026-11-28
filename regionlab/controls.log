@@ -1,0 +1,8 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/cold/control.o', assuming: macOS
+cold 10 [-4.4936805000000035, 1.2436114999999965]
+cold 1000 [-59.250000499999715, 45.23611000000028]
+cold 100000 [-3053.4722220000112, 4479.861111499951]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/hot/control.o', assuming: macOS
+hot 10 [-1.0515974999999997, 1.316388499999995]
+hot 1000 [717.0972220000003, 33.02083399999947]
+hot 100000 [76865.97222200001, 10520.13888949994]

@@ -1,0 +1,512 @@
+{
+  "math": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e4\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s9\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s9\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s9\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s9\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "fields": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e7\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s10\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s10\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s10\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s10\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e24\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e34\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s25\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s25\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::pair\",\"e20\",[]]",
+          "ordinal": 1
+        }
+      ]
+    }
+  ],
+  "array": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e71\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "same": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e71\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "different": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e71\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "mixed": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"e71\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"kernel::tick\",\"s72\",[]]",
+          "ordinal": 0
+        }
+      ]
+    }
+  ],
+  "rare": [
+    {
+      "budget": 0,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"lab::nearest\",\"e123\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 1,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.rays::nearest_mote\",\"e29\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 4,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.rays::nearest_mote\",\"e32\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 16,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.model::cell_of\",\"e85\",[]]",
+          "ordinal": 1
+        }
+      ]
+    },
+    {
+      "budget": 31,
+      "fault": [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.rays::nearest_mote\",\"e29\",[]]",
+          "ordinal": 1
+        }
+      ]
+    }
+  ],
+  "array_preflight": {
+    "3": {
+      "pass_index": 66575,
+      "cell_index": 19,
+      "before": 2147483383,
+      "operand": 755
+    },
+    "4": {
+      "pass_index": 66610,
+      "cell_index": 60,
+      "before": 2147483557,
+      "operand": 263
+    }
+  }
+}

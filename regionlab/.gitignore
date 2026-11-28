@@ -1,0 +1,14 @@
+__pycache__/
+*.bc
+*.o
+*.dylib
+/boundary
+/boundary-register
+/boundary-status
+/invariant
+/controls/*/run
+/pilot-100k.jsonl
+/fixture-input/
+/clocked/
+/families/*/*/*/
+/families/sealed/

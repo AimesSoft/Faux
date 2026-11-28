@@ -18,3 +18,10 @@ docs/src.zip
 *.zip
 asmlab/build/
 asmlab/raw/demo.trace.gz
+regionlab/**/*.dylib
+regionlab/**/*.o
+regionlab/**/*.bc
+regionlab/pilot-100k.jsonl
+regionlab/**/*.ll
+!regionlab/controls/*/control.ll
+!regionlab/invariant.ll

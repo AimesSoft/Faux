@@ -1,0 +1,46 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/10/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/10/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/10/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/10/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/10/dedicated.o', assuming: macOS
+math 10 [142660, 145215, 148750, 146812, 138570]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/10/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/10/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/10/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/10/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/10/dedicated.o', assuming: macOS
+fields 10 [210729, 209681, 196736, 210798, 210452]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/10/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/10/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/10/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/10/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/10/dedicated.o', assuming: macOS
+calls 10 [162056, 162854, 153500, 157972, 157972]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/array/10/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/array/10/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/array/10/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/array/10/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/array/10/dedicated.o', assuming: macOS
+array 10 [9500083, 9561458, 9734896, 9550084, 9558625]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/1000/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/1000/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/1000/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/1000/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/math/1000/dedicated.o', assuming: macOS
+math 1000 [8746334, 8580980, 8784417, 8706604, 8744166]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/1000/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/1000/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/1000/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/1000/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/fields/1000/dedicated.o', assuming: macOS
+fields 1000 [14433084, 14421374, 14089208, 14189229, 14450020]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/1000/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/1000/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/1000/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/1000/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/calls/1000/dedicated.o', assuming: macOS
+calls 1000 [10301104, 10246542, 10167188, 10407916, 10298729]
+advance_tide None [9516916, 9653188, 9711750, 9772687, 9717333]
+drift None [1056646, 1240730, 1239417, 1239916, 1250521]
+harvest None [4312, 4323, 4302, 4448, 4281]
+absorb None [4104, 4313, 4135, 4114, 4208]

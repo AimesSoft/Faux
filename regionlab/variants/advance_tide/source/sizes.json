@@ -1,0 +1,42 @@
+{
+  "sealed": {
+    "layers": [],
+    "image_text": 36316
+  },
+  "ideal": {
+    "layers": [],
+    "image_text": 36320
+  },
+  "shared": {
+    "layers": [
+      "e36",
+      "s33",
+      "29",
+      "30",
+      "31",
+      "e37",
+      "123",
+      "124"
+    ],
+    "image_text": 37120
+  },
+  "hybrid": {
+    "layers": [
+      "e36",
+      "s33",
+      "29",
+      "30",
+      "31",
+      "e37",
+      "123",
+      "124"
+    ],
+    "image_text": 37120
+  },
+  "dedicated": {
+    "layers": [
+      "e36"
+    ],
+    "image_text": 36468
+  }
+}

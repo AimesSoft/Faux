@@ -1,0 +1,15 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/same/source/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/same/source/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/same/source/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/same/source/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/same/source/dedicated.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/different/source/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/different/source/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/different/source/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/different/source/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/different/source/dedicated.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/mixed/source/sealed.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/mixed/source/ideal.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/mixed/source/shared.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/mixed/source/hybrid.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/variants/mixed/source/dedicated.o', assuming: macOS

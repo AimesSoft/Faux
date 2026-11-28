@@ -1,0 +1,84 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/10/code.o', assuming: macOS
+math 10 [106125, 105389, 110285, 111424, 110076]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/10/code.o', assuming: macOS
+fields 10 [163375, 159986, 161097, 156028, 168514]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/10/code.o', assuming: macOS
+calls 10 [132889, 127132, 122042, 116486, 117153]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/10/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/10/code.o', assuming: macOS
+array 10 [8783708, 8691562, 8553271, 8638666, 8815208]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/rare/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/rare/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/rare/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/rare/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/rare/fixture/code.o', assuming: macOS
+rare 10 [372646, 391563, 408750, 410166, 390646]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/nearest_mote/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/nearest_mote/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/nearest_mote/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/nearest_mote/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/nearest_mote/fixture/code.o', assuming: macOS
+nearest_mote 10 [414021, 450584, 429666, 406062, 420250]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/shelter_at/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/shelter_at/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/shelter_at/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/shelter_at/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/shelter_at/fixture/code.o', assuming: macOS
+shelter_at 10 [465958, 400896, 405792, 570042, 442854]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/absorb/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/absorb/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/absorb/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/absorb/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/absorb/fixture/code.o', assuming: macOS
+absorb 10 [1192708, 1023854, 1101562, 953479, 1129104]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/harvest/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/harvest/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/harvest/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/harvest/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/harvest/fixture/code.o', assuming: macOS
+harvest 10 [405771, 389374, 369104, 383979, 376729]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/drift/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/drift/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/drift/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/drift/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/drift/fixture/code.o', assuming: macOS
+drift 10 [1235292, 1353980, 1382480, 1357209, 1340521]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/advance_tide/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/advance_tide/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/advance_tide/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/advance_tide/fixture/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/advance_tide/fixture/code.o', assuming: macOS
+advance_tide 10 [11715958, 11727354, 11699687, 11265396, 11747084]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/same/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/same/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/same/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/same/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/same/source/code.o', assuming: macOS
+same None [8385084, 8534812, 8600770, 8377791, 8419730]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/different/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/different/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/different/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/different/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/different/source/code.o', assuming: macOS
+different None [7945208, 8369417, 8091480, 9147000, 7832562]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/mixed/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/mixed/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/mixed/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/mixed/source/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/mixed/source/code.o', assuming: macOS
+mixed None [7538459, 7555834, 7693542, 8452834, 7376000]

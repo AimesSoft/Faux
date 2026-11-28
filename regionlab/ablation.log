@@ -1,0 +1,16 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/cold/control.o', assuming: macOS
+cold 10 [-3.6630555000000005, 0.12451350000000083]
+cold 1000 [-32.625000499999715, 9.201388500000121]
+cold 100000 [-1379.1666669999831, 1679.86111050006]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/hot/control.o', assuming: macOS
+hot 10 [-0.15173650000000194, 0.08194399999999646]
+hot 1000 [808.4861109999993, 16.048611000001074]
+hot 100000 [82146.52777750004, 1968.75]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/hot_leaf/control.o', assuming: macOS
+hot_leaf 10 [1.1370140000000006, 0.12458349999999996]
+hot_leaf 1000 [155.48611100000016, 49.27083349999975]
+hot_leaf 100000 [15881.944444000022, 10831.249999499996]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/controls/hot_outer/control.o', assuming: macOS
+hot_outer 10 [-2.216250500000001, 0.4406239999999979]
+hot_outer 1000 [589.1111104999995, 202.2847214999988]
+hot_outer 100000 [72847.22222200001, 33922.222222500015]

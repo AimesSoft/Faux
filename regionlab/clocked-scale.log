@@ -1,0 +1,56 @@
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/1000/code.o', assuming: macOS
+math 1000 [7793500, 7735708, 7843188, 7990583, 7688250]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/1000/code.o', assuming: macOS
+fields 1000 [12807334, 12748625, 12785708, 13125042, 13162000]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/1000/code.o', assuming: macOS
+calls 1000 [12598562, 12020480, 13085833, 12738146, 11492000]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/1000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/array/1000/code.o', assuming: macOS
+array 1000 [979721500, 993284125, 1047124708, 1201746042, 1005114125]
+rare 1000 [35909958, 34294958, 36036125, 35196709, 34995708]
+nearest_mote 1000 [34007667, 34991958, 35724917, 35064834, 34969875]
+shelter_at 1000 [34672583, 35392541, 35105916, 38341042, 36747667]
+absorb 1000 [85515458, 90822458, 80538583, 83582917, 80123500]
+harvest 1000 [37892334, 39626292, 39538708, 37338416, 40534042]
+drift 1000 [66393291, 68333166, 62452542, 67656417, 63068417]
+advance_tide 1000 [31416292, 32260917, 31380000, 31717000, 30993791]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/math/100000/code.o', assuming: macOS
+math 100000 [848332917, 848767583, 909781333, 826422125, 867545167]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/fields/100000/code.o', assuming: macOS
+fields 100000 [1454646667, 1393923458, 1537340917, 1439315250, 1405933334]
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/100000/code.o', assuming: macOS
+ld: warning: no platform load command found in '/Users/sakiko/Desktop/faux/regionlab/clocked/calls/100000/code.o', assuming: macOS
+calls 100000 [983432000, 1076647042, 988520125, 995061083, 992358625]
+rare 100000 [3896458750, 3880997500, 4414414958, 3943244959, 4539819250]
+nearest_mote 100000 [4255167000, 3936602875, 4180775083, 4220864750, 4064191667]
+shelter_at 100000 [3604954833, 3234412792, 3566849167, 3658223792, 3443758250]
+absorb 100000 [8253462042, 7928234833, 7805791792, 8843010792, 8087305541]
+harvest 100000 [4893438875, 4078347250, 3697554167, 6191976750, 4627244459]
+drift 100000 [5731773792, 5767781375, 6226492500, 6330879000, 6920384125]
+advance_tide 100000 [1912374125, 1939522000, 1983291834, 1945053542, 2067880916]

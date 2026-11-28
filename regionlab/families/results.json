@@ -1,0 +1,881 @@
+{
+ "tidegarden.commands::harvest": {
+  "shared": {
+   "all": {
+    "total_nodes": 83,
+    "missing": {
+     "e214": "该子树没有独立执行步",
+     "16": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e186": "该子树没有独立执行步",
+     "e194": "该子树没有独立执行步",
+     "51": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "78": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e199": "该子树没有独立执行步",
+     "56": "该子树没有独立执行步",
+     "35": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步"
+    },
+    "extra_bytes": 96040,
+    "extra_fragments": 138,
+    "extra_open_versions": 69,
+    "function_ratio": 26.141361256544503
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 5040,
+    "extra_fragments": 15,
+    "extra_open_versions": 14,
+    "function_ratio": 2.319371727748691
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 83,
+    "missing": {
+     "e214": "该子树没有独立执行步",
+     "16": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e186": "该子树没有独立执行步",
+     "e194": "该子树没有独立执行步",
+     "51": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "78": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e199": "该子树没有独立执行步",
+     "56": "该子树没有独立执行步",
+     "35": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步"
+    },
+    "extra_bytes": 265576,
+    "extra_fragments": 138,
+    "extra_open_versions": 69,
+    "function_ratio": 70.52251308900523
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 4208,
+    "extra_fragments": 4,
+    "extra_open_versions": 3,
+    "function_ratio": 2.1015706806282726
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 83,
+    "missing": {
+     "e214": "该子树没有独立执行步",
+     "16": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e186": "该子树没有独立执行步",
+     "e194": "该子树没有独立执行步",
+     "51": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "78": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e199": "该子树没有独立执行步",
+     "56": "该子树没有独立执行步",
+     "35": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步"
+    },
+    "extra_bytes": 276072,
+    "extra_fragments": 138,
+    "extra_open_versions": 69,
+    "function_ratio": 73.27015706806283
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 4016,
+    "extra_fragments": 2,
+    "extra_open_versions": 1,
+    "function_ratio": 2.0513089005235603
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ },
+ "tidegarden.currents::advance_tide": {
+  "shared": {
+   "all": {
+    "total_nodes": 125,
+    "missing": {
+     "67": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "e41": "该子树没有独立执行步",
+     "17": "该子树没有独立执行步",
+     "89": "该子树没有独立执行步",
+     "e57": "该子树没有独立执行步",
+     "e25": "该子树没有独立执行步",
+     "e63": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "87": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e21": "该子树没有独立执行步",
+     "93": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e98": "该子树没有独立执行步",
+     "e94": "该子树没有独立执行步",
+     "114": "该子树没有独立执行步"
+    },
+    "extra_bytes": 132364,
+    "extra_fragments": 214,
+    "extra_open_versions": 107,
+    "function_ratio": 21.983512999365885
+   },
+   "anchor": {
+    "total_nodes": 2,
+    "missing": {},
+    "extra_bytes": 11988,
+    "extra_fragments": 9,
+    "extra_open_versions": 7,
+    "function_ratio": 2.900443880786303
+   },
+   "call": {
+    "total_nodes": 4,
+    "missing": {},
+    "extra_bytes": 18548,
+    "extra_fragments": 27,
+    "extra_open_versions": 23,
+    "function_ratio": 3.940393151553583
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 125,
+    "missing": {
+     "67": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "e41": "该子树没有独立执行步",
+     "17": "该子树没有独立执行步",
+     "89": "该子树没有独立执行步",
+     "e57": "该子树没有独立执行步",
+     "e25": "该子树没有独立执行步",
+     "e63": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "87": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e21": "该子树没有独立执行步",
+     "93": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e98": "该子树没有独立执行步",
+     "e94": "该子树没有独立执行步",
+     "114": "该子树没有独立执行步"
+    },
+    "extra_bytes": 167052,
+    "extra_fragments": 214,
+    "extra_open_versions": 107,
+    "function_ratio": 27.48256182625238
+   },
+   "anchor": {
+    "total_nodes": 2,
+    "missing": {},
+    "extra_bytes": 11988,
+    "extra_fragments": 9,
+    "extra_open_versions": 7,
+    "function_ratio": 2.900443880786303
+   },
+   "call": {
+    "total_nodes": 4,
+    "missing": {},
+    "extra_bytes": 18036,
+    "extra_fragments": 20,
+    "extra_open_versions": 16,
+    "function_ratio": 3.8592263792010146
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 125,
+    "missing": {
+     "67": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "e41": "该子树没有独立执行步",
+     "17": "该子树没有独立执行步",
+     "89": "该子树没有独立执行步",
+     "e57": "该子树没有独立执行步",
+     "e25": "该子树没有独立执行步",
+     "e63": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "87": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e21": "该子树没有独立执行步",
+     "93": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e98": "该子树没有独立执行步",
+     "e94": "该子树没有独立执行步",
+     "114": "该子树没有独立执行步"
+    },
+    "extra_bytes": 693516,
+    "extra_fragments": 214,
+    "extra_open_versions": 107,
+    "function_ratio": 110.94229549778059
+   },
+   "anchor": {
+    "total_nodes": 2,
+    "missing": {},
+    "extra_bytes": 12968,
+    "extra_fragments": 4,
+    "extra_open_versions": 2,
+    "function_ratio": 3.0558021559923905
+   },
+   "call": {
+    "total_nodes": 4,
+    "missing": {},
+    "extra_bytes": 26036,
+    "extra_fragments": 8,
+    "extra_open_versions": 4,
+    "function_ratio": 5.127457197209893
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ },
+ "tidegarden.currents::drift": {
+  "shared": {
+   "all": {
+    "total_nodes": 102,
+    "missing": {
+     "81": "该子树没有独立执行步",
+     "e134": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e114": "该子树没有独立执行步",
+     "83": "该子树没有独立执行步",
+     "e129": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e123": "该子树没有独立执行步",
+     "e126": "该子树没有独立执行步",
+     "36": "该子树没有独立执行步",
+     "e120": "该子树没有独立执行步",
+     "76": "该子树没有独立执行步",
+     "66": "该子树没有独立执行步",
+     "7": "该子树没有独立执行步"
+    },
+    "extra_bytes": 98152,
+    "extra_fragments": 172,
+    "extra_open_versions": 86,
+    "function_ratio": 21.72466216216216
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 6,
+    "missing": {},
+    "extra_bytes": 14836,
+    "extra_fragments": 32,
+    "extra_open_versions": 26,
+    "function_ratio": 4.132601351351351
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 102,
+    "missing": {
+     "81": "该子树没有独立执行步",
+     "e134": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e114": "该子树没有独立执行步",
+     "83": "该子树没有独立执行步",
+     "e129": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e123": "该子树没有独立执行步",
+     "e126": "该子树没有独立执行步",
+     "36": "该子树没有独立执行步",
+     "e120": "该子树没有独立执行步",
+     "76": "该子树没有独立执行步",
+     "66": "该子树没有独立执行步",
+     "7": "该子树没有独立执行步"
+    },
+    "extra_bytes": 235752,
+    "extra_fragments": 172,
+    "extra_open_versions": 86,
+    "function_ratio": 50.77871621621622
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 6,
+    "missing": {},
+    "extra_bytes": 21620,
+    "extra_fragments": 17,
+    "extra_open_versions": 11,
+    "function_ratio": 5.565033783783784
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 102,
+    "missing": {
+     "81": "该子树没有独立执行步",
+     "e134": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e114": "该子树没有独立执行步",
+     "83": "该子树没有独立执行步",
+     "e129": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "e123": "该子树没有独立执行步",
+     "e126": "该子树没有独立执行步",
+     "36": "该子树没有独立执行步",
+     "e120": "该子树没有独立执行步",
+     "76": "该子树没有独立执行步",
+     "66": "该子树没有独立执行步",
+     "7": "该子树没有独立执行步"
+    },
+    "extra_bytes": 422312,
+    "extra_fragments": 172,
+    "extra_open_versions": 86,
+    "function_ratio": 90.17060810810811
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 6,
+    "missing": {},
+    "extra_bytes": 29684,
+    "extra_fragments": 12,
+    "extra_open_versions": 6,
+    "function_ratio": 7.267736486486487
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ },
+ "tidegarden.production::absorb": {
+  "shared": {
+   "all": {
+    "total_nodes": 112,
+    "missing": {
+     "e62": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e85": "该子树没有独立执行步",
+     "30": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "27": "该子树没有独立执行步",
+     "e40": "该子树没有独立执行步",
+     "107": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e59": "该子树没有独立执行步",
+     "e67": "该子树没有独立执行步",
+     "91": "该子树没有独立执行步",
+     "e50": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e77": "该子树没有独立执行步"
+    },
+    "extra_bytes": 180716,
+    "extra_fragments": 188,
+    "extra_open_versions": 94,
+    "function_ratio": 35.726364335126824
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 5,
+    "missing": {},
+    "extra_bytes": 11724,
+    "extra_fragments": 35,
+    "extra_open_versions": 30,
+    "function_ratio": 3.2528823981552653
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 112,
+    "missing": {
+     "e62": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e85": "该子树没有独立执行步",
+     "30": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "27": "该子树没有独立执行步",
+     "e40": "该子树没有独立执行步",
+     "107": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e59": "该子树没有独立执行步",
+     "e67": "该子树没有独立执行步",
+     "91": "该子树没有独立执行步",
+     "e50": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e77": "该子树没有独立执行步"
+    },
+    "extra_bytes": 500588,
+    "extra_fragments": 188,
+    "extra_open_versions": 94,
+    "function_ratio": 97.19292851652575
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 5,
+    "missing": {},
+    "extra_bytes": 27148,
+    "extra_fragments": 12,
+    "extra_open_versions": 7,
+    "function_ratio": 6.216756341275942
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 112,
+    "missing": {
+     "e62": "该子树没有独立执行步",
+     "e34": "该子树没有独立执行步",
+     "2": "该子树没有独立执行步",
+     "e85": "该子树没有独立执行步",
+     "30": "该子树没有独立执行步",
+     "25": "该子树没有独立执行步",
+     "4": "该子树没有独立执行步",
+     "27": "该子树没有独立执行步",
+     "e40": "该子树没有独立执行步",
+     "107": "该子树没有独立执行步",
+     "e30": "该子树没有独立执行步",
+     "e59": "该子树没有独立执行步",
+     "e67": "该子树没有独立执行步",
+     "91": "该子树没有独立执行步",
+     "e50": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e77": "该子树没有独立执行步"
+    },
+    "extra_bytes": 509868,
+    "extra_fragments": 188,
+    "extra_open_versions": 94,
+    "function_ratio": 98.97617217524981
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 5,
+    "missing": {},
+    "extra_bytes": 27276,
+    "extra_fragments": 10,
+    "extra_open_versions": 5,
+    "function_ratio": 6.241352805534205
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ },
+ "tidegarden.rays::nearest_mote": {
+  "shared": {
+   "all": {
+    "total_nodes": 55,
+    "missing": {
+     "45": "该子树没有独立执行步",
+     "6": "该子树没有独立执行步",
+     "e39": "该子树没有独立执行步",
+     "11": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e27": "该子树没有独立执行步",
+     "e42": "该子树没有独立执行步"
+    },
+    "extra_bytes": 55828,
+    "extra_fragments": 94,
+    "extra_open_versions": 47,
+    "function_ratio": 22.87617554858934
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 3,
+    "missing": {},
+    "extra_bytes": 4528,
+    "extra_fragments": 18,
+    "extra_open_versions": 15,
+    "function_ratio": 2.7742946708463947
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 55,
+    "missing": {
+     "45": "该子树没有独立执行步",
+     "6": "该子树没有独立执行步",
+     "e39": "该子树没有独立执行步",
+     "11": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e27": "该子树没有独立执行步",
+     "e42": "该子树没有独立执行步"
+    },
+    "extra_bytes": 100628,
+    "extra_fragments": 94,
+    "extra_open_versions": 47,
+    "function_ratio": 40.43103448275862
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 3,
+    "missing": {},
+    "extra_bytes": 7536,
+    "extra_fragments": 11,
+    "extra_open_versions": 8,
+    "function_ratio": 3.9529780564263324
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 55,
+    "missing": {
+     "45": "该子树没有独立执行步",
+     "6": "该子树没有独立执行步",
+     "e39": "该子树没有独立执行步",
+     "11": "该子树没有独立执行步",
+     "8": "该子树没有独立执行步",
+     "e27": "该子树没有独立执行步",
+     "e42": "该子树没有独立执行步"
+    },
+    "extra_bytes": 126548,
+    "extra_fragments": 94,
+    "extra_open_versions": 47,
+    "function_ratio": 50.587774294670844
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 3,
+    "missing": {},
+    "extra_bytes": 8176,
+    "extra_fragments": 6,
+    "extra_open_versions": 3,
+    "function_ratio": 4.2037617554858935
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ },
+ "tidegarden.weather::shelter_at": {
+  "shared": {
+   "all": {
+    "total_nodes": 56,
+    "missing": {
+     "48": "该子树没有独立执行步",
+     "5": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e18": "该子树没有独立执行步",
+     "e38": "该子树没有独立执行步",
+     "e22": "该子树没有独立执行步",
+     "e37": "该子树没有独立执行步",
+     "3": "该子树没有独立执行步",
+     "e32": "该子树没有独立执行步",
+     "e28": "该子树没有独立执行步"
+    },
+    "extra_bytes": 52696,
+    "extra_fragments": 90,
+    "extra_open_versions": 45,
+    "function_ratio": 22.667763157894736
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 3500,
+    "extra_fragments": 15,
+    "extra_open_versions": 14,
+    "function_ratio": 2.4391447368421053
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "hybrid": {
+   "all": {
+    "total_nodes": 56,
+    "missing": {
+     "48": "该子树没有独立执行步",
+     "5": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e18": "该子树没有独立执行步",
+     "e38": "该子树没有独立执行步",
+     "e22": "该子树没有独立执行步",
+     "e37": "该子树没有独立执行步",
+     "3": "该子树没有独立执行步",
+     "e32": "该子树没有独立执行步",
+     "e28": "该子树没有独立执行步"
+    },
+    "extra_bytes": 105368,
+    "extra_fragments": 90,
+    "extra_open_versions": 45,
+    "function_ratio": 44.32565789473684
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 2860,
+    "extra_fragments": 6,
+    "extra_open_versions": 5,
+    "function_ratio": 2.175986842105263
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  },
+  "dedicated": {
+   "all": {
+    "total_nodes": 56,
+    "missing": {
+     "48": "该子树没有独立执行步",
+     "5": "该子树没有独立执行步",
+     "31": "该子树没有独立执行步",
+     "e18": "该子树没有独立执行步",
+     "e38": "该子树没有独立执行步",
+     "e22": "该子树没有独立执行步",
+     "e37": "该子树没有独立执行步",
+     "3": "该子树没有独立执行步",
+     "e32": "该子树没有独立执行步",
+     "e28": "该子树没有独立执行步"
+    },
+    "extra_bytes": 115736,
+    "extra_fragments": 90,
+    "extra_open_versions": 45,
+    "function_ratio": 48.588815789473685
+   },
+   "anchor": {
+    "total_nodes": 0,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   },
+   "call": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 2604,
+    "extra_fragments": 2,
+    "extra_open_versions": 1,
+    "function_ratio": 2.0707236842105265
+   },
+   "boundary": {
+    "total_nodes": 1,
+    "missing": {},
+    "extra_bytes": 0,
+    "extra_fragments": 0,
+    "extra_open_versions": 0,
+    "function_ratio": 1.0
+   }
+  }
+ }
+}
