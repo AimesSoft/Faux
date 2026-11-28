@@ -1,0 +1,387 @@
+[
+  {
+    "opcode": 0,
+    "name": "Int",
+    "route": "verified_word_or_host"
+  },
+  {
+    "opcode": 1,
+    "name": "Adjust",
+    "route": "numeric_host"
+  },
+  {
+    "opcode": 2,
+    "name": "Add",
+    "route": "inline"
+  },
+  {
+    "opcode": 3,
+    "name": "Add64",
+    "route": "inline"
+  },
+  {
+    "opcode": 4,
+    "name": "Arithmetic32",
+    "route": "inline"
+  },
+  {
+    "opcode": 5,
+    "name": "Numeric",
+    "route": "inline"
+  },
+  {
+    "opcode": 6,
+    "name": "Convert",
+    "route": "inline"
+  },
+  {
+    "opcode": 7,
+    "name": "Builtin",
+    "route": "numeric_host"
+  },
+  {
+    "opcode": 8,
+    "name": "Equal",
+    "route": "verified_word_or_host"
+  },
+  {
+    "opcode": 9,
+    "name": "Mark",
+    "route": "inline"
+  },
+  {
+    "opcode": 10,
+    "name": "ChargeNext",
+    "route": "inline"
+  },
+  {
+    "opcode": 11,
+    "name": "GuardInout",
+    "route": "verified_inout_or_host"
+  },
+  {
+    "opcode": 12,
+    "name": "Snapshot",
+    "route": "session"
+  },
+  {
+    "opcode": 13,
+    "name": "Start",
+    "route": "session"
+  },
+  {
+    "opcode": 14,
+    "name": "Schedule",
+    "route": "session"
+  },
+  {
+    "opcode": 15,
+    "name": "Emit",
+    "route": "session"
+  },
+  {
+    "opcode": 16,
+    "name": "Events",
+    "route": "session"
+  },
+  {
+    "opcode": 17,
+    "name": "ProbeIndex",
+    "route": "storage"
+  },
+  {
+    "opcode": 18,
+    "name": "ProbeComponent",
+    "route": "storage"
+  },
+  {
+    "opcode": 19,
+    "name": "ProbeComponentPlace",
+    "route": "storage"
+  },
+  {
+    "opcode": 20,
+    "name": "ProbePlace",
+    "route": "storage"
+  },
+  {
+    "opcode": 21,
+    "name": "Spawn",
+    "route": "session"
+  },
+  {
+    "opcode": 22,
+    "name": "Destroy",
+    "route": "session"
+  },
+  {
+    "opcode": 23,
+    "name": "Attach",
+    "route": "session"
+  },
+  {
+    "opcode": 24,
+    "name": "DetachEntity",
+    "route": "session"
+  },
+  {
+    "opcode": 25,
+    "name": "EntityComponent",
+    "route": "storage"
+  },
+  {
+    "opcode": 26,
+    "name": "OpenEntities",
+    "route": "cursor"
+  },
+  {
+    "opcode": 27,
+    "name": "AdvanceEntity",
+    "route": "cursor"
+  },
+  {
+    "opcode": 28,
+    "name": "OpenQuery",
+    "route": "cursor"
+  },
+  {
+    "opcode": 29,
+    "name": "AdvanceQuery",
+    "route": "cursor"
+  },
+  {
+    "opcode": 30,
+    "name": "OpenInputs",
+    "route": "verified_rows_or_host"
+  },
+  {
+    "opcode": 31,
+    "name": "AdvanceInput",
+    "route": "verified_rows_or_host"
+  },
+  {
+    "opcode": 32,
+    "name": "OpenFrozen",
+    "route": "verified_rows_or_host"
+  },
+  {
+    "opcode": 33,
+    "name": "AdvanceFrozen",
+    "route": "verified_rows_or_host"
+  },
+  {
+    "opcode": 34,
+    "name": "OpenArray",
+    "route": "verified_root_array_or_host"
+  },
+  {
+    "opcode": 35,
+    "name": "AdvanceArray",
+    "route": "verified_root_array_or_host"
+  },
+  {
+    "opcode": 36,
+    "name": "RegistryLookup",
+    "route": "storage"
+  },
+  {
+    "opcode": 37,
+    "name": "Less",
+    "route": "inline"
+  },
+  {
+    "opcode": 38,
+    "name": "Copy",
+    "route": "verified_word_or_host"
+  },
+  {
+    "opcode": 39,
+    "name": "PackRecord",
+    "route": "storage"
+  },
+  {
+    "opcode": 40,
+    "name": "PackSum",
+    "route": "storage"
+  },
+  {
+    "opcode": 41,
+    "name": "IsCase",
+    "route": "storage"
+  },
+  {
+    "opcode": 42,
+    "name": "Local",
+    "route": "storage"
+  },
+  {
+    "opcode": 43,
+    "name": "ReadOnlyLocal",
+    "route": "storage"
+  },
+  {
+    "opcode": 44,
+    "name": "BorrowRead",
+    "route": "storage"
+  },
+  {
+    "opcode": 45,
+    "name": "IntegerRepr",
+    "route": "storage"
+  },
+  {
+    "opcode": 46,
+    "name": "TakeLocal",
+    "route": "storage"
+  },
+  {
+    "opcode": 47,
+    "name": "Resource",
+    "route": "storage"
+  },
+  {
+    "opcode": 48,
+    "name": "Component",
+    "route": "storage"
+  },
+  {
+    "opcode": 49,
+    "name": "Field",
+    "route": "verified_page_or_host"
+  },
+  {
+    "opcode": 50,
+    "name": "Case",
+    "route": "storage"
+  },
+  {
+    "opcode": 51,
+    "name": "Index",
+    "route": "verified_page_or_host"
+  },
+  {
+    "opcode": 52,
+    "name": "Key",
+    "route": "storage"
+  },
+  {
+    "opcode": 53,
+    "name": "Read",
+    "route": "verified_page_or_host"
+  },
+  {
+    "opcode": 54,
+    "name": "TryRead",
+    "route": "storage"
+  },
+  {
+    "opcode": 55,
+    "name": "Write",
+    "route": "verified_page_or_host"
+  },
+  {
+    "opcode": 56,
+    "name": "Put",
+    "route": "storage"
+  },
+  {
+    "opcode": 57,
+    "name": "Remove",
+    "route": "storage"
+  },
+  {
+    "opcode": 58,
+    "name": "Insert",
+    "route": "storage"
+  },
+  {
+    "opcode": 59,
+    "name": "Erase",
+    "route": "storage"
+  },
+  {
+    "opcode": 60,
+    "name": "Sort",
+    "route": "storage"
+  },
+  {
+    "opcode": 61,
+    "name": "Clear",
+    "route": "storage"
+  },
+  {
+    "opcode": 62,
+    "name": "Install",
+    "route": "storage"
+  },
+  {
+    "opcode": 63,
+    "name": "Detach",
+    "route": "storage"
+  },
+  {
+    "opcode": 64,
+    "name": "Open",
+    "route": "cursor"
+  },
+  {
+    "opcode": 65,
+    "name": "Row",
+    "route": "cursor"
+  },
+  {
+    "opcode": 66,
+    "name": "Call",
+    "route": "verified_transfer_or_host"
+  },
+  {
+    "opcode": 67,
+    "name": "Next",
+    "route": "verified_transfer_or_host"
+  },
+  {
+    "opcode": 68,
+    "name": "Yield",
+    "route": "inline"
+  },
+  {
+    "opcode": 69,
+    "name": "Return",
+    "route": "verified_word_or_host"
+  },
+  {
+    "opcode": 70,
+    "name": "Jump",
+    "route": "inline"
+  },
+  {
+    "opcode": 71,
+    "name": "Back",
+    "route": "inline"
+  },
+  {
+    "opcode": 72,
+    "name": "Branch",
+    "route": "inline"
+  },
+  {
+    "opcode": 73,
+    "name": "Todo",
+    "route": "inline"
+  },
+  {
+    "opcode": 74,
+    "name": "Step",
+    "route": "inline"
+  },
+  {
+    "opcode": 75,
+    "name": "FlatRead",
+    "route": "inline"
+  },
+  {
+    "opcode": 76,
+    "name": "FlatWrite",
+    "route": "inline"
+  }
+]

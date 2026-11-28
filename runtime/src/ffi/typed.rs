@@ -6,9 +6,40 @@
 //! 固定布局组件的格区和安装号列分别连续；结构改动和回滚可能撤掉整页。
 //! 原生端应复用链接句柄，不应缓存格地址；页目录和撤销区不属于 C ABI。
 //! 生成代码可把不透明世界指针跨整个区域传递，但不得按 Rust 布局解引用它。
-//! 批量访问把定偏移读写内联在行回调中；这个 ABI 不公开可直接内联的页目录或屏障。
+//! 区域回调借用 n3.h 的版本化页描述符、脏位图与计量；首次字槽写入复制原页。
 use super::*;
 use std::ffi::c_void;
+
+/// 独立链接的单页入口；两个计数均须独占且互不重叠。退出码原样传回。
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_with_region_page(world: &mut Fast, field: &FieldSpan, number: u64,
+    budget: &mut u64, fuel: &mut u64, entry: RegionEntry, data: *mut c_void) -> u32 {
+    world.with_region(&[(field, number)], budget, fuel, entry, data).unwrap_or_else(status)
+}
+
+/// C 调用方按入口槽序绑定多个字段，句柄持有布局，不持有行地址或世界借用。
+pub struct RegionPlan(Vec<(FieldSpan, u64)>);
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_region_plan_new() -> Box<RegionPlan> { Box::new(RegionPlan(vec![])) }
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_region_plan_free(_plan: Box<RegionPlan>) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_region_bind(plan: &mut RegionPlan, span: &FieldSpan, page: u64) {
+    plan.0.push((span.clone(), page));
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_entity_slot(world: &Fast, born: u64, slot: &mut u32) -> u32 {
+    match world.entity_slot(born) {
+        Ok(key) => { *slot = key.slot; 0 }
+        Err(fault) => status(fault),
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v1_with_region(world: &mut Fast, plan: &RegionPlan, budget: &mut u64,
+    fuel: &mut u64, entry: RegionEntry, data: *mut c_void) -> u32 {
+    let fields: Vec<_> = plan.0.iter().map(|(span, number)| (span, *number)).collect();
+    world.with_region(&fields, budget, fuel, entry, data).unwrap_or_else(status)
+}
 
 /// 动态路径句柄在入口外创建，不能把句柄地址写入续体。源和目标不得别名。
 /// 初始句柄无效；必须先绑定根。字段、变体、下标和整数键都保留完整的逻辑见证。

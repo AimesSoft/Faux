@@ -1,0 +1,6 @@
+{"phase":"precheck","cpu_percent":56,"jobs":[],"gate":"rejected","timing_samples":0}
+{"phase":"precheck","cpu_percent":46,"jobs":["program"],"gate":"rejected","timing_samples":0}
+{"phase":"after_native_checks","cpu_percent":20,"jobs":[],"gate":"rejected","timing_samples":0}
+{"phase":"benchmark_only_retry","cpu_min_percent":2,"cpu_max_percent":9,"jobs":[],"gate":"accepted","timing_samples":126}
+{"phase":"array_window_timing","cpu_percent":68,"jobs":["cargo","cargo","link","rustc"],"gate":"rejected","timing_samples":0}
+{"phase":"array_window_timing_retry","cpu_percent":56,"jobs":[],"gate":"rejected","timing_samples":0}

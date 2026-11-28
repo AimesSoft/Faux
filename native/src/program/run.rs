@@ -1,5 +1,7 @@
 use super::*;
 mod interpreted;
+mod value_vm;
+pub use value_vm::ValueVmCode;
 use faux_exec::{
     abi::{Names, QueryAccess},
     model::Fault,
@@ -434,21 +436,37 @@ impl Entries for LinkedEntries {
 
 struct Codec<'a> {
     layouts: &'a Names<Layout>,
-    ids: BTreeMap<String, u32>,
+    locals: rt::DenseIds,
+    ids: rt::RuntimeIds,
 }
 impl Codec<'_> {
+    fn component(&self, name: &str) -> u32 {
+        self.ids.components.resolve(name).unwrap()
+    }
+    fn resource(&self, name: &str) -> u32 {
+        self.ids.resources.resolve(name).unwrap()
+    }
+    fn field(&self, name: &str) -> u32 {
+        self.ids.fields.resolve(name).unwrap()
+    }
+    fn variant(&self, name: &str) -> u32 {
+        self.ids.variants.resolve(name).unwrap()
+    }
+    fn entry(&self, name: &str) -> u32 {
+        self.ids.entries.resolve(name).unwrap()
+    }
     fn shape(&self, id: &str) -> rt::Layout {
         match &self.layouts[id] {
             Layout::Record(fields) => rt::Layout::Record(
                 fields
                     .iter()
-                    .map(|(key, ty)| (self.ids[key], self.shape(ty)))
+                    .map(|(key, ty)| (self.field(key), self.shape(ty)))
                     .collect(),
             ),
             Layout::Sum(cases) => rt::Layout::Sum(
                 cases
                     .iter()
-                    .map(|(key, ty)| (self.ids[key], self.shape(ty)))
+                    .map(|(key, ty)| (self.variant(key), self.shape(ty)))
                     .collect(),
             ),
             Layout::Array(ty) | Layout::FixedArray(ty, _) => {
@@ -457,7 +475,8 @@ impl Codec<'_> {
             Layout::Map(ty) | Layout::RegistryMap(_, ty) => {
                 rt::Layout::Map(Box::new(self.shape(ty)))
             }
-            Layout::Text | Layout::SaveTicket | Layout::RegistryId(_) => rt::Layout::Text,
+            Layout::Text | Layout::SaveTicket => rt::Layout::Text,
+            Layout::RegistryId(_) => rt::Layout::Scalar(rt::Scalar::Registry),
             layout if scalar(layout) => rt::Layout::Word,
             _ => unreachable!("布局必须在建立会话前检查"),
         }
@@ -467,12 +486,12 @@ impl Codec<'_> {
             Layout::Record(fields) => rt::Value::Record(
                 fields
                     .iter()
-                    .map(|(key, ty)| (self.ids[key], self.to_value(ty, &value[key])))
+                    .map(|(key, ty)| (self.field(key), self.to_value(ty, &value[key])))
                     .collect(),
             ),
             Layout::Sum(cases) => {
                 let (tag, item) = value.as_object().unwrap().iter().next().unwrap();
-                rt::Value::Case(self.ids[tag], Box::new(self.to_value(&cases[tag], item)))
+                rt::Value::Case(self.variant(tag), Box::new(self.to_value(&cases[tag], item)))
             }
             Layout::Array(ty) | Layout::FixedArray(ty, _) => rt::Value::Array(
                 value
@@ -497,10 +516,11 @@ impl Codec<'_> {
                     .as_object()
                     .unwrap()
                     .iter()
-                    .map(|(key, item)| (rt::Key::text(key), self.to_value(ty, item)))
+                    .map(|(key, item)| (rt::Key::registry(self.entry(key)), self.to_value(ty, item)))
                     .collect(),
             ),
-            Layout::Text | Layout::SaveTicket | Layout::RegistryId(_) => {
+            Layout::RegistryId(_) => rt::Value::Word(self.entry(value.as_str().unwrap()).into()),
+            Layout::Text | Layout::SaveTicket => {
                 rt::Value::Text(value.as_str().unwrap().into())
             }
             layout if scalar(layout) => rt::Value::Word(match layout {
@@ -524,15 +544,12 @@ impl Codec<'_> {
             (Layout::Record(fields), rt::Value::Record(values)) => Value::Object(
                 fields
                     .iter()
-                    .map(|(key, ty)| (key.clone(), self.decode(ty, &values[&self.ids[key]])))
+                    .map(|(key, ty)| (key.clone(), self.decode(ty, &values[&self.field(key)])))
                     .collect(),
             ),
             (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
-                let (key, ty) = cases
-                    .iter()
-                    .find(|(key, _)| self.ids[*key] == *tag)
-                    .unwrap();
-                json!({key:self.decode(ty,item)})
+                let key = self.ids.variants.identity(*tag).unwrap();
+                json!({key:self.decode(&cases[key],item)})
             }
             (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(values)) => {
                 Value::Array(values.iter().map(|item| self.decode(ty, item)).collect())
@@ -552,17 +569,17 @@ impl Codec<'_> {
                 values
                     .iter()
                     .map(|(key, value)| {
-                        let rt::Key::Bytes(key) = key else {
-                            unreachable!()
-                        };
                         (
-                            std::str::from_utf8(key).unwrap().to_owned(),
+                            self.ids.entries.identity(key.registry_id().unwrap()).unwrap().to_owned(),
                             self.decode(ty, value),
                         )
                     })
                     .collect(),
             ),
-            (Layout::Text | Layout::SaveTicket | Layout::RegistryId(_), rt::Value::Text(text)) => {
+            (Layout::RegistryId(_), rt::Value::Word(word)) => {
+                json!(self.ids.entries.identity(*word as u32).unwrap())
+            }
+            (Layout::Text | Layout::SaveTicket, rt::Value::Text(text)) => {
                 json!(text)
             }
             (Layout::Bool, rt::Value::Word(word)) => json!(*word != 0),
@@ -660,21 +677,21 @@ impl OperandPlan {
         let mut plan = Self::default();
         match op {
             Op::Local(_, src) | Op::ReadOnlyLocal(_, src) => {
-                plan.id = codec.ids[layout(src)];
+                plan.id = codec.locals.resolve(layout(src)).unwrap();
                 plan.word = scalar(&codec.layouts[layout(src)]);
             }
-            Op::Resource(_, name)
-            | Op::Field(_, _, name)
-            | Op::Case(_, _, name)
-            | Op::EntityComponent(_, _, name, _)
+            Op::Resource(_, name) => plan.id = codec.resource(name),
+            Op::Field(_, _, name) => plan.id = codec.field(name),
+            Op::Case(_, _, name) => plan.id = codec.variant(name),
+            Op::EntityComponent(_, _, name, _)
             | Op::ProbeComponentPlace(_, _, name, ..) => {
-                plan.id = codec.ids[name];
+                plan.id = codec.component(name);
             }
             Op::Write(_, src) => plan.word = scalar(&codec.layouts[layout(src)]),
             Op::PackRecord(_, fields) => {
                 plan.fields = fields
                     .iter()
-                    .map(|(key, src)| (codec.ids[key], scalar(&codec.layouts[layout(src)])))
+                    .map(|(key, src)| (codec.field(key), scalar(&codec.layouts[layout(src)])))
                     .collect();
             }
             _ => {}
@@ -687,8 +704,11 @@ struct Context<'a> {
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
+    region_names: Vec<&'a str>,
     native_region_map: Vec<Option<usize>>,
     table: Option<std::sync::Arc<TableDispatch<'a>>>,
+    value_vm: Option<value_vm::ValueVm<'a>>,
+    exec_calls: BTreeMap<String, u64>,
     table_fault: Option<ExecutionFault>,
     segment: u64,
     operands: Vec<Box<[OperandPlan]>>,
@@ -794,6 +814,9 @@ impl Context<'_> {
         }
     }
     fn key(&self, ty: &str, value: u64) -> rt::Key {
+        if matches!(self.codec.layouts[ty], Layout::RegistryId(_)) {
+            return rt::Key::registry(value as u32);
+        }
         match self.raw(ty, value) {
             rt::Value::Text(key) => rt::Key::text(&key),
             rt::Value::Word(key) => rt::Key::Int(key as i32),
@@ -809,7 +832,7 @@ impl Context<'_> {
     }
     fn optional(&mut self, layout: &str, value: Option<rt::Value>) -> u64 {
         let value = match value {
-            Some(value) => rt::Value::Case(self.codec.ids["some"], Box::new(value)),
+            Some(value) => rt::Value::Case(self.codec.variant("some"), Box::new(value)),
             None => self.codec.to_value(layout, &json!({"none":{}})),
         };
         self.value(value)
@@ -883,7 +906,6 @@ impl Context<'_> {
         let region = self.regions[index];
         let plan = || &self.operands[index][pc as usize];
         let place = |id| self.places[id as usize].clone();
-        let id = |name: &str| self.codec.ids[name];
         let ty = |slot: &str| layout_id(slot_type(region, slot));
         let act = extra as usize;
         let result = match pc as i128 {
@@ -1074,8 +1096,8 @@ impl Context<'_> {
                     let source = place(left);
                     let projection = match projection {
                         Identity => None,
-                        Field(name) => Some(rt::Step::Field(id(name))),
-                        Case(name) => Some(rt::Step::Case(id(name))),
+                        Field(name) => Some(rt::Step::Field(self.codec.field(name))),
+                        Case(name) => Some(rt::Step::Case(self.codec.variant(name))),
                         Key(key) => Some(rt::Step::Key(self.key(ty(key), right))),
                         Index(key) => Some(rt::Step::Index(
                             self.index(ty(key), right).map_err(|_| 8u32)?,
@@ -1355,10 +1377,10 @@ impl Context<'_> {
                     Some(self.value(rt::Value::Record(values)))
                 }
                 Op::PackSum(_, tag, src) => {
-                    Some(self.value(rt::Value::Case(id(tag), Box::new(self.raw(ty(src), left)))))
+                    Some(self.value(rt::Value::Case(self.codec.variant(tag), Box::new(self.raw(ty(src), left)))))
                 }
                 Op::IsCase(_, src, tag) => Some(
-                    matches!(self.raw(ty(src),left),rt::Value::Case(value,_) if value==id(tag))
+                    matches!(self.raw(ty(src),left),rt::Value::Case(value,_) if value==self.codec.variant(tag))
                         .into(),
                 ),
                 Op::Spawn(_) => {
@@ -1380,7 +1402,7 @@ impl Context<'_> {
                         _ => left,
                     };
                     self.world
-                        .effect(json!({"Install":[self.births.row(born)?,id(name),self.raw(ty(src),right)]}))?;
+                        .effect(json!({"Install":[self.births.row(born)?,self.codec.component(name),self.raw(ty(src),right)]}))?;
                     self.entities.get_mut(&born).unwrap().insert(name.clone());
                     None
                 }
@@ -1390,7 +1412,7 @@ impl Context<'_> {
                         _ => left,
                     };
                     self.world
-                        .effect(json!({"Detach":[self.births.row(born)?,id(name)]}))?;
+                        .effect(json!({"Detach":[self.births.row(born)?,self.codec.component(name)]}))?;
                     self.entities.get_mut(&born).unwrap().remove(name);
                     None
                 }
@@ -1415,12 +1437,12 @@ impl Context<'_> {
                     let root = self.births.row(left).and_then(|row| {
                         self.world
                             .fast()
-                            .component(row, id(name))
+                            .component(row, self.codec.component(name))
                             .map_err(world_fault)
                     });
                     let value = match root {
                         Ok(root) => rt::Value::Case(
-                            id("some"),
+                            self.codec.variant("some"),
                             Box::new(
                                 self.world
                                     .command(json!({"Read":rt::Place{root,path:vec![]}}))?,
@@ -1431,12 +1453,9 @@ impl Context<'_> {
                     };
                     Some(self.value(value))
                 }
-                Op::RegistryLookup(dst, src, rows) => {
-                    let value = self.raw(ty(src), left);
-                    let rt::Value::Text(key) = value else {
-                        unreachable!("登记键不是文本")
-                    };
-                    Some(self.value(self.codec.to_value(ty(dst), &rows[&key])))
+                Op::RegistryLookup(dst, _, rows) => {
+                    let key = self.codec.ids.entries.identity(left as u32).unwrap();
+                    Some(self.value(self.codec.to_value(ty(dst), &rows[key])))
                 }
                 Op::OpenFrozen(..) => {
                     let cursor = self.frozen.len();
@@ -1458,13 +1477,13 @@ impl Context<'_> {
                 }
                 Op::OpenEntities(_, keys) => {
                     return self.open_query(rt::Query {
-                        required: keys.iter().map(|key| id(key)).collect(),
+                        required: keys.iter().map(|key| self.codec.component(key)).collect(),
                         ..rt::Query::default()
                     });
                 }
                 Op::Open(_, key) => {
                     return self.open_query(rt::Query {
-                        required: vec![id(key)],
+                        required: vec![self.codec.component(key)],
                         ..rt::Query::default()
                     });
                 }
@@ -1480,7 +1499,7 @@ impl Context<'_> {
                             QueryAccess::Without => &mut query.without,
                             QueryAccess::Optional => &mut query.optional,
                         }
-                        .push(id(key));
+                        .push(self.codec.component(key));
                     }
                     return self.open_query(query);
                 }
@@ -1557,7 +1576,7 @@ impl Context<'_> {
                 Op::Component(_, born, name) => {
                     let root = self
                         .world
-                        .command(json!({"Component":[self.births.row(*born)?,id(name)]}))?;
+                        .command(json!({"Component":[self.births.row(*born)?,self.codec.component(name)]}))?;
                     Some(self.place(rt::Place { root, path: vec![] }))
                 }
                 Op::Emit(layout, _) => {
@@ -1864,10 +1883,12 @@ impl<'a> Session<'a> {
 
     /// # Safety
     /// 镜像必须是已发布计划所用的可替换动态镜像，且库来自同一镜像。
+    /// `value_vm` 必须由同一份已发布的 `loaded` 准备。
     pub unsafe fn new_mixed(
         loaded: &'a faux_pipeline::Loaded,
         image: &'a Image,
         library: &'a Library,
+        value_vm: &'a ValueVmCode,
     ) -> Result<Self, String> {
         use faux_exec::abi::Binding;
         let program = &loaded.program;
@@ -1898,6 +1919,9 @@ impl<'a> Session<'a> {
             .map(|(index, name)| (name.clone(), index))
             .collect();
         for (name, &index) in &session.checked {
+            if value_vm.contains(name) {
+                continue;
+            }
             for step in &session.context.regions[index].steps {
                 if !interpreted::supports(&step.op) {
                     return Err(format!(
@@ -1907,6 +1931,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
+        session.context.value_vm = Some(value_vm.link()?);
         session.context.table = Some(std::sync::Arc::new(TableDispatch {
             image,
             entries: DynamicEntries {
@@ -1959,6 +1984,7 @@ impl<'a, E: Entries> Session<'a, E> {
         let config = &program.config;
         let codec = Codec {
             layouts: &config.layouts,
+            locals: config.layouts.keys().cloned().collect(),
             ids: runtime_ids(program),
         };
         let world = World::new();
@@ -1974,14 +2000,14 @@ impl<'a, E: Entries> Session<'a, E> {
             Ok(())
         };
         for (name, (ty, value)) in &config.resources {
-            let id = codec.ids[name];
+            let id = codec.resource(name);
             declare(rt::Kind::Resource(id), ty)?;
             world
                 .effect(json!({"Resource":[id,codec.to_value(ty,value)]}))
                 .unwrap();
         }
         for (name, ty) in &config.components {
-            declare(rt::Kind::Component(codec.ids[name]), ty)?;
+            declare(rt::Kind::Component(codec.component(name)), ty)?;
         }
         let mut locals = BTreeSet::new();
         let interpreted: BTreeMap<_, _> = interpreted_tasks(program)
@@ -2000,7 +2026,7 @@ impl<'a, E: Entries> Session<'a, E> {
             }
         }
         for ty in locals {
-            declare(rt::Kind::Local(codec.ids[ty]), ty)?;
+            declare(rt::Kind::Local(codec.locals.resolve(ty).unwrap()), ty)?;
         }
         let mut entities: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
         for (born, name, _) in &config.installed {
@@ -2013,7 +2039,7 @@ impl<'a, E: Entries> Session<'a, E> {
         }
         for (born, name, value) in &config.installed {
             let shape = &config.components[name];
-            world.effect(json!({"Install":[births.row(*born).unwrap(),codec.ids[name],codec.to_value(shape,value)]})).unwrap();
+            world.effect(json!({"Install":[births.row(*born).unwrap(),codec.component(name),codec.to_value(shape,value)]})).unwrap();
         }
         let context = Context {
             world,
@@ -2032,15 +2058,18 @@ impl<'a, E: Entries> Session<'a, E> {
                 .resources
                 .keys()
                 .map(|name| rt::Place {
-                    root: rt::Root::Resource(codec.ids[name]),
+                    root: rt::Root::Resource(codec.resource(name)),
                     path: vec![],
                 })
                 .collect(),
             codec,
             program,
             regions: program.regions.values().collect(),
+            region_names: program.regions.keys().map(String::as_str).collect(),
             native_region_map: vec![],
             table: None,
+            value_vm: None,
+            exec_calls: BTreeMap::new(),
             table_fault: None,
             segment: 0,
             values: vec![],
@@ -2096,10 +2125,13 @@ impl<'a, E: Entries> Session<'a, E> {
     pub fn frame(&self) -> u64 {
         self.frame
     }
+    pub fn interpreter_calls(&self) -> Option<(&BTreeMap<String, u64>, &BTreeMap<String, u64>)> {
+        self.context.value_vm.as_ref().map(|vm| (&vm.calls, &self.context.exec_calls))
+    }
     pub fn resource(&self, name: &str) -> Value {
         let context = &self.context;
         let place = rt::Place {
-            root: rt::Root::Resource(context.codec.ids[name]),
+            root: rt::Root::Resource(context.codec.resource(name)),
             path: vec![],
         };
         let value = context.world.command(json!({"Read":place})).unwrap();
@@ -2115,7 +2147,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 let components = components
                     .iter()
                     .map(|component| {
-                        let id = self.context.codec.ids[component];
+                        let id = self.context.codec.component(component);
                         let root = self
                             .context
                             .world

@@ -129,7 +129,7 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
     use faux_native::program::{
         lower_patchable,
         publication::audit,
-        run::{Library, Session},
+        run::{Library, Session, ValueVmCode},
     };
     use std::{fs, process::Command};
 
@@ -210,7 +210,8 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
             .position(|name| name == "base::right")
             .unwrap()
     );
-    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib).unwrap() };
+    let vm = ValueVmCode::prepare(&current).unwrap();
+    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib, &vm).unwrap() };
     session.root("base::right", 100, 100).unwrap();
     assert_eq!(session.resource("base::out"), json!({"n":3}));
     session.root("base::left", 100, 100).unwrap();
@@ -255,9 +256,9 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
 #[test]
 fn table_image_reads_session_constants_and_calls_patched_code() {
     use faux_native::program::{
-        lower_patchable, lower_table,
-        publication::audit_versions,
-        run::{Library, Session},
+        lower_patchable,
+        publication::{audit_session_tables, lower_session_tables},
+        run::{Library, Session, ValueVmCode},
     };
     use std::{fs, process::Command};
 
@@ -265,30 +266,42 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nresource out { item: Item }\nfn leaf() -> i32 { 1 }\nfn run() { world.out.item.n = interval + leaf() }".into(),
+        text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nresource out { item: Item }\nfn leaf() -> i32 { #value (1) }\nfn run() { world.out.item.n = interval + leaf() }\nfn construct() { world.out.item = Item { n: 3 } }".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(), is_mod: true,
-        text: "module addon : sim\nuse base.*\nextend Item { bonus: i64 = 5 }\npatch cap on interval { at_most 2 }\npatch change_leaf on leaf { around() { 10 } }".into(),
+        text: "module addon : sim\nuse base.*\nextend Item { bonus: i64 = 5 }\npatch cap on interval { at_most 2 }\npatch change_leaf on leaf at expr #value { add 9 }".into(),
     };
     faux::emit::write(&[host, addon], &dir).unwrap();
     let artifact = |name| faux::core::decode(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
     let script = serde_json::from_value(json!({"frames":0})).unwrap();
     let baseline = load(vec![artifact("base.json")], &script).unwrap();
     let mut current = load(vec![artifact("base.json"), artifact("addon.json")], &script).unwrap();
-    let roots = ["base::run".to_owned()];
+    let roots = ["base::run".to_owned(), "base::construct".to_owned()];
     let mut image = lower_patchable(&baseline.program, &roots).unwrap();
-    let table = lower_table(&baseline.program, &roots, &image).unwrap();
-    let report = audit_versions(
+    let table = lower_session_tables(&baseline, &current, &roots, &image).unwrap();
+    let report = audit_session_tables(
         &baseline,
         &mut current,
         &image,
-        Some(&table),
+        &table,
         &Names::new(),
         &BTreeMap::new(),
     )
     .unwrap();
     assert!(report.table.iter().any(|entry| entry.region == "base::run"));
+    assert!(
+        !report
+            .interpreted_due_to_code
+            .iter()
+            .any(|entry| entry.region == "base::construct")
+    );
+    assert!(
+        report
+            .table_due_to_data
+            .iter()
+            .any(|entry| entry.region == "base::construct")
+    );
     assert!(
         report
             .plan
@@ -298,11 +311,13 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
                 && matches!(binding, Binding::CheckedCode(_)))
     );
     image.symbols.clear();
-    image
-        .symbols
-        .insert(roots[0].clone(), table.symbols[&roots[0]]);
-    image.sites.extend(table.sites);
-    image.ll.push_str(&table.ll);
+    for root in &roots {
+        image
+            .symbols
+            .insert(root.clone(), table.image.symbols[root]);
+    }
+    image.sites.extend(table.image.sites);
+    image.ll.push_str(&table.image.ll);
     let source = dir.join("program.ll");
     let library = dir.join("program.dylib");
     fs::write(&source, &image.ll).unwrap();
@@ -317,11 +332,19 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
             .success()
     );
     let dylib = unsafe { Library::open(&library).unwrap() };
-    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib).unwrap() };
+    let vm = ValueVmCode::prepare(&current).unwrap();
+    assert!(vm.contains("base::leaf"));
+    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib, &vm).unwrap() };
     session.root(&roots[0], 100, 100).unwrap();
+    assert_eq!(session.interpreter_calls().unwrap().0["base::leaf"], 1);
     assert_eq!(
         session.resource("base::out"),
         json!({"item":{"n":12,"bonus":5}})
+    );
+    session.root(&roots[1], 100, 100).unwrap();
+    assert_eq!(
+        session.resource("base::out"),
+        json!({"item":{"n":3,"bonus":5}})
     );
     drop(session);
     drop(dylib);

@@ -35,6 +35,7 @@ fn bind(pattern: &Ty, actual: &Ty, bindings: &mut Bindings) -> bool {
 pub fn instantiate(ty: &Ty, bindings: &Bindings) -> Ty {
     match ty {
         Ty::Var { name } => bindings[name].clone(),
+        Ty::Fn(function) => Ty::Fn(function.map_types(|ty| instantiate(ty, bindings))),
         Ty::App { head, arg } => Ty::App { head: Box::new(instantiate(head, bindings)), arg: Box::new(instantiate(arg, bindings)) },
         Ty::Assoc { of, iface, name } => Ty::Assoc { of: Box::new(instantiate(of, bindings)), iface: iface.clone(), name: name.clone() },
         _ => ty.clone(),
@@ -79,6 +80,7 @@ pub fn validate(rule: &Rule) -> Result<(), String> {
         match ty {
             Ty::Var { name } => found.push(name),
             Ty::App { head, arg } => return variables(head, found) && variables(arg, found),
+            Ty::Fn(function) => return function.params.iter().all(|param| variables(&param.ty, found)) && variables(&function.result, found),
             Ty::Assoc { .. } | Ty::Args { .. } => return false,
             _ => (),
         }

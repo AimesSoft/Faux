@@ -1,0 +1,7 @@
+{"case": "math", "medians_us": {"full": 1.8595281862745099, "old_proved": 3.548578431372549, "old_tuned": 3.559638480392157}, "ratio": 0.5240205964829883, "passed": true}
+{"case": "calls", "medians_us": {"full": 1.825095980392157, "old_proved": 3.4167463235294115, "old_tuned": 3.4542401960784312}, "ratio": 0.5341619797242891, "passed": true}
+{"case": "fields", "medians_us": {"full": 1.3656965196078432, "old_proved": 2.20375, "old_tuned": 4.511448088235294}, "ratio": 0.6197148132083237, "passed": true}
+{"case": "array", "medians_us": {"full": 0.8368688725490195, "old_proved": 2.0132863235294116, "old_tuned": 2.0791299019607847}, "ratio": 0.41567305294258305, "passed": true}
+{"case": "patch0", "medians_us": {"full": 1.8709272549019609, "old_proved": 3.4061825980392153, "old_tuned": 3.5866564215686276}, "ratio": 0.5492739161954996, "passed": true}
+{"case": "patch1", "medians_us": {"full": 1.8987745098039215, "old_proved": 3.435110294117647, "old_tuned": 3.7319485294117647}, "ratio": 0.5527550346943508, "passed": true}
+{"case": "patch3", "medians_us": {"full": 2.491378676470588, "old_proved": 4.072185441176471, "old_tuned": 3.75342931372549}, "ratio": 0.6637606487912662, "passed": true}

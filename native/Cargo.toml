@@ -11,6 +11,7 @@ profile-stack = []
 faux-exec = { path = "../exec" }
 faux-pipeline = { path = "../pipeline" }
 faux-runtime = { path = "../runtime" }
+faux-vm = { path = "../vm" }
 serde = "1"
 serde_json = "1"
 

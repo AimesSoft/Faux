@@ -84,9 +84,12 @@ pub enum Instr {
 
     Jump(usize),
     ChargeBack,
+    ChargeAdjustment,
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
     Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
+    MakeFn { target: crate::core::Id, captures: Vec<Slot>, dst: Slot },
+    CallFn { callee: Slot, args: Vec<Slot>, dst: Slot },
     CallMethod { receiver: crate::core::Ty, iface: crate::core::Id, method: String, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
     Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
@@ -175,6 +178,7 @@ pub struct Program {
     pub implementations: Vec<crate::instances::Rule>,
     pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,
+    pub closures: BTreeMap<crate::core::Id, usize>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
     pub records: HashMap<SymId, RecordInfo>,
@@ -255,6 +259,7 @@ pub enum Value {
     Map(Tag, BTreeMap<Value, (Tag, Value)>),
     Set(BTreeSet<Value>),
     Range(i128, i128),
+    Function { target: crate::core::Id, captures: Vec<Value> },
     // 下面这些只在槽里出现，不是语言里的值。
     Place(Place),
     Iter(Box<Iter>),

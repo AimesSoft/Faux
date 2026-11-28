@@ -97,6 +97,16 @@ fn fused_exits() {
 }
 
 #[test]
+fn fused_fields_keep_signed_remainder_for_large_divisor() {
+    let text = include_str!("../loads/fields.exec")
+        .replace("! Call [\"start\", \"seed\", {}]", "- Int [\"start\", -2147483648]")
+        .replace(", 1009]", ", 2147483647]")
+        .replace("\"limiti\", 512]", "\"limiti\", 1]");
+    let code = compile_text(&text).unwrap();
+    assert_eq!(code.batch::<true>(1).unwrap().1, code.batch::<false>(1).unwrap().1);
+}
+
+#[test]
 fn fused_loops_keep_their_dispatch_counts() {
     for (source, limit) in [
         (include_str!("../loads/math.exec"), 1100),

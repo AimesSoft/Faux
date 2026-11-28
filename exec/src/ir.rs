@@ -45,6 +45,7 @@ pub enum Op {
     Builtin(Id, Builtin, Vec<Id>, bool),
     Equal(Id, Id, Id, bool),
     Mark,
+    Charge(Site),
     ChargeNext,
     GuardInout(Vec<Id>, bool),
     Snapshot(Id),
@@ -251,6 +252,7 @@ impl Op {
     pub fn phases(&self) -> &'static [Phase] {
         use Phase::*;
         match self {
+            Self::Charge(_) => &[Charge],
             Self::Call(..) | Self::Next(..) | Self::ChargeNext | Self::GuardInout(_, true)
             | Self::Builtin(_, _, _, true) => {
                 &[Disjoint, Charge, Perform]

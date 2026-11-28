@@ -1,0 +1,497 @@
+"""生成固定操作集；按清单区分内联和必须交还宿主的操作。"""
+import argparse
+import json
+from pathlib import Path
+import re
+
+HERE = Path(__file__).resolve().parent
+HOST = {
+    'Adjust Builtin': 'numeric_host',
+    'Snapshot Start Schedule Emit Events Spawn Destroy Attach DetachEntity': 'session',
+    'OpenEntities AdvanceEntity OpenQuery AdvanceQuery Open Row': 'cursor',
+    'RegistryLookup PackRecord PackSum IsCase Local ReadOnlyLocal BorrowRead IntegerRepr TakeLocal Resource Component Case Key TryRead ProbeIndex ProbeComponent ProbeComponentPlace ProbePlace EntityComponent Put Remove Insert Erase Sort Clear Install Detach': 'storage',
+}
+INLINE = {
+    'Int': 'frame[ins->dst]=ins->imm;',
+    'Copy': 'frame[ins->dst]=frame[ins->left];',
+    'Less': 'frame[ins->dst]=(i32)frame[ins->left] < (i32)frame[ins->right];',
+    'Equal': 'frame[ins->dst]=(frame[ins->left] == frame[ins->right]) ^ ins->imm;',
+    'Mark': '',
+    'Jump': 'next=ctx->code+ins->imm;',
+    'Branch': 'next=ctx->code+(frame[ins->left]?ins->imm:ins->right);',
+    'Back': 'CHARGE_AT(ins->flags,ins->site); next=ctx->code+ins->imm;',
+    'Charge': 'CHARGE_AT(1,ins->site);',
+    'ChargeNext': 'CHARGE_AT(1,ins->site+1);',
+    'GuardInout': '''if(!(ins->flags&2)) EXIT(HOST,ins->site);
+        if(!disjoint(ctx,frame,ins->right)) EXIT(OVERLAP,ins->site);
+        if(ins->flags&1) CHARGE_AT(1,ins->site+1);''',
+    'Call': 'TRANSFER_OP(ins->flags,ins->right,ins->left,ins->imm,ins->dst);',
+    'Next': 'TRANSFER_OP(ins->flags,ins->right,ins->left,ins->imm,ins->dst);',
+    'Return': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const u64 result=frame[ins->left];
+        if(!ctx->depth){ctx->result=result; EXIT(DONE,ins->site);}
+        const Link link=ctx->links[--ctx->depth];
+        frame-=ctx->offset-link.offset;
+        ctx->offset=link.offset;
+        frame[link.dst]=result;
+        next=ctx->code+link.resume;''',
+    'Todo': 'EXIT(TODO,ins->site);',
+    'Yield': 'EXIT(SUSPENDED,ins->site);',
+    'OpenFrozen': 'if(!ins->flags) EXIT(HOST,ins->site); frame[ins->dst]=ins->imm; frame[ins->dst+1]=0;',
+    'AdvanceFrozen': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const WordRows rows=ctx->rows[frame[ins->left]];
+        const u64 position=frame[ins->left+1];
+        if(position==rows.count) next=ctx->code+ins->imm;
+        else {
+            if(ins->flags&2) frame[ins->dst]=rows.words[position];
+            frame[ins->left+1]=position+1;
+        }''',
+    'Step': '''i32 result;
+        if(__builtin_add_overflow((i32)frame[ins->dst],(i32)frame[ins->left],&result)) EXIT(OVERFLOW,ins->site);
+        frame[ins->dst]=(u64)result;
+        if(!budget) EXIT(ABANDON,ins->site+1);
+        --budget;
+        if(ins->flags){if(!fuel) EXIT(FUEL,ins->site+1); --fuel;}
+        if((i32)result<(i32)frame[ins->right]) next=ctx->code+ins->imm;''',
+    'Convert': '''u64 result;
+        unsigned status=convert(frame[ins->left],ins->right,ins->bits,ins->sign,ins->flags,&result);
+        if(status) EXIT(status,ins->site);
+        frame[ins->dst]=result;''',
+    'FlatRead': 'const Slot view=ctx->slots[ins->left]; if(*view.stamp!=view.expected) EXIT(INVALID,ins->site); frame[ins->dst]=*view.word;',
+    'FlatWrite': 'const Slot view=ctx->slots[ins->dst]; if(*view.stamp!=view.expected) EXIT(INVALID,ins->site); if(!*view.writable) EXIT(BACKUP,ins->site); *view.word=frame[ins->left];',
+    'Index': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const PageView page=ctx->pages[ins->imm];
+        const u32 index=(u32)frame[ins->right];
+        if(index>=page.count) EXIT(INVALID,ins->site);
+        const u32 slot=page.first+index*page.stride;
+        const u64 stamp=*ctx->slots[slot].stamp;
+        if(!stamp) EXIT(INVALID,ins->site);
+        frame[ins->dst]=slot; frame[ins->dst+1]=stamp;''',
+    'OpenArray': '''if(!ins->flags) EXIT(HOST,ins->site);
+        frame[ins->dst]=ins->imm; frame[ins->dst+1]=0;''',
+    'AdvanceArray': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const PageView page=ctx->pages[frame[ins->left]];
+        const u64 position=frame[ins->left+1];
+        if(position>=page.count) next=ctx->code+ins->imm;
+        else {
+            if(position>2147483647) EXIT(OVERFLOW,ins->site);
+            const u32 slot=page.first+(u32)position*page.stride;
+            const u64 stamp=*ctx->slots[slot].stamp;
+            if(!stamp) EXIT(INVALID,ins->site);
+            frame[ins->left+1]=position+1;
+            frame[ins->dst]=slot; frame[ins->dst+1]=stamp;
+        }''',
+    'Field': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const u64 slot=frame[ins->left], stamp=frame[ins->left+1];
+        if(*ctx->slots[slot].stamp!=stamp) EXIT(INVALID,ins->site);
+        frame[ins->dst]=slot+ins->imm; frame[ins->dst+1]=stamp;''',
+    'Read': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const Slot *view=ctx->slots+frame[ins->left];
+        if(*view->stamp!=frame[ins->left+1]) EXIT(INVALID,ins->site);
+        frame[ins->dst]=*view->word;''',
+    'Write': '''if(!ins->flags) EXIT(HOST,ins->site);
+        const Slot *view=ctx->slots+frame[ins->dst];
+        if(*view->stamp!=frame[ins->dst+1]) EXIT(INVALID,ins->site);
+        if(!*view->writable) EXIT(BACKUP,ins->site);
+        *view->word=frame[ins->left];''',
+}
+OPS = 'Add Sub Mul Div Rem Shl Shr Eq Ne Lt Le Gt Ge'.split()
+INLINE['OpenInputs'] = INLINE['OpenFrozen']
+INLINE['AdvanceInput'] = INLINE['AdvanceFrozen']
+NUMERIC = '''u64 result;
+        unsigned status=lab_numeric(OPCODE,BITS,SIGNED,POLICY,frame[ins->left],frame[ins->right],&result);
+        if(status) EXIT(status,ins->site);
+        frame[ins->dst]=result;'''
+INLINE['Arithmetic32'] = NUMERIC.replace('OPCODE,BITS,SIGNED,POLICY', 'ins->imm,32,1,CHECK')
+INLINE['Numeric'] = NUMERIC.replace('OPCODE,BITS,SIGNED,POLICY', 'ins->imm,ins->bits,ins->sign,ins->flags')
+
+
+def integer_handler(op, bits, sign, policy):
+    ty = f'__{"INT" if sign else "UINT"}{bits}_TYPE__'
+    high = f'__{"INT" if sign else "UINT"}{bits}_MAX__'
+    low = f'(-{high}-1)' if sign else '0'
+    body = f'typedef {ty} Word;\nconst Word left=(Word)frame[ins->left], right=(Word)frame[ins->right];\nWord result;'
+    if op in ('Add', 'Sub', 'Mul'):
+        calc = f'__builtin_{op.lower()}_overflow(left,right,&result)'
+        if policy == 'Check':
+            body += f'\nif({calc}) EXIT(OVERFLOW,ins->site);'
+        elif policy == 'Wrap':
+            body += f'\n(void){calc};'
+        else:
+            negative = {'Add': 'left<0', 'Sub': 'left<0', 'Mul': '(left<0)!=(right<0)'}[op] if sign else ('1' if op == 'Sub' else '0')
+            body += f'\nif({calc}) result=({negative}) ? {low} : {high};'
+    else:
+        operator = '/' if op == 'Div' else '%'
+        body += '\nif(!right) EXIT(DIVIDE_ZERO,ins->site);'
+        if sign:
+            exceptional = 'result=0;' if op == 'Rem' else {
+                'Check': 'EXIT(OVERFLOW,ins->site);', 'Wrap': f'result={low};', 'Sat': f'result={high};',
+            }[policy]
+            body += f'\nif(left=={low} && right==-1) {{ {exceptional} }} else'
+        body += f'\nresult=left {operator} right;'
+    return body + '\nframe[ins->dst]=(u64)result;'
+
+
+def scalar_type(bits, sign):
+    return f'__{"INT" if sign else "UINT"}{bits}_TYPE__'
+
+
+def integer_shift(op, bits, sign, policy, unsigned_count):
+    word = scalar_type(bits, sign)
+    count_word = 'u64' if unsigned_count else 'i64'
+    nonnegative = 'right' if unsigned_count else '(right<0 ? 0 : right)'
+    body = f'''typedef {word} Word;
+        const Word left=(Word)frame[ins->left];
+        const {count_word} right=({count_word})frame[ins->right];'''
+    if op == 'Shr':
+        shift = f'left>>({nonnegative}>={bits} ? {bits-1} : {nonnegative})' if sign else f'{nonnegative}>={bits} ? 0 : left>>{nonnegative}'
+        return body + f'\nframe[ins->dst]=(u64)({shift});'
+    if policy == 'Wrap':
+        return body + f'\nconst unsigned count=(u64)right&127; frame[ins->dst]=count>={bits} ? 0 : (u64)(Word)((u64)left<<count);'
+    limit = f'__{"INT" if sign else "UINT"}{bits}_MAX__'
+    fault = 'EXIT(OVERFLOW,ins->site);'
+    if policy == 'Check':
+        return body + f'''
+        if((u64)right>=128 || ((u64)right>={bits} && left)) {{ {fault} }}
+        const Word result=(u64)right>={bits} ? 0 : (Word)((u64)left<<right);
+        if((u64)right<{bits} && (result>>right)!=left) {{ {fault} }}
+        frame[ins->dst]=(u64)result;'''
+    # 裁判在数学结果不适合 i128 时饱和到上界，即使左数为负。
+    return body + f'''
+        if((u64)right>=128) frame[ins->dst]={limit};
+        else {{
+            const wide exact=(wide)((uwide)(wide)left<<right);
+            u64 result;
+            finish(exact,(exact>>right)==(wide)left,0,{bits},{sign},SATURATE,&result);
+            frame[ins->dst]=result;
+        }}'''
+
+
+def conversion_handler(source, target, policy):
+    src, src_bits, src_sign, src_kind = source
+    dst, dst_bits, dst_sign, dst_kind = target
+    raw = 'frame[ins->left]'
+    if src_kind == 'FLOAT':
+        value = f'decode_float({raw},{src_bits})'
+    else:
+        value = f'({scalar_type(src_bits, src_sign)}){raw}'
+    if dst_kind == 'FIX':
+        if src_kind == 'FIX':
+            return f'frame[ins->dst]={raw};'
+        if src_kind == 'FLOAT':
+            return f'frame[ins->dst]=float_to_fix({value});'
+        guard = ''
+        if src_bits > 32 or (src_bits == 32 and not src_sign):
+            low = 'value < (-__INT32_MAX__-1) || ' if src_sign else ''
+            guard = f'if({low}value > __INT32_MAX__) EXIT(OVERFLOW,ins->site);'
+        return f'const {scalar_type(src_bits, src_sign)} value={value}; {guard} frame[ins->dst]=(u64)(u32)value<<32;'
+    if dst_kind == 'FLOAT':
+        if src_kind == 'FIX':
+            value = f'(double)({value})/0x1p32'
+        if dst_bits == 32 and src_kind == 'INT':
+            return f'frame[ins->dst]=((union {{float value; u32 raw;}}){{.value=(float)({value})}}).raw;'
+        return f'''u64 result;
+        if(finish_float({value},{dst_bits},&result)) EXIT(HOST,ins->site);
+        frame[ins->dst]=result;'''
+    if src_kind == 'FIX':
+        value += '/0x100000000LL'
+    if src_kind == 'FLOAT':
+        return f'''const wide whole=float_whole({value});
+        u64 result;
+        if(finish(whole,1,(uwide)whole,{dst_bits},{dst_sign},{policy},&result)) EXIT(OVERFLOW,ins->site);
+        frame[ins->dst]=result;'''
+    word = scalar_type(dst_bits, dst_sign)
+    if policy == 'WRAP':
+        return f'frame[ins->dst]=(u64)({word})({value});'
+    high = f'__{"INT" if dst_sign else "UINT"}{dst_bits}_MAX__'
+    low = f'(-{high}-1)' if dst_sign else '0'
+    overflow = 'EXIT(OVERFLOW,ins->site);' if policy == 'CHECK' else f'result=value<0 ? {low} : {high};'
+    return f'''const {scalar_type(src_bits, src_sign)} value={value};
+        {word} result;
+        if(__builtin_add_overflow(value,0,&result)) {{ {overflow} }}
+        frame[ins->dst]=(u64)result;'''
+
+
+def typed_handlers():
+    typed = {}
+    for bits in (8, 16, 32, 64):
+        for sign in (0, 1):
+            for policy in ('Check', 'Sat', 'Wrap'):
+                for op in OPS[:5]:
+                    name = f'{op}_{"i" if sign else "u"}{bits}_{policy}'
+                    typed[name] = integer_handler(op, bits, sign, policy)
+    for op in ('Add', 'Sub', 'Rem'):
+        typed[f'{op}_fix'] = integer_handler(op, 64, 1, 'Check')
+    typed['Mul_fix'] = '''const wide result=((wide)(i64)frame[ins->left]*(i64)frame[ins->right])>>32;
+        if(result!=(i64)result) EXIT(OVERFLOW,ins->site);
+        frame[ins->dst]=(u64)result;'''
+    typed['Div_fix'] = '''const i64 left=(i64)frame[ins->left],right=(i64)frame[ins->right];
+        if(!right) EXIT(DIVIDE_ZERO,ins->site);
+        if((u32)right==0) {
+            const i64 divisor=right>>32;
+            if(divisor==-1 && left==(-__INT64_MAX__-1)) EXIT(OVERFLOW,ins->site);
+            frame[ins->dst]=(u64)(left/divisor);
+        } else {
+            const wide result=((wide)left*0x100000000LL)/right;
+            if(result!=(i64)result) EXIT(OVERFLOW,ins->site);
+            frame[ins->dst]=(u64)result;
+        }'''
+    typed['Convert_i32_fix'] = 'frame[ins->dst]=(u64)(u32)frame[ins->left]<<32;'
+    typed['Convert_fix_i32'] = 'frame[ins->dst]=(u64)((i64)frame[ins->left]/0x100000000LL);'
+    integers = [(f'{"i" if sign else "u"}{bits}',bits,sign,'INT') for bits in (8,16,32,64) for sign in (0,1)]
+    scalars = integers + [('fix',64,1,'FIX'), ('f32',32,0,'FLOAT'), ('f64',64,0,'FLOAT')]
+    comparisons = dict(zip(OPS[7:], ('==', '!=', '<', '<=', '>', '>=')))
+    for tag, bits, sign, kind in scalars:
+        word = scalar_type(bits, sign)
+        decode = (lambda arg: f'decode_float(frame[ins->{arg}],{bits})') if kind == 'FLOAT' else (lambda arg: f'({word})frame[ins->{arg}]')
+        left, right = decode('left'), decode('right')
+        for op, operator in comparisons.items():
+            typed[f'{op}_{tag}'] = f'frame[ins->dst]={left} {operator} {right};'
+        if kind == 'INT':
+            for policy in ('Check', 'Sat', 'Wrap'):
+                for op in ('Shl','Shr'):
+                    typed[f'{op}_{tag}_{policy}'] = integer_shift(op,bits,sign,policy,False)
+                    typed[f'{op}_{tag}_{policy}_U64Count'] = integer_shift(op,bits,sign,policy,True)
+        if kind == 'FLOAT':
+            for op, operator in zip(OPS[:5], ('+', '-', '*', '/', '%')):
+                expr = f'__builtin_fmod({left},{right})' if operator == '%' else f'{left} {operator} {right}'
+                typed[f'{op}_{tag}'] = f'''u64 result;
+        if(finish_float({expr},{bits},&result)) EXIT(HOST,ins->site);
+        frame[ins->dst]=result;'''
+    for source in scalars:
+        for target in scalars:
+            policies = ('Check', 'Sat', 'Wrap') if target[3] == 'INT' else ('',)
+            for policy in policies:
+                name = f'Convert_{source[0]}_{target[0]}'
+                if policy:
+                    name += '_' + policy
+                typed.setdefault(name, conversion_handler(source,target,{'Check':'CHECK','Sat':'SATURATE','Wrap':'WRAP','':''}[policy]))
+    return typed
+
+
+INLINE['Add'] = integer_handler('Add', 32, 1, 'Check')
+INLINE['Add64'] = integer_handler('Add', 64, 1, 'Check')
+
+STABLE = {
+    'StableField': 'frame[ins->dst]=frame[ins->left]+ins->imm; frame[ins->dst+1]=1;',
+    'StableRead': 'frame[ins->dst]=ctx->slots[0].word[frame[ins->left]];',
+    'StableWrite': 'ctx->slots[0].word[frame[ins->dst]]=frame[ins->left];',
+}
+
+LINKED_STORAGE = {
+    'LocalWord': 'frame[ins->dst]=frame[ins->left];',
+    'ReadLocalWord': 'frame[ins->dst]=frame[ins->left];',
+    'WriteLocalWord': 'frame[ins->dst]=frame[ins->left];',
+    'ResourceSlot': '''const Slot *view=ctx->slots+ins->imm;
+        frame[ins->dst]=ins->imm; frame[ins->dst+1]=view->expected;''',
+}
+
+BORROWED_SPAN = {
+    'SpanRead': 'frame[ins->dst]=ctx->slots[0].word[ins->imm];',
+    'SpanWrite': 'ctx->slots[0].word[ins->imm]=frame[ins->left];',
+    'SpanEnd': 'EXIT(SPAN_END,ins->site);',
+}
+REGION_PAGE = {
+    'RegionRead': '''const u32 root=ins->left;
+        if(n3_region_load(ctx->region,ins->imm,region_root(frame+root),frame+ins->dst)!=N3_OK) EXIT(INVALID,ins->site);''',
+    'RegionWrite': '''const u32 root=ins->dst;
+        if(n3_region_store(ctx->region,ins->imm,region_root(frame+root),frame[ins->left])!=N3_OK) EXIT(INVALID,ins->site);''',
+    'ArrayRegionRead': '''const ArrayRegion *page=ctx->region;
+        const u64 *place=frame+ins->left;
+        const u64 row=place[0]-page->first;
+        if(!array_live(page,place,row)) EXIT(INVALID,ins->site);
+        frame[ins->dst]=page->words[row*page->width+ins->imm];''',
+    'ArrayRegionWrite': '''const ArrayRegion *page=ctx->region;
+        const u64 *place=frame+ins->dst;
+        const u64 row=place[0]-page->first;
+        if(!array_live(page,place,row)) EXIT(INVALID,ins->site);
+        if(!page->writable) EXIT(BACKUP,ins->site);
+        page->words[row*page->width+ins->imm]=frame[ins->left];''',
+    'ArrayRegionIndex': '''const ArrayRegion *page=ctx->region;
+        const u64 index=(u64)(i64)(i32)frame[ins->right];
+        if(index>=page->length) EXIT(OUT_OF_BOUNDS,ins->site);
+        const u64 row=index-page->first;
+        if(row>=page->count) EXIT(ARRAY_PAGE,ins->site);
+        array_capture(frame+ins->dst,page,index,row);''',
+    'ArrayRegionAdvance': '''const ArrayRegion *page=ctx->region;
+        const u64 index=frame[ins->left];
+        if(index>=page->length) next=ctx->code+ins->imm;
+        else {
+            const u64 row=index-page->first;
+            if(row>=page->count) EXIT(ARRAY_PAGE,ins->site);
+            array_capture(frame+ins->dst,page,index,row);
+            frame[ins->left]=index+1;
+        }''',
+}
+LINKED_QUERY = {
+    'QueryOpen': 'EXIT(QUERY_OPEN,ins->site);',
+    'QueryAdvance': 'EXIT(QUERY_ADVANCE,ins->site);',
+}
+LINKED_EVENTS = {
+    'EventEmit': 'EXIT(EVENT_EMIT,ins->site);',
+    'EventRead': 'EXIT(EVENT_READ,ins->site);',
+}
+LINKED_PLACES = ('PlaceIndex', 'PlaceField', 'PlaceRead', 'PlaceWrite', 'PlaceOpenArray', 'PlaceAdvanceArray')
+
+
+def numeric_source():
+    operators = dict(zip(OPS, '+ - * / % << >> == != < <= > >='.split()))
+    bodies = []
+    for index, op in enumerate(OPS):
+        operator = operators[op]
+        floating = f'return finish_float(left_f {operator} right_f,bits,out);'
+        if op == 'Rem':
+            floating = 'return finish_float(__builtin_fmod(left_f,right_f),bits,out);'
+        if op in ('Shl', 'Shr'):
+            floating = 'return HOST;'
+        expression = f'exact=left {operator} right; wrapped=(uwide)exact;'
+        if op == 'Mul':
+            expression = '''
+                if (policy==FIX) exact=(left*right)>>32;
+                else valid=!__builtin_mul_overflow(left,right,&exact);
+                wrapped=(uwide)left*(uwide)right;'''
+        elif op == 'Div':
+            expression = 'if(!right) return DIVIDE_ZERO; exact=(policy==FIX?left*((wide)1<<32):left)/right; wrapped=(uwide)exact;'
+        elif op == 'Rem':
+            expression = 'if(!right) return DIVIDE_ZERO; ' + expression
+        elif op == 'Shl':
+            expression = '''
+                wrapped=(uwide)left<<((u32)right&127);
+                valid=right>=0 && right<128 && ((wide)wrapped>>(unsigned)right)==left;
+                exact=(wide)wrapped;'''
+        elif op == 'Shr':
+            expression = 'exact=left>>(unsigned)(right<0?0:right>127?127:right); wrapped=(uwide)exact;'
+        if index >= OPS.index('Eq'):
+            floating = f'*out=left_f {operator} right_f; return OK;'
+            expression = f'*out=left {operator} right; return OK;'
+        else:
+            expression += '\nreturn finish(exact,valid,wrapped,bits,sign,policy,out);'
+        bodies.append(f'case {index}: {{\nif (policy == FLOAT) {{\nconst double left_f=decode_float(first,bits),right_f=decode_float(second,bits);\n{floating}\n}}\n{expression}\n}}')
+    return (HERE/'numeric.c.in').read_text() + '''
+unsigned lab_numeric(unsigned op, unsigned bits, unsigned sign, unsigned policy, u64 first, u64 second, u64 *out) {
+    const wide left=extend(first,bits,sign&1);
+    const wide right=(op==5 || op==6) ? (sign&2 ? (wide)second : (wide)(i64)second) : extend(second,bits,sign);
+    sign&=1;
+    wide exact=0; uwide wrapped=0; unsigned valid=1;
+    switch(op) {
+''' + '\n'.join(bodies) + '\n}\n__builtin_unreachable();\n}\n'
+
+
+def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False):
+    section = ir.split('pub enum Op {', 1)[1].split('\n}', 1)[0]
+    declared = re.findall(r'^    ([A-Z]\w*)(?=\(|\s*[{,])', section, re.M)
+    hosts = {name: route for names, route in HOST.items() for name in names.split()}
+    ops = declared + ['Step', 'FlatRead', 'FlatWrite']
+    expected = set(hosts) | set(INLINE)
+    if 'Charge' not in declared:
+        expected.remove('Charge')
+    if not declared or set(ops) != expected or len(ops) != len(set(ops)):
+        raise ValueError(f'操作清单与执行形不匹配：{set(ops) ^ expected}')
+    typed = typed_handlers()
+    typed.update(LINKED_STORAGE)
+    if stable:
+        typed.update(STABLE)
+    compounds = {'Block_' + str(index): seq for index, seq in enumerate(blocks)}
+    paths = {'Trace_' + str(index): trace for index, trace in enumerate(traces)}
+    places = {name: 'EXIT(PLACE_BRIDGE,ins->site);' for name in LINKED_PLACES}
+    ops += list(typed) + list(compounds) + list(paths) + list(BORROWED_SPAN) + list(LINKED_QUERY) + list(LINKED_EVENTS) + list(places)
+    linked = BORROWED_SPAN | LINKED_QUERY | LINKED_EVENTS | places
+    if region:
+        ops += list(REGION_PAGE)
+        linked |= REGION_PAGE
+    bodies, report = [], []
+    for opcode, name in enumerate(ops):
+        route = hosts.get(name, 'inline')
+        statement = typed.get(name, linked.get(name, INLINE.get(name, 'EXIT(HOST,ins->site);')))
+        if name in ('Copy', 'Equal', 'Int'):
+            statement = f'if(!ins->flags) EXIT(HOST,ins->site);\n{statement}'
+            route = 'verified_word_or_host'
+        if name in ('Call', 'Next'):
+            route = 'verified_transfer_or_host'
+        if name == 'GuardInout':
+            route = 'verified_inout_or_host'
+        if name in ('Index', 'Field', 'Read', 'Write'):
+            route = 'verified_page_or_host'
+        if name in LINKED_STORAGE:
+            route = 'verified_linked_storage'
+        if name in BORROWED_SPAN:
+            route = 'verified_borrowed_span'
+        if name in REGION_PAGE:
+            route = 'verified_region_page'
+        if name in LINKED_QUERY:
+            route = 'linked_query_bridge'
+        if name in LINKED_EVENTS:
+            route = 'linked_event_bridge'
+        if name in places:
+            route = 'linked_place_bridge'
+        if name in ('OpenArray', 'AdvanceArray'):
+            route = 'verified_root_array_or_host'
+        if name == 'Return':
+            route = 'verified_word_or_host'
+        if name in ('OpenFrozen', 'AdvanceFrozen', 'OpenInputs', 'AdvanceInput'):
+            route = 'verified_rows_or_host'
+        if name == 'Arithmetic32':
+            statement = statement.replace('unsigned status=lab_numeric',
+                'if(ins->imm==4 && (i32)frame[ins->left]==(-2147483647-1) && (i32)frame[ins->right]==-1){frame[ins->dst]=0; DISPATCH();}\n        unsigned status=lab_numeric')
+        if name in compounds:
+            from full_blocks import OPERANDS
+            statements = []
+            for element in compounds[name]:
+                part = element if isinstance(element, str) else element[0]
+                snippet = typed[part] if part in typed else INLINE[part]
+                if part in ('Int', 'Copy', 'Equal'):
+                    snippet = f'if(!ins->flags) EXIT(HOST,ins->site);\n{snippet}'
+                if not isinstance(element, str):
+                    for field, value in zip(OPERANDS, element[1]):
+                        snippet = snippet.replace('ins->'+field, f'{value}ULL' if field == 'imm' else f'{value}U')
+                statements.append('{\n' + snippet + '\n}')
+            statement = '\n++ins;\n'.join(statements[:-1] + ['next=ins+1;\n' + statements[-1]])
+            report.append(dict(opcode=opcode, name=name, route=route, sequence=compounds[name]))
+        if name in paths:
+            from full_traces import trace_body
+            statement = trace_body(paths[name], INLINE, typed, cached)
+            report.append(dict(opcode=opcode, name=name, route=route, trace=paths[name]))
+        exit_only = name in hosts or name in LINKED_QUERY or name in LINKED_EVENTS or name in places or name in ('Todo', 'Yield', 'SpanEnd')
+        transfers = name in ('Call', 'Next')
+        bodies.append(f'static CC unsigned h_{name}(ARGS) {{\n' + ('' if exit_only else 'ENTER();\n') + f'{statement}\n' + ('' if exit_only or transfers else 'DISPATCH();\n') + '}')
+        if name not in compounds and name not in paths:
+            report.append(dict(opcode=opcode, name=name, route=route))
+    template = (HERE/'full.c.in').read_text()
+    core = template.replace('DECLARATIONS', '\n'.join(f'static Handler h_{name};' for name in ops)).replace('TABLE', ','.join(f'h_{name}' for name in ops)).replace('HANDLERS', '\n'.join(bodies))
+    if region:
+        bridge = (HERE/'full_region.c.in').read_text()
+        root, entry = bridge.split('\n/* ENTRY */\n')
+        core = root + '\n' + core + entry
+    return numeric_source()+core, report
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('ir', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--bench-blocks', type=Path)
+    parser.add_argument('--fixed-operands', action='store_true')
+    parser.add_argument('--closed-traces', action='store_true')
+    parser.add_argument('--stable-image', action='store_true')
+    parser.add_argument('--cached-loops', action='store_true')
+    parser.add_argument('--region-page', action='store_true')
+    args = parser.parse_args()
+    ir = args.ir.read_text()
+    code, report = source(ir, stable=args.stable_image, region=args.region_page)
+    if args.bench_blocks:
+        from full_blocks import select
+        from full_micro import lower
+        names = {item['opcode']: item['name'] for item in report}
+        typed = typed_handlers()
+        if args.stable_image:
+            typed.update(STABLE)
+        images = [lower(args.bench_blocks/f'{case}.canon', report) for case in 'math calls fields array patch0 patch1 patch3'.split()]
+        if args.closed_traces:
+            from full_traces import select_traces
+            traces = {trace for image in images for _, trace in select_traces(image, names, typed)}
+            code, report = source(ir, traces=sorted(traces), stable=args.stable_image, cached=args.cached_loops, region=args.region_page)
+        else:
+            blocks = {seq for image in images for _, seq in select(image, names, typed, args.fixed_operands)}
+            code, report = source(ir, sorted(blocks), region=args.region_page)
+    args.output.write_text(code)
+    args.output.with_suffix('.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')

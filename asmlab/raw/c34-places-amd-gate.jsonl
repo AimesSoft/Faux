@@ -1,0 +1,3 @@
+{"phase": "after_correctness", "gate": "rejected", "timing_samples": 0, "cpu_percent": 15, "jobs": []}
+{"phase": "benchmark_only_retry", "gate": "rejected", "timing_samples": 0, "cpu_percent": 27, "jobs": []}
+{"phase": "benchmark_only_final", "gate": "rejected", "timing_samples": 0, "cpu_percent": 23, "jobs": []}

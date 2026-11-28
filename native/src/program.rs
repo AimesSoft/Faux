@@ -10,6 +10,7 @@ use faux_exec::{
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod publication;
+pub mod region;
 pub mod run;
 
 fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
@@ -43,6 +44,7 @@ fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
                     .all(|step| match &step.op {
                         Op::Yield
                         | Op::Mark
+                        | Op::Charge(_)
                         | Op::Jump(_)
                         | Op::Back(_)
                         | Op::Branch(..)
@@ -127,24 +129,24 @@ fn abi() -> Sig {
 fn bridge_abi() -> Sig {
     Sig(STATUS, vec![PTR, WORD, WORD, WORD, WORD, PTR, PTR])
 }
-fn runtime_ids(program: &Program) -> BTreeMap<String, u32> {
+fn runtime_ids(program: &Program) -> faux_runtime::RuntimeIds {
     let config = &program.config;
-    let mut ids: BTreeSet<_> = config
-        .layouts
-        .keys()
-        .chain(config.resources.keys())
-        .chain(config.components.keys())
-        .cloned()
-        .collect();
-    for layout in config.layouts.values() {
-        if let Layout::Record(fields) | Layout::Sum(fields) = layout {
-            ids.extend(fields.keys().cloned());
-        }
+    faux_runtime::RuntimeIds {
+        components: config.components.keys().cloned().collect(),
+        resources: config.resources.keys().cloned().collect(),
+        fields: config.layouts.values().filter_map(|layout| match layout {
+            Layout::Record(fields) => Some(fields.keys().cloned()),
+            _ => None,
+        }).flatten().collect(),
+        variants: config.layouts.values().filter_map(|layout| match layout {
+            Layout::Sum(cases) => Some(cases.keys().cloned()),
+            _ => None,
+        }).flatten().collect(),
+        entries: config.layouts.values().filter_map(|layout| match layout {
+            Layout::RegistryId(entries) => Some(entries.iter().cloned()),
+            _ => None,
+        }).flatten().collect(),
     }
-    ids.into_iter()
-        .enumerate()
-        .map(|(index, key)| (key, index.try_into().unwrap()))
-        .collect()
 }
 
 const HOT_LOAD: usize = 0;
@@ -180,6 +182,7 @@ fn scalar(layout: &Layout) -> bool {
             | Layout::I32
             | Layout::I64
             | Layout::Number(_)
+            | Layout::RegistryId(_)
             | Layout::Snapshot
     )
 }
@@ -693,7 +696,7 @@ fn lower_image(
                     if let Some(word) = field_reads.get(&key) {
                         body.put(dst, word);
                     } else {
-                        body.hot(HOT_FIELD, &input, &word(ids[field] as usize), Some(&out));
+                        body.hot(HOT_FIELD, &input, &word(ids.fields.resolve(field).unwrap() as usize), Some(&out));
                         if dst != src {
                             field_reads.insert(key, body.get(dst));
                         }
@@ -789,7 +792,7 @@ fn lower_image(
                     body.hot(
                         HOT_COMPONENT,
                         &born,
-                        &word(ids[component] as usize),
+                        &word(ids.components.resolve(component).unwrap() as usize),
                         Some(&out),
                     );
                 }
@@ -832,6 +835,7 @@ fn lower_image(
                 Back(_) => {
                     body.charge(false);
                 }
+                Charge(_) => body.charge(true),
                 ChargeNext | GuardInout(..) => {
                     if let GuardInout(slots, _) = &step.op {
                         body.check_overlap(slots.iter().map(String::as_str));

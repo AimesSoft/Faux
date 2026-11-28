@@ -6,11 +6,62 @@ fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(input: D) -> Result<
     Option::deserialize(input)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "WireId", into = "WireId")]
 pub struct Id {
     pub pkg: String,
     pub name: String,
+    derived: Option<DerivedId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedId {
+    pub owner: Box<Id>,
+    pub node: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum WireId {
+    Named { pkg: String, name: String },
+    Derived { derived: DerivedId },
+}
+
+impl Id {
+    pub fn named(pkg: String, name: String) -> Self { Self { pkg, name, derived: None } }
+
+    pub fn derived(owner: Id, node: String) -> Self {
+        Self { pkg: owner.pkg.clone(), name: owner.name.clone(), derived: Some(DerivedId { owner: Box::new(owner), node }) }
+    }
+
+    pub fn derivation(&self) -> Option<&DerivedId> { self.derived.as_ref() }
+
+    pub fn key_name(&self) -> String {
+        match &self.derived {
+            Some(derived) => format!("#derived{}", serde_json::to_string(derived).unwrap()),
+            None if self.name.starts_with('#') => format!("#named{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+impl From<WireId> for Id {
+    fn from(wire: WireId) -> Self {
+        match wire {
+            WireId::Named { pkg, name } => Self::named(pkg, name),
+            WireId::Derived { derived } => Self::derived(*derived.owner, derived.node),
+        }
+    }
+}
+
+impl From<Id> for WireId {
+    fn from(id: Id) -> Self {
+        match id.derived {
+            Some(derived) => Self::Derived { derived },
+            None => Self::Named { pkg: id.pkg, name: id.name },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +81,7 @@ pub enum Ty {
     Named { id: Id },
     App { head: Box<Ty>, arg: Box<Ty> },
     Args { slots: Vec<ArgSlot> },
+    Fn(FunctionType),
 }
 
 impl Serialize for Ty {
@@ -56,6 +108,30 @@ impl<'de> Deserialize<'de> for Ty {
 #[serde(deny_unknown_fields)]
 pub struct ArgSlot { pub key: String, pub ty: Ty, pub mode: Mode }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FunctionParam { pub ty: Ty, pub mode: Mode }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FunctionType {
+    pub params: Vec<FunctionParam>,
+    pub result: Box<Ty>,
+    pub effects: Effects,
+    pub escaping: bool,
+}
+
+impl FunctionType {
+    pub(crate) fn map_types(&self, mut map: impl FnMut(&Ty) -> Ty) -> Self {
+        Self {
+            params: self.params.iter().map(|param| FunctionParam { ty: map(&param.ty), mode: param.mode.clone() }).collect(),
+            result: Box::new(map(&self.result)),
+            effects: self.effects.clone(),
+            escaping: self.escaping,
+        }
+    }
+}
+
 impl Ty {
     pub(crate) fn array_length(size: u64) -> Ty {
         Ty::Const {
@@ -70,6 +146,7 @@ impl Ty {
             Ty::App { head, arg } => Ty::App { head: Box::new(head.instance(types)), arg: Box::new(arg.instance(types)) },
             Ty::Assoc { of, iface, name } => Ty::Assoc { of: Box::new(of.instance(types)), iface: iface.clone(), name: name.clone() },
             Ty::Args { slots } => Ty::Args { slots: slots.iter().map(|slot| ArgSlot { ty: slot.ty.instance(types), ..slot.clone() }).collect() },
+            Ty::Fn(function) => Ty::Fn(function.map_types(|ty| ty.instance(types))),
             _ => self.clone(),
         }
     }
@@ -256,6 +333,8 @@ pub enum Op {
     Lift,
     Arguments { plan: Plan },
     Apply { plan: Plan },
+    MakeFn { target: Id },
+    CallFn,
     Branch,
     MatchOn { patterns: Vec<Pattern> },
     Miss,
@@ -432,6 +511,11 @@ impl Implementation {
             Ty::Var { name } if name == "Self" => self.for_type.clone(),
             Ty::Assoc { of, iface, name } if iface == &self.iface && matches!(&**of, Ty::Var { name } if name == "Self") => self.assoc.get(name)?.clone(),
             Ty::App { head, arg } => Ty::App { head: Box::new(self.apply(head)?), arg: Box::new(self.apply(arg)?) },
+            Ty::Fn(function) => Ty::Fn(FunctionType {
+                params: function.params.iter().map(|param| Some(FunctionParam { ty: self.apply(&param.ty)?, mode: param.mode.clone() })).collect::<Option<_>>()?,
+                result: Box::new(self.apply(&function.result)?),
+                ..function.clone()
+            }),
             _ => ty.clone(),
         })
     }

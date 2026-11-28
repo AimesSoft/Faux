@@ -175,6 +175,7 @@ pub enum Type {
     FixedArray(Box<Type>, Box<Expr>),
     Tuple(Vec<Type>),
     Optional(Box<Type>),
+    Function { params: Vec<(Mode, Type)>, result: Box<Type>, sim: bool, escaping: bool },
 }
 
 #[derive(Debug)]
@@ -310,7 +311,7 @@ pub enum ExprKind {
     If { conds: Vec<Cond>, then: Block, otherwise: Option<Box<Expr>> },
     Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
     Block(Block),
-    Lambda { params: Vec<Binder>, body: Box<Expr> },
+    Lambda { params: Vec<Param>, result: Option<Type>, body: Block },
     /// 数据阶段里登记一项内容；值是它的编号。
     Define(Box<Define>),
 }

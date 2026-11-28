@@ -24,6 +24,15 @@ impl Divisor {
         let quotient = ((signed * self.multiplier + bias) >> self.shift) as i32;
         value.wrapping_sub(quotient.wrapping_mul(self.divisor))
     }
+
+    #[inline(always)]
+    fn remainder_near(self, value: i32) -> i32 {
+        if value >= 0 && (value as u32) < (self.divisor as u32) * 2 {
+            if value >= self.divisor { value - self.divisor } else { value }
+        } else {
+            self.remainder(value)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +110,67 @@ fn loop_step(ops: &[WordOp], body: usize, width: usize) -> Option<LoopStep> {
     };
     (yes == body).then_some((out, left, right, test, index, limit, no))
 }
+
+#[derive(Clone, Copy)]
+struct FieldLoop {
+    index: Reg,
+    stride: Reg,
+    limit: Reg,
+    test: Reg,
+    exit: usize,
+    first: Divisor,
+    second: Divisor,
+    rhs: Option<Reg>,
+    save: [Option<Reg>; 4],
+}
+
+fn field_loop(ops: &[WordOp], pc: usize) -> Option<FieldLoop> {
+    let WordOp::FieldUpdate {root, left, right, div: first, save: writes} = ops[pc] else { return None };
+    let Some(&WordOp::FieldAdd {root: other, left: second_left, right: second_right,
+        rhs, div: second, save}) = ops.get(pc + 8) else { return None };
+    if ops.get(pc + 14).is_none() { return None }
+    let (out, source, stride, test, index, limit, exit) = loop_step(ops, pc, 14)?;
+    let altered = |reg| writes.into_iter().chain(save).flatten().any(|dst| dst == reg);
+    if root != other || left == right || second_left != right || second_right != left
+        || out != index || source != index || stride == index || limit == index
+        || [root, index, stride, limit, test].into_iter().any(altered)
+        || [root, index, stride, limit].contains(&test)
+        || rhs.is_some_and(|reg| reg == test || altered(reg))
+    { return None; }
+    Some(FieldLoop { index, stride, limit, test, exit, first, second, rhs, save })
+}
+
+impl FieldLoop {
+    fn run(self, mut left: i32, mut right: i32, mut index: i32, stride: i32,
+        limit: i32, rhs: i32, budget: &mut u64, fuel: &mut u64, metered: bool,
+    ) -> Result<(i32, i32, i32, i32), (Fault, usize)> {
+        let (mut remaining, mut balance) = (*budget, *fuel);
+        let result = loop {
+            let previous = right;
+            let Some(sum) = left.checked_add(right) else { break Err((Fault::Overflow, 5)); };
+            left = self.first.remainder_near(sum);
+            let addend = match self.rhs {
+                None => left,
+                Some(reg) if reg == self.index => index,
+                Some(_) => rhs,
+            };
+            let Some(sum) = left.checked_add(addend) else { break Err((Fault::Overflow, 11)); };
+            right = self.second.remainder_near(sum);
+            let Some(next) = index.checked_add(stride) else { break Err((Fault::Overflow, 14)); };
+            index = next;
+            if remaining == 0 { break Err((Fault::Abandoned, 15)); }
+            remaining -= 1;
+            if metered {
+                if balance == 0 { break Err((Fault::FuelExhausted, 15)); }
+                balance -= 1;
+            }
+            if index >= limit { break Ok((left, right, index, previous)); }
+        };
+        (*budget, *fuel) = (remaining, balance);
+        result
+    }
+}
+
 struct LeafPlan {
     layers: Vec<usize>,
     core: usize,
@@ -123,12 +193,16 @@ pub(super) struct Engine {
     pub(super) wide_pairs: Vec<Vec<Option<Rc<[String; 2]>>>>,
     pub(super) pair_shifts: Vec<Vec<u8>>,
     pub(super) constant_reads: Vec<Vec<Option<(Reg, Slot)>>>,
+    pub(super) literal_blocks: Vec<Vec<Option<(Reg, Box<[u64]>)>>>,
     pub(super) frame_locals: Vec<Vec<bool>>,
     pub(super) numbers: Vec<Vec<Option<faux_exec::number::Number>>>,
     pub(super) symbols: Vec<Vec<u32>>,
+    pub(super) queries: Vec<Vec<Option<crate::runtime::LinkedQuery>>>,
+    pub(super) query_steps: Vec<Vec<Option<QueryStep>>>,
     pub(super) columns: Vec<Vec<Option<Column>>>,
     pub(super) spawns: Vec<Vec<Option<SpawnRecord>>>,
     ops: Vec<Vec<WordOp>>,
+    field_loops: Vec<Vec<Option<FieldLoop>>>,
     words: Vec<u64>,
     links: Vec<Link>,
     offsets: Vec<Option<usize>>,
@@ -140,6 +214,18 @@ pub(super) struct FieldLocation {
     pub component: u32,
     pub field: u32,
     pub span: faux_runtime::FieldSpan,
+}
+pub(super) struct QueryStep {
+    pub pairs: bool,
+    pub rows: Vec<QueryRow>,
+}
+pub(super) struct QueryRow {
+    pub entity: Option<Reg>,
+    pub bindings: Vec<QueryBinding>,
+}
+pub(super) enum QueryBinding {
+    Required(Reg, usize),
+    Optional(Reg, u32, String),
 }
 #[derive(Clone, Copy)]
 pub(super) struct EntityLoop {
@@ -174,13 +260,14 @@ pub(super) struct SpawnRecord {
     pub value: faux_runtime::Value,
 }
 pub(super) struct Column {
-    pub key: String,
-    pub left: String,
-    pub right: String,
+    pub query: faux_runtime::Query,
+    pub offsets: (usize, usize),
     pub lhs: Reg,
     pub rhs: Reg,
     pub total: Reg,
     pub end: usize,
+    #[cfg(feature = "portable")]
+    pub pages: Option<(faux_runtime::FieldSpan, faux_runtime::FieldSpan)>,
 }
 fn unused(func: &Function, entry: usize, reg: Reg) -> bool {
     use Ins::*;
@@ -230,11 +317,11 @@ fn spawn_record(code: &Code, world: &World, func: &Function, pc: usize) -> Optio
     {
         return None;
     }
-    let inputs: Vec<_> = fields.iter().map(|(key, reg)| (world.id(key), *reg)).collect();
+    let inputs: Vec<_> = fields.iter().map(|(key, reg)| (world.field_id(key), *reg)).collect();
     let value = faux_runtime::Value::Record(inputs.iter().map(|(key, _)| (*key, faux_runtime::Value::Word(0))).collect());
-    Some(SpawnRecord { key: world.id(key), inputs, value })
+    Some(SpawnRecord { key: world.component_id(key), inputs, value })
 }
-fn column(func: &Function, pc: usize) -> Option<Column> {
+fn column(func: &Function, pc: usize, world: &World, portable: bool) -> Option<Column> {
     use Ins::*;
     let [
         Open(cursor, key),
@@ -283,14 +370,21 @@ fn column(func: &Function, pc: usize) -> Option<Column> {
     {
         return None;
     }
+    let (component, left, right) = (world.component_id(key), world.field_id(left), world.field_id(right));
+    let offsets = world.link_pair(component, left, right)?;
+    #[cfg(not(feature = "portable"))]
+    let _ = portable;
     Some(Column {
-        key: key.clone(),
-        left: left.clone(),
-        right: right.clone(),
+        query: faux_runtime::Query { required: vec![component], ..Default::default() },
+        offsets,
         lhs: *lhs,
         rhs: *rhs,
         total: *total,
         end: *end,
+        #[cfg(feature = "portable")]
+        pages: if portable {
+            world.link_field_span(component, left).zip(world.link_field_span(component, right))
+        } else { None },
     })
 }
 fn select(func: &Function, pc: usize) -> WordOp {
@@ -462,6 +556,9 @@ fn select(func: &Function, pc: usize) -> WordOp {
             && old == sum
             && tmp != sum =>
         {
+            if tmp == dst || sum == dst {
+                return W::Mix(*dst, *src, *mul, *right, Divisor::new(*div));
+            }
             W::MixQuarter(
                 *dst,
                 *src,
@@ -516,7 +613,11 @@ fn select(func: &Function, pc: usize) -> WordOp {
     }
 }
 impl Engine {
-    pub(super) fn new(code: &Code, world: &World) -> Self {
+    pub(super) fn new(code: &Code, world: &mut World) -> Self {
+        #[cfg(feature = "portable")]
+        let portable = code.portable_enabled;
+        #[cfg(not(feature = "portable"))]
+        let portable = false;
         let mut mutable = std::collections::BTreeSet::new();
         for func in &code.funcs {
             for (pc, op) in func.ops.iter().enumerate() {
@@ -718,8 +819,8 @@ impl Engine {
                 let Ins::Field(_, parent, name) = op else { return None };
                 let (Ty::Inout(layout) | Ty::ReadOnly(layout)) = &func.types[*parent] else { return None };
                 let (key, _) = code.cfg.components.iter().find(|(_, ty)| *ty == layout)?;
-                let component = world.id(key);
-                let field = world.id(name);
+                let component = world.component_id(key);
+                let field = world.field_id(name);
                 Some(Rc::new(FieldLocation { component, field, span: world.link_field_span(component, field)? }))
             }).collect()).collect(),
             field_reads: vec![],
@@ -731,6 +832,15 @@ impl Engine {
             probes: 0,
             hits: 0,
             constant_reads,
+            literal_blocks: code.funcs.iter().map(|func| func.ops.iter().enumerate().map(|(pc, op)| {
+                let Ins::Literal(src, Value::Array(items)) = op else { return None };
+                let Some(Ins::Local(dst, input)) = func.ops.get(pc + 1) else { return None };
+                if src != input || func.direct[pc + 1].is_none() || !unused(func, pc + 2, *src)
+                    || func.ops.iter().any(|op| op.branches_to(pc + 1)) { return None; }
+                let words = items.iter().map(|item| item.as_i64().map(|value| value as u64))
+                    .collect::<Option<Box<[_]>>>()?;
+                Some((*dst, words))
+            }).collect()).collect(),
             wide_pairs: code.funcs.iter().map(|func| func.types.iter().map(|ty| {
                 use faux_exec::number::Number;
                 let Ty::Value(id) = ty else { return None };
@@ -779,11 +889,52 @@ impl Engine {
                 _ => None,
             }).collect()).collect(),
             symbols: code.funcs.iter().map(|func| func.ops.iter().map(|op| match op {
-                Ins::Field(_, _, key) | Ins::Case(_, _, key) | Ins::Resource(_, key)
-                | Ins::EntityComponent(_, _, key, _, _) | Ins::ProbeComponent(_, _, key)
-                | Ins::ProbePlace(_, _, Project::Field(key) | Project::Case(key), _) => world.id(key),
+                Ins::Field(_, _, key) | Ins::ProbePlace(_, _, Project::Field(key), _) => world.field_id(key),
+                Ins::Case(_, _, key) | Ins::ProbePlace(_, _, Project::Case(key), _) => world.variant_id(key),
+                Ins::Resource(_, key) => world.resource_id(key),
+                Ins::EntityComponent(_, _, key, _, _) | Ins::ProbeComponent(_, _, key) => world.component_id(key),
                 Ins::Read(dst, _) => match &func.types[*dst] { Ty::Value(key) => world.id(key), _ => unreachable!() },
                 _ => 0,
+            }).collect()).collect(),
+            queries: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                let mut query = faux_runtime::Query::default();
+                match op {
+                    Ins::OpenEntities(_, keys) => {
+                        query.required.extend(keys.iter().map(|key| world.component_id(key)));
+                    }
+                    Ins::OpenQuery(_, terms, _) => {
+                        for (key, access) in terms {
+                            match access {
+                                QueryAccess::Read | QueryAccess::Write => query.required.push(world.component_id(key)),
+                                QueryAccess::Without => query.without.push(world.component_id(key)),
+                                QueryAccess::Optional => (),
+                            }
+                        }
+                    }
+                    _ => return None,
+                }
+                Some(world.link_query(query))
+            }).collect()).collect(),
+            query_steps: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                let Ins::AdvanceQuery(cursor, bindings, _) = op else { return None };
+                let Ty::QueryCursor(terms, pairs) = &func.types[*cursor] else { unreachable!() };
+                let mut bindings = bindings.iter().copied();
+                let rows = (0..1 + usize::from(*pairs)).map(|_| {
+                    let entity = bindings.next().unwrap();
+                    let mut required = 0;
+                    let bindings = terms.iter().filter_map(|(key, access)| match access {
+                        QueryAccess::Without => None,
+                        QueryAccess::Optional => bindings.next().unwrap().map(|dst|
+                            QueryBinding::Optional(dst, world.component_id(key), code.cfg.components[key].clone())),
+                        QueryAccess::Read | QueryAccess::Write => {
+                            let index = required;
+                            required += 1;
+                            bindings.next().unwrap().map(|dst| QueryBinding::Required(dst, index))
+                        }
+                    }).collect();
+                    QueryRow { entity, bindings }
+                }).collect();
+                Some(QueryStep { pairs: *pairs, rows })
             }).collect()).collect(),
             spawns: code.funcs.iter().map(|func| {
                 (0..func.ops.len()).map(|pc| spawn_record(code, world, func, pc)).collect()
@@ -791,8 +942,9 @@ impl Engine {
             columns: code
                 .funcs
                 .iter()
-                .map(|func| (0..func.ops.len()).map(|pc| column(func, pc)).collect())
+                .map(|func| (0..func.ops.len()).map(|pc| column(func, pc, world, portable)).collect())
                 .collect(),
+            field_loops: ops.iter().map(|ops| (0..ops.len()).map(|pc| field_loop(ops, pc)).collect()).collect(),
             ops,
             words: vec![],
             links: vec![],
@@ -806,7 +958,7 @@ impl Engine {
             let field = engine.symbols[index][pc];
             let span = if let Ty::Inout(layout) | Ty::ReadOnly(layout) = &func.types[*parent] {
                 code.cfg.components.iter().find(|(_, ty)| *ty == layout).and_then(|(key, _)| {
-                    let component = world.id(key);
+                    let component = world.component_id(key);
                     world.link_field_span(component, field).map(|span| (component, span))
                 })
             } else { None };
@@ -818,7 +970,7 @@ impl Engine {
             let (Ty::Inout(layout)|Ty::ReadOnly(layout)) = &func.types[*parent] else {return None};
             let Register::Word(..) = func.registers.entries[*value] else { return None };
             let (key,_)=code.cfg.components.iter().find(|(_,ty)|*ty==layout)?;
-            let component=world.id(key);
+            let component=world.component_id(key);
             Some((*value,component,world.link_field_span(component,engine.symbols[index][pc])?))
         }).collect()).collect();
         engine.entity_loops = code.funcs.iter().enumerate().map(|(index, func)| (0..func.ops.len()).map(|pc| {
@@ -1092,6 +1244,36 @@ impl Engine {
                 }
                 W::MixQuarter(dst, src, mul, rhs, div, sum, tmp) => {
                     let repeat = loop_step(&self.ops[func], pc, 6);
+                    if let Some((out, left, right, test, index, limit, exit)) = repeat
+                        && dst == src && out == index && out == left
+                        && ![sum, index, test].contains(&dst)
+                        && ![index, test].contains(&sum) && index != test
+                        && ![sum, index, test].contains(&rhs)
+                        && ![dst, sum, index, test].contains(&right)
+                        && ![dst, sum, index, test].contains(&limit)
+                        && tmp.is_none()
+                    {
+                        let add = word!(rhs) as i32;
+                        let step = word!(right) as i32;
+                        let end = word!(limit) as i32;
+                        let mut value = word!(src) as i32;
+                        let mut accumulator = word!(sum) as i64;
+                        let mut counter = word!(index) as i32;
+                        loop {
+                            let product = checked!(value.checked_mul(mul), 0);
+                            value = div.remainder(checked!(product.checked_add(if rhs == dst { product } else { add }), 1));
+                            accumulator = checked!(accumulator.checked_add(i64::from(value) << 30), 5);
+                            counter = checked!(counter.checked_add(step), 6);
+                            charge!(7, 0);
+                            if counter >= end { break; }
+                        }
+                        word!(dst) = value as u64;
+                        word!(sum) = accumulator as u64;
+                        word!(index) = counter as u64;
+                        word!(test) = 0;
+                        pc = exit;
+                        continue;
+                    }
                     loop {
                         let product = checked!((word!(src) as i32).checked_mul(mul), 0);
                         let add = if rhs == dst {
@@ -1146,7 +1328,7 @@ impl Engine {
                         let index = word!(key) as i32 as usize;
                         let cell = frame.blocks[block]
                             .get_mut(index)
-                            .ok_or_else(|| fail!(Fault::InvalidLocation, 0, 0))?;
+                            .ok_or_else(|| fail!(Fault::OutOfBounds, 0, 0))?;
                         let result =
                             checked!((word!(left) as i32).checked_add(word!(right) as i32), 1)
                                 as u64;
@@ -1189,7 +1371,7 @@ impl Engine {
                         let index = word!(key) as i32 as usize;
                         let cell = frame.blocks[block]
                             .get_mut(index)
-                            .ok_or_else(|| fail!(Fault::InvalidLocation, 0, 0))?;
+                            .ok_or_else(|| fail!(Fault::OutOfBounds, 0, 0))?;
                         let product = checked!((*cell as i32).checked_mul(mul), 3);
                         let result = div
                             .remainder(checked!(product.checked_add(word!(rhs) as i32), 4))
@@ -1234,9 +1416,35 @@ impl Engine {
                 } => {
                     let block = word!(root) as usize;
                     let data = &mut frame.blocks[block];
+                    if let Some(plan) = self.field_loops[func][pc] {
+                        let index = word!(plan.index) as i32;
+                        let stride = word!(plan.stride) as i32;
+                        let limit = word!(plan.limit) as i32;
+                        let rhs_value = plan.rhs.map_or(0, |reg| word!(reg) as i32);
+                        let (first, second, next, previous) = plan.run(data[left] as i32, data[right] as i32,
+                            index, stride, limit, rhs_value, budget, fuel, metered)
+                            .map_err(|(kind, delta)| fail!(kind, delta, 0))?;
+                        data[left] = first as u64;
+                        data[right] = second as u64;
+                        if let Some(reg) = acc { word!(reg) = first as u64; }
+                        if let Some(reg) = rhs { word!(reg) = previous as u64; }
+                        let [dest, source, value, result] = plan.save;
+                        if let Some(reg) = value { word!(reg) = first as u64; }
+                        if let Some(reg) = result { word!(reg) = second as u64; }
+                        for (reg, offset) in [(dst, left), (tmp, right), (dest, right), (source, left)] {
+                            if let Some(reg) = reg {
+                                self.offsets[reg] = Some(block);
+                                word!(reg) = offset as u64;
+                            }
+                        }
+                        word!(plan.index) = next as u64;
+                        word!(plan.test) = 0;
+                        pc = plan.exit;
+                        continue;
+                    }
                     let add = data[right];
                     let result = div
-                        .remainder(checked!((data[left] as i32).checked_add(add as i32), 5))
+                        .remainder_near(checked!((data[left] as i32).checked_add(add as i32), 5))
                         as u64;
                     data[left] = result;
                     if let Some(acc) = acc {
@@ -1266,7 +1474,7 @@ impl Engine {
                     let value = data[right];
                     let add = rhs.map_or(value, |reg| word!(reg));
                     let result =
-                        div.remainder(checked!((value as i32).checked_add(add as i32), 3)) as u64;
+                        div.remainder_near(checked!((value as i32).checked_add(add as i32), 3)) as u64;
                     data[left] = result;
                     if let Some(val) = val {
                         word!(val) = value;
@@ -1296,7 +1504,7 @@ impl Engine {
                     let block = word!(root) as usize;
                     let index = word!(key) as i32 as usize;
                     if index >= frame.blocks[block].len() {
-                        return Err(fail!(Fault::InvalidLocation, 0, 0));
+                        return Err(fail!(Fault::OutOfBounds, 0, 0));
                     }
                     self.offsets[dst] = Some(block);
                     word!(dst) = index as u64;

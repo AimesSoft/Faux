@@ -47,6 +47,41 @@ fn structured_charge_fault() {
 }
 
 #[test]
+fn adjustment_charges_use_the_shared_meter_and_their_own_site() {
+    let text = r#"{"session":"adjust","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":2}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"out":{"Inout":"i32"}}}
+main:0 - Int ["n",1]
+main:1 - Resource ["out","out"]
+main:2 ! Write ["out","n"]
+mod-a:0 ! Charge {"node":"mod-a","ordinal":0}
+mod-b:0 ! Charge {"node":"mod-b","ordinal":0}
+main:3 - Return "n""#;
+    let program: Program = text.parse().unwrap();
+    assert_eq!(program.to_string().parse::<Program>().unwrap(), program);
+    let mut state = program.start().unwrap();
+    let checkpoint = state.clone();
+    let mut meter = faux_exec::reference::FrameMeter { budget: 4, fuel: 3 };
+    assert!(state.advance_metered(&program, &mut vec![], &mut meter, 6).unwrap().is_ok());
+    assert_eq!((meter.budget, meter.fuel), (2, 1));
+    let mut state = checkpoint.clone();
+    let failure = state.advance_metered(&program, &mut vec![], &mut meter, 7).unwrap().unwrap_err();
+    assert_eq!(failure.kind, Fault::FuelExhausted);
+    assert_eq!((failure.frame, failure.segment), (0, 7));
+    assert_eq!(failure.site.to_string(), "mod-b:0");
+    assert_eq!(state, checkpoint);
+
+    let mut meter = faux_exec::reference::FrameMeter { budget: 0, fuel: 0 };
+    let failure = state.advance_metered(&program, &mut vec![], &mut meter, 8).unwrap().unwrap_err();
+    assert_eq!(failure.kind, Fault::Abandoned);
+    assert_eq!((failure.frame, failure.segment), (0, 8));
+    assert_eq!(failure.site.to_string(), "mod-a:0");
+    assert_eq!(state, checkpoint);
+
+    let forged: Program = text.replace(r#""node":"mod-b""#, r#""node":"mod-a""#).parse().unwrap();
+    assert!(forged.check().unwrap_err().contains("计费位点与操作位点不一致"));
+}
+
+#[test]
 fn moving_a_whole_slot_invalidates_its_saved_place() {
     let program: Program = ADD.parse().unwrap();
     let mut world = World::new(&program.config);

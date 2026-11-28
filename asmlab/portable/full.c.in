@@ -1,0 +1,61 @@
+
+typedef __INT32_TYPE__ i32;
+enum { ABANDON=4, FUEL, INVALID, BACKUP, DONE, TRANSFER_READY, TODO, SUSPENDED, OVERLAP, SPAN_END, QUERY_OPEN, QUERY_ADVANCE, EVENT_EMIT, EVENT_READ };
+enum { PLACE_BRIDGE=18 };
+enum { ARRAY_PAGE=19, OUT_OF_BOUNDS=20 };
+typedef struct { u32 opcode, dst, left, right, site, bits, sign, flags; u64 imm; } Instruction;
+typedef struct { const u64 *stamp; u64 expected; u64 *word; const unsigned char *writable; } Slot;
+typedef struct { u32 offset, resume, dst; } Link;
+typedef struct { const u64 *words; u64 count; } WordRows;
+typedef struct { const u64 *path; u64 root; u32 length; } PlaceKey;
+typedef struct { const u32 *sources; u32 count; } InoutWindow;
+typedef struct { u32 first, stride, count; } PageView;
+typedef struct {
+    const Instruction *code; const Slot *slots; u32 pc, site; u64 budget, fuel;
+    Link *links; u32 depth, offset; u64 result; const WordRows *rows;
+    const PlaceKey *places; const InoutWindow *windows; const PageView *pages;
+    const void *region;
+} Context;
+
+static inline unsigned disjoint(const Context *ctx, const u64 *frame, u32 index) {
+    const InoutWindow window=ctx->windows[index];
+    for(u32 outer=1;outer<window.count;++outer){
+        const PlaceKey right=ctx->places[frame[window.sources[outer]]];
+        for(u32 inner=0;inner<outer;++inner){
+            const PlaceKey left=ctx->places[frame[window.sources[inner]]];
+            if(left.root!=right.root) continue;
+            const u32 common=left.length<right.length?left.length:right.length;
+            u32 matched=0;
+            while(matched<common && left.path[matched]==right.path[matched]) ++matched;
+            if(matched==common) return 0;
+        }
+    }
+    return 1;
+}
+
+#define CC __attribute__((preserve_none))
+#define ARGS Context *ctx, const Instruction *ins, u64 *frame, u64 budget, u64 fuel
+typedef unsigned CC Handler(ARGS);
+DECLARATIONS
+static Handler *const handlers[]={TABLE};
+#define ENTER() const Instruction *next=ins+1
+#define EXIT(why,where) do {ctx->pc=(u32)(ins-ctx->code); ctx->site=(where); ctx->budget=budget; ctx->fuel=fuel; return (why);} while(0)
+#define DISPATCH() __attribute__((musttail)) return handlers[next->opcode](ctx,next,frame,budget,fuel)
+#define CHARGE_AT(metered,where) do {if(!budget) EXIT(ABANDON,where); --budget; if(metered){if(!fuel) EXIT(FUEL,where); --fuel;}} while(0)
+#define CHARGE() CHARGE_AT(ins->flags,ins->site)
+#define TRANSFER_OP(flags,right,left,imm,dst) do { \
+    if(!((flags)&2)){ \
+        if(!((flags)&8)) EXIT(HOST,ins->site); \
+        if(!disjoint(ctx,frame,right)) EXIT(OVERLAP,ins->site); \
+    } \
+    CHARGE_AT((flags)&1,ins->site+1); \
+    if(!((flags)&4)) EXIT(TRANSFER_READY,ins->site+2); \
+    ctx->links[ctx->depth++]=(Link){ctx->offset,(u32)(ins-ctx->code)+1,dst}; \
+    ctx->offset+=left; frame+=left; \
+    next=ctx->code+imm; DISPATCH(); \
+} while(0)
+HANDLERS
+unsigned lab_full(Context *ctx, u64 *frame) {
+    const Instruction *ins=ctx->code+ctx->pc;
+    return handlers[ins->opcode](ctx,ins,frame+ctx->offset,ctx->budget,ctx->fuel);
+}

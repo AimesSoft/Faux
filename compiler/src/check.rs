@@ -109,6 +109,8 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         held: HashSet::new(),
         bindings: vec![],
         aliases: HashMap::new(),
+        position_params: HashSet::new(),
+        borrowed_function_use: None,
         literals: HashMap::new(),
         skippable: HashSet::new(),
         routine_owner: None,
@@ -256,6 +258,8 @@ struct Checker<'a> {
     calls: HashMap<(usize, NodeId), CallPlan>,
     locals: HashMap<LocalId, Local>,
     aliases: HashMap<LocalId, Alias>,
+    position_params: HashSet<LocalId>,
+    borrowed_function_use: Option<NodeId>,
     literals: HashMap<(usize, NodeId), (Pos, String)>,
     /// 已经用 `move` 交出去的变量。
     moved: HashSet<LocalId>,
@@ -381,7 +385,7 @@ impl<'a> Checker<'a> {
 
     fn interface_id(&self, iface: SymId) -> crate::core::Id {
         let symbol = &self.res.symbols[iface.0];
-        crate::core::Id { pkg: symbol.module.clone(), name: symbol.name.clone() }
+        crate::core::Id::named(symbol.module.clone(), symbol.name.clone())
     }
 
     fn assumptions(&self, caller: Option<SymId>) -> Vec<crate::instances::Proof> {
@@ -415,6 +419,10 @@ impl<'a> Checker<'a> {
             Ty::Map(k, v) => Ty::Map(re(&k), re(&v)),
             Ty::OrderedMap(k, v) => Ty::OrderedMap(re(&k), re(&v)),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.resolve(item)).collect()),
+            Ty::Function { params, result, sim, escaping } => Ty::Function {
+                params: params.into_iter().map(|(mode, ty)| (mode, self.resolve(&ty))).collect(),
+                result: re(&result), sim, escaping,
+            },
             other => other,
         }
     }
@@ -435,6 +443,11 @@ impl<'a> Checker<'a> {
                 self.unify(&ak, &bk) && self.unify(&av, &bv)
             }
             (Ty::Tuple(a), Ty::Tuple(b)) => a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| self.unify(a, b)),
+            (Ty::Function { params, result, sim, escaping }, Ty::Function { params: other_params, result: other_result, sim: other_sim, escaping: other_escaping }) => {
+                sim == other_sim && escaping == other_escaping && params.len() == other_params.len()
+                    && params.iter().zip(&other_params).all(|((mode, ty), (other_mode, other_ty))| mode == other_mode && self.unify(ty, other_ty))
+                    && self.unify(&result, &other_result)
+            }
             (a, b) => a == b,
         }
     }
@@ -582,6 +595,9 @@ impl<'a> Checker<'a> {
                             self.check(default, &declared.ty);
                         }
                         self.declare(&param.binder, declared.ty.clone(), access_of(declared.mode));
+                        if matches!(declared.mode, Mode::Ref | Mode::Inout) {
+                            self.position_params.insert(self.res.binders[&(self.file, param.binder.id)]);
+                        }
                         if declared.mode == Mode::Own { self.owned_collections.insert(self.res.binders[&(self.file, param.binder.id)]); }
                     }
                     self.result = sig.result.clone();
@@ -1117,14 +1133,17 @@ impl<'a> Checker<'a> {
     // ---- 表达式 ----
 
     fn check(&mut self, expr: &Expr, want: &Ty) {
-        if self.contextual_tuple(expr, want).is_some() { return; }
+        if let Some(got) = self.contextual_value(expr, want) {
+            self.expect(&got, want, expr.pos);
+            return;
+        }
         let got = self.infer(expr).0;
         self.expect(&got, want, expr.pos);
     }
 
-    fn contextual_tuple(&mut self, expr: &Expr, want: &Ty) -> Option<Ty> {
+    fn contextual_value(&mut self, expr: &Expr, want: &Ty) -> Option<Ty> {
         if let ExprKind::Labeled { inner, .. } = &expr.kind {
-            let ty = self.contextual_tuple(inner, want)?;
+            let ty = self.contextual_value(inner, want)?;
             self.types.insert((self.file, expr.id), ty.clone());
             self.access.insert((self.file, expr.id), Access::Value);
             return Some(ty);
@@ -1133,6 +1152,21 @@ impl<'a> Checker<'a> {
             Ty::Optional(inner) => self.shallow(&inner),
             ty => ty,
         };
+        if let (ExprKind::Lambda { params, result, body }, Ty::Function { result: expected, sim, escaping, .. }) = (&expr.kind, &context) {
+            let ty = self.lambda(expr, params, result.as_ref(), body, Some(expected), *sim, *escaping);
+            self.types.insert((self.file, expr.id), ty.clone());
+            self.access.insert((self.file, expr.id), Access::Value);
+            return Some(ty);
+        }
+        if let Ty::Function { sim, escaping, .. } = context
+            && let Some(Target::Sym(id) | Target::Method(id)) = self.target(expr)
+            && self.kind(*id) == SymKind::Routine
+        {
+            let ty = self.routine_value(*id, expr.pos, sim, escaping);
+            self.types.insert((self.file, expr.id), ty.clone());
+            self.access.insert((self.file, expr.id), Access::Value);
+            return Some(ty);
+        }
         if let (ExprKind::Tuple(items), Ty::Tuple(types)) = (&expr.kind, context)
             && items.len() == types.len()
         {
@@ -1307,9 +1341,69 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Match { scrutinee, arms } => value(self.match_(scrutinee, arms, pos)),
             ExprKind::Block(block) => value(self.block(block)),
-            ExprKind::Lambda { .. } => self.bad(pos, "匿名函数还不支持"),
+            ExprKind::Lambda { params, result, body } => value(self.lambda(expr, params, result.as_ref(), body, None, false, true)),
             ExprKind::Define(define) => value(self.define(define, pos)),
         }
+    }
+
+    fn lambda(&mut self, expr: &Expr, params: &[Param], annotation: Option<&Type>, body: &Block, expected: Option<&Ty>, sim: bool, escaping: bool) -> Ty {
+        let pos = expr.pos;
+        let captures = &self.res.lambda_captures[&(self.file, expr.id)];
+        for capture in captures {
+            if self.position_params.contains(capture) || self.aliases.contains_key(capture) {
+                return self.bad(pos, "匿名函数不能捕获位置").0;
+            }
+            if self.moved.contains(capture) {
+                return self.bad(pos, "匿名函数不能捕获已经用 `move` 交出去的值").0;
+            }
+            let Some(local) = self.locals.get(capture) else {
+                return self.bad(pos, "匿名函数捕获的变量在这里还没有值").0;
+            };
+            if self.contains_unique(&local.ty) {
+                return self.bad(pos, "匿名函数不能捕获票据或 `unique struct` 值").0;
+            }
+            if matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. }) {
+                return self.bad(pos, "匿名函数不能捕获不逃逸的函数值").0;
+            }
+        }
+        let types: Vec<_> = params.iter().map(|param| (param.mode, self.lower(&param.ty, pos))).collect();
+        let result = match (annotation, expected) {
+            (Some(ty), _) => self.lower(ty, pos),
+            (None, Some(ty)) => ty.clone(),
+            (None, None) => self.fresh(Kind::Any, pos),
+        };
+        let outer_result = std::mem::replace(&mut self.result, result.clone());
+        let outer_loops = std::mem::take(&mut self.loops);
+        let outer_shared = std::mem::take(&mut self.shared);
+        let outer_moved = std::mem::take(&mut self.moved);
+        let outer_patch = self.patch.take();
+        let mut capture_access = Vec::new();
+        for capture in captures {
+            let local = self.locals.get_mut(capture).unwrap();
+            capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
+        }
+        for (param, (mode, ty)) in params.iter().zip(&types) {
+            self.declare(&param.binder, ty.clone(), access_of(*mode));
+            let local = self.res.binders[&(self.file, param.binder.id)];
+            match mode {
+                Mode::Ref | Mode::Inout => { self.position_params.insert(local); }
+                Mode::Own => { self.owned_collections.insert(local); }
+                Mode::Value => {}
+            }
+        }
+        self.body_gives(body, &result, pos);
+        if self.contains_unique(&result) {
+            self.error(pos, "匿名函数不能返回 `unique struct` 值");
+        }
+        for (capture, access) in capture_access {
+            self.locals.get_mut(&capture).unwrap().access = access;
+        }
+        self.result = outer_result;
+        self.loops = outer_loops;
+        self.shared = outer_shared;
+        self.moved = outer_moved;
+        self.patch = outer_patch;
+        Ty::Function { params: types, result: Box::new(result), sim, escaping }
     }
 
     /// 两个分支的类型合成一个，与分支的先后无关。不产生值的分支不参与；
@@ -1333,14 +1427,29 @@ impl<'a> Checker<'a> {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
             Some(Target::Local(id)) => match self.locals.get(id) {
                 Some(_) if self.moved.contains(id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
+                Some(local) if matches!(self.shallow(&local.ty), Ty::Function { escaping: false, .. })
+                    && self.borrowed_function_use != Some(expr.id) =>
+                    self.bad(expr.pos, "不逃逸的函数值只能调用或传给不逃逸的形参"),
                 Some(local) => (local.ty.clone(), local.access),
                 None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
             },
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
+            Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
+                (self.routine_value(*id, expr.pos, false, true), Access::Value),
             Some(Target::Intrinsic) if name == "todo" => (Ty::Never, Access::Value),
             Some(Target::Intrinsic) if name == "world" => self.bad(expr.pos, "`world` 后面要跟资源的名字"),
             _ => self.bad(expr.pos, format!("`{name}` 不能当作值来用")),
         }
+    }
+
+    fn routine_value(&mut self, id: SymId, pos: Pos, sim: bool, escaping: bool) -> Ty {
+        let routine = self.routine(id).unwrap();
+        let signature = &self.sigs.routines[&id];
+        if routine.flavor != RoutineKind::Fn || routine.body.is_none() || !signature.generics.is_empty() {
+            return self.bad(pos, "只有非泛型且有函数体的普通函数可以作为函数值").0;
+        }
+        Ty::Function { params: signature.params.iter().map(|param| (param.mode, param.ty.clone())).collect(),
+            result: Box::new(signature.result.clone()), sim, escaping }
     }
 
     fn field(&mut self, expr: &Expr, base: &Expr, name: &Name) -> (Ty, Access) {
@@ -1355,6 +1464,9 @@ impl<'a> Checker<'a> {
             Some(Target::Entry(registry, _)) => return (Ty::Id(*registry), Access::Value),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => {
                 return (self.sigs.consts[id].clone(), Access::Read);
+            }
+            Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine => {
+                return (self.routine_value(*id, pos, false, true), Access::Value);
             }
             // `world.资源`
             Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Resource) && is_world(base) => {
@@ -1590,11 +1702,12 @@ impl<'a> Checker<'a> {
                 self.intrinsic(name, args, pos)
             }
             Some(Target::Next) => self.next(args, pos),
+            Some(Target::Local(_) | Target::Host(_)) => self.call_value(callee, args, pos),
             Some(_) => self.bad(pos, "这不是一个可以调用的东西").0,
             // 没有解析到声明：`值.函数(…)`。
             None => match &callee.kind {
-                ExprKind::Field { base, name } => self.method(call, base, name, args),
-                _ => self.bad(pos, "这不是一个可以调用的东西").0,
+                ExprKind::Field { base, name } => self.method(call, callee, base, name, args),
+                _ => self.call_value(callee, args, pos),
             },
         };
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
@@ -1605,8 +1718,43 @@ impl<'a> Checker<'a> {
         result
     }
 
+    fn call_value(&mut self, callee: &Expr, args: &[Arg], pos: Pos) -> Ty {
+        let (ty, _) = self.borrowed_function(callee);
+        self.call_function_type(&ty, args, pos)
+    }
+
+    fn call_function_type(&mut self, ty: &Ty, args: &[Arg], pos: Pos) -> Ty {
+        if *ty == Ty::Error { return Ty::Error; }
+        let Ty::Function { params, result, .. } = self.shallow(ty) else {
+            return self.bad(pos, "这不是一个可以调用的东西").0;
+        };
+        if params.len() != args.len() {
+            self.error(pos, format!("函数值需要 {} 个参数，这里给了 {} 个", params.len(), args.len()));
+        }
+        let mut places = vec![];
+        for (arg, (mode, want)) in args.iter().zip(&params) {
+            if arg.label.is_some() {
+                self.error(arg.value.pos, "调用函数值时不能写参数名");
+            }
+            let (ty, access) = self.argument(&arg.value, *mode, want);
+            self.pass(*mode, &arg.value, &ty, access, want);
+            if *mode == Mode::Inout {
+                places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
+            }
+        }
+        self.disjoint(&places);
+        *result
+    }
+
+    fn borrowed_function(&mut self, expr: &Expr) -> (Ty, Access) {
+        let previous = self.borrowed_function_use.replace(peel(expr).id);
+        let value = self.infer(expr);
+        self.borrowed_function_use = previous;
+        value
+    }
+
     /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
-    fn method(&mut self, call: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
+    fn method(&mut self, call: &Expr, callee: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
         let pos = call.pos;
         if is_world(base) && name == "snapshot" {
             self.world(pos);
@@ -1678,7 +1826,18 @@ impl<'a> Checker<'a> {
                 }
                 result
             }
-            (None, _) => self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&base_ty))).0,
+            (None, _) => {
+                if let Ty::Record(id) = concrete
+                    && let Some(field) = self.sigs.fields[&id].iter().find(|field| &field.name == name)
+                    && matches!(self.shallow(&field.ty), Ty::Function { .. })
+                {
+                    let ty = field.ty.clone();
+                    self.types.insert((self.file, callee.id), ty.clone());
+                    self.access.insert((self.file, callee.id), access);
+                    return self.call_function_type(&ty, args, pos);
+                }
+                self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&base_ty))).0
+            }
             _ => self.bad(pos, format!("`{}` 上的接口方法 `{name}` 不唯一", self.show(&base_ty))).0,
         }
     }
@@ -1840,8 +1999,10 @@ impl<'a> Checker<'a> {
     fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty) -> (Ty, Access) {
         if mode == Mode::Value && matches!(expr.kind, ExprKind::Unary { op: UnOp::Move, .. }) {
             self.infer(expr)
-        } else if mode == Mode::Value && let Some(tuple) = self.contextual_tuple(expr, ty) {
-            (tuple, Access::Value)
+        } else if mode == Mode::Value && let Some(value) = self.contextual_value(expr, ty) {
+            (value, Access::Value)
+        } else if mode == Mode::Value && matches!(self.shallow(ty), Ty::Function { escaping: false, .. }) {
+            self.borrowed_function(expr)
         } else {
             self.arg(expr)
         }
@@ -2142,13 +2303,21 @@ impl<'a> Checker<'a> {
                 params: interface.params.clone(),
                 result: interface.result.clone(),
             });
+            let host = self.res.symbols[target.0].file;
+            let mut capture_access = Vec::new();
+            if let Some(lambda) = interface.node.and_then(|node| self.res.lambda_sites.get(&(host, node))) {
+                for capture in &self.res.lambda_captures[&(host, *lambda)] {
+                    let local = self.locals.get_mut(capture).unwrap();
+                    capture_access.push((*capture, std::mem::replace(&mut local.access, Access::Read)));
+                }
+            }
             for advice in &patch.advice {
                 if let Advice::Around { body, linear: Some(pos), .. } = advice
                     && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
                 {
                     self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
                 }
-                if interface.statement && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
+                if interface.statement && !interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
                     && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
                 {
                     let mut entered = false;
@@ -2164,6 +2333,9 @@ impl<'a> Checker<'a> {
                     if !entered { self.skippable.insert((self.res.symbols[target.0].file, interface.node.unwrap())); }
                 }
                 self.advice(advice, &interface, decl.pos);
+            }
+            for (capture, access) in capture_access {
+                self.locals.get_mut(&capture).unwrap().access = access;
             }
         }
     }
@@ -2244,7 +2416,7 @@ impl<'a> Checker<'a> {
                 whole: true,
                 slots: res.visible[&(host, stmt.id)].clone(),
                 statement: true,
-                binds: matches!(stmt.kind, StmtKind::Let { .. }),
+                binds: matches!(stmt.kind, StmtKind::Let { .. } | StmtKind::Alias { .. }),
                 ..base
             });
         }
@@ -2316,15 +2488,12 @@ impl<'a> Checker<'a> {
                 });
             }
             if let Some(stmt) = node.stmt {
-                if matches!(stmt.kind, StmtKind::Let { .. } | StmtKind::Alias { .. }) {
-                    self.error(pos, format!("路径 `{path}` 的语句引入作用域，目前只能给其子节点打补丁"));
-                    return None;
-                }
                 return Some(Interface {
                     node: Some(stmt.id),
                     whole: true,
                     slots: res.visible[&(host, stmt.id)].clone(),
                     statement: true,
+                    binds: matches!(stmt.kind, StmtKind::Let { .. } | StmtKind::Alias { .. }),
                     ..base
                 });
             }
@@ -2387,22 +2556,14 @@ impl<'a> Checker<'a> {
             self.error(pos, "语句不交出值，只能使用不绑定结果的 `before`、`after`、`around` 或 `replace`");
             return;
         }
-        if interface.binds && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice {
-            let mut entered = false;
-            let mut valid = true;
-            for stmt in &body.stmts {
-                let next = |expr: &Expr| matches!(&expr.kind, ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Next));
-                let direct = matches!(&stmt.kind, StmtKind::Expr(expr) if next(expr));
-                let mut exits = false;
-                let mut calls = 0;
-                crate::walk::stmt(stmt, &mut |stmt| exits |= matches!(stmt.kind, StmtKind::Return(_)),
-                    &mut |expr| calls += usize::from(next(expr)));
-                valid &= (entered || !exits) && calls == usize::from(direct) && !(direct && entered);
-                entered |= direct;
-            }
-            if !valid || !entered {
-                self.error(pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
-            }
+        if interface.binds && matches!(advice, Advice::Replace { .. }) {
+            self.error(pos, "绑定整句不能使用 `replace`");
+            return;
+        }
+        if interface.binds && let Advice::Around { body, .. } = advice
+            && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
+        {
+            self.error(pos, "不能证明每条正常路径恰好执行一次 `next()`；请改用 `at init 名字` 包住初值");
         }
         let from = self.vars.len();
         let result = interface.result.clone();
@@ -2570,6 +2731,10 @@ fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
         Ty::Map(k, v) => Ty::Map(re(k), re(v)),
         Ty::OrderedMap(k, v) => Ty::OrderedMap(re(k), re(v)),
         Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| instantiate(item, generics)).collect()),
+        Ty::Function { params, result, sim, escaping } => Ty::Function {
+            params: params.iter().map(|(mode, ty)| (*mode, instantiate(ty, generics))).collect(),
+            result: re(result), sim: *sim, escaping: *escaping,
+        },
         other => other.clone(),
     }
 }

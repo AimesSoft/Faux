@@ -456,7 +456,14 @@ impl Parser {
             return Ok(Param { binder, mode: Mode::Value, ty, default: None });
         }
         self.expect(":")?;
-        let mode = if self.eat("inout") {
+        let mode = self.parameter_mode();
+        let ty = self.type_()?;
+        let default = if self.eat("=") { Some(self.expr()?) } else { None };
+        Ok(Param { binder, mode, ty, default })
+    }
+
+    fn parameter_mode(&mut self) -> Mode {
+        if self.eat("inout") {
             Mode::Inout
         } else if self.eat("ref") {
             Mode::Ref
@@ -464,10 +471,7 @@ impl Parser {
             Mode::Own
         } else {
             Mode::Value
-        };
-        let ty = self.type_()?;
-        let default = if self.eat("=") { Some(self.expr()?) } else { None };
-        Ok(Param { binder, mode, ty, default })
+        }
     }
 
     fn claims(&mut self) -> Parse<Vec<Claim>> {
@@ -652,7 +656,18 @@ impl Parser {
     // ---- 类型 ----
 
     fn type_(&mut self) -> Parse<Type> {
-        let mut ty = if self.eat("[") {
+        let mut ty = if self.is("fn")
+            || self.is("escaping") && matches!(self.next_tok(), Tok::Ident(word) if word == "fn" || word == "sim")
+            || self.is("sim") && matches!(self.next_tok(), Tok::Ident(word) if word == "fn")
+        {
+            let escaping = self.eat("escaping");
+            let sim = self.eat("sim");
+            self.expect("fn")?;
+            let params = self.list("(", ")", |parser| Ok((parser.parameter_mode(), parser.type_()?)))?;
+            self.expect("->")?;
+            let result = Box::new(self.type_()?);
+            Type::Function { params, result, sim, escaping }
+        } else if self.eat("[") {
             let element = Box::new(self.type_()?);
             let ty = if self.eat(";") { Type::FixedArray(element, Box::new(self.expr()?)) } else { Type::Array(element) };
             self.expect("]")?;
@@ -1014,9 +1029,15 @@ impl Parser {
                 }
                 "fn" => {
                     self.bump();
-                    let params = self.list("(", ")", Self::binder)?;
-                    self.expect("=>")?;
-                    ExprKind::Lambda { params, body: Box::new(self.expr()?) }
+                    let params = self.list("(", ")", |parser| {
+                        let binder = parser.binder()?;
+                        parser.expect(":")?;
+                        let mode = parser.parameter_mode();
+                        let ty = parser.type_()?;
+                        Ok(Param { binder, mode, ty, default: None })
+                    })?;
+                    let result = if self.eat("->") { Some(self.type_()?) } else { None };
+                    ExprKind::Lambda { params, result, body: self.block()? }
                 }
                 "define" => {
                     self.bump();

@@ -91,10 +91,10 @@ enum Part<'src> {
 }
 
 impl<'src> Part<'src> {
-    fn walk(self, stmt: &mut dyn FnMut(&'src Stmt), expr: &mut dyn FnMut(&'src Expr)) {
+    fn walk(self, stmt: &mut dyn FnMut(&'src Stmt), expr: &mut dyn FnMut(&'src Expr), lambdas: bool) {
         match self {
-            Self::Expr(value) => walk::expr(value, stmt, expr),
-            Self::Block(body) => walk::block(body, stmt, expr),
+            Self::Expr(value) => walk::expr_in(value, stmt, expr, lambdas),
+            Self::Block(body) => walk::block_in(body, stmt, expr, lambdas),
         }
     }
 }
@@ -190,6 +190,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                     let key = if let Some(node) = binding.node && !binding.whole && checked.calls.contains_key(&(host, node)) {
                         analysis.wrapped_calls.insert((host, node));
                         Key::Call(host, node)
+                    } else if let Some(lambda) = binding.node.and_then(|node| res.lambda_sites.get(&(host, node))) {
+                        Key::Expr(host, *lambda)
                     } else {
                         Key::Decl(binding.target)
                     };
@@ -214,6 +216,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
 
     let mut defer_parts = Vec::new();
+    let mut lambda_parts = Vec::new();
+    let mut pure_lambdas = Vec::new();
     for &(_, file, part, binding) in &parts {
         part.walk(&mut |stmt| {
             if let StmtKind::Defer(body) = &stmt.kind {
@@ -221,17 +225,31 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 synchronous.push((key, file, stmt.pos, "`defer` 块"));
                 defer_parts.push((key, file, Part::Block(body), binding));
             }
-        }, &mut |_| {});
+        }, &mut |_| {}, true);
         part.walk(&mut |_| {}, &mut |expr| {
             analysis.expressions.insert((file, expr.id), expr);
+            if let ExprKind::Lambda { params, body, .. } = &expr.kind
+                && let Some(Ty::Function { sim, .. }) = checked.types.get(&(file, expr.id))
+            {
+                let key = Key::Expr(file, expr.id);
+                if !*sim { pure_lambdas.push((key, file, expr.pos)); }
+                synchronous.push((key, file, expr.pos, "匿名函数"));
+                lambda_parts.push((key, file, Part::Block(body), None));
+                for param in params {
+                    if matches!(param.mode, Mode::Ref | Mode::Inout) {
+                        analysis.parameters.insert(res.binders[&(file, param.binder.id)]);
+                    }
+                }
+            }
             if let (Some(binding), Some(Target::Host(name))) = (binding, res.refs.get(&(file, expr.id)))
                 && let Some((_, local)) = binding.captures.iter().rev().find(|(capture, _)| capture == name)
             {
                 analysis.captures.insert((file, expr.id), *local);
             }
-        });
+        }, true);
     }
     parts.extend(defer_parts);
+    parts.extend(lambda_parts);
     for binding in &checked.bindings {
         analysis.bind_patch(binding);
     }
@@ -257,8 +275,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 fragment.yield_at = Some((file, stmt.pos));
             }
             _ => {}
-        }, &mut |_| {});
-        part.walk(&mut |_| {}, &mut |expr| analysis.expression(fragment, file, expr, binding));
+        }, &mut |_| {}, false);
+        part.walk(&mut |_| {}, &mut |expr| analysis.expression(fragment, file, expr, binding), false);
     }
 
     let mut summaries: HashMap<_, _> = graph.iter().map(|(&key, part)| (key, part.direct.clone())).collect();
@@ -303,9 +321,29 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                 .map(|edge| (edge.key, path.clone())));
         }
     }
+    let mut function_diagnostics = vec![];
+    for (&(file, node), ty) in &checked.types {
+        if let Ty::Function { sim, .. } = ty
+            && let Some(Target::Sym(id) | Target::Method(id)) = res.refs.get(&(file, node))
+            && res.symbols[id.0].kind == SymKind::Routine
+        {
+            let effect = summaries[&Key::Decl(*id)].world;
+            if effect.suspends || !sim && (effect.reads_world || effect.writes_world) {
+                let pos = analysis.expressions[&(file, node)].pos;
+                function_diagnostics.push(Diagnostic { file, pos, message: "具名函数超出函数值的效果上限".into() });
+            }
+        }
+    }
     checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
         .map(|(index, _)| (SymId(index), summaries[&Key::Decl(SymId(index))].world)).collect();
     checked.diagnostics.extend(suspension_diagnostics);
+    checked.diagnostics.extend(function_diagnostics);
+    for (key, file, pos) in pure_lambdas {
+        let effect = summaries[&key].world;
+        if effect.reads_world || effect.writes_world {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "纯匿名函数不能读写世界".into() });
+        }
+    }
     for (key, file, pos) in fallback_roots {
         let effect = summaries[&key].world;
         if effect.reads_world || effect.writes_world {
@@ -447,6 +485,14 @@ impl<'src> Analysis<'src> {
                         }
                         if !wrapped {
                             part.edges.push(Edge { key: Key::Decl(target), args: Some(positions) });
+                        }
+                    }
+                } else if let Some(Ty::Function { params, sim, .. }) = self.checked.types.get(&(file, callee.id)) {
+                    part.direct.world.reads_world |= *sim;
+                    part.direct.world.writes_world |= *sim;
+                    for (arg, (mode, _)) in args.iter().zip(params) {
+                        if *mode == Mode::Inout && let Some(location) = self.place(file, &arg.value) {
+                            part.direct.write(location);
                         }
                     }
                 } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {

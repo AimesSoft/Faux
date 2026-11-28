@@ -8,6 +8,9 @@
 //! 原生代码经宿主桥接 `MixedNative`；不能把这里的 Rust 类型当成 C ABI。
 //! 结构修改必须走 `MixedWorld`，不能另建世界或绕过它直接修改列：该接口与 VM
 //! 共用实体编号、安装见证、查询失效状态和回滚日志。
+//! 原生端用 `Code::mixed_session_with_ids` 链接各域身份。注册表标量用
+//! `Value::Word` 传条目编号；注册表映射用 `Key::Int((id ^ 0x8000_0000) as i32)`，
+//! 使有符号键次序与条目次序相同。存档与对外值仍用规范身份字符串。
 //! 已执行互斥检查和计费的入口用 `MixedFrame::enter`，否则用 `MixedFrame::call`。
 //! 调度器负责段边界、任务队列和外层续体；不得将内部帧的挂起当作提交。
 //! 宿主和原生回调必须向外传播区域故障，不能继续执行或提交部分结果。
@@ -112,12 +115,12 @@ impl MixedWorld<'_> {
     }
     pub fn component(&self, entity: u64, component: &str) -> Outcome<Place> {
         if !self.cfg.components.contains_key(component) { return Err(Fault::InvalidLocation); }
-        self.world.entity_place(entity, self.world.id(component))
+        self.world.entity_place(entity, self.world.component_id(component))
     }
     pub fn query(&mut self, required: &[&str], without: &[&str]) -> Outcome<MixedQuery> {
         let ids = |names: &[&str]| names.iter().map(|name| {
             if !self.cfg.components.contains_key(*name) { return Err(Fault::InvalidLocation); }
-            Ok(self.world.id(name))
+            Ok(self.world.component_id(name))
         }).collect::<Outcome<Vec<_>>>();
         let (required, without) = (ids(required)?, ids(without)?);
         Ok(MixedQuery { session: self.session.clone(), rows: self.world.entities(&required, &without) })
@@ -126,11 +129,49 @@ impl MixedWorld<'_> {
         if !Rc::ptr_eq(self.session, &query.session) { return Err(Fault::InvalidLocation); }
         Ok(self.world.advance_entities(&mut query.rows, false).and_then(|row| row[0]))
     }
+    /// 由逻辑实体号解析物理槽；区域页号为 `slot / 64`，出生号不能代替槽号。
+    pub fn entity_slot(&self, entity: u64) -> Outcome<faux_runtime::EntitySlot> {
+        self.world.entity_slot(entity)
+    }
     pub fn load_place_word(&self, place: &Place) -> faux_runtime::Result<u64> {
         self.world.native_read().load_place_word(place)
     }
     pub fn store_place_word(&mut self, place: &Place, word: u64) -> faux_runtime::Result<()> {
         self.world.native_data().store_place_word(place, word)
+    }
+    /// 读运行时 ABI 值（含记录、数组和可选值），不把世界地址交给调用方。
+    pub fn read(&self, place: &Place) -> faux_runtime::Result<faux_runtime::Value> {
+        self.world.native_read().read(place)
+    }
+    /// 写符合已验证布局的 ABI 值，或编辑容器；和 VM 共用事务与见证。
+    pub fn edit(&mut self, place: &Place, edit: &faux_runtime::Edit)
+        -> faux_runtime::Result<Option<faux_runtime::Value>>
+    {
+        self.world.native_data().edit(place, edit)
+    }
+    /// 从现有位置取得带见证的投影；可选值内部用对应的 `Step::Case`。
+    pub fn project(&self, place: &Place, step: faux_runtime::Step) -> faux_runtime::Result<Place> {
+        self.world.native_read().project(place, step)
+    }
+    /// 追加符合区域 ABI 的数组元素。
+    pub fn array_push(&mut self, place: &Place, item: faux_runtime::Value) -> faux_runtime::Result<()> {
+        self.world.native_data().array_push(place, item)
+    }
+    /// 移除并返回末尾元素；空数组返回 `None`。
+    pub fn array_pop(&mut self, place: &Place) -> faux_runtime::Result<Option<faux_runtime::Value>> {
+        self.world.native_data().array_pop(place)
+    }
+    /// 同步借用共享世界的数组记录页；段退出时归还，不保存页地址。
+    pub fn with_array_page<T>(&self, place: &Place, page: usize,
+        run: impl for<'page> FnOnce(faux_runtime::ArrayPage<'page, &'page [u64]>) -> T,
+    ) -> faux_runtime::Result<T> {
+        self.world.native_read().with_array_page(place, page, run)
+    }
+    /// 前置计费及见证检查后进入写段；运行时在交付字槽前负责帧撤销。
+    pub fn with_array_page_mut<T>(&mut self, place: &Place, page: usize,
+        run: impl for<'page> FnOnce(faux_runtime::ArrayPage<'page, &'page mut [u64]>) -> T,
+    ) -> faux_runtime::Result<T> {
+        self.world.native_data().with_array_page_mut(place, page, run)
     }
     pub fn row_words(&self, root: Root, span: &faux_runtime::FieldSpan) -> faux_runtime::Result<&[u64]> {
         self.world.native_read().row_words(root, span)
@@ -138,6 +179,7 @@ impl MixedWorld<'_> {
     pub fn row_words_mut(&mut self, root: Root, span: &faux_runtime::FieldSpan) -> faux_runtime::Result<&mut [u64]> {
         self.world.native_data().row_words_mut(root, span)
     }
+    /// 用本会话 `RuntimeIds` 的组件、字段域编号链接投影。
     pub fn link_field_span(&self, component: u32, fields: &[u32]) -> faux_runtime::Result<faux_runtime::FieldSpan> {
         self.world.native_read().link_field_span(component, fields)
     }
@@ -155,7 +197,9 @@ impl MixedNativeContext<'_, '_> {
     pub fn world(&mut self) -> MixedWorld<'_> {
         MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
     }
-    pub fn symbol(&self, name: &str) -> u32 { self.driver.world.id(name) }
+    /// 旧桥的资源编号入口；其他身份用 `runtime_ids` 对应的域。
+    pub fn symbol(&self, name: &str) -> u32 { self.driver.world.resource_id(name) }
+    pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds { self.driver.world.runtime_ids() }
     pub fn activation(&self) -> u64 { self.activation }
     /// 位置属于当前激活。普通返回时由 VM 清理，`next` 返回时保留给上层。
     pub fn local_place(&mut self, layout: &str, value: &Value) -> Result<Place, String> {
@@ -164,6 +208,18 @@ impl MixedNativeContext<'_, '_> {
     pub fn metered(&self) -> bool { self.owner.is_some() }
     /// 返回预算、燃料。基础原生桥也必须遵从 `metered`，因为继承调用可复用它。
     pub fn meter(&mut self) -> (&mut u64, &mut u64) { (&mut self.driver.budget, &mut self.driver.fuel) }
+    /// 同步借用当前事务的记录页和两个账本。先结算任何本地计量，再进入区域。
+    /// 回调只能用区域 ABI，不得重入、保存地址、绕过写屏障或修改见证。
+    /// 回调状态码原样返回；桥接层须用原语义位点上报故障并让帧回滚。
+    pub fn with_region(
+        &mut self,
+        fields: &[(&faux_runtime::FieldSpan, u64)],
+        entry: faux_runtime::RegionEntry,
+        data: *mut std::ffi::c_void,
+    ) -> faux_runtime::Result<u32> {
+        let driver = &mut self.driver;
+        driver.world.native_data().with_region(fields, &mut driver.budget, &mut driver.fuel, entry, data)
+    }
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }
     }
@@ -321,6 +377,14 @@ impl Code {
     pub fn mixed_session_with_backend(&self, plan: &SessionPlan, mut resolve: impl FnMut(&Binding) -> Option<MixedNative>)
         -> Result<MixedSession<'_>, String>
     {
+        self.mixed_session_with_ids(plan, |binding, _| resolve(binding))
+    }
+
+    /// 装载原生入口时借用世界和解释器共用的冻结编号表。
+    pub fn mixed_session_with_ids(&self, plan: &SessionPlan,
+        mut resolve: impl FnMut(&Binding, &faux_runtime::RuntimeIds) -> Option<MixedNative>)
+        -> Result<MixedSession<'_>, String>
+    {
         if self.cfg.session != plan.session { return Err("入口表不属于此会话".into()); }
         let mut session = self.mixed_session();
         let mut routes: Vec<_> = self.funcs.iter().map(|_| [None, None]).collect();
@@ -342,7 +406,7 @@ impl Code {
                 }
                 Binding::Signed(name) | Binding::Bridge(name) => {
                     native = true;
-                    Route::Native(resolve(binding).ok_or_else(|| format!("未链接原生入口：{name}"))?)
+                    Route::Native(resolve(binding, session.runtime_ids()).ok_or_else(|| format!("未链接原生入口：{name}"))?)
                 }
             });
         }
@@ -359,6 +423,12 @@ impl Code {
 }
 
 impl<'code> MixedSession<'code> {
+    /// 原生入口链接时借用和 VM 相同的编号表；编号只在当前会话内有效。
+    pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds { self.driver.world.runtime_ids() }
+    /// 装载时链接字段跨度；结构修改后进入区域前还须解析实体槽和页号。
+    pub fn link_field_span(&self, component: u32, fields: &[u32]) -> faux_runtime::Result<faux_runtime::FieldSpan> {
+        self.driver.world.native_read().link_field_span(component, fields)
+    }
     /// 在装载时解析入口和位置参数布局；热调用不按入口名查找。
     pub fn link(&self, region: &str) -> Result<MixedEntry, String> {
         let target = self.target(region)?;
@@ -404,7 +474,9 @@ impl MixedFrame<'_, '_> {
     pub fn meter(&mut self) -> &mut FrameMeter { self.meter }
 
     /// 读取世界符号编号，以便链接期把原生声明和字段映射到同一套整数。
-    pub fn symbol(&self, name: &str) -> u32 { self.session.driver.world.id(name) }
+    /// 旧桥的资源编号入口；其他身份用 `runtime_ids` 对应的域。
+    pub fn symbol(&self, name: &str) -> u32 { self.session.driver.world.resource_id(name) }
+    pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds { self.session.runtime_ids() }
 
     /// 结构改动经世界适配层执行，避免绕过出生编号和查询失效处理。
     pub fn world(&mut self) -> MixedWorld<'_> {

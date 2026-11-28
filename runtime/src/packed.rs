@@ -2,6 +2,9 @@ use super::*;
 use Fault::InvalidLocation;
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
+mod array;
+use array::Records;
+pub use array::{ArrayBackup, ArrayPage, ARRAY_PAGE_ROWS};
 
 #[derive(Clone)]
 pub struct Packed {
@@ -74,7 +77,7 @@ impl Table {
 }
 #[derive(Clone)]
 enum Heap {
-    Array(Vec<Entry>),
+    Records(Records),
     Words(Grid, Vec<Serial>),
     Map(Table),
     Set(BTreeSet<Key>),
@@ -182,40 +185,13 @@ impl Grid {
                 self.epochs.insert(at, fresh(clock));
                 self.init(at + 1, &arms[tag], payload, clock)
             }
-            (Plan::Array(ty), Value::Array(items)) if matches!(ty.plan, Plan::Word) => {
-                let words = items
-                    .iter()
-                    .map(|item| {
-                        if let Value::Word(word) = item {
-                            *word
-                        } else {
-                            unreachable!()
-                        }
-                    })
-                    .collect();
-                self.set(
-                    at,
-                    Rc::new(Heap::Words(
-                        Grid {
-                            words,
-                            ..Default::default()
-                        },
-                        (0..items.len()).map(|_| fresh(clock)).collect(),
-                    )),
-                );
-                self.epochs.insert(at, fresh(clock));
-            }
             (plan, value) => {
                 let heap = match (plan, value) {
-                    (Plan::Array(ty), Value::Array(items)) => Heap::Array(
-                        items
-                            .iter()
-                            .map(|item| Entry {
-                                serial: fresh(clock),
-                                item: Packed::make(ty, item, clock),
-                            })
-                            .collect(),
-                    ),
+                    (Plan::Array(ty), Value::Array(items)) => {
+                        let mut records = Records::default();
+                        for item in items { records.insert(records.len, ty, item, clock).unwrap(); }
+                        Heap::Records(records)
+                    }
                     (Plan::Map(ty, _), Value::Map(items)) => {
                         let mut table = Table::default();
                         for (key, item) in items {
@@ -258,8 +234,9 @@ impl Grid {
                     Value::Array(grid.words.iter().copied().map(Value::Word).collect())
                 }
                 Heap::Large(item) => item.value(),
-                Heap::Array(items) => {
-                    Value::Array(items.iter().map(|entry| entry.item.value()).collect())
+                Heap::Records(items) => {
+                    let Plan::Array(ty) = &shape.plan else { unreachable!() };
+                    Value::Array((0..items.len).map(|index| items.value(index, ty)).collect())
                 }
                 Heap::Map(table) => Value::Map(
                     table
@@ -288,19 +265,16 @@ impl Grid {
                 Ok((self.epochs[&at], 0))
             }
             (Plan::Array(_), Step::Index(index)) => {
+                if let Heap::Records(items) = &*self.heaps[&at] {
+                    return Ok((self.epochs[&at], items.stamp(index as usize).ok_or(InvalidLocation)?));
+                }
                 if let Heap::Words(_, serials) = &*self.heaps[&at] {
                     return Ok((
                         self.epochs[&at],
                         *serials.get(index as usize).ok_or(InvalidLocation)?,
                     ));
                 }
-                let Heap::Array(items) = &*self.heaps[&at] else {
-                    unreachable!()
-                };
-                Ok((
-                    self.epochs[&at],
-                    items.get(index as usize).ok_or(InvalidLocation)?.serial,
-                ))
+                unreachable!()
             }
             (Plan::Map(..), Step::Key(key)) => {
                 let Heap::Map(table) = &*self.heaps[&at] else {
@@ -338,11 +312,9 @@ impl Grid {
             (Plan::Array(ty), Step::Index(index)) if self.epochs[&at] == stamp.0 => {
                 let index = *index as usize;
                 match &*self.heaps[&at] {
+                    Heap::Records(items) if items.stamp(index) == Some(stamp.1) =>
+                        items.grid(index).locate(Records::offset(index, ty), ty, tail),
                     Heap::Words(grid, serials) if serials.get(index) == Some(&stamp.1) => grid.locate(index, ty, tail),
-                    Heap::Array(items) => {
-                        let entry = items.get(index).filter(|entry| entry.serial == stamp.1).ok_or(InvalidLocation)?;
-                        entry.item.grid.locate(0, &entry.item.shape, tail)
-                    }
                     _ => Err(InvalidLocation),
                 }
             }
@@ -390,15 +362,16 @@ impl Grid {
                     self.edit(at + 1, &arms[&id], tail, edit, clock)
                 }
                 _ => match (self.unique(at), step.clone()) {
+                    (Heap::Records(items), Step::Index(index)) => {
+                        let Plan::Array(ty) = &shape.plan else { unreachable!() };
+                        let index = index as usize;
+                        items.grid_mut(index).edit(Records::offset(index, ty), ty, tail, edit, clock)
+                    }
                     (Heap::Words(grid, _), Step::Index(index)) => {
                         let Plan::Array(ty) = &shape.plan else {
                             unreachable!()
                         };
                         grid.edit(index as usize, ty, tail, edit, clock)
-                    }
-                    (Heap::Array(items), Step::Index(index)) => {
-                        let item = &mut items[index as usize].item;
-                        item.grid.edit(0, &item.shape, tail, edit, clock)
                     }
                     (Heap::Map(table), Step::Key(key)) => {
                         let item = &mut table.get_mut(&key).unwrap().item;
@@ -467,6 +440,7 @@ impl Grid {
                     unreachable!()
                 };
                 let heap = self.unique(at);
+                if let Heap::Records(items) = heap { return items.edit(edit, ty, clock).map(|()| None); }
                 if let Heap::Words(grid, serials) = heap {
                     let start = match edit {
                         Edit::Insert(index, Value::Word(value)) => {
@@ -503,45 +477,7 @@ impl Grid {
                     }
                     return Ok(None);
                 }
-                let Heap::Array(items) = heap else {
-                    unreachable!()
-                };
-                let start = match edit {
-                    Edit::Insert(index, value) => {
-                        let index = *index as usize;
-                        if index > items.len() {
-                            return Err(InvalidLocation);
-                        }
-                        items.insert(
-                            index,
-                            Entry {
-                                serial: 0,
-                                item: Packed::make(ty, value, clock),
-                            },
-                        );
-                        index
-                    }
-                    Edit::Erase(index) => {
-                        let index = *index as usize;
-                        if index >= items.len() {
-                            return Err(InvalidLocation);
-                        }
-                        items.remove(index);
-                        index
-                    }
-                    Edit::Clear => {
-                        items.clear();
-                        0
-                    }
-                    Edit::Sort => {
-                        items.sort_by_key(|entry| entry.item.word(0) as i32);
-                        0
-                    }
-                    _ => unreachable!(),
-                };
-                for entry in &mut items[start..] {
-                    entry.serial = fresh(clock)
-                }
+                unreachable!()
             }
         }
         Ok(None)
@@ -572,6 +508,17 @@ impl Grid {
     }
 }
 impl Packed {
+    pub(crate) fn array_window(&self, path: &[(Step, Witness)], page: usize, backup: ArrayBackup)
+        -> Result<ArrayPage<'_, &[u64]>>
+    {
+        self.grid.array_window(0, &self.shape, path, page, backup)
+    }
+
+    pub(crate) fn prepared_array_window(&mut self, path: &[(Step, Witness)], page: usize, backup: ArrayBackup)
+        -> ArrayPage<'_, &mut [u64]>
+    {
+        self.grid.prepared_array_window(0, &self.shape, path, page, backup)
+    }
     fn collection(&self, path: &[(Step, Witness)]) -> Result<(&Heap, &AbiShape)> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
         match &*grid.heaps[&at] {
@@ -587,7 +534,7 @@ impl Packed {
     }
     pub fn collection_len(&self, path: &[(Step, Witness)]) -> Result<i32> {
         let count = match self.collection(path)?.0 {
-            Heap::Array(items) => items.len(),
+            Heap::Records(items) => items.len,
             Heap::Words(_, stamps) => stamps.len(),
             Heap::Map(table) => table.index.len(),
             Heap::Set(keys) => keys.len(),
@@ -603,8 +550,12 @@ impl Packed {
         })
     }
     pub fn array_first(&self, path: &[(Step, Witness)]) -> Result<Option<Value>> {
-        Ok(match self.collection(path)?.0 {
-            Heap::Array(items) => items.first().map(|entry| entry.item.value()),
+        let (heap, shape) = self.collection(path)?;
+        Ok(match heap {
+            Heap::Records(items) => {
+                let Plan::Array(ty) = &shape.plan else { unreachable!() };
+                (items.len != 0).then(|| items.value(0, ty))
+            }
             Heap::Words(grid, _) => grid.words.first().copied().map(Value::Word),
             _ => unreachable!(),
         })
@@ -615,9 +566,7 @@ impl Packed {
             unreachable!()
         };
         Ok(match heap {
-            Heap::Array(items) => items
-                .iter()
-                .any(|entry| equal_value(elem, &entry.item.value(), needle)),
+            Heap::Records(items) => (0..items.len).any(|index| equal_value(elem, &items.value(index, elem), needle)),
             Heap::Words(grid, _) => grid
                 .words
                 .iter()
@@ -640,8 +589,12 @@ impl Packed {
         path: &[(Step, Witness)],
         clock: &mut Serial,
     ) -> Result<Option<Value>> {
-        let last = match self.collection(path)?.0 {
-            Heap::Array(items) => items.last().map(|entry| entry.item.value()),
+        let (heap, shape) = self.collection(path)?;
+        let last = match heap {
+            Heap::Records(items) => {
+                let Plan::Array(ty) = &shape.plan else { unreachable!() };
+                items.len.checked_sub(1).map(|index| items.value(index, ty))
+            }
             Heap::Words(grid, _) => grid.words.last().copied().map(Value::Word),
             _ => unreachable!(),
         };
@@ -760,9 +713,18 @@ impl Packed {
         self.grid
             .assign_snapshot(0, &source.grid, 0, &self.shape, clock)
     }
+    /// 连续字槽的旧 ABI：首次借用将分页标量数组物化为连续存储，保留每个下标的见证。
     #[inline]
     pub fn array_words_mut(&mut self) -> &mut [u64] {
-        let Heap::Words(grid, _) = self.grid.unique(0) else {
+        let Plan::Array(element) = &self.shape.plan else { unreachable!() };
+        assert!(matches!(element.plan, Plan::Word), "连续字槽只适用于标量数组");
+        let heap = self.grid.unique(0);
+        if let Heap::Records(items) = heap {
+            let words = (0..items.len).map(|index| items.grid(index).words[Records::offset(index, element)]).collect();
+            let stamps = (0..items.len).map(|index| items.stamp(index).unwrap()).collect();
+            *heap = Heap::Words(Grid { words, ..Default::default() }, stamps);
+        }
+        let Heap::Words(grid, _) = heap else {
             unreachable!()
         };
         &mut grid.words
@@ -805,10 +767,14 @@ impl Packed {
     }
     #[inline]
     pub fn array_word_mut(&mut self, index: usize) -> Result<&mut u64> {
-        let Heap::Words(grid, _) = self.grid.unique(0) else {
-            unreachable!()
-        };
-        grid.words.get_mut(index).ok_or(InvalidLocation)
+        let Plan::Array(shape) = &self.shape.plan else { unreachable!() };
+        assert!(matches!(shape.plan, Plan::Word), "字槽索引只适用于标量数组");
+        match self.grid.unique(0) {
+            Heap::Records(items) if index < items.len => Ok(&mut items.grid_mut(index).words[Records::offset(index, shape)]),
+            Heap::Records(_) => Err(InvalidLocation),
+            Heap::Words(grid, _) => grid.words.get_mut(index).ok_or(InvalidLocation),
+            _ => unreachable!(),
+        }
     }
     #[inline]
     pub fn map_word(&self, key: i32) -> Result<u64> {

@@ -16,6 +16,15 @@ from run import HERE, ROOT, equal, matches, verify
 RUST = '不一致（Rust 的错）'
 LEAN = '不一致（Lean 的错或缺口）'
 REJECT = '前端按预期拒绝（不计入）'
+UNSUPPORTED = 'Lean 未支持'
+
+
+def uses_function_values(value):
+    if isinstance(value, dict):
+        return ('makeFn' in value or 'callFn' in value or 'derived' in value
+                or isinstance(value.get('fn'), dict) and 'escaping' in value['fn']
+                or any(map(uses_function_values, value.values())))
+    return isinstance(value, list) and any(map(uses_function_values, value))
 
 
 def semantic(snapshot):
@@ -106,6 +115,8 @@ def compare(case, out, compiler, lean, session_lib):
         setup=flags.call, control=control, fuel=5000000, budget=200000000, depth=1024)))
     libraries = full[:2] if files is full else []
     artifacts = [out / (re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] + '.json') for path in [host, *libraries, *mods]]
+    if any(uses_function_values(json.loads(artifact.read_text())) for artifact in artifacts):
+        return UNSUPPORTED, '尚未实现函数值核心形'
     try:
         execution = invoke([lean, script, *artifacts], case)
     except subprocess.TimeoutExpired:
@@ -200,7 +211,7 @@ def main():
     compiler, lean = (path.resolve(strict=True) for path in (args.fauxc, args.fauxcore))
     lib_name = {'darwin': 'libfaux_web.dylib', 'win32': 'faux_web.dll'}.get(sys.platform, 'libfaux_web.so')
     session_lib = args.session_lib.resolve() if args.session_lib else compiler.with_name(lib_name)
-    groups = {name: [] for name in ('一致', RUST, LEAN, REJECT)}
+    groups = {name: [] for name in ('一致', RUST, LEAN, REJECT, UNSUPPORTED)}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         lean = shutil.copy2(lean, root / 'fauxcore')

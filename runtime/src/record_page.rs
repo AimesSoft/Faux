@@ -4,11 +4,12 @@ pub(crate) const ROWS: usize = 64;
 
 /// 定长记录页：按行平铺的字槽、独立的元素见证列和占用位图。
 /// 元素替换由调用方签发新见证；字段写不改变见证。
-pub(crate) struct RecordPage {
+#[derive(Clone)]
+pub(crate) struct RecordPage<T = Vec<u64>> {
     width: usize,
     occupied: u64,
     witnesses: [Serial; ROWS],
-    words: Vec<u64>,
+    storage: T,
 }
 
 pub(crate) enum RecordBackup {
@@ -17,13 +18,37 @@ pub(crate) enum RecordBackup {
 }
 
 impl RecordPage {
+    pub(crate) fn words_mut(&mut self) -> &mut [u64] { &mut self.storage }
+
+    pub(crate) fn region_parts(&mut self) -> (&[Serial; ROWS], &mut [u64]) {
+        (&self.witnesses, &mut self.storage)
+    }
+
     pub(crate) fn new(width: usize) -> Self {
+        Self::from_storage(width, vec![0; ROWS * width])
+    }
+}
+
+impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
+    pub(crate) fn from_storage(width: usize, storage: T) -> Self {
+        assert_eq!(storage.as_ref().len(), ROWS * width, "记录页宽度不符");
         Self {
             width,
             occupied: 0,
             witnesses: [0; ROWS],
-            words: vec![0; ROWS * width],
+            storage,
         }
+    }
+
+    pub(crate) fn storage(&self) -> &T { &self.storage }
+    pub(crate) fn storage_mut(&mut self) -> &mut T { &mut self.storage }
+
+    pub(crate) fn array_parts(&self, rows: usize) -> (&[Serial], &[u64]) {
+        (&self.witnesses[..rows], &self.storage.as_ref()[..rows * self.width])
+    }
+
+    pub(crate) fn array_parts_mut(&mut self, rows: usize) -> (&[Serial], &mut [u64]) {
+        (&self.witnesses[..rows], &mut self.storage.as_mut()[..rows * self.width])
     }
 
     #[inline]
@@ -44,13 +69,31 @@ impl RecordPage {
     #[inline]
     pub(crate) fn row(&self, index: usize) -> &[u64] {
         let start = index * self.width;
-        &self.words[start..start + self.width]
+        &self.storage.as_ref()[start..start + self.width]
     }
 
     #[inline]
     pub(crate) fn row_mut(&mut self, index: usize) -> &mut [u64] {
         let start = index * self.width;
-        &mut self.words[start..start + self.width]
+        &mut self.storage.as_mut()[start..start + self.width]
+    }
+
+    /// 行号小于页容量；链接后的范围完全落在该行的定长布局内。
+    #[inline]
+    fn span_range(index: usize, stride: usize, offset: usize, width: usize) -> std::ops::Range<usize> {
+        let start = index.wrapping_mul(stride).wrapping_add(offset);
+        start..start.wrapping_add(width)
+    }
+
+    #[inline]
+    pub(crate) fn span(&self, index: usize, stride: usize, offset: usize, width: usize) -> &[u64] {
+        &self.storage.as_ref()[Self::span_range(index, stride, offset, width)]
+    }
+
+    #[inline]
+    pub(crate) fn span_mut(&mut self, index: usize, stride: usize, offset: usize, width: usize) -> &mut [u64] {
+        let range = Self::span_range(index, stride, offset, width);
+        &mut self.storage.as_mut()[range]
     }
 
     pub(crate) fn replace(&mut self, index: usize, stamp: Serial, words: &[u64]) {
@@ -67,12 +110,16 @@ impl RecordPage {
 
     /// 连续的撤销字槽可跨页复用；空页不占撤销字槽。
     pub(crate) fn backup(&self, words: &mut Vec<u64>) -> RecordBackup {
+        self.backup_from(self.storage.as_ref(), words)
+    }
+
+    pub(crate) fn backup_from(&self, before: &[u64], words: &mut Vec<u64>) -> RecordBackup {
         if self.is_empty() {
             return RecordBackup::Empty;
         }
         let start = words.len();
         words.extend_from_slice(&self.witnesses);
-        words.extend_from_slice(&self.words);
+        words.extend_from_slice(before);
         RecordBackup::Saved { occupied: self.occupied, start }
     }
 
@@ -86,8 +133,9 @@ impl RecordPage {
                 self.occupied = occupied;
                 let middle = start + ROWS;
                 self.witnesses.copy_from_slice(&words[start..middle]);
-                let end = middle + self.words.len();
-                self.words.copy_from_slice(&words[middle..end]);
+                let cells = self.storage.as_mut();
+                let end = middle + cells.len();
+                cells.copy_from_slice(&words[middle..end]);
             }
         }
     }

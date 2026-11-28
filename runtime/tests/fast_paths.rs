@@ -78,6 +78,38 @@ fn typed_write_and_reinstall_share_one_page_checkpoint() {
 }
 
 #[test]
+fn flat_query_pages_stop_and_rollback() {
+    let mut world = Fast::default();
+    world.declare(Kind::Component(0), &Declaration {
+        base: Layout::Record(vec![(0, Layout::Word), (1, Layout::Word)]),
+        extensions: vec![],
+    });
+    let left = world.link_field_span(0, &[0]).unwrap();
+    let right = world.link_field_span(0, &[1]).unwrap();
+    let value = Value::Record([(0, Value::Word(5)), (1, Value::Word(7))].into());
+    let born = world.spawn();
+    let first = world.install(born, 0, &value).unwrap();
+    for _ in 0..64 { world.spawn(); }
+    let born = world.spawn();
+    let second = world.install(born, 0, &value).unwrap();
+    let query = Query { required: vec![0], ..Default::default() };
+    world.begin();
+    let mut visited = 0;
+    assert!(world.visit_flat_update_pages(&query, &left, &right, |words, mask, stride, dst, src| {
+        assert_eq!(mask.count_ones(), 1);
+        let offset = mask.trailing_zeros() as usize * stride;
+        words[offset + dst] += words[offset + src];
+        visited += 1;
+        false
+    }));
+    assert_eq!(visited, 1);
+    assert_eq!(world.row_words(first, &left).unwrap(), &[12]);
+    assert_eq!(world.row_words(second, &left).unwrap(), &[5]);
+    world.finish(true);
+    assert_eq!(world.row_words(first, &left).unwrap(), &[5]);
+}
+
+#[test]
 fn narrow_pair_keeps_signed_halves() {
     let mut world = Fast::default();
     let pair = Layout::Record([(3, Layout::Scalar(Scalar::I64)), (9, Layout::Scalar(Scalar::I32))].into());

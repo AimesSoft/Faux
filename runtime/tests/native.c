@@ -7,6 +7,28 @@ static void replace_pair(void *called, uint64_t *words, size_t count) {
     ++*(int *)called;
     words[0] = 91; words[1] = 32;
 }
+static uint32_t region_example(const N3RegionContext *ctx, void *data) {
+    N3Root root = *(N3Root *)data, stale = root;
+    uint64_t word = 0;
+    ++stale.install;
+    N3RegionWord bound = {0, 0, 0};
+    N3RegionWordPage page;
+    assert(n3_region_bind_word_page(ctx, ctx->count, &page) == N3_INVALID_LOCATION);
+    assert(n3_region_bind_word_page(ctx, 0, &page) == N3_OK);
+    assert(n3_region_bind_word(ctx, 0, stale, &bound) == N3_INVALID_LOCATION && bound.install == 0);
+    assert(n3_region_bind_word(ctx, ctx->count, root, &bound) == N3_INVALID_LOCATION);
+    assert(n3_region_bind_word(ctx, 0, root, &bound) == N3_OK);
+    assert(n3_region_load_word(ctx, bound, &word) == N3_OK && word == 23);
+    assert(n3_region_store(ctx, 0, stale, 71) == N3_INVALID_LOCATION && !*ctx->dirty);
+    assert(n3_region_load(ctx, 0, root, &word) == N3_OK && word == 23);
+    --*ctx->budget;
+    assert(n3_region_store_page_word(&page, bound, 30) == N3_OK && *ctx->dirty == 1);
+    if (ctx->count == 2) {
+        assert(n3_region_load(ctx, 1, root, &word) == N3_OK && word == 30);
+        assert(n3_region_store(ctx, 1, root, 29) == N3_OK && *ctx->dirty == 1);
+    }
+    return n3_region_store_word(ctx, bound, 31);
+}
 static void typed(void) {
     N3World *world = n3_v1_new();
     uint32_t width = 2;
@@ -34,6 +56,22 @@ static void typed(void) {
     assert(n3_v1_link_field(world,7,NULL,0,&whole) == N3_OK);
     assert(n3_v1_link_field(world,7,&width,1,&field) == N3_OK);
     int called = 0;
+    uint64_t budget = 10, fuel = 8;
+    n3_v1_begin(world);
+    assert(n3_v1_with_region_page(world,field,0,&budget,&fuel,region_example,&root) == N3_OK);
+    assert(budget == 9 && fuel == 8 && n3_v1_load_word(world,root,field,&out) == N3_OK && out == 31);
+    assert(n3_v1_store_word(world,root,field,90) == N3_OK);
+    n3_v1_finish(world,1);
+    assert(n3_v1_load_word(world,root,field,&out) == N3_OK && out == 23);
+    uint32_t slot;
+    assert(n3_v1_entity_slot(world,root.born,&slot) == N3_OK);
+    N3RegionPlan *plan = n3_v1_region_plan_new();
+    n3_v1_region_bind(plan,field,slot / 64);
+    n3_v1_region_bind(plan,field,slot / 64);
+    n3_v1_begin(world);
+    assert(n3_v1_with_region(world,plan,&budget,&fuel,region_example,&root) == N3_OK);
+    n3_v1_finish(world,1);
+    n3_v1_region_plan_free(plan);
     n3_v1_begin(world);
     assert(n3_v1_with_row_write(world,root,whole,&called,replace_pair) == N3_OK);
     assert(n3_v1_load_word(world,root,field,&out) == N3_OK && out == 32);

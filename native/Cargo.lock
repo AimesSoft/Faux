@@ -78,6 +78,7 @@ dependencies = [
  "faux-exec",
  "faux-pipeline",
  "faux-runtime",
+ "faux-vm",
  "serde",
  "serde_json",
 ]
@@ -102,6 +103,17 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "faux-vm"
+version = "0.1.0"
+dependencies = [
+ "faux-exec",
+ "faux-runtime",
+ "num-bigint",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

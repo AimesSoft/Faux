@@ -205,13 +205,15 @@ impl Loaded {
         let (owner, key, path): (String, String, Vec<Value>) =
             serde_json::from_str(&site.node).map_err(|_| "源节点身份格式错误")?;
         let (pkg, name) = owner.split_once("::").ok_or("源节点缺声明身份")?;
+        let decl = self.linked.decls.get(&owner).map(|decl| decl.id.clone()).unwrap_or_else(|| faux::core::Id::named(pkg.into(), name.into()));
+        let key = key.split_once("$callFn:").map_or(key.as_str(), |(source, _)| source);
         let label = if kind == faux_exec::model::Fault::OverlappingInout {
             "Overlap".into()
         } else {
             format!("{kind:?}")
         };
         Ok(
-            json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":{"pkg":pkg,"name":name},"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)}),
+            json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":decl,"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)}),
         )
     }
     pub fn run(&mut self, script: &Script, output: impl FnMut(Value)) -> Check<()> {

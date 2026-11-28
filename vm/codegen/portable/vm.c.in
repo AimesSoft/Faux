@@ -1,9 +1,15 @@
 typedef __INT32_TYPE__ i32;
 enum { ABANDON=4, FUEL };
-enum { ARITHMETIC_CODES };
 typedef struct { u32 opcode, dst, left, right; u64 imm; } Instruction;
 typedef struct {
+    i64 multiplier;
+    u32 index, limit, value, sum, increment, addend, quarter, test, exit;
+    i32 multiply, divisor;
+    u32 shift;
+} MixQuarter;
+typedef struct {
     const Instruction *code;
+    const MixQuarter *mix_quarters;
     u64 *live;
     u64 budget, fuel, steps, copied;
     u32 pc, metered;
@@ -18,11 +24,48 @@ static Handler *const handlers[]={TABLE};
 #define ENTER() const Instruction *next=ins+1; ++ctx->steps
 #define EXIT(why) do {ctx->pc=(u32)(ins-ctx->code); ctx->budget=budget; ctx->fuel=fuel; return (why);} while(0)
 #define DISPATCH() __attribute__((musttail)) return handlers[next->opcode](ctx,next,frame,budget,fuel)
-#define STORE(value) do {frame[ins->dst]=(u64)(value); ctx->live[ins->dst/64]|=(u64)1<<(ins->dst%64);} while(0)
-#define CHARGE() do {if(!budget) EXIT(ABANDON); --budget; if(ctx->metered){if(!fuel) EXIT(FUEL); --fuel;}} while(0)
+#define STORE_AT(dst,value) do {frame[dst]=(u64)(value); ctx->live[(dst)/64]|=(u64)1<<((dst)%64);} while(0)
+#define STORE(value) STORE_AT(ins->dst,value)
+#define CHARGE_BUDGET() do {if(!budget) EXIT(ABANDON); --budget;} while(0)
+#define CHARGE_FUEL() do {if(!fuel) EXIT(FUEL); --fuel;} while(0)
+#define CHARGE() do {CHARGE_BUDGET(); if(ctx->metered) CHARGE_FUEL();} while(0)
 static CC unsigned h_host(ARGS) { EXIT(HOST); }
 HANDLERS
 unsigned faux_vm_portable_enter(Context *ctx, u64 *frame) {
     const Instruction *ins=ctx->code+ctx->pc;
     return handlers[ins->opcode](ctx,ins,frame,ctx->budget,ctx->fuel);
+}
+
+typedef __SIZE_TYPE__ usize;
+unsigned faux_vm_portable_array_read(const u64 *words, const u64 *witnesses, usize count,
+                                     usize row, u64 epoch, u64 expected_epoch,
+                                     u64 expected_stamp, u64 *out) {
+    if (row >= count || ((epoch ^ expected_epoch) | (witnesses[row] ^ expected_stamp))) return 1;
+    *out = words[row];
+    return 0;
+}
+
+typedef struct { u64 budget, fuel, last, right; i32 total; u32 metered; } ColumnState;
+unsigned faux_vm_portable_update_page(ColumnState *state, u64 *words, u64 mask,
+                                      usize stride, usize left, usize right) {
+    while (mask) {
+        usize slot = (usize)__builtin_ctzll(mask);
+        mask &= mask - 1;
+        u64 *row = words + slot * stride;
+        u64 rhs = row[right];
+        i32 updated, total;
+        if (__builtin_add_overflow((i32)row[left], (i32)rhs, &updated)) return 1;
+        row[left] = (u64)updated;
+        if (__builtin_add_overflow(state->total, updated, &total)) return 2;
+        state->total = total;
+        state->last = (u64)updated;
+        state->right = rhs;
+        if (!state->budget) return ABANDON;
+        --state->budget;
+        if (state->metered) {
+            if (!state->fuel) return FUEL;
+            --state->fuel;
+        }
+    }
+    return OK;
 }

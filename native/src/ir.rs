@@ -328,6 +328,17 @@ impl Fun {
             ty: Ty::I(64),
         }
     }
+    pub fn byte_offset(&mut self, base: &Val, index: &Val, ty: Ty) -> Cell {
+        assert!(base.ty == Ty::Ptr && index.ty == Ty::I(64), "字节地址类型不符");
+        Cell {
+            ptr: self.emit(
+                Ty::Ptr,
+                format!("getelementptr i8, ptr {}, i64 {}", base.name, index.name),
+                &[base, index],
+            ),
+            ty,
+        }
+    }
     pub fn words(&mut self, count: usize) -> Val {
         self.emit(Ty::Ptr, format!("alloca i64, i64 {count}"), &[])
     }

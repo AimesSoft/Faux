@@ -133,11 +133,14 @@ impl Session {
         let (key, derivation) = &func.sites[fault.pc];
         let name = func.name.strip_prefix(&format!("{}.", func.module)).unwrap_or(&func.name);
         let operation = match func.code[fault.pc] {
-            crate::code::Instr::Call { .. } | crate::code::Instr::CallMethod { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
+            crate::code::Instr::Call { .. } | crate::code::Instr::CallFn { .. } | crate::code::Instr::CallMethod { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
                 if matches!(fault.trouble, Trouble::Fuel | Trouble::Abandoned) { 1 } else { 2 },
             _ => 0,
         };
-        let decl = derivation.last().map_or_else(|| serde_json::json!({"pkg":func.module,"name":name}), |layer| layer["patch"].clone());
+        let decl = derivation.last().map_or_else(|| {
+            code.closures.iter().find(|(_, index)| **index == fault.func)
+                .map_or_else(|| serde_json::json!({"pkg":func.module,"name":name}), |(id, _)| serde_json::json!(id))
+        }, |layer| layer["patch"].clone());
         let mut path_steps = Vec::new();
         if !fault.types.is_empty() { path_steps.push(serde_json::json!({"types":fault.types})); }
         path_steps.extend_from_slice(derivation);
@@ -507,6 +510,15 @@ impl Session {
             }
             Value::Range(low, high) => {
                 let _ = write!(out, "[{low},{high}]");
+            }
+            Value::Function { target, captures } => {
+                let _ = write!(out, "{{\"target\":{},\"captures\":{{", serde_json::to_string(target).unwrap());
+                for (index, value) in captures.iter().enumerate() {
+                    if index != 0 { out.push(','); }
+                    let _ = write!(out, "\"capture{index}\":");
+                    self.write(out, value);
+                }
+                out.push_str("}}");
             }
         }
     }

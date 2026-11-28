@@ -32,6 +32,7 @@ pub(super) fn supports(op: &Op) -> bool {
             | Op::Convert(..)
             | Op::Todo
             | Op::GuardInout(..)
+            | Op::Charge(_)
             | Op::ChargeNext
             | Op::Builtin(..)
             | Op::ProbeIndex(..)
@@ -107,6 +108,14 @@ impl<E: Entries> Interpreter<'_, '_, E> {
         parent_activation: *const u64,
     ) -> Result<Option<u64>, ExecutionFault> {
         let region = self.context.regions[index];
+        if let Some(vm) = &mut self.context.value_vm {
+            let name = self.context.region_names[index];
+            if vm.contains(name) {
+                return vm.invoke(name, region, &self.context.codec, &mut self.context.values,
+                    args, self.frame, segment, meter, inherited).map(Some);
+            }
+            *self.context.exec_calls.entry(name.to_owned()).or_default() += 1;
+        }
         let params = region.header.signature.params.len();
         let mut pc = args.get(params).copied().unwrap_or(0) as usize;
         let mut slots: BTreeMap<_, _> = if args.len() > params {
@@ -386,6 +395,10 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                     if *charged {
                         charge(1, true)?;
                     }
+                    None
+                }
+                Op::Charge(_) => {
+                    charge(0, true)?;
                     None
                 }
                 Op::ChargeNext => {

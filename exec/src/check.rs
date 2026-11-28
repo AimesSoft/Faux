@@ -227,6 +227,9 @@ impl Program {
                 lower = &next.header.lower;
             }
             for step in &region.steps {
+                if let Op::Charge(site) = &step.op {
+                    require(*site == step.site, "计费位点与操作位点不一致")?;
+                }
                 for micro in step.micro_ops() {
                     let (site, _) = micro?;
                     require(
@@ -331,7 +334,7 @@ impl Program {
             };
             match &step.op {
                 Int(dst, _) => write(dst, value("i32"))?,
-                Mark | ChargeNext => (),
+                Mark | Charge(_) | ChargeNext => (),
                 GuardInout(slots, _) => {
                     for slot in slots {
                         place(slot, true)?;

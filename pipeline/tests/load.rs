@@ -21,6 +21,44 @@ fn empty(pkg: &str, base: &str) -> Artifact {
 }
 
 #[test]
+fn binding_anchor_checks_linear_advice_in_artifact() {
+    use faux::core::{Advice, Op};
+    let dir = std::env::temp_dir().join(format!("faux-binding-advice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sources = [
+        faux::SourceFile { path: "host.fx".into(), is_mod: false,
+            text: include_str!("../../conformance/patches/selector-binding-branch/host.fx").into() },
+        faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
+            text: include_str!("../../conformance/patches/selector-binding-branch/mod_1.fx").into() },
+    ];
+    faux::emit::write(&sources, &dir).unwrap();
+    let artifacts: Vec<_> = ["t.json", "m.json"].iter().map(|name| {
+        faux::core::decode(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+    }).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let script = serde_json::from_value(json!({"frames":2})).unwrap();
+    load(artifacts.clone(), &script).unwrap();
+
+    let mut skipped = artifacts.clone();
+    let nodes = &mut skipped[1].patches[0].body.as_mut().unwrap().nodes;
+    let next = nodes.iter_mut().find(|node| matches!(node.op, Op::Next { .. })).unwrap();
+    next.op = Op::Block;
+    next.tick = None;
+    assert!(load(skipped, &script).err().unwrap().contains("恰好执行一次"));
+
+    let mut replaced = artifacts;
+    replaced[1].patches[0].advice = Advice::Replace;
+    for node in &mut replaced[1].patches[0].body.as_mut().unwrap().nodes {
+        if matches!(node.op, Op::Next { .. }) {
+            node.op = Op::Block;
+            node.tick = None;
+        }
+    }
+    let error = load(replaced, &script).err().unwrap();
+    assert!(error.contains("绑定整句锚点只接受"), "{error}");
+}
+
+#[test]
 fn legacy_array_lengths_link_with_typed_imports() {
     fn legacy_lengths(value: &mut serde_json::Value) {
         match value {

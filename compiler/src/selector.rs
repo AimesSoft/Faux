@@ -162,7 +162,7 @@ fn expr<'a>(value: &'a Expr, matched: &impl Fn(&Expr) -> String) -> Node<'a> {
         Try(inner) => ("try".into(), vec![child(inner)]),
         Force(inner) => ("force".into(), vec![child(inner)]),
         Block(body) => return block_node("block", body, matched),
-        Lambda { body, .. } => ("fn".into(), vec![edge("body".into(), body)]),
+        Lambda { body, .. } => ("fn".into(), vec![block_node("body", body, matched)]),
         Define(define) => ("define".into(), vec![child(&define.target), child(&define.value)]),
     };
     Node { name, pos: Some(start(value)), expr: Some(value), stmt: Option::None, block: Option::None, children, identity: Option::None }

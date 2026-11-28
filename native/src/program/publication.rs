@@ -20,6 +20,7 @@ pub struct Audit {
     pub table: Vec<EntryKey>,
     pub table_due_to_data: Vec<EntryKey>,
     pub interpreted_due_to_code: Vec<EntryKey>,
+    pub interpreted_due_to_data: Vec<EntryKey>,
     pub checked: usize,
     pub without_candidate: Vec<EntryKey>,
     pub rejections: Vec<Rejection>,
@@ -37,6 +38,10 @@ impl Audit {
         for (label, entries) in [
             ("数据或常量变化：换读表版", Some(&self.table_due_to_data)),
             ("代码补丁：进解释器", Some(&self.interpreted_due_to_code)),
+            (
+                "数据或布局变化：读表候选不可用（后端欠账）",
+                Some(&self.interpreted_due_to_data),
+            ),
             ("其余原因：换读表版或进解释器", None),
         ] {
             text.push_str(label);
@@ -47,6 +52,7 @@ impl Audit {
                 } else {
                     !self.table_due_to_data.contains(&r.entry)
                         && !self.interpreted_due_to_code.contains(&r.entry)
+                        && !self.interpreted_due_to_data.contains(&r.entry)
                 }
             })));
         }
@@ -225,7 +231,13 @@ fn table_shape(program: &Program, name: &str, sleeps: &BTreeSet<String>) -> Stri
         })
         .filter_map(|id| {
             let layout = &program.config.layouts[id];
-            super::scalar(layout).then_some((id, layout))
+            super::scalar(layout).then(|| {
+                let representation = match layout {
+                    Layout::RegistryId(_) => Layout::RegistryId(Default::default()),
+                    layout => layout.clone(),
+                };
+                (id, representation)
+            })
         })
         .collect();
     let targets: Vec<_> = region
@@ -258,11 +270,138 @@ fn table_shape(program: &Program, name: &str, sleeps: &BTreeSet<String>) -> Stri
     )
 }
 
+fn body_facts(region: &Region, name: &str) -> [Fact; 3] {
+    let decl = definition(region, name);
+    [
+        Fact::Body(decl.clone()),
+        Fact::Layers(decl.clone()),
+        Fact::Effects(decl),
+    ]
+}
+
+fn expands_record(baseline: &Program, current: &Program, region: &Region) -> bool {
+    region.steps.iter().any(|step| {
+        let Op::PackRecord(dst, fields) = &step.op else {
+            return false;
+        };
+        let Ty::Value(layout) = &region.header.slots[dst] else {
+            return false;
+        };
+        let (Layout::Record(old), Some(Layout::Record(new))) = (
+            &baseline.config.layouts[layout],
+            current.config.layouts.get(layout),
+        ) else {
+            return false;
+        };
+        new.len() > old.len()
+            && fields.keys().eq(old.keys())
+            && old.iter().all(|(field, ty)| new.get(field) == Some(ty))
+    })
+}
+
+pub struct TableCandidates {
+    pub image: Image,
+    expanded: BTreeMap<String, String>,
+}
+
+pub fn lower_session_tables(
+    baseline: &Loaded,
+    current: &Loaded,
+    roots: &[String],
+    sealed: &Image,
+) -> Result<TableCandidates, String> {
+    let mut image = super::lower_table(&baseline.program, roots, sealed)?;
+    let baseline_sleep = super::sleepers(&baseline.program);
+    let current_sleep = super::sleepers(&current.program);
+    let expanded: Vec<_> = image
+        .symbols
+        .keys()
+        .filter(|name| {
+            let region = &baseline.program.regions[*name];
+            current.program.regions.contains_key(*name)
+                && !current_sleep.contains(*name)
+                && expands_record(&baseline.program, &current.program, region)
+                && !current.changes.iter().any(|change| {
+                    change.before != change.after && body_facts(region, name).contains(&change.key)
+                })
+                && table_shape(&baseline.program, name, &baseline_sleep)
+                    != table_shape(&current.program, name, &current_sleep)
+        })
+        .cloned()
+        .collect();
+    let mut selected = BTreeMap::new();
+    if !expanded.is_empty() {
+        let refreshed = super::lower_image(
+            &current.program,
+            &expanded,
+            "region",
+            false,
+            true,
+            Some((
+                2 * baseline.program.regions.len(),
+                sealed.sites.len() + image.sites.len(),
+            )),
+        )?;
+        for name in expanded {
+            if let Some(&symbol) = refreshed.symbols.get(&name) {
+                let shape = table_shape(&current.program, &name, &current_sleep);
+                image.symbols.insert(name.clone(), symbol);
+                selected.insert(name, shape);
+            }
+        }
+        image.sites.extend(refreshed.sites);
+        image.ll.push_str(&refreshed.ll);
+    }
+    Ok(TableCandidates {
+        image,
+        expanded: selected,
+    })
+}
+
+pub fn audit_session_tables(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    table: &TableCandidates,
+    domains: &Names<Domain>,
+    folded_constants: &BTreeMap<(String, String), (String, String)>,
+) -> Result<Audit, String> {
+    audit_candidates(
+        baseline,
+        current,
+        image,
+        Some(&table.image),
+        &table.expanded,
+        domains,
+        folded_constants,
+    )
+}
+
 pub fn audit_versions(
     baseline: &Loaded,
     current: &mut Loaded,
     image: &Image,
     table_image: Option<&Image>,
+    domains: &Names<Domain>,
+    folded_constants: &BTreeMap<(String, String), (String, String)>,
+) -> Result<Audit, String> {
+    audit_candidates(
+        baseline,
+        current,
+        image,
+        table_image,
+        &BTreeMap::new(),
+        domains,
+        folded_constants,
+    )
+}
+
+fn audit_candidates(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    table_image: Option<&Image>,
+    expanded: &BTreeMap<String, String>,
     domains: &Names<Domain>,
     folded_constants: &BTreeMap<(String, String), (String, String)>,
 ) -> Result<Audit, String> {
@@ -307,13 +446,8 @@ pub fn audit_versions(
         };
         let region = &baseline.program.regions[name];
         let symbol = format!("region{index}");
-        let decl = definition(region, name);
         let used = premises(&baseline.program, region);
-        let mut semantic = vec![
-            Fact::Body(decl.clone()),
-            Fact::Layers(decl.clone()),
-            Fact::Effects(decl),
-        ];
+        let mut semantic = body_facts(region, name).to_vec();
         for step in &region.steps {
             if let Ok((decl, node, _)) =
                 serde_json::from_str::<(String, String, Vec<Value>)>(&step.site.node)
@@ -381,8 +515,11 @@ pub fn audit_versions(
             .filter(|name| current.program.regions.contains_key(*name))
         {
             let key = format!("{name}/读表执行形与字表示");
-            let before = table_shape(&baseline.program, name, &baseline_sleep);
             let after = table_shape(&current.program, name, &current_sleep);
+            let before = expanded
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| table_shape(&baseline.program, name, &baseline_sleep));
             expected.insert(name.clone(), before);
             handlers.insert(key, after);
         }
@@ -390,15 +527,33 @@ pub fn audit_versions(
             let key = entry(&name);
             let symbol = format!("region{}", table.symbols[&name]);
             candidates.get_mut(&key).unwrap().push(symbol.clone());
+            let mut requires = vec![Premise {
+                key: Fact::Handler(format!("{name}/读表执行形与字表示")),
+                expected: before,
+            }];
+            requires.extend(
+                body_facts(&baseline.program.regions[&name], &name)
+                    .into_iter()
+                    .map(|key| {
+                        let expected = facts
+                            .entry(key.clone())
+                            .or_insert_with(|| {
+                                current
+                                    .changes
+                                    .iter()
+                                    .find(|change| change.key == key)
+                                    .map_or_else(|| "未织入".into(), |change| change.before.clone())
+                            })
+                            .clone();
+                        Premise { key, expected }
+                    }),
+            );
             versions.insert(
                 symbol.clone(),
                 Version {
                     symbol,
                     entry: key,
-                    requires: vec![Premise {
-                        key: Fact::Handler(format!("{name}/读表执行形与字表示")),
-                        expected: before,
-                    }],
+                    requires,
                     direct_edges: vec![],
                 },
             );
@@ -438,29 +593,38 @@ pub fn audit_versions(
                     .any(|change| predicate(&change.key))
             })
     };
+    let data_cause = |fact: &Fact| {
+        matches!(
+            fact,
+            Fact::Constant(_) | Fact::Registry(_) | Fact::Layout(_) | Fact::Variants(_)
+        )
+    };
+    let code_cause =
+        |fact: &Fact| matches!(fact, Fact::Body(_) | Fact::Layers(_) | Fact::Effects(_));
     Ok(Audit {
         checked: plan.entries.len() - signed,
         signed,
         table_due_to_data: table
             .iter()
-            .filter(|entry| {
-                causes(entry, |fact| {
-                    matches!(
-                        fact,
-                        Fact::Constant(_) | Fact::Registry(_) | Fact::Layout(_) | Fact::Variants(_)
-                    )
-                })
-            })
+            .filter(|entry| causes(entry, data_cause))
             .cloned()
             .collect(),
         interpreted_due_to_code: plan
             .entries
             .iter()
             .filter_map(|(entry, binding)| {
+                (matches!(binding, Binding::CheckedCode(_)) && causes(entry, code_cause))
+                    .then(|| entry.clone())
+            })
+            .collect(),
+        interpreted_due_to_data: plan
+            .entries
+            .iter()
+            .filter_map(|(entry, binding)| {
                 (matches!(binding, Binding::CheckedCode(_))
-                    && causes(entry, |fact| {
-                        matches!(fact, Fact::Body(_) | Fact::Layers(_) | Fact::Effects(_))
-                    }))
+                    && table_image.is_some_and(|image| image.symbols.contains_key(&entry.region))
+                    && causes(entry, data_cause)
+                    && !causes(entry, code_cause))
                 .then(|| entry.clone())
             })
             .collect(),

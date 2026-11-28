@@ -142,7 +142,7 @@ impl Code {
             let component = |key: &str| self.cfg.components.get(key).ok_or_else(bad);
             match op {
                 Int(dst, _) => set(*dst, value("i32"))?,
-                Mark | ChargeNext => (),
+                Mark | Charge | ChargeNext => (),
                 GuardInout(slots, _) => {
                     for &slot in slots {
                         if !matches!(read(slot)?, Ty::Inout(_)) {

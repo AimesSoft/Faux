@@ -1,0 +1,76 @@
+typedef __INT64_TYPE__ i64;
+typedef __UINT64_TYPE__ u64;
+typedef __UINT32_TYPE__ u32;
+typedef __int128 wide;
+typedef unsigned __int128 uwide;
+
+enum { OK, OVERFLOW, DIVIDE_ZERO, HOST };
+enum { CHECK, SATURATE, WRAP, FIX, FLOAT };
+
+static wide extend(u64 word, unsigned bits, unsigned sign) {
+    const uwide modulus = (uwide)1 << bits;
+    const uwide low = word & (modulus - 1);
+    return sign && low >= modulus / 2 ? (wide)low - (wide)modulus : (wide)low;
+}
+
+static unsigned finish(wide exact, unsigned fits_wide, uwide wrapped, unsigned bits,
+                       unsigned sign, unsigned policy, u64 *out) {
+    const wide max = ((wide)1 << (bits - sign)) - 1;
+    const wide min = sign ? -max - 1 : 0;
+    if (fits_wide && exact >= min && exact <= max) *out = (u64)exact;
+    else if (policy == WRAP) *out = (u64)extend((u64)wrapped, bits, sign);
+    else if (policy == SATURATE) *out = (u64)(fits_wide && exact < min ? min : max);
+    else return OVERFLOW;
+    return OK;
+}
+
+static double decode_float(u64 word, unsigned bits) {
+    if (bits == 32) return (double)((union {u32 raw; float value;}){.raw = (u32)word}).value;
+    return ((union {u64 raw; double value;}){.raw = word}).value;
+}
+
+static unsigned finish_float(double value, unsigned bits, u64 *out) {
+    if (__builtin_isnan(value)) return HOST;
+    if (bits == 32) *out = ((union {float value; u32 raw;}){.value = (float)value}).raw;
+    else *out = ((union {double value; u64 raw;}){.value = value}).raw;
+    return OK;
+}
+
+static wide float_whole(double value) {
+    const wide max=(wide)(((uwide)1<<127)-1);
+    if (__builtin_isnan(value)) return 0;
+    if (value >= 0x1p127) return max;
+    if (value <= -0x1p127) return -max-1;
+    return (wide)value;
+}
+
+static u64 float_to_fix(double value) {
+    value=__builtin_round(value*0x1p32);
+    return __builtin_isnan(value) ? 0 : value>=0x1p63 ? ((u64)1<<63)-1 : value<=-0x1p63 ? (u64)1<<63 : (u64)(i64)value;
+}
+
+static unsigned convert(u64 word, unsigned src, unsigned bits, unsigned sign, unsigned policy, u64 *out) {
+    unsigned width=src&255, negative=(src>>8)&1, kind=src>>9;
+    const wide raw=kind==FLOAT ? 0 : extend(word,width,negative);
+    const double floating=kind==FLOAT ? decode_float(word,width) : 0;
+    const wide scale=(wide)1<<32;
+    if (policy==FIX) {
+        if (kind==FLOAT) {
+            *out=float_to_fix(floating);
+            return OK;
+        }
+        wide result=kind==FIX ? raw : raw*scale;
+        return finish(result,1,(uwide)result,64,1,CHECK,out);
+    }
+    if (policy==FLOAT) {
+        if (kind==FLOAT) return finish_float(floating,bits,out);
+        if (kind==FIX) return finish_float((double)raw/0x1p32,bits,out);
+        if (bits==32) {
+            *out=((union {float value; u32 raw;}){.value=(float)raw}).raw;
+            return OK;
+        }
+        return finish_float((double)raw,64,out);
+    }
+    wide whole=kind==FIX ? raw/scale : kind==FLOAT ? float_whole(floating) : raw;
+    return finish(whole,1,(uwide)whole,bits,sign,policy,out);
+}

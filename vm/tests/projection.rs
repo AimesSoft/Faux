@@ -57,6 +57,9 @@ fn fixed_array_and_registry_map() {
     for text in [
         SOURCE.to_owned(),
         SOURCE.replace("[\"i64\",1]", "[\"i64\",2147483648]"),
+        SOURCE.replace(r#""RegistryId":["chosen"]"#, r#""RegistryId":["other","chosen"]"#)
+            .replace(r#"["table",{}]"#, r#"["table",{"chosen":8,"other":31}]"#)
+            .replace(r#"start:8 ! Put ["map","name","result"]"#, "start:8 - Mark"),
     ] {
         let source: Program = text.parse().unwrap();
         let code = compile(&source).unwrap();

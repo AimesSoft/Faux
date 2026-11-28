@@ -1,0 +1,31 @@
+#include "n3.h"
+static inline N3Root region_root(const u64 *words) {
+    return (N3Root){.born=words[0], .install=words[1], .id=(u32)words[2], .kind=N3_COMPONENT};
+}
+typedef struct {
+    const u64 *stamps; u64 *words;
+    u64 first, count, width, epoch, length;
+    u32 writable;
+} ArrayRegion;
+static inline void array_capture(u64 *place, const ArrayRegion *page, u64 index, u64 row) {
+    place[0]=index; place[1]=page->epoch; place[2]=page->stamps[row];
+}
+static inline unsigned array_live(const ArrayRegion *page, const u64 *place, u64 row) {
+    if(row>=page->count) return 0;
+    return ((page->epoch^place[1]) | (page->stamps[row]^place[2]))==0;
+}
+
+/* ENTRY */
+typedef struct { Context *context; u64 *arena; } RegionRun;
+u32 lab_full_region(const N3RegionContext *region, void *opaque) {
+    RegionRun *run=opaque;
+    Context *ctx=run->context;
+    ctx->budget=*region->budget;
+    ctx->fuel=*region->fuel;
+    ctx->region=region;
+    const u32 status=lab_full(ctx,run->arena);
+    ctx->region=0;
+    *region->budget=ctx->budget;
+    *region->fuel=ctx->fuel;
+    return status;
+}

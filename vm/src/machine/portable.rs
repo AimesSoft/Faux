@@ -26,6 +26,7 @@ struct Instruction {
 #[repr(C)]
 struct Context {
     code: *const Instruction,
+    mix_quarters: *const MixQuarter,
     live: *mut u64,
     budget: u64,
     fuel: u64,
@@ -37,11 +38,110 @@ struct Context {
 
 unsafe extern "C" {
     fn faux_vm_portable_enter(ctx: *mut Context, words: *mut u64) -> u32;
+    fn faux_vm_portable_array_read(words: *const u64, witnesses: *const u64, count: usize,
+        row: usize, epoch: u64, expected_epoch: u64, expected_stamp: u64, out: *mut u64) -> u32;
+    fn faux_vm_portable_update_page(state: *mut ColumnState, words: *mut u64, mask: u64,
+        stride: usize, left: usize, right: usize) -> u32;
+}
+
+pub(in crate::machine) fn array_read(page: faux_runtime::ArrayPage<'_, &[u64]>,
+    index: usize, (epoch, stamp): faux_runtime::Witness,
+) -> Result<u64, Fault> {
+    assert_eq!(page.width, 1);
+    assert_eq!(page.words.len(), page.witnesses.len());
+    let mut value = 0;
+    let row = index.wrapping_sub(page.first);
+    // 布局是一行一字；生成段在加载前验证行号、数组代数和元素见证。
+    // 切片借用覆盖整个调用，生成段不保留地址。
+    let status = unsafe { faux_vm_portable_array_read(page.words.as_ptr(), page.witnesses.as_ptr(),
+        page.witnesses.len(), row, page.epoch, epoch, stamp, &mut value) };
+    if status == 0 { Ok(value) } else { Err(Fault::InvalidLocation) }
 }
 
 pub(super) struct VerifiedImage {
     code: Box<[Instruction]>,
+    mix_quarters: Box<[MixQuarter]>,
+    starts: Box<[bool]>,
     words: usize,
+}
+
+#[repr(C)]
+struct MixQuarter {
+    multiplier: i64,
+    index: u32,
+    limit: u32,
+    value: u32,
+    sum: u32,
+    increment: u32,
+    addend: u32,
+    quarter: u32,
+    test: u32,
+    exit: u32,
+    multiply: i32,
+    divisor: i32,
+    shift: u32,
+}
+
+impl MixQuarter {
+    fn select(func: &Function, pc: usize, word: impl Fn(Reg) -> Option<(u32, WordLayout)>) -> Option<Self> {
+        use crate::code::Fixed as Kind;
+        use Ins::*;
+        let [Less(test, index, limit), Branch(condition, body, exit),
+            MulImm(value, input, multiply), Add(added, product, addend), RemImm(remaining, numerator, divisor),
+            Fixed(Kind::FromInt, quarter, converted, _), Fixed(Kind::Quarter, portion, base, _),
+            Fixed(Kind::Add, sum, previous, delta), Add(bumped, old_index, increment), Back(back), ..] = func.ops[pc..] else {
+            return None;
+        };
+        if condition != test || body != pc + 2 || back != pc || (pc..=pc + 9).contains(&exit)
+            || [input, added, product, remaining, numerator, converted].iter().any(|&reg| reg != value)
+            || [portion, base, delta].iter().any(|&reg| reg != quarter)
+            || sum != previous || index != bumped || index != old_index || divisor <= 0
+        {
+            return None;
+        }
+        let writes = [value, sum, quarter, index, test];
+        if writes.iter().enumerate().any(|(i, reg)| writes[..i].contains(reg))
+            || [increment, addend, limit].iter().any(|reg| writes.contains(reg))
+        {
+            return None;
+        }
+        let shift = 32 + (divisor as u32).ilog2();
+        Some(Self {
+            multiplier: (1u64 << shift).div_ceil(divisor as u64) as i64,
+            index: word(index)?.0, limit: word(limit)?.0, value: word(value)?.0,
+            sum: word(sum)?.0, increment: word(increment)?.0, addend: word(addend)?.0,
+            quarter: word(quarter)?.0, test: word(test)?.0, exit: exit as u32,
+            multiply, divisor, shift,
+        })
+    }
+}
+
+#[repr(C)]
+pub(super) struct ColumnState {
+    pub budget: u64,
+    pub fuel: u64,
+    pub last: u64,
+    pub right: u64,
+    pub total: i32,
+    pub metered: u32,
+}
+
+impl ColumnState {
+    pub fn update_page(&mut self, words: &mut [u64], mask: u64, stride: usize,
+        left: usize, right: usize) -> Result<(), (Fault, usize)>
+    {
+        assert!(left < stride && right < stride && Some(words.len()) == stride.checked_mul(64));
+        // 位图最多 64 行；上式限定全部格偏移。独占借用覆盖调用，C 不保留地址。
+        let status = unsafe { faux_vm_portable_update_page(self, words.as_mut_ptr(), mask, stride, left, right) };
+        match status {
+            0 => Ok(()),
+            1 => Err((Fault::Overflow, 6)),
+            2 => Err((Fault::Overflow, 10)),
+            4 => Err((Fault::Abandoned, 11)),
+            5 => Err((Fault::FuelExhausted, 11)),
+            _ => unreachable!(),
+        }
+    }
 }
 
 pub(super) struct Meter {
@@ -107,13 +207,13 @@ impl VerifiedImage {
                 }
                 Ins::Arithmetic32(dst, kind, left, right) => {
                     (ins.dst, ins.left, ins.right) = binary(dst, left, right, "i32", "i32")?;
-                    ins.imm = match kind {
+                    let op = match kind {
                         IntArithmetic::Sub => SUB,
                         IntArithmetic::Mul => MUL,
                         IntArithmetic::Div => DIV,
                         IntArithmetic::Rem => REM,
                     };
-                    ARITHMETIC32
+                    INTEGER_ARITHMETIC[2][1][0][op as usize]
                 }
                 Ins::Numeric(dst, kind, left, right) if !kind.shift() => {
                     let Ty::Value(ty) = func.types.get(left)? else {
@@ -157,9 +257,28 @@ impl VerifiedImage {
                         ty,
                         if kind.comparison() { "bool" } else { ty },
                     )?;
-                    ins.imm =
-                        op | (u64::from(bits) << 8) | (u64::from(signed) << 16) | (policy << 17);
-                    NUMERIC
+                    if kind.comparison() {
+                        COMPARISON[(bits.trailing_zeros() - 3) as usize]
+                            [usize::from(signed)][(op - EQ) as usize][0]
+                    } else if policy == 3 {
+                        FIX_ARITHMETIC[op as usize]
+                    } else {
+                        INTEGER_ARITHMETIC[(bits.trailing_zeros() - 3) as usize]
+                            [usize::from(signed)][policy as usize][op as usize]
+                    }
+                }
+                Ins::Convert(dst, src) => {
+                    (ins.dst, ins.left) = (word(dst)?.0, word(src)?.0);
+                    let number = |reg| {
+                        let Ty::Value(ty) = func.types.get(reg)? else { return None };
+                        Number::of(cfg.layouts.get(ty)?)
+                    };
+                    let i32_check = Number::Integer { bits: 32, signed: true, overflow: Overflow::Check };
+                    match (number(src)?, number(dst)?) {
+                        (Number::Fix, target) if target == i32_check => CONVERT_FIX_I32,
+                        (source, Number::Fix) if source == i32_check => CONVERT_I32_FIX,
+                        _ => return None,
+                    }
                 }
                 Ins::Less(dst, left, right) => {
                     (ins.dst, ins.left, ins.right) = binary(dst, left, right, "i32", "bool")?;
@@ -176,6 +295,7 @@ impl VerifiedImage {
                     EQUAL
                 }
                 Ins::Mark => MARK,
+                Ins::Charge => CHARGE,
                 Ins::Jump(next) => {
                     ins.imm = target(next).into();
                     JUMP
@@ -204,26 +324,52 @@ impl VerifiedImage {
             right: 0,
             imm: 0,
         };
-        let code = func
+        let mut code: Box<[Instruction]> = func
             .ops
             .iter()
             .enumerate()
             .map(|(pc, op)| encode(pc, op).unwrap_or(host))
             .collect();
-        Self { code, words }
+        let mut starts: Box<[bool]> = code.iter().enumerate().map(|(pc, ins)| match ins.opcode {
+            ADJUST => false,
+            BRANCH => code[ins.imm as usize].opcode != ADJUST && code[ins.right as usize].opcode != ADJUST,
+            JUMP | BACK => code[ins.imm as usize].opcode != ADJUST,
+            _ => code[pc + 1].opcode != ADJUST,
+        }).collect();
+        for pc in 0..code.len().saturating_sub(1) {
+            let branch = &code[pc + 1];
+            if branch.opcode == BRANCH && code[pc].dst == branch.left {
+                code[pc].opcode = match code[pc].opcode {
+                    LESS => LESSBRANCH,
+                    EQUAL => EQUALBRANCH,
+                    opcode => COMPARISON.iter().flatten().flatten()
+                        .find_map(|&[plain, fused]| (opcode == plain).then_some(fused))
+                        .unwrap_or(opcode),
+                };
+            } else if branch.opcode == BACK {
+                code[pc].opcode = match code[pc].opcode {
+                    ADD => ADDBACK,
+                    ADD64 => ADD64BACK,
+                    ADD_I32_CHECK => ADD_I32_CHECKBACK,
+                    ADD_I64_CHECK => ADD_I64_CHECKBACK,
+                    ADD_FIX => ADD_FIXBACK,
+                    opcode => opcode,
+                };
+            }
+        }
+        let mut mix_quarters = Vec::new();
+        for pc in 0..code.len() {
+            if let Some(plan) = MixQuarter::select(func, pc, word) {
+                code[pc] = Instruction { opcode: MIXQUARTERLOOP, imm: mix_quarters.len() as u64, ..host };
+                starts[pc] = true;
+                mix_quarters.push(plan);
+            }
+        }
+        Self { code, mix_quarters: mix_quarters.into_boxed_slice(), starts, words }
     }
 
     pub fn starts(&self, pc: usize) -> bool {
-        let opcode = self.code[pc].opcode;
-        match opcode {
-            ADJUST => false,
-            BRANCH => {
-                self.code[self.code[pc].imm as usize].opcode != ADJUST
-                    && self.code[self.code[pc].right as usize].opcode != ADJUST
-            }
-            JUMP | BACK => self.code[self.code[pc].imm as usize].opcode != ADJUST,
-            _ => self.code[pc + 1].opcode != ADJUST,
-        }
+        self.starts[pc]
     }
 
     pub fn enter(&self, window: &mut Banks, pc: usize, meter: &mut Meter) -> Exit {
@@ -232,6 +378,7 @@ impl VerifiedImage {
         assert_eq!(window.live.len(), self.words.div_ceil(64));
         let mut ctx = Context {
             code: self.code.as_ptr(),
+            mix_quarters: self.mix_quarters.as_ptr(),
             live: window.live.as_mut_ptr(),
             budget: meter.budget,
             fuel: meter.fuel,
@@ -241,6 +388,7 @@ impl VerifiedImage {
             metered: u32::from(meter.metered),
         };
         // 镜像构造保证：操作码对应固定处理段，所有后继在镜像内，所有字偏移在窗口内。
+        // 定点闭环另保证描述符编号有效，故障位置是闭环范围内的原操作。
         // 字向量实际已初始化；逻辑初始化由执行形检查保证，活性位只在成功写入后置位。
         // 此调用独占两个窗口数组，不调用宿主、不扩容、不保留指针。
         let status = unsafe { faux_vm_portable_enter(&mut ctx, window.words.as_mut_ptr()) };

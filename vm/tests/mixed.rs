@@ -6,6 +6,153 @@ use std::{cell::RefCell, rc::Rc};
 
 fn site(name: &str) -> Site { name.parse().unwrap() }
 
+#[test]
+fn native_region_shares_slots_ledgers_and_rollback() {
+    use faux_runtime::{RegionContext, Step};
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Page { stamps: *const u64, words: *mut u64, before: *mut u64, stride: usize }
+    #[repr(C)]
+    struct Field { page: usize, number: u64, component: u32, offset: usize }
+    #[repr(C)]
+    struct Context {
+        pages: *const Page, fields: *const Field, count: usize,
+        dirty: *mut u64, budget: *mut u64, fuel: *mut u64, rows: *const u32, births: usize,
+    }
+    extern "C" fn run(context: *const RegionContext, data: *mut c_void) -> u32 {
+        // 区域 ABI v1；测试只访问本次同步借用的一页、一个绑定和两个账本。
+        unsafe {
+            let context = &*context.cast::<Context>();
+            let &(born, component, stamp) = &*data.cast::<(u64, u32, u64)>();
+            let field = &*context.fields;
+            let page = &*context.pages.add(field.page);
+            let row = *context.rows.add(born as usize - 1) as usize;
+            if context.count != 1 || born as usize > context.births || field.component != component
+                || field.number != (row / 64) as u64 || *page.stamps.add(row % 64) != stamp
+            { return 90; }
+            if *context.dirty & 1 == 0 {
+                std::ptr::copy_nonoverlapping(page.words, page.before, 64 * page.stride);
+                *context.dirty |= 1;
+            }
+            *page.words.add((row % 64) * page.stride + field.offset) = 37;
+            *context.budget -= 2;
+            *context.fuel -= 1;
+        }
+        17
+    }
+    let code = compile_text(r#"
+{"session":"region","entry":"main","layouts":{"i32":"I32","bool":"Bool","Record":{"Record":{"same":"i32"}},"Enum":{"Sum":{"same":"i32"}},"Id":{"RegistryId":["same"]}},"resources":{"same":["Id","same"]},"components":{"same":"Record"},"installed":[[131,"same",{"same":12}]],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["result",0]
+main:1 - Return "result"
+region load {"signature":{"params":[["p",{"Inout":"i32"}]],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":null,"lower":null}
+load:0 ! Read ["result","p"]
+load:1 - Return "result"
+"#).unwrap();
+    let load = Rc::new(RefCell::new(None));
+    let nested = load.clone();
+    let mut session = code.mixed_session_with_ids(&SessionPlan { session: "region".into(), entries: vec![
+        (key("main", Meter::Base), Binding::Signed("region".into())),
+    ] }, |_, ids| {
+        for domain in [&ids.components, &ids.resources, &ids.fields, &ids.variants, &ids.entries] {
+            assert_eq!(domain.resolve("same"), Some(0));
+        }
+        let component = ids.components.resolve("same").unwrap();
+        let field = ids.fields.resolve("same").unwrap();
+        let nested = nested.clone();
+        Some(Rc::new(move |ctx, _| {
+            let (span, page, mut root, place) = {
+                let world = ctx.world();
+                let root = world.component(131, "same").unwrap();
+                let Root::Component(born, kind, stamp) = root.root else { unreachable!() };
+                let slot = world.entity_slot(131).unwrap();
+                assert_ne!(131 / 64, slot.slot / 64);
+                assert_eq!(slot.generation, born);
+                (world.link_field_span(component, &[field]).unwrap(), u64::from(slot.slot / 64),
+                    (born, kind, stamp), world.project(&root, Step::Field(field)).unwrap())
+            };
+            assert_eq!(ctx.with_region(&[(&span, page)], run, std::ptr::from_mut(&mut root).cast()), Ok(17));
+            assert_eq!({ let (budget, fuel) = ctx.meter(); (*budget, *fuel) }, (7, 5));
+            let result = ctx.enter(nested.borrow().as_ref().unwrap(), vec![MixedArgument::Place(place)]).unwrap()?;
+            assert!(matches!(result, MixedVmOutcome::Returned(value) if value == json!(37)));
+            Err(ctx.failure(Fault::Abandoned, site("main:0")))
+        }))
+    }).unwrap();
+    *load.borrow_mut() = Some(session.link("load").unwrap());
+    let entry = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 9, fuel: 6 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(matches!(frame.enter(&entry, vec![], None).unwrap(), Err(failure) if failure.site == site("main:0")));
+    assert!(frame.commit().is_err());
+    let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+    let world = frame.world();
+    let root = world.component(131, "same").unwrap();
+    let field = world.project(&root, Step::Field(0)).unwrap();
+    assert_eq!(world.load_place_word(&field), Ok(12));
+    assert_eq!(world.load_place_word(&Place { root: Root::Resource(0), path: vec![] }), Ok(0));
+}
+
+#[test]
+fn shared_aggregate_edits_and_witnesses_rollback() {
+    use faux_runtime::{Edit, Key, Step, Value};
+
+    let code = compile_text(r#"
+{"session":"aggregates","entry":"main","layouts":{"i32":"I32","bool":"Bool","Ints":{"Array":"i32"},"Table":{"Map":"i32"},"Choice":{"Sum":{"some":"i32","none":"i32"}},"Data":{"Record":{"items":"Ints","keys":"Table","choice":"Choice"}}},"resources":{"data":["Data",{"items":[4],"keys":{"3":7},"choice":{"some":8}}]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":null,"lower":null}
+zero:0 - Int ["result",0]
+return:0 - Return "result"
+region load {"signature":{"params":[["position",{"Inout":"i32"}]],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":null,"lower":null}
+load:0 ! Read ["result","position"]
+done:0 - Return "result"
+"#).unwrap();
+    let mut session = code.mixed_session();
+    let entry = session.link("load").unwrap();
+    let mut meter = FrameMeter { budget: 20, fuel: 20 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let root = Place { root: Root::Resource(frame.symbol("data")), path: vec![] };
+    let (items_id, keys_id, choice_id, some, none) = (
+        frame.runtime_ids().fields.resolve("items").unwrap(),
+        frame.runtime_ids().fields.resolve("keys").unwrap(),
+        frame.runtime_ids().fields.resolve("choice").unwrap(),
+        frame.runtime_ids().variants.resolve("some").unwrap(),
+        frame.runtime_ids().variants.resolve("none").unwrap(),
+    );
+    let key = Key::Int(3);
+    let (initial, element, payload, mapped) = {
+        let mut world = frame.world();
+        let initial = world.read(&root).unwrap();
+        let items = world.project(&root, Step::Field(items_id)).unwrap();
+        let keys = world.project(&root, Step::Field(keys_id)).unwrap();
+        let choice = world.project(&root, Step::Field(choice_id)).unwrap();
+        let element = world.project(&items, Step::Index(0)).unwrap();
+        let payload = world.project(&choice, Step::Case(some)).unwrap();
+        let mapped = world.project(&keys, Step::Key(key.clone())).unwrap();
+        world.array_push(&items, Value::Word(9)).unwrap();
+        assert_eq!(world.array_pop(&items), Ok(Some(Value::Word(9))));
+        world.edit(&items, &Edit::Erase(0)).unwrap();
+        world.edit(&items, &Edit::Insert(0, Value::Word(10))).unwrap();
+        assert_eq!(world.edit(&keys, &Edit::Remove(key.clone())), Ok(Some(Value::Word(7))));
+        world.edit(&keys, &Edit::Put(key, Value::Word(11))).unwrap();
+        world.edit(&choice, &Edit::Write(Value::Case(none, Box::new(Value::Word(0))))).unwrap();
+        for stale in [&element, &payload, &mapped] {
+            assert_eq!(world.read(stale), Err(faux_runtime::Fault::InvalidLocation));
+        }
+        let changed = world.read(&root).unwrap();
+        world.edit(&root, &Edit::Write(changed)).unwrap();
+        (initial, element, payload, mapped)
+    };
+    let failure = frame.enter(&entry, vec![MixedArgument::Place(element.clone())], None).unwrap().err().unwrap();
+    assert_eq!(failure.kind, Fault::InvalidLocation);
+    frame.rollback();
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let world = frame.world();
+    assert_eq!(world.read(&root), Ok(initial));
+    for (place, word) in [(element, 4), (payload, 8), (mapped, 7)] {
+        assert_eq!(world.read(&place), Ok(Value::Word(word)));
+    }
+}
+
 fn key(region: &str, meter: Meter) -> EntryKey {
     EntryKey { region: region.into(), instance: vec![], domain: Domain::Sim, meter, kind: EntryKind::Call }
 }

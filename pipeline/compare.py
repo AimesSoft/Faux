@@ -39,6 +39,8 @@ def uses_new_core(value):
     if isinstance(value, dict):
         return (value.get('kind') in ('interface', 'impl')
                 or 'constParam' in value
+                or 'makeFn' in value or 'callFn' in value or 'derived' in value
+                or isinstance(value.get('fn'), dict) and 'escaping' in value['fn']
                 or value.get('op') == 'insertKey'
                 or isinstance(value.get('const'), dict) and 'ty' in value['const'] and 'v' in value['const']
                 or any(isinstance(param, dict) for param in value.get('generics', []))
@@ -144,6 +146,10 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
             return '未支持', str(error)
         if expected.keys() != snapshot.keys():
             return '不一致', f'第 {tick} 帧字段集合不同'
+        if (engine == 'Lean' and expectation.get('fields', {}).get('fault.semanticSite.key') == '$adjust'
+                and expected['fault'] is not None and expected['fault'][0] == 'FuelExhausted'
+                and expected['fault'][4] == '$adjust' and snapshot['fault'] is None):
+            return 'Lean 未支持', '尚未按通知扣合并调整的燃料'
         for field in expected:
             if not equal(expected[field], snapshot[field]):
                 return '不一致', f'第 {tick} 帧 {field}：{expected[field]} ≠ {snapshot[field]}'

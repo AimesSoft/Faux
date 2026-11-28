@@ -1,0 +1,4 @@
+{"phase":"prebuild_probe","cpu_percent":62,"jobs":["cargo","cargo","rustc"],"gate":"rejected","timing_samples":0}
+{"phase":"after_correctness","cpu_percent":88,"jobs":["cargo","cargo","rustc"],"gate":"rejected","timing_samples":0}
+{"phase":"retry_probe","cpu_percent":5,"jobs":["program"],"gate":"rejected","timing_samples":0}
+{"phase":"benchmark_only_retry","cpu_percent":47,"jobs":[],"gate":"rejected","timing_samples":0}

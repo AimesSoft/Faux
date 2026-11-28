@@ -39,6 +39,7 @@ pub enum Ty {
     /// 函数的类型参数。
     Param(Name),
     Associated(Box<Ty>, SymId, Name),
+    Function { params: Vec<(Mode, Ty)>, result: Box<Ty>, sim: bool, escaping: bool },
     /// 检查函数体时尚未确定的类型，如还没定宽度的整数字面量。
     Var(u32),
     /// 不会正常产生值的表达式：`return`、`???`。
@@ -313,6 +314,12 @@ impl Collector<'_> {
             ast::Type::Array(element) => Ty::Array(Box::new(self.lower(file, element, pos))),
             ast::Type::Optional(inner) => Ty::Optional(Box::new(self.lower(file, inner, pos))),
             ast::Type::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.lower(file, item, pos)).collect()),
+            ast::Type::Function { params, result, sim, escaping } => Ty::Function {
+                params: params.iter().map(|(mode, ty)| (*mode, self.lower(file, ty, pos))).collect(),
+                result: Box::new(self.lower(file, result, pos)),
+                sim: *sim,
+                escaping: *escaping,
+            },
             ast::Type::FixedArray(element, length) => {
                 let element = Box::new(self.lower(file, element, pos));
                 match &length.kind {
@@ -434,6 +441,17 @@ impl fmt::Display for Ty {
             Ty::Range(element) => write!(f, "{element}..{element}"),
             Ty::Param(name) => write!(f, "{name}"),
             Ty::Associated(owner, _, name) => write!(f, "{owner}.{name}"),
+            Ty::Function { params, result, sim, escaping } => {
+                if *escaping { write!(f, "escaping ")?; }
+                if *sim { write!(f, "sim ")?; }
+                write!(f, "fn(")?;
+                for (index, (mode, ty)) in params.iter().enumerate() {
+                    if index != 0 { write!(f, ", ")?; }
+                    let prefix = match mode { Mode::Value => "", Mode::Ref => "ref ", Mode::Inout => "inout ", Mode::Own => "own " };
+                    write!(f, "{prefix}{ty}")?;
+                }
+                write!(f, ") -> {result}")
+            }
             Ty::Var(_) => write!(f, "_"),
             Ty::Never => write!(f, "!"),
             Ty::Error => write!(f, "?"),

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 pub type Check<T> = Result<T, String>;
 type NamesRef<'a> = std::collections::BTreeMap<&'a str, &'a Node>;
 pub fn key(id: &Id) -> String {
-    format!("{}::{}", id.pkg, id.name)
+    format!("{}::{}", id.pkg, id.key_name())
 }
 pub trait IdentityLedger {
     fn translate(&self, artifact: Artifact, base: &str) -> Check<Artifact>;
@@ -24,6 +24,7 @@ pub(crate) fn has_variables(ty: &Ty) -> bool {
         Ty::Var { .. } => true,
         Ty::App { head, arg } => has_variables(head) || has_variables(arg),
         Ty::Assoc { of, .. } => has_variables(of),
+        Ty::Fn(function) => function.params.iter().any(|param| has_variables(&param.ty)) || has_variables(&function.result),
         _ => false,
     }
 }
@@ -32,6 +33,10 @@ impl Linked {
         match ty {
             Ty::App { head, arg } => { self.project(head)?; self.project(arg)?; }
             Ty::Args { slots } => for slot in slots { self.project(&mut slot.ty)?; },
+            Ty::Fn(function) => {
+                for param in &mut function.params { self.project(&mut param.ty)?; }
+                self.project(&mut function.result)?;
+            }
             Ty::Assoc { of, iface, name } => {
                 self.project(of)?;
                 if has_variables(of) { return Ok(()); }
@@ -423,7 +428,7 @@ impl Linked {
                 };
                 for node in nodes {
                     let tick = match node.op {
-                        Op::Apply { .. } => Some(Tick::Call),
+                        Op::Apply { .. } | Op::CallFn => Some(Tick::Call),
                         Op::Next { .. } => Some(Tick::Next),
                         Op::Loop => Some(Tick::Back),
                         Op::Start { .. } => Some(Tick::Start),
@@ -445,6 +450,13 @@ impl Linked {
                             } else {
                                 edges.push(key(&self.call_target(plan)?.0.id));
                             }
+                        }
+                        Op::CallFn => {
+                            let callee = node.edges.first().and_then(|edge| positions.get(edge.child.as_str())).ok_or("函数值调用缺目标")?;
+                            let Ty::Fn(function) = &callee.ty else { return Err("调用目标不是函数值".into()); };
+                            fx.read |= function.effects.read;
+                            fx.write |= function.effects.write;
+                            fx.suspend |= function.effects.suspend;
                         }
                         Op::MatchOn { .. } => {
                             if let Some(subject) = node.edges.first().and_then(|edge| positions.get(edge.child.as_str()))
@@ -509,6 +521,9 @@ impl Linked {
         }
         for (id, d) in &self.decls {
             let fx = &effects[id];
+            if d.id.derivation().is_some() && d.kind == Kind::Function && !permits(&d.effects, fx) {
+                return Err(format!("派生函数超出效果上限：{id}"));
+            }
             if (d.nosuspend
                 || matches!(d.kind, Kind::Generator | Kind::Entry)
                 || self.domains[&d.id.pkg] == Domain::View)

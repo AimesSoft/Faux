@@ -107,6 +107,7 @@ pub(crate) enum Ins {
     Convert(Reg, Reg),
     Equal(Reg, Reg, Reg, bool),
     Mark,
+    Charge,
     ChargeNext,
     GuardInout(Vec<Reg>, bool),
     Builtin(Reg, Builtin, Vec<Reg>, bool),
@@ -528,7 +529,7 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         | Sort(dst)
         | Return(dst)
         | DestroyRow(dst) => *dst == reg,
-        Mark | Todo | ChargeNext => false,
+        Mark | Todo | Charge | ChargeNext => false,
         GuardInout(slots, _) => slots.contains(&reg),
         Builtin(dst, _, args, _) => *dst == reg || args.contains(&reg),
         SpawnEntity(dst)
@@ -838,6 +839,7 @@ pub fn compile(source: &Program) -> Result<Code, String> {
                 RegistryLookup(dst, key, rows) => {
                     Ins::RegistryLookup(reg(dst), reg(key), rows.clone())
                 }
+                Charge(_) => Ins::Charge,
                 ChargeNext => Ins::ChargeNext,
                 GuardInout(slots, charge) => Ins::GuardInout(slots.iter().map(reg).collect(), *charge),
                 TakeLocal(dst, src) => Ins::TakeLocal(reg(dst), reg(src)),

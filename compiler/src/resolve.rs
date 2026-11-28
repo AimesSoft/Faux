@@ -104,6 +104,9 @@ pub struct Resolution {
     pub extends: HashMap<(usize, usize), SymId>,
     /// 每个引入名字的地方（文件，节点）对应的局部变量。
     pub binders: HashMap<(usize, NodeId), LocalId>,
+    pub lambda_captures: HashMap<(usize, NodeId), Vec<LocalId>>,
+    pub lambda_ids: HashMap<(usize, NodeId), crate::core::Id>,
+    pub lambda_sites: HashMap<(usize, NodeId), NodeId>,
     /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
     /// 每个声明（文件，位置）写的先后约束：（是不是 `after`，目标）。不在场的可选目标不记。
@@ -177,11 +180,14 @@ struct Ctx {
     /// 在补丁里：`Some(这里能不能用 next)`。
     patch: Option<bool>,
     anchors: HashSet<Name>,
+    in_lambda: bool,
+    owner: Option<crate::core::Id>,
+    lambda: Option<NodeId>,
 }
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new() }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new(), in_lambda: false, owner: None, lambda: None }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -468,6 +474,10 @@ impl<'a> Resolver<'a> {
         for (file, (_, ast)) in program.files.iter().enumerate() {
             for (index, decl) in ast.decls.iter().enumerate() {
                 let ctx = &mut Ctx::new(file);
+                ctx.owner = self.out.decl_syms.get(&(file, index)).map(|id| {
+                    let symbol = &self.out.symbols[id.0];
+                    crate::core::Id::named(symbol.module.clone(), symbol.name.clone())
+                });
                 let pos = decl.pos;
                 match &decl.kind {
                     DeclKind::Record { fields, .. } => self.fields(ctx, fields, pos),
@@ -697,6 +707,10 @@ impl<'a> Resolver<'a> {
                 }
             }
             Type::Tuple(items) => items.iter().for_each(|item| self.type_(ctx, item)),
+            Type::Function { params, result, .. } => {
+                params.iter().for_each(|(_, ty)| self.type_(ctx, ty));
+                self.type_(ctx, result);
+            }
             Type::Named { id, pos, path, args } => {
                 let name = path.join(".");
                 if let Some(implementation) = ctx.implementation {
@@ -782,6 +796,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn block(&mut self, ctx: &mut Ctx, block: &Block) {
+        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, block.id), lambda); }
         if self.structural_sites {
             self.out.visible.insert((ctx.file, block.id), ctx.visible());
         }
@@ -789,6 +804,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn stmt(&mut self, ctx: &mut Ctx, stmt: &Stmt) {
+        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert((ctx.file, stmt.id), lambda); }
         if let Some(label) = &stmt.label {
             if !ctx.anchors.insert(label.clone()) {
                 self.error(ctx.file, stmt.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
@@ -842,6 +858,7 @@ impl<'a> Resolver<'a> {
             }
             StmtKind::Return(value) => value.iter().for_each(|value| self.expr(ctx, value)),
             StmtKind::Emit(expr) | StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(ctx, expr),
+            StmtKind::Yield { .. } if ctx.in_lambda => self.error(ctx.file, stmt.pos, "匿名函数不能 `yield`"),
             StmtKind::Break | StmtKind::Continue | StmtKind::Yield { .. } => {}
         }
     }
@@ -882,6 +899,7 @@ impl<'a> Resolver<'a> {
 
     fn expr(&mut self, ctx: &mut Ctx, expr: &Expr) {
         let key = (ctx.file, expr.id);
+        if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert(key, lambda); }
         if self.structural_sites {
             self.out.visible.insert(key, ctx.visible());
         }
@@ -963,10 +981,45 @@ impl<'a> Resolver<'a> {
                 }
             }
             ExprKind::Block(block) => self.block(ctx, block),
-            ExprKind::Lambda { params, body } => self.scoped(ctx, |r, ctx| {
-                params.iter().for_each(|param| r.bind(ctx, param));
-                r.expr(ctx, body);
-            }),
+            ExprKind::Lambda { params, result, body } => {
+                let Some(owner) = ctx.owner.clone() else {
+                    return self.error(ctx.file, expr.pos, "匿名函数需要所属声明的身份");
+                };
+                let id = crate::core::Id::derived(owner, format!("e{}", expr.id.0));
+                self.out.lambda_ids.insert(key, id.clone());
+                let outer: HashSet<_> = ctx.scopes.iter().flatten().map(|(_, local)| *local).collect();
+                self.scoped(ctx, |resolver, ctx| {
+                    for param in params {
+                        resolver.type_(ctx, &param.ty);
+                        resolver.bind(ctx, &param.binder);
+                    }
+                    if let Some(result) = result { resolver.type_(ctx, result); }
+                    let in_lambda = std::mem::replace(&mut ctx.in_lambda, true);
+                    let owner = ctx.owner.replace(id);
+                    let lambda = ctx.lambda.replace(expr.id);
+                    resolver.block(ctx, body);
+                    ctx.lambda = lambda;
+                    ctx.owner = owner;
+                    ctx.in_lambda = in_lambda;
+                });
+                let mut seen = HashSet::new();
+                let mut captures = vec![];
+                crate::walk::block(body, &mut |_| {}, &mut |value| {
+                    if let Some(Target::Local(local)) = self.out.refs.get(&(ctx.file, value.id))
+                        && outer.contains(local) && seen.insert(*local)
+                    {
+                        captures.push(*local);
+                    }
+                });
+                if self.structural_sites {
+                    for (site, locals) in &mut self.out.visible {
+                        if site.0 == ctx.file && self.out.lambda_sites.get(site) == Some(&expr.id) {
+                            locals.retain(|(_, local)| !outer.contains(local) || seen.contains(local));
+                        }
+                    }
+                }
+                self.out.lambda_captures.insert(key, captures);
+            }
             ExprKind::Define(define) => self.define(ctx, define),
         }
     }

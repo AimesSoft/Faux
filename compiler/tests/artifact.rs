@@ -27,6 +27,47 @@ fn exact_literals_and_explicit_nulls() {
 }
 
 #[test]
+fn function_values_round_trip_the_core_encoding() {
+    use faux::core::{Id, Op, Ty};
+    use serde_json::{json, from_value, to_value};
+    let owner = json!({"pkg":"t", "name":"outer"});
+    let target = json!({"derived":{"owner":owner, "node":"e12"}});
+    let identity: Id = from_value(target.clone()).unwrap();
+    assert_eq!(identity.pkg, "t");
+    assert_eq!(to_value(identity.clone()).unwrap(), target);
+    assert_ne!(identity.key_name(), Id::named("t".into(), identity.key_name()).key_name());
+    let nested = Id::derived(identity, "e3".into());
+    assert_eq!(to_value(nested).unwrap(), json!({"derived":{"owner": target, "node":"e3"}}));
+    assert_eq!(to_value(from_value::<Id>(owner.clone()).unwrap()).unwrap(), owner);
+
+    let ty = json!({"fn":{
+        "params":[{"ty":{"prim":{"name":"i32"}}, "mode":"inout"}],
+        "result":{"prim":{"name":"bool"}},
+        "effects":{"read":true,"write":true,"suspend":false},
+        "escaping":true
+    }});
+    assert_eq!(to_value(from_value::<Ty>(ty.clone()).unwrap()).unwrap(), ty);
+    for op in [json!({"makeFn":{"target":target}}), json!("callFn")] {
+        assert_eq!(to_value(from_value::<Op>(op.clone()).unwrap()).unwrap(), op);
+    }
+}
+
+#[test]
+fn emits_function_types_in_signatures() {
+    let dir = std::env::temp_dir().join(format!("faux-function-types-{}", std::process::id()));
+    let source = faux::SourceFile {
+        path: "test.fx".into(), is_mod: false,
+        text: "module t : sim\nextern fn accept(callback: escaping sim fn(inout i32, ref bool) -> i32)".into(),
+    };
+    faux::emit::write(&[source], &dir).unwrap();
+    let artifact = decode(&fs::read_to_string(dir.join("t.json")).unwrap()).unwrap();
+    let faux::core::Ty::Fn(callback) = &artifact.decls[0].api.params[0].ty else { panic!("应当发射函数类型") };
+    assert_eq!(callback.params.iter().map(|param| param.mode.clone()).collect::<Vec<_>>(), [faux::core::Mode::Inout, faux::core::Mode::Ref]);
+    assert!(callback.escaping && callback.effects.read && callback.effects.write && !callback.effects.suspend);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn lean_samples_round_trip() {
     let mut count = 0;
     for suite in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../formal/samples")).unwrap() {

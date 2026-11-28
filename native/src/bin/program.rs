@@ -6,8 +6,9 @@ use faux_exec::{
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    lower, lower_alternate, lower_patchable, lower_static, lower_table,
-    run::{Library, Session},
+    lower, lower_alternate, lower_patchable, lower_static,
+    publication::{audit_session_tables, lower_session_tables},
+    run::{Library, Session, ValueVmCode},
 };
 use faux_pipeline::{
     Control, Script,
@@ -263,7 +264,7 @@ fn run() -> Result<(), String> {
     }
     let linked = link_modules(artifacts.clone(), hosts, None)?;
     let mut loaded = load_modules(artifacts, hosts, &script)?;
-    let mixed_image = if let Some(baseline_dir) = baseline_dir {
+    let (mixed_image, value_vm) = if let Some(baseline_dir) = baseline_dir {
         let base = modules[..hosts]
             .iter()
             .map(|pkg| {
@@ -304,7 +305,7 @@ fn run() -> Result<(), String> {
         } else {
             lower_patchable(&baseline.program, &roots)?
         };
-        let table = lower_table(&baseline.program, &roots, &image)?;
+        let table = lower_session_tables(&baseline, &loaded, &roots, &image)?;
         let mut folded_constants = BTreeMap::new();
         for (name, decl) in &base_link.decls {
             let nodes = decl
@@ -326,22 +327,34 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        let audit = faux_native::program::publication::audit_versions(
+        let audit = audit_session_tables(
             &baseline,
             &mut loaded,
             &image,
-            Some(&table),
+            &table,
             &domains,
             &folded_constants,
         )?;
+        let value_vm = ValueVmCode::prepare(&loaded)?;
+        let (fast, checked): (Vec<_>, Vec<_>) = audit.plan.entries.iter()
+            .filter(|(_, binding)| matches!(binding, faux_exec::abi::Binding::CheckedCode(_)))
+            .map(|(entry, _)| entry)
+            .partition(|entry| value_vm.contains(&entry.region));
+        let mut report = serde_json::to_value(&audit).unwrap();
+        report["fast_vm"] = json!(fast);
+        report["exec"] = json!(checked);
         let output = Path::new(output);
         fs::create_dir_all(output).map_err(|error| format!("无法创建审计目录：{error}"))?;
         fs::write(
             output.join("entries.json"),
-            serde_json::to_vec_pretty(&audit).unwrap(),
+            serde_json::to_vec_pretty(&report).unwrap(),
         )
         .map_err(|error| format!("无法写入入口计划：{error}"))?;
-        let text = audit.summary();
+        let text = audit.summary() + &format!(
+            "快速 VM（无世界依赖）{}：{}\nexec（其余解释入口）{}：{}\n",
+            fast.len(), fast.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
+            checked.len(), checked.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
+        );
         fs::write(output.join("entries.txt"), &text)
             .map_err(|error| format!("无法写入入口摘要：{error}"))?;
         if mode == "audit-entries" {
@@ -360,11 +373,11 @@ fn run() -> Result<(), String> {
                 _ => None,
             })
             .collect();
-        image.sites.extend(table.sites);
-        image.ll.push_str(&table.ll);
-        Some(image)
+        image.sites.extend(table.image.sites);
+        image.ll.push_str(&table.image.ll);
+        (Some(image), Some(value_vm))
     } else {
-        None
+        (None, None)
     };
     let program = &loaded.program;
     let graph = |kind: &str| {
@@ -507,8 +520,8 @@ fn run() -> Result<(), String> {
     let library = unsafe { Library::open(&path) }?;
     let mut oracle = Oracle::new(program)?;
     let mut native = unsafe {
-        if mode == "compare-mixed" {
-            Session::new_mixed(&loaded, &image, &library)
+        if let Some(value_vm) = &value_vm {
+            Session::new_mixed(&loaded, &image, &library, value_vm)
         } else {
             Session::new(program, &image, &library)
         }
@@ -654,6 +667,11 @@ fn run() -> Result<(), String> {
                 None => break 'compare,
             }
         };
+    }
+    if let Some((fast, checked)) = native.interpreter_calls() {
+        fs::write(output.join("interpreter-calls.json"), serde_json::to_vec_pretty(&json!({
+            "fast_vm_boundary_calls": fast, "exec_calls": checked,
+        })).unwrap()).map_err(|error| format!("无法写入解释入口次数：{error}"))?;
     }
     println!(
         "{}",

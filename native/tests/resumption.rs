@@ -72,6 +72,72 @@ fn sparse_initial_births() {
 }
 
 #[test]
+fn registry_words_and_map_keys_use_the_entry_domain() {
+    let source = r#"
+{"session":"registry","entry":"main","layouts":{"i32":"I32","bool":"Bool","id":{"RegistryId":["alpha","same"]},"record":{"Record":{"same":"id"}},"table":{"RegistryMap":["id","i32"]}},"resources":{"same":["record",{"same":"same"}],"map":["table",{"alpha":8,"same":9}]},"components":{"same":"record"},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"base":{"Inout":"record"},"field":{"Inout":"id"},"key":{"Value":"id"},"map":{"Inout":"table"},"cell":{"Inout":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+start:0 - Resource ["base","same"]
+start:1 ! Field ["field","base","same"]
+start:2 ! Read ["key","field"]
+start:3 - Resource ["map","map"]
+start:4 ! Key ["cell","map","key"]
+start:5 ! Read ["result","cell"]
+start:6 ! Remove ["map","key"]
+start:7 - Return "result"
+"#;
+    compare(source, "registry-domains", 1);
+}
+
+#[test]
+fn merged_adds_fault_at_second_notification() {
+    use faux_exec::{ir::Op, model::{Fault, Place, Root}};
+    use serde_json::json;
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("generated/test-resume/merged-adds/artifacts");
+    let sources = [
+        ("host", "module host : sim\nphase p\nresource out { n: i32 }\nfn amount() -> i32 { 2 }\nsystem s in p { world.out.n = 9; world.out.n = amount() }"),
+        ("first", "module first : sim\nuse host.*\npatch extra on amount { add 3 }"),
+        ("second", "module second : sim\nuse host.*\npatch extra on amount { add 5 }"),
+    ];
+    faux::emit::write(&sources.iter().enumerate().map(|(index, (name, text))| faux::SourceFile {
+        path: format!("{name}.fx"), text: (*text).into(), is_mod: index != 0,
+    }).collect::<Vec<_>>(), &dir).unwrap();
+    let artifacts = sources.iter().map(|(name, _)| {
+        faux::core::decode(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap()
+    }).collect();
+    let script = serde_json::from_value(json!({"frames": 1})).unwrap();
+    let program = faux_pipeline::load_modules(artifacts, 1, &script).unwrap().program;
+    let charges = program.regions["host::amount"].steps.iter().filter_map(|step| {
+        if let Op::Charge(site) = &step.op {
+            assert_eq!(site, &step.site);
+            Some(site.clone())
+        } else {
+            None
+        }
+    }).collect::<Vec<_>>();
+    assert_eq!(charges.len(), 2);
+    assert!(charges[0].node.contains("first::extra"));
+    assert!(charges[1].node.contains("second::extra"));
+    let systems = ["host::s".into()];
+    let image = lower(&program, &systems).unwrap();
+    assert!(image.symbols.contains_key("host::amount"));
+    let library = compile(&image, "merged-adds");
+    for (budget, fuel, kind) in [(8, 1, Fault::FuelExhausted), (2, 1, Fault::Abandoned)] {
+        let mut oracle = Oracle::new(&program).unwrap();
+        let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+        let expected = oracle.step(&systems, vec![], FrameMeter { budget, fuel }).unwrap().unwrap_err();
+        let actual = native.step(&systems, vec![], budget, fuel).unwrap_err();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.kind, kind);
+        assert_eq!(actual.site, charges[1]);
+        let place = Place { root: Root::Resource("host::out".into()), path: vec![] };
+        assert_eq!(native.resource("host::out"), oracle.world.read(&place).unwrap());
+        assert_eq!(native.resource("host::out")["n"], 0);
+    }
+}
+
+#[test]
 fn private_local_requires_no_borrowers() {
     let config = include_str!("../probe/shared.exec").lines().next().unwrap();
     for borrowed in [false, true] {

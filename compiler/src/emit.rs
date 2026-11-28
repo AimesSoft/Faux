@@ -39,6 +39,7 @@ struct Context<'a> {
     instance_check: bool,
     keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), String>>,
     names: std::cell::RefCell<HashMap<LocalId, String>>,
+    derived: std::cell::RefCell<Vec<Decl>>,
     program: &'a Program,
     res: &'a Resolution,
     sigs: &'a Signatures,
@@ -71,10 +72,7 @@ impl Context<'_> {
     }
     fn id(&self, sym: SymId) -> Id {
         let symbol = &self.res.symbols[sym.0];
-        Id {
-            pkg: symbol.module.clone(),
-            name: symbol.name.clone(),
-        }
+        Id::named(symbol.module.clone(), symbol.name.clone())
     }
 
     fn ty(&self, ty: &Type) -> Ty {
@@ -83,7 +81,7 @@ impl Context<'_> {
 }
 
 pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
-        let id = |sym: SymId| { let sym = &res.symbols[sym.0]; Id { pkg: sym.module.clone(), name: sym.name.clone() } };
+        let id = |sym: SymId| { let sym = &res.symbols[sym.0]; Id::named(sym.module.clone(), sym.name.clone()) };
         let unary = |name, inner| app(prim(name), core_type(res, inner));
         match ty {
             Type::Record(sym) | Type::Enum(sym) => Ty::Named { id: id(*sym) },
@@ -106,6 +104,12 @@ pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
             Type::Associated(owner, iface, name) => Ty::Assoc {
                 of: Box::new(core_type(res, owner)), iface: id(*iface), name: name.clone(),
             },
+            Type::Function { params, result, sim, escaping } => Ty::Fn(FunctionType {
+                params: params.iter().map(|(passing, ty)| FunctionParam { ty: core_type(res, ty), mode: mode(*passing) }).collect(),
+                result: Box::new(core_type(res, result)),
+                effects: Effects { read: *sim, write: *sim, suspend: false },
+                escaping: *escaping,
+            }),
             Type::Unit => unit(),
             Type::Never => prim("never"),
             Type::Var(_) | Type::Error => unreachable!("检查后的类型未定"),
@@ -122,7 +126,7 @@ pub(crate) fn signature_api(res: &Resolution, signature: &crate::types::Signatur
 }
 
 pub(crate) fn core_implementation(res: &Resolution, implementation: &crate::types::Implementation) -> Implementation {
-    let id = |sym: SymId| { let symbol = &res.symbols[sym.0]; Id { pkg: symbol.module.clone(), name: symbol.name.clone() } };
+    let id = |sym: SymId| { let symbol = &res.symbols[sym.0]; Id::named(symbol.module.clone(), symbol.name.clone()) };
     Implementation {
         iface: id(implementation.iface), for_type: core_type(res, &implementation.for_type),
         assoc: implementation.assoc.iter().map(|(name, ty)| (name.clone(), core_type(res, ty))).collect(),
@@ -136,7 +140,7 @@ pub(crate) fn core_generics(res: &Resolution, names: &[String], constants: &Hash
         None => {
             let bounds: Vec<_> = bounds.iter().filter(|(param, _)| param == name).map(|(_, iface)| {
                 let symbol = &res.symbols[iface.0];
-                Id { pkg: symbol.module.clone(), name: symbol.name.clone() }
+                Id::named(symbol.module.clone(), symbol.name.clone())
             }).collect();
             if bounds.is_empty() { Generic::Plain(name.clone()) }
             else { Generic::Declared { name: name.clone(), kind: GenericKind::Type { bounds } } }
@@ -776,7 +780,7 @@ impl Tree<'_> {
             })
             .collect();
         let tick = match op {
-            Op::Apply { .. } => Some(Tick::Call),
+            Op::Apply { .. } | Op::CallFn => Some(Tick::Call),
             Op::Next { .. } => Some(Tick::Next),
             Op::Loop => Some(Tick::Back),
             Op::Spawn => Some(Tick::Spawn),
@@ -826,6 +830,11 @@ impl Tree<'_> {
         };
         let target = ctx.res.refs.get(&key);
         let index = match &expr.kind {
+            Name(_) | Field { .. } if matches!(&ty, Some(Ty::Fn(_)))
+                && matches!(target, Some(Target::Sym(id) | Target::Method(id)) if ctx.res.symbols[id.0].kind == crate::resolve::SymKind::Routine) => {
+                let Some(Target::Sym(id) | Target::Method(id)) = target else { unreachable!() };
+                self.val(Op::MakeFn { target: ctx.id(*id) }, ty.unwrap(), pos, &[])
+            }
             _ if ctx.checked.literals.contains_key(&key) => self.val(
                 Op::Lit {
                     v: ctx.literal(self.file, expr)?,
@@ -1053,6 +1062,51 @@ impl Tree<'_> {
                 self.val(Op::Branch, prim("bool"), pos, &[test, yes, no])
             }
             Define(define) => self.register_value(define)?,
+            Lambda { params, body, .. } => {
+                let target = ctx.res.lambda_ids[&key].clone();
+                let Type::Function { params: signature, result, sim, .. } = &ctx.checked.types[&key] else { unreachable!() };
+                let result = ctx.ty(result);
+                let mut derived = ctx.tree(self.file, result.clone());
+                let mut api = interface(result.clone());
+                let mut kids = vec![];
+                for (index, local) in ctx.res.lambda_captures[&key].iter().enumerate() {
+                    let capture_ty = ctx.ty(&ctx.checked.locals[local].0);
+                    let capture = format!("capture{index}");
+                    kids.push(self.val(Op::Local { slot: self.locals[local].clone() }, capture_ty.clone(), pos, &[]));
+                    derived.locals.insert(*local, capture.clone());
+                    api.captures.push(Slot { key: capture, ty: capture_ty, mode: Mode::Val, default_root: Option::None });
+                }
+                for (param, (passing, param_ty)) in params.iter().zip(signature) {
+                    let name = if api.captures.iter().any(|slot| slot.key == param.binder.name) {
+                        format!("{}@{}", param.binder.name, param.binder.id.0)
+                    } else {
+                        param.binder.name.clone()
+                    };
+                    derived.locals.insert(ctx.res.binders[&(self.file, param.binder.id)], name.clone());
+                    api.params.push(Slot { key: name, ty: ctx.ty(param_ty), mode: mode(*passing), default_root: Option::None });
+                }
+                let root = derived.source_block(body, &result)?;
+                ctx.names.borrow_mut().extend(derived.locals);
+                let declaration = Decl {
+                    id: target.clone(), kind: Kind::Function, api,
+                    body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
+                    effects: Effects { read: *sim, write: *sim, suspend: false },
+                    nosuspend: true, default_nodes: vec![], generics: vec![], assoc: Option::None, implementation: Option::None,
+                    members: vec![], initial: Option::None, stage: Option::None, after: vec![],
+                };
+                let mut declarations = ctx.derived.borrow_mut();
+                if !declarations.iter().any(|decl| decl.id == target) { declarations.push(declaration); }
+                self.val(Op::MakeFn { target }, ty.unwrap(), pos, &kids)
+            }
+            Call { callee, args, .. } if matches!(ctx.checked.types.get(&(self.file, callee.id)), Some(Type::Function { .. })) => {
+                let Type::Function { params, .. } = &ctx.checked.types[&(self.file, callee.id)] else { unreachable!() };
+                let mut kids = vec![self.expr(callee, false)?];
+                for (arg, (passing, param)) in args.iter().zip(params) {
+                    let value = self.expr(&arg.value, matches!(passing, ast::Mode::Ref | ast::Mode::Inout))?;
+                    kids.push(self.lift(value, &ctx.ty(param), arg.value.pos));
+                }
+                self.val(Op::CallFn, ty.unwrap(), pos, &kids)
+            }
             Call { callee, args, .. } if matches!(&callee.kind, Field { base, name } if name == "insert"
                 && matches!(ctx.checked.types.get(&(self.file, base.id)), Some(Type::Map(..) | Type::OrderedMap(..)))) => {
                 let Field { base, .. } = &callee.kind else { unreachable!() };
@@ -1411,9 +1465,7 @@ impl Tree<'_> {
                     value: Some(value),
                     ..
                 }
-                | StmtKind::Alias { binder, place: value }
-                    if stmt.label.is_none() =>
-                {
+                | StmtKind::Alias { binder, place: value } => {
                     let alias = matches!(stmt.kind, StmtKind::Alias { .. });
                     let child = self.expr(value, alias)?;
                     let child = if matches!(self.nodes[child].op, Op::Apply { .. }) {
@@ -1448,7 +1500,11 @@ impl Tree<'_> {
                     };
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
                     let op = if alias { Op::Alias { slot } } else { Op::Bind { slot } };
-                    children.push(self.val(op, result.clone(), pos, &[child, tail]));
+                    let binding = self.val(op, result.clone(), pos, &[child, tail]);
+                    let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
+                    self.nodes[binding].key = anchor.clone();
+                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+                    children.push(binding);
                     break;
                 }
                 StmtKind::Return(value) => {
@@ -1624,6 +1680,10 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         match ty {
             Ty::Named { id } => refs.push((id.clone(), None, vec![])),
             Ty::Args { slots } => slots.iter().for_each(|slot| types(&slot.ty, refs)),
+            Ty::Fn(function) => {
+                function.params.iter().for_each(|param| types(&param.ty, refs));
+                types(&function.result, refs);
+            }
             Ty::Assoc { of, iface, .. } => {
                 types(of, refs);
                 refs.push((iface.clone(), None, vec![]));
@@ -1687,6 +1747,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         for node in nodes {
             types(&node.ty, &mut refs);
             match &node.op {
+                Op::MakeFn { target } => refs.push((target.clone(), Some(Usage::Call), vec![])),
                 Op::Arguments { plan } => {
                     for ty in &plan.types {
                         types(ty, &mut refs)
@@ -1733,7 +1794,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             continue;
         }
         let decl = shapes
-            .get(&(id.pkg.clone(), id.name.clone()))
+            .get(&(id.pkg.clone(), id.key_name()))
             .ok_or_else(|| format!("找不到引入：{}.{}", id.pkg, id.name))?;
         let index = if let Some(index) = imports.iter().position(|import| import.target == id) {
             index
@@ -1804,6 +1865,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         checked,
         keys: Default::default(),
         names: Default::default(),
+        derived: Default::default(),
     };
     let mut artifacts = vec![];
     for (file, (path, module)) in program.files.iter().enumerate() {
@@ -1827,10 +1889,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         };
         for (index, source) in module.decls.iter().enumerate() {
             if let DeclKind::Define(define) = &source.kind {
-                let stage = Id {
-                    pkg: artifact.pkg.clone(),
-                    name: "$entries".into(),
-                };
+                let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
                     default_nodes: vec![],
                     id: stage.clone(),
@@ -1915,7 +1974,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         initial: None,
                         fallback: legacy,
                         fallback_tree: Some(VariantFallback {
-                            decl: Id { pkg: artifact.pkg.clone(), name: format!("$extend.{index}.{}", item.name) },
+                            decl: Id::named(artifact.pkg.clone(), format!("$extend.{index}.{}", item.name)),
                             payload,
                             body: Body { root: tree.nodes[root].key.clone(), nodes: tree.nodes },
                         }),
@@ -1942,9 +2001,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         _ => return Err(format!("{path}:{}: 格式 1 没有补丁启用条件", source.pos.line)),
                     }
                 }
-                let target = ctx.id(binding.target);
                 let host = &res.symbols[binding.target.0];
                 let declaration = ctx.declaration(host.file, host.decl)?;
+                let lambda = binding.node.and_then(|node| res.lambda_sites.get(&(host.file, node)));
+                let target = lambda.map_or_else(|| ctx.id(binding.target), |lambda| res.lambda_ids[&(host.file, *lambda)].clone());
                 let key = match binding.node {
                     Some(node) => ctx
                         .keys
@@ -2047,13 +2107,14 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                                 && !tree.hosts.contains_key(name)
                             {
                                 let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
-                                let key = ctx.names.borrow()[local].clone();
+                                let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
+                                let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
                                 let (ty, access) = &checked.locals[local];
                                 tree.hosts.insert(name.clone(), key.clone());
                                 let slot = Slot {
                                     key,
                                     ty: ctx.ty(ty),
-                                    mode: if *access == check::Access::Write { Mode::Inout } else { Mode::Ref },
+                                    mode: if capture.is_none() && *access == check::Access::Write { Mode::Inout } else { Mode::Ref },
                                     default_root: None,
                                 };
                                 if !api.captures.contains(&slot) {
@@ -2092,7 +2153,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 if target.pkg != artifact.pkg {
                     artifact.imports.push(Import {
                         target,
-                        kind: declaration.kind,
+                        kind: if lambda.is_some() { Kind::Function } else { declaration.kind },
                         anchor: Some(anchor.key),
                         api,
                         members: vec![],
@@ -2114,6 +2175,9 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
         }
         artifacts.push(artifact);
     }
+    for decl in ctx.derived.into_inner() {
+        artifacts.iter_mut().find(|artifact| artifact.pkg == decl.id.pkg).unwrap().decls.push(decl);
+    }
     let entries = artifacts
         .iter()
         .flat_map(|artifact| &artifact.decls)
@@ -2131,7 +2195,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
     let shapes = artifacts
         .iter()
         .flat_map(|artifact| artifact.decls.iter())
-        .map(|decl| ((decl.id.pkg.clone(), decl.id.name.clone()), decl))
+        .map(|decl| ((decl.id.pkg.clone(), decl.id.key_name()), decl))
         .collect();
     let imported = artifacts
         .iter()
@@ -2145,7 +2209,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
 
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
-        id: Id { pkg: pkg.into(), name }, kind: Kind::Entry, api: interface(unit()),
+        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()),
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
         stage: None, after: vec![], nosuspend: false,

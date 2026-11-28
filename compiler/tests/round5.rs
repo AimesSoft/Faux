@@ -266,7 +266,7 @@ fn run() -> i32 {
 "#;
     let mut session = load(host, &[r#"module m : sim
 use t.*
-patch binding on run at expr #bind { replace { next() } }
+patch binding on run at expr #bind { around { next() } }
 patch change on run at #change {
     before { world.out.n = 1 }
     around { next(); next() }
@@ -275,6 +275,7 @@ patch change on run at #change {
 "#]);
     assert_eq!(call(&mut session, "t.run"), "13");
     assert!(reject(host, &["module m : sim\nuse t.*\npatch binding on run at #bind { around { next(); next() } }"]).contains("at init"));
+    assert!(reject(host, &["module m : sim\nuse t.*\npatch binding on run at #bind { replace { next() } }"]).contains("绑定整句不能使用 `replace`"));
     assert!(reject("fn bad() { #twice: let n = 2; #twice n }", &[]).contains("出现了两次"));
 }
 

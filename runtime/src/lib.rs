@@ -1,5 +1,7 @@
 mod ffi;
 mod key;
+mod ids;
+pub use ids::{DenseIds, RuntimeIds};
 pub use key::Key;
 mod layout;
 mod packed;
@@ -7,7 +9,7 @@ mod record_page;
 mod simple;
 mod world;
 pub use layout::*;
-pub use packed::Packed;
+pub use packed::{ARRAY_PAGE_ROWS, ArrayBackup, ArrayPage, Packed};
 use serde::{Deserialize, Serialize};
 pub use simple::Simple;
 use std::{

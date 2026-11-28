@@ -171,7 +171,7 @@ impl<F: Fn(&Expr) -> bool> Analysis<F> {
             }),
             ExprKind::Block(block) => self.block(block, counts),
             ExprKind::Lambda { body, .. } => {
-                crate::walk::expr(body, &mut |_| {}, &mut |expr| {
+                crate::walk::block(body, &mut |_| {}, &mut |expr| {
                     self.invalid |= (self.is_next)(expr);
                 });
                 Flow::normal(counts)

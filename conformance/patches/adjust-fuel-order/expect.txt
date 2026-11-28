@@ -1,0 +1,1 @@
+{"frame":0,"fault":"fuel","fields":{"fault.kind":"FuelExhausted","fault.semanticSite.decl.pkg":"second","fault.semanticSite.decl.name":"extra","fault.semanticSite.key":"$adjust","fault.semanticSite.operation":0,"resources.out.n":0}}

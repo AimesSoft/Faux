@@ -637,6 +637,7 @@ impl Driver<'_, '_> {
                     }
                     Int(dst, n) => write = Some((dst, Operand::Data(json!(n)))),
                     Mark => (),
+                    Charge(_) => self.charge(true)?,
                     Snapshot(dst) => write = Some((dst, Operand::Data(json!(state.frame - 1)))),
                     ChargeNext | GuardInout(_, _) => {
                         if let GuardInout(slots, _) = &step.op {

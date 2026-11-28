@@ -3,14 +3,22 @@
 use crate::ast::*;
 
 pub fn block<'t>(block: &'t Block, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    block_in(block, on_stmt, on_expr, true);
+}
+
+pub(crate) fn block_in<'t>(block: &'t Block, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     for stmt in &block.stmts {
-        self::stmt(stmt, on_stmt, on_expr);
+        stmt_in(stmt, on_stmt, on_expr, lambdas);
     }
 }
 
 pub fn stmt<'t>(stmt: &'t Stmt, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    stmt_in(stmt, on_stmt, on_expr, true);
+}
+
+fn stmt_in<'t>(stmt: &'t Stmt, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
         on_stmt(stmt);
-        let mut e = |e: &'t Expr| expr(e, on_stmt, on_expr);
+        let mut e = |e: &'t Expr| expr_in(e, on_stmt, on_expr, lambdas);
         match &stmt.kind {
             StmtKind::Let { value, .. } | StmtKind::Return(value) => value.iter().for_each(&mut e),
             StmtKind::Alias { place, .. } => e(place),
@@ -19,32 +27,36 @@ pub fn stmt<'t>(stmt: &'t Stmt, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut
                 e(value);
             }
             StmtKind::Guard { conds: cs, otherwise: body } | StmtKind::While { conds: cs, body } => {
-                conds(cs, on_stmt, on_expr);
-                self::block(body, on_stmt, on_expr);
+                conds(cs, on_stmt, on_expr, lambdas);
+                block_in(body, on_stmt, on_expr, lambdas);
             }
-            StmtKind::Loop(body) | StmtKind::Defer(body) => self::block(body, on_stmt, on_expr),
+            StmtKind::Loop(body) | StmtKind::Defer(body) => block_in(body, on_stmt, on_expr, lambdas),
             StmtKind::For { iter: source, body, .. } | StmtKind::With { source, body, .. } => {
                 e(source);
-                self::block(body, on_stmt, on_expr);
+                block_in(body, on_stmt, on_expr, lambdas);
             }
             StmtKind::Emit(inner) | StmtKind::Start(inner) | StmtKind::Expr(inner) => e(inner),
             StmtKind::Break | StmtKind::Continue | StmtKind::Yield { .. } => {}
         }
 }
 
-fn conds<'t>(conds: &'t [Cond], on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+fn conds<'t>(conds: &'t [Cond], on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     for cond in conds {
         match cond {
             Cond::Test(inner) | Cond::Let { value: inner, .. } | Cond::Alias { place: inner, .. } => {
-                expr(inner, on_stmt, on_expr)
+                expr_in(inner, on_stmt, on_expr, lambdas)
             }
         }
     }
 }
 
 pub fn expr<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr)) {
+    expr_in(expr, on_stmt, on_expr, true);
+}
+
+pub(crate) fn expr_in<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut dyn FnMut(&'t Expr), lambdas: bool) {
     on_expr(expr);
-    let mut e = |e: &'t Expr| self::expr(e, on_stmt, on_expr);
+    let mut e = |e: &'t Expr| expr_in(e, on_stmt, on_expr, lambdas);
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::Decimal(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => {}
         ExprKind::Name(_) => {}
@@ -66,24 +78,25 @@ pub fn expr<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut
         ExprKind::Unary { operand: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Force(inner)
-        | ExprKind::Labeled { inner, .. }
-        | ExprKind::Lambda { body: inner, .. } => e(inner),
+        | ExprKind::Labeled { inner, .. } => e(inner),
         ExprKind::Binary { left, right, .. } => {
             e(left);
             e(right);
         }
         ExprKind::If { conds: cs, then, otherwise } => {
-            conds(cs, on_stmt, on_expr);
-            block(then, on_stmt, on_expr);
+            conds(cs, on_stmt, on_expr, lambdas);
+            block_in(then, on_stmt, on_expr, lambdas);
             if let Some(otherwise) = otherwise {
-                self::expr(otherwise, on_stmt, on_expr);
+                expr_in(otherwise, on_stmt, on_expr, lambdas);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
             e(scrutinee);
             arms.iter().for_each(|arm| e(&arm.body));
         }
-        ExprKind::Block(body) => block(body, on_stmt, on_expr),
+        ExprKind::Block(body) => block_in(body, on_stmt, on_expr, lambdas),
+        ExprKind::Lambda { body, .. } if lambdas => block_in(body, on_stmt, on_expr, lambdas),
+        ExprKind::Lambda { .. } => {}
         ExprKind::Define(define) => {
             e(&define.target);
             e(&define.value);

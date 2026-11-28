@@ -1,0 +1,2 @@
+{"phase": "after_correctness", "gate": "rejected", "timing_samples": 0, "cpu_percent": 21, "jobs": ["program"]}
+{"phase": "benchmark_only_retry", "gate": "rejected", "timing_samples": 0, "cpu_percent": 37, "jobs": ["cargo", "cargo", "program", "rustc"]}

@@ -253,18 +253,14 @@ impl<'a> Lower<'a> {
         // `order after X` 表示排在 X 之后进入，也就是在 X 里面。
         let patches: Vec<_> = self.checked.bindings.iter().map(|binding| binding.patch).collect();
         let edges = self.order_edges(&patches);
-        self.order(&patches, &edges);
+        let order = self.order(&patches, &edges);
         if !self.diagnostics.is_empty() { return; }
         let mut groups: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>> = HashMap::new();
-        for binding in &self.checked.bindings {
+        for index in order {
+            let binding = &self.checked.bindings[index];
             groups.entry((binding.target, binding.node)).or_default().push(binding);
         }
-        for (key, chain) in groups {
-            let patches: Vec<_> = chain.iter().map(|binding| binding.patch).collect();
-            let edges = self.order_edges(&patches);
-            let chain = self.order(&patches, &edges).into_iter().map(|i| chain[i]).collect();
-            self.woven.insert(key, chain);
-        }
+        self.woven = groups;
     }
 
     fn order_edges(&self, symbols: &[SymId]) -> Vec<(usize, usize)> {
@@ -636,7 +632,6 @@ impl<'a> Lower<'a> {
             Advice::Adjust { op: Adjust::AtLeast, .. } => 2,
             _ => 3,
         };
-        adjusts.sort_by_key(rank);
         if layers.is_empty() && adjusts.is_empty() {
             return original(self, own.as_deref().unwrap_or(&params));
         }
@@ -671,8 +666,13 @@ impl<'a> Lower<'a> {
                 self.emit(Instr::Copy(result, raw));
                 self.mark(finish);
                 let mut value = result;
-                for adjust in &adjusts {
-                    value = self.adjust(adjust, value, &ty);
+                let meter = self.res.symbols[target.0].kind != SymKind::Const;
+                let mut enabled: Vec<_> = adjusts.iter().map(|adjust| {
+                    (adjust, self.prepare_adjustment(adjust, meter))
+                }).collect();
+                enabled.sort_by_key(|(adjust, _)| rank(adjust));
+                for (adjust, test) in enabled {
+                    value = self.adjust(adjust, test, value, &ty);
                 }
                 if let (Some(kind @ Num::Int { .. }), false) = (num(&ty), adjusts.is_empty()) {
                     let exact = value;
@@ -783,19 +783,39 @@ impl<'a> Lower<'a> {
 
     /// 可交换的数值修改。所有加的先加，再乘，最后夹到上下限里；各模组谁先谁后结果一样，
     /// 因为这里先把同一类的排在一起。
-    fn adjust(&mut self, layer: &Layer<'a>, value: Slot, ty: &Ty) -> Slot {
+    fn prepare_adjustment(&mut self, layer: &Layer<'a>, metered: bool) -> Option<Slot> {
+        self.within(layer.file, |lower| {
+            let test = layer.when.map(|when| lower.expr(when));
+            if metered {
+                let skip = test.map(|condition| {
+                    let skip = lower.label();
+                    lower.emit(Instr::JumpUnless(condition, skip));
+                    skip
+                });
+                let symbol = &lower.res.symbols[layer.binding.patch.0];
+                let name = if layer.notice == 0 { symbol.name.clone() } else { format!("{}@{}", symbol.name, layer.notice + 1) };
+                let key = std::mem::replace(&mut lower.f.key, "$adjust".into());
+                lower.f.path.push(serde_json::json!({"patch":{"pkg":symbol.module,"name":name}}));
+                lower.pos = lower.program.files[symbol.file].1.decls[symbol.decl].pos;
+                lower.emit(Instr::ChargeAdjustment);
+                lower.f.path.pop();
+                lower.f.key = key;
+                if let Some(skip) = skip { lower.mark(skip); }
+            }
+            test
+        })
+    }
+
+    fn adjust(&mut self, layer: &Layer<'a>, test: Option<Slot>, value: Slot, ty: &Ty) -> Slot {
         let Advice::Adjust { op, amount } = layer.advice else { unreachable!() };
         self.within(layer.file, |l| {
-            let after = layer.when.map(|when| {
-                let test = l.expr(when);
-                let after = l.label();
-                (test, after)
-            });
             let dst = l.slot();
             l.emit(Instr::Copy(dst, value));
-            if let Some((test, after)) = after {
+            let after = test.map(|test| {
+                let after = l.label();
                 l.emit(Instr::JumpUnless(test, after));
-            }
+                after
+            });
             let literal = crate::number::literal_text(amount);
             let amount = l.coerced(amount, ty);
             // 整数的中间结果按精确值算，全部改完再看是否越界。
@@ -805,7 +825,7 @@ impl<'a> Lower<'a> {
             } else {
                 l.emit(Instr::AdjustExact(*op, dst, value, amount, kind.unwrap(), literal.map(|text| text.parse().unwrap())));
             }
-            if let Some((_, after)) = after {
+            if let Some(after) = after {
                 l.mark(after);
             }
             dst
@@ -1297,6 +1317,16 @@ impl<'a> Lower<'a> {
             return self.constant(value.clone());
         }
         let ty = self.ty(expr);
+        if matches!(ty, Ty::Function { .. }) && let Some(Target::Sym(id) | Target::Method(id)) = self.target(expr)
+            && self.kind(*id) == SymKind::Routine
+        {
+            let symbol = &self.res.symbols[id.0];
+            let target = crate::core::Id::named(symbol.module.clone(), symbol.name.clone());
+            self.out.closures.insert(target.clone(), self.out.by_sym[id]);
+            let dst = self.slot();
+            self.emit(Instr::MakeFn { target, captures: vec![], dst });
+            return dst;
+        }
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::Decimal(_) => unreachable!(),
             ExprKind::Str(text) => self.constant(Value::Text(text.clone())),
@@ -1428,12 +1458,36 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Match { scrutinee, arms } => self.match_(expr, scrutinee, arms),
             ExprKind::Block(block) => self.block_as(block, &ty),
-            ExprKind::Lambda { .. } => {
-                self.error("匿名函数还不支持");
-                self.constant(Value::Unit)
-            }
+            ExprKind::Lambda { params, body, .. } => self.lambda(expr, params, body, ty),
             ExprKind::Define(define) => self.define(define),
         }
+    }
+
+    fn lambda(&mut self, expr: &'a Expr, params: &'a [Param], body: &'a Block, ty: Ty) -> Slot {
+        let Ty::Function { result, .. } = ty else { unreachable!() };
+        let file = self.file;
+        let key = (file, expr.id);
+        let target = self.res.lambda_ids[&key].clone();
+        let captures = &self.res.lambda_captures[&key];
+        let slots = captures.iter().map(|local| self.f.locals[local]).collect();
+        if !self.out.closures.contains_key(&target) {
+            let func = self.reserve(target.key_name(), file);
+            self.out.closures.insert(target.clone(), func);
+            let outer = self.begin(file, (captures.len() + params.len()) as Slot, (*result).clone());
+            for (index, local) in captures.iter().enumerate() {
+                self.f.locals.insert(*local, index as Slot);
+            }
+            for (index, param) in params.iter().enumerate() {
+                self.declare(&param.binder, (captures.len() + index) as Slot);
+            }
+            let value = self.block_as(body, &result);
+            self.emit(Instr::Ret(value));
+            self.end(func, outer, file);
+        }
+        self.pos = expr.pos;
+        let dst = self.slot();
+        self.emit(Instr::MakeFn { target, captures: slots, dst });
+        dst
     }
 
     /// 能不能直接取位置。注册表里的条目只能读出值来。
@@ -1774,6 +1828,22 @@ impl<'a> Lower<'a> {
     // ---- 调用 ----
 
     fn call(&mut self, call: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> Slot {
+        if let Ty::Function { params, .. } = self.ty(callee) {
+            let callee = self.expr(callee);
+            let slots: Vec<_> = args.iter().zip(&params).map(|(arg, (mode, ty))| match mode {
+                Mode::Value => self.coerced(&arg.value, ty),
+                Mode::Ref | Mode::Inout => self.place(&arg.value),
+                Mode::Own => {
+                    let ExprKind::Unary { operand, .. } = &arg.value.kind else { unreachable!() };
+                    self.expr(operand)
+                }
+            }).collect();
+            self.pos = call.pos;
+            self.disjoint(&slots, &params.iter().map(|(mode, _)| *mode).collect::<Vec<_>>());
+            let dst = self.slot();
+            self.emit(Instr::CallFn { callee, args: slots, dst });
+            return dst;
+        }
         match self.target(callee) {
             Some(Target::Variant(owner, variant)) => {
                 let payload = self.sigs.variants[owner].iter().find(|v| &v.name == variant).map(|v| v.payload.clone());
@@ -1893,7 +1963,7 @@ impl<'a> Lower<'a> {
         let dispatch = plan.method.as_ref().map(|(iface, method, receiver)| {
             let receiver = self.in_default(crate::emit::core_type(self.res, receiver));
             let symbol = &self.res.symbols[iface.0];
-            (receiver, crate::core::Id { pkg: symbol.module.clone(), name: symbol.name.clone() }, method.clone())
+            (receiver, crate::core::Id::named(symbol.module.clone(), symbol.name.clone()), method.clone())
         });
         let types: Vec<_> = if dispatch.is_some() { vec![] } else {
             self.call_types(target, &plan.types)

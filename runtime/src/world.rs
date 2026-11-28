@@ -4,6 +4,10 @@ use Fault::{AlreadyInstalled, InvalidLocation};
 use std::borrow::Cow;
 use std::cell::Cell;
 mod oracle;
+mod region;
+mod slots;
+pub use slots::EntitySlot;
+pub use region::{RegionContext, RegionEntry};
 mod windows;
 pub use windows::{FramePlace, FrameSchema, FrameWindows};
 pub use oracle::Oracle;
@@ -191,27 +195,33 @@ impl Life {
         }
     }
 }
-const PAGE_BLOCK: usize = 64;
-type PageBlock<S> = [Option<Box<ResidentPage<S>>>; PAGE_BLOCK];
-type PageColumn<S> = Vec<Option<Box<PageBlock<S>>>>;
+type PageColumn<S> = Vec<Option<Box<ResidentPage<S>>>>;
 struct PageDirectory<S> {
     components: Vec<PageColumn<S>>,
     flat: Vec<Option<Rc<AbiShape>>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
 }
 impl<S> PageDirectory<S> {
+    fn get(&self, key: PageKey) -> Option<&ResidentPage<S>> {
+        match key {
+            PageKey::Component(column, number) => self.component(column, number),
+            PageKey::Other(kind, side, number) => self.other.get(&(kind, side, number)),
+        }
+    }
     #[inline]
     fn component(&self, column: usize, number: u64) -> Option<&ResidentPage<S>> {
         let number = usize::try_from(number).ok()?;
-        self.components.get(column)?.get(number / PAGE_BLOCK)?.as_ref()?[number % PAGE_BLOCK].as_deref()
+        self.components.get(column)?.get(number)?.as_deref()
+    }
+    #[inline]
+    fn component_mut(&mut self, column: usize, number: u64) -> Option<&mut ResidentPage<S>> {
+        let number = usize::try_from(number).ok()?;
+        self.components.get_mut(column)?.get_mut(number)?.as_deref_mut()
     }
     #[inline]
     fn get_mut(&mut self, key: PageKey) -> Option<&mut ResidentPage<S>> {
         match key {
-            PageKey::Component(column, number) => {
-                let number = usize::try_from(number).ok()?;
-                self.components.get_mut(column)?.get_mut(number / PAGE_BLOCK)?.as_mut()?[number % PAGE_BLOCK].as_deref_mut()
-            }
+            PageKey::Component(column, number) => self.component_mut(column, number),
             PageKey::Other(kind, side, number) => self.other.get_mut(&(kind, side, number)),
         }
     }
@@ -220,13 +230,11 @@ impl<S> PageDirectory<S> {
         match key {
             PageKey::Component(column, number) => {
                 let number = usize::try_from(number).expect("组件页号超出地址空间");
-                let blocks = &mut self.components[column];
-                let block = number / PAGE_BLOCK;
-                if blocks.len() <= block {
-                    blocks.resize_with(block + 1, || None);
+                let pages = &mut self.components[column];
+                if pages.len() <= number {
+                    pages.resize_with(number + 1, || None);
                 }
-                blocks[block].get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)))
-                    [number % PAGE_BLOCK].get_or_insert_with(|| Box::new(match &self.flat[column] {
+                pages[number].get_or_insert_with(|| Box::new(match &self.flat[column] {
                         Some(shape) => ResidentPage {
                             rows: Page::Flat(FlatPage { shape: shape.clone(), records: RecordPage::new(shape.cells) }),
                             dirty: false,
@@ -241,16 +249,9 @@ impl<S> PageDirectory<S> {
         match key {
             PageKey::Component(column, number) => {
                 let number = usize::try_from(number).unwrap();
-                let blocks = &mut self.components[column];
-                let index = number / PAGE_BLOCK;
-                let block = blocks[index].as_mut().unwrap();
-                block[number % PAGE_BLOCK] = None;
-                if block.iter().all(Option::is_none) {
-                    blocks[index] = None;
-                    while blocks.last().is_some_and(Option::is_none) {
-                        blocks.pop();
-                    }
-                }
+                let pages = &mut self.components[column];
+                pages[number] = None;
+                while pages.last().is_some_and(Option::is_none) { pages.pop(); }
             }
             PageKey::Other(kind, side, number) => { self.other.remove(&(kind, side, number)); }
         }
@@ -271,6 +272,12 @@ struct PageUndo<S> {
     pages: Vec<(PageKey, PageBackup<S>)>,
     words: Vec<u64>,
 }
+#[cold]
+fn save_flat<S>(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &RecordPage) {
+    let backup = page.backup(&mut undo.words);
+    undo.pages.push((key, PageBackup::Flat(backup)));
+    *copies += 1;
+}
 impl<S: Clone> Pages<S> {
     fn declare_component(&mut self, id: Id, side: Option<Id>, flat: Option<Rc<AbiShape>>) {
         self.component_ids.insert((id, side), self.now.components.len());
@@ -285,10 +292,7 @@ impl<S: Clone> Pages<S> {
         PageKey::Other(kind, side, number)
     }
     fn get(&self, key: PageKey) -> Option<&Page<S>> {
-        match key {
-            PageKey::Component(column, number) => self.now.component(column, number),
-            PageKey::Other(kind, side, number) => self.now.other.get(&(kind, side, number)),
-        }.map(|page| &page.rows)
+        self.now.get(key).map(|page| &page.rows)
     }
     #[inline]
     fn edit(&mut self, key: PageKey) -> &mut Page<S> {
@@ -406,6 +410,7 @@ pub struct World<S: Storage> {
     has_sides: bool,
     pages: Pages<S>,
     alive: Life,
+    slots: slots::Slots,
     locals: Bank<u64, Vec<(u64, Id)>>,
     mail: Bank<Serial, Envelope>,
     numbers: Counters,
@@ -417,18 +422,104 @@ pub struct World<S: Storage> {
     places: Cell<u64>,
 }
 pub type Fast = World<Packed>;
+
+impl Fast {
+    fn array_cell<'a>(&self, place: &'a Place) -> Result<(PageKey, usize, Serial, &'a [(Step, Witness)])> {
+        let (kind, row, stamp) = place.root.address();
+        let row = self.physical(kind, row).ok_or(InvalidLocation)?;
+        self.columns.get(&kind).ok_or(InvalidLocation)?;
+        let (side, path) = self.route(place);
+        let key = self.pages.key(kind, side, row / Packed::PAGE_ROWS);
+        let index = (row % Packed::PAGE_ROWS) as usize;
+        Ok((key, index, stamp, path))
+    }
+
+    /// 验证数组位置后，同步借出一页载荷、见证和所属安装页的帧备份状态。
+    /// `number` 是从零起的页号；空数组没有页。仅适用于元素布局无堆句柄、无内部
+    /// 见证的分页数组，不接受旧连续字槽 ABI 物化的数组。
+    /// 只可在这次调用的生成段内用借用；不得保存地址、重入世界、越过宿主回调、
+    /// 结构修改、让出或帧边界。再次进入须重借并重新校验见证。
+    pub fn with_array_page<T>(&self, place: &Place, number: usize,
+        run: impl for<'page> FnOnce(ArrayPage<'page, &'page [u64]>) -> T) -> Result<T>
+    {
+        let (key, index, stamp, path) = self.array_cell(place)?;
+        let page = self.pages.now.get(key).ok_or(InvalidLocation)?;
+        let Page::Rows(rows) = &page.rows else { return Err(InvalidLocation) };
+        let cell = rows.get(index).and_then(Option::as_ref)
+            .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?;
+        let backup = match (self.pages.active, page.dirty) {
+            (false, _) => ArrayBackup::OutsideFrame,
+            (true, false) => ArrayBackup::Pending,
+            (true, true) => ArrayBackup::Protected,
+        };
+        Ok(run(cell.data.array_window(path, number, backup)?))
+    }
+
+    /// 同 [`Fast::with_array_page`]，但在交付写权限前先校验位置、布局和页号，
+    /// 登记世界帧撤销，并分离目标数组记录页。写权限不覆盖见证列或动态堆句柄。
+    /// 有活动帧时交付的状态总是 [`ArrayBackup::Protected`]；段内写字槽不用再测屏障。
+    /// 写字槽没有替换元素的语义。编辑结构请退出窗口，调用 [`Fast::edit`] 后再进入。
+    ///
+    /// ```compile_fail,E0521
+    /// # use faux_runtime::{Fast, Place};
+    /// fn escape(world: &mut Fast, place: &Place) {
+    ///     let mut saved = None;
+    ///     world.with_array_page_mut(place, 0, |page| saved = Some(page.words)).unwrap();
+    /// }
+    /// ```
+    /// ```compile_fail,E0500
+    /// # use faux_runtime::{Fast, Place};
+    /// fn reenter(world: &mut Fast, place: &Place) {
+    ///     world.with_array_page_mut(place, 0, |_| world.finish(false)).unwrap();
+    /// }
+    /// ```
+    pub fn with_array_page_mut<T>(&mut self, place: &Place, number: usize,
+        run: impl for<'page> FnOnce(ArrayPage<'page, &'page mut [u64]>) -> T) -> Result<T>
+    {
+        let (key, index, stamp, path) = self.array_cell(place)?;
+        let page = self.pages.now.get_mut(key).ok_or(InvalidLocation)?;
+        let Page::Rows(rows) = &page.rows else { return Err(InvalidLocation) };
+        let cell = rows.get(index).and_then(Option::as_ref)
+            .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?;
+        cell.data.array_window(path, number, ArrayBackup::OutsideFrame)?;
+        let backup = if self.pages.active {
+            if !page.dirty { Pages::save(&mut self.pages.undo, &mut self.pages.copies, key, page); }
+            ArrayBackup::Protected
+        } else { ArrayBackup::OutsideFrame };
+        let Page::Rows(rows) = &mut page.rows else { unreachable!() };
+        Ok(run(rows[index].as_mut().unwrap().data.prepared_array_window(path, number, backup)))
+    }
+}
 /// 链接期解析的固定字段路径，偏移和宽度以 64 位格计。
 /// 句柄只适用于签发它的世界布局，不能持久化。仅允许无堆引用的积与标量；
 /// 动态投影必须携带逐步见证。
+#[derive(Clone)]
 pub struct FieldSpan {
     component: Id,
     column: usize,
     layout: Rc<AbiShape>,
+    stride: usize,
     offset: usize,
     width: usize,
 }
 impl FieldSpan {
     pub fn width(&self) -> usize { self.width }
+}
+
+#[cold]
+fn row_span_mut<'a>(rows: &'a mut Vec<Option<RowData<Packed>>>, dirty: &mut bool,
+    undo: &mut PageUndo<Packed>, copies: &mut u64, active: bool, number: u64, index: usize,
+    stamp: Serial, span: &FieldSpan) -> Result<&'a mut [u64]>
+{
+    rows.get(index).and_then(Option::as_ref)
+        .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?
+        .data.span(&span.layout, span.offset, span.width)?;
+    if active && !*dirty {
+        undo.pages.push((PageKey::Component(span.column, number), PageBackup::Rows(rows.clone())));
+        *copies += 1;
+        *dirty = true;
+    }
+    Ok(rows[index].as_mut().unwrap().data.span_mut(span.offset, span.width))
 }
 type QueryCache = BTreeMap<Query, (Cursor, Rc<Vec<(u64, u64)>>)>;
 /// 页屏障后的行借用；只能在当前世界借用期使用。
@@ -476,6 +567,7 @@ impl<S: Storage> Default for World<S> {
                 active: false, copies: 0,
             },
             alive: Life::default(),
+            slots: slots::Slots::default(),
             locals: Bank::default(),
             mail: Bank::default(),
             numbers: Counters {
@@ -501,6 +593,13 @@ impl Root {
     }
 }
 impl<S: Storage> World<S> {
+    fn physical(&self, kind: Kind, row: u64) -> Option<u64> {
+        match kind { Kind::Component(_) => self.slots.slot(row), _ => Some(row) }
+    }
+    /// 将逻辑出生号解析为当前槽与代数；销毁后不能重新解析旧出生号。
+    pub fn entity_slot(&self, born: u64) -> Result<EntitySlot> {
+        Ok(EntitySlot { slot: self.slots.slot(born).ok_or(InvalidLocation)? as u32, generation: born })
+    }
     pub fn declare(&mut self, kind: Kind, decl: &Declaration) {
         assert!(self.start.is_none(), "帧中不能声明布局");
         let merged = decl.merged().compile();
@@ -544,6 +643,7 @@ impl<S: Storage> World<S> {
         self.windows.finish(rollback);
         self.pages.finish(rollback);
         self.alive.finish(rollback);
+        self.slots.finish(rollback);
         self.locals.finish(rollback);
         self.mail.finish(rollback);
         if rollback {
@@ -585,6 +685,7 @@ impl<S: Storage> World<S> {
     }
     pub fn spawn(&mut self) -> u64 {
         let born = fresh(&mut self.numbers.born);
+        self.slots.spawn(born, self.start.is_some());
         self.alive.set(born, true);
         if self.start.is_some() {
             self.alive.undo.push((born, false));
@@ -593,12 +694,14 @@ impl<S: Storage> World<S> {
         born
     }
     fn installed(&self, kind: Kind, row: u64, side: Option<Id>) -> Option<Serial> {
+        let row = self.physical(kind, row)?;
         self.pages
             .get(self.pages.key(kind, side, row / S::PAGE_ROWS))?
             .install((row % S::PAGE_ROWS) as usize)
     }
     fn checked_cell(&self, root: Root, side: Option<Id>) -> Result<(&Page<S>, usize)> {
         let (kind, row, stamp) = root.address();
+        let row = self.physical(kind, row).ok_or(InvalidLocation)?;
         let page = self.pages.get(self.pages.key(kind, side, row / S::PAGE_ROWS)).ok_or(InvalidLocation)?;
         let index = (row % S::PAGE_ROWS) as usize;
         if page.install(index) != Some(stamp) { return Err(InvalidLocation); }
@@ -613,6 +716,7 @@ impl<S: Storage> World<S> {
     }
     fn page_mut(&mut self, root: Root, side: Option<Id>) -> (&mut Page<S>, usize) {
         let (kind, row, _) = root.address();
+        let row = self.physical(kind, row).unwrap();
         let key = self.pages.key(kind, side, row / S::PAGE_ROWS);
         (self.pages.edit(key), (row % S::PAGE_ROWS) as usize)
     }
@@ -709,6 +813,7 @@ impl<S: Storage> World<S> {
         }
         let root = Root::Component(born, id, fresh(&mut self.numbers.install));
         self.create(root, value);
+        self.slots.install(born, id, self.start.is_some());
         self.invalidate();
         Ok(root)
     }
@@ -717,6 +822,16 @@ impl<S: Storage> World<S> {
             .installed(Kind::Component(id), born, None)
             .ok_or(InvalidLocation)?;
         Ok(Root::Component(born, id, stamp))
+    }
+    /// 从当前会话的物理槽绑定组件。先校验槽代数，再读取当前安装号；
+    /// 返回的仍是能进入逻辑续体的根，不把槽号当持久身份。
+    pub fn component_at_slot(&self, entity: EntitySlot, id: Id) -> Result<Root> {
+        if !self.slots.contains(entity) { return Err(InvalidLocation); }
+        let row = u64::from(entity.slot);
+        let key = self.pages.key(Kind::Component(id), None, row / S::PAGE_ROWS);
+        let stamp = self.pages.get(key).and_then(|page| page.install((row % S::PAGE_ROWS) as usize))
+            .ok_or(InvalidLocation)?;
+        Ok(Root::Component(entity.generation, id, stamp))
     }
     fn drop_cell(&mut self, root: Root, side: Option<Id>) {
         let (page, index) = self.page_mut(root, side);
@@ -727,6 +842,7 @@ impl<S: Storage> World<S> {
             }
         }
         let (kind, row, _) = root.address();
+        let row = self.physical(kind, row).unwrap();
         let key = self.pages.key(kind, side, row / S::PAGE_ROWS);
         if !self.pages.active && self.pages.get(key).unwrap().is_empty() {
             self.pages.now.remove(key);
@@ -743,6 +859,7 @@ impl<S: Storage> World<S> {
             self.drop_cell(root, Some(id))
         }
         self.drop_cell(root, None);
+        self.slots.detach(born, id, self.start.is_some());
         self.invalidate();
         Ok(())
     }
@@ -751,17 +868,10 @@ impl<S: Storage> World<S> {
         if self.start.is_some() {
             self.alive.undo.push((born, true));
         }
-        let ids: Vec<_> = self
-            .columns
-            .keys()
-            .filter_map(|kind| match kind {
-                Kind::Component(id) if self.component(born, *id).is_ok() => Some(*id),
-                _ => None,
-            })
-            .collect();
-        for id in ids {
+        while let Some(id) = self.slots.last_component(born) {
             self.detach(born, id)?
         }
+        self.slots.destroy(born, self.start.is_some());
         self.invalidate();
         Ok(())
     }
@@ -783,6 +893,8 @@ impl<S: Storage> World<S> {
         }
         (None, &place.path)
     }
+    /// 为字段、下标、映射键或变体内部构造位置；见证从当前世界取得，
+    /// 不可由调用方用字节偏移或裸地址替代。
     pub fn project(&self, place: &Place, step: Step) -> Result<Place> {
         let mut result = Place {root:place.root,path:vec![]};
         self.project_into(place,step,&mut result)?;
@@ -815,6 +927,8 @@ impl<S: Storage> World<S> {
         self.places.set(self.places.get() + 1);
         Ok(())
     }
+    /// 校验位置后读出独立的 ABI 值，包括记录、数组和变体（含可选值）。
+    /// 返回值不借用世界；读出值不会延长位置见证的有效期。
     pub fn read(&self, place: &Place) -> Result<Value> {
         let (side, tail) = self.route(place);
         let mut value = self.cell(place.root, side)?.read(tail)?;
@@ -843,6 +957,10 @@ impl<S: Storage> World<S> {
         self.numbers.witness = clock;
         Ok(result)
     }
+    /// 原生和 VM 共用的事务写入入口。`Write` 写整个 ABI 值，
+    /// `Insert`/`Erase` 编辑数组，`Put`/`Remove` 编辑映射。
+    /// 输入必须符合装载时验证的区域 ABI；位置由 `project` 取得。
+    /// 不另开事务，复用当前帧的页备份与见证更新；`Remove` 返回移除的值。
     pub fn edit(&mut self, place: &Place, edit: &Edit) -> Result<Option<Value>> {
         let (side, tail) = self.route(place);
         if self.has_sides && place.path.is_empty()
@@ -878,8 +996,9 @@ impl<S: Storage> World<S> {
         let mut required = Vec::new();
         let mut without = Vec::new();
         for born in self.alive.iter() {
-            let page = born / S::PAGE_ROWS;
-            let slot = (born % S::PAGE_ROWS) as usize;
+            let physical = self.slots.slot(born).unwrap();
+            let page = physical / S::PAGE_ROWS;
+            let slot = (physical % S::PAGE_ROWS) as usize;
             if last_page != Some(page) {
                 let column = |id: &Id| self.pages.get(self.pages.key(Kind::Component(*id), None, page));
                 required.clear();
@@ -905,7 +1024,7 @@ impl<S: Storage> World<S> {
                 }
             }
             if candidates.len() > start && S::PAGE_ROWS == 64 {
-                if masks.last().is_none_or(|item| item.0 != page) {
+                if masks.last().is_none_or(|item| item.0 != page || item.1 >> slot != 0) {
                     masks.push((page, 0));
                 }
                 masks.last_mut().unwrap().1 |= 1u64 << slot;
@@ -1125,14 +1244,15 @@ impl Fast {
         }
         if !shape.is_flat() {return Err(InvalidLocation)}
         let column = self.pages.component_ids[&(component, side)];
-        Ok(FieldSpan {component, column, layout:layout.clone(), offset, width:shape.cells})
+        Ok(FieldSpan {component, column, layout:layout.clone(), stride:layout.cells, offset, width:shape.cells})
     }
 
     /// 验证出生号、安装号及链接布局；返回的借用不能跨世界修改、宿主调用或让出。
-    #[inline]
+    #[inline(always)]
     pub fn row_words(&self, root: Root, span: &FieldSpan) -> Result<&[u64]> {
         let Root::Component(row, id, stamp) = root else { return Err(InvalidLocation) };
         if id != span.component { return Err(InvalidLocation); }
+        let row = self.slots.slot(row).ok_or(InvalidLocation)?;
         let page = self.pages.now.component(span.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
         let index = (row % Packed::PAGE_ROWS) as usize;
         match &page.rows {
@@ -1140,7 +1260,7 @@ impl Fast {
                 if !page.records.matches(index, stamp) || !Rc::ptr_eq(&page.shape, &span.layout) {
                     return Err(InvalidLocation);
                 }
-                Ok(&page.row(index)[span.offset..span.offset + span.width])
+                Ok(page.records.span(index, span.stride, span.offset, span.width))
             }
             Page::Rows(rows) => rows.get(index).and_then(Option::as_ref)
                 .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?
@@ -1149,32 +1269,29 @@ impl Fast {
     }
     /// 先验证安装号和布局，再测试页的脏位，同一帧首次写入才备份整页。
     /// 交付可写切片后，不得保存地址、重入世界或跨结构修改、让出和帧边界使用。
-    #[inline]
+    #[inline(always)]
     pub fn row_words_mut(&mut self, root: Root, span: &FieldSpan) -> Result<&mut [u64]> {
         let Root::Component(row, id, stamp) = root else { return Err(InvalidLocation) };
         if id != span.component { return Err(InvalidLocation); }
-        let key = PageKey::Component(span.column, row / Packed::PAGE_ROWS);
+        let row = self.slots.slot(row).ok_or(InvalidLocation)?;
+        let number = row / Packed::PAGE_ROWS;
         let index = (row % Packed::PAGE_ROWS) as usize;
-        let page = self.pages.now.get_mut(key).ok_or(InvalidLocation)?;
-        match &page.rows {
-            Page::Flat(page) => {
-                if !page.records.matches(index, stamp) || !Rc::ptr_eq(&page.shape, &span.layout) {
+        let page = self.pages.now.component_mut(span.column, number).ok_or(InvalidLocation)?;
+        match &mut page.rows {
+            Page::Flat(flat) => {
+                if !flat.records.matches(index, stamp) || !Rc::ptr_eq(&flat.shape, &span.layout) {
                     return Err(InvalidLocation);
                 }
+                if self.pages.active & !page.dirty {
+                    save_flat(&mut self.pages.undo, &mut self.pages.copies,
+                        PageKey::Component(span.column, number), &flat.records);
+                    page.dirty = true;
+                }
+                Ok(flat.records.span_mut(index, span.stride, span.offset, span.width))
             }
-            Page::Rows(rows) => {
-                rows.get(index).and_then(Option::as_ref)
-                    .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?
-                    .data.span(&span.layout, span.offset, span.width)?;
-            }
+            Page::Rows(rows) => row_span_mut(rows, &mut page.dirty, &mut self.pages.undo,
+                &mut self.pages.copies, self.pages.active, number, index, stamp, span),
         }
-        if self.pages.active && !page.dirty {
-            Pages::save(&mut self.pages.undo, &mut self.pages.copies, key, page);
-        }
-        Ok(match &mut page.rows {
-            Page::Flat(page) => &mut page.row_mut(index)[span.offset..span.offset + span.width],
-            Page::Rows(rows) => rows[index].as_mut().unwrap().data.span_mut(span.offset, span.width),
-        })
     }
     pub fn read_field_word(&self, place: &Place, id: Id) -> Result<u64> {
         let (side, path) = self.route(place);
@@ -1246,11 +1363,13 @@ impl Fast {
         let (side, path) = self.route(place);
         self.cell(place.root, side)?.array_contains(path, item)
     }
+    /// 向数组末尾追加已按元素布局编码的 ABI 值，沿用当前事务和容器见证。
     pub fn array_push(&mut self, place: &Place, item: Value) -> Result<()> {
         let len = self.collection_len(place)?;
         self.edit(place, &Edit::Insert(len, item))?;
         Ok(())
     }
+    /// 移除并读出数组末尾值；空数组返回 `None`，删去元素的旧位置失效。
     pub fn array_pop(&mut self, place: &Place) -> Result<Option<Value>> {
         let len = self.collection_len(place)?;
         if len == 0 {
@@ -1261,6 +1380,31 @@ impl Fast {
         self.edit(place, &Edit::Erase(len - 1))?;
         Ok(Some(last))
     }
+    /// 按查询顺序借用同一物理列的定长记录页。进入回调前已按页备份，
+    /// 位图只包含当前查询命中的有效行。回调只可写第一个字段的命中行，
+    /// 不可保存地址或重新进入世界；返回 `false` 时不再访问后续页。
+    /// `false` 返回值表示布局不适用，且未调用回调。
+    pub fn visit_flat_update_pages(
+        &mut self,
+        query: &Query,
+        write: &FieldSpan,
+        read: &FieldSpan,
+        mut visit: impl FnMut(&mut [u64], u64, usize, usize, usize) -> bool,
+    ) -> bool {
+        if !query.required.contains(&write.component)
+            || write.component != read.component || write.column != read.column
+            || write.width != 1 || read.width != 1
+            || !self.pages.now.flat.get(write.column).and_then(Option::as_ref)
+                .is_some_and(|shape| Rc::ptr_eq(shape, &write.layout) && Rc::ptr_eq(shape, &read.layout))
+        { return false; }
+        if !self.cache.contains_key(query) { self.open(query); }
+        for &(number, mask) in self.cache[query].1.iter() {
+            let Page::Flat(page) = self.pages.edit(PageKey::Component(write.column, number)) else { unreachable!() };
+            if !visit(page.records.words_mut(), mask, write.layout.cells, write.offset, read.offset) { break; }
+        }
+        true
+    }
+
     /// 更新已证明为固定标量的格；回调不能编辑世界结构。
     pub fn update_column_word(
         &mut self,
@@ -1281,7 +1425,7 @@ impl Fast {
                 let slot = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 let mut row = page.direct(slot);
-                let value = update(number * 64 + slot as u64, &row);
+                let value = update(self.slots.owner(number * 64 + slot as u64), &row);
                 row.set_word(offset, value);
             }
         }
@@ -1304,7 +1448,7 @@ impl Fast {
                 let slot = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 visit(
-                    number * 64 + slot as u64,
+                    self.slots.owner(number * 64 + slot as u64),
                     page.direct(slot),
                 );
             }

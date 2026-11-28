@@ -57,3 +57,44 @@ fn detach_invalidates_cached_candidates() {
     assert_eq!((fast.trace, fast.status), expected);
     assert_eq!((safe.trace, safe.status), expected);
 }
+
+#[test]
+fn reopened_query_sees_new_installation() {
+    let text = SOURCE
+        .replace("\"row\":{\"ReadOnly\":\"i32\"}", "\"row\":{\"ReadOnly\":\"i32\"},\"fresh\":{\"EntityCursor\":[\"count\"]}")
+        .replace("start:10 - ProbeComponent", "start:10 - OpenEntities [\"fresh\",[\"count\"]]\nstart:13 - AdvanceEntity [\"item\",\"fresh\"]\nstart:14 - ProbeComponent");
+    let expected = text.parse::<Program>().unwrap().run().unwrap();
+    let code = compile_text(&text).unwrap();
+    for result in [code.run_fast(), code.run_safe()] {
+        assert_eq!((result.trace, result.status), expected);
+    }
+    assert!(expected.0.iter().any(|line| line.contains("AdvanceEntity {\"some\":")));
+}
+
+#[test]
+fn paired_query_preserves_omitted_and_optional_bindings() {
+    let text = r#"
+{"session":"pairs","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"optional<i32>":{"Sum":{"some":"i32","none":"unit"}}},"resources":{},"components":{"a":"i32","b":"i32","extra":"i32","skip":"i32"},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"value":{"Value":"i32"},"left":{"Value":"entity"},"right":{"Value":"entity"},"query":{"QueryCursor":[[["a","Read"],["skip","Without"],["extra","Optional"],["b","Read"]],true]},"present":{"Value":"optional<i32>"},"absent":{"Value":"optional<i32>"},"row":{"ReadOnly":"i32"}},"owner":null,"lower":null}
+start:0 - Int ["value",17]
+start:1 ! Spawn "left"
+start:3 ! Spawn "right"
+start:5 ! Attach ["left","a","value"]
+start:6 ! Attach ["left","b","value"]
+start:7 ! Attach ["left","extra","value"]
+start:8 ! Attach ["right","a","value"]
+start:9 - Int ["value",23]
+start:10 ! Attach ["right","b","value"]
+start:11 - OpenQuery ["query",[["a","Read"],["skip","Without"],["extra","Optional"],["b","Read"]],true]
+start:12 - AdvanceQuery ["query",[null,null,"present",null,"right",null,"absent","row"],"end:0"]
+start:13 - Int ["value",0]
+start:14 ! Read ["value","row"]
+end:0 - Return "value"
+"#;
+    let expected = text.parse::<Program>().unwrap().run().unwrap();
+    let code = compile_text(text).unwrap();
+    for result in [code.run_fast(), code.run_safe()] {
+        assert_eq!((result.trace, result.status), expected);
+    }
+    assert!(expected.0.iter().any(|line| line.contains("Read 23")));
+}

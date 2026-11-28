@@ -24,9 +24,77 @@ test.9:0 - Return "left"
 "#;
 
 #[test]
+fn generated_quarter_loop_preserves_first_fault() {
+    let template = include_str!("../loads/math.exec");
+    let (header, body) = template.split_once('\n').unwrap();
+    for (body, owner) in [
+        (body.to_owned(), false),
+        (body.replace("\"owner\": null, \"lower\": null}\ntick.0", "\"owner\": \"mod\", \"lower\": null}\ntick.0"), true),
+        (body.replace("\"start\", \"temp\"]", "\"start\", \"i\"]"), false),
+        (body.replace("\"i\", \"i\", \"one\"]", "\"i\", \"i\", \"start\"]"), false),
+        (body.replace("\"limiti\", 512", "\"limiti\", 0"), false),
+        (body.replace("\"start\", \"start\", 17", "\"start\", \"start\", 2147483647"), false),
+    ] {
+        if owner { assert!(body.contains("\"owner\": \"mod\"")); }
+        let code = faux_vm::compile_text(&format!("{header}\n{body}")).unwrap();
+        for (budget, fuel) in [(0, 0), (1, 0), (2, 1), (3, 2), (513, 512), (515, 515), (2000, 2000)] {
+            let meter = || FrameMeter { budget, fuel };
+            let mut fast = code.simulation();
+            let actual = fast.root::<true>("tick", meter()).unwrap();
+            let mut safe = code.simulation();
+            assert_eq!(actual, safe.root::<false>("tick", meter()).unwrap());
+            assert_eq!(fast.resources(), safe.resources());
+        }
+    }
+}
+
+#[test]
+fn generated_array_page_respects_witnesses_and_rollback() {
+    let template = r#"
+{"session":"array-page","entry":"main","layouts":{"i32":"I32","bool":"Bool","array":{"Array":"i32"}},"resources":{"array":["array",ITEMS]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"array"},"element":{"Inout":"i32"},"index":{"Value":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+test:0 - Resource ["array","array"]
+test:1 - Int ["index",INDEX]
+test:2 ! Index ["element","array","index"]
+test:3 - Int ["result",153]
+test:4 ! Write ["element","result"]
+test:5 - Mark
+test:6 ! Read ["result","element"]
+test:7 - Return "result"
+"#;
+    let initial = json!((0..65).collect::<Vec<_>>());
+    for (index, erase, stale_write) in [(63, false, false), (64, false, false), (65, false, false),
+        (-1, false, false), (63, true, false), (64, true, false), (63, true, true)] {
+        let mut text = template.replace("ITEMS", &initial.to_string()).replace("INDEX", &index.to_string());
+        if erase { text = text.replace("test:5 - Mark", "test:5 ! Erase [\"array\",\"index\"]"); }
+        if stale_write { text = text.replace("test:6 ! Read [\"result\",\"element\"]", "test:6 ! Write [\"element\",\"result\"]"); }
+        let source: Program = text.parse().unwrap();
+        let code = compile(&source).unwrap();
+        let mut fast = code.simulation();
+        let meter = || FrameMeter { budget: 20, fuel: 20 };
+        let actual = fast.root::<true>("main", meter()).unwrap();
+        let mut reference = Session::new(&source).unwrap();
+        let expected = reference.root("main", 0, true, meter()).unwrap();
+        assert_eq!(actual.as_ref().err().map(|err| (err.kind, err.frame, err.segment, &err.site)),
+            expected.as_ref().err().map(|err| (err.kind, err.frame, err.segment, &err.site)));
+        let mut safe = code.simulation();
+        assert_eq!(actual, safe.root::<false>("main", meter()).unwrap());
+        assert_eq!(fast.resources(), safe.resources());
+        if erase || !(0..65).contains(&index) { assert_eq!(fast.resources()["array"], initial); }
+        else { assert_eq!(fast.resources()["array"][index as usize], 153); }
+    }
+}
+
+#[test]
 fn generated_faults_and_success_match_exec() {
     for (text, budget, fuel, expected) in [
         (SOURCE.to_owned(), 20, 20, None),
+        (
+            SOURCE.replace("- Less [\"more\",", "! Numeric [\"more\",\"Lt\","),
+            20,
+            20,
+            None,
+        ),
         (
             SOURCE.replace("\"right\",-1]", "\"right\",0]"),
             20,
@@ -37,6 +105,15 @@ fn generated_faults_and_success_match_exec() {
             SOURCE.replace("\"Rem\"", "\"Div\""),
             20,
             20,
+            Some(Fault::Overflow),
+        ),
+        (
+            SOURCE.replace(
+                "Add [\"result\",\"result\",\"one\"]",
+                "Add [\"result\",\"left\",\"right\"]",
+            ),
+            0,
+            0,
             Some(Fault::Overflow),
         ),
         (SOURCE.to_owned(), 0, 0, Some(Fault::Abandoned)),
@@ -160,6 +237,48 @@ result:0 - Return "value"
                 (Err(actual), None) => assert_eq!(actual.site.to_string(), "mul:0"),
                 _ => panic!("溢出策略或结果不一致"),
             }
+        }
+    }
+}
+
+#[test]
+fn generated_fixed_division_and_conversion_match_rust() {
+    let template = r#"
+{"session":"fixed","entry":"main","layouts":{"i32":"I32","bool":"Bool","fix":{"Number":"Fix"}},"resources":{"divisor":["fix",DIVISOR]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"fix"},"one":{"Value":"i32"},"left":{"Value":"fix"},"right":{"Value":"fix"},"quotient":{"Value":"fix"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+read:0 - Resource ["p","divisor"]
+load:0 ! Read ["right","p"]
+int:0 - Int ["one",-3]
+fix:0 ! Convert ["left","one"]
+div:0 ! Numeric ["quotient","Div","left","right"]
+whole:0 ! Convert ["result","quotient"]
+done:0 - Return "result"
+"#;
+    for (divisor, expected) in [(0, None), (2i64 << 32, Some(-1)), (1i64 << 31, Some(-6))] {
+        let source: Program = template.replace("DIVISOR", &divisor.to_string()).parse().unwrap();
+        let mut code = compile(&source).unwrap();
+        let mut outcomes = vec![];
+        for generated in [true, false] {
+            if !generated { code.disable_portable(); }
+            let mut session = code.mixed_session();
+            let entry = session.link("main").unwrap();
+            let mut meter = FrameMeter { budget: 20, fuel: 20 };
+            let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+            let result = match frame.enter(&entry, vec![], None).unwrap() {
+                Ok(MixedOutcome::Returned(value)) => Ok(value),
+                Err(failure) => Err(failure),
+                _ => panic!("不应让出"),
+            };
+            outcomes.push(result);
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+        match (&outcomes[0], expected) {
+            (Ok(value), Some(expected)) => assert_eq!(*value, json!(expected)),
+            (Err(fault), None) => {
+                assert_eq!(fault.kind, Fault::DivideZero);
+                assert_eq!(fault.site.to_string(), "div:0");
+            }
+            _ => panic!("定点结果或故障不一致"),
         }
     }
 }

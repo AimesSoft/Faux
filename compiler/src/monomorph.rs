@@ -16,7 +16,7 @@ struct Frame<'a> {
     edge: Option<InstanceEdge>,
 }
 
-fn key(id: &Id) -> Key { (id.pkg.clone(), id.name.clone()) }
+fn key(id: &Id) -> Key { (id.pkg.clone(), id.key_name()) }
 fn name(id: &Id) -> String { format!("{}.{}", id.pkg, id.name) }
 
 struct Loader<'a> {
@@ -85,6 +85,7 @@ fn substitute(ty: &Ty, bindings: &Bindings) -> Ty {
             ty: substitute(&slot.ty, bindings), ..slot.clone()
         }).collect() },
         Ty::Var { name } => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::Fn(function) => Ty::Fn(function.map_types(|ty| substitute(ty, bindings))),
         Ty::App { head, arg } => Ty::App { head: Box::new(substitute(head, bindings)), arg: Box::new(substitute(arg, bindings)) },
         Ty::Assoc { of, iface, name } => Ty::Assoc { of: Box::new(substitute(of, bindings)), iface: iface.clone(), name: name.clone() },
         _ => ty.clone(),
@@ -133,6 +134,11 @@ impl<'a> Loader<'a> {
             Ty::Args { mut slots } => {
                 for slot in &mut slots { slot.ty = self.project(slot.ty.clone(), site, path)?; }
                 Ty::Args { slots }
+            }
+            Ty::Fn(mut function) => {
+                for param in &mut function.params { param.ty = self.project(param.ty.clone(), site, path)?; }
+                function.result = Box::new(self.project(*function.result, site, path)?);
+                Ty::Fn(function)
             }
             Ty::Assoc { of, iface, name } => {
                 let owner = self.project(*of, site, path)?;
@@ -245,6 +251,7 @@ fn contains_projection(ty: &Ty) -> bool {
         Ty::Assoc { .. } => true,
         Ty::App { head, arg } => contains_projection(head) || contains_projection(arg),
         Ty::Args { slots } => slots.iter().any(|slot| contains_projection(&slot.ty)),
+        Ty::Fn(function) => function.params.iter().any(|param| contains_projection(&param.ty)) || contains_projection(&function.result),
         _ => false,
     }
 }
@@ -253,6 +260,7 @@ fn symbolic(ty: &Ty) -> bool {
     match ty {
         Ty::Var { .. } => true,
         Ty::App { head, arg } => symbolic(head) || symbolic(arg),
+        Ty::Fn(function) => function.params.iter().any(|param| symbolic(&param.ty)) || symbolic(&function.result),
         _ => false,
     }
 }

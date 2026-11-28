@@ -359,11 +359,15 @@ impl Machine {
     }
 
     fn charge(&mut self) -> Step_<()> {
+        self.charge_for(self.metered())
+    }
+
+    fn charge_for(&mut self, metered: bool) -> Step_<()> {
         if self.budget == 0 {
             return Err(Trouble::Abandoned);
         }
         self.budget -= 1;
-        if self.metered() {
+        if metered {
             if self.fuel == 0 {
                 return Err(Trouble::Fuel);
             }
@@ -635,6 +639,7 @@ impl Machine {
                 }
 
                 Instr::ChargeBack => self.charge()?,
+                Instr::ChargeAdjustment => self.charge_for(true)?,
                 Instr::Jump(to) => self.top().pc = *to,
                 Instr::JumpIf(test, to) => {
                     if self.value(*test)? == Value::Bool(true) {
@@ -645,6 +650,20 @@ impl Machine {
                     if self.value(*test)? != Value::Bool(true) {
                         self.top().pc = *to;
                     }
+                }
+                Instr::MakeFn { target, captures, dst } => {
+                    let captures = self.values(captures)?;
+                    self.set(*dst, Value::Function { target: target.clone(), captures });
+                }
+                Instr::CallFn { callee, args, dst } => {
+                    self.charge()?;
+                    let Value::Function { target, captures } = self.value(*callee)? else { unreachable!() };
+                    let func = code.closures[&target];
+                    let metered = self.metered() || code.mods.contains(&code.funcs[func].module);
+                    let mut values = captures;
+                    values.extend(args.iter().map(|slot| self.raw(*slot).clone()));
+                    let frame = self.frame(func, values.into_iter(), *dst, metered);
+                    self.stack.push(frame);
                 }
                 Instr::Call { func, args, types, dst } => {
                     self.charge()?;
