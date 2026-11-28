@@ -1,0 +1,32 @@
+{
+  "drift": {
+    "fragments": 6,
+    "native_steps": 104,
+    "path_steps": 20
+  },
+  "advance_tide": {
+    "fragments": 7,
+    "native_steps": 119,
+    "path_steps": 28
+  },
+  "absorb": {
+    "fragments": 7,
+    "native_steps": 85,
+    "path_steps": 60
+  },
+  "shelter_at": {
+    "fragments": 3,
+    "native_steps": 63,
+    "path_steps": 4
+  },
+  "nearest_mote": {
+    "fragments": 3,
+    "native_steps": 33,
+    "path_steps": 32
+  },
+  "harvest": {
+    "fragments": 5,
+    "native_steps": 67,
+    "path_steps": 42
+  }
+}

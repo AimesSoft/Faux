@@ -1,0 +1,7 @@
+归责：compiler 的核心形发射。源码合法，Lean 拒绝发射出的制品是正确行为。
+复现：对该目录的提交执行 git archive 并解开到 /tmp；在仓库内运行 nice -n 19 sh 本目录/repro.sh 快照绝对路径。
+依据：spec/06-表层语言.md 的补丁行，以及 spec/03-静态变换A-织入.md 的 W-4。at init y 选择整个初值表达式，不是已经完成求参的施用步骤。
+在 host.fx 中，g 必须至少有一个无默认值的参数才能观察到本次窗口拒绝。f 不需要被执行：在装载时即分歧。没有资源、系统、枚举、扩展、附加分支、host 捕获或并列补丁。
+证据：t.json 的 t.f/e10 是 apply(g)，相应窗口需要 x；m.json 的补丁却要求空窗口。compiler/src/emit.rs 的未标记表达式把 whole=false 与 whole=true 映到同一节点。formal/Faux/Core/Link.lean 的 anchorNodeApi 与 compatibleWindow 拒绝该组合。
+pipeline 的非入口锚点检查只要求目标节点存在，没有在这里拦截不一致；它和 fauxc 的快照相等不证明制品合规。本报告把同一生成源码的分歧计一次，不将此现象归责于 Lean。
+original.json 是种子 11；auto-host.fx、auto-mod.fx 是保留相同装载错误的自动缩小结果；host.fx、mod.fx 是进一步人工化简并重新执行三个原始入口的结果。不是声称数学意义上的最短字符串。

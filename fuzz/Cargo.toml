@@ -6,3 +6,5 @@ default-run = "faux-properties"
 
 [dependencies]
 faux = { path = "../compiler" }
+faux-pipeline = { path = "../pipeline" }
+serde_json = "1"

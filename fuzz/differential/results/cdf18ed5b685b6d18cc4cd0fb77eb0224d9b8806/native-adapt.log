@@ -1,0 +1,14 @@
+     Locking 18 packages to latest Rust 1.92.0 compatible versions
+   Compiling faux-native v0.1.0 (/private/tmp/faux-differential.JbLLhp/native)
+   Compiling faux-differential-native-vectors v0.1.0 (/private/tmp/tmpcqoskmt5)
+    Finished `release` profile [optimized] target(s) in 4.66s
+     Running tests/numeric.rs (/tmp/faux-differential-target/release/deps/numeric-3ed18f411a367bbf)
+
+running 1 test
+warning: overriding the module target triple with arm64-apple-macosx27.2.0 [-Woverride-module]
+1 warning generated.
+数值差分通过：21272 例
+test compare_vm ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+

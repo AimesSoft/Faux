@@ -1,0 +1,150 @@
+{
+  "drift": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.currents::drift\",\"e137\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ],
+    [
+      61,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.currents::drift\",\"e137\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ]
+  ],
+  "advance_tide": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.currents::advance_tide\",\"s70\",[]]",
+          "ordinal": 0
+        }
+      ]
+    ],
+    [
+      61,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.currents::advance_tide\",\"s70\",[]]",
+          "ordinal": 0
+        }
+      ]
+    ]
+  ],
+  "absorb": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.production::absorb\",\"e80\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ],
+    [
+      61,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.production::absorb\",\"e90\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ]
+  ],
+  "shelter_at": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.model::distance\",\"e68\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ],
+    [
+      61,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.weather::shelter_at\",\"e31\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ]
+  ],
+  "nearest_mote": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.rays::nearest_mote\",\"e33\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ],
+    [
+      61,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.rays::nearest_mote\",\"e29\",[]]",
+          "ordinal": 1
+        }
+      ]
+    ]
+  ],
+  "harvest": [
+    [
+      7,
+      [
+        "Abandoned",
+        0,
+        0,
+        {
+          "node": "[\"tidegarden.commands::harvest\",\"s176\",[]]",
+          "ordinal": 0
+        }
+      ]
+    ],
+    [
+      61,
+      null
+    ]
+  ]
+}

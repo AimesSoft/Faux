@@ -1,0 +1,62 @@
+{
+  "-1": {
+    "__text": 45308,
+    "__unwind_info": 240,
+    "__eh_frame": 1064
+  },
+  "0": {
+    "__text": 54504,
+    "__stubs": 60,
+    "__init_offsets": 4,
+    "__const": 46032,
+    "__cstring": 18,
+    "__unwind_info": 928,
+    "__eh_frame": 3280,
+    "__got": 48,
+    "__common": 24
+  },
+  "10": {
+    "__text": 56148,
+    "__stubs": 60,
+    "__init_offsets": 4,
+    "__const": 45488,
+    "__cstring": 18,
+    "__unwind_info": 984,
+    "__eh_frame": 3592,
+    "__got": 48,
+    "__common": 24
+  },
+  "25": {
+    "__text": 59540,
+    "__stubs": 60,
+    "__init_offsets": 4,
+    "__const": 44816,
+    "__cstring": 18,
+    "__unwind_info": 1072,
+    "__eh_frame": 4080,
+    "__got": 48,
+    "__common": 24
+  },
+  "50": {
+    "__text": 65236,
+    "__stubs": 60,
+    "__init_offsets": 4,
+    "__const": 44128,
+    "__cstring": 18,
+    "__unwind_info": 1160,
+    "__eh_frame": 4584,
+    "__got": 48,
+    "__common": 24
+  },
+  "100": {
+    "__text": 77396,
+    "__stubs": 60,
+    "__init_offsets": 4,
+    "__const": 43136,
+    "__cstring": 18,
+    "__unwind_info": 1320,
+    "__eh_frame": 5496,
+    "__got": 48,
+    "__common": 24
+  }
+}

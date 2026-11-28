@@ -1,0 +1,18 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s
+   Compiling faux-exec v0.1.0 (/tmp/faux-differential.JbLLhp/exec)
+   Compiling faux v0.1.0 (/tmp/faux-differential.JbLLhp/compiler)
+   Compiling faux-pipeline v0.1.0 (/tmp/faux-differential.JbLLhp/pipeline)
+    Finished `release` profile [optimized] target(s) in 10.93s
+Build completed successfully (65 jobs).
+2 个模块，3 个声明，5 处名字已解析
+类型：4 个表达式
+补丁：
+    m.a → t.f（节点 10）
+签名：0 个结构，0 个枚举，2 个函数，0 个常量，0 个注册表
+指令：3 个函数，18 条；每帧 0 个系统
+运行到第 3 帧
+{"frame":3,"fault":null,"resources":{},"entities":[],"registries":{},"events":[],"overlay":[],"viewErrors":[],"output":[],"log":[],"tasks":0,"mods":["m"]}
+{"entities":[],"events":[],"fault":null,"frame":1,"log":[],"mods":["m"],"output":[],"overlay":[],"registries":{},"resources":{},"tasks":0,"viewErrors":[]}
+{"entities":[],"events":[],"fault":null,"frame":2,"log":[],"mods":["m"],"output":[],"overlay":[],"registries":{},"resources":{},"tasks":0,"viewErrors":[]}
+{"entities":[],"events":[],"fault":null,"frame":3,"log":[],"mods":["m"],"output":[],"overlay":[],"registries":{},"resources":{},"tasks":0,"viewErrors":[]}
+uncaught exception: patch interface m::a

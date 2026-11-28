@@ -1,0 +1,374 @@
+use faux::{SourceFile, build, core, emit, run::Session};
+use faux_pipeline::{Script, load_modules};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, env, fs, path::Path};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+
+fn file(name: &str, text: String, is_mod: bool) -> SourceFile {
+    SourceFile {
+        path: format!("{name}.fx"),
+        text,
+        is_mod,
+    }
+}
+
+struct Random(u64);
+impl Random {
+    fn pick(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (self.0 >> 32) % bound
+    }
+    fn expr(&mut self, ty: &str, depth: u64) -> String {
+        if ty == "bool" {
+            return format!(
+                "({} < {})",
+                self.expr("i32", depth),
+                self.expr("i32", depth)
+            );
+        }
+        if depth == 0 || self.pick(3) == 0 {
+            let number = self.pick(27);
+            return if ty == "fix" {
+                format!("{number}.5")
+            } else {
+                number.to_string()
+            };
+        }
+        let operator = ["+", "-", "*"][self.pick(3) as usize];
+        format!(
+            "({} {operator} {})",
+            self.expr(ty, depth - 1),
+            self.expr(ty, depth - 1)
+        )
+    }
+}
+
+fn generate(seed: u64) -> Vec<SourceFile> {
+    let mut random = Random(seed);
+    let family = seed % 12;
+    let ty = match family {
+        1 => "Wrap<i8>",
+        2 => "Sat<i8>",
+        3 => "fix",
+        _ => "i32",
+    };
+    let expr = random.expr(ty, 3);
+    let guard = random.expr("bool", 2);
+    let mut modules = Vec::new();
+    let mut decl = String::new();
+    let body = match family {
+        0..=3 => format!("if {guard} {{ world.out.n += {expr} }} else {{ world.out.n -= {expr} }}"),
+        4 => {
+            format!("var seq = [{expr}, 1]; alias item = seq[0]; item += 1; world.out.n += seq[0]")
+        }
+        5 => format!("var seq = [{expr}]; alias item = seq[0]; seq = [2]; world.out.n = item"),
+        6 => {
+            decl =
+                "task later(value:i32) { defer { world.out.n += value }; yield; world.out.n += 1 }"
+                    .into();
+            format!("start later({expr})")
+        }
+        7 => {
+            decl = "event Pulse { value:i32 }\nsystem recv in p after step { for msg in events(Pulse) { world.out.n += msg.value } }".into();
+            format!("emit Pulse {{ value:{expr} }}")
+        }
+        8 => {
+            decl = "fn adjust(value:i32) -> i32 { #amount (value + 1) }".into();
+            for (name, advice) in [
+                ("alpha", "around(value) { next(value) + 2 }"),
+                ("beta", "replace(value) { value * 3 }"),
+            ] {
+                modules.push(file(
+                    name,
+                    format!(
+                        "module {name} : sim\nuse sample.*\npatch change on adjust {{ {advice} }}"
+                    ),
+                    true,
+                ));
+            }
+            if random.pick(2) == 0 {
+                modules.reverse();
+            }
+            format!("world.out.n = adjust({expr})")
+        }
+        9 => {
+            decl = "fn fail<T>(item:T) -> i32 { let zero = 0; 1 / zero }".into();
+            format!("world.out.n += {expr}; world.out.n = fail(world.out.n)")
+        }
+        10 => format!(
+            "var table:Map<i32,i32> = Map(); table[1] = {expr}; alias item = table[1]; item += 2; world.out.n += table[1]"
+        ),
+        11 => {
+            decl = "enum Mood { Awake }\nfn mood() -> Mood { Mood.Awake }\nfn score(m:Mood) -> i32 { match m { Mood.Awake => 1 } }\nfn adjust(value:i32) -> i32 { let raw = score(mood()); raw + value }".into();
+            modules.push(file("addon", "module addon : sim\nuse sample.*\nextend Mood { Busy else Mood.Awake }\npatch active on mood { replace() { Mood.Busy } }\npatch busy on score at match Mood { case Mood.Busy { 3 } }\npatch inside on adjust at init raw { map(result) { result + host.value } }".into(), true));
+            format!("world.out.n += adjust({expr})")
+        }
+        _ => unreachable!(),
+    };
+    modules.insert(0, file("sample", format!("module sample : sim\nphase p\nresource out {{ n:{ty}, stamp:i32 }}\n{decl}\nsystem step in p {{\nworld.out.stamp = {seed}\n{body}\n}}"), false));
+    modules
+}
+
+fn observe(files: &[SourceFile], dir: &Path, frames: u64) -> Value {
+    let code = match build(files) {
+        Ok(built) => built.code,
+        Err(errors) => return json!({"reject":errors}),
+    };
+    let mut session = Session::new(code, &[]).unwrap();
+    let mut reference = Vec::new();
+    for _ in 0..frames {
+        let ok = session.step(vec![]);
+        reference.push(serde_json::from_str::<Value>(&session.snapshot()).unwrap());
+        if !ok {
+            break;
+        }
+    }
+    let pipeline = (|| -> Result<_, String> {
+        emit::write(files, dir)?;
+        let artifacts = files
+            .iter()
+            .map(|source| {
+                let name = source.text.split_whitespace().nth(1).unwrap();
+                core::decode(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap())
+            })
+            .collect::<Result<_, _>>()?;
+        let script: Script = serde_json::from_value(json!({"frames":frames})).unwrap();
+        let mut loaded = load_modules(
+            artifacts,
+            files.iter().filter(|file| !file.is_mod).count(),
+            &script,
+        )?;
+        let mut snapshots = Vec::new();
+        loaded.run(&script, |frame| snapshots.push(frame))?;
+        Ok(snapshots)
+    })();
+    match pipeline {
+        Ok(actual) => json!({"reference":reference,"pipeline":actual}),
+        Err(error) => json!({"reference":reference,"error":error}),
+    }
+}
+
+fn fault(value: &Value) -> Value {
+    if value.is_null() {
+        return Value::Null;
+    }
+    let site = value.get("semanticSite").expect("故障缺少语义位点");
+    json!([
+        &value.as_object().unwrap()["kind"],
+        &value.as_object().unwrap()["frame"],
+        &value.as_object().unwrap()["segment"],
+        site
+    ])
+}
+fn normalized(mut value: Value) -> Value {
+    for frame in value.as_array_mut().unwrap() {
+        frame["fault"] = fault(&frame.as_object().unwrap()["fault"]);
+        frame["viewErrors"] = json!(
+            frame["viewErrors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(fault)
+                .collect::<Vec<_>>()
+        );
+    }
+    value
+}
+fn decimal(value: &serde_json::Number) -> (String, i64) {
+    let text = value.to_string();
+    let (mantissa, exponent) = text
+        .split_once(['e', 'E'])
+        .map_or((text.as_str(), 0), |(digits, power)| {
+            (digits, power.parse::<i64>().unwrap())
+        });
+    let scale = mantissa
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len() as i64);
+    let digits = mantissa.trim_start_matches('-').replace('.', "");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return ("0".into(), 0);
+    }
+    let trimmed = digits.trim_end_matches('0');
+    (
+        format!(
+            "{}{trimmed}",
+            if mantissa.starts_with('-') { "-" } else { "" }
+        ),
+        exponent - scale + (digits.len() - trimmed.len()) as i64,
+    )
+}
+fn same(left: &Value, right: &Value) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => decimal(left) == decimal(right),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same(left, right))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, value)| right.get(key).is_some_and(|other| same(value, other)))
+        }
+        _ => false,
+    }
+}
+fn classify(result: &Value) -> String {
+    if result.get("reject").is_some() {
+        return "reject".into();
+    }
+    if let Some(error) = result.get("error") {
+        return format!("load:{error}");
+    }
+    let left = normalized(result["reference"].clone());
+    let right = normalized(result["pipeline"].clone());
+    if same(&left, &right) {
+        return "equal".into();
+    }
+    for (before, after) in left
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(right.as_array().unwrap())
+    {
+        if !same(before, after) {
+            let keys = before
+                .as_object()
+                .unwrap()
+                .keys()
+                .chain(after.as_object().unwrap().keys())
+                .filter(|key| match (before.get(key), after.get(key)) {
+                    (Some(left), Some(right)) => !same(left, right),
+                    _ => true,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            return format!("diff:{keys:?}");
+        }
+    }
+    "diff:帧数".into()
+}
+fn main() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let dir = Path::new(&args[0]);
+    fs::create_dir_all(dir).unwrap();
+    if args[1] == "replay" {
+        let files: Vec<_> = args[2..]
+            .iter()
+            .enumerate()
+            .map(|(index, path)| SourceFile {
+                path: path.clone(),
+                text: fs::read_to_string(path).unwrap(),
+                is_mod: index != 0,
+            })
+            .collect();
+        println!("{}", observe(&files, dir, 3));
+        return;
+    }
+    let start: u64 = args[1].parse().unwrap();
+    let end = args[2].parse().unwrap();
+    let mut counts = BTreeMap::new();
+    let mut hashes = env::var_os("FAUX_ARCH_HASH")
+        .map(|path| std::io::BufWriter::new(fs::File::create(path).unwrap()));
+    let mut core = env::var_os("FAUX_CORE_BATCH").map(|path| {
+        let mut child = Command::new(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        fs::write(
+            dir.join("script.json"),
+            r#"{"frames":3,"inputs":[],"budget":10000000,"fuel":5000000,"depth":1024}"#,
+        )
+        .unwrap();
+        (child, input, output)
+    });
+    for seed in start..end {
+        let files = generate(seed);
+        let mut result = observe(&files, dir, 3);
+        if let Some(output) = hashes.as_mut() {
+            let mut row = vec![seed.to_string()];
+            for engine in ["reference", "pipeline"] {
+                let frames = normalized(result.as_object().unwrap()[engine].clone());
+                let bytes = serde_json::to_vec(&frames).unwrap();
+                row.push(format!("{:x}", Sha256::digest(bytes)));
+            }
+            writeln!(output, "{}", row.join(" ")).unwrap();
+        }
+        let mut key = classify(&result);
+        if let Some((_, input, output)) = &mut core
+            && result.get("pipeline").is_some()
+        {
+            let paths = std::iter::once(dir.join("script.json")).chain(
+                files
+                    .iter()
+                    .map(|source| dir.join(&source.path).with_extension("json")),
+            );
+            writeln!(
+                input,
+                "{}",
+                paths
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            )
+            .unwrap();
+            input.flush().unwrap();
+            let mut frames = Vec::new();
+            let mut error = None;
+            loop {
+                let mut line = String::new();
+                assert_ne!(output.read_line(&mut line).unwrap(), 0, "Lean 提前退出");
+                if line.trim_end() == "END" {
+                    break;
+                }
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                if let Some(message) = frame.get("error") {
+                    error = Some(message.clone());
+                } else {
+                    frames.push(frame);
+                }
+            }
+            if let Some(message) = error {
+                key = format!("{key}|lean:{message}");
+                result["leanError"] = message;
+            } else {
+                let actual = normalized(json!(frames));
+                let reference = same(&normalized(result["reference"].clone()), &actual);
+                let pipeline = same(&normalized(result["pipeline"].clone()), &actual);
+                if !reference || !pipeline {
+                    key = format!("{key}|lean:{reference}/{pipeline}");
+                    result["lean"] = json!(frames);
+                }
+            }
+        }
+        let count = counts.entry(format!("{}:{key}", seed % 12)).or_insert(0u64);
+        if *count == 0 && (key != "equal" || end - start == 1) {
+            println!(
+                "{}",
+                json!({"seed":seed,"class":key,"sources":files.iter().map(|source| [&source.path,&source.text]).collect::<Vec<_>>(),"outputs":result})
+            );
+        }
+        *count += 1;
+    }
+    if let Some((mut child, input, _)) = core {
+        drop(input);
+        assert!(child.wait().unwrap().success(), "Lean 批处理失败");
+    }
+    if let Some(output) = hashes.as_mut() {
+        output.flush().unwrap();
+    }
+    println!("{}", json!({"start":start,"end":end,"counts":counts}));
+}

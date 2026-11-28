@@ -1,0 +1,117 @@
+{
+  "valid": [
+    "tidegarden.commands::harvest",
+    "tidegarden.commands::occupied",
+    "tidegarden.commands::plant",
+    "tidegarden.commands::refund",
+    "tidegarden.commands::remove",
+    "tidegarden.commands::request_save",
+    "tidegarden.commands::run_commands",
+    "tidegarden.commands::write_save",
+    "tidegarden.currents::advance_tide",
+    "tidegarden.currents::drift",
+    "tidegarden.currents::inlet",
+    "tidegarden.currents::random_nutrient",
+    "tidegarden.currents::swell",
+    "tidegarden.data::storm_strength",
+    "tidegarden.model::cell_of",
+    "tidegarden.model::center_of",
+    "tidegarden.model::deposit",
+    "tidegarden.model::distance",
+    "tidegarden.model::in_bounds",
+    "tidegarden.model::index_of",
+    "tidegarden.model::roll",
+    "tidegarden.model::withdraw",
+    "tidegarden.production::absorb",
+    "tidegarden.production::balance",
+    "tidegarden.production::catch_chance",
+    "tidegarden.production::has_inputs",
+    "tidegarden.production::refine",
+    "tidegarden.production::share",
+    "tidegarden.rays::act",
+    "tidegarden.rays::approach",
+    "tidegarden.rays::chase",
+    "tidegarden.rays::choose_mood",
+    "tidegarden.rays::nearest_mote",
+    "tidegarden.rays::wander",
+    "tidegarden.weather::batter",
+    "tidegarden.weather::damage",
+    "tidegarden.weather::mend",
+    "tidegarden.weather::shelter_at",
+    "tidegarden.weather::storm_cycle"
+  ],
+  "rejected": {
+    "tidegarden.rays::release_ray": "未支持执行形：tidegarden.rays::swim [\\\"tidegarden.rays::swim\\\",\\\"23\\\",[]]:0 Yield",
+    "tidegarden.rays::swim": "未支持执行形：tidegarden.rays::swim [\\\"tidegarden.rays::swim\\\",\\\"23\\\",[]]:0 Yield",
+    "tidegarden.setup::new_game": "未支持执行形：tidegarden.rays::swim [\\\"tidegarden.rays::swim\\\",\\\"23\\\",[]]:0 Yield"
+  },
+  "images": {
+    "sealed": {
+      "selected": [],
+      "text": 79572,
+      "file": 100784
+    },
+    "whole": {
+      "selected": [],
+      "text": 88808,
+      "file": 172008
+    },
+    "prefix1": {
+      "selected": [
+        "nearest_mote"
+      ],
+      "text": 92496,
+      "file": 172240
+    },
+    "prefix2": {
+      "selected": [
+        "nearest_mote",
+        "shelter_at"
+      ],
+      "text": 96020,
+      "file": 172464
+    },
+    "prefix3": {
+      "selected": [
+        "nearest_mote",
+        "shelter_at",
+        "harvest"
+      ],
+      "text": 101868,
+      "file": 172784
+    },
+    "prefix4": {
+      "selected": [
+        "nearest_mote",
+        "shelter_at",
+        "harvest",
+        "drift"
+      ],
+      "text": 108936,
+      "file": 206144
+    },
+    "prefix5": {
+      "selected": [
+        "nearest_mote",
+        "shelter_at",
+        "harvest",
+        "drift",
+        "absorb"
+      ],
+      "text": 116832,
+      "file": 206528
+    },
+    "path": {
+      "selected": [
+        "nearest_mote",
+        "shelter_at",
+        "harvest",
+        "drift",
+        "absorb",
+        "advance_tide"
+      ],
+      "text": 126176,
+      "file": 223496
+    }
+  }
+}

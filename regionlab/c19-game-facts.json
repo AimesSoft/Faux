@@ -1,0 +1,22 @@
+{
+  "drift": [
+    1,
+    1,
+    "%v71",
+    [
+      91
+    ]
+  ],
+  "advance_tide": null,
+  "absorb": null,
+  "shelter_at": null,
+  "nearest_mote": null,
+  "harvest": [
+    1,
+    4,
+    "%v42",
+    [
+      58
+    ]
+  ]
+}

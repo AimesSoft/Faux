@@ -164,6 +164,17 @@ fn check(seed: u64) -> Result<(bool, usize, bool), String> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("live-diff") {
+        args.next();
+        let start: u64 = args.next().expect("需要起始种子").parse().expect("种子应为整数");
+        let count: u64 = args.next().expect("需要样本数").parse().expect("样本数应为整数");
+        let mut frames = 0;
+        for seed in start..start + count {
+            frames += live::differential(seed).unwrap_or_else(|error| panic!("种子 {seed}：{error}"));
+        }
+        println!("{count} 个程序，{frames} 帧一致");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("syntax") {
         use std::io::Read;
         args.next();

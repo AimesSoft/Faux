@@ -1,0 +1,18 @@
+{
+  "revision": "cdf18ed5b685b6d18cc4cd0fb77eb0224d9b8806",
+  "framesPerProgram": 3,
+  "stopOnFault": true,
+  "arm64TypedHalfOpen": [0, 200001],
+  "x86AdditionalTypedHalfOpen": [200001, 200121],
+  "conformanceNumericMutations": {"submitted": 45, "compared": 42, "missingStdCoreAbs": 3},
+  "sourcePairs": {
+    "compiler:pipeline": {"submitted": 200163, "equal": 200163},
+    "compiler:fauxcore": {"submitted": 200043, "equal": 183377, "loadDisagreements": 16666},
+    "pipeline:fauxcore": {"submitted": 200043, "equal": 183377, "loadDisagreements": 16666}
+  },
+  "numericVectorsOnly": {"compilerMachine:nativeLLVM": {"compared": 21272, "equal": 21272}},
+  "vmBuild": "E0004",
+  "formalFrontSourcesInRevision": false,
+  "distinctSourceFindings": ["001"],
+  "arm64ProfilerSamples": 2320
+}
