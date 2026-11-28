@@ -14,6 +14,8 @@ pub mod types;
 pub mod vm;
 pub mod walk;
 mod number;
+#[path = "../../exec/src/exact.rs"]
+mod exact;
 mod effects;
 
 /// 一个源文件：路径，内容，是不是模组的。

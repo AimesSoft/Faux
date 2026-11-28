@@ -36,10 +36,89 @@ fn backend_publication_reports_only_verified_changes() {
     assert_eq!(loaded.changes.len(), count);
     loaded.publish_backend(plan.clone(), &Names::new(), &handlers, &Default::default(), &versions, "first").unwrap();
     assert_eq!(loaded.changes.len(), count+2);
+    let mut stale = versions.clone();
+    stale.get_mut("signed").unwrap().direct_edges.push((key.clone(), "old".into()));
+    assert!(loaded.publish_backend(plan.clone(), &Names::new(), &handlers, &Default::default(), &stale, "rejected").is_err());
+    let (published, facts) = loaded.published_backend().unwrap();
+    assert_eq!(published.session, plan.session);
+    assert_eq!(facts.values()[&Fact::Direct(key.clone())], "signed");
+    assert_eq!(facts.values()[&handler], "shell");
+    assert_eq!(loaded.changes.len(), count+2);
     plan.entries[0].1 = Binding::CheckedCode("$idle".into());
     loaded.publish_backend(plan, &Names::new(), &handlers, &Default::default(), &versions, "second").unwrap();
     assert_eq!(loaded.changes.len(), count+3);
     assert_eq!(loaded.changes.last().unwrap().key, Fact::Direct(key));
+}
+
+#[test]
+fn backend_publication_rejects_stale_abi_premise() {
+    use faux_exec::abi::{
+        AbiShape, Binding, EntryKey, EntryKind, Fact, Meter, Names, Premise, SessionPlan, Version,
+    };
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let mut loaded = load(vec![empty("host", "1")], &script).unwrap();
+    let entry = EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: faux_exec::abi::Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Root,
+    };
+    let plan = SessionPlan {
+        session: loaded.program.config.session.clone(),
+        entries: vec![(entry.clone(), Binding::Signed("signed".into()))],
+    };
+    let layout = "host::Item";
+    let fact = Fact::Abi(layout.into());
+    let mut shapes = Names::from([(
+        layout.into(),
+        AbiShape {
+            merged_layout: layout.into(),
+            target_layout: "inline".into(),
+            size_bytes: 8,
+            alignment_bytes: 8,
+            fields: Names::new(),
+            copy_plan: "copy".into(),
+            drop_plan: "drop".into(),
+            compare_plan: "compare".into(),
+            hash_plan: "hash".into(),
+            save_plan: "save".into(),
+        },
+    )]);
+    let expected = serde_json::to_string(&shapes[layout]).unwrap();
+    let versions = Names::from([(
+        "signed".into(),
+        Version {
+            symbol: "signed".into(),
+            entry,
+            requires: vec![Premise { key: fact.clone(), expected: expected.clone() }],
+            direct_edges: vec![],
+        },
+    )]);
+    let handlers = Names::new();
+    let semantic = Default::default();
+    loaded
+        .publish_backend(plan.clone(), &shapes, &handlers, &semantic, &versions, "首次装载")
+        .unwrap();
+    let published = serde_json::to_value(loaded.backend_plan().unwrap()).unwrap();
+    let change_count = loaded.changes.len();
+
+    shapes.get_mut(layout).unwrap().save_plan = "save_extended".into();
+    let error = loaded
+        .publish_backend(plan.clone(), &shapes, &handlers, &semantic, &versions, "改变布局")
+        .unwrap_err();
+    assert!(error.contains("缺事实：Abi"), "{error}");
+    assert_eq!(loaded.changes.len(), change_count);
+    let (current, facts) = loaded.published_backend().unwrap();
+    assert_eq!(serde_json::to_value(current).unwrap(), published);
+    assert_eq!(facts.values()[&fact], expected);
+
+    let forged = [(fact, expected)].into_iter().collect();
+    let error = loaded
+        .publish_backend(plan, &shapes, &handlers, &forged, &versions, "伪造布局事实")
+        .unwrap_err();
+    assert!(error.contains("后端事实只能取自冻结的布局"), "{error}");
+    assert_eq!(loaded.changes.len(), change_count);
 }
 
 #[test]
@@ -66,7 +145,14 @@ fn next_transfers_owned_slots_but_not_replacements() {
     use faux::core::{Mode, Op, Ty};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../formal/samples/around");
     let read = |file: &str| faux::core::decode(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
-    let mut host = read("base.json");
+    let temp = std::env::temp_dir().join(format!("c22b-own-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    faux::emit::write(&[faux::SourceFile {
+        path: "base.fx".into(), is_mod: false,
+        text: "module base : sim\nphase p\nresource out { n: i32 }\nfn id(x:i32) -> i32 { x }\nsystem tick in p { world.out.n = id(3) }".into(),
+    }], &temp).unwrap();
+    let mut host = faux::core::decode(&std::fs::read_to_string(temp.join("base.json")).unwrap()).unwrap();
+    std::fs::remove_dir_all(temp).unwrap();
     for decl in &mut host.decls {
         for param in &mut decl.api.params { param.mode = Mode::Own; }
         if let Some(body) = &mut decl.body { for node in &mut body.nodes {
@@ -74,6 +160,7 @@ fn next_transfers_owned_slots_but_not_replacements() {
         } }
     }
     let mut module = read("mod.json");
+    module.base = host.base.clone();
     module.imports[0].api.params[0].mode = Mode::Own;
     module.patches[0].api.params[0].mode = Mode::Own;
     let body = module.patches[0].body.as_mut().unwrap();
@@ -153,7 +240,52 @@ fn next_transfers_owned_slots_but_not_replacements() {
     second.edges.clear();
     let err = link(vec![host.clone(), twice], None).err().unwrap();
     assert!(err.contains("重复移交"), "{err}");
-    link(vec![host, module], None).unwrap();
+    let make_layer = |name: &str, transfer: usize, read_after: bool| {
+        let mut patch = module.patches[0].clone();
+        patch.id.name = name.into();
+        let body = patch.body.as_mut().unwrap();
+        if transfer == 0 {
+            let next = body.nodes.iter_mut().find(|node| node.key == "5").unwrap();
+            next.op = Op::Next { replace: vec![] };
+            next.edges.clear();
+        } else if transfer == 1 {
+            let source = body.nodes.iter_mut().find(|node| node.key == "position").unwrap();
+            source.op = Op::LocalPos { slot: "x".into() };
+        }
+        if !read_after {
+            let root = body.nodes.iter_mut().find(|node| node.key == "6").unwrap();
+            root.op = Op::Block;
+            root.edges.truncate(1);
+        }
+        patch
+    };
+    for outer in 0..3 { for inner in 0..3 {
+        for outer_read in [false, true] { for inner_read in [false, true] {
+            let mut layers = module.clone();
+            let first = make_layer("outer", outer, outer_read);
+            let mut second = make_layer("inner", inner, inner_read);
+            second.after = vec![first.id.clone()];
+            layers.patches = vec![first, second];
+            let artifacts = vec![host.clone(), layers];
+            let result = link(artifacts.clone(), None);
+            if (outer_read && outer != 2) || (inner_read && inner != 2) {
+                let error = result.err().expect("转交后仍可读取");
+                assert!(error.contains("拥有槽 x 已移交"), "{error}");
+            } else {
+                result.unwrap();
+                let script = serde_json::from_value(json!({"frames":1})).unwrap();
+                let mut loaded = load(artifacts, &script).unwrap();
+                let mut states = vec![];
+                loaded.run(&script, |state| states.push(state)).unwrap();
+                assert_eq!(states.len(), 1);
+                assert!(states[0]["fault"].is_null());
+                let passed = if outer == 2 { 1 } else { 3 };
+                let base = if inner == 2 { 1 } else { passed };
+                let expected = base + if inner_read { passed } else { 0 } + if outer_read { 3 } else { 0 };
+                assert_eq!(states[0]["resources"]["out"]["n"], json!(expected));
+            }
+        }}
+    }}
 }
 
 #[test]
@@ -163,7 +295,7 @@ fn constant_adjustments_check_only_the_merged_result() {
     let mut module = read("mod.json");
     let mut cap = module.patches[0].clone();
     cap.id.name = "cap".into();
-    cap.advice = faux::core::Advice::AtMost { n: 7 };
+    cap.advice = faux::core::Advice::AtMost { n: json!(7) };
     module.patches.push(cap);
     let artifacts = vec![read("base.json"), module];
     let linked = link(artifacts.clone(), None).unwrap();
@@ -171,6 +303,33 @@ fn constant_adjustments_check_only_the_merged_result() {
     let script = serde_json::from_value(json!({"frames":0})).unwrap();
     let loaded = load(artifacts, &script).unwrap();
     assert_eq!(loaded.changes.iter().filter(|change| matches!(change.key, faux_exec::abi::Fact::Constant(_))).count(), 1);
+}
+
+#[test]
+fn float_constant_uses_bits_and_blames_nonfinite_amount() {
+    use faux::core::{Advice, Ty};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../formal/samples/weave-overflow");
+    let read = |file: &str| faux::core::decode(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
+    let mut host = read("base.json");
+    let mut module = read("mod.json");
+    let ty = Ty::Prim { name: "f32".into() };
+    host.decls[0].api.result = ty.clone();
+    host.decls[0].initial.as_mut().unwrap().value = json!({"bits":16777216f32.to_bits()});
+    module.imports[0].api.result = ty.clone();
+    module.patches[0].api.result = ty;
+    module.patches[0].advice = Advice::Add { n: json!({"bits":1f32.to_bits()}) };
+    let mut second = module.patches[0].clone();
+    second.id.name = "second".into();
+    second.advice = Advice::Add { n: json!(1.0) };
+    module.patches.push(second);
+    for _ in 0..2 {
+        let linked = link(vec![host.clone(), module.clone()], None).unwrap();
+        assert_eq!(linked.decls["base::limit"].initial.as_ref().unwrap().value, json!({"bits":16777218f32.to_bits()}));
+        module.patches.reverse();
+    }
+    module.patches[1].advice = Advice::AtMost { n: json!({"bits":f32::NAN.to_bits()}) };
+    let error = link(vec![host, module], None).err().unwrap();
+    assert!(error.contains("调整越界，补丁 mod::second"), "{error}");
 }
 
 #[test]

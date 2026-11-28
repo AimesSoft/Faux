@@ -886,16 +886,14 @@ impl Program {
                     cap,
                 } => {
                     let Ty::Value(layout) = read(src)? else {
-                        return Err("调整需要整数值".into());
+                        return Err("调整需要数值".into());
                     };
-                    require(
-                        matches!(Number::of(&cfg.layouts[layout]), Some(Number::Integer { .. })),
-                        "调整布局不是整数",
-                    )?;
+                    let number = Number::of(&cfg.layouts[layout]).ok_or("调整布局不是数值")?;
                     for coefficient in [delta, scale].into_iter().chain(floor).chain(cap) {
                         require(
-                            coefficient.parse::<num_bigint::BigInt>().is_ok(),
-                            "调整系数不是十进制整数",
+                            if matches!(number, Number::Integer { .. }) { coefficient.parse::<num_bigint::BigInt>().is_ok() }
+                            else { coefficient.parse::<crate::number::Coefficient>().is_ok() },
+                            "调整系数与数值布局不符",
                         )?;
                     }
                     write(dst, value(layout))?

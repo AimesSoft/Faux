@@ -165,6 +165,10 @@ impl Loaded {
         self.backend.as_ref().map(|(plan, _)| plan)
     }
 
+    pub fn published_backend(&self) -> Option<(&SessionPlan, &BackendFacts)> {
+        self.backend.as_ref().map(|(plan, facts)| (plan, facts))
+    }
+
     pub fn publish_backend(&mut self, plan: SessionPlan, shapes: &Names<abi::AbiShape>, handlers: &Names<String>,
         semantic: &BTreeMap<Fact, String>, versions: &Names<abi::Version>, cause: &str) -> Check<()> {
         if self.program.config.session != plan.session { return Err("入口计划不属于已装载会话".into()); }

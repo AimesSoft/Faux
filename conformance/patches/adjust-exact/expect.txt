@@ -1,0 +1,1 @@
+{"frame":1,"fields":{"resources.out.single":true,"resources.out.double":true,"resources.out.fixed":true}}

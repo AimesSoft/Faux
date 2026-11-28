@@ -76,6 +76,8 @@ pub enum Instr {
     Convert(Slot, Slot, Num),
     AdjustInt(Adjust, Slot, Slot, Slot),
     FinishInt(Slot, Slot, Num),
+    AdjustExact(Adjust, Slot, Slot, Slot, Num, Option<crate::exact::Exact>),
+    FinishExact(Slot, Slot, Num),
     Range(Slot, Slot, Slot),
 
     Jump(usize),
@@ -235,6 +237,7 @@ pub enum Value {
     Place(Place),
     Iter(Box<Iter>),
     Wide(Box<num_bigint::BigInt>),
+    Exact(Box<crate::exact::Exact>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

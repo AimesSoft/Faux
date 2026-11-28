@@ -364,10 +364,10 @@ pub enum Advice {
     After,
     Replace,
     Map,
-    Add { n: i128 },
-    Scale { n: i128 },
-    AtLeast { n: i128 },
-    AtMost { n: i128 },
+    Add { n: Value },
+    Scale { n: Value },
+    AtLeast { n: Value },
+    AtMost { n: Value },
     ExtraCase { pattern: Pattern },
 }
 

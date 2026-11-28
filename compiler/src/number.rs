@@ -2,6 +2,15 @@ use crate::code::{Num, Over};
 use crate::types::Ty;
 use num_bigint::BigInt;
 
+pub fn literal_text(expr: &crate::ast::Expr) -> Option<String> {
+    use crate::ast::{ExprKind, UnOp};
+    match &expr.kind {
+        ExprKind::Int(text) | ExprKind::Decimal(text) => Some(text.clone()),
+        ExprKind::Unary { op: UnOp::Neg, operand } => literal_text(operand).map(|text| format!("-{text}")),
+        _ => None,
+    }
+}
+
 pub fn num(ty: &Ty) -> Option<Num> {
     let int = |ty: &Ty, over| match ty {
         Ty::Int { bits, signed } => Some(Num::Int { bits: *bits, signed: *signed, over }),

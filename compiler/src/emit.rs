@@ -1325,6 +1325,14 @@ impl Tree<'_> {
                 {
                     let alias = matches!(stmt.kind, StmtKind::Alias { .. });
                     let child = self.expr(value, alias)?;
+                    let child = if matches!(self.nodes[child].op, Op::Apply { .. }) {
+                        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
+                        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
+                        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), self.nodes[outer].key.clone());
+                        outer
+                    } else {
+                        child
+                    };
                     let local = self.ctx.res.binders[&(self.file, binder.id)];
                     let key = format!("{}@{}", binder.name, stmt.id.0);
                     self.locals.insert(local, key.clone());
@@ -1812,14 +1820,18 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                         id.name = format!("{}@{}", id.name, number + 1)
                     }
                     let (advice, body, count) = if let ast::Advice::Adjust { op, amount } = advice {
-                        let Some(crate::code::Value::Int(n)) = checked.literals.get(&(file, amount.id)) else {
-                            return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line));
+                        let n = match checked.literals.get(&(file, amount.id)) {
+                            Some(crate::code::Value::Int(value)) => json!(value),
+                            Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
+                                crate::number::literal_text(amount).ok_or("调整量不是字面值")?.parse().map_err(|_| "调整量不是十进制数")?
+                            }
+                            _ => return Err(format!("{path}:{}: 调整量尚未发射", source.pos.line)),
                         };
                         let advice = match op {
-                            ast::Adjust::Add => Advice::Add { n: *n },
-                            ast::Adjust::Scale => Advice::Scale { n: *n },
-                            ast::Adjust::AtLeast => Advice::AtLeast { n: *n },
-                            ast::Adjust::AtMost => Advice::AtMost { n: *n },
+                            ast::Adjust::Add => Advice::Add { n },
+                            ast::Adjust::Scale => Advice::Scale { n },
+                            ast::Adjust::AtLeast => Advice::AtLeast { n },
+                            ast::Adjust::AtMost => Advice::AtMost { n },
                         };
                         (advice, None, 1)
                     } else {

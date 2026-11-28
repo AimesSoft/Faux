@@ -666,6 +666,10 @@ impl<'a> Lower<'a> {
                     let exact = value;
                     value = self.slot();
                     self.emit(Instr::FinishInt(value, exact, kind));
+                } else if !adjusts.is_empty() {
+                    let exact = value;
+                    value = self.slot();
+                    self.emit(Instr::FinishExact(value, exact, num(&ty).unwrap()));
                 }
                 self.emit(Instr::Copy(result, value));
                 if boundary {
@@ -780,20 +784,14 @@ impl<'a> Lower<'a> {
             if let Some((test, after)) = after {
                 l.emit(Instr::JumpUnless(test, after));
             }
+            let literal = crate::number::literal_text(amount);
             let amount = l.coerced(amount, ty);
             // 整数的中间结果按精确值算，全部改完再看是否越界。
             let kind = num(ty);
             if matches!(kind, Some(Num::Int { .. })) {
                 l.emit(Instr::AdjustInt(*op, dst, value, amount));
             } else {
-                match op {
-                    Adjust::Add => l.emit(Instr::Bin(BinOp::Add, kind, dst, value, amount)),
-                    Adjust::Scale => l.emit(Instr::Bin(BinOp::Mul, kind, dst, value, amount)),
-                    Adjust::AtLeast | Adjust::AtMost => {
-                        let name = if *op == Adjust::AtLeast { "std.core.max" } else { "std.core.min" };
-                        l.emit(Instr::Extern { name: name.into(), args: vec![value, amount], dst, result: None, unit: false });
-                    }
-                }
+                l.emit(Instr::AdjustExact(*op, dst, value, amount, kind.unwrap(), literal.map(|text| text.parse().unwrap())));
             }
             if let Some((_, after)) = after {
                 l.mark(after);

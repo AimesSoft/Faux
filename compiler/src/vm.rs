@@ -584,6 +584,28 @@ impl Machine {
                     self.set(*dst, result);
                 }
                 Instr::FinishInt(..) => unreachable!(),
+                Instr::AdjustExact(op, dst, src, amount, kind, literal) => {
+                    let value = exact(self.value(*src)?, *kind)?;
+                    let amount = match literal { Some(value) => value.clone(), None => exact(self.value(*amount)?, *kind)? };
+                    let result = match op {
+                        Adjust::Add => value.add(&amount), Adjust::Scale => value.mul(&amount),
+                        Adjust::AtLeast => value.max(amount), Adjust::AtMost => value.min(amount),
+                    };
+                    self.set(*dst, Value::Exact(Box::new(result)));
+                }
+                Instr::FinishExact(dst, src, kind) => {
+                    let value = self.value(*src)?;
+                    let result = match value {
+                        Value::Exact(value) => match kind {
+                            Num::Fix => Value::Fix(value.floor_fixed().ok_or(Trouble::Overflow)?),
+                            Num::F32 => Value::Float(Float(f32::from_bits(value.float_bits(true).ok_or(Trouble::Overflow)? as u32) as f64)),
+                            Num::F64 => Value::Float(Float(f64::from_bits(value.float_bits(false).ok_or(Trouble::Overflow)?))),
+                            _ => unreachable!(),
+                        },
+                        value => value,
+                    };
+                    self.set(*dst, result);
+                }
                 Instr::Range(dst, low, high) => {
                     let range = Value::Range(self.int(*low)?, self.int(*high)?);
                     self.set(*dst, range);
@@ -1001,6 +1023,16 @@ fn fit(value: Option<i128>, wrapped: i128, bits: u8, signed: bool, over: Over) -
     }))
 }
 
+fn exact(value: Value, kind: Num) -> Step_<crate::exact::Exact> {
+    use crate::exact::Exact;
+    match (value, kind) {
+        (Value::Exact(value), _) => Ok(*value),
+        (Value::Fix(raw), Num::Fix) => Ok(Exact::fixed(raw)),
+        (Value::Float(Float(value)), Num::F32) => Exact::float((value as f32).to_bits().into(), true).ok_or(Trouble::Overflow),
+        (Value::Float(Float(value)), Num::F64) => Exact::float(value.to_bits(), false).ok_or(Trouble::Overflow),
+        _ => unreachable!(),
+    }
+}
 fn wide(value: Value) -> BigInt {
     match value {
         Value::Int(value) => value.into(),

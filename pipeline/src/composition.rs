@@ -173,6 +173,10 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
     }
     for patch in &linked.patches {
         interface(&patch.api)?;
+        if matches!(patch.advice, Advice::Add { .. } | Advice::Scale { .. } | Advice::AtLeast { .. } | Advice::AtMost { .. }) {
+            if patch.body.is_some() { return Err("调整通知不能带函数体".into()); }
+            crate::lower::adjustments(&[patch]).map_err(|error| format!("{}：{error}", key(&patch.id)))?;
+        }
         if let Some(body) = &patch.body {
             tree(linked, &body.nodes)?;
             for node in &body.nodes {

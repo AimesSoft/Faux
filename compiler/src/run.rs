@@ -452,7 +452,7 @@ impl Session {
         };
         match value {
             Value::Unit | Value::Optional(_, None) | Value::Place(_) | Value::Iter(_) => out.push_str("null"),
-            Value::Wide(_) => unreachable!(),
+            Value::Wide(_) | Value::Exact(_) => unreachable!(),
             Value::Bool(value) => {
                 let _ = write!(out, "{value}");
             }

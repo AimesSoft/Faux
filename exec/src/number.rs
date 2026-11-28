@@ -56,6 +56,23 @@ impl NumericOp {
 
 const SCALE: i128 = 1 << 32;
 
+use crate::exact::Exact;
+
+#[derive(Clone, Debug)]
+pub struct Coefficient(pub Option<Exact>);
+
+impl std::str::FromStr for Coefficient {
+    type Err = ();
+    fn from_str(text: &str) -> Result<Self, ()> {
+        if text == "overflow" { Ok(Self(None)) } else { Ok(Self(Some(text.parse()?))) }
+    }
+}
+impl std::fmt::Display for Coefficient {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 { Some(value) => value.fmt(fmt), None => fmt.write_str("overflow") }
+    }
+}
+
 impl Number {
     pub fn integer(bits: u8, signed: bool, overflow: Overflow) -> Self {
         Self::Integer {
@@ -78,26 +95,33 @@ impl Number {
     pub fn adjust_integer(
         self,
         value: &Value,
-        delta: &BigInt,
-        scale: &BigInt,
-        floor: Option<BigInt>,
-        cap: Option<BigInt>,
+        delta: &Coefficient,
+        scale: &Coefficient,
+        floor: Option<Coefficient>,
+        cap: Option<Coefficient>,
     ) -> Outcome<Value> {
+        let delta = delta.0.as_ref().ok_or(Fault::Overflow)?;
+        let scale = scale.0.as_ref().ok_or(Fault::Overflow)?;
+        let floor = floor.map(|item| item.0.ok_or(Fault::Overflow)).transpose()?;
+        let cap = cap.map(|item| item.0.ok_or(Fault::Overflow)).transpose()?;
+        let initial = match self {
+            Self::Fix => Exact::fixed(value.as_i64().unwrap()),
+            Self::F32 | Self::F64 => Exact::float(value.as_u64().unwrap(), self == Self::F32).ok_or(Fault::Overflow)?,
+            Self::Integer { .. } => Exact::integer(integer(value).unwrap()),
+        };
+        let mut result = initial.add(delta).mul(scale);
+        if let Some(floor) = floor { result = result.max(floor); }
+        if let Some(cap) = cap { result = result.min(cap); }
         let Self::Integer {
             bits,
             signed,
             overflow,
         } = self
         else {
-            unreachable!("调整布局不是整数");
+            return if self == Self::Fix { Ok(json!(result.floor_fixed().ok_or(Fault::Overflow)?)) }
+                else { Ok(json!(result.float_bits(self == Self::F32).ok_or(Fault::Overflow)?)) };
         };
-        let mut result = (delta + integer(value).unwrap()) * scale;
-        if let Some(floor) = floor {
-            result = result.max(floor);
-        }
-        if let Some(cap) = cap {
-            result = result.min(cap);
-        }
+        let result = result.as_integer().unwrap().clone();
         let (min, max) = bounds(bits, signed);
         match overflow {
             Overflow::Check => fit(result.try_into().ok(), 0, bits, signed, overflow),
@@ -129,12 +153,21 @@ impl Number {
     }
     pub fn from_literal(self, value: &Value) -> Option<Value> {
         match self {
-            Self::Fix => {
-                let scaled = (value.as_f64()? * SCALE as f64).round();
-                ((i64::MIN as f64..-(i64::MIN as f64)).contains(&scaled))
-                    .then(|| json!(scaled as i64))
+            Self::Fix => Some(json!(value.as_number()?.to_string().parse::<Exact>().ok()?.nearest_fixed()?)),
+            Self::F32 | Self::F64 if value.is_object() => {
+                let bits = value.get("bits")?;
+                self.fits(bits).then(|| bits.clone())
             }
-            Self::F32 | Self::F64 => Some(self.float(value.as_f64()?)),
+            Self::F32 | Self::F64 => {
+                let exact = value.as_number()?.to_string().parse::<Exact>().ok()?;
+                let single = self == Self::F32;
+                let bits = exact.float_bits(single).unwrap_or_else(|| {
+                    let negative = exact < Exact::integer(0);
+                    if single { (if negative { f32::NEG_INFINITY } else { f32::INFINITY }).to_bits() as u64 }
+                    else { (if negative { f64::NEG_INFINITY } else { f64::INFINITY }).to_bits() }
+                });
+                Some(json!(bits))
+            }
             _ => self.fits(value).then(|| value.clone()),
         }
     }

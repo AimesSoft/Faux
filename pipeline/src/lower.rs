@@ -5,7 +5,7 @@ use crate::{
 use faux::core as c;
 use faux_exec::number::{Number, NumericOp, Overflow};
 use faux_exec::{abi::*, ir::*};
-use num_bigint::BigInt;
+use faux_exec::{exact::Exact, number::Coefficient};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -909,10 +909,8 @@ impl Builder<'_> {
     fn adjusted(&mut self, id: &str, src: String, patches: &[&c::Patch]) -> Check<String> {
         let (delta, scale, floor, cap) = adjustments(patches)?;
         let kind = self.slot(&src)?;
-        if !matches!(&kind, Ty::Value(layout) if matches!(
-            Number::of(&self.pool.layouts[layout]), Some(Number::Integer { .. })
-        )) {
-            return Err("未支持该布局的精确调整".into());
+        if !matches!(&kind, Ty::Value(layout) if Number::of(&self.pool.layouts[layout]).is_some()) {
+            return Err("调整目标不是数值".into());
         }
         let dst = self.temp(kind);
         self.emit(id, Op::Adjust {
@@ -923,21 +921,36 @@ impl Builder<'_> {
         Ok(dst)
     }
 }
-pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(BigInt, BigInt, Option<i128>, Option<i128>)> {
-        let mut delta = BigInt::from(0);
-        let mut scale = BigInt::from(1);
-        let mut floor = None::<i128>;
-        let mut cap = None::<i128>;
-        for patch in patches {
-            match patch.advice {
-                c::Advice::Add { n } => delta += n,
-                c::Advice::Scale { n } => scale *= n,
-                c::Advice::AtLeast { n } => floor = Some(floor.map_or(n, |old| old.max(n))),
-                c::Advice::AtMost { n } => cap = Some(cap.map_or(n, |old| old.min(n))),
-                _ => return Err("调整组混入顺序层".into()),
+pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(Coefficient, Coefficient, Option<Coefficient>, Option<Coefficient>)> {
+    use c::Advice::*;
+    let mut delta = Exact::integer(0);
+    let mut scale = Exact::integer(1);
+    let (mut floor, mut cap) = (None::<Exact>, None::<Exact>);
+    let mut finite = true;
+    for patch in patches {
+        let (Add { n } | Scale { n } | AtLeast { n } | AtMost { n }) = &patch.advice else { return Err("调整组混入顺序层".into()); };
+        let kind = number(&patch.api.result).ok_or("调整目标不是数值")?;
+        let amount = if let Some(raw) = n.as_number() {
+            let exact: Exact = raw.to_string().parse().map_err(|_| "调整量不是十进制数")?;
+            match kind {
+                Number::F32 | Number::F64 if exact.float_bits(kind == Number::F32).is_none() => None,
+                Number::Integer { .. } if !kind.fits(n) => return Err("调整量不是目标类型的整数".into()),
+                Number::Fix if exact.nearest_fixed().is_none() => return Err("定点调整量越界".into()),
+                _ => Some(exact),
             }
+        } else if matches!(kind, Number::F32 | Number::F64) {
+            let bits = kind.from_literal(n).and_then(|raw| raw.as_u64()).ok_or("浮点调整量位型无效")?;
+            Exact::float(bits, kind == Number::F32)
+        } else { return Err("调整量不是数值".into()); };
+        let Some(amount) = amount else { finite = false; continue; };
+        match patch.advice {
+            Add { .. } => delta = delta.add(&amount), Scale { .. } => scale = scale.mul(&amount),
+            AtLeast { .. } => floor = Some(floor.map_or_else(|| amount.clone(), |old| old.max(amount.clone()))),
+            AtMost { .. } => cap = Some(cap.map_or_else(|| amount.clone(), |old| old.min(amount.clone()))),
+            _ => unreachable!(),
         }
-    Ok((delta, scale, floor, cap))
+    }
+    Ok((Coefficient(finite.then_some(delta)), Coefficient(Some(scale)), floor.map(|x| Coefficient(Some(x))), cap.map(|x| Coefficient(Some(x)))))
 }
 impl Builder<'_> {
     fn expr(&mut self, nodes: &[c::Node], id: &str, env: &Env) -> Check<String> {

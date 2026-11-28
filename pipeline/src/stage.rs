@@ -94,10 +94,8 @@ fn layered(linked: &Linked, decl: &Decl, tables: &Tables, layers: &[&Patch],
     if layers.is_empty() { return original(rows, locals); }
     let Some(index) = layers.iter().position(|patch| patch.body.is_some()) else {
         let (delta, scale, floor, cap) = crate::lower::adjustments(layers)?;
-        let number = crate::lower::number(&layers[0].api.result)
-            .filter(|number| matches!(number, faux_exec::number::Number::Integer { .. }))
-            .ok_or("阶段调整需要整数")?;
-        return number.adjust_integer(&original(rows, locals)?, &delta, &scale, floor.map(Into::into), cap.map(Into::into))
+        let number = crate::lower::number(&layers[0].api.result).ok_or("阶段调整需要数值")?;
+        return adjust_literal(number, &original(rows, locals)?, &delta, &scale, floor, cap)
             .map_err(|fault| format!("阶段调整失败：{fault:?}"));
     };
     let patch = layers[index];
@@ -398,17 +396,26 @@ fn evaluate_node(
         _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
     }
 }
+use faux_exec::number::{Number, Coefficient};
+fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: &Coefficient,
+    floor: Option<Coefficient>, cap: Option<Coefficient>) -> faux_exec::model::Outcome<Value> {
+    let input = number.from_literal(original).ok_or(faux_exec::model::Fault::Overflow)?;
+    let raw = number.adjust_integer(&input, delta, scale, floor, cap)?;
+    Ok(match number {
+        Number::Fix => faux_exec::exact::Exact::fixed_literal(raw.as_i64().unwrap()).parse().unwrap(),
+        Number::F32 | Number::F64 => json!({"bits":raw}),
+        Number::Integer { .. } => raw,
+    })
+}
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
-    use faux_exec::number::Number;
     for decl in linked.decls.values_mut().filter(|decl| decl.kind == Kind::Constant) {
         let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
         if patches.is_empty() { continue; }
-        let number = crate::lower::number(&decl.api.result).filter(|number| matches!(number, Number::Integer { .. }))
-            .ok_or("未支持非整数常量的精确调整")?;
+        let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;
         let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
         let evaluate = |group: &[&Patch]| {
             let (delta, scale, floor, cap) = crate::lower::adjustments(group)?;
-            Ok::<_, String>(number.adjust_integer(&initial.value, &delta, &scale, floor.map(Into::into), cap.map(Into::into)))
+            Ok::<_, String>(adjust_literal(number, &initial.value, &delta, &scale, floor, cap))
         };
         let next = match evaluate(&patches)? {
             Ok(value) => value,

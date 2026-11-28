@@ -1174,7 +1174,7 @@ impl Driver<'_, '_> {
                         floor,
                         cap,
                     } => {
-                        let exact = |text: &String| text.parse::<num_bigint::BigInt>().unwrap();
+                        let exact = |text: &String| text.parse().unwrap();
                         let number =
                             crate::number::Number::of(&cfg.layouts[data(ty(src))]).unwrap();
                         let value = number.adjust_integer(
