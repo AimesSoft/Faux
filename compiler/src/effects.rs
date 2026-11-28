@@ -469,6 +469,11 @@ impl<'src> Analysis<'src> {
                     part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule");
                 } else if let ExprKind::Field { base, name } = &callee.kind {
                     let entity = self.entity(file, base);
+                    if name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
+                        && let Some(location) = self.place(file, base)
+                    {
+                        part.direct.write(location);
+                    }
                     part.direct.world.reads_world |= (entity && name == "has") || (self.world(file, base) && name == "snapshot");
                     part.direct.world.writes_world |= entity && matches!(name.as_str(), "add" | "remove");
                 }

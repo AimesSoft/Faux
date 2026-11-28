@@ -32,6 +32,8 @@ impl Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fault {
     InvalidLocation,
+    OutOfBounds,
+    MissingKey,
     OverlappingInout,
     Overflow,
     DivideZero,
@@ -306,10 +308,15 @@ impl World {
         Ok(cell)
     }
     pub fn project(&mut self, mut parent: Place, step: Projection) -> Outcome<Place> {
+        let missing = match &step {
+            Projection::Index(_) => Fault::OutOfBounds,
+            Projection::Key(_) | Projection::RegistryKey(_) => Fault::MissingKey,
+            _ => Fault::InvalidLocation,
+        };
         let stamp = self
             .resolve(&parent)?
             .child(&step)
-            .ok_or(Fault::InvalidLocation)?
+            .ok_or(missing)?
             .stamp;
         parent.path.push((step, stamp));
         Ok(parent)

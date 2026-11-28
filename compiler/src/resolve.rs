@@ -73,6 +73,7 @@ pub enum Owner {
     Intrinsic(Name),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Selector {
     Decl(SymId),
     InterfaceMethod(SymId, Name),
@@ -98,6 +99,7 @@ pub struct Resolution {
     pub patch_targets: HashMap<(usize, usize), SymId>,
     /// 补丁的选择器里写的那个名字：`at call f` 的 f，`at match E` 的 E。
     pub selectors: HashMap<(usize, usize), Selector>,
+    pub structural_selectors: HashMap<(usize, usize), HashMap<String, Selector>>,
     /// 每个 `extend` 声明扩展的是哪个类型。
     pub extends: HashMap<(usize, usize), SymId>,
     /// 每个引入名字的地方（文件，节点）对应的局部变量。
@@ -129,6 +131,9 @@ pub fn resolve(program: &Program) -> Resolution {
         entries: HashMap::new(),
         imports: vec![],
         locals: 0,
+        structural_sites: program.files.iter().any(|(_, file)| file.decls.iter().any(|decl| {
+            matches!(&decl.kind, DeclKind::Patch(Patch { site: Site::Structure(_) | Site::Position(_), .. }))
+        })),
     };
     r.declare();
     if !r.out.diagnostics.is_empty() { return r.out; }
@@ -148,6 +153,7 @@ struct Resolver<'a> {
     entries: HashMap<SymId, HashSet<Name>>,
     imports: Vec<Imports>,
     locals: u32,
+    structural_sites: bool,
 }
 
 #[derive(Default)]
@@ -776,6 +782,9 @@ impl<'a> Resolver<'a> {
     }
 
     fn block(&mut self, ctx: &mut Ctx, block: &Block) {
+        if self.structural_sites {
+            self.out.visible.insert((ctx.file, block.id), ctx.visible());
+        }
         self.scoped(ctx, |r, ctx| block.stmts.iter().for_each(|stmt| r.stmt(ctx, stmt)));
     }
 
@@ -784,6 +793,8 @@ impl<'a> Resolver<'a> {
             if !ctx.anchors.insert(label.clone()) {
                 self.error(ctx.file, stmt.pos, format!("锚点 `#{label}` 在同一声明中出现了两次"));
             }
+        }
+        if stmt.label.is_some() || self.structural_sites {
             self.out.visible.insert((ctx.file, stmt.id), ctx.visible());
         }
         match &stmt.kind {
@@ -871,6 +882,9 @@ impl<'a> Resolver<'a> {
 
     fn expr(&mut self, ctx: &mut Ctx, expr: &Expr) {
         let key = (ctx.file, expr.id);
+        if self.structural_sites {
+            self.out.visible.insert(key, ctx.visible());
+        }
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::Decimal(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None => {}
             ExprKind::Name(name) => match self.lookup(ctx, name) {
@@ -1024,6 +1038,16 @@ impl<'a> Resolver<'a> {
         methods.iter().any(|method| &method.name[0] == name).then(|| Selector::InterfaceMethod(iface, name.clone()))
     }
 
+    fn named_selector(&self, host: &Ctx, path: &Path, wanted: SymKind) -> Option<Selector> {
+        match self.lookup_path(host, path) {
+            Some(Target::Sym(found) | Target::Method(found)) if self.kind(found) == wanted => {
+                Some(Selector::Decl(found))
+            }
+            _ if wanted == SymKind::Routine => self.interface_selector(host, path),
+            _ => None,
+        }
+    }
+
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         let patchable = [SymKind::Routine, SymKind::Const, SymKind::Patch, SymKind::Generate];
@@ -1038,18 +1062,29 @@ impl<'a> Resolver<'a> {
                     _ => None,
                 };
                 if let Some((path, wanted)) = named {
-                    let selector = match self.lookup_path(&host, path) {
-                        Some(Target::Sym(found) | Target::Method(found)) if self.kind(found) == wanted => {
-                            Some(Selector::Decl(found))
-                        }
-                        _ if wanted == SymKind::Routine => self.interface_selector(&host, path),
-                        _ => None,
-                    };
-                    if let Some(selector) = selector {
+                    if let Some(selector) = self.named_selector(&host, path, wanted) {
                         self.out.selectors.insert((ctx.file, decl), selector);
                     } else {
                         self.error(ctx.file, pos, format!("选择器里找不到 `{}`", path.join(".")));
                     }
+                }
+                if let Site::Structure(steps) = &patch.site {
+                    let mut selectors = HashMap::new();
+                    for step in steps {
+                        let Some((kind, name)) = step.name.split_once(' ') else { continue };
+                        let wanted = match kind {
+                            "call" => SymKind::Routine,
+                            "match" => SymKind::Enum,
+                            _ => continue,
+                        };
+                        let path = name.split('.').map(str::to_owned).collect();
+                        if let Some(selector) = self.named_selector(&host, &path, wanted) {
+                            selectors.insert(step.name.clone(), selector);
+                        } else {
+                            self.error(ctx.file, pos, format!("选择器里找不到 `{name}`"));
+                        }
+                    }
+                    self.out.structural_selectors.insert((ctx.file, decl), selectors);
                 }
             }
             _ => self.error(ctx.file, pos, format!("找不到可以打补丁的 `{}`", patch.target.join("."))),

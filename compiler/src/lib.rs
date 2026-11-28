@@ -14,6 +14,7 @@ pub mod run;
 pub mod types;
 pub mod vm;
 pub mod walk;
+mod selector;
 mod number;
 #[path = "../../exec/src/exact.rs"]
 mod exact;

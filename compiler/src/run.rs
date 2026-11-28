@@ -113,6 +113,8 @@ impl Session {
             Trouble::DivideByZero => "整数除以零".into(),
             Trouble::Overflow => "整数越界".into(),
             Trouble::Missing => "读写的位置不存在".into(),
+            Trouble::OutOfBounds => "数组下标越界".into(),
+            Trouble::MissingKey => "映射的键不存在".into(),
             Trouble::Nothing => "对 `none` 用了 `!`".into(),
             Trouble::Fuel => "模组的代码用完了这一帧的燃料".into(),
             Trouble::Overlap => "同一次调用的两个可写实参指向了同一个位置".into(),
@@ -124,6 +126,7 @@ impl Session {
         let kind = match fault.trouble {
             Trouble::DivideByZero => "DivideZero", Trouble::Overflow => "Overflow",
             Trouble::Missing | Trouble::Nothing => "InvalidLocation", Trouble::Overlap => "Overlap",
+            Trouble::OutOfBounds => "OutOfBounds", Trouble::MissingKey => "MissingKey",
             Trouble::Fuel => "FuelExhausted", Trouble::Abandoned => "Abandoned",
             Trouble::ConstantCycle => "ConstantCycle", Trouble::Todo => "Todo", Trouble::Internal(_) => "Internal",
         };

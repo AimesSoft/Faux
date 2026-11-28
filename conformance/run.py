@@ -29,10 +29,13 @@ RULES = {
     'queue-owned': '入队|任务.*(拥有|位置|inout)', 'build-effects': '常量.*(纯|世界)|阶段.*世界',
     'advice-return': '不能.*return', 'linear': '无法证明 `linear`', 'bool-condition': 'bool', 'missing-order': '先后.*(没有|不存在|找不到)|约束.*(没有|不存在|找不到)|找不到模块',
     'selector-count': '选中.*(多|两|2)|不止一|多处', 'ticket-escape': '票.*(返回|离开|逃逸)',
+    'selector-paths': r'选中 2 处：body > if > then > lit 0；body > if > else > lit 0',
+    'selector-empty': '实际选中 0 处',
     'domain': '域.*(不能|不可|不许|只读|没有)|只读.*世界|不能.*世界|只能在模拟域',
     'argument-only': '实参|参数前', 'extension-default': '默认|初值', 'order-cycle': '成环|循环依赖|先后.*环', 'scope': '找不到名字',
     'decimal-context': '小数.*类型|写出.*类型', 'overflow': '整数越界|溢出',
     'divide-zero': '除以零|除零', 'missing-place': '位置不存在', 'unwrap-none': 'none.*!',
+    'array-bounds': '数组下标越界', 'missing-key': '映射的键不存在',
     'fuel': '用完.*燃料|燃料耗尽', 'abandoned': '外壳放弃',
 }
 

@@ -15,8 +15,10 @@ use std::rc::Rc;
 pub enum Trouble {
     DivideByZero,
     Overflow,
-    /// 读写的位置不存在：实体没了、组件摘了、下标越界、键不在。
+    /// 原位置不再有效。
     Missing,
+    OutOfBounds,
+    MissingKey,
     /// 对 `none` 用了 `!`。
     Nothing,
     /// 用完了这一帧的燃料。
@@ -254,6 +256,11 @@ impl Machine {
         }
         .ok_or(Trouble::Missing)?;
         for step in &place.path {
+            let missing = match (step, at) {
+                (Step::Index(_, era, None), Value::Array(current, _)) if era.0 == current.0 => Trouble::OutOfBounds,
+                (Step::Key(_, table, None), Value::Map(current, _)) if table.0 == current.0 => Trouble::MissingKey,
+                _ => Trouble::Missing,
+            };
             at = match (step, at) {
                 (Step::Field(index), Value::Record(_, items) | Value::Variant(_, _, items) | Value::Tuple(items)) => {
                     items.get(*index as usize)
@@ -267,7 +274,7 @@ impl Machine {
                 (Step::Inner(tag), Value::Optional(now, Some(inner))) if tag.0 == now.0 => Some(&**inner),
                 _ => None,
             }
-            .ok_or(Trouble::Missing)?;
+            .ok_or(missing)?;
         }
         Ok(at)
     }
@@ -484,10 +491,22 @@ impl Machine {
                         _ => return Err(Trouble::Internal("这里应当是表".into())),
                     }
                 }
+                Instr::InsertKey(dst, table, key, src) => {
+                    let (key, value) = (self.value(*key)?, self.value(*src)?);
+                    let place = self.place(*table)?.clone();
+                    let fresh = Tag(self.state.world.tags + 1);
+                    let Value::Map(_, map) = self.find_mut(&place.root, &place.path)? else { unreachable!() };
+                    let inserted = if let std::collections::btree_map::Entry::Vacant(entry) = map.entry(key) {
+                        entry.insert((fresh, value));
+                        self.state.world.tags = fresh.0;
+                        true
+                    } else { false };
+                    self.set(*dst, Value::Bool(inserted));
+                }
                 Instr::TryLoad(dst, src) => {
                     let value = match self.find(self.place(*src)?) {
                         Ok(value) => Some(Box::new(value.clone())),
-                        Err(Trouble::Missing) => None,
+                        Err(Trouble::Missing | Trouble::OutOfBounds | Trouble::MissingKey) => None,
                         Err(other) => return Err(other),
                     };
                     self.set(*dst, Value::Optional(Tag::default(), value));

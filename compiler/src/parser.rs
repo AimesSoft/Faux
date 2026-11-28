@@ -531,8 +531,15 @@ impl Parser {
         if whole {
             return self.fail("`at expr` 后面应当是 `#名`");
         }
-        if self.eat("call") {
-            let callee = self.path()?;
+        if self.eat("@") {
+            let line = self.selector_number()?;
+            self.expect(":")?;
+            return Ok(Site::Position(Pos { line, col: self.selector_number()? }));
+        }
+        let first = self.selector_step()?;
+        if let Some(callee) = first.name.strip_prefix("call ")
+            && first.nth.is_none() && !self.is(">")
+        {
             let nth = if self.eat("[") {
                 let Tok::Int(n) = self.bump() else { return self.fail("这里应当是第几次调用") };
                 self.expect("]")?;
@@ -540,14 +547,67 @@ impl Parser {
             } else {
                 None
             };
-            Ok(Site::Call { callee, nth })
-        } else if self.eat("match") {
-            Ok(Site::Match { scrutinee: self.path()? })
-        } else if self.eat("init") {
-            Ok(Site::Init { local: self.name()? })
-        } else {
-            self.fail("不认识的选择器")
+            return Ok(Site::Call { callee: callee.split('.').map(str::to_owned).collect(), nth });
         }
+        if first.nth.is_none() && !self.is(">") {
+            if let Some(name) = first.name.strip_prefix("match ") {
+                return Ok(Site::Match { scrutinee: name.split('.').map(str::to_owned).collect() });
+            }
+            if let Some(local) = first.name.strip_prefix("init ") {
+                return Ok(Site::Init { local: local.into() });
+            }
+        }
+        let mut steps = vec![first];
+        while self.eat(">") {
+            steps.push(self.selector_step()?);
+        }
+        if steps.last().unwrap().name == ".." {
+            return self.fail("选择器不能以 `..` 结尾");
+        }
+        Ok(Site::Structure(steps))
+    }
+
+    fn selector_number(&mut self) -> Parse<u32> {
+        let Tok::Int(number) = self.bump() else { return self.fail("选择器这里应当是正整数") };
+        match number.parse() {
+            Ok(value) if value > 0 => Ok(value),
+            _ => self.fail("选择器这里应当是正整数"),
+        }
+    }
+
+    fn selector_step(&mut self) -> Parse<SelectorStep> {
+        if self.eat("..") {
+            return Ok(SelectorStep { name: "..".into(), nth: None });
+        }
+        let kind = self.name()?;
+        let detail = match kind.as_str() {
+            "call" | "match" => self.path()?.join("."),
+            "let" | "field" | "init" | "name" => self.name()?,
+            "arg" => self.selector_number()?.to_string(),
+            "binary" => {
+                let Some((text, _)) = LEVELS.iter().flat_map(|ops| ops.iter()).find(|(text, _)| self.is(text))
+                else { return self.fail("这里应当是二元运算符") };
+                self.bump();
+                (*text).into()
+            }
+            "lit" => {
+                let sign = if self.eat("-") { "-" } else { "" };
+                match self.bump() {
+                    Tok::Int(value) | Tok::Decimal(value) => format!("{sign}{value}"),
+                    Tok::Str(value) if sign.is_empty() => format!("{value:?}"),
+                    Tok::Ident(value) if sign.is_empty() && matches!(value.as_str(), "true" | "false" | "none") => value,
+                    _ => return self.fail("这里应当是字面值"),
+                }
+            }
+            "if" | "then" | "else" | "cond" | "loop" | "body" | "return" | "fn" | "block"
+            | "array" | "tuple" | "record" | "update" | "index" | "unary" | "try" | "force"
+            | "assign" | "alias" | "guard" | "with" | "break" | "continue" | "yield" | "defer"
+            | "emit" | "start" | "define" | "default" => String::new(),
+            _ => return self.fail(format!("不认识的选择器步骤 `{kind}`")),
+        };
+        let name = if detail.is_empty() { kind } else { format!("{kind} {detail}") };
+        let nth = if self.eat("#") { Some(self.selector_number()?) } else { None };
+        Ok(SelectorStep { name, nth })
     }
 
     fn advice(&mut self) -> Parse<Advice> {
@@ -635,6 +695,7 @@ impl Parser {
     // ---- 语句 ----
 
     fn block(&mut self) -> Parse<Block> {
+        let pos = self.pos();
         self.expect("{")?;
         self.with_records(true, |p| {
             let mut stmts = vec![];
@@ -643,7 +704,7 @@ impl Parser {
                 stmts.push(p.stmt()?);
                 p.end_of_statement()?;
             }
-            Ok(Block { stmts })
+            Ok(Block { id: p.id(), pos, stmts })
         })
     }
 

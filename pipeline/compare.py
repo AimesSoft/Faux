@@ -39,6 +39,7 @@ def uses_new_core(value):
     if isinstance(value, dict):
         return (value.get('kind') in ('interface', 'impl')
                 or 'constParam' in value
+                or value.get('op') == 'insertKey'
                 or isinstance(value.get('const'), dict) and 'ty' in value['const'] and 'v' in value['const']
                 or any(isinstance(param, dict) for param in value.get('generics', []))
                 or any(map(uses_new_core, value.values())))
@@ -82,7 +83,7 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     if engine == 'Lean' and rule in recursion_rules:
         return 'Lean 未支持', '未接入实例化环检查'
     if engine == 'Lean' and any(uses_new_core(json.loads(path.read_text())) for path in tmp.glob('*.json')):
-        return 'Lean 未支持', '接口、约束或类型层面的常量需要新版核心形'
+        return 'Lean 未支持', '制品使用了 Lean 尚未实现的新版核心形'
     controls = case / 'control.json'
     inputs = [[] for _ in range(options.frames)]
     for item in options.input:

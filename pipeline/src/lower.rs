@@ -13,11 +13,11 @@ pub(crate) type FallbackUse = (String, String, String, String);
 
 pub fn layout(ty: &c::Ty) -> Check<String> {
     if let Some((kind, key, item)) = map_parts(ty) {
-        if kind == "map" && matches!(key,c::Ty::Prim{name} if name=="i32") {
-            return Ok(format!("map<{}>", layout(item)?));
+        if matches!(key,c::Ty::Prim{name} if name=="i32") {
+            return Ok(format!("{kind}<{}>", layout(item)?));
         }
-        if kind == "map" && registry_type(key).is_some() {
-            return Ok(format!("map<{},{}>", layout(key)?, layout(item)?));
+        if registry_type(key).is_some() {
+            return Ok(format!("{kind}<{},{}>", layout(key)?, layout(item)?));
         }
     }
     if let Some(items) = tuple_items(ty) {
@@ -662,7 +662,8 @@ pub fn transform(
                     .collect::<Check<_>>()?,
             ))
         }
-        c::Ty::App { arg, .. } if layout(ty)?.starts_with("map<") => {
+        c::Ty::App { arg, .. } if map_parts(ty).is_some() => {
+            layout(ty)?;
             if dump {
                 let mut pairs = vec![];
                 for (key, val) in value.as_object().ok_or("表布局错误")? {
@@ -1583,7 +1584,7 @@ impl Builder<'_> {
                     Op::Case(dst.clone(), parent, "some".into())
                 } else {
                     let index = self.expr(nodes, get(1)?, env)?;
-                    if layout(&node(nodes, get(0)?)?.ty)?.starts_with("map<") {
+                    if map_parts(&node(nodes, get(0)?)?.ty).is_some() {
                         Op::Key(dst.clone(), parent, index)
                     } else {
                         Op::Index(dst.clone(), parent, index)
@@ -1648,6 +1649,29 @@ impl Builder<'_> {
                 let value = self.expr(nodes, get(2)?, env)?;
                 self.emit(id, Op::Put(place, index, value));
                 self.unit(id)
+            }
+            C::InsertKey => {
+                let table_node = node(nodes, get(0)?)?;
+                let (_, _, item) = map_parts(&table_node.ty).ok_or("插入键需要映射")?;
+                let item = add_layout(item, &mut self.pool.layouts)?;
+                let table = self.expr(nodes, &table_node.key, env)?;
+                let index = self.expr(nodes, get(1)?, env)?;
+                let value = self.expr(nodes, get(2)?, env)?;
+                let optional = format!("optional<{item}>");
+                self.pool.layouts.entry(optional.clone()).or_insert_with(|| {
+                    Layout::Sum(Names::from([("some".into(), item), ("none".into(), "unit".into())]))
+                });
+                let probe = format!("{id}$insertKey");
+                let found = self.temp(Ty::Value(optional));
+                self.emit(&probe, Op::ProbeIndex(found.clone(), table.clone(), index.clone()));
+                let present = self.temp(Ty::Value("bool".into()));
+                self.emit(&probe, Op::IsCase(present.clone(), found, "some".into()));
+                self.choose(&probe, present, Ty::Value("bool".into()),
+                    |builder| builder.literal(&probe, "bool", json!(false)),
+                    |builder| {
+                        builder.emit(id, Op::Put(table, index, value));
+                        builder.literal(&probe, "bool", json!(true))
+                    })
             }
             C::Construct { form, .. } if form == "none" => {
                 self.literal(id, &ty?, json!({"none":{}}))
@@ -2225,7 +2249,7 @@ impl Builder<'_> {
                 self.emit(id, Op::Read(dst.clone(), place));
                 Ok(dst)
             }
-            C::Construct { form, .. } if form == "map" => {
+            C::Construct { form, .. } if matches!(form.as_str(), "map" | "orderedmap") => {
                 let ty = add_layout(&n.ty, &mut self.pool.layouts)?;
                 if !kids.is_empty() {
                     return Err("未支持有实参的表构造".into());

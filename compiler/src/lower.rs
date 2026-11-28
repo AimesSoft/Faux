@@ -815,6 +815,24 @@ impl<'a> Lower<'a> {
     // ---- 语句 ----
 
     fn block(&mut self, block: &'a Block) -> Slot {
+        self.block_node(block, None)
+    }
+
+    fn block_node(&mut self, block: &'a Block, want: Option<&Ty>) -> Slot {
+        if let Some(target) = self.anchor_host(block.id) {
+            let previous = std::mem::replace(&mut self.f.key, format!("b{}", block.id.0));
+            let value = self.node(target, Some(block.id), false, vec![], None, &mut |lower, _| lower.plain_block(block, want));
+            self.f.key = previous;
+            value
+        } else {
+            self.plain_block(block, want)
+        }
+    }
+
+    fn plain_block(&mut self, block: &'a Block, want: Option<&Ty>) -> Slot {
+        if let Some(want) = want {
+            return self.plain_block_as(block, want);
+        }
         let defers = self.f.defers.len();
         let mut last = None;
         for stmt in &block.stmts {
@@ -827,6 +845,10 @@ impl<'a> Lower<'a> {
 
     /// 块的值要用在需要 `want` 的地方。
     fn block_as(&mut self, block: &'a Block, want: &Ty) -> Slot {
+        self.block_node(block, Some(want))
+    }
+
+    fn plain_block_as(&mut self, block: &'a Block, want: &Ty) -> Slot {
         let Some((last, rest)) = block.stmts.split_last() else { return self.constant(Value::Unit) };
         let defers = self.f.defers.len();
         for stmt in rest {
@@ -856,7 +878,16 @@ impl<'a> Lower<'a> {
     }
 
     fn stmt_node(&mut self, stmt: &'a Stmt) -> Option<Slot> {
-        if stmt.label.is_some() && let Some(target) = self.anchor_host(stmt.id) {
+        if let Some(target) = self.anchor_host(stmt.id) {
+            if let StmtKind::Defer(body) = &stmt.kind {
+                let registered = self.constant(Value::Bool(false));
+                self.defer(body, Some(registered));
+                self.node(target, Some(stmt.id), false, vec![], None, &mut |lower, _| {
+                    lower.emit(Instr::Const(registered, Value::Bool(true)));
+                    lower.constant(Value::Unit)
+                });
+                return None;
+            }
             self.node(target, Some(stmt.id), false, vec![], None, &mut |lower, _| {
                 lower.plain_stmt(stmt);
                 lower.constant(Value::Unit)
@@ -981,17 +1012,7 @@ impl<'a> Lower<'a> {
                 self.leave(depth);
                 self.emit(Instr::Jump(to));
             }
-            StmtKind::Defer(body) => {
-                let (enter, done) = (self.label(), self.label());
-                self.emit(Instr::Jump(done));
-                self.mark(enter);
-                self.f.depth += 1;
-                self.block(body);
-                self.f.depth -= 1;
-                self.emit(Instr::Back);
-                self.mark(done);
-                self.f.defers.push(enter);
-            }
+            StmtKind::Defer(body) => self.defer(body, None),
             StmtKind::Yield { .. } => self.emit(Instr::Yield),
             StmtKind::Emit(event) => {
                 let event = self.expr(event);
@@ -1012,6 +1033,22 @@ impl<'a> Lower<'a> {
         if self.f.depth != depth {
             self.emit(Instr::Unwind(depth));
         }
+    }
+
+    fn defer(&mut self, body: &'a Block, registered: Option<Slot>) {
+        let (enter, back, done) = (self.label(), self.label(), self.label());
+        self.emit(Instr::Jump(done));
+        self.mark(enter);
+        self.f.depth += 1;
+        if let Some(registered) = registered {
+            self.emit(Instr::JumpUnless(registered, back));
+        }
+        self.block(body);
+        self.f.depth -= 1;
+        self.mark(back);
+        self.emit(Instr::Back);
+        self.mark(done);
+        self.f.defers.push(enter);
     }
 
     fn run_defers(&mut self, from: usize) {
@@ -1761,6 +1798,13 @@ impl<'a> Lower<'a> {
     fn method(&mut self, call: &'a Expr, base: &'a Expr, name: &Name, args: &'a [Arg]) -> Slot {
         if name == "clone" && matches!(self.ty(base), Ty::Array(_) | Ty::Map(..) | Ty::OrderedMap(..) | Ty::Set(_)) { return self.expr(base); }
         let dst = self.slot();
+        if name == "insert" && let Ty::Map(key_ty, item_ty) | Ty::OrderedMap(key_ty, item_ty) = self.ty(base) {
+            let table = self.raw_place(base);
+            let key = self.coerced(&args[0].value, &key_ty);
+            let item = self.coerced(&args[1].value, &item_ty);
+            self.emit(Instr::InsertKey(dst, table, key, item));
+            return dst;
+        }
         if matches!(&base.kind, ExprKind::Name(world) if world == "world") && name == "snapshot" {
             self.emit(Instr::Snapshot(dst));
             return dst;

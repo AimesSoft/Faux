@@ -200,6 +200,14 @@ pub enum Site {
     Match { scrutinee: Path },
     /// 局部变量的初值表达式。
     Init { local: Name },
+    Structure(Vec<SelectorStep>),
+    Position(Pos),
+}
+
+#[derive(Debug)]
+pub struct SelectorStep {
+    pub name: String,
+    pub nth: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -224,6 +232,8 @@ pub enum Adjust {
 
 #[derive(Debug)]
 pub struct Block {
+    pub id: NodeId,
+    pub pos: Pos,
     pub stmts: Vec<Stmt>,
 }
 

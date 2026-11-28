@@ -392,7 +392,7 @@ fn evaluate_node(
             }
             Ok(result)
         }
-        (Op::Block, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
+        (Op::Block | Op::Mark { .. }, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
         _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
     }
 }

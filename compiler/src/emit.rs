@@ -340,7 +340,7 @@ impl Context<'_> {
             DeclKind::Generate { body, .. } => {
                 decl.kind = Kind::Generator;
                 let mut tree = self.tree(file, unit());
-                let root = tree.block(&body.stmts, source.pos, &unit())?;
+                let root = tree.source_block(body, &unit())?;
                 decl.body = Some(Body {
                     root: tree.nodes[root].key.clone(),
                     nodes: tree.nodes,
@@ -386,7 +386,7 @@ impl Context<'_> {
                 decl.default_nodes = std::mem::take(&mut tree.nodes);
                 tree.offset = decl.default_nodes.len();
                 if let Some(body) = &routine.body {
-                    let root = tree.block(&body.stmts, source.pos, &decl.api.result)?;
+                    let root = tree.source_block(body, &decl.api.result)?;
                     decl.body = Some(Body {
                         root: tree.nodes[root].key.clone(),
                         nodes: tree.nodes,
@@ -538,7 +538,7 @@ impl Tree<'_> {
         let pattern = self.pattern(pat)?;
         let mut slots = vec![];
         self.row_slots(pat, &mut slots);
-        let row = self.block(&body.stmts, pos, &unit())?;
+        let row = self.source_block(body, &unit())?;
         let end = self.val(Op::Brk { depth: 0 }, unit(), pos, &[]);
         let advance = self.val(Op::AdvanceRow { pattern, slots }, unit(), pos, &[read, row, end]);
         let looping = self.val(Op::Loop, unit(), pos, &[advance]);
@@ -562,7 +562,7 @@ impl Tree<'_> {
             let variable = self.variable(pat)?;
             let value = variable.as_ref().map(|_| self.local(&cursor, pos, false));
             let inc = self.increment(&cursor, pos);
-            let run = self.block(&body.stmts, pos, &unit())?;
+            let run = self.source_block(body, &unit())?;
             let run = self.val(Op::Block, unit(), pos, &[inc, run]);
             let run = if let Some((slot, value)) = variable.zip(value) {
                 self.scope(slot, value, run, pos, false)
@@ -653,7 +653,7 @@ impl Tree<'_> {
                     slots.push((slot, value, index != 0));
                 }
             }
-            let mut run = self.block(&body.stmts, pos, &unit())?;
+            let mut run = self.source_block(body, &unit())?;
             for (slot, value, alias) in slots.into_iter().rev() {
                 run = self.scope(slot, value, run, pos, alias);
             }
@@ -694,7 +694,7 @@ impl Tree<'_> {
             let row = self.slot("row", ty, Mode::Val);
             let var = self.variable(pat)?;
             let inc = self.increment(&cursor, pos);
-            let run = self.block(&body.stmts, pos, &unit())?;
+            let run = self.source_block(body, &unit())?;
             let run = if let Some(slot) = var {
                 let value = self.inside(&row, element, pos);
                 self.scope(slot, value, run, pos, false)
@@ -1053,6 +1053,17 @@ impl Tree<'_> {
                 self.val(Op::Branch, prim("bool"), pos, &[test, yes, no])
             }
             Define(define) => self.register_value(define)?,
+            Call { callee, args, .. } if matches!(&callee.kind, Field { base, name } if name == "insert"
+                && matches!(ctx.checked.types.get(&(self.file, base.id)), Some(Type::Map(..) | Type::OrderedMap(..)))) => {
+                let Field { base, .. } = &callee.kind else { unreachable!() };
+                let (Type::Map(key, item) | Type::OrderedMap(key, item)) = &ctx.checked.types[&(self.file, base.id)] else { unreachable!() };
+                let table = self.expr(base, true)?;
+                let key_value = self.expr(&args[0].value, false)?;
+                let key_value = self.lift(key_value, &ctx.ty(key), args[0].value.pos);
+                let item_value = self.expr(&args[1].value, false)?;
+                let item_value = self.lift(item_value, &ctx.ty(item), args[1].value.pos);
+                self.val(Op::InsertKey, prim("bool"), pos, &[table, key_value, item_value])
+            }
             Call { callee, .. } if matches!(&callee.kind, Field { name, .. } if name == "clone") && !ctx.checked.calls.contains_key(&key) => {
                 let Field { base, .. } = &callee.kind else { unreachable!() };
                 let value = self.expr(base, false)?;
@@ -1218,7 +1229,7 @@ impl Tree<'_> {
                 }
                 self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
             }
-            Block(body) => return self.block(&body.stmts, pos, &ty.unwrap()),
+            Block(body) => return self.source_block(body, &ty.unwrap()),
             Call { callee, args, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
                 let Field { base, name } = &callee.kind else { unreachable!() };
                 let entity = self.expr(base, false)?;
@@ -1256,13 +1267,13 @@ impl Tree<'_> {
                 if ty != unit() && let Some(other) = otherwise && then.stmts.last().is_some_and(|stmt| {
                     matches!(stmt.kind, StmtKind::Break | StmtKind::Continue | StmtKind::Return(_))
                 }) {
-                    let exit = self.block(&then.stmts, pos, &unit())?;
+                    let exit = self.source_block(then, &unit())?;
                     let pass = self.empty(pos);
                     let guard = self.val(Op::Branch, unit(), pos, &[test, exit, pass]);
                     let value = self.expr(other, false)?;
                     self.val(Op::Block, ty, pos, &[guard, value])
                 } else {
-                let yes = self.block(&then.stmts, pos, &ty)?;
+                let yes = self.source_block(then, &ty)?;
                 let no = if let Some(other) = otherwise {
                     self.expr(other, false)?
                 } else {
@@ -1285,7 +1296,7 @@ impl Tree<'_> {
                     return Err("条件模式不是可选值".into());
                 }
                 let slot = self.variable(pattern)?;
-                let yes = self.block(&then.stmts, pos, &ty)?;
+                let yes = self.source_block(then, &ty)?;
                 let yes = if let Some(slot) = slot {
                     let value = self.inside(&subject, *arg.clone(), pos);
                     self.scope(slot, value, yes, pos, false)
@@ -1304,7 +1315,7 @@ impl Tree<'_> {
             If { conds, then, otherwise } => {
                 let ty = ty.unwrap();
                 let (checks, mut children) = self.checks(conds)?;
-                children.push(self.block(&then.stmts, pos, &ty)?);
+                children.push(self.source_block(then, &ty)?);
                 children.push(if let Some(expr) = otherwise { self.expr(expr, false)? } else { self.empty(pos) });
                 self.val(Op::Conditions { checks }, ty, pos, &children)
             }
@@ -1327,6 +1338,14 @@ impl Tree<'_> {
                 .insert((self.file, expr.id, whole), self.nodes[index].key.clone());
         }
         Ok(index)
+    }
+
+    fn source_block(&mut self, block: &ast::Block, result: &Ty) -> Result<usize, String> {
+        let root = self.block(&block.stmts, block.pos, result)?;
+        let key = format!("b{}", block.id.0);
+        self.nodes[root].key = key.clone();
+        self.ctx.keys.borrow_mut().insert((self.file, block.id, true), key);
+        Ok(root)
     }
 
     fn block(&mut self, stmts: &[ast::Stmt], pos: Pos, result: &Ty) -> Result<usize, String> {
@@ -1471,7 +1490,7 @@ impl Tree<'_> {
                     &[],
                 ),
                 StmtKind::Loop(body) => {
-                    let body = self.block(&body.stmts, pos, &unit())?;
+                    let body = self.source_block(body, &unit())?;
                     self.val(Op::Loop, unit(), pos, &[body])
                 }
                 StmtKind::For { pattern, iter, body } => {
@@ -1491,7 +1510,7 @@ impl Tree<'_> {
                     };
                     let test = self.expr(test, false)?;
                     let yes = self.empty(pos);
-                    let no = self.block(&otherwise.stmts, pos, &unit())?;
+                    let no = self.source_block(otherwise, &unit())?;
                     self.val(Op::Branch, unit(), pos, &[test, yes, no])
                 }
                 StmtKind::Guard { conds, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { .. }]) => {
@@ -1506,7 +1525,7 @@ impl Tree<'_> {
                     let yes = self.block(&stmts[offset + 1..], pos, result)?;
                     let value = self.inside(&subject, slot.ty.clone(), pos);
                     let yes = self.scope(slot, value, yes, pos, false);
-                    let no = self.block(&otherwise.stmts, pos, result)?;
+                    let no = self.source_block(otherwise, result)?;
                     let read = self.local(&subject, pos, false);
                     let branch = self.optional_branch(read, no, yes, result.clone(), pos);
                     children.push(self.scope(subject, init, branch, pos, false));
@@ -1519,7 +1538,7 @@ impl Tree<'_> {
                 StmtKind::Guard { conds, otherwise } => {
                     let (checks, mut branches) = self.checks(conds)?;
                     branches.push(self.block(&stmts[offset + 1..], pos, result)?);
-                    branches.push(self.block(&otherwise.stmts, pos, result)?);
+                    branches.push(self.source_block(otherwise, result)?);
                     children.push(self.val(Op::Conditions { checks }, result.clone(), pos, &branches));
                     break;
                 }
@@ -1528,15 +1547,29 @@ impl Tree<'_> {
                     let local = self.ctx.res.binders[&(self.file, binder.id)];
                     let slot = self.slot("own", self.nodes[init].ty.clone(), Mode::Own);
                     self.locals.insert(local, slot.key.clone());
-                    let body = self.block(&body.stmts, pos, &unit())?;
+                    let body = self.source_block(body, &unit())?;
                     let cleanup = self.empty(pos);
                     let scope = self.val(Op::WithScope { on_exit: vec![Exit::Normal, Exit::Returned, Exit::Broken, Exit::Continued] }, unit(), pos, &[body, cleanup]);
                     self.scope(slot, init, scope, pos, false)
                 }
                 StmtKind::Defer(body) => {
+                    let flag = self.slot("defer", prim("bool"), Mode::Inout);
+                    let initial = self.val(Op::Lit { v: json!(false) }, prim("bool"), pos, &[]);
+                    let dest = self.local(&flag, pos, true);
+                    let enabled = self.val(Op::Lit { v: json!(true) }, prim("bool"), pos, &[]);
+                    let store = self.val(Op::Store, unit(), pos, &[dest, enabled]);
+                    let key = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
+                    let register = self.val(Op::Mark { label: key.clone() }, unit(), pos, &[store]);
+                    self.nodes[register].key = key.clone();
+                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), key);
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
-                    let cleanup = self.block(&body.stmts, pos, &unit())?;
-                    children.push(self.val(Op::DeferScope { on_exit: vec![Exit::Normal, Exit::Returned, Exit::Broken, Exit::Continued] }, result.clone(), pos, &[tail, cleanup]));
+                    let tail = self.val(Op::Block, result.clone(), pos, &[register, tail]);
+                    let cleanup = self.source_block(body, &unit())?;
+                    let test = self.local(&flag, pos, false);
+                    let skip = self.empty(pos);
+                    let cleanup = self.val(Op::Branch, unit(), pos, &[test, cleanup, skip]);
+                    let scope = self.val(Op::DeferScope { on_exit: vec![Exit::Normal, Exit::Returned, Exit::Broken, Exit::Continued] }, result.clone(), pos, &[tail, cleanup]);
+                    children.push(self.scope(flag, initial, scope, pos, false));
                     break;
                 }
                 _ => return Err(format!("{}:{} 的语句尚未实现核心形发射", pos.line, pos.col)),
@@ -1544,10 +1577,14 @@ impl Tree<'_> {
             if matches!(stmt.kind, StmtKind::Assign { op: None, .. } | StmtKind::Loop(_)) {
                 self.nodes[index].key = format!("s{}", stmt.id.0);
             }
-            children.push(if let Some(label) = &stmt.label {
-                let mark = self.val(Op::Mark { label: label.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
-                self.nodes[mark].key = label.clone();
-                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), label.clone());
+            let anchor = stmt.label.clone().or_else(|| {
+                (!matches!(stmt.kind, StmtKind::Expr(_) | StmtKind::Let { .. } | StmtKind::Alias { .. } | StmtKind::Defer(_)))
+                    .then(|| format!("s{}$stmt", stmt.id.0))
+            });
+            children.push(if let Some(anchor) = anchor {
+                let mark = self.val(Op::Mark { label: anchor.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
+                self.nodes[mark].key = anchor.clone();
+                self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
                 mark
             } else {
                 index
@@ -2024,7 +2061,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                                 }
                             }
                         });
-                        let root = tree.block(&block.stmts, source.pos, &tree.result.clone())?;
+                        let root = tree.source_block(block, &tree.result.clone())?;
                         let count = match advice {
                             Advice::Around | Advice::Replace => {
                                 tree.nodes.iter().filter(|node| matches!(node.op, Op::Next { .. })).count() as u64

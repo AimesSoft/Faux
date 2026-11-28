@@ -723,7 +723,9 @@ impl<'a> Checker<'a> {
             }
         }
         self.shared.truncate(scope);
-        if diverged { Ty::Never } else { last }
+        let result = if diverged { Ty::Never } else { last };
+        self.types.insert((self.file, block.id), result.clone());
+        result
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Ty {
@@ -1624,6 +1626,20 @@ impl<'a> Checker<'a> {
             return base_ty;
         }
         let concrete = self.resolve(&base_ty);
+        if name == "insert" && let Ty::Map(key, item) | Ty::OrderedMap(key, item) = &concrete {
+            if access != Access::Write {
+                self.error(pos, "映射位置不可写，不能插入");
+            }
+            self.check_shared_write(base);
+            if args.len() != 2 || args.iter().any(|arg| arg.label.is_some()) {
+                return self.bad(pos, "映射的 `insert` 要求两个不带标签的实参").0;
+            }
+            for (arg, ty) in args.iter().zip([key, item]) {
+                self.check(&arg.value, ty);
+                self.require_independent(&arg.value);
+            }
+            return Ty::Bool;
+        }
         let owner = match &concrete {
             Ty::Entity => return self.entity_method(name, args, pos),
             Ty::Array(_) | Ty::FixedArray(..) => Some(Owner::Intrinsic("Array".into())),
@@ -2114,7 +2130,8 @@ impl<'a> Checker<'a> {
                 self.settle(from);
             }
             let named = self.res.selectors.get(&(self.file, index));
-            let Some(interface) = self.interface(target, &patch.site, named, decl.pos) else { continue };
+            let structural = self.res.structural_selectors.get(&(self.file, index));
+            let Some(interface) = self.interface(target, &patch.site, named, structural, decl.pos) else { continue };
             let patch_sym = self.res.decl_syms[&(self.file, index)];
             self.bindings.push(Binding {
                 patch: patch_sym,
@@ -2152,7 +2169,7 @@ impl<'a> Checker<'a> {
     }
 
     /// 找到选择器选中的节点，读出它的接口。
-    fn interface(&mut self, target: SymId, site: &Site, named: Option<&Selector>, pos: Pos) -> Option<Interface> {
+    fn interface(&mut self, target: SymId, site: &Site, named: Option<&Selector>, structural: Option<&HashMap<String, Selector>>, pos: Pos) -> Option<Interface> {
         let symbol = &self.res.symbols[target.0];
         let host = symbol.file;
         let program = self.program;
@@ -2251,16 +2268,88 @@ impl<'a> Checker<'a> {
             Site::Call { nth, .. } => *nth,
             _ => None,
         };
-        let (expr, at, whole) = match nth {
-            Some(n) if n >= 1 && n as usize <= found => hits.swap_remove(n as usize - 1),
-            Some(n) => {
-                self.error(pos, format!("要第 {n} 处，但只有 {found} 处"));
+        let enum_id = |subject: &Expr| match self.types.get(&(host, subject.id)).map(|ty| self.resolve(ty)) {
+            Some(Ty::Enum(id)) => Some(id),
+            _ => None,
+        };
+        let tree = || {
+            let mut nodes = crate::selector::tree(decl, &|subject| {
+                enum_id(subject).map_or_else(|| "_".into(), |id| res.symbols[id.0].name.clone())
+            });
+            crate::selector::identify(&mut nodes, &|expr| match &expr.kind {
+                ExprKind::Call { .. } => self.calls.get(&(host, expr.id)).map(|plan| match &plan.method {
+                    Some((owner, method, _)) => Selector::InterfaceMethod(*owner, method.clone()),
+                    None => Selector::Decl(plan.target),
+                }),
+                ExprKind::Match { scrutinee, .. } => enum_id(scrutinee).map(Selector::Decl),
+                _ => None,
+            });
+            nodes
+        };
+        let (expr, at, whole) = if matches!(site, Site::Structure(_) | Site::Position(_)) {
+            let tree = tree();
+            let empty = HashMap::new();
+            let mut candidates = crate::selector::select(&tree, site, structural.unwrap_or(&empty));
+            if matches!(site, Site::Position(_)) {
+                candidates.retain(|(node, _)| node.stmt.is_some() || node.block.is_some()
+                    || node.expr.is_some_and(|expr| self.types.contains_key(&(host, expr.id))));
+            }
+            if candidates.len() != 1 {
+                let paths = candidates.iter().map(|(_, path)| path.as_str()).collect::<Vec<_>>().join("；");
+                let summary = format!("选择器应当恰好选中一处，实际选中 {} 处", candidates.len());
+                self.error(pos, if paths.is_empty() { summary } else { format!("{summary}：{paths}") });
                 return None;
             }
-            None if found == 1 => hits.pop().unwrap(),
-            None => {
-                self.error(pos, format!("选择器应当恰好选中一处，实际选中 {found} 处"));
+            let (node, path) = &candidates[0];
+            if let Some(block) = node.block {
+                let Some(ty) = self.types.get(&(host, block.id)).map(|ty| self.resolve(ty)) else {
+                    self.error(pos, format!("路径 `{path}` 没有可织入的块"));
+                    return None;
+                };
+                return Some(Interface {
+                    node: Some(block.id),
+                    whole: true,
+                    slots: res.visible[&(host, block.id)].clone(),
+                    result: if ty == Ty::Never { Ty::Unit } else { ty.clone() },
+                    statement: ty == Ty::Never,
+                    ..base
+                });
+            }
+            if let Some(stmt) = node.stmt {
+                if matches!(stmt.kind, StmtKind::Let { .. } | StmtKind::Alias { .. }) {
+                    self.error(pos, format!("路径 `{path}` 的语句引入作用域，目前只能给其子节点打补丁"));
+                    return None;
+                }
+                return Some(Interface {
+                    node: Some(stmt.id),
+                    whole: true,
+                    slots: res.visible[&(host, stmt.id)].clone(),
+                    statement: true,
+                    ..base
+                });
+            }
+            let Some(expr) = node.expr else {
+                self.error(pos, format!("路径 `{path}` 不是可打补丁的值节点，请继续选择其子节点"));
                 return None;
+            };
+            if !self.types.contains_key(&(host, expr.id)) {
+                self.error(pos, format!("路径 `{path}` 没有可织入的值"));
+                return None;
+            }
+            (expr, expr.id, node.name.starts_with("init "))
+        } else {
+            match nth {
+                Some(n) if n >= 1 && n as usize <= found => hits.swap_remove(n as usize - 1),
+                None if found == 1 => hits.pop().unwrap(),
+                _ => {
+                    let paths = crate::selector::paths(&tree(), &hits.iter().map(|(expr, _, _)| expr.id).collect::<Vec<_>>());
+                    let summary = match nth {
+                        Some(n) => format!("要第 {n} 处，但只有 {found} 处"),
+                        None => format!("选择器应当恰好选中一处，实际选中 {found} 处"),
+                    };
+                    self.error(pos, if paths.is_empty() { summary } else { format!("{summary}：{paths}") });
+                    return None;
+                }
             }
         };
 

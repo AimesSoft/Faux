@@ -452,7 +452,7 @@ fn old_container_positions_do_not_revive() {
 fn direct_map_assignment_inserts_but_alias_assignment_does_not() {
     let mut session = program(fixture!("map"), &[]);
     assert!(!session.step(vec![]));
-    assert_eq!(session.fault().unwrap().message, "读写的位置不存在");
+    assert_eq!(session.fault().unwrap().kind, "MissingKey");
     let direct = fixture!("map").replace("alias old = world.out.xs[3]; old = 9", "world.out.xs[3] = 9");
     let mut session = program(&direct, &[]);
     step(&mut session);

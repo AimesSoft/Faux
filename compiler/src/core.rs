@@ -249,6 +249,7 @@ pub enum Op {
     Load,
     Store,
     Insert,
+    InsertKey,
     Construct { form: String, names: Vec<String> },
     Binary { name: String },
     Convert,

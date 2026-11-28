@@ -54,6 +54,7 @@ pub enum Instr {
     Store(Slot, Slot),
     /// `表[键] = 值`：键不在就插入。只有直接写出来的下标赋值是这个；经别名写的不是。
     Put(Slot, Slot, Slot),
+    InsertKey(Slot, Slot, Slot, Slot),
     /// 位置不存在时得到 `none`。
     TryLoad(Slot, Slot),
     Require(Slot),

@@ -593,7 +593,7 @@ impl Driver<'_, '_> {
                     val(id)
                         .as_i64()
                         .and_then(|index| i32::try_from(index).ok())
-                        .ok_or(Fault::InvalidLocation)
+                        .ok_or(Fault::OutOfBounds)
                 };
                 let registry_key = |id: &Id| val(id).as_str().unwrap().to_owned();
                 let is_registry_map =
@@ -903,7 +903,7 @@ impl Driver<'_, '_> {
                         };
                         match result {
                             Ok(position) => write = Some((dst, Operand::Place(position))),
-                            Err(Fault::InvalidLocation) => next = Some(end.parse().unwrap()),
+                            Err(Fault::InvalidLocation | Fault::OutOfBounds | Fault::MissingKey) => next = Some(end.parse().unwrap()),
                             Err(fault) => return Err(fault),
                         }
                     }
@@ -1101,7 +1101,7 @@ impl Driver<'_, '_> {
                             .and_then(|position| state.world.read(&position))
                         {
                             Ok(value) => json!({"some":value}),
-                            Err(Fault::InvalidLocation) => json!({"none":{}}),
+                            Err(Fault::InvalidLocation | Fault::OutOfBounds | Fault::MissingKey) => json!({"none":{}}),
                             Err(fault) => return Err(fault),
                         };
                         write = Some((dst, Operand::Data(value)));

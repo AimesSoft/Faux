@@ -460,7 +460,7 @@ impl Linked {
                             fx.suspend = true;
                             yields.entry(id.clone()).or_insert_with(|| node.key.clone());
                         }
-                        Op::Store | Op::Insert => fx.write |= !local_edit(node),
+                        Op::Store | Op::Insert | Op::InsertKey => fx.write |= !local_edit(node),
                         Op::Spawn
                         | Op::Destroy
                         | Op::Install { .. }
