@@ -55,6 +55,7 @@ pub struct BoxCmd {
     pub tex_top: i32,
     pub tex_side: i32,
     pub tex_bottom: i32,
+    pub face_mask: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +90,7 @@ pub struct FrameCommands {
     pub boxes: Vec<BoxCmd>,
     pub rects_2d: Vec<Rect2DCmd>,
     pub post_shader: Option<PostShaderCmd>,
+    pub cursor_locked: Option<bool>,
 }
 
 impl Default for FrameCommands {
@@ -101,6 +103,7 @@ impl Default for FrameCommands {
             boxes: Vec::new(),
             rects_2d: Vec::new(),
             post_shader: None,
+            cursor_locked: None,
         }
     }
 }
@@ -179,7 +182,22 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     tex_top: as_i32(tt),
                     tex_side: as_i32(ts),
                     tex_bottom: as_i32(tb),
+                    face_mask: 0x3F,
                 });
+            }
+            ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb, mask]) => {
+                cmd.boxes.push(BoxCmd {
+                    pos: [as_f32(x), as_f32(y), as_f32(z)],
+                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    color: as_color(color),
+                    tex_top: as_i32(tt),
+                    tex_side: as_i32(ts),
+                    tex_bottom: as_i32(tb),
+                    face_mask: (as_i32(mask) & 0x3F) as u8,
+                });
+            }
+            ("wgpu.gfx.set_cursor_locked", [Value::Bool(locked)]) => {
+                cmd.cursor_locked = Some(*locked);
             }
             ("wgpu.gfx.draw_rect_2d", [x, y, w, h, color, tex]) => {
                 cmd.rects_2d.push(Rect2DCmd {
@@ -262,9 +280,11 @@ system draw_scene in render {
     camera(0.0, 2.0, 5.0, 0.0, 0.0)
     light(0.5, 1.0, 0.3)
     draw_box(f32(world.state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
+    draw_box(1.0, 2.0, 3.0, 1.0, 1.0, 1.0, Color.rgba(0.2, 0.5, 0.9, 0.7), face_mask: 1)
 }
 
 system draw_hud in hud {
+    set_cursor_locked(false)
     draw_rect_2d(10.0, 10.0, 100.0, 12.0, Color.rgba(1.0, 1.0, 1.0, 0.8))
     draw_rect_2d(20.0, 30.0, 64.0, 16.0, Color.rgb(1.0, 1.0, 1.0), 3, 0.25, 0.5, 0.75, 1.0)
 }
@@ -313,13 +333,21 @@ system post_fx in hud {
                 "wgpu.gfx.camera",
                 "wgpu.gfx.light",
                 "wgpu.gfx.draw_box",
+                "wgpu.gfx.draw_box",
+                "wgpu.gfx.set_cursor_locked",
                 "wgpu.gfx.draw_rect_2d",
                 "wgpu.gfx.draw_rect_2d",
                 "wgpu.gfx.set_post_shader",
             ]
         );
-        assert_eq!(session.overlay[4].args.len(), 10);
-        let uv_rect = &session.overlay[5];
+        assert_eq!(session.overlay[3].args.len(), 11);
+        assert_eq!(session.value_json(&session.overlay[3].args[10]), "63");
+        assert_eq!(session.overlay[4].args.len(), 11);
+        assert_eq!(session.value_json(&session.overlay[4].args[10]), "1");
+        assert_eq!(session.overlay[5].args.len(), 1);
+        assert_eq!(session.value_json(&session.overlay[5].args[0]), "false");
+        assert_eq!(session.overlay[6].args.len(), 10);
+        let uv_rect = &session.overlay[7];
         assert_eq!(uv_rect.args.len(), 10);
         assert_eq!(session.value_json(&uv_rect.args[5]), "3");
         assert_eq!(session.value_json(&uv_rect.args[6]), "0.25");
@@ -330,6 +358,10 @@ system post_fx in hud {
         for (got, want) in frame.clear_color.iter().zip([0.7, 0.575, 0.6, 1.0]) {
             assert!((got - want).abs() < 1e-5, "{:?}", frame.clear_color);
         }
+        assert_eq!(frame.boxes.len(), 2);
+        assert_eq!(frame.boxes[0].face_mask, 0x3F);
+        assert_eq!(frame.boxes[1].face_mask, 0x01);
+        assert_eq!(frame.cursor_locked, Some(false));
         assert_eq!(frame.rects_2d[0].color, [1.0, 1.0, 1.0, 0.8]);
     }
 
@@ -402,18 +434,48 @@ system post_fx in hud {
                 ],
             },
             Request {
+                name: "wgpu.gfx.draw_box".into(),
+                args: vec![
+                    Value::Float(Float(4.0)),
+                    Value::Float(Float(5.0)),
+                    Value::Float(Float(6.0)),
+                    Value::Float(Float(1.0)),
+                    Value::Float(Float(1.0)),
+                    Value::Float(Float(1.0)),
+                    Value::Tuple(vec![
+                        Value::Float(Float(0.2)),
+                        Value::Float(Float(0.4)),
+                        Value::Float(Float(0.9)),
+                        Value::Float(Float(0.6)),
+                    ]),
+                    Value::Int(1),
+                    Value::Int(2),
+                    Value::Int(3),
+                    Value::Int(0x05 | 0xC0),
+                ],
+            },
+            Request {
+                name: "wgpu.gfx.set_cursor_locked".into(),
+                args: vec![Value::Bool(false)],
+            },
+            Request {
                 name: "wgpu.gfx.set_post_shader".into(),
                 args: vec![Value::Text("warm".into()), Value::Text("// wgsl".into())],
             },
         ];
         let frame = collect_frame(&reqs);
         assert!((frame.clear_color[0] - 0.1).abs() < 1e-5);
-        assert_eq!(frame.boxes.len(), 1);
+        assert_eq!(frame.boxes.len(), 2);
         assert_eq!(frame.boxes[0].pos, [1.0, 2.0, 3.0]);
+        assert_eq!(frame.boxes[0].face_mask, 0x3F);
+        assert_eq!(frame.boxes[1].pos, [4.0, 5.0, 6.0]);
+        assert_eq!(frame.boxes[1].face_mask, 0x05);
+        assert_eq!(frame.cursor_locked, Some(false));
         assert_eq!(frame.rects_2d.len(), 2);
         assert_eq!(frame.rects_2d[0].uv, [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(frame.rects_2d[1].tex, 5);
         assert_eq!(frame.rects_2d[1].uv, [0.125, 0.25, 0.625, 0.75]);
         assert_eq!(frame.post_shader.as_ref().map(|p| p.name.as_str()), Some("warm"));
+        assert_eq!(collect_frame(&[]).cursor_locked, None);
     }
 }

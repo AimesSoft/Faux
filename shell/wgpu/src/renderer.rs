@@ -46,9 +46,17 @@ fn vs_main(v: VertexIn) -> VertexOut {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_tex, base_sampler, in.uv);
     if texel.a < 0.1 { discard; }
-    let ndotl = max(dot(normalize(in.normal), normalize(u.light_dir.xyz)), 0.0);
-    let hemi = mix(0.75, 1.0, in.normal.y * 0.5 + 0.5);
-    let shade = min(1.25, u.ambient.x * hemi + ndotl * u.light_dir.w * 0.72);
+    let n = normalize(in.normal);
+    let l = normalize(u.light_dir.xyz);
+    let axis_shade = select(
+        select(0.82, 0.68, abs(n.x) > 0.5),
+        select(0.54, 1.00, n.y > 0.0),
+        abs(n.y) > 0.5,
+    );
+    let half_lambert = dot(n, l) * 0.5 + 0.5;
+    let dir_factor = mix(0.78, 1.08, half_lambert);
+    let light_gain = clamp(u.ambient.x * 0.50 + u.light_dir.w * 0.68, 0.35, 1.12);
+    let shade = clamp(axis_shade * dir_factor * light_gain, 0.28, 1.04);
     let rgb = texel.rgb * in.color.rgb * shade;
     return vec4<f32>(rgb, texel.a * in.color.a);
 }
@@ -268,7 +276,7 @@ impl GpuRenderer {
             bind_group_layouts: &[&uniform_bgl, &tex_bgl],
             push_constant_ranges: &[],
         });
-        let make_pipeline_3d = |label: &str, depth_write_enabled: bool| {
+        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout_3d),
@@ -299,7 +307,7 @@ impl GpuRenderer {
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: Some(wgpu::Face::Back),
+                    cull_mode,
                     front_face: wgpu::FrontFace::Ccw,
                     ..Default::default()
                 },
@@ -315,8 +323,8 @@ impl GpuRenderer {
                 cache: None,
             })
         };
-        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true);
-        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false);
+        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back));
+        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None);
 
         let mod_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_2d"),
@@ -677,28 +685,32 @@ impl GpuRenderer {
         }
 
         let eye = frame.camera.eye;
-        translucent_boxes.sort_by(|a, b| {
-            let da = (a.pos[0] - eye[0]).powi(2) + (a.pos[1] - eye[1]).powi(2) + (a.pos[2] - eye[2]).powi(2);
-            let db = (b.pos[0] - eye[0]).powi(2) + (b.pos[1] - eye[1]).powi(2) + (b.pos[2] - eye[2]).powi(2);
-            db.total_cmp(&da)
-        });
+        let mut translucent_faces: Vec<(f32, i32, [Vertex3D; 6])> = Vec::new();
+        for b in translucent_boxes {
+            for (slot, face_verts) in box_face_vertices(b) {
+                let cx = 0.5 * (face_verts[0].pos[0] + face_verts[2].pos[0]);
+                let cy = 0.5 * (face_verts[0].pos[1] + face_verts[2].pos[1]);
+                let cz = 0.5 * (face_verts[0].pos[2] + face_verts[2].pos[2]);
+                let dist_sq = (cx - eye[0]).powi(2) + (cy - eye[1]).powi(2) + (cz - eye[2]).powi(2);
+                translucent_faces.push((dist_sq, slot, face_verts));
+            }
+        }
+        translucent_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut gpu_3d_translucent: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
         let mut cur_t_slot: Option<i32> = None;
         let mut cur_t_verts: Vec<Vertex3D> = Vec::new();
-        for b in translucent_boxes {
-            for (slot, face_verts) in box_face_vertices(b) {
-                if cur_t_slot.is_some() && cur_t_slot != Some(slot) {
-                    let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("faux_batch_3d_translucent"),
-                        contents: bytemuck::cast_slice(&cur_t_verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                    gpu_3d_translucent.push((cur_t_slot.unwrap(), buf, cur_t_verts.len() as u32));
-                    cur_t_verts.clear();
-                }
-                cur_t_slot = Some(slot);
-                cur_t_verts.extend_from_slice(&face_verts);
+        for (_, slot, face_verts) in translucent_faces {
+            if cur_t_slot.is_some() && cur_t_slot != Some(slot) {
+                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("faux_batch_3d_translucent"),
+                    contents: bytemuck::cast_slice(&cur_t_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                gpu_3d_translucent.push((cur_t_slot.unwrap(), buf, cur_t_verts.len() as u32));
+                cur_t_verts.clear();
             }
+            cur_t_slot = Some(slot);
+            cur_t_verts.extend_from_slice(&face_verts);
         }
         if let Some(slot) = cur_t_slot && !cur_t_verts.is_empty() {
             let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -923,32 +935,40 @@ fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(full)
 }
 
-fn box_face_vertices(b: &BoxCmd) -> [(i32, [Vertex3D; 6]); 6] {
+fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
+    if b.face_mask == 0 {
+        return Vec::new();
+    }
     let hx = b.size[0] * 0.5;
     let hy = b.size[1] * 0.5;
     let hz = b.size[2] * 0.5;
     let [cx, cy, cz] = b.pos;
 
     let faces: [([f32; 3], [[f32; 3]; 4], i32); 6] = [
-        // +Y 顶
+        // bit 0: +Y 顶
         ([0.0, 1.0, 0.0], [[cx - hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz - hz], [cx - hx, cy + hy, cz - hz]], b.tex_top),
-        // -Y 底
+        // bit 1: -Y 底
         ([0.0, -1.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz + hz], [cx - hx, cy - hy, cz + hz]], b.tex_bottom),
-        // +Z 前
+        // bit 2: +Z 前
         ([0.0, 0.0, 1.0], [[cx - hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz + hz]], b.tex_side),
-        // -Z 后
+        // bit 3: -Z 后
         ([0.0, 0.0, -1.0], [[cx + hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz - hz], [cx - hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz - hz]], b.tex_side),
-        // +X 右
+        // bit 4: +X 右
         ([1.0, 0.0, 0.0], [[cx + hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz + hz]], b.tex_side),
-        // -X 左
+        // bit 5: -X 左
         ([-1.0, 0.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz + hz], [cx - hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz - hz]], b.tex_side),
     ];
     let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
-    faces.map(|(normal, c, slot)| {
+    let mut out = Vec::with_capacity(b.face_mask.count_ones() as usize);
+    for (idx, (normal, c, slot)) in faces.into_iter().enumerate() {
+        if (b.face_mask & (1 << idx)) == 0 {
+            continue;
+        }
         let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
-        (slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)])
-    })
+        out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
+    }
+    out
 }
 
 fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
@@ -1019,8 +1039,38 @@ fn mat4_look_fps(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::asset_path;
+    use super::*;
     use std::fs;
+
+    #[test]
+    fn box_face_mask_emits_only_selected_faces() {
+        let make = |face_mask: u8| BoxCmd {
+            pos: [0.0, 0.0, 0.0],
+            size: [1.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tex_top: 10,
+            tex_side: 20,
+            tex_bottom: 30,
+            face_mask,
+        };
+        assert_eq!(box_face_vertices(&make(0)).len(), 0);
+        assert_eq!(box_face_vertices(&make(0x3F)).len(), 6);
+
+        let expected = [
+            (0u8, [0.0, 1.0, 0.0], 10),
+            (1u8, [0.0, -1.0, 0.0], 30),
+            (2u8, [0.0, 0.0, 1.0], 20),
+            (3u8, [0.0, 0.0, -1.0], 20),
+            (4u8, [1.0, 0.0, 0.0], 20),
+            (5u8, [-1.0, 0.0, 0.0], 20),
+        ];
+        for (bit, normal, slot) in expected {
+            let faces = box_face_vertices(&make(1 << bit));
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].0, slot);
+            assert_eq!(faces[0].1[0].normal, normal);
+        }
+    }
 
     #[test]
     fn texture_paths_stay_inside_the_asset_root() {
