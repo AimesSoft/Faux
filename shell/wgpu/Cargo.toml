@@ -1,0 +1,17 @@
+[package]
+name = "faux-wgpu"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-platform native GPU shell (Metal / DX12 / Vulkan / WebGPU) for Faux games"
+
+[dependencies]
+faux = { path = "../../compiler" }
+wgpu = "24.0"
+winit = "0.30"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
