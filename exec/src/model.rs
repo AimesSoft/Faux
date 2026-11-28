@@ -38,6 +38,7 @@ pub enum Fault {
     AlreadyInstalled,
     FuelExhausted,
     Abandoned,
+    Todo,
 }
 pub type Outcome<T> = Result<T, Fault>;
 #[derive(Clone, Debug, PartialEq)]

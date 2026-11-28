@@ -37,7 +37,7 @@ struct Item { n: i32 }
 enum Choice { Value(i32), Empty }
 resource out { items: Map<i32, Item>, answer: i32 }
 fn unpack(choice: Choice) -> i32 {
-    match choice { Choice.Value(3) => 9, Choice.Value(n) => n, _ => 0 }
+    match choice { Choice.Value(3) => 9, Choice.Value(n) => n, Choice.Empty => 0 }
 }
 system tick in active {
     world.out.items[1] = Item { n: 2 }
@@ -298,6 +298,137 @@ patch unsigned_patch on unsigned_value { add 1 }
         .unwrap();
 }
 #[test]
+fn records_layers_at_each_anchor() {
+    let sources = [
+        faux::SourceFile {
+            path: "layer_facts.fx".into(),
+            text: "module layer_facts : sim\nfn score() -> i32 { let left_value = #left (1); left_value + #right (2) }".into(),
+            is_mod: false,
+        },
+        faux::SourceFile {
+            path: "layer_change.fx".into(),
+            text: "module layer_change : sim\nuse layer_facts.*\npatch left on score at expr #left { map(value) { value + 1 } }\npatch right on score at expr #right { map(value) { value * 2 } }".into(),
+            is_mod: true,
+        },
+    ];
+    let dir = std::env::temp_dir().join(format!("N10-layer-facts-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    faux::emit::write(&sources, &dir).unwrap();
+    let modules = ["layer_facts", "layer_change"].into_iter().map(|name| {
+        faux::core::decode(&std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap()
+    }).collect::<Vec<_>>();
+    std::fs::remove_dir_all(dir).unwrap();
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let anchors = modules[1].patches.iter().map(|patch| {
+        (format!("layer_facts::score/{}", patch.target.key), format!("layer_change::{}", patch.id.name))
+    }).collect::<Vec<_>>();
+    let loaded = load(modules, &script).unwrap();
+    let body = loaded.changes.iter().find(|change| change.key == faux_exec::abi::Fact::Body("layer_facts::score".into())).unwrap();
+    let before: serde_json::Value = serde_json::from_str(&body.before).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&body.after).unwrap();
+    assert_eq!(before[1], after[1]);
+    assert_eq!(before[2], json!([]));
+    assert_eq!(after[2].as_array().unwrap().len(), 2);
+    for (anchor, patch) in anchors {
+        let fact = loaded.changes.iter().find(|change| change.key == faux_exec::abi::Fact::Layers(anchor.clone())).unwrap();
+        assert_eq!(fact.before, "[]");
+        assert_eq!(fact.after, json!([patch]).to_string());
+        assert_eq!(fact.patch, patch);
+    }
+}
+
+#[test]
+fn records_extension_fallback_in_the_using_body() {
+    let sources = [
+        faux::SourceFile {
+            path: "host.fx".into(),
+            text: concat!(
+                include_str!("../../conformance/patches/fallback-expression/host.fx"),
+                "\nfn keep(mood: Mood) -> i32 { match mood { _ => 0 } }\n",
+            ).into(),
+            is_mod: false,
+        },
+        faux::SourceFile {
+            path: "mod_1.fx".into(),
+            text: include_str!("../../conformance/patches/fallback-expression/mod_1.fx").into(),
+            is_mod: true,
+        },
+    ];
+    let dir = std::env::temp_dir().join(format!("N10-fallback-facts-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    faux::emit::write(&sources, &dir).unwrap();
+    let modules = ["t", "m"].into_iter().map(|name| {
+        faux::core::decode(&std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap()
+    }).collect();
+    std::fs::remove_dir_all(dir).unwrap();
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let loaded = load(modules, &script).unwrap();
+    let body = |name: &str| loaded.changes.iter().find(|change| {
+        change.key == faux_exec::abi::Fact::Body(name.into())
+    });
+    let evaluation = body("t::evaluate").unwrap();
+    let before: serde_json::Value = serde_json::from_str(&evaluation.before).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&evaluation.after).unwrap();
+    assert_eq!(before[2], json!([]));
+    assert_eq!(after[2][0][0], "fallback");
+    assert_eq!(after[2][0][3], "t::Mood");
+    assert_eq!(after[2][0][4], "New");
+    assert!(body("t::keep").is_none());
+}
+
+#[test]
+fn inline_call_layers_check_both_windows() {
+    let host = faux::SourceFile {
+        path: "inline_window.fx".into(),
+        is_mod: false,
+        text: r#"
+module inline_window : sim
+phase active
+resource out { left: [i32], right: [i32], index: i32 }
+fn bump(a: inout i32, b: inout i32) { a += 1; b += 2 }
+system tick in active {
+    world.out.left = [1, 2]
+    world.out.right = [3, 4]
+    let i = world.out.index
+    bump(&world.out.left[0], &world.out.left[i + OFFSET])
+}
+"#.into(),
+    };
+    let addon = faux::SourceFile {
+        path: "inline_advice.fx".into(),
+        is_mod: true,
+        text: r#"
+module inline_advice : sim
+use inline_window.*
+patch wrap on tick at call bump {
+    around(a, b) { let i = world.out.index; next(&world.out.right[0], &world.out.right[i]) }
+}
+"#.into(),
+    };
+    let script = serde_json::from_value(json!({"frames":1})).unwrap();
+    let dir = std::env::temp_dir().join(format!("N10-inline-window-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for (offset, fault_package) in [("0", "inline_window"), ("1", "inline_advice")] {
+        let source = faux::SourceFile {
+            path: host.path.clone(),
+            text: host.text.replace("OFFSET", offset),
+            is_mod: false,
+        };
+        let addon = faux::SourceFile { path: addon.path.clone(), text: addon.text.clone(), is_mod: true };
+        faux::emit::write(&[source, addon], &dir).unwrap();
+        let modules = ["inline_window", "inline_advice"].into_iter().map(|module| {
+            faux::core::decode(&std::fs::read_to_string(dir.join(format!("{module}.json"))).unwrap()).unwrap()
+        }).collect::<Vec<_>>();
+        load(modules, &script).unwrap().run(&script, |state| {
+            assert_eq!(state["fault"]["kind"], json!("Overlap"));
+            assert_eq!(state["fault"]["semanticSite"]["decl"]["pkg"], json!(fault_package));
+            assert_eq!(state["frame"], json!(0));
+        }).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn frame_and_resume_identity() {
     let script: Script = serde_json::from_value(json!({"frames":2})).unwrap();
     let mut loaded = load(vec![empty("host", "1")], &script).unwrap();
@@ -313,6 +444,50 @@ fn frame_and_resume_identity() {
     loaded.program.regions.get_mut("$idle").unwrap().steps[0].op =
         faux_exec::ir::Op::Int("zero".into(), 2);
     assert!(saved.restore(&loaded.program).is_err());
+}
+
+#[test]
+fn suspended_task_checks_content_before_resuming() {
+    let source = faux::SourceFile {
+        path: "suspended.fx".into(),
+        is_mod: false,
+        text: r#"
+module suspended : sim
+resource out { n: i32 }
+task later() { world.out.n = 1; yield; world.out.n = 2 }
+fn setup() { start later() }
+"#.into(),
+    };
+    let dir = std::env::temp_dir().join(format!("N10-suspended-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    faux::emit::write(&[source], &dir).unwrap();
+    let artifact = faux::core::decode(&std::fs::read_to_string(dir.join("suspended.json")).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let script = serde_json::from_value(json!({"call":"suspended.setup", "frames":2})).unwrap();
+    let mut loaded = load(vec![artifact], &script).unwrap();
+    let mut results = vec![];
+    loaded.run(&script, |frame| results.push(frame["resources"]["out"]["n"].clone())).unwrap();
+    assert_eq!(results, vec![json!(1), json!(2)]);
+
+    use faux_exec::reference::{FrameMeter, Session};
+    let mut session = Session::new(&loaded.program).unwrap();
+    let meter = || FrameMeter { budget: 100, fuel: 100 };
+    session.root("suspended::setup", 0, false, meter()).unwrap().unwrap();
+    session.step(&[], vec![], meter()).unwrap().unwrap();
+    let mut changed = loaded.program.clone();
+    changed.regions.get_mut("suspended::later").unwrap().steps.iter_mut().find_map(|step| match &mut step.op {
+        faux_exec::ir::Op::Int(_, literal) if *literal == 2 => Some(literal),
+        _ => None,
+    }).map(|literal| *literal = 3).unwrap();
+    assert_eq!(session.task_count(), 1);
+    let saved = session.save_suspended(|task| Saved::capture(task, &loaded.program)?.encode()).unwrap();
+    assert_eq!(session.task_count(), 0);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(Saved::decode(&saved[0]).unwrap().restore(&changed).unwrap_err(), "恢复格式与当前函数执行形不符");
+    let queue = saved.iter().map(|bytes| Saved::decode(bytes)?.restore(&loaded.program)).collect::<Result<Vec<_>, _>>().unwrap();
+    session.restore_suspended(queue).unwrap();
+    session.step(&[], vec![], meter()).unwrap().unwrap();
+    assert_eq!(session.task_count(), 0);
 }
 
 #[test]

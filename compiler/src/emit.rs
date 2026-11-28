@@ -233,6 +233,7 @@ impl Context<'_> {
                         ty: self.ty(&signature.ty),
                         initial: initial.map(|value| Initial { value }),
                         fallback: None,
+                        fallback_tree: None,
                     });
                 }
                 if decl.kind == Kind::Resource {
@@ -255,6 +256,7 @@ impl Context<'_> {
                         ty,
                         initial: None,
                         fallback: None,
+                        fallback_tree: None,
                     });
                 }
             }
@@ -458,6 +460,7 @@ impl Tree<'_> {
                     mode: match access { check::Access::Write => Mode::Inout, check::Access::Read => Mode::Ref, _ => Mode::Val }, default_root: None });
             }
             ast::Pattern::Tuple(items) => { for item in items { self.row_slots(item, slots); } }
+            ast::Pattern::Variant { args, .. } => { for item in args { self.row_slots(item, slots); } }
             _ => {}
         }
     }
@@ -516,7 +519,7 @@ impl Tree<'_> {
         let ExprKind::Name(name) = &callee.kind else {
             return Err("这种游标尚未发射".into());
         };
-        if name == "pairs" || (name == "query" && (!matches!(pat, ast::Pattern::Tuple(_)) || args.iter().any(|arg| matches!(arg.value.kind, ExprKind::Try(_) | ExprKind::Unary { op: ast::UnOp::Not, .. })))) {
+        if name == "pairs" || (name == "query" && (!matches!(pat, ast::Pattern::Tuple(items) if items.iter().all(|item| matches!(item, ast::Pattern::Bind(_) | ast::Pattern::Wildcard))) || args.iter().any(|arg| matches!(arg.value.kind, ExprKind::Try(_) | ExprKind::Unary { op: ast::UnOp::Not, .. })))) {
             let args = if name == "pairs" { let ExprKind::Call { args, .. } = &args[0].value.kind else { unreachable!() }; args } else { args };
             let terms = args.iter().map(|arg| {
                 let (expr, term) = match &arg.value.kind {
@@ -1508,7 +1511,12 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
     for extension in &artifact.extensions {
         refs.push((extension.target.clone(), None, vec![]));
         for member in &extension.members {
-            types(&member.ty, &mut refs)
+            types(&member.ty, &mut refs);
+            if let Some(fallback) = &member.fallback_tree {
+                for slot in fallback.payload.iter().flatten() {
+                    types(&slot.ty, &mut refs);
+                }
+            }
         }
     }
     for nodes in artifact
@@ -1516,6 +1524,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         .iter()
         .filter_map(|decl| decl.body.as_ref())
         .chain(artifact.patches.iter().filter_map(|patch| patch.body.as_ref()))
+        .chain(artifact.extensions.iter().flat_map(|extension| &extension.members).filter_map(|member| member.fallback_tree.as_ref().map(|tree| &tree.body)))
         .map(|body| &body.nodes)
         .chain(artifact.decls.iter().map(|decl| &decl.default_nodes))
     {
@@ -1694,6 +1703,7 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                         ty: ctx.ty(ty),
                         initial,
                         fallback: None,
+                        fallback_tree: None,
                     });
                 }
                 for variant in variants {
@@ -1703,15 +1713,30 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                         [one] => ctx.ty(one),
                         many => ctx.ty(&Type::Tuple(many.to_vec())),
                     };
-                    let fallback = variant.fallback.as_ref().and_then(|expr| res.refs.get(&(file, expr.id)));
-                    let Some(Target::Variant(_, name)) = fallback else {
-                        return Err(format!("{path}:{}: 格式 1 的变体回退只接受标签", source.pos.line));
+                    let expression = variant.fallback.as_ref().unwrap();
+                    let mut tree = ctx.tree(file, Ty::Named { id: ctx.id(sym) });
+                    let payload = variant.payload.iter().zip(&item.payload).map(|((binder, _), ty)| {
+                        binder.as_ref().map(|binder| {
+                            let local = res.binders[&(file, binder.id)];
+                            tree.locals.insert(local, binder.name.clone());
+                            Slot { key: binder.name.clone(), ty: ctx.ty(ty), mode: Mode::Val, default_root: None }
+                        })
+                    }).collect();
+                    let root = tree.expr(expression, false)?;
+                    let legacy = match &tree.nodes[root].op {
+                        Op::Construct { form, names } if form == "variant" && tree.nodes[root].edges.is_empty() => Some(names[0].clone()),
+                        _ => None,
                     };
                     members.push(Member {
                         name: item.name.clone(),
                         ty,
                         initial: None,
-                        fallback: Some(name.clone()),
+                        fallback: legacy,
+                        fallback_tree: Some(VariantFallback {
+                            decl: Id { pkg: artifact.pkg.clone(), name: format!("$extend.{index}.{}", item.name) },
+                            payload,
+                            body: Body { root: tree.nodes[root].key.clone(), nodes: tree.nodes },
+                        }),
                     });
                 }
                 artifact.extensions.push(Extension {

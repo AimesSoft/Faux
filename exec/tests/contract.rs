@@ -57,6 +57,41 @@ fn moving_a_whole_slot_invalidates_its_saved_place() {
 }
 
 #[test]
+fn consuming_on_one_branch_invalidates_a_borrow_at_the_join() {
+    let text = r#"{"session":"own","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"test":["bool",false]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"value":{"Value":"i32"},"p":{"Inout":"i32"},"alias":{"ReadOnly":"i32"},"flag":{"Inout":"bool"},"test":{"Value":"bool"}}}
+a:0 - Int ["value",9]
+a:1 - Local ["p","value"]
+a:2 - BorrowRead ["alias","p"]
+a:3 - Resource ["flag","test"]
+a:4 ! Read ["test","flag"]
+a:5 - Branch ["test","move:0","join:0"]
+move:0 ! TakeLocal ["value","p"]
+join:0 ! Read ["value","alias"]
+join:1 - Return "value""#;
+    let program: Program = text.parse().unwrap();
+    assert!(program.check().unwrap_err().contains("读取未初始化的槽 alias"));
+    let valid: Program = text.replace("join:0 ! Read [\"value\",\"alias\"]", "join:0 - Int [\"value\",7]").parse().unwrap();
+    assert_eq!(valid.run().unwrap().1, Status::Done(json!(7)));
+}
+
+#[test]
+fn inline_next_guards_the_window_before_charging() {
+    let program: Program = r#"{"session":"guard","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"n":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":0,"fuel":0}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"first":{"Inout":"i32"},"second":{"Inout":"i32"},"v":{"Value":"i32"}}}
+a:0 - Resource ["first","n"]
+a:1 - Resource ["second","n"]
+next:0 ! GuardInout [["first","second"],true]
+a:2 - Int ["v",0]
+a:3 - Return "v""#.parse().unwrap();
+    let mut state = program.start().unwrap();
+    let mut meter = faux_exec::reference::FrameMeter { budget: 0, fuel: 0 };
+    let fault = state.advance_metered(&program, &mut vec![], &mut meter, 0).unwrap().unwrap_err();
+    assert_eq!(fault.kind, Fault::OverlappingInout);
+    assert_eq!(fault.site.to_string(), "next:0");
+}
+
+#[test]
 fn numeric_modes_and_conversions_keep_their_width() {
     use faux_exec::number::{Number, NumericOp, Overflow};
     let checked = Number::integer(64, false, Overflow::Check);

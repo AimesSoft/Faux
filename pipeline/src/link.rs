@@ -38,6 +38,35 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
 fn permits(cap: &Effects, actual: &Effects) -> bool {
     (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
 }
+fn owned_next(body: &Body) -> Check<()> {
+    fn uses(nodes: &[Node], root: &str, active: &mut BTreeSet<String>) -> Check<usize> {
+        if !active.insert(root.into()) {
+            return Err("拥有参数的补丁节点有环".into());
+        }
+        let node = crate::stage::node(nodes, root)?;
+        let children = node.edges.iter().map(|edge| uses(nodes, &edge.child, active))
+            .collect::<Check<Vec<_>>>()?;
+        let total = match &node.op {
+            Op::Branch | Op::MatchOn { .. } => {
+                let (subject, arms) = children.split_first().ok_or("分支缺被检查值")?;
+                subject + arms.iter().copied().max().unwrap_or(0)
+            }
+            Op::Conditions { .. } => {
+                let ends = children.len().checked_sub(2).ok_or("条件缺分支")?;
+                children[..ends].iter().sum::<usize>() + children[ends].max(children[ends + 1])
+            }
+            Op::Loop if children.iter().any(|count| *count != 0) => 2,
+            Op::Next { .. } => 1 + children.iter().sum::<usize>(),
+            _ => children.iter().sum(),
+        };
+        active.remove(root);
+        Ok(total.min(2))
+    }
+    if uses(&body.nodes, &body.root, &mut BTreeSet::new())? > 1 {
+        return Err("拥有参数不可在同一路径重复进入下层".into());
+    }
+    Ok(())
+}
 pub fn link(artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
     link_modules(artifacts, 1, ledger)
 }
@@ -120,7 +149,24 @@ pub fn link_modules(
                     return Err("扩展成员重名".into());
                 }
                 if decl.kind == Kind::Variant {
-                    if !decl.members.iter().any(|m| {
+                    if let Some(tree) = &member.fallback_tree {
+                        let root = tree.body.nodes.iter().find(|node| node.key == tree.body.root);
+                        if tree.decl.pkg != art.pkg || !root.is_some_and(|root| root.ty == (Ty::Named { id: ext.target.clone() }) && root.access == Access::Value) {
+                            return Err("变体回退的归属或结果类型不符".into());
+                        }
+                        crate::lower::validate_tree(&tree.body.nodes)?;
+                        let payload = match tree.payload.len() {
+                            0 if matches!(&member.ty, Ty::Prim { name } if name == "unit") => vec![],
+                            1 => vec![&member.ty],
+                            count => crate::lower::tuple_items(&member.ty).filter(|items| items.len() == count)
+                                .ok_or("变体回退的负载宽度不符")?,
+                        };
+                        if !unique(tree.payload.iter().flatten().map(|slot| slot.key.clone())) || tree.payload.iter().zip(payload).any(|(slot, ty)| {
+                            slot.as_ref().is_some_and(|slot| &slot.ty != ty || slot.mode != Mode::Val || slot.default_root.is_some())
+                        }) {
+                            return Err("变体回退的负载槽不符".into());
+                        }
+                    } else if !decl.members.iter().any(|m| {
                         Some(&m.name) == member.fallback.as_ref()
                             && (matches!(&m.ty, Ty::Prim { name } if name == "unit")
                                 || m.ty == member.ty)
@@ -217,10 +263,8 @@ pub fn link_modules(
             {
                 return Err("前后通知不可返回节点结果".into());
             }
-            if patch.api.params.iter().any(|slot| slot.mode == Mode::Own)
-                && (nexts > 1 || (nexts > 0 && body.nodes.iter().any(|node| node.op == Op::Loop)))
-            {
-                return Err("拥有参数不可重复进入下层".into());
+            if nexts > 0 && patch.api.params.iter().any(|slot| slot.mode == Mode::Own) {
+                owned_next(body)?;
             }
         }
         if patch.target.key == "$entry" {
@@ -249,11 +293,15 @@ impl Linked {
     pub fn verify_effects(&mut self, artifacts: &[Artifact]) -> Check<()> {
         let mut graph = Names::new();
         let mut effects = Names::new();
+        let mut yields = Names::new();
         for (id, body) in self
             .decls
             .iter()
             .map(|(id, d)| (id.clone(), d.body.as_ref()))
             .chain(self.patches.iter().map(|p| (key(&p.id), p.body.as_ref())))
+            .chain(self.decls.values().flat_map(|decl| &decl.members).filter_map(|member| {
+                member.fallback_tree.as_ref().map(|tree| (key(&tree.decl), Some(&tree.body)))
+            }))
         {
             let mut fx = Effects {
                 read: false,
@@ -329,7 +377,20 @@ impl Linked {
                         Op::Apply { plan } | Op::Arguments { plan } => {
                             edges.push(key(&plan.target))
                         }
-                        Op::Yield => fx.suspend = true,
+                        Op::MatchOn { .. } => {
+                            if let Some(subject) = node.edges.first().and_then(|edge| positions.get(edge.child.as_str()))
+                                && let Ty::Named { id } = &subject.ty
+                                && let Some(decl) = self.decls.get(&key(id))
+                            {
+                                edges.extend(decl.members.iter().filter_map(|member| {
+                                    member.fallback_tree.as_ref().map(|tree| key(&tree.decl))
+                                }));
+                            }
+                        }
+                        Op::Yield => {
+                            fx.suspend = true;
+                            yields.entry(id.clone()).or_insert_with(|| node.key.clone());
+                        }
                         Op::Store | Op::Insert => fx.write |= !local_edit(node),
                         Op::Spawn
                         | Op::Destroy
@@ -384,7 +445,26 @@ impl Linked {
                 || self.domains[&d.id.pkg] == Domain::View)
                 && fx.suspend
             {
-                return Err(format!("让出到达不可挂起入口：{id}"));
+                let mut pending = std::collections::VecDeque::from([vec![id.clone()]]);
+                let mut visited = BTreeSet::new();
+                while let Some(mut path) = pending.pop_front() {
+                    let last = path.last().unwrap();
+                    if !visited.insert(last.clone()) {
+                        continue;
+                    }
+                    if let Some(site) = yields.get(last) {
+                        path.push(format!("yield#{site}"));
+                        return Err(format!("让出到达不可挂起入口：{}", path.join(" → ")));
+                    }
+                    for target in &graph[last] {
+                        if effects[target].suspend {
+                            let mut next = path.clone();
+                            next.push(target.clone());
+                            pending.push_back(next);
+                        }
+                    }
+                }
+                unreachable!();
             }
             if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write) {
                 return Err(format!("数据阶段有世界效果：{id}"));

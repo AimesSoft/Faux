@@ -75,7 +75,7 @@ impl Number {
     pub fn valid(self) -> bool {
         !matches!(self, Self::Integer { bits, .. } if !matches!(bits, 8 | 16 | 32 | 64))
     }
-    pub(crate) fn adjust_integer(
+    pub fn adjust_integer(
         self,
         value: &Value,
         delta: &BigInt,

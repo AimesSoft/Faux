@@ -7,7 +7,7 @@ use faux_exec::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const LOWERING_VERSION: &str = "faux-pipeline.7";
+pub const LOWERING_VERSION: &str = "faux-pipeline.9";
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -24,7 +24,19 @@ pub struct Saved {
     task: Task,
     schemas: Names<String>,
 }
+
+pub fn roundtrip(task: &Task, program: &Program) -> Check<Task> {
+    Saved::decode(&Saved::capture(task, program)?.encode()?)?.restore(program)
+}
 impl Saved {
+    pub fn encode(&self) -> Check<Vec<u8>> {
+        serde_json::to_vec(self).map_err(|err| format!("序列化挂起任务失败：{err}"))
+    }
+
+    pub fn decode(bytes: &[u8]) -> Check<Self> {
+        serde_json::from_slice(bytes).map_err(|err| format!("读取挂起任务失败：{err}"))
+    }
+
     pub fn capture(task: &Task, program: &Program) -> Check<Self> {
         if task.session != program.config.session {
             return Err("续体不属于当前会话".into());

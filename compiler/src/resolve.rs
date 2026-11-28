@@ -451,6 +451,25 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        for (file, (_, ast)) in program.files.iter().enumerate() {
+            for decl in &ast.decls {
+                let DeclKind::Generate { order, .. } = &decl.kind else { continue };
+                for constraint in order {
+                    let (stage, module) = constraint.target.split_last().unwrap();
+                    for (index, symbol) in self.out.symbols.iter().enumerate() {
+                        if symbol.kind != SymKind::Generate || program.files[symbol.file].1.module != module {
+                            continue;
+                        }
+                        let other = &program.files[symbol.file].1.decls[symbol.decl];
+                        if let Some(id) = self.out.phases.get(&(symbol.file, other.pos))
+                            && &self.out.symbols[id.0].name == stage
+                        {
+                            self.out.orders.entry((file, decl.pos)).or_default().push((constraint.after, SymId(index)));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn fields(&mut self, ctx: &mut Ctx, fields: &[Field], pos: Pos) {

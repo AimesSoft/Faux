@@ -334,7 +334,31 @@ fn evaluate_node(
         _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
     }
 }
+fn freeze_constants(linked: &mut Linked) -> Check<()> {
+    use faux_exec::number::Number;
+    for decl in linked.decls.values_mut().filter(|decl| decl.kind == Kind::Constant) {
+        let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
+        if patches.is_empty() { continue; }
+        let (delta, scale, floor, cap) = crate::lower::adjustments(&patches)?;
+        let number = crate::lower::number(&decl.api.result).filter(|number| matches!(number, Number::Integer { .. }))
+            .ok_or("未支持非整数常量的精确调整")?;
+        let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
+        let next = number.adjust_integer(&initial.value, &delta, &scale, floor.map(Into::into), cap.map(Into::into))
+            .map_err(|fault| format!("常量调整失败：{} {fault:?}", key(&decl.id)))?;
+        if next != initial.value {
+            linked.changes.push(Change {
+                key: Fact::Constant(key(&decl.id)),
+                before: initial.value.to_string(),
+                after: next.to_string(),
+                patch: patches.iter().map(|patch| key(&patch.id)).collect::<Vec<_>>().join(","),
+            });
+            initial.value = next;
+        }
+    }
+    Ok(())
+}
 pub fn freeze(linked: &mut Linked) -> Check<Tables> {
+    freeze_constants(linked)?;
     let stages = graph(linked, Kind::Stage);
     let mut frozen = Tables::new();
     for d in linked.decls.values() {

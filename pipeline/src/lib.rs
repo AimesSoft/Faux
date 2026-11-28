@@ -3,7 +3,7 @@ pub mod link;
 mod lower;
 pub mod resume;
 mod stage;
-use faux::core::{Artifact, Domain, Kind};
+use faux::core::{Artifact, Body, Domain, Kind, Node};
 use faux_exec::{
     abi::{Change, Fact},
     ir::Program,
@@ -13,7 +13,7 @@ use faux_exec::{
 use link::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +46,14 @@ fn fuel() -> u64 {
 fn depth() -> u64 {
     1024
 }
+
+fn semantic_nodes(nodes: &[Node]) -> Value {
+    json!(nodes.iter().map(|node| (&node.key, &node.op, &node.ty, &node.access, &node.edges, &node.tick)).collect::<Vec<_>>())
+}
+
+fn semantic_body(body: Option<&Body>) -> Value {
+    body.map_or(Value::Null, |body| json!([body.root, semantic_nodes(&body.nodes)]))
+}
 pub struct Loaded {
     pub program: Program,
     pub changes: Vec<Change>,
@@ -62,7 +70,8 @@ pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> 
     let tables = stage::freeze(&mut linked)?;
     linked.verify_effects(&artifacts)?;
     let pool = lower::config(&linked, &tables, script.budget, script.fuel)?;
-    let program = lower::lower(&linked, &tables, pool)?;
+    let mut fallback_uses = BTreeMap::new();
+    let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
     let stages = topo(&stage::graph(&linked, Kind::Stage), &BTreeSet::new())?;
     let mut systems = vec![];
     let mut done = BTreeSet::new();
@@ -83,12 +92,45 @@ pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> 
         .partition(|id| linked.domains[&linked.decls[id].id.pkg] == Domain::View);
     let mut changes = linked.changes.clone();
     for id in &linked.order {
-        let layers = linked
-            .patches
-            .iter()
-            .filter(|p| key(&p.target.decl) == *id)
-            .map(|p| key(&p.id))
-            .collect::<Vec<_>>();
+        let decl = &linked.decls[id];
+        let mut by_anchor = BTreeMap::<_, Vec<_>>::new();
+        let mut layers = Vec::new();
+        let mut overlay = Vec::new();
+        for patch in linked.patches.iter().filter(|patch| key(&patch.target.decl) == *id) {
+            let patch_id = key(&patch.id);
+            if patch.target.key != "$entry" && matches!(patch.advice,
+                faux::core::Advice::Around | faux::core::Advice::Before | faux::core::Advice::After
+                    | faux::core::Advice::Replace | faux::core::Advice::Map
+            ) {
+                by_anchor.entry(&patch.target.key).or_default().push(patch_id.clone());
+            }
+            layers.push(patch_id);
+            overlay.push(json!([patch.id, patch.target.key, patch.api, patch.advice, semantic_body(patch.body.as_ref())]));
+        }
+        let mut causes = layers.iter().cloned().collect::<BTreeSet<_>>();
+        for (source, anchor, variant, tag) in fallback_uses.get(id).into_iter().flatten() {
+            let member = linked.decls[variant].members.iter().find(|member| &member.name == tag).unwrap();
+            let (cause, fallback) = if let Some(tree) = &member.fallback_tree {
+                (key(&tree.decl), json!([tree.decl, tree.payload, semantic_body(Some(&tree.body))]))
+            } else {
+                let artifact = artifacts.iter().find(|artifact| artifact.extensions.iter().any(|extension| {
+                    key(&extension.target) == *variant && extension.members.iter().any(|member| &member.name == tag)
+                })).ok_or("旧标签回退缺扩展声明")?;
+                (artifact.pkg.clone(), json!(member.fallback))
+            };
+            causes.insert(cause);
+            overlay.push(json!(["fallback", source, anchor, variant, tag, member.ty, fallback]));
+        }
+        if !overlay.is_empty() && decl.kind != Kind::Constant {
+            let defaults = semantic_nodes(&decl.default_nodes);
+            let body = semantic_body(decl.body.as_ref());
+            changes.push(Change {
+                key: Fact::Body(id.clone()),
+                before: json!([defaults, body, []]).to_string(),
+                after: json!([defaults, body, overlay]).to_string(),
+                patch: causes.into_iter().collect::<Vec<_>>().join(","),
+            });
+        }
         if !layers.is_empty() {
             changes.push(Change {
                 key: Fact::Layers(id.clone()),
@@ -96,6 +138,14 @@ pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> 
                 after: json!(layers).to_string(),
                 patch: layers.join(","),
             })
+        }
+        for (anchor, layers) in by_anchor {
+            changes.push(Change {
+                key: Fact::Layers(format!("{id}/{anchor}")),
+                before: "[]".into(),
+                after: json!(layers).to_string(),
+                patch: layers.join(","),
+            });
         }
     }
     Ok(Loaded {
@@ -182,8 +232,14 @@ impl Loaded {
         let mut controls = controls.iter();
         let mut initial = true;
         let mut attempt = session.frame < script.frames;
+        let save = |task: &_| resume::Saved::capture(task, &self.program)?.encode();
+        let mut suspended = session.save_suspended(save)?;
         loop {
             if attempt {
+                let queue = suspended.iter().map(|bytes| {
+                    resume::Saved::decode(bytes)?.restore(&self.program)
+                }).collect::<Check<_>>()?;
+                session.restore_suspended(queue)?;
                 fault = Value::Null;
                 let inputs = script
                     .inputs
@@ -229,6 +285,7 @@ impl Loaded {
                         session.overlay = view.overlay;
                     }
                 }
+                suspended = session.save_suspended(save)?;
             }
             let mut resources = serde_json::Map::new();
             for (id, d) in &self.linked.decls {
@@ -278,7 +335,7 @@ impl Loaded {
                 })
                 .collect::<Check<Vec<_>>>()?;
             output(
-                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":session.overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":session.task_count(),"mods":self.linked.mods}),
+                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":session.overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":suspended.len(),"mods":self.linked.mods}),
             );
             if initial && session.frame < script.frames && fault.is_null() {
                 continue;

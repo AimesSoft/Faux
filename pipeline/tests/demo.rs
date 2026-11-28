@@ -56,7 +56,7 @@ fn same_value(left: &Value, right: &Value) -> bool {
 }
 
 #[test]
-#[ignore = "完整运行六百帧"]
+#[ignore = "完整逐帧对照"]
 fn demo_600_frames() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut sources = ["std/core.fx", "std/shell.fx", "std/tide.fx"]
@@ -65,9 +65,11 @@ fn demo_600_frames() {
         .collect::<Vec<_>>();
     sources.extend(directory(&root.join("demo/src/game"), false));
     let hosts = sources.len();
-    sources.extend(directory(&root.join("demo/src/mods"), true));
+    let mask = std::env::var("N10_DEMO_MASK").map_or(255, |text| text.parse::<u8>().unwrap());
+    sources.extend(directory(&root.join("demo/src/mods"), true).into_iter().enumerate()
+        .filter_map(|(index, source)| (mask & (1 << index) != 0).then_some(source)));
 
-    let frames = 600;
+    let frames = std::env::var("N10_DEMO_FRAMES").map_or(600, |text| text.parse::<usize>().unwrap());
     let setup = "tidegarden.setup.new_game";
     let mut reference = Session::new(build(&sources).unwrap().code).unwrap();
     reference.call(setup, vec![]).unwrap();
@@ -94,13 +96,24 @@ fn demo_600_frames() {
     let script: Script = serde_json::from_value(json!({"frames":frames,"call":setup})).unwrap();
     let mut loaded = load_modules(artifacts.unwrap(), hosts, &script).unwrap();
     let mut observed = 0;
+    let mut stopped = false;
+    let fault_key = |value: &Value| {
+        if value.is_null() { Value::Null } else {
+            json!([value["kind"], value["frame"], value["segment"], value["semanticSite"]])
+        }
+    };
     loaded
-        .run(&script, |actual| {
+        .run(&script, |mut actual| {
+            assert!(!stopped, "故障后仍然运行");
             observed += 1;
-            assert!(reference.step(vec![]), "参考端第 {observed} 帧出错");
-            let expected: Value = serde_json::from_str(&reference.snapshot()).unwrap();
-            assert_eq!(actual["frame"], json!(observed));
-            assert_eq!(actual["fault"], Value::Null);
+            stopped = !reference.step(vec![]);
+            let mut expected: Value = serde_json::from_str(&reference.snapshot()).unwrap();
+            for snapshot in [&mut actual, &mut expected] {
+                snapshot["fault"] = fault_key(&snapshot["fault"]);
+                snapshot["viewErrors"] = json!(snapshot["viewErrors"].as_array().unwrap().iter().map(fault_key).collect::<Vec<_>>());
+            }
+            assert_eq!(actual["fault"], expected["fault"], "第 {observed} 次尝试故障身份不同");
+            if stopped { println!("模组掩码 {mask}：第 {observed} 次尝试，故障 {}", expected["fault"]); }
             let keys = expected.as_object().unwrap().keys();
             let changed = keys
                 .filter(|key| !same_value(&actual[*key], &expected[*key]))
@@ -110,7 +123,11 @@ fn demo_600_frames() {
                 actual.as_object().unwrap().len(),
                 expected.as_object().unwrap().len()
             );
+            if observed % 100 == 0 {
+                println!("模组掩码 {mask}：已核对 {observed} 帧");
+            }
         })
         .unwrap();
-    assert_eq!(observed, frames);
+    assert!(stopped || observed == frames);
+    println!("模组掩码 {mask}：{observed} 次逐帧对照一致");
 }

@@ -16,3 +16,5 @@ lang/参考-初稿/
 demo/参考-初稿源码/
 docs/src.zip
 *.zip
+asmlab/build/
+asmlab/raw/demo.trace.gz

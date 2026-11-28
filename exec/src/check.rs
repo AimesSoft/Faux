@@ -4,6 +4,38 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Check<T> = Result<T, String>;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Slots {
+    initialized: BTreeSet<Id>,
+    owned: BTreeSet<Id>,
+    borrowed: BTreeMap<Id, BTreeSet<Id>>,
+}
+
+impl Slots {
+    fn merge(&mut self, other: &Self) {
+        self.initialized.retain(|slot| other.initialized.contains(slot));
+        self.owned.retain(|slot| other.owned.contains(slot));
+        for (slot, roots) in &other.borrowed {
+            self.borrowed.entry(slot.clone()).or_default().extend(roots.iter().cloned());
+        }
+        self.borrowed.retain(|slot, roots| self.initialized.contains(slot) && !roots.is_empty());
+    }
+
+    fn consume(&mut self, slot: &Id) {
+        self.initialized.remove(slot);
+        self.owned.remove(slot);
+        self.borrowed.retain(|alias, roots| {
+            if roots.contains(slot) {
+                self.initialized.remove(alias);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
 fn require(ok: bool, message: &str) -> Check<()> {
     if ok { Ok(()) } else { Err(message.into()) }
 }
@@ -238,15 +270,16 @@ impl Program {
         require(!r.steps.is_empty(), "区域没有入口")?;
         let types = r.types();
         let cfg = &self.config;
-        let mut entries: Vec<Option<BTreeSet<Id>>> = vec![None; r.steps.len()];
-        entries[0] = Some(
-            r.header
+        let mut entries = vec![None; r.steps.len()];
+        entries[0] = Some(Slots {
+            initialized: r.header
                 .signature
                 .params
                 .iter()
                 .map(|(k, _)| k.clone())
                 .collect(),
-        );
+            ..Slots::default()
+        });
         let mut work = VecDeque::from([0]);
         let mut graph = vec![vec![]; r.steps.len()];
         while let Some(pc) = work.pop_front() {
@@ -257,7 +290,7 @@ impl Program {
             let mut fall = true;
             let read = |id: &Id| -> Check<&Ty> {
                 require(
-                    before.contains(id),
+                    before.initialized.contains(id),
                     &format!("{} 读取未初始化的槽 {id}", step.site),
                 )?;
                 types.get(id).ok_or_else(|| format!("未知槽 {id}"))
@@ -273,7 +306,9 @@ impl Program {
                     types.get(id) == Some(&ty),
                     &format!("{} 的输出 {id} 类型不符", step.site),
                 )?;
-                after.insert(id.clone());
+                after.initialized.insert(id.clone());
+                after.borrowed.remove(id);
+                after.owned.remove(id);
                 Ok::<(), String>(())
             };
             let value = |id: &str| Ty::Value(id.into());
@@ -297,6 +332,11 @@ impl Program {
             match &step.op {
                 Int(dst, _) => write(dst, value("i32"))?,
                 Mark | ChargeNext => (),
+                GuardInout(slots, _) => {
+                    for slot in slots {
+                        place(slot, true)?;
+                    }
+                }
                 Snapshot(dst) => {
                     let Some(Ty::Value(ty)) = types.get(dst) else {
                         return Err("快照需要值槽".into());
@@ -560,7 +600,7 @@ impl Program {
                     };
                     write(dst, result)?;
                     if *builtin == WriteSave {
-                        after.remove(&args[0]);
+                        after.consume(&args[0]);
                     }
                 }
                 Spawn(dst) => {
@@ -937,19 +977,17 @@ impl Program {
                         },
                     )?;
                     if ticket {
-                        after.remove(src);
+                        after.consume(src);
                     }
                 }
                 TakeLocal(dst, src) => {
                     let layout = place(src, true)?;
                     require(
-                        r.steps
-                            .iter()
-                            .any(|step| matches!(&step.op, Local(slot, _) if slot == src)),
+                        before.owned.contains(src),
                         "只能消耗整个局部槽",
                     )?;
                     write(dst, value(layout))?;
-                    after.remove(src);
+                    after.consume(src);
                 }
                 Resource(dst, key) => write(
                     dst,
@@ -1123,11 +1161,12 @@ impl Program {
                     write(dst, value(&sig.result))?;
                     for src in tickets {
                         if src != dst {
-                            after.remove(src);
+                            after.consume(src);
                         }
                     }
                 }
                 Yield => {}
+                Todo => fall = false,
                 Return(src) => {
                     expect(src, value(&r.header.signature.result))?;
                     fall = false
@@ -1144,15 +1183,33 @@ impl Program {
                     fall = false
                 }
             }
+            match &step.op {
+                Local(dst, _) => {
+                    after.borrowed.retain(|_, roots| {
+                        roots.remove(dst);
+                        !roots.is_empty()
+                    });
+                    after.owned.insert(dst.clone());
+                    after.borrowed.insert(dst.clone(), BTreeSet::from([dst.clone()]));
+                }
+                BorrowRead(dst, src) | IntegerRepr(dst, src) | Copy(dst, src)
+                | Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _)
+                | ProbePlace(dst, src, ..) | OpenArray(dst, src, _) | AdvanceArray(src, dst, _) => {
+                    if let Some(roots) = before.borrowed.get(src) {
+                        after.borrowed.insert(dst.clone(), roots.clone());
+                    }
+                }
+                _ => {}
+            }
             if fall {
                 require(pc + 1 < r.steps.len(), "成功边越过区域末尾")?;
                 successors.push((pc + 1, after))
             }
             graph[pc] = successors.iter().map(|(target, _)| *target).collect();
-            for (target, state) in successors {
-                let merged = entries[target].as_ref().map_or(state.clone(), |old| {
-                    old.intersection(&state).cloned().collect()
-                });
+            for (target, mut merged) in successors {
+                if let Some(old) = &entries[target] {
+                    merged.merge(old);
+                }
                 if entries[target].as_ref() != Some(&merged) {
                     entries[target] = Some(merged);
                     work.push_back(target)

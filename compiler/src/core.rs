@@ -290,6 +290,16 @@ pub struct Member {
     pub initial: Option<Initial>,
     #[serde(deserialize_with = "nullable")]
     pub fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_tree: Option<VariantFallback>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantFallback {
+    pub decl: Id,
+    pub payload: Vec<Option<Slot>>,
+    pub body: Body,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

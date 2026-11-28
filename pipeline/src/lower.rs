@@ -7,6 +7,9 @@ use faux_exec::number::{Number, NumericOp, Overflow};
 use faux_exec::{abi::*, ir::*};
 use num_bigint::BigInt;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+pub(crate) type FallbackUse = (String, String, String, String);
 
 pub fn layout(ty: &c::Ty) -> Check<String> {
     if let Some((kind, key, item)) = map_parts(ty) {
@@ -119,7 +122,7 @@ fn fixed_array(ty: &c::Ty) -> Option<(&c::Ty, usize)> {
     }
     Some((arg, size.parse().ok()?))
 }
-fn tuple_items(ty: &c::Ty) -> Option<Vec<&c::Ty>> {
+pub(crate) fn tuple_items(ty: &c::Ty) -> Option<Vec<&c::Ty>> {
     match ty {
         c::Ty::Prim { name } if name == "tuple" => Some(vec![]),
         c::Ty::App { head, arg } => {
@@ -130,7 +133,7 @@ fn tuple_items(ty: &c::Ty) -> Option<Vec<&c::Ty>> {
         _ => None,
     }
 }
-fn number(ty: &c::Ty) -> Option<Number> {
+pub(crate) fn number(ty: &c::Ty) -> Option<Number> {
     match ty {
         c::Ty::Prim { name } => match name.as_str() {
             "fix" => Some(Number::Fix),
@@ -219,7 +222,7 @@ pub fn config(linked: &Linked, tables: &Tables, budget: u64, fuel: u64) -> Check
             let shape = if d
                 .members
                 .iter()
-                .all(|member| matches!(&member.ty,c::Ty::Prim{name} if name=="unit"))
+                .all(|member| member.fallback_tree.is_none() && matches!(&member.ty,c::Ty::Prim{name} if name=="unit"))
             {
                 Layout::Record(Names::from([("$tag".into(), "i32".into())]))
             } else {
@@ -661,6 +664,7 @@ struct Builder<'a> {
     instances: &'a mut Names<(c::Id, Vec<c::Ty>)>,
     types: &'a Names<c::Ty>,
     downstream: Vec<NodeAdvice>,
+    fallbacks: &'a mut BTreeSet<FallbackUse>,
 }
 struct LoopExit {
     header: String,
@@ -697,7 +701,7 @@ impl Builder<'_> {
         self.region
             .steps
             .last()
-            .is_some_and(|step| matches!(step.op, Op::Return(_) | Op::Jump(_) | Op::Back(_)))
+            .is_some_and(|step| matches!(step.op, Op::Return(_) | Op::Jump(_) | Op::Back(_) | Op::Todo))
     }
     fn label(&self, index: usize) -> String {
         self.region.steps[index].site.to_string()
@@ -901,6 +905,23 @@ impl Builder<'_> {
         Ok(id)
     }
     fn adjusted(&mut self, id: &str, src: String, patches: &[&c::Patch]) -> Check<String> {
+        let (delta, scale, floor, cap) = adjustments(patches)?;
+        let kind = self.slot(&src)?;
+        if !matches!(&kind, Ty::Value(layout) if matches!(
+            Number::of(&self.pool.layouts[layout]), Some(Number::Integer { .. })
+        )) {
+            return Err("未支持该布局的精确调整".into());
+        }
+        let dst = self.temp(kind);
+        self.emit(id, Op::Adjust {
+            dst: dst.clone(), src,
+            delta: delta.to_string(), scale: scale.to_string(),
+            floor: floor.map(|n| n.to_string()), cap: cap.map(|n| n.to_string()),
+        });
+        Ok(dst)
+    }
+}
+pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(BigInt, BigInt, Option<i128>, Option<i128>)> {
         let mut delta = BigInt::from(0);
         let mut scale = BigInt::from(1);
         let mut floor = None::<i128>;
@@ -914,26 +935,9 @@ impl Builder<'_> {
                 _ => return Err("调整组混入顺序层".into()),
             }
         }
-        let kind = self.slot(&src)?;
-        if !matches!(&kind, Ty::Value(layout) if matches!(
-            Number::of(&self.pool.layouts[layout]), Some(Number::Integer { .. })
-        )) {
-            return Err("未支持该布局的精确调整".into());
-        }
-        let dst = self.temp(kind);
-        self.emit(
-            id,
-            Op::Adjust {
-                dst: dst.clone(),
-                src,
-                delta: delta.to_string(),
-                scale: scale.to_string(),
-                floor: floor.map(|n| n.to_string()),
-                cap: cap.map(|n| n.to_string()),
-            },
-        );
-        Ok(dst)
-    }
+    Ok((delta, scale, floor, cap))
+}
+impl Builder<'_> {
     fn expr(&mut self, nodes: &[c::Node], id: &str, env: &Env) -> Check<String> {
         let patches = self
             .linked
@@ -1323,7 +1327,8 @@ impl Builder<'_> {
                         Op::AdvanceArray(cursor.clone(), dst.clone(), String::new()),
                     );
                     let mut scope = env.clone();
-                    self.bind_row_place(id, pattern, &dst, slots, &mut scope)?;
+                    let mut misses = vec![];
+                    self.bind_row_place(id, pattern, &dst, slots, &mut scope, &mut misses)?;
                     let result = self.expr(nodes, get(1)?, &scope)?;
                     let skip = self.region.steps.len();
                     let falls = !self.returned();
@@ -1333,10 +1338,12 @@ impl Builder<'_> {
                     let end = self.region.steps.len();
                     self.expr(nodes, get(2)?, env)?;
                     self.region.steps[advance].op = Op::AdvanceArray(cursor, dst, self.label(end));
-                    if falls {
+                    if falls || !misses.is_empty() {
                         let join = self.region.steps.len();
-                        self.emit(id, Op::Mark);
-                        self.region.steps[skip].op = Op::Jump(self.label(join));
+                        self.pattern_target(id, &mut misses);
+                        if falls {
+                            self.region.steps[skip].op = Op::Jump(self.label(join));
+                        }
                     }
                     return Ok(result);
                 }
@@ -1378,24 +1385,17 @@ impl Builder<'_> {
                 }
                 if let Ty::InputCursor(ty) = self.slot(&cursor)? {
                     let mut scope = env.clone();
-                    let binding = match pattern {
-                        c::Pattern::Any => None,
-                        c::Pattern::Bind { slot } => {
-                            let dst = self.temp(Ty::Value(ty.clone()));
-                            let place = self.temp(Ty::ReadOnly(ty.clone()));
-                            scope.insert(slot.clone(), (place.clone(), Ty::ReadOnly(ty)));
-                            Some((dst, place))
-                        }
-                        _ => return Err("未支持输入的复合绑定模式".into()),
-                    };
+                    let dst = (!matches!(pattern, c::Pattern::Any)).then(|| self.temp(Ty::Value(ty.clone())));
                     let advance = self.region.steps.len();
-                    let dst = binding.as_ref().map(|(dst, _)| dst.clone());
                     self.emit(
                         id,
                         Op::AdvanceInput(cursor.clone(), dst.clone(), String::new()),
                     );
-                    if let Some((dst, place)) = binding {
-                        self.emit(id, Op::ReadOnlyLocal(place, dst));
+                    let mut misses = vec![];
+                    if let Some(value) = &dst {
+                        let place = self.temp(Ty::ReadOnly(ty));
+                        self.emit(id, Op::ReadOnlyLocal(place.clone(), value.clone()));
+                        self.bind_row_place(id, pattern, &place, slots, &mut scope, &mut misses)?;
                     }
                     let result = self.expr(nodes, get(1)?, &scope)?;
                     let skip = self.region.steps.len();
@@ -1406,95 +1406,64 @@ impl Builder<'_> {
                     let end = self.region.steps.len();
                     self.expr(nodes, get(2)?, env)?;
                     self.region.steps[advance].op = Op::AdvanceInput(cursor, dst, self.label(end));
-                    if falls {
+                    if falls || !misses.is_empty() {
                         let join = self.region.steps.len();
-                        self.emit(id, Op::Mark);
-                        self.region.steps[skip].op = Op::Jump(self.label(join));
+                        self.pattern_target(id, &mut misses);
+                        if falls {
+                            self.region.steps[skip].op = Op::Jump(self.label(join));
+                        }
                     }
                     return Ok(result);
                 }
                 let Ty::QueryCursor(terms, pairs) = self.slot(&cursor)? else {
                     return Err("未支持这种取行操作".into());
                 };
-                fn row(
-                    pattern: &c::Pattern,
-                    width: usize,
-                    out: &mut Vec<Option<String>>,
-                ) -> Check<()> {
-                    match pattern {
-                        c::Pattern::Any => out.extend(std::iter::repeat_n(None, width)),
-                        c::Pattern::Bind { slot } if width == 1 => out.push(Some(slot.clone())),
-                        c::Pattern::Tuple { items } if items.len() == width => {
-                            for item in items {
-                                row(item, 1, out)?;
-                            }
-                        }
-                        _ => return Err("未支持查询的复合绑定模式".into()),
-                    }
-                    Ok(())
-                }
-                let width = 1 + terms
-                    .iter()
-                    .filter(|(_, access)| *access != QueryAccess::Without)
-                    .count();
-                let mut names = vec![];
-                if pairs {
-                    match pattern {
-                        c::Pattern::Tuple { items } if items.len() == 2 => {
-                            for item in items {
-                                row(item, width, &mut names)?;
-                            }
-                        }
-                        c::Pattern::Any => row(pattern, width * 2, &mut names)?,
-                        _ => return Err("未支持配对的复合绑定模式".into()),
-                    }
-                } else {
-                    row(pattern, width, &mut names)?;
-                }
-                let mut scope = env.clone();
-                let mut destinations = vec![];
-                let mut locals = vec![];
-                let mut row_access = vec![None];
-                row_access.extend(terms.iter().filter_map(|(_, access)| {
-                    (*access != QueryAccess::Without).then_some(Some(*access))
+                let mut row_types = vec![Ty::Value("entity".into())];
+                row_types.extend(terms.iter().filter_map(|(component, access)| {
+                    Some(match access {
+                        QueryAccess::Read => Ty::ReadOnly(component.clone()),
+                        QueryAccess::Write => Ty::Inout(component.clone()),
+                        QueryAccess::Optional => Ty::Value(format!("optional<{component}>")),
+                        QueryAccess::Without => return None,
+                    })
                 }));
-                if pairs {
-                    row_access.extend(row_access.clone());
-                }
-                for (name, access) in names.into_iter().zip(row_access) {
-                    let destination = if let Some(name) = name {
-                        let slot = slots
-                            .iter()
-                            .find(|slot| slot.key == name)
-                            .ok_or("查询模式缺槽声明")?;
-                        let layout = layout(&slot.ty)?;
-                        let ty = match access {
-                            Some(QueryAccess::Read) => Ty::ReadOnly(layout.clone()),
-                            Some(QueryAccess::Write) => Ty::Inout(layout.clone()),
-                            _ => Ty::Value(layout.clone()),
-                        };
-                        let dst = self.temp(ty.clone());
-                        if ty == Ty::Value(layout.clone()) {
-                            let kind = Ty::ReadOnly(layout);
-                            let place = self.temp(kind.clone());
-                            locals.push((place.clone(), dst.clone()));
-                            scope.insert(name, (place, kind));
-                        } else {
-                            scope.insert(name, (dst.clone(), ty));
-                        }
-                        Some(dst)
-                    } else {
-                        None
-                    };
-                    destinations.push(destination);
-                }
+                let width = row_types.len();
+                if pairs { row_types.extend(row_types.clone()); }
+                let mut scope = env.clone();
+                let destinations = row_types.iter().map(|ty| {
+                    (!matches!(pattern, c::Pattern::Any)).then(|| self.temp(ty.clone()))
+                }).collect::<Vec<_>>();
                 let advance = self.region.steps.len();
                 self.emit(
                     id,
                     Op::AdvanceQuery(cursor.clone(), destinations.clone(), String::new()),
                 );
-                for (place, value) in locals {
-                    self.emit(id, Op::ReadOnlyLocal(place, value));
+                let mut misses = vec![];
+                if !matches!(pattern, c::Pattern::Any) {
+                    let leaves = destinations.iter().map(|slot| slot.clone().unwrap()).collect::<Vec<_>>();
+                    if pairs {
+                        match pattern {
+                            c::Pattern::Tuple { items } if items.len() == 2 => {
+                                for (item, row) in items.iter().zip(leaves.chunks_exact(width)) {
+                                    self.bind_query_row(id, item, row, slots, &mut scope, &mut misses)?;
+                                }
+                            }
+                            c::Pattern::Bind { slot } => {
+                                let shape = slots.iter().find(|shape| shape.key == *slot).ok_or("配对模式缺槽声明")?;
+                                let items = tuple_items(&shape.ty).filter(|items| items.len() == 2).ok_or("配对整行需要二元组")?;
+                                let fields = items.into_iter().zip(leaves.chunks_exact(width)).enumerate()
+                                    .map(|(index, (ty, row))| Ok((index.to_string(), self.pack_query_row(id, ty, row)?)))
+                                    .collect::<Check<_>>()?;
+                                let layout = add_layout(&shape.ty, &mut self.pool.layouts)?;
+                                let value = self.temp(Ty::Value(layout));
+                                self.emit(id, Op::PackRecord(value.clone(), fields));
+                                self.bind_tuple(id, pattern, &shape.ty, value, &mut scope)?;
+                            }
+                            _ => return Err("配对模式需要二元组".into()),
+                        }
+                    } else {
+                        self.bind_query_row(id, pattern, &leaves, slots, &mut scope, &mut misses)?;
+                    }
                 }
                 let result = self.expr(nodes, get(1)?, &scope)?;
                 let skip = self.region.steps.len();
@@ -1506,10 +1475,10 @@ impl Builder<'_> {
                 self.expr(nodes, get(2)?, env)?;
                 self.region.steps[advance].op =
                     Op::AdvanceQuery(cursor, destinations, self.label(end));
-                if falls {
+                if falls || !misses.is_empty() {
                     let join = self.region.steps.len();
-                    self.emit(id, Op::Mark);
-                    self.region.steps[skip].op = Op::Jump(self.label(join));
+                    self.pattern_target(id, &mut misses);
+                    if falls { self.region.steps[skip].op = Op::Jump(self.label(join)); }
                 }
                 Ok(result)
             }
@@ -1902,6 +1871,14 @@ impl Builder<'_> {
                         key(&patch.target.decl) == self.source && patch.target.key == id
                     })
                     .collect::<Vec<_>>();
+                if patches.iter().any(|patch| patch.body.is_some()) {
+                    let exclusive = target.api.params.iter()
+                        .filter(|slot| slot.mode == c::Mode::Inout)
+                        .map(|slot| window[&slot.key].clone()).collect::<Vec<_>>();
+                    if exclusive.len() > 1 {
+                        self.emit(id, Op::GuardInout(exclusive, false));
+                    }
+                }
                 self.woven(nodes, id, env, &patches, Some((plan, &window)))
             }
             C::Emit => {
@@ -1957,7 +1934,15 @@ impl Builder<'_> {
                             *args.get_mut(&key).ok_or("下层没有替换参数")? = value;
                         }
                     }
-                    self.emit(id, Op::ChargeNext);
+                    let exclusive = downstream.call.as_ref().map(|(plan, args)| {
+                        self.linked.decls[&key(&plan.target)].api.params.iter()
+                            .filter(|slot| slot.mode == c::Mode::Inout)
+                            .map(|slot| args[&slot.key].clone()).collect::<Vec<_>>()
+                    });
+                    self.emit(id, match exclusive {
+                        Some(slots) if slots.len() > 1 => Op::GuardInout(slots, true),
+                        _ => Op::ChargeNext,
+                    });
                     std::mem::swap(&mut self.source, &mut downstream.source);
                     std::mem::swap(&mut self.path, &mut downstream.path);
                     let layers = downstream
@@ -2230,6 +2215,12 @@ impl Builder<'_> {
         let ordered_total = patches.is_empty() && patterns.last().is_some_and(irrefutable);
         if let c::Ty::Named { id } = &input.ty
             && matches!(self.pool.layouts.get(&key(id)), Some(Layout::Sum(_)))
+            && (refutable_payload || self.linked.decls[&key(id)].members.iter().any(|member| member.fallback_tree.is_some()))
+        {
+            return self.match_ordered(nodes, selection, patterns, &patches, &input.ty, value, env);
+        }
+        if let c::Ty::Named { id } = &input.ty
+            && matches!(self.pool.layouts.get(&key(id)), Some(Layout::Sum(_)))
             && !(refutable_payload && ordered_total)
         {
             return self.match_sum(nodes, selection, patterns, &patches, id, value, env);
@@ -2447,6 +2438,117 @@ impl Builder<'_> {
         }
         Ok(dst)
     }
+    fn match_ordered(
+        &mut self,
+        nodes: &[c::Node],
+        selection: &c::Node,
+        patterns: &[c::Pattern],
+        patches: &[&c::Patch],
+        input: &c::Ty,
+        value: String,
+        env: &Env,
+    ) -> Check<String> {
+        let anchor = &selection.key;
+        let variant = layout(input)?;
+        let result_ty = add_layout(&selection.ty, &mut self.pool.layouts)?;
+        let result = self.temp(Ty::Value(result_ty));
+        let subject = self.temp(Ty::Value(variant.clone()));
+        self.emit(anchor, Op::Copy(subject.clone(), value));
+        let retry = self.region.steps.len();
+        let mut misses = vec![];
+        let mut exits = vec![];
+        let mut exhausted = true;
+        for index in 0..patterns.len() + patches.len() {
+            self.pattern_target(anchor, &mut misses);
+            let mut scope = env.clone();
+            let output = if let Some(pattern) = patterns.get(index) {
+                self.match_pattern(anchor, pattern, input, &subject, &mut scope, &mut misses)?;
+                self.expr(nodes, &selection.edges[index + 1].child, &scope)?
+            } else {
+                let patch = patches[index - patterns.len()];
+                let c::Advice::ExtraCase { pattern } = &patch.advice else { unreachable!() };
+                self.match_pattern(anchor, pattern, input, &subject, &mut scope, &mut misses)?;
+                let body = patch.body.as_ref().ok_or("新增分支没有体")?;
+                let original = std::mem::replace(&mut self.source, key(&patch.id));
+                self.path.push(json!({"patch":patch.id,"layer":index-patterns.len()}));
+                let output = self.expr(&body.nodes, &body.root, &scope)?;
+                self.path.pop();
+                self.source = original;
+                output
+            };
+            if !self.returned() {
+                self.emit(anchor, Op::Copy(result.clone(), output));
+                exits.push(self.region.steps.len());
+                self.emit(anchor, Op::Jump(String::new()));
+            }
+            if misses.is_empty() {
+                exhausted = false;
+                break;
+            }
+        }
+        let members = self.linked.decls[&variant].members.clone();
+        for member in members.iter().filter(|_| exhausted) {
+            let replacement = member.fallback_tree.as_ref();
+            if replacement.is_none() && member.fallback.is_none() {
+                continue;
+            }
+            self.fallbacks.insert((self.source.clone(), anchor.clone(), variant.clone(), member.name.clone()));
+            self.pattern_target(anchor, &mut misses);
+            let test = self.temp(Ty::Value("bool".into()));
+            self.emit(anchor, Op::IsCase(test.clone(), subject.clone(), member.name.clone()));
+            misses.push((self.region.steps.len(), test.clone()));
+            self.emit(anchor, Op::Branch(test, String::new(), String::new()));
+            let next = if let Some(tree) = replacement {
+                let mut scope = Env::new();
+                if tree.payload.iter().any(Option::is_some) {
+                    let payload = self.sum_payload(anchor, &variant, &member.name, &member.ty, subject.clone())?;
+                    let items = tree.payload.iter().map(|slot| match slot {
+                        Some(slot) => c::Pattern::Bind { slot: slot.key.clone() },
+                        None => c::Pattern::Any,
+                    }).collect::<Vec<_>>();
+                    let pattern = if items.len() == 1 { items[0].clone() } else { c::Pattern::Tuple { items } };
+                    self.bind_tuple(anchor, &pattern, &member.ty, payload, &mut scope)?;
+                }
+                let original = std::mem::replace(&mut self.source, key(&tree.decl));
+                let next = self.expr(&tree.body.nodes, &tree.body.root, &scope)?;
+                self.source = original;
+                next
+            } else {
+                let tag = member.fallback.as_ref().unwrap();
+                let target = members.iter().find(|target| target.name == *tag).ok_or("回退目标不存在")?;
+                let data = if layout(&target.ty)? == "unit" {
+                    self.unit(anchor)?
+                } else {
+                    self.sum_payload(anchor, &variant, &member.name, &member.ty, subject.clone())?
+                };
+                let next = self.temp(Ty::Value(variant.clone()));
+                self.emit(anchor, Op::PackSum(next.clone(), tag.clone(), data));
+                next
+            };
+            self.emit(anchor, Op::Copy(subject.clone(), next));
+            self.emit(anchor, Op::Back(self.label(retry)));
+        }
+        if exhausted {
+            self.pattern_target(anchor, &mut misses);
+            self.emit(anchor, Op::Todo);
+        }
+        if !exits.is_empty() {
+            let join = self.region.steps.len();
+            self.emit(anchor, Op::Mark);
+            for exit in exits {
+                self.region.steps[exit].op = Op::Jump(self.label(join));
+            }
+        }
+        Ok(result)
+    }
+    fn pattern_target(&mut self, anchor: &str, misses: &mut Vec<(usize, String)>) {
+        let start = self.region.steps.len();
+        self.emit(anchor, Op::Mark);
+        let next = self.label(start);
+        for (branch, test) in misses.drain(..) {
+            self.region.steps[branch].op = Op::Branch(test, self.label(branch + 1), next.clone());
+        }
+    }
     fn match_sum(
         &mut self,
         nodes: &[c::Node],
@@ -2518,6 +2620,7 @@ impl Builder<'_> {
             if source.name == tag.name {
                 self.emit(anchor, Op::Copy(subject.clone(), value.clone()));
             } else {
+                self.fallbacks.insert((self.source.clone(), anchor.clone(), variant_ty.clone(), source.name.clone()));
                 let payload = if layout(&tag.ty)? == "unit" {
                     self.unit(anchor)?
                 } else if source.ty == tag.ty {
@@ -2738,6 +2841,49 @@ impl Builder<'_> {
             _ => Err("未支持可失败的元组模式".into()),
         }
     }
+    fn pack_query_row(&mut self, anchor: &str, ty: &c::Ty, leaves: &[String]) -> Check<String> {
+        if !tuple_items(ty).is_some_and(|items| items.len() == leaves.len()) {
+            return Err("查询整行槽的元组宽度不符".into());
+        }
+        let layout = add_layout(ty, &mut self.pool.layouts)?;
+        let value = self.temp(Ty::Value(layout));
+        let fields = leaves.iter().enumerate().map(|(index, leaf)| {
+            let data = match self.slot(leaf)? {
+                Ty::ReadOnly(ty) | Ty::Inout(ty) => {
+                    let dst = self.temp(Ty::Value(ty));
+                    self.emit(anchor, Op::Read(dst.clone(), leaf.clone()));
+                    dst
+                }
+                _ => leaf.clone(),
+            };
+            Ok((index.to_string(), data))
+        }).collect::<Check<_>>()?;
+        self.emit(anchor, Op::PackRecord(value.clone(), fields));
+        Ok(value)
+    }
+    fn bind_query_row(&mut self, anchor: &str, pattern: &c::Pattern, leaves: &[String], slots: &[c::Slot], env: &mut Env, misses: &mut Vec<(usize, String)>) -> Check<()> {
+        match pattern {
+            c::Pattern::Any => Ok(()),
+            c::Pattern::Bind { slot } => {
+                let shape = slots.iter().find(|shape| shape.key == *slot).ok_or("查询模式缺槽声明")?;
+                let value = self.pack_query_row(anchor, &shape.ty, leaves)?;
+                self.bind_tuple(anchor, pattern, &shape.ty, value, env)
+            }
+            c::Pattern::Tuple { items } if items.len() == leaves.len() => {
+                for (item, leaf) in items.iter().zip(leaves) {
+                    if matches!(item, c::Pattern::Any) { continue; }
+                    let place = if let Ty::Value(ty) = self.slot(leaf)? {
+                        let place = self.temp(Ty::ReadOnly(ty));
+                        self.emit(anchor, Op::ReadOnlyLocal(place.clone(), leaf.clone()));
+                        place
+                    } else { leaf.clone() };
+                    self.bind_row_place(anchor, item, &place, slots, env, misses)?;
+                }
+                Ok(())
+            }
+            _ => Err("查询行模式需要对应宽度的元组".into()),
+        }
+    }
     fn bind_row_place(
         &mut self,
         anchor: &str,
@@ -2745,6 +2891,7 @@ impl Builder<'_> {
         position: &str,
         slots: &[c::Slot],
         env: &mut Env,
+        misses: &mut Vec<(usize, String)>,
     ) -> Check<()> {
         match pattern {
             c::Pattern::Any => Ok(()),
@@ -2799,11 +2946,64 @@ impl Builder<'_> {
                         Ty::ReadOnly(ty)
                     });
                     self.emit(anchor, Op::Field(dst.clone(), position.into(), field));
-                    self.bind_row_place(anchor, item, &dst, slots, env)?;
+                    self.bind_row_place(anchor, item, &dst, slots, env, misses)?;
                 }
                 Ok(())
             }
-            _ => Err("未支持可失败的数组行模式".into()),
+            c::Pattern::Literal { value } => {
+                let (layout, _) = self.row_place_type(position)?;
+                let data = self.temp(Ty::Value(layout.clone()));
+                self.emit(anchor, Op::Read(data.clone(), position.into()));
+                let expected = if let Some(number) = Number::of(&self.pool.layouts[&layout]) {
+                    number.from_literal(value).ok_or("行模式字面量超出布局")?
+                } else {
+                    value.clone()
+                };
+                let test = self.temp(Ty::Value("bool".into()));
+                if expected.is_null() && matches!(&self.pool.layouts[&layout], Layout::Sum(tags) if tags.contains_key("none")) {
+                    self.emit(anchor, Op::IsCase(test.clone(), data, "none".into()));
+                } else {
+                    let expected = self.literal(anchor, &layout, expected)?;
+                    self.emit(anchor, Op::Equal(test.clone(), data, expected, false));
+                }
+                misses.push((self.region.steps.len(), test.clone()));
+                self.emit(anchor, Op::Branch(test, String::new(), String::new()));
+                Ok(())
+            }
+            c::Pattern::Tag { name, payload } => {
+                let (layout, writable) = self.row_place_type(position)?;
+                let data = self.temp(Ty::Value(layout.clone()));
+                let test = self.temp(Ty::Value("bool".into()));
+                self.emit(anchor, Op::Read(data.clone(), position.into()));
+                if let Layout::Sum(tags) = &self.pool.layouts[&layout] {
+                    let ty = tags.get(name).ok_or("行模式的变体不存在")?.clone();
+                    self.emit(anchor, Op::IsCase(test.clone(), data, name.clone()));
+                    misses.push((self.region.steps.len(), test.clone()));
+                    self.emit(anchor, Op::Branch(test, String::new(), String::new()));
+                    if !payload.is_empty() {
+                        let child = self.temp(if writable { Ty::Inout(ty) } else { Ty::ReadOnly(ty) });
+                        self.emit(anchor, Op::Case(child.clone(), position.into(), name.clone()));
+                        let pattern = if let [item] = payload.as_slice() { item.clone() } else { c::Pattern::Tuple { items: payload.clone() } };
+                        self.bind_row_place(anchor, &pattern, &child, slots, env, misses)?;
+                    }
+                } else {
+                    let tag = self.linked.decls.get(&layout).filter(|decl| decl.kind == c::Kind::Variant)
+                        .and_then(|decl| decl.members.iter().position(|member| &member.name == name))
+                        .ok_or("行模式的变体不存在")?;
+                    let expected = self.literal(anchor, &layout, json!({"$tag":tag}))?;
+                    self.emit(anchor, Op::Equal(test.clone(), data, expected, false));
+                    misses.push((self.region.steps.len(), test.clone()));
+                    self.emit(anchor, Op::Branch(test, String::new(), String::new()));
+                }
+                Ok(())
+            }
+        }
+    }
+    fn row_place_type(&self, position: &str) -> Check<(String, bool)> {
+        match self.slot(position)? {
+            Ty::Inout(ty) => Ok((ty, true)),
+            Ty::ReadOnly(ty) => Ok((ty, false)),
+            _ => Err("行模式需要位置".into()),
         }
     }
     fn slot(&self, id: &str) -> Check<Ty> {
@@ -2824,7 +3024,7 @@ impl Builder<'_> {
             .ok_or("未知执行槽".into())
     }
 }
-fn validate_tree(nodes: &[c::Node]) -> Check<()> {
+pub(crate) fn validate_tree(nodes: &[c::Node]) -> Check<()> {
     let mut done = std::collections::BTreeSet::new();
     fn visit<'a>(
         id: &'a str,
@@ -2850,7 +3050,12 @@ fn validate_tree(nodes: &[c::Node]) -> Check<()> {
     }
     Ok(())
 }
-pub fn lower(linked: &Linked, tables: &Tables, mut pool: Config) -> Check<Program> {
+pub fn lower(
+    linked: &Linked,
+    tables: &Tables,
+    mut pool: Config,
+    fallback_uses: &mut Names<BTreeSet<FallbackUse>>,
+) -> Check<Program> {
     let mut regions = Names::new();
     let idle = Region {
         header: Header {
@@ -2980,6 +3185,7 @@ pub fn lower(linked: &Linked, tables: &Tables, mut pool: Config) -> Check<Progra
                 instances: &mut instances,
                 types: &types,
                 downstream: vec![],
+                fallbacks: fallback_uses.entry(key(&decl)).or_default(),
             };
             let mut env = Env::new();
             for (k, ty) in &signature.params {

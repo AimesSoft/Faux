@@ -57,7 +57,7 @@ def extra_cases(root):
         yield 'core/' + name, case
 
 
-def compare(case, out, compiler, lean):
+def compare(case, out, compiler, lean, session_lib):
     mods = sorted(case.glob('mod_*.fx'))
     host = case / 'host.fx'
     local = [host, *(arg for mod in mods for arg in ('--mod', mod))]
@@ -90,15 +90,20 @@ def compare(case, out, compiler, lean):
         return RUST, 'Rust 发射：' + emitted.stderr.strip()
     if 'reject' in expect:
         return RUST, 'Rust 裁判拒绝，emit 却成功'
-    if flags.call or (case / 'control.json').exists():
-        return LEAN, '脚本没有开局调用或会话控制操作'
-    inputs = [[] for _ in range(flags.frames)]
+    control_file = case / 'control.json'
+    operations = json.loads(control_file.read_text()) if control_file.exists() else []
+    invalid = out / 'invalid-session.json'
+    if 'bad-load' in operations:
+        invalid.write_text('{}')
+    control = [dict(load=dict(artifacts=[str(invalid)])) if op == 'bad-load' else op for op in operations]
+    typed_inputs = [[] for _ in range(flags.frames)]
     for item in flags.input:
-        frame, _, value = item.split(':', 2)
+        frame, ty, value = item.split(':', 2)
         if int(frame) < flags.frames:
-            inputs[int(frame)].append(json.loads(value))
+            typed_inputs[int(frame)].append(dict(type=ty, value=json.loads(value)))
     script = out / 'script.json'
-    script.write_text(json.dumps(dict(frames=flags.frames, inputs=inputs, fuel=5000000, budget=200000000, depth=1024)))
+    script.write_text(json.dumps(dict(frames=flags.frames, inputs=[], typedInputs=typed_inputs,
+        setup=flags.call, control=control, fuel=5000000, budget=200000000, depth=1024)))
     libraries = full[:2] if files is full else []
     artifacts = [out / (re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] + '.json') for path in [host, *libraries, *mods]]
     try:
@@ -123,6 +128,20 @@ def compare(case, out, compiler, lean):
             return LEAN, reason
         return RUST, '制品校验未过：' + reason
     states = [json.loads(line) for line in execution.stdout.splitlines()]
+    bad_loads = sum(line.startswith('新会话加载失败：') for line in execution.stderr.splitlines())
+    if bad_loads != operations.count('bad-load'):
+        return LEAN, '无效制品的拒绝次数与脚本不符'
+    frame_count = 1 if flags.frames == 0 else flags.frames
+    if flags.frames == 0:
+        expected = semantic(json.loads(reference.stdout.splitlines()[-1]))
+        if not states:
+            return LEAN, '零帧脚本没有初始快照，无法核对初值'
+        try:
+            actual = semantic(states[0])
+        except KeyError as error:
+            return LEAN, f'初始快照缺少契约字段 {error}'
+        if not equal(expected, actual):
+            return LEAN, f'初始快照不一致：Rust={expected!r}, Lean={actual!r}'
     for tick in range(1, flags.frames + 1):
         expected = semantic(json.loads(rust(tick).stdout.splitlines()[-1]))
         if len(states) < tick:
@@ -151,13 +170,23 @@ def compare(case, out, compiler, lean):
                         return LEAN, '外部函数在进入后故障，应为施用的操作 2 而非门禁 0。' + reason
             return RUST, reason
         if expected['fault']:
-            if tick != len(states):
-                return LEAN, '故障后仍有输出'
+            frame_count = tick
             break
-    if not states and flags.frames == 0:
-        return LEAN, '零帧脚本没有初始快照，无法核对初值'
-    if not states or (not states[-1].get('fault') and len(states) != flags.frames):
-        return LEAN, '帧输出数量与脚本不符'
+    if len(states) != frame_count + len(operations) - operations.count('bad-load'):
+        return LEAN, '帧或会话检查点的输出数量与脚本不符'
+    if operations:
+        session = invoke([sys.executable, HERE / 'session.py', session_lib, case], case)
+        if session.returncode:
+            return RUST, session.stderr.strip() or f'会话驱动退出码 {session.returncode}'
+        checkpoints = list(map(semantic, json.loads(session.stdout)))
+        if len(checkpoints) != len(states) - frame_count + 1:
+            return RUST, 'Rust 会话检查点的输出数量与脚本不符'
+        try:
+            actual = list(map(semantic, states[frame_count - 1:]))
+        except KeyError as error:
+            return LEAN, f'会话检查点缺少契约字段 {error}'
+        if not equal(checkpoints, actual):
+            return LEAN, f'会话检查点不一致：Rust={checkpoints!r}, Lean={actual!r}'
     return '一致', ''
 
 
@@ -165,9 +194,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fauxc', type=Path, required=True)
     parser.add_argument('--fauxcore', type=Path, default=ROOT / 'formal/.lake/build/bin/fauxcore')
+    parser.add_argument('--session-lib', type=Path, help='Rust 会话库（默认位于 fauxc 同目录）')
     parser.add_argument('--case', default='*', help='只重跑分类/用例 glob')
     args = parser.parse_args()
     compiler, lean = (path.resolve(strict=True) for path in (args.fauxc, args.fauxcore))
+    lib_name = {'darwin': 'libfaux_web.dylib', 'win32': 'faux_web.dll'}.get(sys.platform, 'libfaux_web.so')
+    session_lib = args.session_lib.resolve() if args.session_lib else compiler.with_name(lib_name)
     groups = {name: [] for name in ('一致', RUST, LEAN, REJECT)}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -177,7 +209,7 @@ def main():
             if not fnmatch.fnmatchcase(name, args.case):
                 continue
             try:
-                category, reason = compare(case, root / str(number), compiler, lean)
+                category, reason = compare(case, root / str(number), compiler, lean, session_lib)
             except (KeyError, ValueError, OSError, IndexError, subprocess.SubprocessError) as error:
                 category, reason = RUST, str(error)
             groups[category].append((name, reason))

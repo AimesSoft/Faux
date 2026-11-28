@@ -46,6 +46,7 @@ pub enum Op {
     Equal(Id, Id, Id, bool),
     Mark,
     ChargeNext,
+    GuardInout(Vec<Id>, bool),
     Snapshot(Id),
     Start(Id, Names<Id>),
     Schedule(Id, Names<Id>, Id),
@@ -107,6 +108,7 @@ pub enum Op {
     Jump(Id),
     Back(Id),
     Branch(Id, Id, Id),
+    Todo,
 }
 impl Op {
     pub fn can_fail(&self) -> bool {
@@ -249,9 +251,11 @@ impl Op {
     pub fn phases(&self) -> &'static [Phase] {
         use Phase::*;
         match self {
-            Self::Call(..) | Self::Next(..) | Self::ChargeNext | Self::Builtin(_, _, _, true) => {
+            Self::Call(..) | Self::Next(..) | Self::ChargeNext | Self::GuardInout(_, true)
+            | Self::Builtin(_, _, _, true) => {
                 &[Disjoint, Charge, Perform]
             }
+            Self::GuardInout(_, false) => &[Disjoint],
             Self::Back(..) | Self::Start(..) | Self::Spawn(..) => &[Charge, Perform],
             _ => &[Perform],
         }

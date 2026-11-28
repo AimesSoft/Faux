@@ -1,6 +1,7 @@
 use crate::{abi::*, check::data, ir::*, model::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::{Arc, OnceLock}};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Operand {
@@ -58,8 +59,15 @@ pub struct State {
     pub frame: u64,
     serial: u64,
 }
-struct Driver<'a> {
-    program: &'a Program,
+type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
+
+fn addresses(program: &Program) -> Addresses<'_> {
+    program.regions.keys().map(|id| (id.clone(), OnceLock::new())).collect()
+}
+
+struct Driver<'a, 'p> {
+    program: &'p Program,
+    addresses: &'a Addresses<'p>,
     trace: Option<&'a mut Vec<String>>,
     budget: u64,
     fuel: u64,
@@ -108,6 +116,7 @@ pub struct FrameMeter {
 #[derive(Clone)]
 pub struct Session<'a> {
     program: &'a Program,
+    addresses: Arc<Addresses<'a>>,
     pub world: World,
     pub frame: u64,
     pub events: Vec<Event>,
@@ -126,6 +135,7 @@ impl<'a> Session<'a> {
         program.check()?;
         Ok(Self {
             program,
+            addresses: Arc::new(addresses(program)),
             world: World::new(&program.config),
             frame: 0,
             events: vec![],
@@ -142,6 +152,38 @@ impl<'a> Session<'a> {
 
     pub fn task_count(&self) -> usize {
         self.queue.len()
+    }
+
+    pub fn save_suspended<T>(
+        &mut self,
+        mut encode: impl FnMut(&Task) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let saved = self.queue.iter().map(&mut encode).collect::<Result<_, _>>()?;
+        self.queue.clear();
+        Ok(saved)
+    }
+
+    pub fn restore_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
+        if !self.queue.is_empty() {
+            return Err("恢复续体前任务队列必须为空".into());
+        }
+        self.replace_suspended(queue)
+    }
+
+    pub fn map_suspended(
+        &mut self,
+        mut restore: impl FnMut(&Task) -> Result<Task, String>,
+    ) -> Result<(), String> {
+        let queue = self.queue.iter().map(&mut restore).collect::<Result<Vec<_>, _>>()?;
+        self.replace_suspended(queue)
+    }
+
+    fn replace_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
+        if queue.iter().any(|task| task.session != self.program.config.session || task.schema != "exec.1") {
+            return Err("续体的会话或格式不符".into());
+        }
+        self.queue = queue;
+        Ok(())
     }
 
     fn commit_saves(&mut self, saves: Vec<(String, String)>) {
@@ -173,7 +215,7 @@ impl<'a> Session<'a> {
 
     fn run_segment(
         &mut self,
-        program: &Program,
+        program: &'a Program,
         task: Task,
         position: u64,
         meter: &mut FrameMeter,
@@ -187,6 +229,7 @@ impl<'a> Session<'a> {
         };
         let mut driver = Driver {
             program,
+            addresses: &self.addresses,
             trace: None,
             budget: meter.budget,
             fuel: meter.fuel,
@@ -413,8 +456,10 @@ impl State {
         }
         let checkpoint = self.clone();
         self.frame += 1;
+        let addresses = addresses(program);
         let mut driver = Driver {
             program,
+            addresses: &addresses,
             trace: Some(trace),
             budget: meter.budget,
             fuel: meter.fuel,
@@ -466,7 +511,7 @@ impl State {
         }
     }
 }
-impl Driver<'_> {
+impl Driver<'_, '_> {
     fn charge(&mut self, metered: bool) -> Outcome<()> {
         if self.budget == 0 {
             return Err(Fault::Abandoned);
@@ -482,11 +527,10 @@ impl Driver<'_> {
     }
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
         use Op::*;
-        let mut addresses = Names::<std::collections::BTreeMap<&Site, usize>>::new();
         loop {
             let frame = state.task.segments.last_mut().unwrap();
             let region = &self.program.regions[&frame.region];
-            let pc = addresses.entry(frame.region.clone()).or_insert_with(|| {
+            let pc = self.addresses[&frame.region].get_or_init(|| {
                 region
                     .steps
                     .iter()
@@ -594,12 +638,25 @@ impl Driver<'_> {
                     Int(dst, n) => write = Some((dst, Operand::Data(json!(n)))),
                     Mark => (),
                     Snapshot(dst) => write = Some((dst, Operand::Data(json!(state.frame - 1)))),
-                    ChargeNext => {
+                    ChargeNext | GuardInout(_, _) => {
+                        if let GuardInout(slots, _) = &step.op {
+                            let mut exclusive = Vec::with_capacity(slots.len());
+                            label = "Disjoint".into();
+                            for slot in slots {
+                                let location = place(slot);
+                                if exclusive.iter().any(|other| location.overlaps(other)) {
+                                    return Err(Fault::OverlappingInout);
+                                }
+                                exclusive.push(location);
+                            }
+                        }
                         emit(&mut self.trace, ordinal, "Disjoint");
-                        ordinal = sites.next().unwrap();
-                        self.charge(true)?;
-                        emit(&mut self.trace, ordinal, "Charge");
-                        ordinal = sites.next().unwrap();
+                        if !matches!(step.op, GuardInout(_, false)) {
+                            ordinal = sites.next().unwrap();
+                            self.charge(true)?;
+                            emit(&mut self.trace, ordinal, "Charge");
+                            ordinal = sites.next().unwrap();
+                        }
                     }
                     Numeric(dst, op, left, right) => {
                         let number =
@@ -1370,6 +1427,7 @@ impl Driver<'_> {
                     }
                     Jump(key) => next = Some(key.parse().unwrap()),
                     Yield => suspend = true,
+                    Todo => return Err(Fault::Todo),
                     Return(src) => {
                         let result = val(src);
                         if self.trace.is_some() {
