@@ -3,6 +3,9 @@ use faux_pipeline::{Script, load_modules};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+#[path = "../../compiler/web/src/tidegarden.rs"]
+mod tidegarden;
+
 fn source(path: &Path, is_mod: bool) -> SourceFile {
     SourceFile {
         path: path.to_str().unwrap().into(),
@@ -71,7 +74,7 @@ fn demo_600_frames() {
 
     let frames = std::env::var("N10_DEMO_FRAMES").map_or(600, |text| text.parse::<usize>().unwrap());
     let setup = "tidegarden.setup.new_game";
-    let mut reference = Session::new(build(&sources).unwrap().code).unwrap();
+    let mut reference = Session::new(build(&sources).unwrap().code, tidegarden::NATIVES).unwrap();
     reference.call(setup, vec![]).unwrap();
 
     let dir = std::env::temp_dir().join(format!("N10-demo-test-{}", std::process::id()));

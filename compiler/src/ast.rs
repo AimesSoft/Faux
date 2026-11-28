@@ -109,6 +109,7 @@ pub struct Define {
 
 #[derive(Debug)]
 pub struct Routine {
+    pub name_pos: Pos,
     pub flavor: RoutineKind,
     /// `f`，或者类型上的函数 `T.f`。
     pub name: Path,

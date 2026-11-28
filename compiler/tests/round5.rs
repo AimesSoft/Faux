@@ -36,6 +36,25 @@ fn call(session: &mut Session, name: &str) -> String {
 }
 
 #[test]
+fn borrowed_collection_cannot_supply_an_owned_argument() {
+    let errors = reject("fn take(items: own [i32]) {}\nfn bad(items: ref [i32]) { take(move items) }", &[]);
+    assert!(errors.contains("只能移交整个自有集合槽"), "{errors}");
+}
+
+#[test]
+fn conditional_fallback_checks_each_exit_and_effect() {
+    let host = "enum Mood { Idle, Score(i32) }\nresource out { n: i32 }\nfn number() -> i32 { world.out.n }\nfn made() -> Mood { Mood.Idle }";
+    let module = |expr: &str| format!("module m : sim\nuse t.*\nextend Mood {{ New(x: i32) else {expr} }}");
+    load(host, &[&module("if x == 0 { Mood.Idle } else { match x { 1 => Mood.Idle, _ => Mood.Score(x) } }")]);
+    load(host, &[&module("{ if x == 0 { return Mood.Idle }; Mood.Score(x) }")]);
+    assert!(reject(host, &[&module("{ if x == 0 { return made() }; Mood.Score(x) }")]).contains("每个出口"));
+    for exit in ["if x == 0 { Mood.Idle } else { Mood.New(x) }", "match x { 0 => Mood.Idle, _ => made() }"] {
+        assert!(reject(host, &[&module(exit)]).contains("每个出口"));
+    }
+    assert!(reject(host, &[&module("Mood.Score(number())")]).contains("不能读写世界"));
+}
+
+#[test]
 fn woven_exit_needs_value() {
     let patch = &["module m : sim\nuse t.*\npatch omit on f at #exit { replace {} }"];
     assert!(reject("fn f() -> i32 { #exit: return 4 }", patch).contains("织入后"));

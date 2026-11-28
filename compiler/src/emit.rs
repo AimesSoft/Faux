@@ -383,7 +383,7 @@ impl Tree<'_> {
     }
     fn slot(&self, name: &str, ty: Ty, mode: Mode) -> Slot {
         Slot {
-            key: format!("${name}{}", self.nodes.len()),
+            key: format!("{name}${}", self.nodes.len()),
             ty,
             mode,
             default_root: None,
@@ -835,7 +835,7 @@ impl Tree<'_> {
                 let base = self.expr(base, true)?;
                 if self.nodes[base].access == Access::Value {
                     let slot = Slot {
-                        key: format!("$record{}", expr.id.0),
+                        key: format!("record${}", expr.id.0),
                         ty: self.nodes[base].ty.clone(),
                         mode: Mode::Val,
                         default_root: Option::None,
@@ -958,6 +958,12 @@ impl Tree<'_> {
                     child
                 }
             }
+            Unary { op: ast::UnOp::Move, operand } if !place => {
+                let source = self.expr(operand, true)?;
+                let load = self.val(Op::Load, ty.unwrap(), pos, &[source]);
+                self.nodes[load].edges[0].r#use = Use::Consume;
+                load
+            }
             Unary {
                 op: ast::UnOp::Place | ast::UnOp::Move,
                 operand,
@@ -978,6 +984,11 @@ impl Tree<'_> {
                 self.val(Op::Branch, prim("bool"), pos, &[test, yes, no])
             }
             Define(define) => self.register_value(define)?,
+            Call { callee, .. } if matches!(&callee.kind, Field { name, .. } if name == "clone") && !ctx.checked.calls.contains_key(&key) => {
+                let Field { base, .. } = &callee.kind else { unreachable!() };
+                let value = self.expr(base, false)?;
+                self.val(Op::Block, ty.unwrap(), pos, &[value])
+            }
             Call { callee, .. } if matches!(&callee.kind, Field { base, name } if matches!(&base.kind, Name(name) if name == "world") && name == "snapshot") => {
                 self.val(Op::Snapshot, ty.unwrap(), pos, &[])
             }
@@ -1008,14 +1019,18 @@ impl Tree<'_> {
                     let child = self.expr(&arg.value, slot.mode != Mode::Val)?;
                     children.push(self.lift(child, &slot.ty, pos))
                 }
-                self.val(
+                let next = self.val(
                     Op::Next {
                         replace: params.iter().take(args.len()).map(|slot| slot.key.clone()).collect(),
                     },
                     ty.unwrap(),
                     pos,
                     &children,
-                )
+                );
+                for (edge, slot) in self.nodes[next].edges.iter_mut().zip(&params) {
+                    if slot.mode == Mode::Own { edge.r#use = Use::Consume; }
+                }
+                next
             }
             Call { callee, args } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
                 let Name(name) = &callee.kind else { unreachable!() };
@@ -1120,7 +1135,10 @@ impl Tree<'_> {
                     receiver,
                     slots,
                 };
-                let arguments = self.val(Op::Arguments { plan: plan.clone() }, prim("args"), pos, &kids);
+                let pack = Ty::Args { slots: sig.params.iter().zip(&checked.slots).map(|(param, slot)| ArgSlot {
+                    key: param.name.clone(), ty: ctx.ty(&slot.ty), mode: mode(slot.mode),
+                }).collect() };
+                let arguments = self.val(Op::Arguments { plan: plan.clone() }, pack, pos, &kids);
                 for (edge, mode) in self.nodes[arguments].edges.iter_mut().zip(uses) {
                     if mode == Mode::Own {
                         edge.r#use = Use::Consume;
@@ -1277,7 +1295,7 @@ impl Tree<'_> {
                     let dst = self.expr(place, true)?;
                     let ty = self.nodes[dst].ty.clone();
                     let slot = Slot {
-                        key: format!("$dst{}", stmt.id.0),
+                        key: format!("dst${}", stmt.id.0),
                         ty: ty.clone(),
                         mode: Mode::Inout,
                         default_root: None,
@@ -1488,6 +1506,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
     fn types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
         match ty {
             Ty::Named { id } => refs.push((id.clone(), None, vec![])),
+            Ty::Args { slots } => slots.iter().for_each(|slot| types(&slot.ty, refs)),
             Ty::App { head, arg } => {
                 types(head, refs);
                 types(arg, refs)

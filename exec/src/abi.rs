@@ -143,6 +143,63 @@ pub struct SessionPlan {
     pub entries: Vec<(EntryKey, Binding)>,
 }
 
+#[derive(Default)]
+pub struct BackendFacts {
+    values: BTreeMap<Fact, Id>,
+}
+
+impl BackendFacts {
+    pub fn values(&self) -> &BTreeMap<Fact, Id> {
+        &self.values
+    }
+
+    pub fn freeze(
+        shapes: &Names<AbiShape>,
+        handlers: &Names<Id>,
+        plan: &SessionPlan,
+    ) -> Result<Self, String> {
+        let mut values = BTreeMap::new();
+        for (name, shape) in shapes {
+            let value =
+                serde_json::to_string(shape).map_err(|error| format!("布局不能序列化：{error}"))?;
+            values.insert(Fact::Abi(name.clone()), value);
+        }
+        for (name, handler) in handlers {
+            values.insert(Fact::Handler(name.clone()), handler.clone());
+        }
+        let mut entries = std::collections::BTreeSet::new();
+        for (key, binding) in &plan.entries {
+            if !entries.insert(key) {
+                return Err("会话入口键重复".into());
+            }
+            if let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding {
+                values.insert(Fact::Direct(key.clone()), symbol.clone());
+            }
+        }
+        Ok(Self { values })
+    }
+
+    pub fn changes_from(&self, previous: &Self, cause: &str) -> Vec<Change> {
+        previous
+            .values
+            .keys()
+            .chain(self.values.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|key| {
+                let before = previous.values.get(key);
+                let after = self.values.get(key);
+                (before != after).then(|| Change {
+                    key: key.clone(),
+                    before: serde_json::json!(before).to_string(),
+                    after: serde_json::json!(after).to_string(),
+                    patch: cause.to_owned(),
+                })
+            })
+            .collect()
+    }
+}
+
 impl SessionPlan {
     pub fn check(
         &self,

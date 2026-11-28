@@ -118,6 +118,7 @@ pub fn resolve(program: &Program) -> Resolution {
         locals: 0,
     };
     r.declare();
+    if !r.out.diagnostics.is_empty() { return r.out; }
     r.imports = (0..program.files.len()).map(|file| r.imports_of(file)).collect();
     r.members();
     r.bodies();
@@ -198,7 +199,17 @@ impl<'a> Resolver<'a> {
         for (file, (_, ast)) in program.files.iter().enumerate() {
             let module = ast.module.join(".");
             if self.modules.contains_key(&module) {
-                self.error(file, Pos { line: 1, col: 1 }, format!("模块 `{module}` 已经在别的文件里声明过"));
+                let mut duplicate = false;
+                for decl in &ast.decls {
+                    if let DeclKind::Routine(routine) = &decl.kind {
+                        let name = routine.name.join(".");
+                        if self.out.symbols.iter().any(|symbol| symbol.module == module && symbol.name == name) {
+                            self.error(file, routine.name_pos, format!("`{name}` 声明了两次"));
+                            duplicate = true;
+                        }
+                    }
+                }
+                if !duplicate { self.error(file, Pos { line: 1, col: 1 }, format!("模块 `{module}` 已经在别的文件里声明过")); }
                 continue;
             }
             let mut names = HashMap::new();

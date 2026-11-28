@@ -3,9 +3,11 @@ pub mod link;
 mod lower;
 pub mod resume;
 mod stage;
+mod composition;
+mod ownership;
 use faux::core::{Artifact, Body, Domain, Kind, Node};
 use faux_exec::{
-    abi::{Change, Fact},
+    abi::{self, BackendFacts, Change, Fact, Names, SessionPlan},
     ir::Program,
     model::{Place, Root},
     reference::{Event, ExecutionFault, FrameMeter, Session},
@@ -61,6 +63,7 @@ pub struct Loaded {
     views: Vec<String>,
     linked: Linked,
     tables: stage::Tables,
+    backend: Option<(SessionPlan, BackendFacts)>,
 }
 pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
     load_modules(artifacts, 1, script)
@@ -68,7 +71,6 @@ pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
 pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, None)?;
     let tables = stage::freeze(&mut linked)?;
-    linked.verify_effects(&artifacts)?;
     let pool = lower::config(&linked, &tables, script.budget, script.fuel)?;
     let mut fallback_uses = BTreeMap::new();
     let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
@@ -155,9 +157,40 @@ pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> 
         views,
         linked,
         tables,
+        backend: None,
     })
 }
 impl Loaded {
+    pub fn backend_plan(&self) -> Option<&SessionPlan> {
+        self.backend.as_ref().map(|(plan, _)| plan)
+    }
+
+    pub fn publish_backend(&mut self, plan: SessionPlan, shapes: &Names<abi::AbiShape>, handlers: &Names<String>,
+        semantic: &BTreeMap<Fact, String>, versions: &Names<abi::Version>, cause: &str) -> Check<()> {
+        if self.program.config.session != plan.session { return Err("入口计划不属于已装载会话".into()); }
+        let current = BackendFacts::freeze(shapes, handlers, &plan)?;
+        if semantic.keys().any(|key| matches!(key, Fact::Abi(_) | Fact::Handler(_) | Fact::Direct(_))) {
+            return Err("后端事实只能取自冻结的布局、处理器和入口".into());
+        }
+        for (_, binding) in &plan.entries {
+            if let abi::Binding::CheckedCode(region) = binding && !self.program.regions.contains_key(region) {
+                return Err(format!("解释入口没有已校验区域：{region}"));
+            }
+        }
+        let mut facts = semantic.clone();
+        facts.extend(current.values().clone());
+        plan.check(&facts, versions)?;
+        let empty = BackendFacts::default();
+        let previous = self.backend.as_ref().map_or(&empty, |(_, facts)| facts);
+        self.changes.extend(current.changes_from(previous, cause));
+        self.backend = Some((plan, current));
+        Ok(())
+    }
+
+    pub fn record_backend_changes(&mut self, previous: &faux_exec::abi::BackendFacts, current: &faux_exec::abi::BackendFacts, cause: &str) {
+        self.changes.extend(current.changes_from(previous, cause));
+    }
+
     fn fault(&self, failure: ExecutionFault) -> Check<Value> {
         let ExecutionFault {
             kind,

@@ -38,35 +38,6 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
 fn permits(cap: &Effects, actual: &Effects) -> bool {
     (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
 }
-fn owned_next(body: &Body) -> Check<()> {
-    fn uses(nodes: &[Node], root: &str, active: &mut BTreeSet<String>) -> Check<usize> {
-        if !active.insert(root.into()) {
-            return Err("拥有参数的补丁节点有环".into());
-        }
-        let node = crate::stage::node(nodes, root)?;
-        let children = node.edges.iter().map(|edge| uses(nodes, &edge.child, active))
-            .collect::<Check<Vec<_>>>()?;
-        let total = match &node.op {
-            Op::Branch | Op::MatchOn { .. } => {
-                let (subject, arms) = children.split_first().ok_or("分支缺被检查值")?;
-                subject + arms.iter().copied().max().unwrap_or(0)
-            }
-            Op::Conditions { .. } => {
-                let ends = children.len().checked_sub(2).ok_or("条件缺分支")?;
-                children[..ends].iter().sum::<usize>() + children[ends].max(children[ends + 1])
-            }
-            Op::Loop if children.iter().any(|count| *count != 0) => 2,
-            Op::Next { .. } => 1 + children.iter().sum::<usize>(),
-            _ => children.iter().sum(),
-        };
-        active.remove(root);
-        Ok(total.min(2))
-    }
-    if uses(&body.nodes, &body.root, &mut BTreeSet::new())? > 1 {
-        return Err("拥有参数不可在同一路径重复进入下层".into());
-    }
-    Ok(())
-}
 pub fn link(artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
     link_modules(artifacts, 1, ledger)
 }
@@ -108,6 +79,7 @@ pub fn link_modules(
     let mut changes = vec![];
     for art in &artifacts {
         for decl in &art.decls {
+            crate::composition::interface(&decl.api)?;
             let id = key(&decl.id);
             if decl.id.pkg != art.pkg
                 || decls.insert(id.clone(), decl.clone()).is_some()
@@ -263,9 +235,6 @@ pub fn link_modules(
             {
                 return Err("前后通知不可返回节点结果".into());
             }
-            if nexts > 0 && patch.api.params.iter().any(|slot| slot.mode == Mode::Own) {
-                owned_next(body)?;
-            }
         }
         if patch.target.key == "$entry" {
             if host.api.params != patch.api.params || host.api.result != patch.api.result {
@@ -279,7 +248,7 @@ pub fn link_modules(
             return Err("锚点不存在".into());
         }
     }
-    let linked = Linked {
+    let mut linked = Linked {
         decls,
         order,
         patches,
@@ -287,6 +256,9 @@ pub fn link_modules(
         domains,
         changes,
     };
+    crate::composition::check(&linked, &artifacts)?;
+    linked.verify_effects(&artifacts)?;
+    crate::stage::compose_constants(&mut linked)?;
     Ok(linked)
 }
 impl Linked {

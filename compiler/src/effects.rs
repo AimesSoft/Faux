@@ -121,6 +121,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     let mut parts = Vec::new();
     let mut consts = Vec::new();
     let mut guards = Vec::new();
+    let mut fallback_roots = Vec::new();
     let mut synchronous = Vec::new();
 
     for (file, (_, ast)) in program.files.iter().enumerate() {
@@ -175,6 +176,8 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         fields_for(owner, fields);
                         for variant in variants {
                             if let Some(fallback) = &variant.fallback {
+                                fallback_roots.push((expr(fallback), file, fallback.pos));
+                                synchronous.push((expr(fallback), file, fallback.pos, "变体回退"));
                                 analysis.fallbacks.entry(owner).or_default().push(expr(fallback));
                                 parts.push((expr(fallback), file, Part::Expr(fallback), None));
                             }
@@ -301,6 +304,12 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     checked.effects = res.symbols.iter().enumerate().filter(|(_, symbol)| symbol.kind == SymKind::Routine)
         .map(|(index, _)| (SymId(index), summaries[&Key::Decl(SymId(index))].world)).collect();
     checked.diagnostics.extend(suspension_diagnostics);
+    for (key, file, pos) in fallback_roots {
+        let effect = summaries[&key].world;
+        if effect.reads_world || effect.writes_world {
+            checked.diagnostics.push(Diagnostic { file, pos, message: "变体回退不能读写世界".into() });
+        }
+    }
     for (key, file, pos) in guards {
         if summaries[&key].world.writes_world {
             checked.diagnostics.push(Diagnostic { file, pos, message: "补丁的 `when` 不能改世界".into() });

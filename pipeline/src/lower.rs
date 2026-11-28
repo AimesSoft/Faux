@@ -323,8 +323,9 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
 }
 
 type Env = Names<(String, Ty)>;
-fn instantiate(ty: &mut c::Ty, types: &Names<c::Ty>) {
+pub(crate) fn instantiate(ty: &mut c::Ty, types: &Names<c::Ty>) {
     match ty {
+        c::Ty::Args { slots } => slots.iter_mut().for_each(|slot| instantiate(&mut slot.ty, types)),
         c::Ty::Var { name } if types.contains_key(name) => *ty = types[name].clone(),
         c::Ty::App { head, arg } => {
             instantiate(head, types);
@@ -664,6 +665,7 @@ struct Builder<'a> {
     instances: &'a mut Names<(c::Id, Vec<c::Ty>)>,
     types: &'a Names<c::Ty>,
     downstream: Vec<NodeAdvice>,
+    windows: Vec<Names<String>>,
     fallbacks: &'a mut BTreeSet<FallbackUse>,
 }
 struct LoopExit {
@@ -1088,7 +1090,7 @@ impl Builder<'_> {
                 .ok_or_else(|| format!("槽不存在：{name}"))
         };
         if kids.iter().any(|e| {
-            matches!(e.r#use, c::Use::Consume) && !matches!(n.op, C::Next { .. })
+            matches!(e.r#use, c::Use::Consume) && !matches!(n.op, C::Next { .. } | C::Arguments { .. } | C::Load)
                 || matches!(e.r#use, c::Use::Probe) && !matches!(n.op, C::Load)
         }) {
             return Err("未支持消耗或探测边".into());
@@ -1115,7 +1117,7 @@ impl Builder<'_> {
                         return Ok(last.unwrap());
                     }
                 }
-                if ty? == "unit" {
+                if matches!(&n.ty, c::Ty::Prim { name } if name == "unit") {
                     self.unit(id)
                 } else {
                     last.ok_or("值块缺结果".into())
@@ -1534,6 +1536,14 @@ impl Builder<'_> {
                 Ok(dst)
             }
             C::Load => {
+                if kids[0].r#use == c::Use::Consume {
+                    let source = node(nodes, get(0)?)?;
+                    if !matches!(source.op, C::LocalPos { .. }) { return Err("只能移交整个自有槽".into()); }
+                    let place = self.expr(nodes, get(0)?, env)?;
+                    let dst = self.temp(Ty::Value(layout(&source.ty)?));
+                    self.emit(id, Op::TakeLocal(dst.clone(), place));
+                    return Ok(dst);
+                }
                 if matches!(kids[0].r#use, c::Use::Probe) {
                     let projected = node(nodes, get(0)?)?;
                     if let C::Component { id: component } = &projected.op {
@@ -1761,35 +1771,15 @@ impl Builder<'_> {
                 self.emit(id, Op::Convert(dst.clone(), src));
                 Ok(dst)
             }
-            C::Apply { plan } | C::Start { plan } | C::Schedule { plan } => {
-                let delay = if matches!(n.op, C::Schedule { .. }) {
-                    Some(self.expr(nodes, get(0)?, env)?)
-                } else {
-                    None
-                };
-                let args = node(nodes, get(usize::from(delay.is_some()))?)?;
-                if !matches!(&args.op,C::Arguments{plan:p} if p==plan) {
-                    return Err("调用与实参计划不符".into());
-                }
+            C::Arguments { plan } => {
                 let target = self
                     .linked
                     .decls
                     .get(&key(&plan.target))
                     .ok_or("被调声明不存在")?;
                 let types = substitution(target, &plan.types)?;
-                let called = region_key(&plan.target, &plan.types);
-                let layered =
-                    self.linked.patches.iter().any(|patch| {
-                        patch.target.decl == target.id && patch.target.key == "$entry"
-                    });
-                if !types.is_empty() && (target.body.is_some() || layered)
-                    || target.body.is_none() && layered
-                {
-                    self.instances
-                        .insert(called.clone(), (plan.target.clone(), plan.types.clone()));
-                }
                 let mut values = vec![];
-                for edge in &args.edges {
+                for edge in &n.edges {
                     let value = self.expr(nodes, &edge.child, env)?;
                     if edge.r#use == c::Use::Consume {
                         let source = node(nodes, &edge.child)?;
@@ -1854,6 +1844,36 @@ impl Builder<'_> {
                     };
                     bound.insert(slot.key.clone(), (value.clone(), kind));
                     window.insert(slot.key.clone(), value);
+                }
+                let index = self.windows.len();
+                self.windows.push(window);
+                Ok(format!("$args:{index}"))
+            }
+            C::Apply { plan } | C::Start { plan } | C::Schedule { plan } => {
+                let delay = if matches!(n.op, C::Schedule { .. }) {
+                    Some(self.expr(nodes, get(0)?, env)?)
+                } else {
+                    None
+                };
+                let pack = self.expr(nodes, get(usize::from(delay.is_some()))?, env)?;
+                let index = pack.strip_prefix("$args:").and_then(|key| key.parse::<usize>().ok()).ok_or("施用缺少实参包")?;
+                let window = self.windows[index].clone();
+                let target = self
+                    .linked
+                    .decls
+                    .get(&key(&plan.target))
+                    .ok_or("被调声明不存在")?;
+                let types = substitution(target, &plan.types)?;
+                let called = region_key(&plan.target, &plan.types);
+                let layered =
+                    self.linked.patches.iter().any(|patch| {
+                        patch.target.decl == target.id && patch.target.key == "$entry"
+                    });
+                if !types.is_empty() && (target.body.is_some() || layered)
+                    || target.body.is_none() && layered
+                {
+                    self.instances
+                        .insert(called.clone(), (plan.target.clone(), plan.types.clone()));
                 }
                 if matches!(n.op, C::Start { .. }) {
                     self.emit(id, Op::Start(called, window));
@@ -3185,6 +3205,7 @@ pub fn lower(
                 instances: &mut instances,
                 types: &types,
                 downstream: vec![],
+                windows: vec![],
                 fallbacks: fallback_uses.entry(key(&decl)).or_default(),
             };
             let mut env = Env::new();

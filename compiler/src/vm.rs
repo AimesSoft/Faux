@@ -103,7 +103,7 @@ pub struct Machine {
     pub state: State,
     pub registries: HashMap<SymId, Vec<(String, Value)>>,
     registry_versions: HashMap<(SymId, usize), EntryVersions>,
-    pub generator: Option<(usize, Vec<String>)>,
+    pub generator: Option<(usize, Vec<usize>)>,
     consts: HashMap<SymId, Value>,
     pub inputs: Vec<Value>,
     pub visible_events: Vec<Value>,
@@ -127,7 +127,7 @@ impl Machine {
     fn registry_value(&self, registry: SymId, index: usize) -> Option<&Value> {
         if let Some((generator, after)) = &self.generator {
             self.registry_versions.get(&(registry, index))?.iter().rev().find_map(|(owner, value)| {
-                owner.is_none_or(|owner| owner == *generator || after.contains(&self.code.funcs[owner].module)).then_some(value)
+                owner.is_none_or(|owner| owner == *generator || after.contains(&owner)).then_some(value)
             })
         } else {
             self.registries.get(&registry)?.get(index).map(|(_, value)| value)

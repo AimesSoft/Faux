@@ -169,7 +169,8 @@ impl Parser {
         let mut items = vec![];
         while !self.eat(close) {
             items.push(item(self)?);
-            let separated = self.eat(",") | (*self.tok() == Tok::Newline);
+            let line_break = self.tokens[self.at - 1].pos.line < self.pos().line;
+            let separated = self.eat(",") || *self.tok() == Tok::Newline || line_break;
             self.skip_newlines();
             if !separated && !self.is(close) {
                 return self.fail(format!("这里应当是逗号或 `{close}`，实际是 {}", self.tok()));
@@ -341,6 +342,7 @@ impl Parser {
     }
 
     fn routine(&mut self, flavor: RoutineKind, has_body: bool) -> Parse<Routine> {
+        let name_pos = self.pos();
         let name = self.path()?;
         let generics = if self.is("<") { self.list("<", ">", Self::name)? } else { vec![] };
         let is_system = flavor == RoutineKind::System;
@@ -355,7 +357,7 @@ impl Parser {
         let order = self.orders()?;
         let claims = self.claims()?;
         let body = if has_body { Some(self.block()?) } else { None };
-        Ok(Routine { flavor, name, generics, params, result, phase, order, claims, body })
+        Ok(Routine { flavor, name, name_pos, generics, params, result, phase, order, claims, body })
     }
 
     fn param(&mut self) -> Parse<Param> {

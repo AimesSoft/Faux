@@ -87,6 +87,51 @@ impl Locals {
         }
     }
 }
+type StageAction<'a> = dyn Fn(&mut Tables, &mut Locals) -> Check<Value> + 'a;
+
+fn layered(linked: &Linked, decl: &Decl, tables: &Tables, layers: &[&Patch],
+    rows: &mut Tables, locals: &mut Locals, original: &StageAction<'_>) -> Check<Value> {
+    if layers.is_empty() { return original(rows, locals); }
+    let Some(index) = layers.iter().position(|patch| patch.body.is_some()) else {
+        let (delta, scale, floor, cap) = crate::lower::adjustments(layers)?;
+        let number = crate::lower::number(&layers[0].api.result)
+            .filter(|number| matches!(number, faux_exec::number::Number::Integer { .. }))
+            .ok_or("阶段调整需要整数")?;
+        return number.adjust_integer(&original(rows, locals)?, &delta, &scale, floor.map(Into::into), cap.map(Into::into))
+            .map_err(|fault| format!("阶段调整失败：{fault:?}"));
+    };
+    let patch = layers[index];
+    let tail = layers[..index].iter().chain(&layers[index+1..]).copied().collect::<Vec<_>>();
+    let body = patch.body.as_ref().unwrap();
+    let host = locals.slots.clone();
+    let downstream = |rows: &mut Tables, locals: &mut Locals| {
+        let scope = std::mem::replace(&mut locals.slots, host.clone());
+        let result = layered(linked, decl, tables, &tail, rows, locals, original);
+        locals.slots = scope;
+        result
+    };
+    let advice = |rows: &mut Tables, locals: &mut Locals, result: Option<&Value>| {
+        let scope = host.iter().map(|(name, slot)| (format!("host.{name}"), slot.clone())).collect();
+        let prior = std::mem::replace(&mut locals.slots, scope);
+        if let Some(value) = result {
+            let slot = locals.data(value.clone());
+            locals.slots.insert("$result".into(), slot);
+        }
+        let value = evaluate(linked, decl, body, &body.root, tables, rows, &mut BTreeSet::new(), locals, Some(&downstream));
+        locals.slots = prior;
+        value
+    };
+    match patch.advice {
+        Advice::Around | Advice::Replace => advice(rows, locals, None),
+        Advice::Before => { advice(rows, locals, None)?; downstream(rows, locals) }
+        Advice::After | Advice::Map => {
+            let value = downstream(rows, locals)?;
+            let mapped = advice(rows, locals, Some(&value))?;
+            Ok(if patch.advice == Advice::Map { mapped } else { value })
+        }
+        _ => Err("阶段节点通知种类不符".into()),
+    }
+}
 fn evaluate(
     linked: &Linked,
     decl: &Decl,
@@ -96,11 +141,19 @@ fn evaluate(
     rows: &mut Tables,
     path: &mut BTreeSet<String>,
     locals: &mut Locals,
+    next: Option<&StageAction<'_>>,
 ) -> Check<Value> {
     if !path.insert(id.into()) {
         return Err("阶段节点树有环".into());
     }
-    let result = evaluate_node(linked, decl, body, id, tables, rows, path, locals);
+    let layers: Vec<_> = linked.patches.iter().filter(|patch| patch.target.decl == decl.id
+        && patch.target.key == id && decl.body.as_ref().is_some_and(|source| std::ptr::eq(source, body))).collect();
+    let result = if layers.is_empty() {
+        evaluate_node(linked, decl, body, id, tables, rows, path, locals, next)
+    } else {
+        layered(linked, decl, tables, &layers, rows, locals, &|rows, locals|
+            evaluate_node(linked, decl, body, id, tables, rows, &mut path.clone(), locals, next))
+    };
     path.remove(id);
     result
 }
@@ -113,8 +166,13 @@ fn evaluate_node(
     rows: &mut Tables,
     path: &mut BTreeSet<String>,
     locals: &mut Locals,
+    next: Option<&StageAction<'_>>,
 ) -> Check<Value> {
     let n = node(&body.nodes, id)?;
+    if let Op::Next { replace } = &n.op {
+        if !replace.is_empty() || !n.edges.is_empty() { return Err("阶段下层入口没有参数".into()); }
+        return next.ok_or("阶段下层入口不存在")?(rows, locals);
+    }
     let child = |index: usize| {
         n.edges
             .get(index)
@@ -122,7 +180,7 @@ fn evaluate_node(
             .ok_or("阶段节点缺子项")
     };
     let mut eval =
-        |id, locals: &mut Locals| evaluate(linked, decl, body, id, tables, rows, path, locals);
+        |id, locals: &mut Locals| evaluate(linked, decl, body, id, tables, rows, path, locals, next);
     match &n.op {
         Op::Bind { slot } | Op::Alias { slot } => {
             let init = node(&body.nodes, child(0)?)?;
@@ -172,7 +230,7 @@ fn evaluate_node(
             let Some(Slot::Cursor(entries)) = locals.slots.get(slot).cloned() else {
                 return Err("阶段游标不存在".into());
             };
-            fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Check<()> {
+            fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Check<bool> {
                 match pattern {
                     Pattern::Any => (),
                     Pattern::Bind { slot } => {
@@ -185,18 +243,24 @@ fn evaluate_node(
                             .filter(|values| values.len() == items.len())
                             .ok_or("阶段行模式宽度不符")?;
                         for (pattern, value) in items.iter().zip(values) {
-                            bind(pattern, value.clone(), locals)?;
+                            if !bind(pattern, value.clone(), locals)? { return Ok(false); }
                         }
                     }
-                    _ => return Err("未支持阶段可失败的行模式".into()),
+                    Pattern::Literal { value: expected } => return Ok(expected == &value),
+                    Pattern::Tag { name, payload } => {
+                        if value.get("tag").and_then(Value::as_str) != Some(name) { return Ok(false); }
+                        let args = value.get("args").and_then(Value::as_array).filter(|args| args.len() == payload.len()).ok_or("阶段变体负载宽度不符")?;
+                        for (pattern, item) in payload.iter().zip(args) {
+                            if !bind(pattern, item.clone(), locals)? { return Ok(false); }
+                        }
+                    }
                 }
-                Ok(())
+                Ok(true)
             }
             for (entry, value) in entries {
                 let saved = locals.slots.clone();
                 let size = locals.values.len();
-                bind(pattern, json!([entry, value]), locals)?;
-                eval(&each.child, locals)?;
+                if bind(pattern, json!([entry, value]), locals)? { eval(&each.child, locals)?; }
                 locals.slots = saved;
                 locals.values.truncate(size);
                 locals.continuing = false;
@@ -334,17 +398,26 @@ fn evaluate_node(
         _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
     }
 }
-fn freeze_constants(linked: &mut Linked) -> Check<()> {
+pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
     use faux_exec::number::Number;
     for decl in linked.decls.values_mut().filter(|decl| decl.kind == Kind::Constant) {
         let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
         if patches.is_empty() { continue; }
-        let (delta, scale, floor, cap) = crate::lower::adjustments(&patches)?;
         let number = crate::lower::number(&decl.api.result).filter(|number| matches!(number, Number::Integer { .. }))
             .ok_or("未支持非整数常量的精确调整")?;
         let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
-        let next = number.adjust_integer(&initial.value, &delta, &scale, floor.map(Into::into), cap.map(Into::into))
-            .map_err(|fault| format!("常量调整失败：{} {fault:?}", key(&decl.id)))?;
+        let evaluate = |group: &[&Patch]| {
+            let (delta, scale, floor, cap) = crate::lower::adjustments(group)?;
+            Ok::<_, String>(number.adjust_integer(&initial.value, &delta, &scale, floor.map(Into::into), cap.map(Into::into)))
+        };
+        let next = match evaluate(&patches)? {
+            Ok(value) => value,
+            Err(fault) => {
+                let mut cause = patches.len() - 1;
+                while cause > 0 && evaluate(&patches[..cause])?.is_err() { cause -= 1; }
+                return Err(format!("常量 {} 调整越界，补丁 {}：{fault:?}", key(&decl.id), key(&patches[cause].id)));
+            }
+        };
         if next != initial.value {
             linked.changes.push(Change {
                 key: Fact::Constant(key(&decl.id)),
@@ -358,7 +431,6 @@ fn freeze_constants(linked: &mut Linked) -> Check<()> {
     Ok(())
 }
 pub fn freeze(linked: &mut Linked) -> Check<Tables> {
-    freeze_constants(linked)?;
     let stages = graph(linked, Kind::Stage);
     let mut frozen = Tables::new();
     for d in linked.decls.values() {
@@ -406,36 +478,10 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
             let d = &linked.decls[&id];
             let body = d.body.as_ref().ok_or("生成器没有函数体")?;
             let mut rows = Tables::new();
-            let mut bodies = vec![body];
-            for patch in linked
-                .patches
-                .iter()
-                .rev()
-                .filter(|patch| key(&patch.target.decl) == id)
-            {
-                if patch.target.key != "$entry" {
-                    return Err("未支持阶段节点内通知".into());
-                }
-                let advice = patch.body.as_ref().ok_or("阶段通知缺体")?;
-                match patch.advice {
-                    Advice::Replace => bodies = vec![advice],
-                    Advice::Before => bodies.insert(0, advice),
-                    Advice::After => bodies.push(advice),
-                    _ => return Err("未支持阶段下层窗口或映射".into()),
-                }
-            }
-            for body in bodies {
-                evaluate(
-                    linked,
-                    d,
-                    body,
-                    &body.root,
-                    &visible,
-                    &mut rows,
-                    &mut BTreeSet::new(),
-                    &mut Locals::default(),
-                )?;
-            }
+            let layers: Vec<_> = linked.patches.iter().filter(|patch|
+                patch.target.decl == d.id && patch.target.key == "$entry").collect();
+            layered(linked, d, &visible, &layers, &mut rows, &mut Locals::default(), &|rows, locals|
+                evaluate(linked, d, body, &body.root, &visible, rows, &mut BTreeSet::new(), locals, None))?;
             batch.push((id, rows));
         }
         let mut next = frozen.clone();

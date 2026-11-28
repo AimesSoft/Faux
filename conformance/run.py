@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DEFAULT = ROOT / 'compiler/target/release/fauxc'
 RULES = {
+    'collection-save': '保存独立的集合.*clone', 'collection-loan': '共享的集合来源.*clone',
     'coverage': '没有覆盖|不穷尽', 'unreachable': '永远走不到|不可达',
     'guard-exit': 'else.*(退出|离开|走不到|结束|跳出)', 'loop-exit': '循环',
     'literal-range': '字面量.*(范围|越界|表示|放不下)|超出.*范围',

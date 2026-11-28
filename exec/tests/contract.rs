@@ -70,8 +70,19 @@ move:0 ! TakeLocal ["value","p"]
 join:0 ! Read ["value","alias"]
 join:1 - Return "value""#;
     let program: Program = text.parse().unwrap();
-    assert!(program.check().unwrap_err().contains("读取未初始化的槽 alias"));
-    let valid: Program = text.replace("join:0 ! Read [\"value\",\"alias\"]", "join:0 - Int [\"value\",7]").parse().unwrap();
+    assert!(
+        program
+            .check()
+            .unwrap_err()
+            .contains("读取未初始化的槽 alias")
+    );
+    let valid: Program = text
+        .replace(
+            "join:0 ! Read [\"value\",\"alias\"]",
+            "join:0 - Int [\"value\",7]",
+        )
+        .parse()
+        .unwrap();
     assert_eq!(valid.run().unwrap().1, Status::Done(json!(7)));
 }
 
@@ -86,7 +97,10 @@ a:2 - Int ["v",0]
 a:3 - Return "v""#.parse().unwrap();
     let mut state = program.start().unwrap();
     let mut meter = faux_exec::reference::FrameMeter { budget: 0, fuel: 0 };
-    let fault = state.advance_metered(&program, &mut vec![], &mut meter, 0).unwrap().unwrap_err();
+    let fault = state
+        .advance_metered(&program, &mut vec![], &mut meter, 0)
+        .unwrap()
+        .unwrap_err();
     assert_eq!(fault.kind, Fault::OverlappingInout);
     assert_eq!(fault.site.to_string(), "next:0");
 }
@@ -214,6 +228,61 @@ fn facts_and_metered_entries() {
     facts.insert(offset, "24".into());
     assert!(plan.check(&facts, &versions).is_err());
 }
+#[test]
+fn backend_changes_distinguish_missing_targets_and_abi_plans() {
+    use faux_exec::abi::*;
+    let entry = EntryKey {
+        region: "tick".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Call,
+    };
+    let mut plan = SessionPlan {
+        session: "game".into(),
+        entries: vec![(entry.clone(), Binding::Bridge("tick_bridge".into()))],
+    };
+    let mut shapes = Names::from([(
+        "Item".into(),
+        AbiShape {
+            merged_layout: "Item".into(),
+            target_layout: "base".into(),
+            size_bytes: 8,
+            alignment_bytes: 8,
+            fields: Names::new(),
+            copy_plan: "copy".into(),
+            drop_plan: "drop".into(),
+            compare_plan: "compare".into(),
+            hash_plan: "hash".into(),
+            save_plan: "save".into(),
+        },
+    )]);
+    let handlers = Names::from([("print".into(), "null".into())]);
+    let previous = BackendFacts::freeze(&shapes, &handlers, &plan).unwrap();
+    assert!(previous.changes_from(&previous, "mod").is_empty());
+    shapes.get_mut("Item").unwrap().save_plan = "save_extended".into();
+    plan.entries[0].1 = Binding::CheckedCode("tick".into());
+    let current = BackendFacts::freeze(&shapes, &Names::new(), &plan).unwrap();
+    let delta = current.changes_from(&previous, "mod");
+    assert_eq!(delta.len(), 3);
+    assert!(
+        delta
+            .iter()
+            .any(|change| change.key == Fact::Direct(entry.clone()) && change.after == "null")
+    );
+    assert!(
+        delta
+            .iter()
+            .any(|change| change.key == Fact::Handler("print".into())
+                && change.before != change.after)
+    );
+    assert!(
+        delta
+            .iter()
+            .any(|change| change.key == Fact::Abi("Item".into()))
+    );
+}
+
 #[test]
 fn rejected_graphs() {
     for (source, old, new) in [

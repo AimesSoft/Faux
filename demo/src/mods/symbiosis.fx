@@ -15,7 +15,7 @@ fn neighbors(cell: Cell) -> [Entity] {
     for (id, reef) in query(Reef) {
         if distance(reef.cell, cell) == 1 { found.push(id) }
     }
-    found
+    move found
 }
 
 /// 每帧按邻居数量更新羁绊。

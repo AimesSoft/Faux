@@ -91,6 +91,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         calls: HashMap::new(),
         locals: HashMap::new(),
         moved: HashSet::new(),
+        shared: vec![],
+        origins: HashMap::new(),
+        owned_collections: HashSet::new(),
         diagnostics: vec![],
         file: 0,
         result: Ty::Unit,
@@ -235,6 +238,9 @@ struct Checker<'a> {
     literals: HashMap<(usize, NodeId), (Pos, String)>,
     /// 已经用 `move` 交出去的变量。
     moved: HashSet<LocalId>,
+    shared: Vec<(Vec<String>, Pos)>,
+    origins: HashMap<LocalId, Vec<Vec<String>>>,
+    owned_collections: HashSet<LocalId>,
     diagnostics: Vec<Diagnostic>,
     file: usize,
     /// 正在检查的函数（或补丁）用 `return` 交出的类型。
@@ -525,6 +531,7 @@ impl<'a> Checker<'a> {
                             self.check(default, &declared.ty);
                         }
                         self.declare(&param.binder, declared.ty.clone(), access_of(declared.mode));
+                        if declared.mode == Mode::Own { self.owned_collections.insert(self.res.binders[&(self.file, param.binder.id)]); }
                     }
                     self.result = sig.result.clone();
                     if let Some(body) = &routine.body {
@@ -551,6 +558,7 @@ impl<'a> Checker<'a> {
             }
             if let (Some(default), Some(declared)) = (&field.default, declared) {
                 self.check(default, &declared.ty);
+                self.require_independent(default);
             }
         }
     }
@@ -565,8 +573,44 @@ impl<'a> Checker<'a> {
                 }
             }
             if let Some(fallback) = &variant.fallback {
+                let previous = std::mem::replace(&mut self.result, Ty::Enum(owner));
                 self.check(fallback, &Ty::Enum(owner));
+                self.result = previous;
+                self.fallback_exit(owner, &variant.name, fallback);
+                crate::walk::expr(fallback, &mut |stmt| {
+                    if let StmtKind::Return(Some(value)) = &stmt.kind {
+                        self.fallback_exit(owner, &variant.name, value);
+                    }
+                }, &mut |_| {});
             }
+        }
+    }
+
+    fn fallback_exit(&mut self, owner: SymId, variant: &str, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::If { then, otherwise: Some(otherwise), .. } => {
+                self.fallback_block(owner, variant, then, expr.pos);
+                self.fallback_exit(owner, variant, otherwise);
+            }
+            ExprKind::Block(block) => self.fallback_block(owner, variant, block, expr.pos),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms { self.fallback_exit(owner, variant, &arm.body); }
+            }
+            ExprKind::Labeled { inner, .. } => self.fallback_exit(owner, variant, inner),
+            _ => {
+                let constructor = match &expr.kind { ExprKind::Call { callee, .. } => callee, _ => expr };
+                if let Some(Target::Variant(target, tag)) = self.target(constructor)
+                    && *target == owner && self.sigs.variants[&owner].iter().take_while(|item| item.name != variant).any(|item| &item.name == tag) { return; }
+                self.error(expr.pos, "回退的每个出口必须直接构造更早的变体");
+            }
+        }
+    }
+
+    fn fallback_block(&mut self, owner: SymId, variant: &str, block: &Block, pos: Pos) {
+        match block.stmts.last().map(|stmt| &stmt.kind) {
+            Some(StmtKind::Expr(value)) => self.fallback_exit(owner, variant, value),
+            Some(StmtKind::Return(Some(_))) => (),
+            _ => self.error(pos, "回退块缺少构造变体的出口"),
         }
     }
 
@@ -593,6 +637,7 @@ impl<'a> Checker<'a> {
     fn body_gives(&mut self, body: &Block, want: &Ty, pos: Pos) {
         let got = self.block_expected(body, Some(want));
         if *want != Ty::Unit {
+            if let Some(StmtKind::Expr(value)) = body.stmts.last().map(|stmt| &stmt.kind) { self.require_independent(value); }
             let at = body.stmts.last().map_or(pos, |stmt| stmt.pos);
             self.expect(&got, want, at);
         }
@@ -606,6 +651,7 @@ impl<'a> Checker<'a> {
     }
 
     fn block_expected(&mut self, block: &Block, want: Option<&Ty>) -> Ty {
+        let scope = self.shared.len();
         let mut last = Ty::Unit;
         let mut diverged = false;
         for (index, stmt) in block.stmts.iter().enumerate() {
@@ -624,6 +670,7 @@ impl<'a> Checker<'a> {
                 self.settle(from);
             }
         }
+        self.shared.truncate(scope);
         if diverged { Ty::Never } else { last }
     }
 
@@ -656,6 +703,18 @@ impl<'a> Checker<'a> {
                 }
                 let access = if *mutable { Access::Write } else { Access::Read };
                 self.pattern(pattern, &Item::Leaf(ty, access), pos);
+                if let Some(value) = value {
+                    if *mutable {
+                        self.require_independent(value);
+                        if let Pattern::Bind(binder) = pattern { self.owned_collections.insert(self.res.binders[&(self.file, binder.id)]); }
+                    }
+                    else if let Pattern::Bind(binder) = pattern {
+                        for (path, at) in self.collection_reads(value) {
+                            self.shared.push((path.clone(), at));
+                            self.origins.entry(self.res.binders[&(self.file, binder.id)]).or_default().push(path);
+                        }
+                    }
+                }
             }
             StmtKind::Alias { binder, place } => {
                 if matches!(peel(place).kind, ExprKind::Try(_)) {
@@ -664,23 +723,29 @@ impl<'a> Checker<'a> {
                 let (ty, access) = self.place(place, pos);
                 self.declare(binder, ty, access);
                 self.note_alias(binder, Alias::Place(self.file, place.id));
+                self.origins.insert(self.res.binders[&(self.file, binder.id)], self.storage_paths(place));
             }
             StmtKind::Assign { place, op, value } => self.assign(place, *op, value, pos),
             StmtKind::Guard { conds, otherwise } => {
+                let scope = self.shared.len();
                 self.conds(conds, pos);
+                let acquired = self.shared.split_off(scope);
                 // `else` 块走不到后面，它交出去的东西不影响后面。
                 let kept = self.moved.clone();
                 if self.block(otherwise) != Ty::Never {
                     self.error(pos, "`guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束");
                 }
                 self.moved = kept;
+                self.shared.extend(acquired);
             }
             // 条件每一圈都要再算一遍，所以它也在循环里面。
             StmtKind::While { conds, body } => {
+                let scope = self.shared.len();
                 self.loops.push(false);
                 self.conds(conds, pos);
                 self.block(body);
                 self.loops.pop();
+                self.shared.truncate(scope);
             }
             StmtKind::Loop(body) => {
                 // 没有 `break` 的 `loop` 不会走到它后面。
@@ -726,7 +791,7 @@ impl<'a> Checker<'a> {
                 }
                 let want = self.result.clone();
                 match value {
-                    Some(value) => self.check(value, &want),
+                    Some(value) => { self.check(value, &want); self.require_independent(value); }
                     None if want != Ty::Unit => self.error(pos, format!("这里要返回 `{}`", self.show(&want))),
                     None => {}
                 }
@@ -802,6 +867,8 @@ impl<'a> Checker<'a> {
             self.error(pos, "这里不能写：左边不是一个可写的位置");
         }
         self.check(value, &ty);
+        self.require_independent(value);
+        self.check_shared_write(place);
         if op.is_some() && !self.numeric(&ty) {
             self.error(pos, format!("`{}` 不能做这种运算", self.show(&ty)));
         }
@@ -818,7 +885,12 @@ impl<'a> Checker<'a> {
                         Ty::Optional(inner) => *inner,
                         other => other,
                     };
-                    self.pattern(pattern, &Item::Leaf(inner, Access::Read), pos);
+                    self.pattern(pattern, &Item::Leaf(inner.clone(), Access::Read), pos);
+                    if self.collection(&inner) && let Pattern::Bind(binder) = pattern {
+                        let paths = self.storage_paths(value);
+                        self.shared.extend(paths.iter().cloned().map(|path| (path, value.pos)));
+                        if !paths.is_empty() { self.origins.insert(self.res.binders[&(self.file, binder.id)], paths); }
+                    }
                 }
                 // `alias x = e?`：e 存在时 x 就是那个位置。
                 Cond::Alias { binder, place } => match &peel(place).kind {
@@ -827,6 +899,7 @@ impl<'a> Checker<'a> {
                         self.types.insert((self.file, place.id), ty.clone());
                         self.declare(binder, ty, access);
                         self.note_alias(binder, Alias::Place(self.file, inner.id));
+                        self.origins.insert(self.res.binders[&(self.file, binder.id)], self.storage_paths(inner));
                     }
                     _ => {
                         self.error(pos, "条件里的 `alias` 用于可能不存在的位置，右边应当以 `?` 结尾");
@@ -1030,6 +1103,55 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn collection(&self, ty: &Ty) -> bool {
+        matches!(self.shallow(ty), Ty::Array(_) | Ty::Map(..) | Ty::OrderedMap(..) | Ty::Set(_))
+    }
+
+    fn storage_paths(&self, expr: &Expr) -> Vec<Vec<String>> {
+        let expr = peel(expr);
+        match self.target(expr) {
+            Some(Target::Local(id)) => return self.origins.get(id).cloned().unwrap_or_else(|| vec![vec![format!("local:{}", id.0)]]),
+            Some(Target::Sym(id)) => return vec![vec![format!("decl:{}", id.0)]],
+            Some(Target::Host(name)) => return vec![vec![format!("host:{name}")]],
+            _ => (),
+        }
+        let (base, part) = match &expr.kind {
+            ExprKind::Field { base, name } => (base, format!("field:{name}")),
+            ExprKind::Index { base, index } => (base, match &index.kind {
+                ExprKind::Int(text) | ExprKind::Str(text) => format!("index:{text}"), _ => "index:*".into(),
+            }),
+            ExprKind::Force(base) | ExprKind::Try(base) | ExprKind::Unary { operand: base, .. } => return self.storage_paths(base),
+            _ => return vec![],
+        };
+        self.storage_paths(base).into_iter().map(|mut path| {path.push(part.clone()); path}).collect()
+    }
+
+    fn collection_reads(&self, expr: &Expr) -> Vec<(Vec<String>, Pos)> {
+        let tail = |block: &Block| match block.stmts.last().map(|stmt| &stmt.kind) {
+            Some(StmtKind::Expr(value)) => self.collection_reads(value), _ => vec![],
+        };
+        let expr = peel(expr);
+        match &expr.kind {
+            ExprKind::Block(block) => tail(block),
+            ExprKind::If { then, otherwise, .. } => tail(then).into_iter().chain(otherwise.iter().flat_map(|value| self.collection_reads(value))).collect(),
+            ExprKind::Match { arms, .. } => arms.iter().flat_map(|arm| self.collection_reads(&arm.body)).collect(),
+            _ if self.types.get(&(self.file, expr.id)).is_some_and(|ty| self.collection(ty)) && self.access.get(&(self.file, expr.id)).is_some_and(|access| *access != Access::Value) => self.storage_paths(expr).into_iter().map(|path| (path, expr.pos)).collect(),
+            _ => vec![],
+        }
+    }
+
+    fn require_independent(&mut self, value: &Expr) {
+        for (_, at) in self.collection_reads(value) { self.error(at, "这里要保存独立的集合；请在读出处写 `.clone()` 或移交来源"); }
+    }
+
+    fn check_shared_write(&mut self, place: &Expr) {
+        let paths = self.storage_paths(place);
+        if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path|
+            shared.iter().zip(path).all(|(left, right)| left == right || left == "index:*" || right == "index:*"))) {
+            self.error(*at, format!("共享的集合来源在第 {} 行被修改；请在读出处写 `.clone()`", place.pos.line));
+        }
+    }
+
     fn infer(&mut self, expr: &Expr) -> (Ty, Access) {
         let (ty, access) = self.infer_kind(expr);
         if matches!(self.shallow(&ty), Ty::Record(_) | Ty::Var(_) | Ty::Optional(_) | Ty::Array(_) | Ty::FixedArray(..)
@@ -1070,6 +1192,7 @@ impl<'a> Checker<'a> {
                 let element = self.fresh(Kind::Any, pos);
                 for item in items {
                     self.check(item, &element);
+                    self.require_independent(item);
                 }
                 value(Ty::Array(Box::new(element)))
             }
@@ -1105,10 +1228,12 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Labeled { inner, .. } => self.infer(inner),
             ExprKind::If { conds, then, otherwise } => {
+                let scope = self.shared.len();
                 self.conds(conds, pos);
                 // 两个分支各自从同一个起点出发；之后，任何一支交出去的值都算交出去了。
                 let before = self.moved.clone();
                 let then_ty = self.block(then);
+                self.shared.truncate(scope);
                 let after_then = std::mem::replace(&mut self.moved, before);
                 let ty = match otherwise {
                     Some(otherwise) => {
@@ -1256,6 +1381,17 @@ impl<'a> Checker<'a> {
                 self.same(&ty, &Ty::Bool, pos);
                 (Ty::Bool, Access::Value)
             }
+            UnOp::Move if self.collection(&ty) => {
+                self.check_shared_write(operand);
+                match self.target(peel(operand)).cloned() {
+                    Some(Target::Local(id)) if self.owned_collections.contains(&id) => {
+                        if self.locals[&id].depth < self.loops.len() { self.error(pos, "循环里不能交出循环外面的值"); }
+                        self.moved.insert(id);
+                        (ty, Access::Value)
+                    }
+                    _ => self.bad(pos, "只能移交整个自有集合槽；要复制请写 `.clone()`"),
+                }
+            }
             UnOp::Place | UnOp::Move => self.bad(pos, "`&` 和 `move` 只能写在实参前面"),
         }
     }
@@ -1331,7 +1467,7 @@ impl<'a> Checker<'a> {
                 self.error(value.pos, format!("字段 `{name}` 写了两次"));
             }
             match declared.iter().find(|field| &field.name == name) {
-                Some(field) => self.check(value, &field.ty),
+                Some(field) => { self.check(value, &field.ty); self.require_independent(value); }
                 None => self.error(value.pos, format!("`{}` 没有字段 `{name}`", self.res.symbols[id.0].name)),
             }
         }
@@ -1384,6 +1520,7 @@ impl<'a> Checker<'a> {
                 }
                 for (arg, ty) in args.iter().zip(&payload) {
                     self.check(&arg.value, ty);
+                    self.require_independent(&arg.value);
                 }
                 Ty::Enum(owner)
             }
@@ -1417,6 +1554,10 @@ impl<'a> Checker<'a> {
         }
         self.mark(base);
         let (base_ty, access) = self.infer(base);
+        if name == "clone" && self.collection(&base_ty) {
+            if !args.is_empty() { self.error(pos, "集合的 `.clone()` 不带参数"); }
+            return base_ty;
+        }
         let owner = match self.shallow(&base_ty) {
             Ty::Entity => return self.entity_method(name, args, pos),
             Ty::Array(_) | Ty::FixedArray(..) => Owner::Intrinsic("Array".into()),
@@ -1480,6 +1621,7 @@ impl<'a> Checker<'a> {
                         self.error(at, "这个函数要修改它的对象，但这里不是可写的位置");
                     }
                     if this.mode == Mode::Inout {
+                        self.check_shared_write(base);
                         places.extend(place_path(base).map(|path| (path, at)));
                     }
                     slots[0].from = Source::Receiver;
@@ -1510,6 +1652,10 @@ impl<'a> Checker<'a> {
             let (want, mode) = (slots[slot].ty.clone(), slots[slot].mode);
             let (ty, access) = self.argument(&arg.value, mode, &want);
             self.pass(mode, &arg.value, &ty, access, &want);
+            let symbol = &self.res.symbols[id.0];
+            if slot == 1 && symbol.module == "std.core" && matches!(symbol.name.as_str(), "Array.push" | "Set.insert") {
+                self.require_independent(&arg.value);
+            }
             if mode == Mode::Inout {
                 places.extend(place_path(&arg.value).map(|path| (path, arg.value.pos)));
             }
@@ -1535,7 +1681,9 @@ impl<'a> Checker<'a> {
     }
 
     fn argument(&mut self, expr: &Expr, mode: Mode, ty: &Ty) -> (Ty, Access) {
-        if mode == Mode::Value && let Some(tuple) = self.contextual_tuple(expr, ty) {
+        if mode == Mode::Value && matches!(expr.kind, ExprKind::Unary { op: UnOp::Move, .. }) {
+            self.infer(expr)
+        } else if mode == Mode::Value && let Some(tuple) = self.contextual_tuple(expr, ty) {
             (tuple, Access::Value)
         } else {
             self.arg(expr)
@@ -1553,6 +1701,7 @@ impl<'a> Checker<'a> {
 
     /// 把一个实参交给一个参数：写法要和传递方式相符，类型要对得上。
     fn pass(&mut self, mode: Mode, arg: &Expr, ty: &Ty, access: Access, want: &Ty) {
+        if matches!(mode, Mode::Inout | Mode::Own) { self.check_shared_write(arg); }
         let marker = match &arg.kind {
             ExprKind::Unary { op: op @ (UnOp::Place | UnOp::Move), .. } => Some(*op),
             _ => None,
@@ -1563,6 +1712,7 @@ impl<'a> Checker<'a> {
             _ => self.same(ty, want, arg.pos),
         }
         let problem = match (mode, marker) {
+            (Mode::Value, Some(UnOp::Move)) if self.collection(ty) && access == Access::Value => None,
             (Mode::Value, None) | (Mode::Own, Some(UnOp::Move)) => None,
             (Mode::Ref, Some(UnOp::Place)) if access != Access::Value => None,
             (Mode::Inout, Some(UnOp::Place)) if access == Access::Write => None,
@@ -1575,14 +1725,19 @@ impl<'a> Checker<'a> {
         if let Some(problem) = problem {
             self.error(arg.pos, problem);
         }
+        if mode == Mode::Own && self.collection(ty) && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
+            && access != Access::Value && !matches!(self.target(peel(operand)), Some(Target::Local(id)) if self.owned_collections.contains(id))
+        {
+            self.error(operand.pos, "只能移交整个自有集合槽；要复制请写 `.clone()`");
+        }
         // 补丁能读写宿主的变量，但不能把它拿走：宿主后面还要不要用，补丁这里看不出来。
-        if let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
+        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
             && matches!(self.target(operand), Some(Target::Host(_)))
         {
             self.error(arg.pos, "不能用 `move` 拿走宿主的变量；要接管它，就包住接收它的那次调用");
         }
         // `move x`：x 从此不能再用。
-        if let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
+        if mode == Mode::Own && let ExprKind::Unary { op: UnOp::Move, operand } = &arg.kind
             && let Some(Target::Local(id)) = self.target(operand)
             && let Some(local) = self.locals.get(id)
         {

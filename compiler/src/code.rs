@@ -180,7 +180,7 @@ pub struct Program {
     /// 常量和算它的函数。
     pub consts: Vec<(SymId, usize)>,
     /// 数据阶段要依次执行的函数。
-    pub stages: Vec<(usize, Vec<String>)>,
+    pub stages: Vec<(usize, Vec<usize>)>,
     /// 每帧依次执行的系统，已按阶段和先后排好。
     pub systems: Vec<System>,
     /// 结构各字段、枚举各变体所带数据的类型。外壳按它把输入变成值。

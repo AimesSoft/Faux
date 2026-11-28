@@ -27,13 +27,19 @@ pub enum Ty {
     Var { name: String },
     Named { id: Id },
     App { head: Box<Ty>, arg: Box<Ty> },
+    Args { slots: Vec<ArgSlot> },
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArgSlot { pub key: String, pub ty: Ty, pub mode: Mode }
 
 impl Ty {
     pub(crate) fn instance(&self, types: &[(String, Ty)]) -> Ty {
         match self {
             Ty::Var { name } => types.iter().find(|(key, _)| key == name).unwrap().1.clone(),
             Ty::App { head, arg } => Ty::App { head: Box::new(head.instance(types)), arg: Box::new(arg.instance(types)) },
+            Ty::Args { slots } => Ty::Args { slots: slots.iter().map(|slot| ArgSlot { ty: slot.ty.instance(types), ..slot.clone() }).collect() },
             _ => self.clone(),
         }
     }

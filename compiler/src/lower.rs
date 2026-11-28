@@ -463,16 +463,22 @@ impl<'a> Lower<'a> {
                 if rank < later { edges.push((index, other)); }
             }
         }
+        let mut frozen = Vec::<(usize, usize)>::new();
         for index in self.order(&generates.iter().map(|(_, sym, ..)| *sym).collect::<Vec<_>>(), &edges) {
             let (file, sym, order, body) = generates[index];
-            let after = order.iter().filter(|constraint| constraint.after)
-                .map(|constraint| constraint.target[..constraint.target.len() - 1].join(".")).collect();
+            let after = frozen.iter().filter_map(|&(prior, func)| {
+                let (file, ..) = generates[prior];
+                (ranks[prior] < ranks[index] || order.iter().any(|edge| edge.after &&
+                    edge.target.split_last().is_some_and(|(stage, module)| module_of(file) == module && self.res.symbols[generated_stages[prior].0].name == *stage)))
+                    .then_some(func)
+            }).collect();
             let func = self.reserve(self.qualified(sym), file);
             let outer = self.begin(file, 0, Ty::Unit);
             let result = self.block(body);
             self.emit(Instr::Ret(result));
             self.end(func, outer, file);
             self.out.stages.push((func, after));
+            frozen.push((index, func));
         }
     }
 
@@ -864,7 +870,7 @@ impl<'a> Lower<'a> {
                     }
                     None => self.expr(value),
                 };
-                self.bind(pattern, &Shape::Leaf, &[slot]);
+                self.bind(pattern, &Shape::Leaf, &[slot], None);
             }
             StmtKind::Alias { binder, place } => {
                 let place = self.place(place);
@@ -912,12 +918,14 @@ impl<'a> Lower<'a> {
                 let (top, done) = (self.label(), self.label());
                 self.mark(top);
                 self.conds(conds, done);
-                self.loop_body(body, top, done);
+                let back = self.label();
+                self.loop_body(body, top, done, back);
             }
             StmtKind::Loop(body) => {
                 let (top, done) = (self.label(), self.label());
                 self.mark(top);
-                self.loop_body(body, top, done);
+                let back = self.label();
+                self.loop_body(body, top, done, back);
             }
             StmtKind::For { pattern, iter, body } => {
                 let (source, shape) = self.source(iter);
@@ -927,8 +935,9 @@ impl<'a> Lower<'a> {
                 self.mark(top);
                 let leaves: Vec<Slot> = (0..shape.leaves()).map(|_| self.slot()).collect();
                 self.emit(Instr::Next(state, leaves.clone(), done));
-                self.bind(pattern, &shape, &leaves);
-                self.loop_body(body, top, done);
+                let back = self.label();
+                self.bind(pattern, &shape, &leaves, Some(back));
+                self.loop_body(body, top, done, back);
             }
             StmtKind::With { binder, source, body } => {
                 let value = self.expr(source);
@@ -1001,8 +1010,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn loop_body(&mut self, body: &'a Block, top: usize, done: usize) {
-        let back = self.label();
+    fn loop_body(&mut self, body: &'a Block, top: usize, done: usize, back: usize) {
         self.f.loops.push(Loop { brk: done, cont: back, depth: self.f.depth, defers: self.f.defers.len() });
         self.block(body);
         self.f.loops.pop();
@@ -1048,7 +1056,7 @@ impl<'a> Lower<'a> {
     }
 
     /// 一定对得上的模式：把名字对到各个槽上。名字就是那个槽，槽里是位置的话它就是那个位置的别名。
-    fn bind(&mut self, pattern: &'a Pattern, shape: &Shape, leaves: &[Slot]) {
+    fn bind(&mut self, pattern: &'a Pattern, shape: &Shape, leaves: &[Slot], miss: Option<usize>) {
         match (pattern, shape) {
             (Pattern::Wildcard, _) => {}
             (Pattern::Bind(binder), Shape::Leaf) => self.declare(binder, leaves[0]),
@@ -1069,7 +1077,7 @@ impl<'a> Lower<'a> {
                 let mut at = 0;
                 for (pattern, shape) in patterns.iter().zip(shapes) {
                     let count = shape.leaves();
-                    self.bind(pattern, shape, &leaves[at..at + count]);
+                    self.bind(pattern, shape, &leaves[at..at + count], miss);
                     at += count;
                 }
             }
@@ -1079,9 +1087,10 @@ impl<'a> Lower<'a> {
                 for (index, pattern) in patterns.iter().enumerate() {
                     let item = self.slot();
                     self.emit(Instr::Field(item, whole, index as u32));
-                    self.bind(pattern, &Shape::Leaf, &[item]);
+                    self.bind(pattern, &Shape::Leaf, &[item], miss);
                 }
             }
+            (Pattern::Literal(_) | Pattern::Variant { .. }, Shape::Leaf) if miss.is_some() => self.test(pattern, leaves[0], miss.unwrap()),
             (Pattern::Literal(_) | Pattern::Variant { .. }, _) => self.error("这里的模式必须一定对得上"),
         }
     }
@@ -1734,6 +1743,7 @@ impl<'a> Lower<'a> {
     }
 
     fn method(&mut self, call: &'a Expr, base: &'a Expr, name: &Name, args: &'a [Arg]) -> Slot {
+        if name == "clone" && matches!(self.ty(base), Ty::Array(_) | Ty::Map(..) | Ty::OrderedMap(..) | Ty::Set(_)) { return self.expr(base); }
         let dst = self.slot();
         if matches!(&base.kind, ExprKind::Name(world) if world == "world") && name == "snapshot" {
             self.emit(Instr::Snapshot(dst));
