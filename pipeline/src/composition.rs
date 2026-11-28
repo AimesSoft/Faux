@@ -12,6 +12,8 @@ fn valid_type(ty: &Ty) -> Check<()> {
     match ty {
         Ty::Prim { name } if name == "args" => Err("实参包必须列出各项".into()),
         Ty::App { head, arg } => { valid_type(head)?; valid_type(arg) }
+        Ty::Assoc { of, .. } => valid_type(of),
+        Ty::Const { ty, .. } => valid_type(ty),
         Ty::Args { slots } => slots.iter().try_for_each(|slot| { binding(&slot.key)?; valid_type(&slot.ty) }),
         _ => Ok(()),
     }
@@ -27,16 +29,24 @@ pub(crate) fn interface(api: &Interface) -> Check<()> {
 }
 
 fn pack(linked: &Linked, plan: &Plan) -> Check<Ty> {
-    let decl = linked.decls.get(&key(&plan.target)).ok_or("实参包目标不存在")?;
+    if let PlanTarget::Method { method } = &plan.target && matches!(method.self_type, Ty::Var { .. }) {
+        let api = linked.method_api(method)?;
+        if !plan.types.is_empty() || !api.params.iter().map(|slot| &slot.key).eq(plan.slots.iter().map(|(name, _)| name)) {
+            return Err("接口实参包的参数顺序或类型实参不符".into());
+        }
+        return Ok(Ty::Args { slots: api.params.into_iter().map(|slot| ArgSlot { key: slot.key, ty: slot.ty, mode: slot.mode }).collect() });
+    }
+    let decl = linked.target(&plan.target)?;
     if decl.generics.len() != plan.types.len() || !decl.api.params.iter().map(|slot| &slot.key).eq(plan.slots.iter().map(|(name, _)| name)) {
         return Err("实参包的参数顺序或类型实参不符".into());
     }
-    let types = decl.generics.iter().cloned().zip(plan.types.iter().cloned()).collect();
+    let types = decl.generics.iter().map(|generic| generic.name().to_owned()).zip(plan.types.iter().cloned()).collect();
     Ok(Ty::Args { slots: decl.api.params.iter().map(|slot| {
         let mut ty = slot.ty.clone();
         crate::lower::instantiate(&mut ty, &types);
-        ArgSlot { key: slot.key.clone(), mode: slot.mode.clone(), ty }
-    }).collect() })
+        linked.project(&mut ty)?;
+        Ok(ArgSlot { key: slot.key.clone(), mode: slot.mode.clone(), ty })
+    }).collect::<Check<_>>()? })
 }
 
 pub(crate) fn names(pattern: &Pattern, bound: &mut BTreeSet<String>) -> Check<()> {
@@ -126,9 +136,9 @@ fn tree(linked: &Linked, nodes: &[Node]) -> Check<()> {
         match &node.op {
             Op::Arguments { plan } if node.ty != pack(linked, plan)? => return Err("实参包类型不符".into()),
             Op::Arguments { plan } => {
-                let decl = &linked.decls[&key(&plan.target)];
+                let Ty::Args { slots } = &node.ty else { unreachable!("实参包类型已经检查") };
                 let mut positions = vec![];
-                for (slot, (_, origin)) in decl.api.params.iter().zip(&plan.slots) {
+                for (slot, (_, origin)) in slots.iter().zip(&plan.slots) {
                     if slot.mode != Mode::Inout { continue; }
                     match origin {
                         Origin::Receiver => positions.push(0),
@@ -164,6 +174,7 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         tree(linked, &decl.default_nodes)?;
         if let Some(body) = &decl.body { tree(linked, &body.nodes)?; }
         for member in &decl.members {
+            if let Some(api) = &member.api { interface(api)?; }
             valid_type(&member.ty)?;
             if let Some(fallback) = &member.fallback_tree {
                 fallback.payload.iter().flatten().try_for_each(slot)?;

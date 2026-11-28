@@ -38,6 +38,7 @@ pub fn lower(
         pos: Pos { line: 0, col: 0 },
     };
     l.prepare(mods);
+    l.out.implementations = sigs.implementations.values().map(|implementation| crate::emit::core_implementation(res, implementation)).collect();
     l.schedule();
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
     l.declarations();
@@ -301,7 +302,10 @@ impl<'a> Lower<'a> {
                 Value::Variant(*id, 0, first.payload.iter().map(|ty| self.zero(ty)).collect())
             }
             Ty::Array(_) => Value::Array(Tag::default(), vec![]),
-            Ty::FixedArray(inner, count) => Value::Array(Tag::default(), vec![(Tag::default(), self.zero(inner)); *count as usize]),
+            Ty::FixedArray(inner, count) => {
+                let Ty::Length(count) = &**count else { unreachable!("零值的数组长度尚未实例化") };
+                Value::Array(Tag::default(), vec![(Tag::default(), self.zero(inner)); *count as usize])
+            }
             Ty::Tuple(items) => Value::Tuple(items.iter().map(|ty| self.zero(ty)).collect()),
             Ty::Optional(_) => Value::Optional(Tag::default(), None),
             Ty::Map(..) | Ty::OrderedMap(..) => Value::Map(Tag::default(), Default::default()),
@@ -863,7 +867,7 @@ impl<'a> Lower<'a> {
                 let slot = match ty {
                     Some(ty) => {
                         let mut ignored = vec![];
-                        let want = crate::types::lower(self.res, self.file, ty, stmt.pos, &mut ignored);
+                        let want = crate::types::lower(self.program, self.res, self.file, ty, stmt.pos, &mut ignored);
                         self.coerced(value, &want)
                     }
                     None => self.expr(value),
@@ -1142,7 +1146,7 @@ impl<'a> Lower<'a> {
     /// `for … in e` 的 e。
     fn source(&mut self, iter: &'a Expr) -> (Source, Shape) {
         let row = |count: usize| Shape::Row((0..count).map(|_| Shape::Leaf).collect());
-        if let ExprKind::Call { callee, args } = &iter.kind
+        if let ExprKind::Call { callee, args, .. } = &iter.kind
             && let ExprKind::Name(name) = &callee.kind
             && self.target(callee) == Some(&Target::Intrinsic)
         {
@@ -1153,7 +1157,7 @@ impl<'a> Lower<'a> {
                     return (Source::Query(terms), row(count));
                 }
                 ("pairs", [Arg { value, .. }]) => {
-                    if let ExprKind::Call { callee, args } = &value.kind
+                    if let ExprKind::Call { callee, args, .. } = &value.kind
                         && matches!(&callee.kind, ExprKind::Name(name) if name == "query")
                     {
                         let terms = self.terms(args);
@@ -1309,7 +1313,7 @@ impl<'a> Lower<'a> {
                 self.emit(Instr::TryLoad(dst, place));
                 dst
             }
-            ExprKind::Call { callee, args } => self.call(expr, callee, args),
+            ExprKind::Call { callee, args, .. } => self.call(expr, callee, args),
             ExprKind::Tuple(items) => {
                 let Ty::Tuple(types) = ty else { unreachable!() };
                 let items = items.iter().zip(&types).map(|(item, ty)| self.coerced(item, ty)).collect();
@@ -1794,6 +1798,7 @@ impl<'a> Lower<'a> {
                 pass(self, index, &arg.value);
             }
         }
+        if plan.method.is_some() { return Some((plan.target, slots.into_iter().map(Option::unwrap).collect())); }
         // 没写的参数用被调函数声明里的默认值。
         let (file, decl) = self.symbol_decl(plan.target);
         let mut bound = Vec::new();
@@ -1821,12 +1826,23 @@ impl<'a> Lower<'a> {
         let result = self.ty(call);
         let plan = &self.checked.calls[&(self.file, call.id)];
         let modes: Vec<Mode> = plan.slots.iter().map(|slot| slot.mode).collect();
-        let types: Vec<_> = self.sigs.routines[&target].generics.iter().cloned().zip(plan.types.iter().map(|ty| crate::emit::core_type(self.res, ty))).collect();
+        let dispatch = if let Some((iface, method, receiver @ Ty::Param(_))) = &plan.method {
+            let receiver = crate::emit::core_type(self.res, receiver);
+            let choices: Vec<_> = self.sigs.implementations.values().filter(|implementation| implementation.iface == *iface)
+                .filter_map(|implementation| implementation.methods.iter().find(|(name, _)| name == method)
+                    .map(|(_, target)| (crate::emit::core_type(self.res, &implementation.for_type), self.out.by_sym[target]))).collect();
+            Some((receiver, choices))
+        } else { None };
+        let types: Vec<_> = if dispatch.is_some() { vec![] } else {
+            self.sigs.routines[&target].generics.iter().cloned().zip(plan.types.iter().map(|ty| crate::emit::core_type(self.res, ty))).collect()
+        };
         self.disjoint(&slots, &modes);
         let mut invoke = |l: &mut Self, slots: &[Slot]| {
             let dst = l.slot();
             l.pos = pos;
-            if let Some(&func) = l.out.by_sym.get(&target) {
+            if let Some((receiver, choices)) = &dispatch {
+                l.emit(Instr::CallMethod { receiver: receiver.clone(), choices: choices.clone(), args: slots.to_vec(), dst });
+            } else if let Some(&func) = l.out.by_sym.get(&target) {
                 l.emit(Instr::Call { func, args: slots.to_vec(), types: types.clone(), dst });
             } else if l.woven.contains_key(&(target, None)) {
                 let func = l.extern_boundary(target, &result);

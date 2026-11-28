@@ -1,0 +1,1 @@
+{"frame": 3, "fields": {"resources.out.first": true, "resources.out.second": false}}

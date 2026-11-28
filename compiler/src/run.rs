@@ -130,7 +130,7 @@ impl Session {
         let (key, derivation) = &func.sites[fault.pc];
         let name = func.name.strip_prefix(&format!("{}.", func.module)).unwrap_or(&func.name);
         let operation = match func.code[fault.pc] {
-            crate::code::Instr::Call { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
+            crate::code::Instr::Call { .. } | crate::code::Instr::CallMethod { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
                 if matches!(fault.trouble, Trouble::Fuel | Trouble::Abandoned) { 1 } else { 2 },
             _ => 0,
         };
@@ -550,7 +550,7 @@ impl Session {
             (Ty::Optional(_), Json::Null) => Value::Optional(Tag::default(), None),
             (Ty::Optional(inner), _) => Value::Optional(Tag::default(), Some(Box::new(self.decode(inner, json)?))),
             (Ty::Array(inner) | Ty::FixedArray(inner, _), Json::List(items)) => {
-                if let Ty::FixedArray(_, length) = ty && items.len() as u64 != *length {
+                if let Ty::FixedArray(_, length) = ty && let Ty::Length(length) = &**length && items.len() as u64 != *length {
                     return Err(format!("定长数组应有 {length} 项，实际有 {} 项", items.len()));
                 }
                 Value::Array(Tag::default(), items.iter().map(|item| Ok((Tag::default(), self.decode(inner, item)?))).collect::<Result<_, String>>()?)

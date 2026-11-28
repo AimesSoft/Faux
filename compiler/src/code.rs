@@ -85,6 +85,7 @@ pub enum Instr {
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
     Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
+    CallMethod { receiver: crate::core::Ty, choices: Vec<(crate::core::Ty, usize)>, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
     Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
     Ret(Slot),
@@ -169,6 +170,7 @@ pub struct RecordInfo {
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
+    pub implementations: Vec<crate::core::Implementation>,
     pub by_sym: HashMap<SymId, usize>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
@@ -190,6 +192,22 @@ pub struct Program {
     pub payload_types: HashMap<SymId, Vec<Vec<crate::types::Ty>>>,
     /// 装了哪些模组（除本体和标准库以外的模块）。
     pub mods: Vec<String>,
+}
+
+impl Program {
+    pub(crate) fn project(&self, ty: crate::core::Ty) -> crate::core::Ty {
+        use crate::core::Ty;
+        match ty {
+            Ty::App { head, arg } => Ty::App { head: Box::new(self.project(*head)), arg: Box::new(self.project(*arg)) },
+            Ty::Assoc { of, iface, name } => {
+                let owner = self.project(*of);
+                let implementation = self.implementations.iter().find(|implementation| implementation.iface == iface && implementation.for_type == owner)
+                    .expect("关联类型的实现已经检查");
+                implementation.assoc[&name].clone()
+            }
+            other => other,
+        }
+    }
 }
 
 /// 浮点数。排序用全序，好让值能作键；`==` 和 `<` 运算另按 IEEE 做。

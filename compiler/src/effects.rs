@@ -237,11 +237,13 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
     }
     for &(file, node) in &analysis.wrapped_calls {
         let plan = &checked.calls[&(file, node)];
-        let (owner, DeclKind::Routine(routine)) = analysis.declaration(plan.target) else { unreachable!() };
-        let args = routine.params.iter().enumerate().map(|(index, param)| {
-            (analysis.parameter(owner, param), Alias::Parameter(Parameter::Call(file, node, index)))
-        }).collect();
-        graph.entry(Key::Call(file, node)).or_default().edges.push(Edge { key: Key::Decl(plan.target), args: Some(args) });
+        for target in analysis.call_targets(plan) {
+            let (owner, DeclKind::Routine(routine)) = analysis.declaration(target) else { unreachable!() };
+            let args = routine.params.iter().enumerate().map(|(index, param)| {
+                (analysis.parameter(owner, param), Alias::Parameter(Parameter::Call(file, node, index)))
+            }).collect();
+            graph.entry(Key::Call(file, node)).or_default().edges.push(Edge { key: Key::Decl(target), args: Some(args) });
+        }
     }
     for (key, file, part, binding) in parts {
         let fragment = graph.entry(key).or_default();
@@ -402,6 +404,16 @@ impl<'src> Analysis<'src> {
         }
     }
 
+    fn call_targets(&self, plan: &CallPlan) -> Vec<SymId> {
+        if let Some((iface, method, Ty::Param(_))) = &plan.method {
+            self.res.impls.values().filter(|(implemented, _)| implemented == iface)
+                .filter_map(|(_, methods)| methods.iter().find(|(name, _)| name == method).map(|(_, target)| *target))
+                .collect()
+        } else {
+            vec![plan.target]
+        }
+    }
+
     fn expression(&self, part: &mut Fragment, file: usize, expr: &Expr, binding: Option<&Binding>) {
         if matches!(self.place(file, expr), Some(Alias::World)) {
             part.direct.world.reads_world = true;
@@ -411,27 +423,31 @@ impl<'src> Analysis<'src> {
             part.edges.push(Edge { key: Key::Decl(*id), args: None });
         }
         match &expr.kind {
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 let key = (file, expr.id);
                 if let Some(plan) = self.checked.calls.get(&key) {
-                    let (owner, DeclKind::Routine(routine)) = self.declaration(plan.target) else { unreachable!() };
-                    let positions = routine.params.iter().zip(&plan.slots).filter_map(|(param, slot)| {
-                        let arg = argument(expr, slot.from)?;
-                        self.place(file, arg).map(|place| (self.parameter(owner, param), place))
-                    }).collect::<HashMap<_, _>>();
-                    for (param, slot) in routine.params.iter().zip(&plan.slots) {
-                        if slot.from == Source::Default {
-                            let default = param.default.as_ref().unwrap();
-                            part.edges.push(Edge { key: Key::Expr(owner, default.id), args: Some(positions.clone()) });
-                        }
-                    }
-                    if self.wrapped_calls.contains(&key) {
-                        let positions = routine.params.iter().enumerate().filter_map(|(index, param)| {
-                            positions.get(&self.parameter(owner, param)).map(|&place| (Parameter::Call(file, expr.id, index), place))
+                    let wrapped = self.wrapped_calls.contains(&key);
+                    if wrapped {
+                        let positions = plan.slots.iter().enumerate().filter_map(|(index, slot)| {
+                            self.place(file, argument(expr, slot.from)?).map(|place| (Parameter::Call(file, expr.id, index), place))
                         }).collect();
                         part.edges.push(Edge { key: Key::Call(file, expr.id), args: Some(positions) });
-                    } else {
-                        part.edges.push(Edge { key: Key::Decl(plan.target), args: Some(positions) });
+                    }
+                    for target in self.call_targets(plan) {
+                        let (owner, DeclKind::Routine(routine)) = self.declaration(target) else { unreachable!() };
+                        let positions = routine.params.iter().zip(&plan.slots).filter_map(|(param, slot)| {
+                            let arg = argument(expr, slot.from)?;
+                            self.place(file, arg).map(|place| (self.parameter(owner, param), place))
+                        }).collect::<HashMap<_, _>>();
+                        for (param, slot) in routine.params.iter().zip(&plan.slots) {
+                            if slot.from == Source::Default {
+                                let default = param.default.as_ref().unwrap();
+                                part.edges.push(Edge { key: Key::Expr(owner, default.id), args: Some(positions.clone()) });
+                            }
+                        }
+                        if !wrapped {
+                            part.edges.push(Edge { key: Key::Decl(target), args: Some(positions) });
+                        }
                     }
                 } else if self.res.refs.get(&(file, callee.id)) == Some(&Target::Next) {
                     if !args.is_empty() && let Some(binding) = binding {
@@ -477,7 +493,7 @@ impl<'src> Analysis<'src> {
 }
 
 fn argument(call: &Expr, source: Source) -> Option<&Expr> {
-    let ExprKind::Call { callee, args } = &call.kind else { unreachable!() };
+    let ExprKind::Call { callee, args, .. } = &call.kind else { unreachable!() };
     match source {
         Source::Receiver => {
             let ExprKind::Field { base, .. } = &callee.kind else { unreachable!() };

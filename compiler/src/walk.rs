@@ -59,7 +59,7 @@ pub fn expr<'t>(expr: &'t Expr, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut
             e(base);
             e(index);
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             e(callee);
             args.iter().for_each(|arg| e(&arg.value));
         }

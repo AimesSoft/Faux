@@ -83,18 +83,40 @@ pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
             Type::Range(inner) => unary("range", inner),
             Type::Wrap(inner) => unary("Wrap", inner),
             Type::Sat(inner) => unary("Sat", inner),
-            Type::FixedArray(inner, size) => app(unary("fixedArray", inner), prim(&size.to_string())),
+            Type::FixedArray(inner, size) => app(unary("fixedArray", inner), core_type(res, size)),
+            Type::Length(size) => Ty::Const { ty: Box::new(prim(if *size <= i32::MAX as u64 { "i32" } else { "u64" })), v: json!(size) },
+            Type::NumericConst(ty, v) => Ty::Const { ty: Box::new(core_type(res, ty)), v: v.clone() },
             Type::Tuple(items) => items.iter().fold(prim("tuple"), |head, item| app(head, core_type(res, item))),
             Type::Map(key, val) | Type::OrderedMap(key, val) => app(
                 unary(if matches!(ty, Type::Map(..)) { "map" } else { "orderedMap" }, key),
                 core_type(res, val),
             ),
             Type::Param(name) => Ty::Var { name: name.clone() },
+            Type::Associated(owner, iface, name) => Ty::Assoc {
+                of: Box::new(core_type(res, owner)), iface: id(*iface), name: name.clone(),
+            },
             Type::Unit => unit(),
             Type::Never => prim("never"),
             Type::Var(_) | Type::Error => unreachable!("检查后的类型未定"),
             _ => prim(&ty.to_string().to_ascii_lowercase()),
         }
+}
+
+pub(crate) fn signature_api(res: &Resolution, signature: &crate::types::Signature) -> Interface {
+    let mut api = interface(core_type(res, &signature.result));
+    api.params = signature.params.iter().map(|param| Slot {
+        key: param.name.clone(), ty: core_type(res, &param.ty), mode: mode(param.mode), default_root: None,
+    }).collect();
+    api
+}
+
+pub(crate) fn core_implementation(res: &Resolution, implementation: &crate::types::Implementation) -> Implementation {
+    let id = |sym: SymId| { let symbol = &res.symbols[sym.0]; Id { pkg: symbol.module.clone(), name: symbol.name.clone() } };
+    Implementation {
+        iface: id(implementation.iface), for_type: core_type(res, &implementation.for_type),
+        assoc: implementation.assoc.iter().map(|(name, ty)| (name.clone(), core_type(res, ty))).collect(),
+        methods: implementation.methods.iter().map(|(name, sym)| (name.clone(), id(*sym))).collect(),
+    }
 }
 
 impl Context<'_> {
@@ -151,7 +173,10 @@ impl Context<'_> {
             Type::Text => json!(""),
             Type::Optional(_) | Type::Unit => Value::Null,
             Type::Array(_) | Type::Map(..) | Type::OrderedMap(..) | Type::Set(_) => json!([]),
-            Type::FixedArray(inner, n) => Value::Array(vec![self.zero(inner)?; *n as usize]),
+            Type::FixedArray(inner, n) => {
+                let Type::Length(n) = &**n else { return Err("初值的数组长度尚未实例化".into()); };
+                Value::Array(vec![self.zero(inner)?; *n as usize])
+            }
             Type::Tuple(items) => Value::Array(items.iter().map(|ty| self.zero(ty)).collect::<Result<_, _>>()?),
             Type::Record(sym) => {
                 let mut fields = serde_json::Map::new();
@@ -180,6 +205,8 @@ impl Context<'_> {
             kind: Kind::Stage,
             generics: vec![],
             members: vec![],
+            assoc: None,
+            implementation: None,
             initial: None,
             body: None,
             effects: Effects {
@@ -208,6 +235,18 @@ impl Context<'_> {
             .sort_by(|left, right| (&left.pkg, &left.name).cmp(&(&right.pkg, &right.name)));
         match &source.kind {
             DeclKind::Phase { .. } | DeclKind::Stage { .. } => {}
+            DeclKind::Interface { assoc, .. } => {
+                decl.kind = Kind::Interface;
+                decl.assoc = Some(assoc.clone());
+                decl.members = self.sigs.interfaces[&sym].iter().map(|(name, signature)| {
+                    let api = signature_api(self.res, signature);
+                    Member { name: name.clone(), ty: unit(), initial: None, fallback: None, fallback_tree: None, api: Some(api) }
+                }).collect();
+            }
+            DeclKind::Impl { .. } => {
+                decl.kind = Kind::Impl;
+                decl.implementation = Some(core_implementation(self.res, &self.sigs.implementations[&sym]));
+            }
             DeclKind::Record { flavor, fields, .. } => {
                 decl.kind = match flavor {
                     ast::Record::Component => Kind::Component,
@@ -234,6 +273,7 @@ impl Context<'_> {
                         initial: initial.map(|value| Initial { value }),
                         fallback: None,
                         fallback_tree: None,
+                        api: None,
                     });
                 }
                 if decl.kind == Kind::Resource {
@@ -257,6 +297,7 @@ impl Context<'_> {
                         initial: None,
                         fallback: None,
                         fallback_tree: None,
+                        api: None,
                     });
                 }
             }
@@ -288,7 +329,14 @@ impl Context<'_> {
                     ast::RoutineKind::System => Kind::System,
                 };
                 let signature = &self.sigs.routines[&sym];
-                decl.generics = signature.generics.clone();
+                decl.generics = signature.generics.iter().map(|name| match signature.const_generics.get(name) {
+                    Some(ty) => Generic::Declared { name: name.clone(), kind: GenericKind::Const { ty: self.ty(ty) } },
+                    None => {
+                        let bounds: Vec<_> = signature.bounds.iter().filter(|(param, _)| param == name).map(|(_, iface)| self.id(*iface)).collect();
+                        if bounds.is_empty() { Generic::Plain(name.clone()) }
+                        else { Generic::Declared { name: name.clone(), kind: GenericKind::Type { bounds } } }
+                    }
+                }).collect();
                 decl.api.result = self.ty(&signature.result);
                 decl.nosuspend = routine.claims.iter().any(|claim| matches!(claim, ast::Claim::NoSuspend));
                 let mut tree = Tree {
@@ -509,7 +557,7 @@ impl Tree<'_> {
             let tail = self.scope(stop, end, looping, pos, false);
             return Ok(self.scope(cursor, start, tail, pos, false));
         }
-        let ExprKind::Call { callee, args } = &iter.kind else {
+        let ExprKind::Call { callee, args, .. } = &iter.kind else {
             if let Some(Target::Sym(id)) = self.ctx.res.refs.get(&(self.file, iter.id)) && self.ctx.sigs.registries.contains_key(id) {
                 return self.scan(CursorSource::Registry { id: self.ctx.id(*id) }, &[], pat, body, pos);
             }
@@ -992,7 +1040,7 @@ impl Tree<'_> {
             Call { callee, .. } if matches!(&callee.kind, Field { base, name } if matches!(&base.kind, Name(name) if name == "world") && name == "snapshot") => {
                 self.val(Op::Snapshot, ty.unwrap(), pos, &[])
             }
-            Call { callee, args } if matches!(ctx.res.refs.get(&(self.file, callee.id)), Some(Target::Variant(..))) => {
+            Call { callee, args, .. } if matches!(ctx.res.refs.get(&(self.file, callee.id)), Some(Target::Variant(..))) => {
                 let Target::Variant(owner, name) = &ctx.res.refs[&(self.file, callee.id)] else { unreachable!() };
                 let payload = &ctx.sigs.variants[owner].iter().find(|variant| &variant.name == name).unwrap().payload;
                 let mut kids = vec![];
@@ -1012,7 +1060,7 @@ impl Tree<'_> {
                 self.nodes[load].edges[0].r#use = Use::Probe;
                 load
             }
-            Call { callee, args } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
+            Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Next) => {
                 let params = self.params.clone();
                 let mut children = vec![];
                 for (arg, slot) in args.iter().zip(&params) {
@@ -1032,7 +1080,7 @@ impl Tree<'_> {
                 }
                 next
             }
-            Call { callee, args } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
+            Call { callee, args, .. } if ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => {
                 let Name(name) = &callee.kind else { unreachable!() };
                 match (name.as_str(), args.as_slice()) {
                     ("Map" | "OrderedMap" | "Set" | "Array", []) => self.val(Op::Construct { form: name.to_ascii_lowercase(), names: vec![] }, ty.unwrap(), pos, &[]),
@@ -1094,9 +1142,8 @@ impl Tree<'_> {
                     _ => return Err(format!("内建 `{name}` 尚未发射")),
                 }
             }
-            Call { callee, args } if ctx.checked.calls.contains_key(&key) => {
+            Call { callee, args, .. } if ctx.checked.calls.contains_key(&key) => {
                 let checked = &ctx.checked.calls[&key];
-                let sig = &ctx.sigs.routines[&checked.target];
                 let mut kids = vec![];
                 let mut uses = vec![];
                 let receiver = checked.slots.iter().any(|slot| slot.from == check::Source::Receiver);
@@ -1114,13 +1161,12 @@ impl Tree<'_> {
                 for (index, value) in args.iter().enumerate() {
                     arg(&value.value, check::Source::Arg(index))?;
                 }
-                let slots = sig
-                    .params
+                let slots = checked.names
                     .iter()
                     .zip(&checked.slots)
                     .map(|(param, slot)| {
                         (
-                            param.name.clone(),
+                            param.clone(),
                             match slot.from {
                                 check::Source::Arg(index) => Origin::Arg { index: index as u64 },
                                 check::Source::Receiver => Origin::Receiver,
@@ -1130,13 +1176,18 @@ impl Tree<'_> {
                     })
                     .collect();
                 let plan = Plan {
-                    target: ctx.id(checked.target),
+                    target: match &checked.method {
+                        Some((iface, name, self_type)) => PlanTarget::Method { method: MethodTarget {
+                            iface: ctx.id(*iface), name: name.clone(), self_type: ctx.ty(self_type),
+                        } },
+                        Option::None => PlanTarget::Decl(ctx.id(checked.target)),
+                    },
                     types: checked.types.iter().map(|ty| ctx.ty(ty)).collect(),
                     receiver,
                     slots,
                 };
-                let pack = Ty::Args { slots: sig.params.iter().zip(&checked.slots).map(|(param, slot)| ArgSlot {
-                    key: param.name.clone(), ty: ctx.ty(&slot.ty), mode: mode(slot.mode),
+                let pack = Ty::Args { slots: checked.names.iter().zip(&checked.slots).map(|(param, slot)| ArgSlot {
+                    key: param.clone(), ty: ctx.ty(&slot.ty), mode: mode(slot.mode),
                 }).collect() };
                 let arguments = self.val(Op::Arguments { plan: plan.clone() }, pack, pos, &kids);
                 for (edge, mode) in self.nodes[arguments].edges.iter_mut().zip(uses) {
@@ -1147,7 +1198,7 @@ impl Tree<'_> {
                 self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
             }
             Block(body) => return self.block(&body.stmts, pos, &ty.unwrap()),
-            Call { callee, args } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+            Call { callee, args, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
                 let Field { base, name } = &callee.kind else { unreachable!() };
                 let entity = self.expr(base, false)?;
                 let arg = &args[0].value;
@@ -1515,6 +1566,11 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         match ty {
             Ty::Named { id } => refs.push((id.clone(), None, vec![])),
             Ty::Args { slots } => slots.iter().for_each(|slot| types(&slot.ty, refs)),
+            Ty::Assoc { of, iface, .. } => {
+                types(of, refs);
+                refs.push((iface.clone(), None, vec![]));
+            }
+            Ty::Const { ty, .. } => types(ty, refs),
             Ty::App { head, arg } => {
                 types(head, refs);
                 types(arg, refs)
@@ -1528,11 +1584,26 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             refs.push((id.clone(), None, vec![]));
         }
         types(&decl.api.result, &mut refs);
+        for generic in &decl.generics {
+            if let Generic::Declared { kind: GenericKind::Type { bounds }, .. } = generic {
+                refs.extend(bounds.iter().map(|iface| (iface.clone(), None, vec![])));
+            }
+        }
+        if let Some(implementation) = &decl.implementation {
+            refs.push((implementation.iface.clone(), None, vec![]));
+            types(&implementation.for_type, &mut refs);
+            for ty in implementation.assoc.values() { types(ty, &mut refs); }
+        }
         for slot in &decl.api.params {
             types(&slot.ty, &mut refs)
         }
         for member in &decl.members {
-            types(&member.ty, &mut refs)
+            if let Some(api) = &member.api {
+                types(&api.result, &mut refs);
+                for slot in &api.params { types(&slot.ty, &mut refs); }
+            } else {
+                types(&member.ty, &mut refs);
+            }
         }
     }
     for extension in &artifact.extensions {
@@ -1562,7 +1633,13 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                     for ty in &plan.types {
                         types(ty, &mut refs)
                     }
-                    refs.push((plan.target.clone(), Some(Usage::Call), vec![]))
+                    match &plan.target {
+                        PlanTarget::Decl(id) => refs.push((id.clone(), Some(Usage::Call), vec![])),
+                        PlanTarget::Method { method } => {
+                            refs.push((method.iface.clone(), None, vec![]));
+                            types(&method.self_type, &mut refs);
+                        }
+                    }
                 }
                 Op::Construct { form, names } if form == "record" || form == "variant" => {
                     if let Ty::Named { id } = &node.ty {
@@ -1686,6 +1763,8 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                     id: stage.clone(),
                     kind: Kind::Stage,
                     generics: vec![],
+                    assoc: None,
+                    implementation: None,
                     api: interface(unit()),
                     members: vec![],
                     initial: None,
@@ -1731,6 +1810,7 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                         initial,
                         fallback: None,
                         fallback_tree: None,
+                        api: None,
                     });
                 }
                 for variant in variants {
@@ -1764,6 +1844,7 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                             payload,
                             body: Body { root: tree.nodes[root].key.clone(), nodes: tree.nodes },
                         }),
+                        api: None,
                     });
                 }
                 artifact.extensions.push(Extension {
@@ -1804,9 +1885,9 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                     && !binding.whole
                     && let Some(plan) = checked.calls.get(&(host.file, node))
                 {
-                    for (param, slot) in sigs.routines[&plan.target].params.iter().zip(&plan.slots) {
+                    for (param, slot) in plan.names.iter().zip(&plan.slots) {
                         api.params.push(Slot {
-                            key: param.name.clone(),
+                            key: param.clone(),
                             ty: ctx.ty(&slot.ty),
                             mode: mode(slot.mode),
                             default_root: None,

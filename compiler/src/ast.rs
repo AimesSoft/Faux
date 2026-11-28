@@ -55,6 +55,8 @@ pub struct Decl {
 pub enum DeclKind {
     Record { flavor: Record, name: Name, fields: Vec<Field> },
     Enum { name: Name, variants: Vec<Variant> },
+    Interface { name: Name, assoc: Vec<Name>, methods: Vec<Routine> },
+    Impl { name: Name, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, methods: Vec<(Name, Name)> },
     Registry { name: Name, entry: Type },
     Stage { name: Name, order: Vec<Order> },
     /// 系统所在的阶段。
@@ -109,11 +111,14 @@ pub struct Define {
 
 #[derive(Debug)]
 pub struct Routine {
+    pub implementation: Option<Name>,
     pub name_pos: Pos,
     pub flavor: RoutineKind,
     /// `f`，或者类型上的函数 `T.f`。
     pub name: Path,
     pub generics: Vec<Name>,
+    pub const_generics: Vec<(Name, Type)>,
+    pub bounds: Vec<(Name, Path)>,
     pub params: Vec<Param>,
     pub result: Option<Type>,
     /// 系统所在的阶段。
@@ -197,7 +202,7 @@ pub enum Site {
 
 #[derive(Debug)]
 pub enum Advice {
-    Around { params: Vec<Binder>, result: Option<Type>, body: Block },
+    Around { params: Vec<Binder>, result: Option<Type>, body: Block, linear: Option<Pos> },
     Before(Block),
     After { result: Option<Binder>, body: Block },
     Map { result: Binder, body: Block },
@@ -281,7 +286,7 @@ pub enum ExprKind {
     Update { base: Box<Expr>, fields: Vec<(Name, Expr)> },
     Field { base: Box<Expr>, name: Name },
     Index { base: Box<Expr>, index: Box<Expr> },
-    Call { callee: Box<Expr>, args: Vec<Arg> },
+    Call { callee: Box<Expr>, const_args: Option<Vec<Expr>>, args: Vec<Arg> },
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
     /// `e?`：可能缺失。

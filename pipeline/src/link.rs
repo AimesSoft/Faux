@@ -18,6 +18,48 @@ pub struct Linked {
     pub mods: Vec<String>,
     pub domains: Names<Domain>,
 }
+impl Linked {
+    pub(crate) fn project(&self, ty: &mut Ty) -> Check<()> {
+        match ty {
+            Ty::App { head, arg } => { self.project(head)?; self.project(arg)?; }
+            Ty::Args { slots } => for slot in slots { self.project(&mut slot.ty)?; },
+            Ty::Assoc { of, iface, name } => {
+                self.project(of)?;
+                if matches!(&**of, Ty::Var { .. }) { return Ok(()); }
+                let item = self.decls.values().filter_map(|decl| decl.implementation.as_ref())
+                    .find(|implementation| &implementation.iface == iface && &implementation.for_type == &**of)
+                    .and_then(|implementation| implementation.assoc.get(name))
+                    .ok_or_else(|| format!("接口 `{}` 缺少关联类型 `{name}` 的实现", key(iface)))?;
+                *ty = item.clone();
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    pub(crate) fn method_api(&self, method: &MethodTarget) -> Check<Interface> {
+        let signature = self.decls.get(&key(&method.iface)).filter(|decl| decl.kind == Kind::Interface)
+            .and_then(|decl| decl.members.iter().find(|member| member.name == method.name))
+            .and_then(|member| member.api.as_ref()).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?;
+        let mut api = signature.clone();
+        let types = Names::from([("Self".into(), method.self_type.clone())]);
+        crate::lower::instantiate(&mut api.result, &types);
+        for slot in &mut api.params { crate::lower::instantiate(&mut slot.ty, &types); }
+        Ok(api)
+    }
+
+    pub(crate) fn target(&self, target: &PlanTarget) -> Check<&Decl> {
+        let id = match target {
+            PlanTarget::Decl(id) => id,
+            PlanTarget::Method { method } => {
+                let implementation = self.decls.values().filter_map(|decl| decl.implementation.as_ref())
+                    .find(|implementation| implementation.iface == method.iface && implementation.for_type == method.self_type)
+                    .ok_or_else(|| format!("接口 `{}` 缺少目标类型的实现", key(&method.iface)))?;
+                implementation.methods.get(&method.name).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?
+            }
+        };
+        self.decls.get(&key(id)).ok_or_else(|| format!("被调声明不存在：{}", key(id)))
+    }
+}
 pub fn topo(items: &[(String, Vec<String>)], prior: &BTreeSet<String>) -> Check<Vec<String>> {
     let mut seen = prior.clone();
     let mut order = vec![];
@@ -85,6 +127,10 @@ pub fn link_modules(
                 || decls.insert(id.clone(), decl.clone()).is_some()
                 || !unique(decl.members.iter().map(|m| m.name.clone()))
                 || !unique(decl.api.params.iter().map(|p| p.key.clone()))
+                || (decl.kind == Kind::Interface) != decl.assoc.is_some()
+                || (decl.kind == Kind::Impl) != decl.implementation.is_some()
+                || decl.members.iter().any(|member| member.api.is_some() != (decl.kind == Kind::Interface))
+                || decl.assoc.as_ref().is_some_and(|assoc| !unique(assoc.iter().cloned()))
             {
                 return Err(format!("声明身份或成员不合法：{id}"));
             }
@@ -96,6 +142,30 @@ pub fn link_modules(
                 return Err("补丁身份不合法".into());
             }
             patch_order.push((id, patch.after.iter().map(key).collect()));
+        }
+    }
+    let mut implementations = vec![];
+    for decl in decls.values() {
+        let Some(implementation) = &decl.implementation else { continue; };
+        let interface_id = key(&implementation.iface);
+        let interface = decls.get(&interface_id).filter(|decl| decl.kind == Kind::Interface)
+            .ok_or_else(|| format!("{}：找不到接口 `{interface_id}`", decl.id.pkg))?;
+        if let Some((_, _, pkg)) = implementations.iter().find(|(iface, ty, _)| iface == &&implementation.iface && ty == &&implementation.for_type) {
+            return Err(format!("接口 `{interface_id}` 的实现冲突：`{pkg}` 和 `{}`", decl.id.pkg));
+        }
+        implementations.push((&implementation.iface, &implementation.for_type, &decl.id.pkg));
+        let assoc = interface.assoc.as_ref().unwrap();
+        if !decl.generics.is_empty() || assoc.len() != implementation.assoc.len()
+            || !assoc.iter().all(|name| implementation.assoc.contains_key(name)) || interface.members.len() != implementation.methods.len()
+        {
+            return Err(format!("{}：接口 `{interface_id}` 的实现绑定不符", decl.id.pkg));
+        }
+        for member in &interface.members {
+            let target = implementation.methods.get(&member.name).and_then(|id| decls.get(&key(id)))
+                .filter(|target| target.kind == Kind::Function && target.generics.is_empty());
+            if !target.is_some_and(|target| implementation.matches(member.api.as_ref().unwrap(), &target.api)) {
+                return Err(format!("{}：接口 `{interface_id}` 的实现方法 `{}` 签名不符", decl.id.pkg, member.name));
+            }
         }
     }
     if patches.keys().any(|k| decls.contains_key(k)) {
@@ -347,7 +417,13 @@ impl Linked {
                     }
                     match &node.op {
                         Op::Apply { plan } | Op::Arguments { plan } => {
-                            edges.push(key(&plan.target))
+                            if let PlanTarget::Method { method } = &plan.target && matches!(method.self_type, Ty::Var { .. }) {
+                                edges.extend(self.decls.values().filter_map(|decl| decl.implementation.as_ref())
+                                    .filter(|implementation| implementation.iface == method.iface)
+                                    .filter_map(|implementation| implementation.methods.get(&method.name)).map(key));
+                            } else {
+                                edges.push(key(&self.target(&plan.target)?.id));
+                            }
                         }
                         Op::MatchOn { .. } => {
                             if let Some(subject) = node.edges.first().and_then(|edge| positions.get(edge.child.as_str()))

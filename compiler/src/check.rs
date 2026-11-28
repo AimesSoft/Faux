@@ -12,7 +12,7 @@ use crate::effects::{self, Alias, Effect};
 use crate::lexer::Pos;
 use crate::number::{fixed, integer, num};
 use crate::code::{Float, Num, Value};
-use crate::resolve::{Diagnostic, INTRINSIC_TYPES, LocalId, Owner, Program, Resolution, SymId, SymKind, Target};
+use crate::resolve::{Diagnostic, INTRINSIC_TYPES, LocalId, Owner, Program, Resolution, Selector, SymId, SymKind, Target};
 use crate::types::{Signatures, Ty};
 use std::collections::{HashMap, HashSet};
 
@@ -31,6 +31,8 @@ pub enum Access {
 #[derive(Clone, Debug)]
 pub struct CallPlan {
     pub target: SymId,
+    pub method: Option<(SymId, Name, Ty)>,
+    pub names: Vec<Name>,
     pub types: Vec<Ty>,
     /// 被调函数的各个参数，按声明的顺序。`x.f(…)` 的 x 是第一个。
     pub slots: Vec<Slot>,
@@ -107,6 +109,8 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         aliases: HashMap::new(),
         literals: HashMap::new(),
         skippable: HashSet::new(),
+        routine_owner: None,
+        bounds: vec![],
     };
     let mut c = checker();
     for file in 0..program.files.len() {
@@ -130,6 +134,19 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         for mut diagnostic in woven.diagnostics {
             diagnostic.message = format!("织入后：{}", diagnostic.message);
             c.diagnostics.push(diagnostic);
+        }
+    }
+    for (file, pos, caller, iface, ty) in std::mem::take(&mut c.bounds) {
+        let ty = c.resolve(&ty);
+        let satisfied = match &ty {
+            Ty::Param(name) => caller.is_some_and(|id| c.sigs.routines[&id].bounds.iter().any(|(param, bound)| param == name && *bound == iface)),
+            Ty::Error => true,
+            _ => c.sigs.implementations.values().any(|implementation| implementation.iface == iface && implementation.for_type == ty),
+        };
+        if !satisfied {
+            c.file = file;
+            let symbol = &c.res.symbols[iface.0];
+            c.error(pos, format!("`{}` 不满足接口约束 `{}.{}`", c.show(&ty), symbol.module, symbol.name));
         }
     }
     for (file, node, pos) in std::mem::take(&mut c.uniques) {
@@ -162,7 +179,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         .iter()
         .map(|(key, plan)| {
             let slots = plan.slots.iter().map(|slot| Slot { ty: c.resolve(&slot.ty), ..slot.clone() }).collect();
-            (*key, CallPlan { target: plan.target, slots, types: plan.types.iter().map(|ty| c.resolve(ty)).collect() })
+            (*key, CallPlan { slots, types: plan.types.iter().map(|ty| c.resolve(ty)).collect(), ..plan.clone() })
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
@@ -226,6 +243,8 @@ struct Interface {
 
 struct Checker<'a> {
     skippable: HashSet<(usize, NodeId)>,
+    routine_owner: Option<SymId>,
+    bounds: Vec<(usize, Pos, Option<SymId>, SymId, Ty)>,
     program: &'a Program,
     res: &'a Resolution,
     sigs: &'a Signatures,
@@ -348,6 +367,12 @@ impl<'a> Checker<'a> {
                 Some(bound) => self.shallow(bound),
                 None => ty.clone(),
             },
+            Ty::Associated(owner, iface, name) => {
+                let owner = self.resolve(owner);
+                self.sigs.implementations.values().find(|implementation| implementation.iface == *iface && implementation.for_type == owner)
+                    .and_then(|implementation| implementation.assoc.iter().find(|(item, _)| item == name))
+                    .map_or_else(|| Ty::Associated(Box::new(owner), *iface, name.clone()), |(_, ty)| self.shallow(ty))
+            }
             _ => ty.clone(),
         }
     }
@@ -358,7 +383,7 @@ impl<'a> Checker<'a> {
             Ty::Wrap(t) => Ty::Wrap(re(&t)),
             Ty::Sat(t) => Ty::Sat(re(&t)),
             Ty::Array(t) => Ty::Array(re(&t)),
-            Ty::FixedArray(t, n) => Ty::FixedArray(re(&t), n),
+            Ty::FixedArray(t, n) => Ty::FixedArray(re(&t), re(&n)),
             Ty::Optional(t) => Ty::Optional(re(&t)),
             Ty::Set(t) => Ty::Set(re(&t)),
             Ty::Range(t) => Ty::Range(re(&t)),
@@ -380,7 +405,7 @@ impl<'a> Checker<'a> {
             | (Ty::Optional(a), Ty::Optional(b))
             | (Ty::Set(a), Ty::Set(b))
             | (Ty::Range(a), Ty::Range(b)) => self.unify(&a, &b),
-            (Ty::FixedArray(a, n), Ty::FixedArray(b, m)) => n == m && self.unify(&a, &b),
+            (Ty::FixedArray(a, n), Ty::FixedArray(b, m)) => self.unify(&n, &m) && self.unify(&a, &b),
             (Ty::Map(ak, av), Ty::Map(bk, bv)) | (Ty::OrderedMap(ak, av), Ty::OrderedMap(bk, bv)) => {
                 self.unify(&ak, &bk) && self.unify(&av, &bv)
             }
@@ -465,7 +490,7 @@ impl<'a> Checker<'a> {
             Ty::Record(id) | Ty::Enum(id) => name(&id),
             Ty::Id(id) => format!("Id<{}>", name(&id)),
             Ty::Array(t) => format!("[{}]", self.show(&t)),
-            Ty::FixedArray(t, n) => format!("[{}; {n}]", self.show(&t)),
+            Ty::FixedArray(t, n) => format!("[{}; {}]", self.show(&t), self.show(&n)),
             Ty::Optional(t) => format!("{}?", self.show(&t)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(&k), self.show(&v)),
             Ty::OrderedMap(k, v) => format!("OrderedMap<{}, {}>", self.show(&k), self.show(&v)),
@@ -522,6 +547,7 @@ impl<'a> Checker<'a> {
                     self.fallbacks(target, variants);
                 }
                 DeclKind::Routine(routine) => {
+                    self.routine_owner = sym;
                     let sig = &sigs.routines[&sym.unwrap()];
                     for (param, declared) in routine.params.iter().zip(&sig.params) {
                         if matches!(routine.flavor, RoutineKind::Task | RoutineKind::Action) && matches!(param.mode, Mode::Ref | Mode::Inout) {
@@ -540,6 +566,7 @@ impl<'a> Checker<'a> {
                         }
                         self.body_gives(body, &sig.result, decl.pos);
                     }
+                    self.routine_owner = None;
                 }
                 // 补丁在本体检查完之后另行处理。
                 _ => {}
@@ -971,7 +998,7 @@ impl<'a> Checker<'a> {
     /// `for … in e` 里每一轮得到什么。
     fn iterate(&mut self, iter: &Expr) -> Item {
         let pos = iter.pos;
-        if let ExprKind::Call { callee, args } = &iter.kind
+        if let ExprKind::Call { callee, args, .. } = &iter.kind
             && let ExprKind::Name(name) = &callee.kind
             && self.target(callee) == Some(&Target::Intrinsic)
         {
@@ -1057,7 +1084,7 @@ impl<'a> Checker<'a> {
     }
 
     fn lower(&mut self, ty: &Type, pos: Pos) -> Ty {
-        crate::types::lower(self.res, self.file, ty, pos, &mut self.diagnostics)
+        crate::types::lower(self.program, self.res, self.file, ty, pos, &mut self.diagnostics)
     }
 
     // ---- 表达式 ----
@@ -1186,7 +1213,7 @@ impl<'a> Checker<'a> {
                 let (base_ty, access) = self.registry_or(base);
                 self.index_into(&base_ty, access, index, pos)
             }
-            ExprKind::Call { callee, args } => value(self.call(expr, callee, args)),
+            ExprKind::Call { callee, args, .. } => value(self.call(expr, callee, args)),
             ExprKind::Tuple(items) => value(Ty::Tuple(items.iter().map(|item| self.infer(item).0).collect())),
             ExprKind::Array(items) => {
                 let element = self.fresh(Kind::Any, pos);
@@ -1510,7 +1537,13 @@ impl<'a> Checker<'a> {
 
     fn call(&mut self, call: &Expr, callee: &Expr, args: &[Arg]) -> Ty {
         let pos = call.pos;
-        match self.target(callee).cloned() {
+        let target = self.target(callee).cloned();
+        if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && matches!(&target, Some(Target::Variant(..) | Target::Intrinsic | Target::Next))
+        {
+            return self.bad(pos, "这次调用不能写显式常量实参").0;
+        }
+        let result = match target {
             Some(Target::Sym(id)) if self.kind(id) == SymKind::Routine => self.apply(call, id, None, args),
             Some(Target::Method(id)) => self.apply(call, id, None, args),
             Some(Target::Variant(owner, variant)) => {
@@ -1535,7 +1568,13 @@ impl<'a> Checker<'a> {
                 ExprKind::Field { base, name } => self.method(call, base, name, args),
                 _ => self.bad(pos, "这不是一个可以调用的东西").0,
             },
+        };
+        if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
+        {
+            return self.bad(pos, "这次调用不能写显式常量实参").0;
         }
+        result
     }
 
     /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
@@ -1558,19 +1597,43 @@ impl<'a> Checker<'a> {
             if !args.is_empty() { self.error(pos, "集合的 `.clone()` 不带参数"); }
             return base_ty;
         }
-        let owner = match self.shallow(&base_ty) {
+        let concrete = self.resolve(&base_ty);
+        let owner = match &concrete {
             Ty::Entity => return self.entity_method(name, args, pos),
-            Ty::Array(_) | Ty::FixedArray(..) => Owner::Intrinsic("Array".into()),
-            Ty::Map(..) => Owner::Intrinsic("Map".into()),
-            Ty::OrderedMap(..) => Owner::Intrinsic("OrderedMap".into()),
-            Ty::Set(..) => Owner::Intrinsic("Set".into()),
-            Ty::Record(id) | Ty::Enum(id) => Owner::Sym(id),
+            Ty::Array(_) | Ty::FixedArray(..) => Some(Owner::Intrinsic("Array".into())),
+            Ty::Map(..) => Some(Owner::Intrinsic("Map".into())),
+            Ty::OrderedMap(..) => Some(Owner::Intrinsic("OrderedMap".into())),
+            Ty::Set(..) => Some(Owner::Intrinsic("Set".into())),
+            Ty::Record(id) | Ty::Enum(id) => Some(Owner::Sym(*id)),
             Ty::Error => return Ty::Error,
-            other => return self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&other))).0,
+            _ => None,
         };
-        match self.res.methods.get(&(owner, name.clone())) {
-            Some(id) => self.apply(call, *id, Some((base_ty, access, base)), args),
-            None => self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&base_ty))).0,
+        if let Some(id) = owner.and_then(|owner| self.res.methods.get(&(owner, name.clone()))) {
+            return self.apply(call, *id, Some((base_ty, access, base)), args);
+        }
+        if let Ty::Param(parameter) = &concrete && let Some(caller) = self.routine_owner {
+            let mut methods = self.sigs.routines[&caller].bounds.iter().filter(|(param, _)| param == parameter)
+                .filter_map(|(_, iface)| self.sigs.interfaces[iface].iter().find(|(method, _)| method == name).map(|(_, sig)| (*iface, sig)));
+            if let Some((iface, signature)) = methods.next() {
+                if methods.next().is_some() { return self.bad(pos, format!("接口方法 `{name}` 不唯一")).0; }
+                let result = self.apply_signature(call, iface, signature, Some((base_ty, access, base)), args, Some(&concrete));
+                if let Some(plan) = self.calls.get_mut(&(self.file, call.id)) { plan.method = Some((iface, name.clone(), concrete)); }
+                return result;
+            }
+        }
+        let mut methods = self.sigs.implementations.values().filter(|implementation| implementation.for_type == concrete)
+            .filter_map(|implementation| implementation.methods.iter().find(|(method, _)| method == name)
+                .map(|(_, target)| (implementation.iface, *target)));
+        match (methods.next(), methods.next()) {
+            (Some((iface, target)), None) => {
+                let result = self.apply(call, target, Some((base_ty, access, base)), args);
+                if let Some(plan) = self.calls.get_mut(&(self.file, call.id)) {
+                    plan.method = Some((iface, name.clone(), concrete));
+                }
+                result
+            }
+            (None, _) => self.bad(pos, format!("`{}` 上没有函数 `{name}`", self.show(&base_ty))).0,
+            _ => self.bad(pos, format!("`{}` 上的接口方法 `{name}` 不唯一", self.show(&base_ty))).0,
         }
     }
 
@@ -1601,12 +1664,29 @@ impl<'a> Checker<'a> {
 
     /// 按签名检查一次调用，并记下实参怎样对到参数上。`receiver` 是 `x.f(…)` 里的 x。
     fn apply(&mut self, call: &Expr, id: SymId, receiver: Option<(Ty, Access, &Expr)>, args: &[Arg]) -> Ty {
+        self.apply_signature(call, id, &self.sigs.routines[&id], receiver, args, None)
+    }
+
+    fn apply_signature(&mut self, call: &Expr, id: SymId, sig: &crate::types::Signature, receiver: Option<(Ty, Access, &Expr)>, args: &[Arg], self_type: Option<&Ty>) -> Ty {
         let pos = call.pos;
-        let sigs = self.sigs;
-        let sig = &sigs.routines[&id];
         // 每次调用给类型参数各取一个新的待定类型。
-        let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|g| (g.clone(), self.fresh(Kind::Any, pos))).collect();
-        let inst = |ty: &Ty| instantiate(ty, &generics);
+        let mut explicit = if let ExprKind::Call { const_args: Some(explicit), .. } = &call.kind {
+            if explicit.is_empty() || explicit.len() != sig.const_generics.len() {
+                self.error(pos, format!("需要 {} 个常量实参，这里给了 {} 个", sig.const_generics.len(), explicit.len()));
+            }
+            explicit.iter()
+        } else { [].iter() };
+        let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|name| {
+            let argument = if sig.const_generics.contains_key(name) { explicit.next() } else { None };
+            let ty = match argument {
+                Some(arg) => self.const_argument(arg),
+                None => self.fresh(Kind::Any, pos),
+            };
+            (name.clone(), ty)
+        }).collect();
+        let mut substitutions = generics.clone();
+        if let Some(self_type) = self_type { substitutions.push(("Self".into(), self_type.clone())); }
+        let inst = |ty: &Ty| instantiate(ty, &substitutions);
 
         let mut slots: Vec<Slot> =
             sig.params.iter().map(|p| Slot { ty: inst(&p.ty), mode: p.mode, from: Source::Default }).collect();
@@ -1666,8 +1746,34 @@ impl<'a> Checker<'a> {
                 self.error(pos, format!("缺少参数 `{}`", param.name));
             }
         }
-        self.calls.insert((self.file, call.id), CallPlan { target: id, slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
+        for (name, ty) in &generics {
+            if sig.const_generics.contains_key(name) && matches!(self.shallow(ty), Ty::Length(size) if size > i32::MAX as u64) {
+                self.error(pos, format!("常量形参 `{name}` 的实参超出 `i32` 范围"));
+            }
+            for (_, iface) in sig.bounds.iter().filter(|(param, _)| param == name) {
+                self.bounds.push((self.file, pos, self.routine_owner, *iface, ty.clone()));
+            }
+        }
+        self.calls.insert((self.file, call.id), CallPlan { target: id, method: None, names: sig.params.iter().map(|param| param.name.clone()).collect(), slots, types: generics.iter().map(|(_, ty)| ty.clone()).collect() });
         inst(&sig.result)
+    }
+
+    fn const_argument(&mut self, arg: &Expr) -> Ty {
+        let integer = |text: &str| text.replace('_', "").parse::<i64>().ok();
+        let value = match &arg.kind {
+            ExprKind::Name(name) if self.target(arg) == Some(&Target::ConstGeneric) => return Ty::Param(name.clone()),
+            ExprKind::Int(text) => integer(text),
+            ExprKind::Unary { op: UnOp::Neg, operand } => {
+                let ExprKind::Int(text) = &operand.kind else { unreachable!() };
+                integer(text).map(|value| -value)
+            }
+            _ => unreachable!(),
+        }.and_then(|value| i32::try_from(value).ok());
+        match value {
+            Some(value) if value < 0 => Ty::NegativeConst(value),
+            Some(value) => Ty::Length(value as u64),
+            None => self.bad(arg.pos, "常量实参超出 `i32` 范围").0,
+        }
     }
 
     /// 一个实参。前面的 `&` 或 `move` 说的是怎么交出去，不改变它是什么。
@@ -1972,7 +2078,7 @@ impl<'a> Checker<'a> {
                 self.check(when, &Ty::Bool);
                 self.settle(from);
             }
-            let named = self.res.selectors.get(&(self.file, index)).copied();
+            let named = self.res.selectors.get(&(self.file, index));
             let Some(interface) = self.interface(target, &patch.site, named, decl.pos) else { continue };
             let patch_sym = self.res.decl_syms[&(self.file, index)];
             self.bindings.push(Binding {
@@ -1985,6 +2091,11 @@ impl<'a> Checker<'a> {
                 result: interface.result.clone(),
             });
             for advice in &patch.advice {
+                if let Advice::Around { body, linear: Some(pos), .. } = advice
+                    && !crate::linear::verify(body, |expr| self.target(expr) == Some(&Target::Next))
+                {
+                    self.error(*pos, "无法证明 `linear`：正常路径必须恰好进入下游一次，且不能再次进入");
+                }
                 if interface.statement && let Advice::Around { body, .. } | Advice::Replace { body, .. } = advice
                     && !matches!(&patch.when, Some(expr) if matches!(expr.kind, ExprKind::Bool(false)))
                 {
@@ -2006,7 +2117,7 @@ impl<'a> Checker<'a> {
     }
 
     /// 找到选择器选中的节点，读出它的接口。
-    fn interface(&mut self, target: SymId, site: &Site, named: Option<SymId>, pos: Pos) -> Option<Interface> {
+    fn interface(&mut self, target: SymId, site: &Site, named: Option<&Selector>, pos: Pos) -> Option<Interface> {
         let symbol = &self.res.symbols[target.0];
         let host = symbol.file;
         let program = self.program;
@@ -2088,10 +2199,14 @@ impl<'a> Checker<'a> {
         let mut hits = hits.into_inner();
         // `at call f`：调的是 f。`at match E`：被匹配的值是 E。
         hits.retain(|(expr, _, _)| match (site, &expr.kind) {
-            (Site::Call { .. }, _) => self.calls.get(&(host, expr.id)).map(|plan| plan.target) == named,
+            (Site::Call { .. }, _) => self.calls.get(&(host, expr.id)).is_some_and(|plan| match named {
+                Some(Selector::Decl(target)) => plan.target == *target,
+                Some(Selector::InterfaceMethod(iface, name)) => plan.method.as_ref().is_some_and(|(owner, method, _)| owner == iface && method == name),
+                None => false,
+            }),
             (Site::Match { .. }, ExprKind::Match { scrutinee, .. }) => {
                 let subject = self.types.get(&(host, scrutinee.id)).map(|ty| self.resolve(ty));
-                subject == named.map(Ty::Enum)
+                matches!(named, Some(Selector::Decl(target)) if subject == Some(Ty::Enum(*target)))
             }
             _ => true,
         });
@@ -2185,7 +2300,7 @@ impl<'a> Checker<'a> {
             }
         };
         match advice {
-            Advice::Around { params, result: declared, body } => {
+            Advice::Around { params, result: declared, body, .. } => {
                 bind_params(self, params);
                 if let Some(declared) = declared {
                     let declared = self.lower(declared, pos);
@@ -2299,10 +2414,11 @@ fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
     let re = |inner: &Ty| Box::new(instantiate(inner, generics));
     match ty {
         Ty::Param(name) => generics.iter().find(|(g, _)| g == name).map_or(ty.clone(), |(_, var)| var.clone()),
+        Ty::Associated(owner, iface, name) => Ty::Associated(re(owner), *iface, name.clone()),
         Ty::Wrap(t) => Ty::Wrap(re(t)),
         Ty::Sat(t) => Ty::Sat(re(t)),
         Ty::Array(t) => Ty::Array(re(t)),
-        Ty::FixedArray(t, n) => Ty::FixedArray(re(t), *n),
+        Ty::FixedArray(t, n) => Ty::FixedArray(re(t), re(n)),
         Ty::Optional(t) => Ty::Optional(re(t)),
         Ty::Set(t) => Ty::Set(re(t)),
         Ty::Range(t) => Ty::Range(re(t)),

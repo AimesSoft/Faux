@@ -26,7 +26,9 @@ pub enum Ty {
     /// 注册表里一项内容的编号。
     Id(SymId),
     Array(Box<Ty>),
-    FixedArray(Box<Ty>, u64),
+    FixedArray(Box<Ty>, Box<Ty>),
+    Length(u64),
+    NumericConst(Box<Ty>, serde_json::Value),
     Tuple(Vec<Ty>),
     Optional(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
@@ -36,6 +38,7 @@ pub enum Ty {
     Range(Box<Ty>),
     /// 函数的类型参数。
     Param(Name),
+    Associated(Box<Ty>, SymId, Name),
     /// 检查函数体时尚未确定的类型，如还没定宽度的整数字面量。
     Var(u32),
     /// 不会正常产生值的表达式：`return`、`???`。
@@ -67,6 +70,8 @@ pub struct Param {
 
 pub struct Signature {
     pub generics: Vec<Name>,
+    pub const_generics: HashMap<Name, Ty>,
+    pub bounds: Vec<(Name, SymId)>,
     pub params: Vec<Param>,
     pub result: Ty,
 }
@@ -76,13 +81,22 @@ pub struct Signatures {
     pub fields: HashMap<SymId, Vec<Field>>,
     pub variants: HashMap<SymId, Vec<Variant>>,
     pub routines: HashMap<SymId, Signature>,
+    pub interfaces: HashMap<SymId, Vec<(Name, Signature)>>,
+    pub implementations: HashMap<SymId, Implementation>,
     pub consts: HashMap<SymId, Ty>,
     /// 注册表里每一项的类型。
     pub registries: HashMap<SymId, Ty>,
 }
 
+pub struct Implementation {
+    pub iface: SymId,
+    pub for_type: Ty,
+    pub assoc: Vec<(Name, Ty)>,
+    pub methods: Vec<(Name, SymId)>,
+}
+
 pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Vec<Diagnostic>) {
-    let mut c = Collector { resolution, out: Signatures::default(), diagnostics: vec![] };
+    let mut c = Collector { program, resolution, out: Signatures::default(), diagnostics: vec![] };
     for (index, symbol) in resolution.symbols.iter().enumerate() {
         let decl = &program.files[symbol.file].1.decls[symbol.decl];
         c.declare(SymId(index), symbol.file, decl);
@@ -96,24 +110,53 @@ pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Ve
             }
         }
     }
+    c.check_implementations();
     (c.out, c.diagnostics)
 }
 
 /// 把函数体里写的一个类型标注变成类型。
-pub fn lower(resolution: &Resolution, file: usize, ty: &ast::Type, pos: Pos, diagnostics: &mut Vec<Diagnostic>) -> Ty {
-    let mut c = Collector { resolution, out: Signatures::default(), diagnostics: vec![] };
+pub fn lower(program: &Program, resolution: &Resolution, file: usize, ty: &ast::Type, pos: Pos, diagnostics: &mut Vec<Diagnostic>) -> Ty {
+    let mut c = Collector { program, resolution, out: Signatures::default(), diagnostics: vec![] };
     let ty = c.lower(file, ty, pos);
     diagnostics.append(&mut c.diagnostics);
     ty
 }
 
 struct Collector<'a> {
+    program: &'a Program,
     resolution: &'a Resolution,
     out: Signatures,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl Collector<'_> {
+    fn check_implementations(&mut self) {
+        for (index, symbol) in self.resolution.symbols.iter().enumerate() {
+            let Some(implementation) = self.out.implementations.get(&SymId(index)) else { continue; };
+            let pos = self.program.files[symbol.file].1.decls[symbol.decl].pos;
+            let iface = &self.resolution.symbols[implementation.iface.0];
+            let DeclKind::Interface { assoc, .. } = &self.program.files[iface.file].1.decls[iface.decl].kind else { unreachable!() };
+            let methods = &self.out.interfaces[&implementation.iface];
+            let mut errors = vec![];
+            if !assoc.iter().all(|name| implementation.assoc.iter().any(|(item, _)| item == name)) || assoc.len() != implementation.assoc.len() {
+                errors.push(format!("接口 `{}` 的关联类型绑定不符", iface.name));
+            }
+            if !methods.iter().all(|(name, _)| implementation.methods.iter().any(|(item, _)| item == name)) || methods.len() != implementation.methods.len() {
+                errors.push(format!("接口 `{}` 的实现方法表不符", iface.name));
+            }
+            if self.diagnostics.is_empty() && errors.is_empty() {
+                let wire = crate::emit::core_implementation(self.resolution, implementation);
+                for (name, expected) in methods {
+                    let target = implementation.methods.iter().find(|(item, _)| item == name).unwrap().1;
+                    let actual = &self.out.routines[&target];
+                    if !wire.matches(&crate::emit::signature_api(self.resolution, expected), &crate::emit::signature_api(self.resolution, actual)) {
+                        errors.push(format!("实现方法 `{name}` 的签名与接口 `{}` 不符", iface.name));
+                    }
+                }
+            }
+            for error in errors { self.error(symbol.file, pos, error); }
+        }
+    }
     fn error(&mut self, file: usize, pos: Pos, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic { file, pos, message: message.into() });
     }
@@ -138,6 +181,13 @@ impl Collector<'_> {
                 self.out.consts.insert(id, ty);
             }
             DeclKind::Routine(routine) => {
+                let const_generics = routine.const_generics.iter().map(|(name, ty)| {
+                    let ty = self.lower(file, ty, pos);
+                    if !matches!(ty, Ty::Int { .. } | Ty::Fix | Ty::F32 | Ty::F64 | Ty::Error) {
+                        self.error(file, pos, "常量形参必须使用普通整数、定点数或浮点数类型");
+                    }
+                    (name.clone(), ty)
+                }).collect();
                 let params = routine
                     .params
                     .iter()
@@ -149,7 +199,24 @@ impl Collector<'_> {
                     })
                     .collect();
                 let result = routine.result.as_ref().map_or(Ty::Unit, |ty| self.lower(file, ty, pos));
-                self.out.routines.insert(id, Signature { generics: routine.generics.clone(), params, result });
+                let bounds = self.resolution.bounds.get(&(file, routine.name_pos)).cloned().unwrap_or_default();
+                self.out.routines.insert(id, Signature { generics: routine.generics.clone(), const_generics, bounds, params, result });
+            }
+            DeclKind::Interface { methods, .. } => {
+                let methods = methods.iter().map(|method| {
+                    let params = method.params.iter().map(|param| Param {
+                        name: param.binder.name.clone(), mode: param.mode, ty: self.lower(file, &param.ty, pos), has_default: false,
+                    }).collect();
+                    let result = method.result.as_ref().map_or(Ty::Unit, |ty| self.lower(file, ty, pos));
+                    (method.name[0].clone(), Signature { generics: vec![], const_generics: HashMap::new(), bounds: vec![], params, result })
+                }).collect();
+                self.out.interfaces.insert(id, methods);
+            }
+            DeclKind::Impl { for_type, assoc, .. } => {
+                let (iface, methods) = self.resolution.impls[&id].clone();
+                let for_type = self.lower(file, for_type, pos);
+                let assoc = assoc.iter().map(|(name, ty)| (name.clone(), self.lower(file, ty, pos))).collect();
+                self.out.implementations.insert(id, Implementation { iface, for_type, assoc, methods });
             }
             _ => {}
         }
@@ -228,10 +295,13 @@ impl Collector<'_> {
                 let element = Box::new(self.lower(file, element, pos));
                 match &length.kind {
                     ast::ExprKind::Int(text) => match text.replace('_', "").parse() {
-                        Ok(length) => Ty::FixedArray(element, length),
+                        Ok(length) => Ty::FixedArray(element, Box::new(Ty::Length(length))),
                         Err(_) => self.bad(file, pos, "数组长度太大"),
                     },
-                    _ => self.bad(file, pos, "数组长度目前只能写整数"),
+                    ast::ExprKind::Name(name) if self.resolution.refs.get(&(file, length.id)) == Some(&Target::ConstGeneric) => {
+                        Ty::FixedArray(element, Box::new(Ty::Param(name.clone())))
+                    }
+                    _ => self.bad(file, length.pos, "数组长度必须是整数字面值或常量形参"),
                 }
             }
             // `Id<R>`：R 是注册表而不是类型。
@@ -248,6 +318,13 @@ impl Collector<'_> {
                 let name = path.last().unwrap().as_str();
                 match self.resolution.refs.get(&(file, *id)) {
                     Some(Target::Generic) => Ty::Param(name.into()),
+                    Some(Target::Associated(iface, parameter)) => Ty::Associated(Box::new(Ty::Param(parameter.clone())), *iface, name.into()),
+                    Some(Target::ImplSelf(implementation) | Target::ImplAssociated(implementation)) => {
+                        let symbol = &self.resolution.symbols[implementation.0];
+                        let DeclKind::Impl { for_type, assoc, .. } = &self.program.files[symbol.file].1.decls[symbol.decl].kind else { unreachable!() };
+                        let ty = if name == "Self" { for_type } else { &assoc.iter().find(|(item, _)| item == name).unwrap().1 };
+                        self.lower(file, ty, pos)
+                    }
                     Some(Target::Sym(sym)) => self.named(file, pos, name, *sym, &args),
                     Some(Target::Intrinsic) => self.intrinsic(file, pos, name, args),
                     // 名字解析已经报过错。
@@ -322,6 +399,8 @@ impl fmt::Display for Ty {
             Ty::Record(_) | Ty::Enum(_) | Ty::Id(_) => write!(f, "{self:?}"),
             Ty::Array(element) => write!(f, "[{element}]"),
             Ty::FixedArray(element, length) => write!(f, "[{element}; {length}]"),
+            Ty::Length(length) => write!(f, "{length}"),
+            Ty::NumericConst(_, value) => write!(f, "{value}"),
             Ty::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(Ty::to_string).collect();
                 write!(f, "({})", items.join(", "))
@@ -332,6 +411,7 @@ impl fmt::Display for Ty {
             Ty::Set(element) => write!(f, "Set<{element}>"),
             Ty::Range(element) => write!(f, "{element}..{element}"),
             Ty::Param(name) => write!(f, "{name}"),
+            Ty::Associated(owner, _, name) => write!(f, "{owner}.{name}"),
             Ty::Var(_) => write!(f, "_"),
             Ty::Never => write!(f, "!"),
             Ty::Error => write!(f, "?"),

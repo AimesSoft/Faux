@@ -114,13 +114,15 @@ fn fixed_array(ty: &c::Ty) -> Option<(&c::Ty, usize)> {
     let c::Ty::App { head, arg } = &**head else {
         return None;
     };
-    let (c::Ty::Prim { name }, c::Ty::Prim { name: size }) = (&**head, &**size) else {
-        return None;
-    };
-    if name != "fixedArray" {
+    if !matches!(&**head, c::Ty::Prim { name } if name == "fixedArray") {
         return None;
     }
-    Some((arg, size.parse().ok()?))
+    let count = match &**size {
+        c::Ty::Const { v, .. } => usize::try_from(v.as_u64()?).ok()?,
+        c::Ty::Prim { name } => name.parse().ok()?,
+        _ => return None,
+    };
+    Some((arg, count))
 }
 pub(crate) fn tuple_items(ty: &c::Ty) -> Option<Vec<&c::Ty>> {
     match ty {
@@ -325,6 +327,7 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
 type Env = Names<(String, Ty)>;
 pub(crate) fn instantiate(ty: &mut c::Ty, types: &Names<c::Ty>) {
     match ty {
+        c::Ty::Assoc { of, .. } => instantiate(of, types),
         c::Ty::Args { slots } => slots.iter_mut().for_each(|slot| instantiate(&mut slot.ty, types)),
         c::Ty::Var { name } if types.contains_key(name) => *ty = types[name].clone(),
         c::Ty::App { head, arg } => {
@@ -334,34 +337,39 @@ pub(crate) fn instantiate(ty: &mut c::Ty, types: &Names<c::Ty>) {
         _ => (),
     }
 }
-fn instantiate_nodes(nodes: &mut [c::Node], types: &Names<c::Ty>) {
+fn instantiate_nodes(linked: &Linked, nodes: &mut [c::Node], types: &Names<c::Ty>) -> Check<()> {
+    let subst = |ty: &mut c::Ty| { instantiate(ty, types); linked.project(ty) };
     for node in nodes {
-        instantiate(&mut node.ty, types);
+        subst(&mut node.ty)?;
         match &mut node.op {
             c::Op::Apply { plan }
             | c::Op::Arguments { plan }
             | c::Op::Start { plan }
             | c::Op::Schedule { plan } => {
+                if let c::PlanTarget::Method { method } = &mut plan.target {
+                    subst(&mut method.self_type)?;
+                }
                 for ty in &mut plan.types {
-                    instantiate(ty, types);
+                    subst(ty)?;
                 }
             }
-            c::Op::Bind { slot } | c::Op::Alias { slot } => instantiate(&mut slot.ty, types),
+            c::Op::Bind { slot } | c::Op::Alias { slot } => subst(&mut slot.ty)?,
             c::Op::AdvanceRow { slots, .. } => {
                 for slot in slots {
-                    instantiate(&mut slot.ty, types);
+                    subst(&mut slot.ty)?;
                 }
             }
             c::Op::Conditions { checks } => {
                 for condition in checks {
                     if let c::Condition::Probe { slot } = condition {
-                        instantiate(&mut slot.ty, types);
+                        subst(&mut slot.ty)?;
                     }
                 }
             }
             _ => (),
         }
     }
+    Ok(())
 }
 fn region_key(id: &c::Id, types: &[c::Ty]) -> String {
     if types.is_empty() {
@@ -411,14 +419,36 @@ fn builtin(id: &c::Id) -> Option<Builtin> {
         _ => return None,
     })
 }
-fn substitution(decl: &c::Decl, types: &[c::Ty]) -> Check<Names<c::Ty>> {
+fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names<c::Ty>> {
     if decl.generics.len() != types.len() {
         return Err("泛型实参数量不符".into());
+    }
+    for (generic, actual) in decl.generics.iter().zip(types) {
+        let valid = match (generic, actual) {
+            (c::Generic::Declared { kind: c::GenericKind::Const { ty }, .. }, c::Ty::Const { ty: actual_ty, v }) => {
+                ty == &**actual_ty && match ty {
+                    c::Ty::Prim { name } if name == "i32" => v.as_i64().is_some_and(|value| i32::try_from(value).is_ok()),
+                    _ => false,
+                }
+            }
+            (c::Generic::Declared { kind: c::GenericKind::Const { .. }, .. }, _) | (_, c::Ty::Const { .. }) => false,
+            _ => true,
+        };
+        if !valid {
+            return Err(format!("{}：泛型形参 `{}` 的实参种类或类型不符", key(&decl.id), generic.name()));
+        }
+        if let c::Generic::Declared { kind: c::GenericKind::Type { bounds }, .. } = generic {
+            for iface in bounds {
+                if !linked.decls.values().any(|decl| decl.implementation.as_ref().is_some_and(|implementation| &implementation.iface == iface && &implementation.for_type == actual)) {
+                    return Err(format!("{}：泛型形参 `{}` 的实参不满足接口约束 `{}`", key(&decl.id), generic.name(), key(iface)));
+                }
+            }
+        }
     }
     Ok(decl
         .generics
         .iter()
-        .cloned()
+        .map(|generic| generic.name().to_owned())
         .zip(types.iter().cloned())
         .collect())
 }
@@ -983,7 +1013,7 @@ impl Builder<'_> {
                 if let Some((plan, window)) = call {
                     let result = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
                     let dst = self.temp(Ty::Value(result));
-                    let target = &self.linked.decls[&key(&plan.target)];
+                    let target = self.linked.target(&plan.target)?;
                     if target.body.is_none()
                         && !self.linked.patches.iter().any(|patch| {
                             patch.target.decl == target.id && patch.target.key == "$entry"
@@ -1003,7 +1033,7 @@ impl Builder<'_> {
                             id,
                             Op::Call(
                                 dst.clone(),
-                                region_key(&plan.target, &plan.types),
+                                region_key(&target.id, &plan.types),
                                 window.clone(),
                             ),
                         );
@@ -1025,7 +1055,7 @@ impl Builder<'_> {
             .copied()
             .collect::<Vec<_>>();
         let mut body = patch.body.clone().unwrap();
-        instantiate_nodes(&mut body.nodes, self.types);
+        instantiate_nodes(self.linked, &mut body.nodes, self.types)?;
         let mut scope = Env::new();
         for (name, value) in env {
             scope.insert(format!("host.{name}"), value.clone());
@@ -1785,12 +1815,8 @@ impl Builder<'_> {
                 Ok(dst)
             }
             C::Arguments { plan } => {
-                let target = self
-                    .linked
-                    .decls
-                    .get(&key(&plan.target))
-                    .ok_or("被调声明不存在")?;
-                let types = substitution(target, &plan.types)?;
+                let target = self.linked.target(&plan.target)?;
+                let types = substitution(self.linked, target, &plan.types)?;
                 let mut values = vec![];
                 for edge in &n.edges {
                     let value = self.expr(nodes, &edge.child, env)?;
@@ -1811,6 +1837,7 @@ impl Builder<'_> {
                 for slot in &target.api.params {
                     let mut slot = slot.clone();
                     instantiate(&mut slot.ty, &types);
+                    self.linked.project(&mut slot.ty)?;
                     add_layout(&slot.ty, &mut self.pool.layouts)?;
                     let origin = &plan
                         .slots
@@ -1830,7 +1857,7 @@ impl Builder<'_> {
                             self.path
                                 .push(json!({"caller":source,"call":id,"default":slot.key}));
                             let mut defaults = target.default_nodes.clone();
-                            instantiate_nodes(&mut defaults, &types);
+                            instantiate_nodes(self.linked, &mut defaults, &types)?;
                             let value = self.expr(&defaults, root, &bound)?;
                             self.path.pop();
                             self.source = source;
@@ -1871,13 +1898,9 @@ impl Builder<'_> {
                 let pack = self.expr(nodes, get(usize::from(delay.is_some()))?, env)?;
                 let index = pack.strip_prefix("$args:").and_then(|key| key.parse::<usize>().ok()).ok_or("施用缺少实参包")?;
                 let window = self.windows[index].clone();
-                let target = self
-                    .linked
-                    .decls
-                    .get(&key(&plan.target))
-                    .ok_or("被调声明不存在")?;
-                let types = substitution(target, &plan.types)?;
-                let called = region_key(&plan.target, &plan.types);
+                let target = self.linked.target(&plan.target)?;
+                let types = substitution(self.linked, target, &plan.types)?;
+                let called = region_key(&target.id, &plan.types);
                 let layered =
                     self.linked.patches.iter().any(|patch| {
                         patch.target.decl == target.id && patch.target.key == "$entry"
@@ -1886,7 +1909,7 @@ impl Builder<'_> {
                     || target.body.is_none() && layered
                 {
                     self.instances
-                        .insert(called.clone(), (plan.target.clone(), plan.types.clone()));
+                        .insert(called.clone(), (target.id.clone(), plan.types.clone()));
                 }
                 if matches!(n.op, C::Start { .. }) {
                     self.emit(id, Op::Start(called, window));
@@ -1967,11 +1990,11 @@ impl Builder<'_> {
                             *args.get_mut(&key).ok_or("下层没有替换参数")? = value;
                         }
                     }
-                    let exclusive = downstream.call.as_ref().map(|(plan, args)| {
-                        self.linked.decls[&key(&plan.target)].api.params.iter()
+                    let exclusive = if let Some((plan, args)) = &downstream.call {
+                        Some(self.linked.target(&plan.target)?.api.params.iter()
                             .filter(|slot| slot.mode == c::Mode::Inout)
-                            .map(|slot| args[&slot.key].clone()).collect::<Vec<_>>()
-                    });
+                            .map(|slot| args[&slot.key].clone()).collect::<Vec<_>>())
+                    } else { None };
                     self.emit(id, match exclusive {
                         Some(slots) if slots.len() > 1 => Op::GuardInout(slots, true),
                         _ => Op::ChargeNext,
@@ -3143,10 +3166,10 @@ pub fn lower(
             continue;
         }
         let d = &linked.decls[&key(&decl)];
-        let types = substitution(d, &actuals)?;
+        let types = substitution(linked, d, &actuals)?;
         let mut body = d.body.clone();
         if let Some(body) = &mut body {
-            instantiate_nodes(&mut body.nodes, &types);
+            instantiate_nodes(linked, &mut body.nodes, &types)?;
         }
         let layers: Vec<_> = linked
             .patches
@@ -3160,12 +3183,14 @@ pub fn lower(
             .collect::<Vec<_>>();
         let mut api = d.api.clone();
         instantiate(&mut api.result, &types);
+        linked.project(&mut api.result)?;
         let signature = Signature {
             params: api
                 .params
                 .iter_mut()
                 .map(|slot| {
                     instantiate(&mut slot.ty, &types);
+                    linked.project(&mut slot.ty)?;
                     add_layout(&slot.ty, &mut pool.layouts)?;
                     Ok((slot.key.clone(), port(slot)?))
                 })
@@ -3235,7 +3260,7 @@ pub fn lower(
             }
             let value = if let Some(p) = patch {
                 let mut b = p.body.clone().ok_or("未支持精确整数调整层")?;
-                instantiate_nodes(&mut b.nodes, &types);
+                instantiate_nodes(linked, &mut b.nodes, &types)?;
                 match p.advice {
                     c::Advice::Around | c::Advice::Replace => {
                         builder.expr(&b.nodes, &b.root, &env)?

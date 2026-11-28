@@ -628,7 +628,16 @@ impl Machine {
                     let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
                     let mut frame = self.frame(*func, args.into_iter(), *dst, metered);
-                    frame.types = types.iter().map(|(name, ty)| (name.clone(), ty.instance(&self.top().types))).collect();
+                    frame.types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
+                    self.stack.push(frame);
+                }
+                Instr::CallMethod { receiver, choices, args, dst } => {
+                    self.charge()?;
+                    let receiver = code.project(receiver.instance(&self.top().types));
+                    let (_, func) = choices.iter().find(|(ty, _)| ty == &receiver).expect("接口约束已检查");
+                    let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
+                    let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
+                    let frame = self.frame(*func, args.into_iter(), *dst, metered);
                     self.stack.push(frame);
                 }
                 Instr::Extern { name, args, dst, result, unit } => {

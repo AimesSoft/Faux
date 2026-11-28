@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DEFAULT = ROOT / 'compiler/target/release/fauxc'
 RULES = {
+    'interface-signature': '实现方法.*签名.*不符', 'duplicate-impl': '实现冲突', 'interface-bound': '不满足接口约束',
     'collection-save': '保存独立的集合.*clone', 'collection-loan': '共享的集合来源.*clone',
     'coverage': '没有覆盖|不穷尽', 'unreachable': '永远走不到|不可达',
     'guard-exit': 'else.*(退出|离开|走不到|结束|跳出)', 'loop-exit': '循环',
@@ -22,7 +23,7 @@ RULES = {
     'conditional-place': '位置可能不存在|guard alias', 'exact-type': '类型.*相同|应当是.*实际|需要.*(得到|实际)',
     'unique-copy': '不能复制', 'after-move': '已经.*(交出|移走)',
     'queue-owned': '入队|任务.*(拥有|位置|inout)', 'build-effects': '常量.*(纯|世界)|阶段.*世界',
-    'advice-return': '不能.*return', 'bool-condition': 'bool', 'missing-order': '先后.*(没有|不存在|找不到)|约束.*(没有|不存在|找不到)|找不到模块',
+    'advice-return': '不能.*return', 'linear': '无法证明 `linear`', 'bool-condition': 'bool', 'missing-order': '先后.*(没有|不存在|找不到)|约束.*(没有|不存在|找不到)|找不到模块',
     'selector-count': '选中.*(多|两|2)|不止一|多处', 'ticket-escape': '票.*(返回|离开|逃逸)',
     'domain': '域.*(不能|不可|不许|只读|没有)|只读.*世界|不能.*世界|只能在模拟域',
     'argument-only': '实参|参数前', 'extension-default': '默认|初值', 'order-cycle': '成环|循环依赖|先后.*环', 'scope': '找不到名字',

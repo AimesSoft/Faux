@@ -35,13 +35,24 @@ def faults(snapshot):
     return dict(snapshot, fault=identity(snapshot['fault']), viewErrors=[identity(record) for record in snapshot['viewErrors']])
 
 
+def uses_new_core(value):
+    if isinstance(value, dict):
+        return (value.get('kind') in ('interface', 'impl')
+                or isinstance(value.get('const'), dict) and 'ty' in value['const'] and 'v' in value['const']
+                or any(isinstance(param, dict) for param in value.get('generics', []))
+                or any(map(uses_new_core, value.values())))
+    return isinstance(value, list) and any(map(uses_new_core, value))
+
+
 def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-pipeline', *, timeout=240):
     run_command = partial(invoke, timeout=timeout)
     sources = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
     local = [sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
     full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', *local]
+    expectation = json.loads((case / 'expect.txt').read_text())
+    duplicate_impl = expectation.get('reject', [None, None, None])[-1] == 'duplicate-impl'
     checked = run_command([compiler, *full])
-    if checked.returncode:
+    if checked.returncode and not duplicate_impl:
         return '前端拒绝', checked.stderr.strip().splitlines()[0]
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--frames', type=int, default=60)
@@ -52,10 +63,12 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     args = [*(token for item in options.input for token in ('--input', item)), *(['--call', options.call] if options.call else [])]
     run = lambda frames: run_command([compiler, 'run', *full, '--frames', str(frames), '--dump', *args])
     reference = run(options.frames)
-    files = local if not run_command([compiler, *local]).returncode else full
+    files = local if duplicate_impl or not run_command([compiler, *local]).returncode else full
     emitted = run_command([compiler, 'emit', *files, '-o', tmp])
     if emitted.returncode:
         return '未支持', '发射：' + emitted.stderr.strip()
+    if engine == 'Lean' and any(uses_new_core(json.loads(path.read_text())) for path in tmp.glob('*.json')):
+        return 'Lean 未支持', '接口、约束或类型层面的常量需要新版核心形'
     controls = case / 'control.json'
     inputs = [[] for _ in range(options.frames)]
     for item in options.input:
@@ -79,6 +92,10 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     command = ([pipeline, tmp, script, *control_args, *hosts, modules[0], '--mods', *modules[1:]] if engine == '管线'
                else [lean, script, *(tmp / (mod + '.json') for mod in [modules[0], *hosts, *modules[1:]])])
     actual = run_command(command)
+    if duplicate_impl:
+        if reference.returncode > 0 and actual.returncode > 0 and all('实现冲突' in result.stderr for result in (reference, actual)):
+            return '装载拒绝一致', actual.stderr.strip()
+        return '不一致', f'实现冲突装载：参考={reference.returncode}，{engine}={actual.returncode}'
     if reference.returncode:
         return '未支持', '装载故障无逐帧快照：' + reference.stderr.strip()
     if actual.returncode:

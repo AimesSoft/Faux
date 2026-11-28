@@ -216,7 +216,11 @@ impl Parser {
 
         let mut decls = vec![];
         while *self.tok() != Tok::Eof {
-            decls.push(self.decl()?);
+            if self.is("impl") {
+                self.implementation(&mut decls)?;
+            } else {
+                decls.push(self.decl()?);
+            }
             self.end_of_statement()?;
         }
         Ok(File { module, domain, uses, decls })
@@ -233,6 +237,45 @@ impl Parser {
             Imported::Some(self.list("{", "}", Self::name)?)
         };
         Ok(Use { pos, path, names })
+    }
+
+    fn implementation(&mut self, decls: &mut Vec<Decl>) -> Parse<()> {
+        let pos = self.pos();
+        self.expect("impl")?;
+        let iface = self.path()?;
+        self.expect("for")?;
+        let for_type = self.type_()?;
+        let name = if self.eat("as") { self.name()? } else { format!("$impl.{}", decls.len()) };
+        self.expect("{")?;
+        self.skip_newlines();
+        let mut assoc = vec![];
+        let mut methods = vec![];
+        let mut routines = vec![];
+        while !self.eat("}") {
+            if self.eat("type") {
+                let item = self.name()?;
+                self.expect("=")?;
+                assoc.push((item, self.type_()?));
+            } else {
+                self.expect("fn")?;
+                let mut routine = self.routine(RoutineKind::Fn, true)?;
+                if routine.name.len() != 1 || !routine.generics.is_empty() || !routine.order.is_empty()
+                    || routine.params.iter().any(|param| param.default.is_some())
+                {
+                    return Err(Error { pos: routine.name_pos, message: "实现方法不能声明自己的泛型、顺序或默认参数".into() });
+                }
+                let method = routine.name.pop().unwrap();
+                let symbol = format!("{name}.{method}");
+                routine.name.push(symbol.clone());
+                routine.implementation = Some(name.clone());
+                methods.push((method, symbol));
+                routines.push(Decl { pos: routine.name_pos, external: false, kind: DeclKind::Routine(routine) });
+            }
+            self.end_of_statement()?;
+        }
+        decls.push(Decl { pos, external: false, kind: DeclKind::Impl { name, iface, for_type, assoc, methods } });
+        decls.extend(routines);
+        Ok(())
     }
 
     fn decl(&mut self) -> Parse<Decl> {
@@ -256,6 +299,29 @@ impl Parser {
             "resource" => self.record(Record::Resource)?,
             "event" => self.record(Record::Event)?,
             "enum" => DeclKind::Enum { name: self.name()?, variants: self.list("{", "}", Self::variant)? },
+            "interface" => {
+                let name = self.name()?;
+                let mut assoc = vec![];
+                let mut methods = vec![];
+                self.expect("{")?;
+                self.skip_newlines();
+                while !self.eat("}") {
+                    if self.eat("type") {
+                        assoc.push(self.name()?);
+                    } else {
+                        self.expect("fn")?;
+                        let method = self.routine(RoutineKind::Fn, false)?;
+                        if method.name.len() != 1 || !method.generics.is_empty() || !method.claims.is_empty()
+                            || !method.order.is_empty() || method.params.iter().any(|param| param.default.is_some())
+                        {
+                            return Err(Error { pos: method.name_pos, message: "接口方法只声明名字和签名".into() });
+                        }
+                        methods.push(method);
+                    }
+                    self.end_of_statement()?;
+                }
+                DeclKind::Interface { name, assoc, methods }
+            }
             "registry" => {
                 let name = self.name()?;
                 self.expect(":")?;
@@ -344,7 +410,22 @@ impl Parser {
     fn routine(&mut self, flavor: RoutineKind, has_body: bool) -> Parse<Routine> {
         let name_pos = self.pos();
         let name = self.path()?;
-        let generics = if self.is("<") { self.list("<", ">", Self::name)? } else { vec![] };
+        let params = if self.is("<") {
+            self.list("<", ">", |parser| {
+                let constant = parser.eat("const");
+                let name = parser.name()?;
+                let ty = if constant { parser.expect(":")?; Some(parser.type_()?) } else { None };
+                let mut bounds = vec![];
+                if !constant && parser.eat(":") {
+                    bounds.push(parser.path()?);
+                    while parser.eat("+") { bounds.push(parser.path()?); }
+                }
+                Ok((name, ty, bounds))
+            })?
+        } else { vec![] };
+        let generics = params.iter().map(|(name, _, _)| name.clone()).collect();
+        let bounds = params.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect();
+        let const_generics = params.into_iter().filter_map(|(name, ty, _)| ty.map(|ty| (name, ty))).collect();
         let is_system = flavor == RoutineKind::System;
         let params = if is_system { vec![] } else { self.list("(", ")", Self::param)? };
         let result = if self.eat("->") { Some(self.type_()?) } else { None };
@@ -357,11 +438,15 @@ impl Parser {
         let order = self.orders()?;
         let claims = self.claims()?;
         let body = if has_body { Some(self.block()?) } else { None };
-        Ok(Routine { flavor, name, name_pos, generics, params, result, phase, order, claims, body })
+        Ok(Routine { implementation: None, flavor, name, name_pos, generics, const_generics, bounds, params, result, phase, order, claims, body })
     }
 
     fn param(&mut self) -> Parse<Param> {
         let binder = self.binder()?;
+        if binder.name == "self" && !self.is(":") {
+            let ty = Type::Named { id: self.id(), pos: self.pos(), path: vec!["Self".into()], args: vec![] };
+            return Ok(Param { binder, mode: Mode::Value, ty, default: None });
+        }
         self.expect(":")?;
         let mode = if self.eat("inout") {
             Mode::Inout
@@ -462,10 +547,12 @@ impl Parser {
         let word = self.name()?;
         let names = |p: &mut Self| if p.is("(") { p.list("(", ")", Self::binder) } else { Ok(vec![]) };
         Ok(match word.as_str() {
-            "around" => {
+            "around" | "linear" => {
+                let linear = (word == "linear").then_some(pos);
+                if linear.is_some() { self.expect("around")?; }
                 let params = names(self)?;
                 let result = if self.eat("->") { Some(self.type_()?) } else { None };
-                Advice::Around { params, result, body: self.block()? }
+                Advice::Around { params, result, body: self.block()?, linear }
             }
             "before" => Advice::Before(self.block()?),
             "after" => {
@@ -763,9 +850,12 @@ impl Parser {
             }
             let kind = if self.eat(".") {
                 ExprKind::Field { base: Box::new(expr), name: self.name()? }
-            } else if self.is("(") {
+            } else if self.is("(") || self.is("::") {
+                let const_args = if self.eat("::") {
+                    Some(self.list("<", ">", Self::unary)?)
+                } else { None };
                 let args = self.with_records(true, |p| p.list("(", ")", Self::arg))?;
-                ExprKind::Call { callee: Box::new(expr), args }
+                ExprKind::Call { callee: Box::new(expr), const_args, args }
             } else if self.eat("[") {
                 let index = self.with_records(true, Self::expr)?;
                 self.expect("]")?;

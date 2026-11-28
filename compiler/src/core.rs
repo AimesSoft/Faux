@@ -25,6 +25,8 @@ pub struct Anchor {
 pub enum Ty {
     Prim { name: String },
     Var { name: String },
+    Const { ty: Box<Ty>, v: Value },
+    Assoc { of: Box<Ty>, iface: Id, name: String },
     Named { id: Id },
     App { head: Box<Ty>, arg: Box<Ty> },
     Args { slots: Vec<ArgSlot> },
@@ -39,6 +41,7 @@ impl Ty {
         match self {
             Ty::Var { name } => types.iter().find(|(key, _)| key == name).unwrap().1.clone(),
             Ty::App { head, arg } => Ty::App { head: Box::new(head.instance(types)), arg: Box::new(arg.instance(types)) },
+            Ty::Assoc { of, iface, name } => Ty::Assoc { of: Box::new(of.instance(types)), iface: iface.clone(), name: name.clone() },
             Ty::Args { slots } => Ty::Args { slots: slots.iter().map(|slot| ArgSlot { ty: slot.ty.instance(types), ..slot.clone() }).collect() },
             _ => self.clone(),
         }
@@ -123,6 +126,8 @@ pub enum Kind {
     System,
     Entry,
     Generator,
+    Interface,
+    Impl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,10 +141,25 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    pub target: Id,
+    pub target: PlanTarget,
     pub types: Vec<Ty>,
     pub receiver: bool,
     pub slots: Vec<(String, Origin)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PlanTarget {
+    Decl(Id),
+    Method { method: MethodTarget },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MethodTarget {
+    pub iface: Id,
+    pub name: String,
+    #[serde(rename = "self")]
+    pub self_type: Ty,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,16 +308,51 @@ pub struct Initial {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "WireMember", into = "WireMember")]
 pub struct Member {
     pub name: String,
     pub ty: Ty,
-    #[serde(deserialize_with = "nullable")]
     pub initial: Option<Initial>,
-    #[serde(deserialize_with = "nullable")]
     pub fallback: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_tree: Option<VariantFallback>,
+    pub api: Option<Interface>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum WireMember {
+    Method { name: String, api: Interface },
+    Data {
+        name: String,
+        ty: Ty,
+        #[serde(deserialize_with = "nullable")]
+        initial: Option<Initial>,
+        #[serde(deserialize_with = "nullable")]
+        fallback: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_tree: Option<VariantFallback>,
+    },
+}
+
+impl From<WireMember> for Member {
+    fn from(wire: WireMember) -> Self {
+        match wire {
+            WireMember::Method { name, api } => Self {
+                name, ty: Ty::Prim { name: "unit".into() }, initial: None, fallback: None, fallback_tree: None, api: Some(api),
+            },
+            WireMember::Data { name, ty, initial, fallback, fallback_tree } => Self { name, ty, initial, fallback, fallback_tree, api: None },
+        }
+    }
+}
+
+impl From<Member> for WireMember {
+    fn from(member: Member) -> Self {
+        let Member { name, ty, initial, fallback, fallback_tree, api } = member;
+        match api {
+            Some(api) => Self::Method { name, api },
+            None => Self::Data { name, ty, initial, fallback, fallback_tree },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,9 +370,13 @@ pub struct Decl {
     pub default_nodes: Vec<Node>,
     pub id: Id,
     pub kind: Kind,
-    pub generics: Vec<String>,
+    pub generics: Vec<Generic>,
     pub api: Interface,
     pub members: Vec<Member>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assoc: Option<Vec<String>>,
+    #[serde(rename = "impl", default, skip_serializing_if = "Option::is_none")]
+    pub implementation: Option<Implementation>,
     #[serde(deserialize_with = "nullable")]
     pub initial: Option<Initial>,
     #[serde(deserialize_with = "nullable")]
@@ -327,6 +386,54 @@ pub struct Decl {
     pub stage: Option<Id>,
     pub after: Vec<Id>,
     pub nosuspend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Implementation {
+    pub iface: Id,
+    #[serde(rename = "for")]
+    pub for_type: Ty,
+    pub assoc: std::collections::BTreeMap<String, Ty>,
+    pub methods: std::collections::BTreeMap<String, Id>,
+}
+
+impl Implementation {
+    pub fn apply(&self, ty: &Ty) -> Option<Ty> {
+        Some(match ty {
+            Ty::Var { name } if name == "Self" => self.for_type.clone(),
+            Ty::Assoc { of, iface, name } if iface == &self.iface && matches!(&**of, Ty::Var { name } if name == "Self") => self.assoc.get(name)?.clone(),
+            Ty::App { head, arg } => Ty::App { head: Box::new(self.apply(head)?), arg: Box::new(self.apply(arg)?) },
+            _ => ty.clone(),
+        })
+    }
+
+    pub fn matches(&self, api: &Interface, implementation: &Interface) -> bool {
+        self.apply(&api.result).as_ref() == Some(&implementation.result)
+            && api.params.len() == implementation.params.len()
+            && api.params.iter().zip(&implementation.params).all(|(expected, actual)| {
+                expected.key == actual.key && expected.mode == actual.mode && self.apply(&expected.ty).as_ref() == Some(&actual.ty)
+            })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Generic {
+    Plain(String),
+    Declared { name: String, #[serde(flatten)] kind: GenericKind },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GenericKind {
+    Type { bounds: Vec<Id> },
+    Const { ty: Ty },
+}
+
+impl Generic {
+    pub fn name(&self) -> &str {
+        match self { Self::Plain(name) | Self::Declared { name, .. } => name }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

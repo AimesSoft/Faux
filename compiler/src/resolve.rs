@@ -31,6 +31,8 @@ pub struct Symbol {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SymKind {
     Record,
+    Interface,
+    Impl,
     Enum,
     Registry,
     Stage,
@@ -55,6 +57,10 @@ pub enum Target {
     Method(SymId),
     /// 所在函数的类型参数。
     Generic,
+    ConstGeneric,
+    Associated(SymId, Name),
+    ImplSelf(SymId),
+    ImplAssociated(SymId),
     /// 补丁里的 `host.x`：被包节点处名为 x 的宿主变量。
     Host(Name),
     Next,
@@ -65,6 +71,11 @@ pub enum Target {
 pub enum Owner {
     Sym(SymId),
     Intrinsic(Name),
+}
+
+pub enum Selector {
+    Decl(SymId),
+    InterfaceMethod(SymId, Name),
 }
 
 #[derive(Debug)]
@@ -81,10 +92,12 @@ pub struct Resolution {
     pub decl_syms: HashMap<(usize, usize), SymId>,
     pub refs: HashMap<(usize, NodeId), Target>,
     pub methods: HashMap<(Owner, Name), SymId>,
+    pub impls: HashMap<SymId, (SymId, Vec<(Name, SymId)>)>,
+    pub bounds: HashMap<(usize, Pos), Vec<(Name, SymId)>>,
     /// 每个补丁（文件，声明序号）改的是哪个声明。
     pub patch_targets: HashMap<(usize, usize), SymId>,
     /// 补丁的选择器里写的那个名字：`at call f` 的 f，`at match E` 的 E。
-    pub selectors: HashMap<(usize, usize), SymId>,
+    pub selectors: HashMap<(usize, usize), Selector>,
     /// 每个 `extend` 声明扩展的是哪个类型。
     pub extends: HashMap<(usize, usize), SymId>,
     /// 每个引入名字的地方（文件，节点）对应的局部变量。
@@ -148,6 +161,10 @@ struct Ctx {
     file: usize,
     scopes: Vec<Vec<(Name, LocalId)>>,
     generics: Vec<Name>,
+    const_generics: Vec<Name>,
+    associated: Option<(SymId, Vec<Name>)>,
+    bounds: Vec<(Name, SymId)>,
+    implementation: Option<SymId>,
     /// 在类型上的函数里，可以写 `Self`。
     has_self: bool,
     /// 在补丁里：`Some(这里能不能用 next)`。
@@ -157,7 +174,7 @@ struct Ctx {
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], has_self: false, patch: None, anchors: HashSet::new() }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new() }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -217,6 +234,8 @@ impl<'a> Resolver<'a> {
                 let (name, kind) = match &decl.kind {
                     DeclKind::Record { name, .. } => (name.clone(), SymKind::Record),
                     DeclKind::Enum { name, .. } => (name.clone(), SymKind::Enum),
+                    DeclKind::Interface { name, .. } => (name.clone(), SymKind::Interface),
+                    DeclKind::Impl { name, .. } => (name.clone(), SymKind::Impl),
                     DeclKind::Registry { name, .. } => (name.clone(), SymKind::Registry),
                     DeclKind::Stage { name, .. } => (name.clone(), SymKind::Stage),
                     DeclKind::Phase { name, .. } => (name.clone(), SymKind::Phase),
@@ -410,6 +429,12 @@ impl<'a> Resolver<'a> {
                 SymKind::Registry if self.entries.get(id).is_some_and(|e| e.contains(member)) => {
                     Ok(Some(Target::Entry(*id, member.into())))
                 }
+                SymKind::Impl => {
+                    let symbol = &self.out.symbols[id.0];
+                    let DeclKind::Impl { methods, .. } = &self.program.files[symbol.file].1.decls[symbol.decl].kind else { unreachable!() };
+                    Ok(methods.iter().find(|(name, _)| name == member)
+                        .map(|(_, name)| Target::Method(self.modules[&symbol.module][name])))
+                }
                 SymKind::Record | SymKind::Enum => match self.out.methods.get(&(Owner::Sym(*id), member.into())) {
                     Some(method) => Ok(Some(Target::Method(*method))),
                     None if self.kind(*id) == SymKind::Enum => Err(format!("枚举 `{base_name}` 没有变体 `{member}`")),
@@ -437,6 +462,42 @@ impl<'a> Resolver<'a> {
                 match &decl.kind {
                     DeclKind::Record { fields, .. } => self.fields(ctx, fields, pos),
                     DeclKind::Enum { variants, .. } => self.variants(ctx, variants),
+                    DeclKind::Interface { assoc, methods, .. } => {
+                        let mut names = vec![];
+                        for name in assoc {
+                            if name == "Self" { self.error(file, pos, "关联类型不能叫 `Self`"); }
+                            self.add_member(&mut names, name, file, pos, "关联类型");
+                        }
+                        ctx.associated = Some((self.out.decl_syms[&(file, index)], assoc.clone()));
+                        ctx.has_self = true;
+                        let mut names = vec![];
+                        for method in methods {
+                            self.add_member(&mut names, &method.name[0], file, method.name_pos, "接口方法");
+                            let mut params = vec![];
+                            for param in &method.params {
+                                self.add_member(&mut params, &param.binder.name, file, method.name_pos, "参数");
+                                self.type_(ctx, &param.ty);
+                            }
+                            if let Some(ty) = &method.result { self.type_(ctx, ty); }
+                        }
+                    }
+                    DeclKind::Impl { iface, for_type, assoc, methods, .. } => {
+                        self.type_(ctx, for_type);
+                        let mut names = vec![];
+                        for (name, ty) in assoc {
+                            self.add_member(&mut names, name, file, pos, "关联类型绑定");
+                            self.type_(ctx, ty);
+                        }
+                        let mut names = vec![];
+                        for (name, _) in methods { self.add_member(&mut names, name, file, pos, "实现方法"); }
+                        if let Some(Target::Sym(iface)) = self.lookup_path(ctx, iface) && self.kind(iface) == SymKind::Interface {
+                            let implementation = self.out.decl_syms[&(file, index)];
+                            let methods = methods.iter().map(|(name, symbol)| (name.clone(), self.modules[&self.module_name(file)][symbol])).collect();
+                            self.out.impls.insert(implementation, (iface, methods));
+                        } else {
+                            self.error(file, pos, format!("找不到接口 `{}`", iface.join(".")));
+                        }
+                    }
                     DeclKind::Registry { entry, .. } => self.type_(ctx, entry),
                     DeclKind::Stage { order, .. } => self.orders(ctx, order, SymKind::Stage, pos),
                     DeclKind::Phase { order, .. } => self.orders(ctx, order, SymKind::Phase, pos),
@@ -556,7 +617,28 @@ impl<'a> Resolver<'a> {
     }
 
     fn routine(&mut self, ctx: &mut Ctx, routine: &Routine, pos: Pos) {
-        ctx.generics = routine.generics.clone();
+        ctx.implementation = routine.implementation.as_ref().map(|name| self.modules[&self.module_name(ctx.file)][name]);
+        ctx.const_generics = routine.const_generics.iter().map(|(name, _)| name.clone()).collect();
+        ctx.generics = routine.generics.iter().filter(|name| !ctx.const_generics.contains(name)).cloned().collect();
+        let mut names = HashSet::new();
+        for name in &routine.generics {
+            if !names.insert(name) {
+                self.error(ctx.file, pos, format!("泛型形参 `{name}` 重复"));
+            }
+        }
+        for (_, ty) in &routine.const_generics { self.type_(ctx, ty); }
+        for (name, bound) in &routine.bounds {
+            if let Some(Target::Sym(iface)) = self.lookup_path(ctx, bound) && self.kind(iface) == SymKind::Interface {
+                if ctx.bounds.contains(&(name.clone(), iface)) {
+                    self.error(ctx.file, pos, format!("泛型形参 `{name}` 的接口约束 `{}` 重复", bound.join(".")));
+                    continue;
+                }
+                self.out.bounds.entry((ctx.file, routine.name_pos)).or_default().push((name.clone(), iface));
+                ctx.bounds.push((name.clone(), iface));
+            } else {
+                self.error(ctx.file, pos, format!("找不到约束指定的接口 `{}`", bound.join(".")));
+            }
+        }
         ctx.has_self = routine.name.len() > 1;
         if let Some(phase) = &routine.phase {
             self.expect(ctx, &vec![phase.clone()], SymKind::Phase, "阶段", pos);
@@ -582,10 +664,53 @@ impl<'a> Resolver<'a> {
 
     fn type_(&mut self, ctx: &Ctx, ty: &Type) {
         match ty {
-            Type::Array(element) | Type::Optional(element) | Type::FixedArray(element, _) => self.type_(ctx, element),
+            Type::Array(element) | Type::Optional(element) => self.type_(ctx, element),
+            Type::FixedArray(element, length) => {
+                self.type_(ctx, element);
+                if let ExprKind::Name(name) = &length.kind && ctx.const_generics.contains(name) {
+                    self.out.refs.insert((ctx.file, length.id), Target::ConstGeneric);
+                }
+            }
             Type::Tuple(items) => items.iter().for_each(|item| self.type_(ctx, item)),
             Type::Named { id, pos, path, args } => {
                 let name = path.join(".");
+                if let Some(implementation) = ctx.implementation {
+                    let symbol = &self.out.symbols[implementation.0];
+                    let DeclKind::Impl { assoc, .. } = &self.program.files[symbol.file].1.decls[symbol.decl].kind else { unreachable!() };
+                    let target = if path.len() == 1 && name == "Self" {
+                        Some(Target::ImplSelf(implementation))
+                    } else if (path.len() == 1 || (path.len() == 2 && path[0] == "Self"))
+                        && assoc.iter().any(|(name, _)| name == path.last().unwrap())
+                    {
+                        Some(Target::ImplAssociated(implementation))
+                    } else { None };
+                    if let Some(target) = target {
+                        if !args.is_empty() { self.error(ctx.file, *pos, "实现类型不能带额外的类型实参"); }
+                        self.out.refs.insert((ctx.file, *id), target);
+                        return;
+                    }
+                }
+                if let Some((iface, assoc)) = &ctx.associated
+                    && (path.len() == 1 || (path.len() == 2 && path[0] == "Self"))
+                    && assoc.contains(path.last().unwrap())
+                {
+                    if !args.is_empty() { self.error(ctx.file, *pos, "关联类型不能带类型实参"); }
+                    self.out.refs.insert((ctx.file, *id), Target::Associated(*iface, "Self".into()));
+                    return;
+                }
+                if let [parameter, item] = path.as_slice() && ctx.generics.contains(parameter) {
+                    let mut matches = ctx.bounds.iter().filter(|(name, _)| name == parameter).filter_map(|(_, iface)| {
+                        let symbol = &self.out.symbols[iface.0];
+                        let DeclKind::Interface { assoc, .. } = &self.program.files[symbol.file].1.decls[symbol.decl].kind else { unreachable!() };
+                        assoc.contains(item).then_some(*iface)
+                    });
+                    match (matches.next(), matches.next()) {
+                        (Some(iface), None) if args.is_empty() => { self.out.refs.insert((ctx.file, *id), Target::Associated(iface, parameter.clone())); }
+                        (Some(_), Some(_)) => self.error(ctx.file, *pos, format!("关联类型 `{name}` 不唯一")),
+                        _ => self.error(ctx.file, *pos, format!("找不到不带类型实参的关联类型 `{name}`")),
+                    }
+                    return;
+                }
                 let generic = path.len() == 1 && (ctx.generics.contains(&path[0]) || (ctx.has_self && path[0] == "Self"));
                 let target = if generic { Some(Target::Generic) } else { self.lookup_path(ctx, path) };
                 match &target {
@@ -757,9 +882,19 @@ impl<'a> Resolver<'a> {
                 self.expr(ctx, base);
                 self.expr(ctx, index);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, const_args, args } => {
                 self.out.visible.insert(key, ctx.visible());
                 self.expr(ctx, callee);
+                for arg in const_args.iter().flatten() {
+                    match &arg.kind {
+                        ExprKind::Int(_) | ExprKind::Decimal(_) => (),
+                        ExprKind::Unary { op: UnOp::Neg, operand } if matches!(operand.kind, ExprKind::Int(_) | ExprKind::Decimal(_)) => (),
+                        ExprKind::Name(name) if ctx.const_generics.contains(name) => {
+                            self.out.refs.insert((ctx.file, arg.id), Target::ConstGeneric);
+                        }
+                        _ => self.error(ctx.file, arg.pos, "常量实参必须是数值字面值或常量形参"),
+                    }
+                }
                 args.iter().for_each(|arg| self.expr(ctx, &arg.value));
             }
             ExprKind::Unary { operand, .. } => self.expr(ctx, operand),
@@ -862,11 +997,19 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn interface_selector(&self, ctx: &Ctx, path: &Path) -> Option<Selector> {
+        let (name, prefix) = path.split_last()?;
+        let Target::Sym(iface) = self.lookup_path(ctx, &prefix.to_vec())? else { return None; };
+        let symbol = &self.out.symbols[iface.0];
+        let DeclKind::Interface { methods, .. } = &self.program.files[symbol.file].1.decls[symbol.decl].kind else { return None; };
+        methods.iter().any(|method| &method.name[0] == name).then(|| Selector::InterfaceMethod(iface, name.clone()))
+    }
+
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         let patchable = [SymKind::Routine, SymKind::Const, SymKind::Patch, SymKind::Generate];
         match self.lookup_path(ctx, &patch.target) {
-            Some(Target::Sym(id)) if patchable.contains(&self.kind(id)) => {
+            Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);
                 let host = Ctx::new(self.out.symbols[id.0].file);
@@ -876,11 +1019,17 @@ impl<'a> Resolver<'a> {
                     _ => None,
                 };
                 if let Some((path, wanted)) = named {
-                    match self.lookup_path(&host, path) {
+                    let selector = match self.lookup_path(&host, path) {
                         Some(Target::Sym(found) | Target::Method(found)) if self.kind(found) == wanted => {
-                            self.out.selectors.insert((ctx.file, decl), found);
+                            Some(Selector::Decl(found))
                         }
-                        _ => self.error(ctx.file, pos, format!("选择器里找不到 `{}`", path.join("."))),
+                        _ if wanted == SymKind::Routine => self.interface_selector(&host, path),
+                        _ => None,
+                    };
+                    if let Some(selector) = selector {
+                        self.out.selectors.insert((ctx.file, decl), selector);
+                    } else {
+                        self.error(ctx.file, pos, format!("选择器里找不到 `{}`", path.join(".")));
                     }
                 }
             }
@@ -902,7 +1051,7 @@ impl<'a> Resolver<'a> {
         for advice in &patch.advice {
             ctx.patch = Some(matches!(advice, Advice::Around { .. }) || statement && matches!(advice, Advice::Replace { .. }));
             self.scoped(ctx, |r, ctx| match advice {
-                Advice::Around { params, result, body } => {
+                Advice::Around { params, result, body, .. } => {
                     params.iter().for_each(|param| r.bind(ctx, param));
                     if let Some(result) = result {
                         r.type_(ctx, result);
