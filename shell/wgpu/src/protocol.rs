@@ -48,6 +48,7 @@ pub struct Rect2DCmd {
     pub h: f32,
     pub color: [f32; 4],
     pub tex: i32,
+    pub uv: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +172,18 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     h: as_f32(h),
                     color: as_color(color),
                     tex: as_i32(tex),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                });
+            }
+            ("std.gfx.draw_rect_2d", [x, y, w, h, color, tex, u0, v0, u1, v1]) => {
+                cmd.rects_2d.push(Rect2DCmd {
+                    x: as_f32(x),
+                    y: as_f32(y),
+                    w: as_f32(w),
+                    h: as_f32(h),
+                    color: as_color(color),
+                    tex: as_i32(tex),
+                    uv: [as_f32(u0), as_f32(v0), as_f32(u1), as_f32(v1)],
                 });
             }
             ("std.gfx.set_post_shader", [name, wgsl]) => {
@@ -224,6 +237,42 @@ mod tests {
                 ],
             },
             Request {
+                name: "std.gfx.draw_rect_2d".into(),
+                args: vec![
+                    Value::Float(Float(10.0)),
+                    Value::Float(Float(20.0)),
+                    Value::Float(Float(100.0)),
+                    Value::Float(Float(16.0)),
+                    Value::Tuple(vec![
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                    ]),
+                    Value::Int(-1),
+                ],
+            },
+            Request {
+                name: "std.gfx.draw_rect_2d".into(),
+                args: vec![
+                    Value::Float(Float(30.0)),
+                    Value::Float(Float(40.0)),
+                    Value::Float(Float(64.0)),
+                    Value::Float(Float(16.0)),
+                    Value::Tuple(vec![
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                        Value::Float(Float(1.0)),
+                    ]),
+                    Value::Int(5),
+                    Value::Float(Float(0.125)),
+                    Value::Float(Float(0.25)),
+                    Value::Float(Float(0.625)),
+                    Value::Float(Float(0.75)),
+                ],
+            },
+            Request {
                 name: "std.gfx.set_post_shader".into(),
                 args: vec![Value::Text("warm".into()), Value::Text("// wgsl".into())],
             },
@@ -232,6 +281,10 @@ mod tests {
         assert!((frame.clear_color[0] - 0.1).abs() < 1e-5);
         assert_eq!(frame.boxes.len(), 1);
         assert_eq!(frame.boxes[0].pos, [1.0, 2.0, 3.0]);
+        assert_eq!(frame.rects_2d.len(), 2);
+        assert_eq!(frame.rects_2d[0].uv, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(frame.rects_2d[1].tex, 5);
+        assert_eq!(frame.rects_2d[1].uv, [0.125, 0.25, 0.625, 0.75]);
         assert_eq!(frame.post_shader.as_ref().map(|p| p.name.as_str()), Some("warm"));
     }
 }
