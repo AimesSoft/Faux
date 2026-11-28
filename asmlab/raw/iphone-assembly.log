@@ -1,0 +1,8 @@
+build/tuned-iphoneos.o:
+Load command 1
+      cmd LC_BUILD_VERSION
+  cmdsize 24
+ platform IOS
+    minos 27.2
+      sdk n/a
+   ntools 0

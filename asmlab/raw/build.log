@@ -1,0 +1,5 @@
+    Blocking waiting for file lock on build directory
+   Compiling faux-vm v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/vm)
+   Compiling faux-runtime v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/runtime)
+   Compiling faux-exec v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/exec)
+    Finished `release` profile [optimized] target(s) in 21.37s

@@ -1,0 +1,51 @@
+== Standard Templates ==
+Activity Monitor
+Allocations
+Animation Hitches
+App Launch
+Audio System Trace
+CPU Counters
+CPU Profiler
+Core AI
+Core ML
+Data Persistence
+File Activity
+Foundation Models
+Game Memory
+Game Performance
+Game Performance Overview
+Leaks
+Logging
+Metal System Trace
+Network
+Power Profiler
+Processor Trace
+RealityKit Trace
+Swift Concurrency
+SwiftUI
+System Trace
+Time Profiler
+dtrace: system integrity protection is on, some features will not be available
+dtrace: failed to initialize dtrace: Operation not permitted
+(kernel) Failed to query kext info (MAC policy error 0x1).
+Failed to read loaded kext info from kernel - (libkern/kext) internal error.
+[-[SimServiceContext sendRequest:]:2131] ERROR : Unable to deliver request ({
+    "developer_dir" = "/Applications/Xcode.app/Contents/Developer";
+    request = "set_developer_dir";
+}) because we are not connected to CoreSimulatorService.
+[-[SimServiceContext initWithDeveloperDir:connectionType:error:]:504] WARN  : Unable to discover any Simulator runtimes. Developer Directory is /Applications/Xcode.app/Contents/Developer.
+[-[SimDiskImageManager init]:226] ERROR : Could not kickstart simdiskimaged; SimDiskImageManager services will not be available: Error Domain=NSPOSIXErrorDomain Code=53 "Software caused connection abort" UserInfo={NSLocalizedDescription=Error returned in reply from CoreSimulatorService: Connection invalid}
+[-[SimDiskImageManager _onQueue_checkConnection:]:290] ERROR : simdiskimaged returned error (invalid), marking disconnected.
+[-[SimDiskImageManager _onQueue_checkConnection:]:290] ERROR : simdiskimaged returned error (invalid), marking disconnected.
+[-[SimServiceContext initWithDeveloperDir:connectionType:error:]_block_invoke:561] ERROR : Could not get list of trusted mount directories: Error Domain=com.apple.CoreSimulator.SimError Code=410 "The service used to manage runtime disk images (simdiskimaged) crashed or is not responding" UserInfo={NSLocalizedDescription=The service used to manage runtime disk images (simdiskimaged) crashed or is not responding}
+[-[SimServiceContext sendRequest:reply:error:]:2152] ERROR : Unable to deliver request ({
+    request = "notification_subscription";
+    "set_path" = "/Users/sakiko/Library/Developer/CoreSimulator/Devices";
+}) because we are not connected to CoreSimulatorService.
+Starting recording with the CPU Counters template. Launching process: faux-vm. 
+Ctrl-C to stop the recording
+Run issues were detected (trace is still ready to be viewed):
+* [Error] Error connecting to DTServiceHub. Check Console for detailed error.
+
+Recording failed with errors. Saving output file...
+Output file saved as: counters.trace

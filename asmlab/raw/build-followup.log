@@ -1,0 +1,4 @@
+   Compiling faux-vm v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/vm)
+   Compiling faux-exec v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/exec)
+   Compiling faux-runtime v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/runtime)
+    Finished `release` profile [optimized] target(s) in 11.53s

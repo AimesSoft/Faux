@@ -1,0 +1,1946 @@
+[
+ {
+  "trial": 0,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5340875,
+  "instructions": 65723438,
+  "cycles": 16909439
+ },
+ {
+  "trial": 0,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2861500,
+  "instructions": 47688152,
+  "cycles": 11966771
+ },
+ {
+  "trial": 0,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5328667,
+  "instructions": 70833219,
+  "cycles": 21774104
+ },
+ {
+  "trial": 0,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5061875,
+  "instructions": 68252139,
+  "cycles": 17632894
+ },
+ {
+  "trial": 0,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3190584,
+  "instructions": 57938000,
+  "cycles": 9147265
+ },
+ {
+  "trial": 0,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5509250,
+  "instructions": 53197401,
+  "cycles": 18712755
+ },
+ {
+  "trial": 0,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3764708,
+  "instructions": 65622824,
+  "cycles": 10749452
+ },
+ {
+  "trial": 0,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4062959,
+  "instructions": 73289277,
+  "cycles": 16332630
+ },
+ {
+  "trial": 0,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5309541,
+  "instructions": 73287056,
+  "cycles": 15303405
+ },
+ {
+  "trial": 0,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3009000,
+  "instructions": 52807019,
+  "cycles": 12182461
+ },
+ {
+  "trial": 0,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 78208,
+  "instructions": 1607019,
+  "cycles": 324390
+ },
+ {
+  "trial": 0,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 15174875,
+  "instructions": 283557437,
+  "cycles": 52069171
+ },
+ {
+  "trial": 0,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3511958,
+  "instructions": 52818085,
+  "cycles": 10106012
+ },
+ {
+  "trial": 0,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 10038333,
+  "instructions": 186101918,
+  "cycles": 39204838
+ },
+ {
+  "trial": 0,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8662708,
+  "instructions": 63135206,
+  "cycles": 24576621
+ },
+ {
+  "trial": 0,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 16041167,
+  "instructions": 73723647,
+  "cycles": 55895634
+ },
+ {
+  "trial": 0,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3638625,
+  "instructions": 70802002,
+  "cycles": 10451294
+ },
+ {
+  "trial": 0,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2971667,
+  "instructions": 47709104,
+  "cycles": 8531755
+ },
+ {
+  "trial": 0,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2500917,
+  "instructions": 52930672,
+  "cycles": 7211567
+ },
+ {
+  "trial": 0,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 21329666,
+  "instructions": 145360288,
+  "cycles": 72007651
+ },
+ {
+  "trial": 0,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 20784167,
+  "instructions": 380634877,
+  "cycles": 73845507
+ },
+ {
+  "trial": 0,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 4167334,
+  "instructions": 17207044,
+  "cycles": 12010579
+ },
+ {
+  "trial": 0,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8962750,
+  "instructions": 88663123,
+  "cycles": 26317384
+ },
+ {
+  "trial": 0,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3869208,
+  "instructions": 68310648,
+  "cycles": 14883660
+ },
+ {
+  "trial": 1,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6163792,
+  "instructions": 68167019,
+  "cycles": 17760222
+ },
+ {
+  "trial": 1,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3116833,
+  "instructions": 47793555,
+  "cycles": 12097650
+ },
+ {
+  "trial": 1,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3503583,
+  "instructions": 52806989,
+  "cycles": 10099573
+ },
+ {
+  "trial": 1,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 16777583,
+  "instructions": 73433769,
+  "cycles": 54308436
+ },
+ {
+  "trial": 1,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 14827500,
+  "instructions": 283418489,
+  "cycles": 48962947
+ },
+ {
+  "trial": 1,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5197833,
+  "instructions": 65607019,
+  "cycles": 21014835
+ },
+ {
+  "trial": 1,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3517666,
+  "instructions": 17207019,
+  "cycles": 14220368
+ },
+ {
+  "trial": 1,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4878084,
+  "instructions": 73422375,
+  "cycles": 18604201
+ },
+ {
+  "trial": 1,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 20876292,
+  "instructions": 380789482,
+  "cycles": 72253383
+ },
+ {
+  "trial": 1,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 91791,
+  "instructions": 1607019,
+  "cycles": 271126
+ },
+ {
+  "trial": 1,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8993125,
+  "instructions": 88667742,
+  "cycles": 26370999
+ },
+ {
+  "trial": 1,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3779584,
+  "instructions": 70863685,
+  "cycles": 14609473
+ },
+ {
+  "trial": 1,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2954500,
+  "instructions": 47687056,
+  "cycles": 11966034
+ },
+ {
+  "trial": 1,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 20554583,
+  "instructions": 145088184,
+  "cycles": 71407967
+ },
+ {
+  "trial": 1,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8481667,
+  "instructions": 63063171,
+  "cycles": 24446049
+ },
+ {
+  "trial": 1,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3124666,
+  "instructions": 57927085,
+  "cycles": 9007174
+ },
+ {
+  "trial": 1,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3733792,
+  "instructions": 65607019,
+  "cycles": 10763204
+ },
+ {
+  "trial": 1,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 6019583,
+  "instructions": 71188195,
+  "cycles": 22342338
+ },
+ {
+  "trial": 1,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 10055417,
+  "instructions": 186245069,
+  "cycles": 39305040
+ },
+ {
+  "trial": 1,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4827500,
+  "instructions": 52853743,
+  "cycles": 19125369
+ },
+ {
+  "trial": 1,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2940000,
+  "instructions": 52807019,
+  "cycles": 8475301
+ },
+ {
+  "trial": 1,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3913958,
+  "instructions": 73287056,
+  "cycles": 15842534
+ },
+ {
+  "trial": 1,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2496417,
+  "instructions": 52927044,
+  "cycles": 7198199
+ },
+ {
+  "trial": 1,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3860667,
+  "instructions": 68167019,
+  "cycles": 15614373
+ },
+ {
+  "trial": 2,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 7616042,
+  "instructions": 68167044,
+  "cycles": 21943939
+ },
+ {
+  "trial": 2,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3719000,
+  "instructions": 65607019,
+  "cycles": 10718043
+ },
+ {
+  "trial": 2,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2933000,
+  "instructions": 57927089,
+  "cycles": 11881440
+ },
+ {
+  "trial": 2,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5070042,
+  "instructions": 63056517,
+  "cycles": 20463936
+ },
+ {
+  "trial": 2,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 20755250,
+  "instructions": 380679179,
+  "cycles": 72652347
+ },
+ {
+  "trial": 2,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3853917,
+  "instructions": 68315637,
+  "cycles": 14859820
+ },
+ {
+  "trial": 2,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 15195292,
+  "instructions": 283430628,
+  "cycles": 53375488
+ },
+ {
+  "trial": 2,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 16062250,
+  "instructions": 73428655,
+  "cycles": 55276950
+ },
+ {
+  "trial": 2,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4640875,
+  "instructions": 73287056,
+  "cycles": 18767387
+ },
+ {
+  "trial": 2,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5554333,
+  "instructions": 65708996,
+  "cycles": 21668288
+ },
+ {
+  "trial": 2,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2960000,
+  "instructions": 47687019,
+  "cycles": 11959976
+ },
+ {
+  "trial": 2,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3534459,
+  "instructions": 70733043,
+  "cycles": 10187354
+ },
+ {
+  "trial": 2,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 75583,
+  "instructions": 1607019,
+  "cycles": 319198
+ },
+ {
+  "trial": 2,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5506875,
+  "instructions": 70784430,
+  "cycles": 21981360
+ },
+ {
+  "trial": 2,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3702167,
+  "instructions": 52869147,
+  "cycles": 14560354
+ },
+ {
+  "trial": 2,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 19951542,
+  "instructions": 145151242,
+  "cycles": 71267649
+ },
+ {
+  "trial": 2,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2955958,
+  "instructions": 47687019,
+  "cycles": 11960582
+ },
+ {
+  "trial": 2,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3941041,
+  "instructions": 73287081,
+  "cycles": 15934019
+ },
+ {
+  "trial": 2,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3040542,
+  "instructions": 52830413,
+  "cycles": 12202438
+ },
+ {
+  "trial": 2,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5105416,
+  "instructions": 88656493,
+  "cycles": 20579722
+ },
+ {
+  "trial": 2,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2496667,
+  "instructions": 52927019,
+  "cycles": 7196576
+ },
+ {
+  "trial": 2,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3588917,
+  "instructions": 17246168,
+  "cycles": 14316536
+ },
+ {
+  "trial": 2,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 9660375,
+  "instructions": 185942642,
+  "cycles": 38959733
+ },
+ {
+  "trial": 2,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4562291,
+  "instructions": 52816475,
+  "cycles": 18412791
+ },
+ {
+  "trial": 3,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 14520042,
+  "instructions": 283236009,
+  "cycles": 48742876
+ },
+ {
+  "trial": 3,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 15241417,
+  "instructions": 73330390,
+  "cycles": 55737676
+ },
+ {
+  "trial": 3,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 19450583,
+  "instructions": 145101681,
+  "cycles": 72527847
+ },
+ {
+  "trial": 3,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 20221375,
+  "instructions": 380536990,
+  "cycles": 70734117
+ },
+ {
+  "trial": 3,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3618167,
+  "instructions": 70786861,
+  "cycles": 14493348
+ },
+ {
+  "trial": 3,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5118250,
+  "instructions": 63073515,
+  "cycles": 20490340
+ },
+ {
+  "trial": 3,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 75542,
+  "instructions": 1606982,
+  "cycles": 316132
+ },
+ {
+  "trial": 3,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3987875,
+  "instructions": 65617004,
+  "cycles": 16091690
+ },
+ {
+  "trial": 3,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2943083,
+  "instructions": 57935693,
+  "cycles": 11887584
+ },
+ {
+  "trial": 3,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4610042,
+  "instructions": 73307237,
+  "cycles": 18495312
+ },
+ {
+  "trial": 3,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2975084,
+  "instructions": 47696454,
+  "cycles": 11979392
+ },
+ {
+  "trial": 3,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5485958,
+  "instructions": 70745812,
+  "cycles": 22110836
+ },
+ {
+  "trial": 3,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4554250,
+  "instructions": 52807019,
+  "cycles": 18430661
+ },
+ {
+  "trial": 3,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5060250,
+  "instructions": 88647056,
+  "cycles": 20479923
+ },
+ {
+  "trial": 3,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4054833,
+  "instructions": 68398503,
+  "cycles": 15108600
+ },
+ {
+  "trial": 3,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3986667,
+  "instructions": 73300998,
+  "cycles": 15965515
+ },
+ {
+  "trial": 3,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3925833,
+  "instructions": 68189451,
+  "cycles": 15735576
+ },
+ {
+  "trial": 3,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 9742625,
+  "instructions": 185998702,
+  "cycles": 39086844
+ },
+ {
+  "trial": 3,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5321458,
+  "instructions": 65677504,
+  "cycles": 21180423
+ },
+ {
+  "trial": 3,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3008958,
+  "instructions": 52807019,
+  "cycles": 12161336
+ },
+ {
+  "trial": 3,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2658292,
+  "instructions": 52941118,
+  "cycles": 10623313
+ },
+ {
+  "trial": 3,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3644916,
+  "instructions": 52849119,
+  "cycles": 14608786
+ },
+ {
+  "trial": 3,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3426667,
+  "instructions": 47850346,
+  "cycles": 12108322
+ },
+ {
+  "trial": 3,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3899333,
+  "instructions": 17218096,
+  "cycles": 11200923
+ },
+ {
+  "trial": 4,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5485375,
+  "instructions": 70733105,
+  "cycles": 22168620
+ },
+ {
+  "trial": 4,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3567666,
+  "instructions": 70733068,
+  "cycles": 14441431
+ },
+ {
+  "trial": 4,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3897542,
+  "instructions": 68181024,
+  "cycles": 15716014
+ },
+ {
+  "trial": 4,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 11986167,
+  "instructions": 185953605,
+  "cycles": 38333805
+ },
+ {
+  "trial": 4,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3563666,
+  "instructions": 17207019,
+  "cycles": 14425301
+ },
+ {
+  "trial": 4,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 15170084,
+  "instructions": 73340013,
+  "cycles": 55765792
+ },
+ {
+  "trial": 4,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3973417,
+  "instructions": 73331617,
+  "cycles": 15971066
+ },
+ {
+  "trial": 4,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5106709,
+  "instructions": 63086293,
+  "cycles": 20514662
+ },
+ {
+  "trial": 4,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5164333,
+  "instructions": 65640081,
+  "cycles": 20780389
+ },
+ {
+  "trial": 4,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 20562209,
+  "instructions": 380517090,
+  "cycles": 74812005
+ },
+ {
+  "trial": 4,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 14560959,
+  "instructions": 283273975,
+  "cycles": 48755638
+ },
+ {
+  "trial": 4,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6218209,
+  "instructions": 88954896,
+  "cycles": 20797238
+ },
+ {
+  "trial": 4,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4603208,
+  "instructions": 65824303,
+  "cycles": 16262762
+ },
+ {
+  "trial": 4,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3649750,
+  "instructions": 68167081,
+  "cycles": 14732321
+ },
+ {
+  "trial": 4,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4777375,
+  "instructions": 52853485,
+  "cycles": 18333401
+ },
+ {
+  "trial": 4,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4817834,
+  "instructions": 73296486,
+  "cycles": 18607174
+ },
+ {
+  "trial": 4,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3015625,
+  "instructions": 47698099,
+  "cycles": 11967811
+ },
+ {
+  "trial": 4,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2617875,
+  "instructions": 52927056,
+  "cycles": 10558420
+ },
+ {
+  "trial": 4,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 75791,
+  "instructions": 1607019,
+  "cycles": 319681
+ },
+ {
+  "trial": 4,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 20588417,
+  "instructions": 145235823,
+  "cycles": 70597180
+ },
+ {
+  "trial": 4,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3104333,
+  "instructions": 47826125,
+  "cycles": 12176410
+ },
+ {
+  "trial": 4,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3056792,
+  "instructions": 52876490,
+  "cycles": 10053325
+ },
+ {
+  "trial": 4,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2969875,
+  "instructions": 57956107,
+  "cycles": 11931162
+ },
+ {
+  "trial": 4,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3662625,
+  "instructions": 52851414,
+  "cycles": 14614760
+ },
+ {
+  "trial": 5,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5331167,
+  "instructions": 63195448,
+  "cycles": 20633369
+ },
+ {
+  "trial": 5,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 15495334,
+  "instructions": 73306181,
+  "cycles": 55589964
+ },
+ {
+  "trial": 5,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 21921750,
+  "instructions": 145560717,
+  "cycles": 72956746
+ },
+ {
+  "trial": 5,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5365500,
+  "instructions": 73287044,
+  "cycles": 15460311
+ },
+ {
+  "trial": 5,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4607958,
+  "instructions": 68318410,
+  "cycles": 15799629
+ },
+ {
+  "trial": 5,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 6434667,
+  "instructions": 70744014,
+  "cycles": 18524224
+ },
+ {
+  "trial": 5,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5402042,
+  "instructions": 68397931,
+  "cycles": 16253917
+ },
+ {
+  "trial": 5,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2959125,
+  "instructions": 47687069,
+  "cycles": 11981722
+ },
+ {
+  "trial": 5,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 13162958,
+  "instructions": 186279889,
+  "cycles": 38786895
+ },
+ {
+  "trial": 5,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4335750,
+  "instructions": 65776728,
+  "cycles": 11960893
+ },
+ {
+  "trial": 5,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3838917,
+  "instructions": 17323488,
+  "cycles": 13429285
+ },
+ {
+  "trial": 5,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4870083,
+  "instructions": 52983562,
+  "cycles": 15146840
+ },
+ {
+  "trial": 5,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2705958,
+  "instructions": 52957534,
+  "cycles": 10629317
+ },
+ {
+  "trial": 5,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 75083,
+  "instructions": 1607044,
+  "cycles": 318694
+ },
+ {
+  "trial": 5,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 23481583,
+  "instructions": 381433352,
+  "cycles": 81255435
+ },
+ {
+  "trial": 5,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3041375,
+  "instructions": 52823416,
+  "cycles": 9864007
+ },
+ {
+  "trial": 5,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4540917,
+  "instructions": 73476263,
+  "cycles": 16198718
+ },
+ {
+  "trial": 5,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 14751792,
+  "instructions": 283367703,
+  "cycles": 45769612
+ },
+ {
+  "trial": 5,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3011458,
+  "instructions": 47697242,
+  "cycles": 9492407
+ },
+ {
+  "trial": 5,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5968167,
+  "instructions": 65931435,
+  "cycles": 21307822
+ },
+ {
+  "trial": 5,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 9286334,
+  "instructions": 88647072,
+  "cycles": 26756535
+ },
+ {
+  "trial": 5,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3891292,
+  "instructions": 70816384,
+  "cycles": 14577253
+ },
+ {
+  "trial": 5,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3115750,
+  "instructions": 57927010,
+  "cycles": 8983731
+ },
+ {
+  "trial": 5,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4032958,
+  "instructions": 52928247,
+  "cycles": 14707716
+ },
+ {
+  "trial": 6,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2954959,
+  "instructions": 47687069,
+  "cycles": 8520644
+ },
+ {
+  "trial": 6,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 20426459,
+  "instructions": 145609085,
+  "cycles": 72759127
+ },
+ {
+  "trial": 6,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 11628875,
+  "instructions": 186604131,
+  "cycles": 39869395
+ },
+ {
+  "trial": 6,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2816625,
+  "instructions": 52984966,
+  "cycles": 10772429
+ },
+ {
+  "trial": 6,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8833208,
+  "instructions": 68312455,
+  "cycles": 18168456
+ },
+ {
+  "trial": 6,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 14743916,
+  "instructions": 283325799,
+  "cycles": 51431359
+ },
+ {
+  "trial": 6,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5339292,
+  "instructions": 52988105,
+  "cycles": 16881602
+ },
+ {
+  "trial": 6,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 8630459,
+  "instructions": 88862115,
+  "cycles": 24700522
+ },
+ {
+  "trial": 6,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3087416,
+  "instructions": 47767506,
+  "cycles": 9615872
+ },
+ {
+  "trial": 6,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5566833,
+  "instructions": 63308733,
+  "cycles": 20823859
+ },
+ {
+  "trial": 6,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 17044750,
+  "instructions": 73642602,
+  "cycles": 54937914
+ },
+ {
+  "trial": 6,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4596875,
+  "instructions": 73321402,
+  "cycles": 16836251
+ },
+ {
+  "trial": 6,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 75791,
+  "instructions": 1607044,
+  "cycles": 321202
+ },
+ {
+  "trial": 6,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3244917,
+  "instructions": 52970998,
+  "cycles": 8756759
+ },
+ {
+  "trial": 6,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4189791,
+  "instructions": 65743277,
+  "cycles": 14763132
+ },
+ {
+  "trial": 6,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3105167,
+  "instructions": 57973185,
+  "cycles": 11924823
+ },
+ {
+  "trial": 6,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5293667,
+  "instructions": 73419898,
+  "cycles": 17127564
+ },
+ {
+  "trial": 6,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 21184375,
+  "instructions": 380795411,
+  "cycles": 67740192
+ },
+ {
+  "trial": 6,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4227333,
+  "instructions": 68241656,
+  "cycles": 14810331
+ },
+ {
+  "trial": 6,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3930084,
+  "instructions": 70805120,
+  "cycles": 13292601
+ },
+ {
+  "trial": 6,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 4071917,
+  "instructions": 17238410,
+  "cycles": 11313901
+ },
+ {
+  "trial": 6,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5979125,
+  "instructions": 70769484,
+  "cycles": 19545923
+ },
+ {
+  "trial": 6,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3731917,
+  "instructions": 52807019,
+  "cycles": 14464077
+ },
+ {
+  "trial": 6,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5350875,
+  "instructions": 65730769,
+  "cycles": 17732389
+ },
+ {
+  "trial": 7,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5295583,
+  "instructions": 63066598,
+  "cycles": 20468385
+ },
+ {
+  "trial": 7,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4571750,
+  "instructions": 73301661,
+  "cycles": 18488857
+ },
+ {
+  "trial": 7,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5441792,
+  "instructions": 65775080,
+  "cycles": 14803115
+ },
+ {
+  "trial": 7,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 4056375,
+  "instructions": 17265274,
+  "cycles": 12138629
+ },
+ {
+  "trial": 7,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3910667,
+  "instructions": 52949242,
+  "cycles": 14592869
+ },
+ {
+  "trial": 7,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6386959,
+  "instructions": 73389655,
+  "cycles": 18529753
+ },
+ {
+  "trial": 7,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6798792,
+  "instructions": 68311687,
+  "cycles": 19002681
+ },
+ {
+  "trial": 7,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 11984000,
+  "instructions": 186044315,
+  "cycles": 38572829
+ },
+ {
+  "trial": 7,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3101083,
+  "instructions": 47749754,
+  "cycles": 10065250
+ },
+ {
+  "trial": 7,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4106958,
+  "instructions": 65641909,
+  "cycles": 15334861
+ },
+ {
+  "trial": 7,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 16301542,
+  "instructions": 283384286,
+  "cycles": 63258586
+ },
+ {
+  "trial": 7,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3585458,
+  "instructions": 70733043,
+  "cycles": 10335816
+ },
+ {
+  "trial": 7,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5854750,
+  "instructions": 88668223,
+  "cycles": 21397512
+ },
+ {
+  "trial": 7,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2960042,
+  "instructions": 47687044,
+  "cycles": 11957654
+ },
+ {
+  "trial": 7,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 4857917,
+  "instructions": 52807044,
+  "cycles": 18884517
+ },
+ {
+  "trial": 7,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2808833,
+  "instructions": 52938241,
+  "cycles": 10688748
+ },
+ {
+  "trial": 7,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 21636916,
+  "instructions": 145187072,
+  "cycles": 74010972
+ },
+ {
+  "trial": 7,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3807584,
+  "instructions": 68167106,
+  "cycles": 14727844
+ },
+ {
+  "trial": 7,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 7119333,
+  "instructions": 70978275,
+  "cycles": 20630910
+ },
+ {
+  "trial": 7,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3387666,
+  "instructions": 58063492,
+  "cycles": 10036004
+ },
+ {
+  "trial": 7,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 21595792,
+  "instructions": 380777027,
+  "cycles": 71646069
+ },
+ {
+  "trial": 7,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3138417,
+  "instructions": 52807022,
+  "cycles": 12172845
+ },
+ {
+  "trial": 7,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 16206875,
+  "instructions": 73329037,
+  "cycles": 54873892
+ },
+ {
+  "trial": 7,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 94417,
+  "instructions": 1607044,
+  "cycles": 281254
+ },
+ {
+  "trial": 8,
+  "name": "Links0",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5081875,
+  "instructions": 88647056,
+  "cycles": 20547828
+ },
+ {
+  "trial": 8,
+  "name": "Quarter",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 7790834,
+  "instructions": 63153298,
+  "cycles": 23402666
+ },
+ {
+  "trial": 8,
+  "name": "FusedStep",
+  "mode": "fused",
+  "n": 5120000,
+  "ns": 20747791,
+  "instructions": 145075129,
+  "cycles": 72520389
+ },
+ {
+  "trial": 8,
+  "name": "Links2",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 17003791,
+  "instructions": 283680300,
+  "cycles": 63570940
+ },
+ {
+  "trial": 8,
+  "name": "Read",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5366833,
+  "instructions": 53060899,
+  "cycles": 18844142
+ },
+ {
+  "trial": 8,
+  "name": "Field",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2954042,
+  "instructions": 47687012,
+  "cycles": 11961188
+ },
+ {
+  "trial": 8,
+  "name": "Periodic",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3734875,
+  "instructions": 65607044,
+  "cycles": 10766503
+ },
+ {
+  "trial": 8,
+  "name": "Add",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6678083,
+  "instructions": 73287069,
+  "cycles": 19243568
+ },
+ {
+  "trial": 8,
+  "name": "ToFix",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2965250,
+  "instructions": 52807081,
+  "cycles": 8548282
+ },
+ {
+  "trial": 8,
+  "name": "Int",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3084292,
+  "instructions": 47687044,
+  "cycles": 11961092
+ },
+ {
+  "trial": 8,
+  "name": "MulImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 5287042,
+  "instructions": 73287106,
+  "cycles": 15239132
+ },
+ {
+  "trial": 8,
+  "name": "Shuffled",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 6267375,
+  "instructions": 65744452,
+  "cycles": 21510131
+ },
+ {
+  "trial": 8,
+  "name": "Index",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3108125,
+  "instructions": 57927068,
+  "cycles": 8962738
+ },
+ {
+  "trial": 8,
+  "name": "Branch",
+  "mode": "direct",
+  "n": 1200000,
+  "ns": 3705625,
+  "instructions": 17207069,
+  "cycles": 10682504
+ },
+ {
+  "trial": 8,
+  "name": "Write",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3507291,
+  "instructions": 52807119,
+  "cycles": 10111430
+ },
+ {
+  "trial": 8,
+  "name": "Less",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 7609583,
+  "instructions": 68167206,
+  "cycles": 21928138
+ },
+ {
+  "trial": 8,
+  "name": "RemImm",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 18202875,
+  "instructions": 73293515,
+  "cycles": 52434572
+ },
+ {
+  "trial": 8,
+  "name": "Back",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 2610875,
+  "instructions": 52931360,
+  "cycles": 10574669
+ },
+ {
+  "trial": 8,
+  "name": "Periodic",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 3627375,
+  "instructions": 70817964,
+  "cycles": 14563922
+ },
+ {
+  "trial": 8,
+  "name": "Shuffled",
+  "mode": "central",
+  "n": 5120000,
+  "ns": 5635542,
+  "instructions": 70843139,
+  "cycles": 21964126
+ },
+ {
+  "trial": 8,
+  "name": "FixAdd",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 3719250,
+  "instructions": 68237520,
+  "cycles": 14854668
+ },
+ {
+  "trial": 8,
+  "name": "Links3",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 22471791,
+  "instructions": 381256752,
+  "cycles": 84416946
+ },
+ {
+  "trial": 8,
+  "name": "EntryExit",
+  "mode": "direct",
+  "n": 40000,
+  "ns": 79125,
+  "instructions": 1607144,
+  "cycles": 323397
+ },
+ {
+  "trial": 8,
+  "name": "Links1",
+  "mode": "direct",
+  "n": 5120000,
+  "ns": 10279209,
+  "instructions": 186384687,
+  "cycles": 39486609
+ }
+]

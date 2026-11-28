@@ -1,0 +1,11083 @@
+{
+ "direct": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 56,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 60,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 64,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 68,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 72,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 76,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 80,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 84,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 88,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 92,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 96,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 100,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 104,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 108,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 112,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 116,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 120,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 124,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 128,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 132,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 136,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 140,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 144,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 148,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 152,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 156,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 164,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 168,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 172,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 176,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 180,
+     "asm": "b.ne 0x340 <L_direct_err1>"
+    },
+    {
+     "offset": 184,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 188,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 192,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 196,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 204,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 208,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 212,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 216,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 220,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 224,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 228,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 232,
+     "asm": "b.vs 0x340 <L_direct_err1>"
+    },
+    {
+     "offset": 236,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 240,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 244,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 248,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 252,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 260,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 264,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 268,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 272,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 276,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 280,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 284,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 288,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 292,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 296,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 300,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 304,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 308,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 312,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 316,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 320,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 324,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 328,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 332,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 336,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 340,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 344,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 348,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 352,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 356,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 360,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 364,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 372,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 376,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 380,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 384,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 388,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 392,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 396,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 400,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 404,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 408,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 412,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 416,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 420,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 424,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 428,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 432,
+     "asm": "b.vs 0x340 <L_direct_err1>"
+    },
+    {
+     "offset": 436,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 440,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 444,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 448,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 452,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 456,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Back",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 460,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 464,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 468,
+     "asm": "b.eq 0x348 <L_direct_err2>"
+    },
+    {
+     "offset": 472,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 476,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 480,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 484,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 488,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 492,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 496,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 500,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 504,
+     "asm": "b 0x368 <L_direct_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 508,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 512,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 516,
+     "asm": "b.eq 0x348 <L_direct_err2>"
+    },
+    {
+     "offset": 520,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 524,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 528,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 532,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 536,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 540,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 544,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 548,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 552,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 556,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 560,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 564,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 568,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 572,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 576,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 580,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 588,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 592,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 596,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 600,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 604,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 608,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 612,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 616,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 620,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 624,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 628,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 632,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 636,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 640,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 644,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "14": {
+   "op": "Read",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 648,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 652,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 656,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 660,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 664,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 668,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 672,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 676,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 680,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 684,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "15": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 688,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 692,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 696,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 700,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 704,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 708,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 712,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 716,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 720,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 724,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "16": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 728,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 732,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 736,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 740,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 744,
+     "asm": "b.hs 0x358 <L_direct_err4>"
+    },
+    {
+     "offset": 748,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 752,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 756,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 760,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 764,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 768,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "17": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 772,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 776,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 780,
+     "asm": "b.eq 0x348 <L_direct_err2>"
+    },
+    {
+     "offset": 784,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 788,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 792,
+     "asm": "b.eq 0x350 <L_direct_err3>"
+    },
+    {
+     "offset": 796,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 800,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 804,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 808,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 812,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 816,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 820,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 824,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 828,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ },
+ "central": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 56,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 60,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 64,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 68,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 72,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 76,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 80,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 84,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 88,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 92,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 96,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 100,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 104,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 108,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 112,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 116,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 120,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 124,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 128,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 132,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 136,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 144,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 148,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 152,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 156,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 160,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 164,
+     "asm": "b.ne 0x2b8 <L_central_err1>"
+    },
+    {
+     "offset": 168,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 172,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 176,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 180,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 184,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 192,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 196,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 200,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 204,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 208,
+     "asm": "b.vs 0x2b8 <L_central_err1>"
+    },
+    {
+     "offset": 212,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 216,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 220,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 224,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 228,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 232,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 240,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 244,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 248,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 252,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 256,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 260,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 264,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 268,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 272,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 276,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 280,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 288,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 292,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 296,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 300,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 304,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 308,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 312,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 316,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 324,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 328,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 332,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 336,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 340,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 344,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 348,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 352,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 356,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 360,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 364,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 372,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 376,
+     "asm": "b.vs 0x2b8 <L_central_err1>"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 384,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 388,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 392,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "8": {
+   "op": "Back",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 396,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 400,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 404,
+     "asm": "b.eq 0x2c0 <L_central_err2>"
+    },
+    {
+     "offset": 408,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 412,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 416,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 420,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 424,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 432,
+     "asm": "b 0x2e0 <L_central_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 436,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 440,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 444,
+     "asm": "b.eq 0x2c0 <L_central_err2>"
+    },
+    {
+     "offset": 448,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 452,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 456,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 460,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 464,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 468,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 472,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 476,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 480,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 484,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 488,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 492,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 496,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 500,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 504,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 508,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 512,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 7
+  },
+  "13": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 516,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 520,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 528,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 532,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 536,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 540,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 7
+  },
+  "14": {
+   "op": "Read",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 544,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 548,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 552,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 556,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 560,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 564,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 568,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 572,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "15": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 576,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 580,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 588,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 592,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 596,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 600,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 604,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "16": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 624,
+     "asm": "b.hs 0x2d0 <L_central_err4>"
+    },
+    {
+     "offset": 628,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 632,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 636,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 640,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "17": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 652,
+     "asm": "b.eq 0x2c0 <L_central_err2>"
+    },
+    {
+     "offset": 656,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 660,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 664,
+     "asm": "b.eq 0x2c8 <L_central_err3>"
+    },
+    {
+     "offset": 668,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 672,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 676,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 680,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 684,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 688,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 692,
+     "asm": "b 0x24 <L_central_dispatch>"
+    }
+   ],
+   "fallthrough": 13
+  }
+ },
+ "variable": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 52,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 56,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 104,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 108,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 112,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 116,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 120,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 124,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 128,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 132,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 136,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 140,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 144,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 148,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 152,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 156,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 160,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 164,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 168,
+     "asm": "b.ne 0x300 <L_variable_err1>"
+    },
+    {
+     "offset": 172,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 176,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 200,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 204,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x300 <L_variable_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 228,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 232,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 236,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 240,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 244,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 248,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 252,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 256,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 260,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 264,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 268,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 276,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 280,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 284,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 288,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 292,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 296,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 300,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 304,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 308,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 312,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 316,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 320,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 324,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 328,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 332,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 336,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 340,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 344,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 348,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 352,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 356,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 360,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 364,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 368,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 372,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 376,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 11
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 380,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "ldrb w16, [x1, #0x3]"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x300 <L_variable_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "8": {
+   "op": "Back",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 432,
+     "asm": "b.eq 0x308 <L_variable_err2>"
+    },
+    {
+     "offset": 436,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 440,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 444,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 448,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 452,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 456,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 460,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 464,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 468,
+     "asm": "b 0x328 <L_variable_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 472,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 476,
+     "asm": "b.eq 0x308 <L_variable_err2>"
+    },
+    {
+     "offset": 480,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 484,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 488,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 492,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 496,
+     "asm": "add x12, x1, #0x2"
+    },
+    {
+     "offset": 500,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 504,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 508,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 512,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 516,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 520,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 524,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 528,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 532,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 536,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 540,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 544,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 548,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 552,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 556,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 564,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "13": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 568,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 572,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 576,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 580,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 584,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 588,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 592,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 596,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "14": {
+   "op": "Read",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 600,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 604,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 608,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 612,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 616,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 620,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 624,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 628,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 632,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "15": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 636,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 640,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 644,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 648,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 652,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 656,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 660,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 664,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 668,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "16": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 672,
+     "asm": "ldrb w15, [x1, #0x2]"
+    },
+    {
+     "offset": 676,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 680,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 684,
+     "asm": "b.hs 0x318 <L_variable_err4>"
+    },
+    {
+     "offset": 688,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 692,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 696,
+     "asm": "add x1, x1, #0x3"
+    },
+    {
+     "offset": 700,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 704,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 708,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "17": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 712,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 716,
+     "asm": "b.eq 0x308 <L_variable_err2>"
+    },
+    {
+     "offset": 720,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 724,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 728,
+     "asm": "b.eq 0x310 <L_variable_err3>"
+    },
+    {
+     "offset": 732,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 736,
+     "asm": "ldrb w14, [x1, #0x1]"
+    },
+    {
+     "offset": 740,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 744,
+     "asm": "add x12, x1, #0x2"
+    },
+    {
+     "offset": 748,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 752,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 756,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 760,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 764,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  }
+ },
+ "selected": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 56,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 104,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 108,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 112,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 116,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 120,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 124,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 128,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 132,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 148,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 152,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 156,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 164,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 168,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 172,
+     "asm": "b.ne 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 176,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 204,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 228,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 232,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 240,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 244,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 248,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 252,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 260,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 264,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 268,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 276,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 280,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 288,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 292,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 296,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 300,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 304,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 308,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 312,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 316,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 324,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 328,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 332,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 336,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 340,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 344,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 348,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 352,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 356,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 360,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 364,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 372,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 376,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Step",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 432,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 436,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 440,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 444,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 448,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 452,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 456,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 460,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 464,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 472,
+     "asm": "b.eq 0x5e4 <L_selected_err5>"
+    },
+    {
+     "offset": 476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 480,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 484,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 488,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 492,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 496,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 500,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 504,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 508,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 512,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 516,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 520,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 528,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 532,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 536,
+     "asm": "b 0x5ec <L_selected_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 540,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 544,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 548,
+     "asm": "b.eq 0x5cc <L_selected_err2>"
+    },
+    {
+     "offset": 552,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 556,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 564,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 568,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 572,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 576,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 580,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 588,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 592,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 596,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 600,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 604,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 624,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 628,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 632,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 636,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 640,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Less",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 652,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 656,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 660,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 664,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 668,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 672,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 676,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 680,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 684,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 688,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "14": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 692,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 696,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 700,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 704,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 708,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 712,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 716,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 720,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 724,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "15": {
+   "op": "Read",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 728,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 732,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 736,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 740,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 744,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 748,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 752,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 756,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 760,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 764,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "16": {
+   "op": "Add",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 768,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 772,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 776,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 780,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 784,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 788,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 792,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 796,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 800,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 804,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 808,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 812,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 816,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 820,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "17": {
+   "op": "RemImm",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 824,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 828,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 832,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 836,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 840,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 844,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 848,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 852,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 856,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 860,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 864,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 868,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 872,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 876,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "18": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 880,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 884,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 888,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 892,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 896,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 900,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 904,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 908,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 912,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 916,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "19": {
+   "op": "Add",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 920,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 924,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 928,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 932,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 936,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 940,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 944,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 948,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 952,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 956,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 960,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 964,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 968,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "20": {
+   "op": "Step",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 972,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 976,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 980,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 984,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 988,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 992,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 996,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1000,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 1004,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1008,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 1012,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1016,
+     "asm": "b.eq 0x5e4 <L_selected_err5>"
+    },
+    {
+     "offset": 1020,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1024,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1028,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1032,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1036,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1040,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1044,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1048,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1052,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1056,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1060,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1064,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1068,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1072,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "21": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1076,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1080,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1084,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 1088,
+     "asm": "b.hs 0x5dc <L_selected_err4>"
+    },
+    {
+     "offset": 1092,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1096,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1100,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1104,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1108,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1112,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "22": {
+   "op": "Add",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1116,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1120,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1124,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 1128,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 1132,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 1136,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1140,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1144,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1148,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1152,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1156,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1160,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "23": {
+   "op": "Less",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1164,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1168,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1172,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1176,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1180,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 1184,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 1188,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 1192,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1196,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1200,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1204,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1208,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1212,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "24": {
+   "op": "Int",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1216,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1220,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1224,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 1228,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 1232,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1236,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1240,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1244,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "25": {
+   "op": "MulImm",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1248,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1252,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1256,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1260,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1264,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1268,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 1272,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 1276,
+     "asm": "b.ne 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 1280,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1284,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1288,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1292,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1296,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1300,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "26": {
+   "op": "Step",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1304,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1308,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1312,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 1316,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1320,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1324,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1328,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1332,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1336,
+     "asm": "b.vs 0x5c4 <L_selected_err1>"
+    },
+    {
+     "offset": 1340,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1344,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1348,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1352,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1356,
+     "asm": "b.eq 0x5e4 <L_selected_err5>"
+    },
+    {
+     "offset": 1360,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1364,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1368,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1372,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1376,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1380,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1384,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1388,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1392,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1396,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1400,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1404,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1408,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1412,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 28
+  },
+  "27": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 1416,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1420,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1424,
+     "asm": "b.eq 0x5cc <L_selected_err2>"
+    },
+    {
+     "offset": 1428,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1432,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 1436,
+     "asm": "b.eq 0x5d4 <L_selected_err3>"
+    },
+    {
+     "offset": 1440,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 1444,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1448,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 1452,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 1456,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 1460,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 1464,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1468,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1472,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ },
+ "packed64": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 56,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 104,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 108,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 112,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 116,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 120,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 124,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 128,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 132,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 148,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 152,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 156,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 164,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 168,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 172,
+     "asm": "b.ne 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 176,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 204,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 228,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 232,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 240,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 244,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 248,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 252,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 260,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 264,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 268,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 276,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 280,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 288,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 292,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 296,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 300,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 304,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 308,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 312,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 316,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 324,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 328,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 332,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 336,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 340,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 344,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 348,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 352,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 356,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 360,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 364,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 372,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 376,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Step",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 432,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 436,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 440,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 444,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 448,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 452,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 456,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 460,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 464,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 472,
+     "asm": "b.eq 0x5e4 <L_packed64_err5>"
+    },
+    {
+     "offset": 476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 480,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 484,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 488,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 492,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 496,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 500,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 504,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 508,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 512,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 516,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 520,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 528,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 532,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 536,
+     "asm": "b 0x5ec <L_packed64_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 540,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 544,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 548,
+     "asm": "b.eq 0x5cc <L_packed64_err2>"
+    },
+    {
+     "offset": 552,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 556,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 564,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 568,
+     "asm": "add x12, x1, #0x8"
+    },
+    {
+     "offset": 572,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 576,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 580,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 588,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 592,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 596,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 600,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 604,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 624,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 628,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 632,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 636,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 640,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Less",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 652,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 656,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 660,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 664,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 668,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 672,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 676,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 680,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 684,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 688,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "14": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 692,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 696,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 700,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 704,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 708,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 712,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 716,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 720,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 724,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "15": {
+   "op": "Read",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 728,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 732,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 736,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 740,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 744,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 748,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 752,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 756,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 760,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 764,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "16": {
+   "op": "Add",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 768,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 772,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 776,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 780,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 784,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 788,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 792,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 796,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 800,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 804,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 808,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 812,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 816,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 820,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "17": {
+   "op": "RemImm",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 824,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 828,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 832,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 836,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 840,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 844,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 848,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 852,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 856,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 860,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 864,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 868,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 872,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 876,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "18": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 880,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 884,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 888,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 892,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 896,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 900,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 904,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 908,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 912,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 916,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "19": {
+   "op": "Add",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 920,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 924,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 928,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 932,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 936,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 940,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 944,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 948,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 952,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 956,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 960,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 964,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 968,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "20": {
+   "op": "Step",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 972,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 976,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 980,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 984,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 988,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 992,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 996,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1000,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 1004,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1008,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 1012,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1016,
+     "asm": "b.eq 0x5e4 <L_packed64_err5>"
+    },
+    {
+     "offset": 1020,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1024,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 1028,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1032,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1036,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1040,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1044,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1048,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1052,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1056,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1060,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1064,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1068,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1072,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "21": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1076,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1080,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1084,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 1088,
+     "asm": "b.hs 0x5dc <L_packed64_err4>"
+    },
+    {
+     "offset": 1092,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1096,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1100,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1104,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1108,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1112,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "22": {
+   "op": "Add",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1116,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1120,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1124,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 1128,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 1132,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 1136,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1140,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1144,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1148,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1152,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1156,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1160,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "23": {
+   "op": "Less",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1164,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1168,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 1172,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1176,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 1180,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 1184,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 1188,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 1192,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1196,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1200,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1204,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1208,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1212,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "24": {
+   "op": "Int",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1216,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1220,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 1224,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 1228,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 1232,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1236,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1240,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1244,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "25": {
+   "op": "MulImm",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1248,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1252,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 1256,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1260,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 1264,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1268,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 1272,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 1276,
+     "asm": "b.ne 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 1280,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1284,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1288,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1292,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1296,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1300,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "26": {
+   "op": "Step",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1304,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1308,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1312,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 1316,
+     "asm": "lsr x16, x17, #48"
+    },
+    {
+     "offset": 1320,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1324,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1328,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1332,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1336,
+     "asm": "b.vs 0x5c4 <L_packed64_err1>"
+    },
+    {
+     "offset": 1340,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1344,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1348,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1352,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1356,
+     "asm": "b.eq 0x5e4 <L_packed64_err5>"
+    },
+    {
+     "offset": 1360,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1364,
+     "asm": "ubfx x15, x17, #32, #16"
+    },
+    {
+     "offset": 1368,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1372,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1376,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1380,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1384,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1388,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1392,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1396,
+     "asm": "add x1, x1, #0x8"
+    },
+    {
+     "offset": 1400,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1404,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1408,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1412,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 28
+  },
+  "27": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 1416,
+     "asm": "ldr x17, [x1]"
+    },
+    {
+     "offset": 1420,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1424,
+     "asm": "b.eq 0x5cc <L_packed64_err2>"
+    },
+    {
+     "offset": 1428,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1432,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 1436,
+     "asm": "b.eq 0x5d4 <L_packed64_err3>"
+    },
+    {
+     "offset": 1440,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 1444,
+     "asm": "ubfx x14, x17, #16, #16"
+    },
+    {
+     "offset": 1448,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 1452,
+     "asm": "add x12, x1, #0x8"
+    },
+    {
+     "offset": 1456,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 1460,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 1464,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1468,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1472,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ },
+ "looped": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 56,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 104,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 108,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 112,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 116,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 120,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 124,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 128,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 132,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 148,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 152,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 156,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 164,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 168,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 172,
+     "asm": "b.ne 0x528 <L_looped_err1>"
+    },
+    {
+     "offset": 176,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 204,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x528 <L_looped_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 228,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 232,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 240,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 244,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 248,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 252,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 260,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 264,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 268,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 276,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 280,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 288,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 292,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 296,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 300,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 304,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 308,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 312,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 316,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 324,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 328,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 332,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 336,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 340,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 344,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 348,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 352,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 356,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 360,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 364,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 372,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 376,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x528 <L_looped_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Step",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 432,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 436,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 440,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 444,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 448,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 452,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 456,
+     "asm": "b.vs 0x528 <L_looped_err1>"
+    },
+    {
+     "offset": 460,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 464,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 472,
+     "asm": "b.eq 0x548 <L_looped_err5>"
+    },
+    {
+     "offset": 476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 480,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 484,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 488,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 492,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 496,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 500,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 504,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 508,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 512,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 516,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 520,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 528,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 532,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 536,
+     "asm": "b 0x5c0 <L_looped_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 540,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 544,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 548,
+     "asm": "b.eq 0x530 <L_looped_err2>"
+    },
+    {
+     "offset": 552,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 556,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 564,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 568,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 572,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 576,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 580,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 588,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 592,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 596,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 600,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 604,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 624,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 628,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 632,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 636,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 640,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Less",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 652,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 656,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 660,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 664,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 668,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 672,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 676,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 680,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 684,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 688,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 692,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "14": {
+   "op": "SuperFields",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 696,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 700,
+     "asm": "ldr x12, [x0, #0x10]"
+    },
+    {
+     "offset": 704,
+     "asm": "ldr x13, [x0, #0x38]"
+    },
+    {
+     "offset": 708,
+     "asm": "ldr x14, [x4]"
+    },
+    {
+     "offset": 712,
+     "asm": "ldr x15, [x4, #0x8]"
+    },
+    {
+     "offset": 716,
+     "asm": "adds w14, w14, w15"
+    },
+    {
+     "offset": 720,
+     "asm": "b.vs 0x550 <L_looped_super_14_5_1>"
+    },
+    {
+     "offset": 724,
+     "asm": "sxtw x14, w14"
+    },
+    {
+     "offset": 728,
+     "asm": "mov w19, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 732,
+     "asm": "sdiv w19, w14, w19"
+    },
+    {
+     "offset": 736,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 740,
+     "asm": "msub w14, w19, w20, w14"
+    },
+    {
+     "offset": 744,
+     "asm": "sxtw x14, w14"
+    },
+    {
+     "offset": 748,
+     "asm": "str x14, [x4]"
+    },
+    {
+     "offset": 752,
+     "asm": "adds w15, w14, w11"
+    },
+    {
+     "offset": 756,
+     "asm": "b.vs 0x558 <L_looped_super_14_11_1>"
+    },
+    {
+     "offset": 760,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 764,
+     "asm": "mov w19, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 768,
+     "asm": "sdiv w19, w15, w19"
+    },
+    {
+     "offset": 772,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 776,
+     "asm": "msub w15, w19, w20, w15"
+    },
+    {
+     "offset": 780,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 784,
+     "asm": "str x15, [x4, #0x8]"
+    },
+    {
+     "offset": 788,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 792,
+     "asm": "b.vs 0x560 <L_looped_super_14_14_1>"
+    },
+    {
+     "offset": 796,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 800,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 804,
+     "asm": "b.eq 0x568 <L_looped_super_14_14_2>"
+    },
+    {
+     "offset": 808,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 812,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 816,
+     "asm": "b.lt 0x2c4 <L_looped_super_loop_14>"
+    },
+    {
+     "offset": 820,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 824,
+     "asm": "mov x19, #0x0               ; =0"
+    },
+    {
+     "offset": 828,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 832,
+     "asm": "mov x19, #0x1               ; =1"
+    },
+    {
+     "offset": 836,
+     "asm": "str x19, [x0, #0x20]"
+    },
+    {
+     "offset": 840,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 844,
+     "asm": "str x14, [x0, #0x28]"
+    },
+    {
+     "offset": 848,
+     "asm": "str x15, [x0, #0x30]"
+    },
+    {
+     "offset": 852,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 856,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 860,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 864,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 43,
+   "loop_taken": 28,
+   "loop_setup": 3
+  },
+  "15": {
+   "op": "SuperInit",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 868,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 872,
+     "asm": "ldr x12, [x0, #0x28]"
+    },
+    {
+     "offset": 876,
+     "asm": "ldr x13, [x0, #0x10]"
+    },
+    {
+     "offset": 880,
+     "asm": "ldr x14, [x0, #0x30]"
+    },
+    {
+     "offset": 884,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 888,
+     "asm": "b.hs 0x570 <L_looped_super_15_0_4>"
+    },
+    {
+     "offset": 892,
+     "asm": "adds w15, w11, w12"
+    },
+    {
+     "offset": 896,
+     "asm": "b.vs 0x578 <L_looped_super_15_1_1>"
+    },
+    {
+     "offset": 900,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 904,
+     "asm": "str x15, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 908,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 912,
+     "asm": "adds w11, w11, w14"
+    },
+    {
+     "offset": 916,
+     "asm": "b.vs 0x580 <L_looped_super_15_3_1>"
+    },
+    {
+     "offset": 920,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 924,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 928,
+     "asm": "b.eq 0x588 <L_looped_super_15_3_2>"
+    },
+    {
+     "offset": 932,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 936,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 940,
+     "asm": "b.lt 0x374 <L_looped_super_loop_15>"
+    },
+    {
+     "offset": 944,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 948,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 952,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 956,
+     "asm": "str x15, [x0, #0x20]"
+    },
+    {
+     "offset": 960,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 964,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 968,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 972,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 27,
+   "loop_taken": 15,
+   "loop_setup": 4
+  },
+  "16": {
+   "op": "SuperUpdate",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 976,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 980,
+     "asm": "ldr x12, [x0, #0x38]"
+    },
+    {
+     "offset": 984,
+     "asm": "ldr x13, [x0, #0x50]"
+    },
+    {
+     "offset": 988,
+     "asm": "ldr x14, [x0, #0x10]"
+    },
+    {
+     "offset": 992,
+     "asm": "ldr x15, [x0, #0x30]"
+    },
+    {
+     "offset": 996,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 1000,
+     "asm": "b.hs 0x590 <L_looped_super_16_0_4>"
+    },
+    {
+     "offset": 1004,
+     "asm": "ldr x16, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 1008,
+     "asm": "mov w19, #0x3               ; =3"
+    },
+    {
+     "offset": 1012,
+     "asm": "smull x16, w16, w19"
+    },
+    {
+     "offset": 1016,
+     "asm": "cmp x16, w16, sxtw"
+    },
+    {
+     "offset": 1020,
+     "asm": "b.ne 0x598 <L_looped_super_16_3_1>"
+    },
+    {
+     "offset": 1024,
+     "asm": "adds w16, w16, w12"
+    },
+    {
+     "offset": 1028,
+     "asm": "b.vs 0x5a0 <L_looped_super_16_4_1>"
+    },
+    {
+     "offset": 1032,
+     "asm": "sxtw x16, w16"
+    },
+    {
+     "offset": 1036,
+     "asm": "mov w19, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 1040,
+     "asm": "sdiv w19, w16, w19"
+    },
+    {
+     "offset": 1044,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 1048,
+     "asm": "msub w16, w19, w20, w16"
+    },
+    {
+     "offset": 1052,
+     "asm": "sxtw x16, w16"
+    },
+    {
+     "offset": 1056,
+     "asm": "str x16, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 1060,
+     "asm": "adds w13, w13, w16"
+    },
+    {
+     "offset": 1064,
+     "asm": "b.vs 0x5a8 <L_looped_super_16_9_1>"
+    },
+    {
+     "offset": 1068,
+     "asm": "sxtw x13, w13"
+    },
+    {
+     "offset": 1072,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 1076,
+     "asm": "adds w11, w11, w15"
+    },
+    {
+     "offset": 1080,
+     "asm": "b.vs 0x5b0 <L_looped_super_16_10_1>"
+    },
+    {
+     "offset": 1084,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1088,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1092,
+     "asm": "b.eq 0x5b8 <L_looped_super_16_10_2>"
+    },
+    {
+     "offset": 1096,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1100,
+     "asm": "cmp w11, w14"
+    },
+    {
+     "offset": 1104,
+     "asm": "b.lt 0x3e4 <L_looped_super_loop_16>"
+    },
+    {
+     "offset": 1108,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 1112,
+     "asm": "str x19, [x0, #0x48]"
+    },
+    {
+     "offset": 1116,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 1120,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 1124,
+     "asm": "str x16, [x0, #0x20]"
+    },
+    {
+     "offset": 1128,
+     "asm": "str x13, [x0, #0x50]"
+    },
+    {
+     "offset": 1132,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 43,
+   "loop_taken": 28,
+   "loop_setup": 5
+  },
+  "17": {
+   "op": "Step",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1148,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1152,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1156,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 1160,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1164,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1168,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1172,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1176,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1180,
+     "asm": "b.vs 0x528 <L_looped_err1>"
+    },
+    {
+     "offset": 1184,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1188,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1192,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1196,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1200,
+     "asm": "b.eq 0x548 <L_looped_err5>"
+    },
+    {
+     "offset": 1204,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1208,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1212,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1216,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1220,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1224,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1228,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1232,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1236,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1240,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1244,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1248,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1252,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1256,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 28
+  },
+  "18": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 1260,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1264,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1268,
+     "asm": "b.eq 0x530 <L_looped_err2>"
+    },
+    {
+     "offset": 1272,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1276,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 1280,
+     "asm": "b.eq 0x538 <L_looped_err3>"
+    },
+    {
+     "offset": 1284,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 1288,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1292,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 1296,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 1300,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 1304,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 1308,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1312,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1316,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ },
+ "tuned": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 56,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 104,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 108,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 112,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 116,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 120,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 124,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 128,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 132,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 148,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 152,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 156,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 164,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 168,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 172,
+     "asm": "b.ne 0x54c <L_tuned_err1>"
+    },
+    {
+     "offset": 176,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 204,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x54c <L_tuned_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 228,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 232,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 240,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 244,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 248,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 252,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 260,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 264,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 268,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 276,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 280,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 288,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 292,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 296,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 300,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 304,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 308,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 312,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 316,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 324,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 328,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 332,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 336,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 340,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 344,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 348,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 352,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 356,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 360,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 364,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 372,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 376,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x54c <L_tuned_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Step",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 432,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 436,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 440,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 444,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 448,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 452,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 456,
+     "asm": "b.vs 0x54c <L_tuned_err1>"
+    },
+    {
+     "offset": 460,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 464,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 472,
+     "asm": "b.eq 0x56c <L_tuned_err5>"
+    },
+    {
+     "offset": 476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 480,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 484,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 488,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 492,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 496,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 500,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 504,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 508,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 512,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 516,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 520,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 528,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 532,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 536,
+     "asm": "b 0x5e4 <L_tuned_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 540,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 544,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 548,
+     "asm": "b.eq 0x554 <L_tuned_err2>"
+    },
+    {
+     "offset": 552,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 556,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 564,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 568,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 572,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 576,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 580,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 588,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 592,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 596,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 600,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 604,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 624,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 628,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 632,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 636,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 640,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Less",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 652,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 656,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 660,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 664,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 668,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 672,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 676,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 680,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 684,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 688,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 692,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "14": {
+   "op": "SuperFields",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 696,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 700,
+     "asm": "ldr x12, [x0, #0x10]"
+    },
+    {
+     "offset": 704,
+     "asm": "ldr x13, [x0, #0x38]"
+    },
+    {
+     "offset": 708,
+     "asm": "ldr x14, [x4]"
+    },
+    {
+     "offset": 712,
+     "asm": "ldr x15, [x4, #0x8]"
+    },
+    {
+     "offset": 716,
+     "asm": "adds w14, w14, w15"
+    },
+    {
+     "offset": 720,
+     "asm": "b.vs 0x574 <L_tuned_super_14_5_1>"
+    },
+    {
+     "offset": 724,
+     "asm": "sxtw x14, w14"
+    },
+    {
+     "offset": 728,
+     "asm": "mov x19, #0x22c3            ; =8899"
+    },
+    {
+     "offset": 732,
+     "asm": "movk x19, #0x81e7, lsl #16"
+    },
+    {
+     "offset": 736,
+     "asm": "mul x19, x14, x19"
+    },
+    {
+     "offset": 740,
+     "asm": "asr x19, x19, #41"
+    },
+    {
+     "offset": 744,
+     "asm": "sub w19, w19, w14, asr #31"
+    },
+    {
+     "offset": 748,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 752,
+     "asm": "msub w14, w19, w20, w14"
+    },
+    {
+     "offset": 756,
+     "asm": "sxtw x14, w14"
+    },
+    {
+     "offset": 760,
+     "asm": "str x14, [x4]"
+    },
+    {
+     "offset": 764,
+     "asm": "adds w15, w14, w11"
+    },
+    {
+     "offset": 768,
+     "asm": "b.vs 0x57c <L_tuned_super_14_11_1>"
+    },
+    {
+     "offset": 772,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 776,
+     "asm": "mov x19, #0x22c3            ; =8899"
+    },
+    {
+     "offset": 780,
+     "asm": "movk x19, #0x81e7, lsl #16"
+    },
+    {
+     "offset": 784,
+     "asm": "mul x19, x15, x19"
+    },
+    {
+     "offset": 788,
+     "asm": "asr x19, x19, #41"
+    },
+    {
+     "offset": 792,
+     "asm": "sub w19, w19, w15, asr #31"
+    },
+    {
+     "offset": 796,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 800,
+     "asm": "msub w15, w19, w20, w15"
+    },
+    {
+     "offset": 804,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 808,
+     "asm": "str x15, [x4, #0x8]"
+    },
+    {
+     "offset": 812,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 816,
+     "asm": "b.vs 0x584 <L_tuned_super_14_14_1>"
+    },
+    {
+     "offset": 820,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 824,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 828,
+     "asm": "b.eq 0x58c <L_tuned_super_14_14_2>"
+    },
+    {
+     "offset": 832,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 836,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 840,
+     "asm": "b.lt 0x2c4 <L_tuned_super_loop_14>"
+    },
+    {
+     "offset": 844,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 848,
+     "asm": "mov x19, #0x0               ; =0"
+    },
+    {
+     "offset": 852,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 856,
+     "asm": "mov x19, #0x1               ; =1"
+    },
+    {
+     "offset": 860,
+     "asm": "str x19, [x0, #0x20]"
+    },
+    {
+     "offset": 864,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 868,
+     "asm": "str x14, [x0, #0x28]"
+    },
+    {
+     "offset": 872,
+     "asm": "str x15, [x0, #0x30]"
+    },
+    {
+     "offset": 876,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 880,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 884,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 888,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 49,
+   "loop_taken": 34,
+   "loop_setup": 3
+  },
+  "15": {
+   "op": "SuperInit",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 892,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 896,
+     "asm": "ldr x12, [x0, #0x28]"
+    },
+    {
+     "offset": 900,
+     "asm": "ldr x13, [x0, #0x10]"
+    },
+    {
+     "offset": 904,
+     "asm": "ldr x14, [x0, #0x30]"
+    },
+    {
+     "offset": 908,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 912,
+     "asm": "b.hs 0x594 <L_tuned_super_15_0_4>"
+    },
+    {
+     "offset": 916,
+     "asm": "adds w15, w11, w12"
+    },
+    {
+     "offset": 920,
+     "asm": "b.vs 0x59c <L_tuned_super_15_1_1>"
+    },
+    {
+     "offset": 924,
+     "asm": "sxtw x15, w15"
+    },
+    {
+     "offset": 928,
+     "asm": "str x15, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 932,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 936,
+     "asm": "adds w11, w11, w14"
+    },
+    {
+     "offset": 940,
+     "asm": "b.vs 0x5a4 <L_tuned_super_15_3_1>"
+    },
+    {
+     "offset": 944,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 948,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 952,
+     "asm": "b.eq 0x5ac <L_tuned_super_15_3_2>"
+    },
+    {
+     "offset": 956,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 960,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 964,
+     "asm": "b.lt 0x38c <L_tuned_super_loop_15>"
+    },
+    {
+     "offset": 968,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 972,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 976,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 980,
+     "asm": "str x15, [x0, #0x20]"
+    },
+    {
+     "offset": 984,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 988,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 992,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 996,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 27,
+   "loop_taken": 15,
+   "loop_setup": 4
+  },
+  "16": {
+   "op": "SuperUpdate",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1000,
+     "asm": "ldr x11, [x0, #0x8]"
+    },
+    {
+     "offset": 1004,
+     "asm": "ldr x12, [x0, #0x38]"
+    },
+    {
+     "offset": 1008,
+     "asm": "ldr x13, [x0, #0x50]"
+    },
+    {
+     "offset": 1012,
+     "asm": "ldr x14, [x0, #0x10]"
+    },
+    {
+     "offset": 1016,
+     "asm": "ldr x15, [x0, #0x30]"
+    },
+    {
+     "offset": 1020,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 1024,
+     "asm": "b.hs 0x5b4 <L_tuned_super_16_0_4>"
+    },
+    {
+     "offset": 1028,
+     "asm": "ldr x16, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 1032,
+     "asm": "mov w19, #0x3               ; =3"
+    },
+    {
+     "offset": 1036,
+     "asm": "smull x16, w16, w19"
+    },
+    {
+     "offset": 1040,
+     "asm": "cmp x16, w16, sxtw"
+    },
+    {
+     "offset": 1044,
+     "asm": "b.ne 0x5bc <L_tuned_super_16_3_1>"
+    },
+    {
+     "offset": 1048,
+     "asm": "adds w16, w16, w12"
+    },
+    {
+     "offset": 1052,
+     "asm": "b.vs 0x5c4 <L_tuned_super_16_4_1>"
+    },
+    {
+     "offset": 1056,
+     "asm": "sxtw x16, w16"
+    },
+    {
+     "offset": 1060,
+     "asm": "mov x19, #0x22c3            ; =8899"
+    },
+    {
+     "offset": 1064,
+     "asm": "movk x19, #0x81e7, lsl #16"
+    },
+    {
+     "offset": 1068,
+     "asm": "mul x19, x16, x19"
+    },
+    {
+     "offset": 1072,
+     "asm": "asr x19, x19, #41"
+    },
+    {
+     "offset": 1076,
+     "asm": "sub w19, w19, w16, asr #31"
+    },
+    {
+     "offset": 1080,
+     "asm": "mov w20, #0x3f1             ; =1009"
+    },
+    {
+     "offset": 1084,
+     "asm": "msub w16, w19, w20, w16"
+    },
+    {
+     "offset": 1088,
+     "asm": "sxtw x16, w16"
+    },
+    {
+     "offset": 1092,
+     "asm": "str x16, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 1096,
+     "asm": "adds w13, w13, w16"
+    },
+    {
+     "offset": 1100,
+     "asm": "b.vs 0x5cc <L_tuned_super_16_9_1>"
+    },
+    {
+     "offset": 1104,
+     "asm": "sxtw x13, w13"
+    },
+    {
+     "offset": 1108,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 1112,
+     "asm": "adds w11, w11, w15"
+    },
+    {
+     "offset": 1116,
+     "asm": "b.vs 0x5d4 <L_tuned_super_16_10_1>"
+    },
+    {
+     "offset": 1120,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1124,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1128,
+     "asm": "b.eq 0x5dc <L_tuned_super_16_10_2>"
+    },
+    {
+     "offset": 1132,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1136,
+     "asm": "cmp w11, w14"
+    },
+    {
+     "offset": 1140,
+     "asm": "b.lt 0x3fc <L_tuned_super_loop_16>"
+    },
+    {
+     "offset": 1144,
+     "asm": "str x19, [x0, #0x18]"
+    },
+    {
+     "offset": 1148,
+     "asm": "str x19, [x0, #0x48]"
+    },
+    {
+     "offset": 1152,
+     "asm": "str xzr, [x0]"
+    },
+    {
+     "offset": 1156,
+     "asm": "str x11, [x0, #0x8]"
+    },
+    {
+     "offset": 1160,
+     "asm": "str x16, [x0, #0x20]"
+    },
+    {
+     "offset": 1164,
+     "asm": "str x13, [x0, #0x50]"
+    },
+    {
+     "offset": 1168,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1172,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1176,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1180,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 46,
+   "loop_taken": 31,
+   "loop_setup": 5
+  },
+  "17": {
+   "op": "Step",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1184,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1188,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1192,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 1196,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1200,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1204,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1208,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1212,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1216,
+     "asm": "b.vs 0x54c <L_tuned_err1>"
+    },
+    {
+     "offset": 1220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1224,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1228,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1232,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1236,
+     "asm": "b.eq 0x56c <L_tuned_err5>"
+    },
+    {
+     "offset": 1240,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1244,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1248,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1252,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1256,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1260,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1264,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1268,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1272,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1276,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1280,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1284,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1288,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1292,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 28
+  },
+  "18": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 1296,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1300,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1304,
+     "asm": "b.eq 0x554 <L_tuned_err2>"
+    },
+    {
+     "offset": 1308,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1312,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 1316,
+     "asm": "b.eq 0x55c <L_tuned_err3>"
+    },
+    {
+     "offset": 1320,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 1324,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1328,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 1332,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 1336,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 1340,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 1344,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1348,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1352,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ },
+ "fieldread": {
+  "0": {
+   "op": "Less",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 48,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 52,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 56,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 60,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 64,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 68,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 72,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 76,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 80,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 84,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 88,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 92,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "1": {
+   "op": "Branch",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 96,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 100,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 104,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 108,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 112,
+     "asm": "ldr x12, [x2, x15]"
+    },
+    {
+     "offset": 116,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 120,
+     "asm": "ldr x13, [x2, x16]"
+    },
+    {
+     "offset": 124,
+     "asm": "cmp x11, #0x0"
+    },
+    {
+     "offset": 128,
+     "asm": "csel x12, x12, x13, ne"
+    },
+    {
+     "offset": 132,
+     "asm": "add x1, x7, x12"
+    },
+    {
+     "offset": 136,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 140,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 144,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "2": {
+   "op": "MulImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 148,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 152,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 156,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 160,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 164,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 168,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 172,
+     "asm": "b.ne 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 176,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 180,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 184,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 188,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 192,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "3": {
+   "op": "Add",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 196,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 200,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 204,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 208,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 212,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 216,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 220,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 224,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 228,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 232,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 236,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 240,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "4": {
+   "op": "RemImm",
+   "cases": [
+    "math",
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 244,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 248,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 252,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 256,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 260,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 264,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 268,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 272,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 276,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 280,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 284,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 288,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "5": {
+   "op": "ToFix",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 292,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 296,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 300,
+     "asm": "lsl x11, x11, #32"
+    },
+    {
+     "offset": 304,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 308,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 312,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 316,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 320,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 324,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "6": {
+   "op": "Quarter",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 328,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 332,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 336,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 340,
+     "asm": "asr x12, x11, #63"
+    },
+    {
+     "offset": 344,
+     "asm": "add x11, x11, x12, lsr #62"
+    },
+    {
+     "offset": 348,
+     "asm": "asr x11, x11, #2"
+    },
+    {
+     "offset": 352,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 356,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 360,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 364,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 368,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 372,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "7": {
+   "op": "FixAdd",
+   "cases": [
+    "math"
+   ],
+   "instructions": [
+    {
+     "offset": 376,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 380,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 384,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 388,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 392,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 396,
+     "asm": "adds x11, x11, x12"
+    },
+    {
+     "offset": 400,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 404,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 408,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 412,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 416,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 420,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 424,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "8": {
+   "op": "Step",
+   "cases": [
+    "math",
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 428,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 432,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 436,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 440,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 444,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 448,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 452,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 456,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 460,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 464,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 472,
+     "asm": "b.eq 0x614 <L_fieldread_err5>"
+    },
+    {
+     "offset": 476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 480,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 484,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 488,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 492,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 496,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 500,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 504,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 508,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 512,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 516,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 520,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 524,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 528,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "9": {
+   "op": "Exit",
+   "cases": [
+    "math",
+    "calls",
+    "fields",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 532,
+     "asm": "mov w11, #0x0               ; =0"
+    },
+    {
+     "offset": 536,
+     "asm": "b 0x61c <L_fieldread_done>"
+    }
+   ],
+   "fallthrough": 2
+  },
+  "10": {
+   "op": "Call",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 540,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 544,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 548,
+     "asm": "b.eq 0x5fc <L_fieldread_err2>"
+    },
+    {
+     "offset": 552,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 556,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 560,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 564,
+     "asm": "add x10, x10, #0x1"
+    },
+    {
+     "offset": 568,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 572,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 576,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 580,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 584,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 588,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "11": {
+   "op": "Return",
+   "cases": [
+    "calls",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 592,
+     "asm": "ldr x1, [sp], #0x10"
+    },
+    {
+     "offset": 596,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 600,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 604,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 4
+  },
+  "12": {
+   "op": "Int",
+   "cases": [
+    "calls",
+    "array",
+    "patch0",
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 608,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 612,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 616,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 620,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 624,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 628,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 632,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 636,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 640,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "13": {
+   "op": "Less",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 644,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 648,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 652,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 656,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 660,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 664,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 668,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 672,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 676,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 680,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 684,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 688,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "14": {
+   "op": "Field",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 692,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 696,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 700,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 704,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 708,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 712,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 716,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 720,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 724,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 9
+  },
+  "15": {
+   "op": "FieldRead",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 728,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 732,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 736,
+     "asm": "ldr x11, [x2, x16]"
+    },
+    {
+     "offset": 740,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 744,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 748,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 752,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 756,
+     "asm": "str x11, [x0, x15]"
+    },
+    {
+     "offset": 760,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 764,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 768,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 772,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "16": {
+   "op": "Add",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 776,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 780,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 784,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 788,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 792,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 796,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 800,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 804,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 808,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 812,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 816,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 820,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 824,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 828,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "17": {
+   "op": "RemImm",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 832,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 836,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 840,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 844,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 848,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 852,
+     "asm": "sdiv w13, w11, w12"
+    },
+    {
+     "offset": 856,
+     "asm": "msub w11, w13, w12, w11"
+    },
+    {
+     "offset": 860,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 864,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 868,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 872,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 876,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 880,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 884,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "18": {
+   "op": "Write",
+   "cases": [
+    "fields",
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 888,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 892,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 896,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 900,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 904,
+     "asm": "ldr x12, [x0, x15]"
+    },
+    {
+     "offset": 908,
+     "asm": "str x12, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 912,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 916,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 920,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 924,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "19": {
+   "op": "Add",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 928,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 932,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 936,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 940,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 944,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 948,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 952,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 956,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 960,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 964,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 968,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 972,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 976,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "20": {
+   "op": "Step",
+   "cases": [
+    "fields"
+   ],
+   "instructions": [
+    {
+     "offset": 980,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 984,
+     "asm": "mov x11, x19"
+    },
+    {
+     "offset": 988,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 992,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 996,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1000,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1004,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1008,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 1012,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1016,
+     "asm": "mov x19, x11"
+    },
+    {
+     "offset": 1020,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1024,
+     "asm": "b.eq 0x614 <L_fieldread_err5>"
+    },
+    {
+     "offset": 1028,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1032,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1036,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1040,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1044,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1048,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1052,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1056,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1060,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1064,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1068,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1072,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1076,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1080,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 26
+  },
+  "21": {
+   "op": "Index",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1084,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1088,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1092,
+     "asm": "cmp x11, x5"
+    },
+    {
+     "offset": 1096,
+     "asm": "b.hs 0x60c <L_fieldread_err4>"
+    },
+    {
+     "offset": 1100,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1104,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1108,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1112,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1116,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1120,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "22": {
+   "op": "Add",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1124,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1128,
+     "asm": "mov x11, x20"
+    },
+    {
+     "offset": 1132,
+     "asm": "mov x12, x19"
+    },
+    {
+     "offset": 1136,
+     "asm": "adds w11, w11, w12"
+    },
+    {
+     "offset": 1140,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 1144,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1148,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1152,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1156,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1160,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1164,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1168,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 12
+  },
+  "23": {
+   "op": "Less",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1172,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1176,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1180,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1184,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1188,
+     "asm": "ldr x12, [x0, x16]"
+    },
+    {
+     "offset": 1192,
+     "asm": "cmp w11, w12"
+    },
+    {
+     "offset": 1196,
+     "asm": "cset x11, lt"
+    },
+    {
+     "offset": 1200,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1204,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1208,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1212,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1216,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1220,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 13
+  },
+  "24": {
+   "op": "Int",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1224,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1228,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1232,
+     "asm": "ldr x11, [x2, x15]"
+    },
+    {
+     "offset": 1236,
+     "asm": "mov x20, x11"
+    },
+    {
+     "offset": 1240,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1244,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1248,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1252,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 8
+  },
+  "25": {
+   "op": "Read",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1256,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1260,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1264,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1268,
+     "asm": "ldr x11, [x4, x11, lsl #3]"
+    },
+    {
+     "offset": 1272,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1276,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1280,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1284,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1288,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1292,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 10
+  },
+  "26": {
+   "op": "MulImm",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1296,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1300,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1304,
+     "asm": "ldr x11, [x0, x15]"
+    },
+    {
+     "offset": 1308,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1312,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1316,
+     "asm": "smull x11, w11, w12"
+    },
+    {
+     "offset": 1320,
+     "asm": "cmp x11, w11, sxtw"
+    },
+    {
+     "offset": 1324,
+     "asm": "b.ne 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 1328,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1332,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1336,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1340,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1344,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1348,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 14
+  },
+  "27": {
+   "op": "Step",
+   "cases": [
+    "array"
+   ],
+   "instructions": [
+    {
+     "offset": 1352,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1356,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1360,
+     "asm": "ldr x11, [x0, x14]"
+    },
+    {
+     "offset": 1364,
+     "asm": "lsr w16, w17, #24"
+    },
+    {
+     "offset": 1368,
+     "asm": "ldr x12, [x2, x16]"
+    },
+    {
+     "offset": 1372,
+     "asm": "and x13, x12, #0xff"
+    },
+    {
+     "offset": 1376,
+     "asm": "ldr x13, [x0, x13]"
+    },
+    {
+     "offset": 1380,
+     "asm": "adds w11, w11, w13"
+    },
+    {
+     "offset": 1384,
+     "asm": "b.vs 0x5f4 <L_fieldread_err1>"
+    },
+    {
+     "offset": 1388,
+     "asm": "sxtw x11, w11"
+    },
+    {
+     "offset": 1392,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1396,
+     "asm": "str x11, [x0, x14]"
+    },
+    {
+     "offset": 1400,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1404,
+     "asm": "b.eq 0x614 <L_fieldread_err5>"
+    },
+    {
+     "offset": 1408,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1412,
+     "asm": "ubfx w15, w17, #16, #8"
+    },
+    {
+     "offset": 1416,
+     "asm": "ldr x13, [x0, x15]"
+    },
+    {
+     "offset": 1420,
+     "asm": "cmp w11, w13"
+    },
+    {
+     "offset": 1424,
+     "asm": "cset x13, lt"
+    },
+    {
+     "offset": 1428,
+     "asm": "ubfx x14, x12, #8, #8"
+    },
+    {
+     "offset": 1432,
+     "asm": "str x13, [x0, x14]"
+    },
+    {
+     "offset": 1436,
+     "asm": "lsr x12, x12, #16"
+    },
+    {
+     "offset": 1440,
+     "asm": "add x12, x7, x12"
+    },
+    {
+     "offset": 1444,
+     "asm": "add x1, x1, #0x4"
+    },
+    {
+     "offset": 1448,
+     "asm": "csel x1, x12, x1, lt"
+    },
+    {
+     "offset": 1452,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1456,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1460,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 28
+  },
+  "28": {
+   "op": "NextFuel",
+   "cases": [
+    "patch1",
+    "patch3"
+   ],
+   "instructions": [
+    {
+     "offset": 1464,
+     "asm": "ldr w17, [x1]"
+    },
+    {
+     "offset": 1468,
+     "asm": "cmp x8, #0x0"
+    },
+    {
+     "offset": 1472,
+     "asm": "b.eq 0x5fc <L_fieldread_err2>"
+    },
+    {
+     "offset": 1476,
+     "asm": "sub x8, x8, #0x1"
+    },
+    {
+     "offset": 1480,
+     "asm": "cmp x9, #0x0"
+    },
+    {
+     "offset": 1484,
+     "asm": "b.eq 0x604 <L_fieldread_err3>"
+    },
+    {
+     "offset": 1488,
+     "asm": "sub x9, x9, #0x1"
+    },
+    {
+     "offset": 1492,
+     "asm": "ubfx w14, w17, #8, #8"
+    },
+    {
+     "offset": 1496,
+     "asm": "ldr x11, [x2, x14]"
+    },
+    {
+     "offset": 1500,
+     "asm": "add x12, x1, #0x4"
+    },
+    {
+     "offset": 1504,
+     "asm": "str x12, [sp, #-0x10]!"
+    },
+    {
+     "offset": 1508,
+     "asm": "add x1, x7, x11"
+    },
+    {
+     "offset": 1512,
+     "asm": "ldrb w17, [x1]"
+    },
+    {
+     "offset": 1516,
+     "asm": "ldr x17, [x6, x17, lsl #3]"
+    },
+    {
+     "offset": 1520,
+     "asm": "br x17"
+    }
+   ],
+   "fallthrough": 15
+  }
+ }
+}

@@ -1,0 +1,662 @@
+{
+ "info": {
+  "kperf": [
+   0,
+   "counting 0 errno 1\nfixed -1 errno 1 [0, 0, 0, 0]\n"
+  ],
+  "templates": [
+   -6,
+   "*** Terminating app due to uncaught exception 'Fatal', reason: 'Cannot create temporary directory for Instruments Analysis Core: Error Domain=NSCocoaErrorDomain Code=513 \"You don\u2019t have permission to save the file \u201cpath_manager\u201d in the folder \u201ccom.apple.dt.InstrumentsCLI\u201d.\" UserInfo={NSFilePath=/Users/sakiko/Library/Caches/com.apple.dt.InstrumentsCLI/path_manager, NSURL=file:///Users/sakiko/Library/Caches/com.apple.dt.InstrumentsCLI/path_manager, NSUnderlyingError=0x77dcf633c0 {Error Domain=NSPOSIXErrorDomain Code=1 \"Operation not permitted\"}}'\n*** First throw call stack:\n(\n\t0   CoreFoundation                      0x00000001849797b0 __exceptionPreprocess + 176\n\t1   libobjc.A.dylib                     0x00000001805d465c objc_exception_throw + 88\n\t2   CoreFoundation                      0x00000001849796a0 +[NSException exceptionWithName:reason:userInfo:] + 0\n\t3   DVTInstrumentsAnalysisCore          0x0000000101577bc0 DVTInstrumentsAnalysisCore + 80832\n\t4   DVTInstrumentsAnalysisCore          0x0000000101578454 DVTInstrumentsAnalysisCore + 83028\n\t5   libdispatch.dylib                   0x00000001856de5a0 _dispatch_client_callout + 16\n\t6   libdispatch.dylib                   0x00000001856d4490 _dispatch_lane_barrier_sync_invoke_and_complete + 56\n\t7   DVTInstrumentsAnalysisCore          0x00000001015783d8 DVTInstrumentsAnalysisCore + 82904\n\t8   InstrumentsPlugIn                   0x0000000103053a1c __PFTInitializeSharedFrameworks_block_invoke + 1132\n\t9   libdispatch.dylib                   0x00000001856de5a0 _dispatch_client_callout + 16\n\t10  libdispatch.dylib                   0x00000001856c7624 _dispatch_once_callout + 32\n\t11  InstrumentsPlugIn                   0x00000001030535ac PFTInitializeSharedFrameworks + 160\n\t12  XCTraceCore                         0x0000000101269734 $s11XCTraceCore6RunnerC3runyAC9RunResultOAA7CommandVF + 1132\n\t13  XCTraceCore                         0x0000000101269070 $s11XCTraceCore6RunnerC3run4withAC9RunResultOSaySSG_tF + 704\n\t14  xctrace                             0x0000000100d88f88 xctrace + 3976\n\t15  dyld                                0x0000000180670d7c start + 6652\n)\nlibc++abi: terminating due to uncaught exception of type NSException\n"
+  ],
+  "mca": [
+   72,
+   "xcrun: error: sh -c '/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk -find llvm-mca 2> /dev/null' failed with exit code 17664: (null) (errno=Undefined error: 0)\nxcrun: error: unable to find utility \"llvm-mca\", not a developer tool or in PATH\n"
+  ],
+  "cpu": [
+   0,
+   "      Model Identifier: Mac17,9\n      Chip: Apple M5 Pro\n      Total Number of Cores: 15 (5 Super and 10 Performance)"
+  ],
+  "rust": [
+   0,
+   "rustc 1.92.0 (ded5c06cf 2025-12-08)\nbinary: rustc\ncommit-hash: ded5c06cf21d2b93bffd5d884aa6e96934ee4234\ncommit-date: 2025-12-08\nhost: aarch64-apple-darwin\nrelease: 1.92.0\nLLVM version: 21.1.3\n"
+  ],
+  "lua": [
+   0,
+   "LuaJIT 2.1.1744318430 -- Copyright (C) 2005-2025 Mike Pall. https://luajit.org/\n"
+  ],
+  "uname": "macOS-27.2-arm64-arm-64bit-Mach-O"
+ },
+ "iterations": 32000000,
+ "rows": [
+  {
+   "trial": 0,
+   "test": "indirect",
+   "instructions": 66040086,
+   "cycles": 32803924,
+   "value": 1
+  },
+  {
+   "trial": 0,
+   "test": "fix",
+   "instructions": 66048656,
+   "cycles": 32650152,
+   "value": 544000001
+  },
+  {
+   "trial": 0,
+   "test": "loadchain",
+   "instructions": 34007095,
+   "cycles": 10909124,
+   "value": 1
+  },
+  {
+   "trial": 0,
+   "test": "take",
+   "instructions": 66069185,
+   "cycles": 58870398,
+   "value": 1
+  },
+  {
+   "trial": 0,
+   "test": "rem",
+   "instructions": 66283772,
+   "cycles": 353508610,
+   "value": 1
+  },
+  {
+   "trial": 0,
+   "test": "decode",
+   "instructions": 34041006,
+   "cycles": 32264472,
+   "value": 0
+  },
+  {
+   "trial": 0,
+   "test": "divide",
+   "instructions": 34100949,
+   "cycles": 224173431,
+   "value": 0
+  },
+  {
+   "trial": 0,
+   "test": "forward",
+   "instructions": 98038259,
+   "cycles": 51916208,
+   "value": 32000001
+  },
+  {
+   "trial": 0,
+   "test": "mul",
+   "instructions": 34028034,
+   "cycles": 96084552,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 0,
+   "test": "register",
+   "instructions": 34018002,
+   "cycles": 32019770,
+   "value": 32000001
+  },
+  {
+   "trial": 1,
+   "test": "forward",
+   "instructions": 98052332,
+   "cycles": 52218668,
+   "value": 32000001
+  },
+  {
+   "trial": 1,
+   "test": "decode",
+   "instructions": 34017297,
+   "cycles": 32141449,
+   "value": 0
+  },
+  {
+   "trial": 1,
+   "test": "loadchain",
+   "instructions": 34012481,
+   "cycles": 10943345,
+   "value": 1
+  },
+  {
+   "trial": 1,
+   "test": "rem",
+   "instructions": 66221835,
+   "cycles": 352689121,
+   "value": 1
+  },
+  {
+   "trial": 1,
+   "test": "take",
+   "instructions": 66036429,
+   "cycles": 61004539,
+   "value": 1
+  },
+  {
+   "trial": 1,
+   "test": "register",
+   "instructions": 34027733,
+   "cycles": 32030763,
+   "value": 32000001
+  },
+  {
+   "trial": 1,
+   "test": "divide",
+   "instructions": 34195717,
+   "cycles": 224793268,
+   "value": 0
+  },
+  {
+   "trial": 1,
+   "test": "mul",
+   "instructions": 34107378,
+   "cycles": 96667307,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 1,
+   "test": "fix",
+   "instructions": 66010582,
+   "cycles": 32266238,
+   "value": 544000001
+  },
+  {
+   "trial": 1,
+   "test": "indirect",
+   "instructions": 66038288,
+   "cycles": 32694799,
+   "value": 1
+  },
+  {
+   "trial": 2,
+   "test": "indirect",
+   "instructions": 66007126,
+   "cycles": 32250367,
+   "value": 1
+  },
+  {
+   "trial": 2,
+   "test": "fix",
+   "instructions": 66030240,
+   "cycles": 32215367,
+   "value": 544000001
+  },
+  {
+   "trial": 2,
+   "test": "take",
+   "instructions": 66100218,
+   "cycles": 62780928,
+   "value": 1
+  },
+  {
+   "trial": 2,
+   "test": "forward",
+   "instructions": 98069961,
+   "cycles": 52258980,
+   "value": 32000001
+  },
+  {
+   "trial": 2,
+   "test": "mul",
+   "instructions": 34077552,
+   "cycles": 96624101,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 2,
+   "test": "rem",
+   "instructions": 66250470,
+   "cycles": 353638975,
+   "value": 1
+  },
+  {
+   "trial": 2,
+   "test": "divide",
+   "instructions": 34091237,
+   "cycles": 224497394,
+   "value": 0
+  },
+  {
+   "trial": 2,
+   "test": "register",
+   "instructions": 34007125,
+   "cycles": 32007221,
+   "value": 32000001
+  },
+  {
+   "trial": 2,
+   "test": "loadchain",
+   "instructions": 34007095,
+   "cycles": 10909281,
+   "value": 1
+  },
+  {
+   "trial": 2,
+   "test": "decode",
+   "instructions": 34007112,
+   "cycles": 32008500,
+   "value": 0
+  },
+  {
+   "trial": 3,
+   "test": "divide",
+   "instructions": 34038601,
+   "cycles": 224090619,
+   "value": 0
+  },
+  {
+   "trial": 3,
+   "test": "rem",
+   "instructions": 66257680,
+   "cycles": 353378084,
+   "value": 1
+  },
+  {
+   "trial": 3,
+   "test": "mul",
+   "instructions": 34064523,
+   "cycles": 96379539,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 3,
+   "test": "decode",
+   "instructions": 34012807,
+   "cycles": 32030309,
+   "value": 0
+  },
+  {
+   "trial": 3,
+   "test": "take",
+   "instructions": 66041846,
+   "cycles": 57516182,
+   "value": 1
+  },
+  {
+   "trial": 3,
+   "test": "loadchain",
+   "instructions": 34007095,
+   "cycles": 10908089,
+   "value": 1
+  },
+  {
+   "trial": 3,
+   "test": "register",
+   "instructions": 34010411,
+   "cycles": 32038772,
+   "value": 32000001
+  },
+  {
+   "trial": 3,
+   "test": "indirect",
+   "instructions": 66007114,
+   "cycles": 32495262,
+   "value": 1
+  },
+  {
+   "trial": 3,
+   "test": "forward",
+   "instructions": 100334314,
+   "cycles": 59492852,
+   "value": 32000001
+  },
+  {
+   "trial": 3,
+   "test": "fix",
+   "instructions": 66934818,
+   "cycles": 33306677,
+   "value": 544000001
+  },
+  {
+   "trial": 4,
+   "test": "decode",
+   "instructions": 34398883,
+   "cycles": 32460173,
+   "value": 0
+  },
+  {
+   "trial": 4,
+   "test": "take",
+   "instructions": 66227290,
+   "cycles": 50062049,
+   "value": 1
+  },
+  {
+   "trial": 4,
+   "test": "fix",
+   "instructions": 66213381,
+   "cycles": 32412605,
+   "value": 544000001
+  },
+  {
+   "trial": 4,
+   "test": "indirect",
+   "instructions": 66090331,
+   "cycles": 32623704,
+   "value": 1
+  },
+  {
+   "trial": 4,
+   "test": "divide",
+   "instructions": 35127232,
+   "cycles": 225590224,
+   "value": 0
+  },
+  {
+   "trial": 4,
+   "test": "rem",
+   "instructions": 67220577,
+   "cycles": 353900375,
+   "value": 1
+  },
+  {
+   "trial": 4,
+   "test": "register",
+   "instructions": 34497087,
+   "cycles": 32554567,
+   "value": 32000001
+  },
+  {
+   "trial": 4,
+   "test": "mul",
+   "instructions": 34841649,
+   "cycles": 97260103,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 4,
+   "test": "forward",
+   "instructions": 98275971,
+   "cycles": 52316802,
+   "value": 32000001
+  },
+  {
+   "trial": 4,
+   "test": "loadchain",
+   "instructions": 34109114,
+   "cycles": 11238581,
+   "value": 1
+  },
+  {
+   "trial": 5,
+   "test": "indirect",
+   "instructions": 66144286,
+   "cycles": 33041439,
+   "value": 1
+  },
+  {
+   "trial": 5,
+   "test": "fix",
+   "instructions": 66389469,
+   "cycles": 32964061,
+   "value": 544000001
+  },
+  {
+   "trial": 5,
+   "test": "forward",
+   "instructions": 98364407,
+   "cycles": 52492714,
+   "value": 32000001
+  },
+  {
+   "trial": 5,
+   "test": "loadchain",
+   "instructions": 34093370,
+   "cycles": 11104854,
+   "value": 1
+  },
+  {
+   "trial": 5,
+   "test": "take",
+   "instructions": 66189707,
+   "cycles": 53346783,
+   "value": 1
+  },
+  {
+   "trial": 5,
+   "test": "register",
+   "instructions": 34139501,
+   "cycles": 32150619,
+   "value": 32000001
+  },
+  {
+   "trial": 5,
+   "test": "divide",
+   "instructions": 34774290,
+   "cycles": 225064578,
+   "value": 0
+  },
+  {
+   "trial": 5,
+   "test": "mul",
+   "instructions": 34063854,
+   "cycles": 96352974,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 5,
+   "test": "rem",
+   "instructions": 66538867,
+   "cycles": 353736700,
+   "value": 1
+  },
+  {
+   "trial": 5,
+   "test": "decode",
+   "instructions": 34143518,
+   "cycles": 32256802,
+   "value": 0
+  },
+  {
+   "trial": 6,
+   "test": "decode",
+   "instructions": 34054980,
+   "cycles": 32135618,
+   "value": 0
+  },
+  {
+   "trial": 6,
+   "test": "rem",
+   "instructions": 66312181,
+   "cycles": 353464075,
+   "value": 1
+  },
+  {
+   "trial": 6,
+   "test": "loadchain",
+   "instructions": 34118527,
+   "cycles": 11293054,
+   "value": 1
+  },
+  {
+   "trial": 6,
+   "test": "indirect",
+   "instructions": 66170168,
+   "cycles": 33547215,
+   "value": 1
+  },
+  {
+   "trial": 6,
+   "test": "fix",
+   "instructions": 66007127,
+   "cycles": 32225506,
+   "value": 544000001
+  },
+  {
+   "trial": 6,
+   "test": "divide",
+   "instructions": 34415216,
+   "cycles": 224966383,
+   "value": 0
+  },
+  {
+   "trial": 6,
+   "test": "register",
+   "instructions": 34200785,
+   "cycles": 32302475,
+   "value": 32000001
+  },
+  {
+   "trial": 6,
+   "test": "mul",
+   "instructions": 34173369,
+   "cycles": 96771522,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 6,
+   "test": "take",
+   "instructions": 66076367,
+   "cycles": 62487073,
+   "value": 1
+  },
+  {
+   "trial": 6,
+   "test": "forward",
+   "instructions": 98049657,
+   "cycles": 52062671,
+   "value": 32000001
+  },
+  {
+   "trial": 7,
+   "test": "loadchain",
+   "instructions": 34012475,
+   "cycles": 10946364,
+   "value": 1
+  },
+  {
+   "trial": 7,
+   "test": "mul",
+   "instructions": 34061584,
+   "cycles": 96351781,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 7,
+   "test": "fix",
+   "instructions": 66007153,
+   "cycles": 32066684,
+   "value": 544000001
+  },
+  {
+   "trial": 7,
+   "test": "divide",
+   "instructions": 34970876,
+   "cycles": 225390977,
+   "value": 0
+  },
+  {
+   "trial": 7,
+   "test": "forward",
+   "instructions": 98615445,
+   "cycles": 56612030,
+   "value": 32000001
+  },
+  {
+   "trial": 7,
+   "test": "take",
+   "instructions": 66879929,
+   "cycles": 48181630,
+   "value": 1
+  },
+  {
+   "trial": 7,
+   "test": "decode",
+   "instructions": 34927464,
+   "cycles": 33083989,
+   "value": 0
+  },
+  {
+   "trial": 7,
+   "test": "indirect",
+   "instructions": 67402755,
+   "cycles": 34389866,
+   "value": 1
+  },
+  {
+   "trial": 7,
+   "test": "register",
+   "instructions": 34566646,
+   "cycles": 32785405,
+   "value": 32000001
+  },
+  {
+   "trial": 7,
+   "test": "rem",
+   "instructions": 67496840,
+   "cycles": 355118213,
+   "value": 1
+  },
+  {
+   "trial": 8,
+   "test": "loadchain",
+   "instructions": 34035357,
+   "cycles": 11036364,
+   "value": 1
+  },
+  {
+   "trial": 8,
+   "test": "mul",
+   "instructions": 34665633,
+   "cycles": 97121738,
+   "value": 18446744066090631169
+  },
+  {
+   "trial": 8,
+   "test": "decode",
+   "instructions": 34094437,
+   "cycles": 32128439,
+   "value": 0
+  },
+  {
+   "trial": 8,
+   "test": "take",
+   "instructions": 66194675,
+   "cycles": 60460237,
+   "value": 1
+  },
+  {
+   "trial": 8,
+   "test": "rem",
+   "instructions": 66883949,
+   "cycles": 353723350,
+   "value": 1
+  },
+  {
+   "trial": 8,
+   "test": "register",
+   "instructions": 34042828,
+   "cycles": 32063968,
+   "value": 32000001
+  },
+  {
+   "trial": 8,
+   "test": "fix",
+   "instructions": 66007091,
+   "cycles": 32249912,
+   "value": 544000001
+  },
+  {
+   "trial": 8,
+   "test": "forward",
+   "instructions": 98028195,
+   "cycles": 51880627,
+   "value": 32000001
+  },
+  {
+   "trial": 8,
+   "test": "indirect",
+   "instructions": 66129263,
+   "cycles": 33141287,
+   "value": 1
+  },
+  {
+   "trial": 8,
+   "test": "divide",
+   "instructions": 34510736,
+   "cycles": 225476511,
+   "value": 0
+  }
+ ]
+}

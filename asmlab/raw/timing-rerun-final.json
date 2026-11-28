@@ -1,0 +1,4542 @@
+{
+ "count": 2040,
+ "seed": 281126,
+ "rows": [
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 8891375,
+   "total": 48317,
+   "instructions": 285459432,
+   "cycles": 38023497
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "lua",
+   "ns": 8785000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6809917,
+   "total": 48317,
+   "instructions": 146680932,
+   "cycles": 29177223
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 13020000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7146500,
+   "total": 935210,
+   "instructions": 162492940,
+   "cycles": 30605406
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7539167,
+   "total": 935210,
+   "instructions": 162492965,
+   "cycles": 31164160
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7494500,
+   "total": 48317,
+   "instructions": 171226200,
+   "cycles": 30968748
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17957458,
+   "total": 913277,
+   "instructions": 232100588,
+   "cycles": 75290087
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11346750,
+   "total": 111989,
+   "instructions": 230385169,
+   "cycles": 48152504
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7667250,
+   "total": 48317,
+   "instructions": 211065116,
+   "cycles": 32189236
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10118000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4116625,
+   "total": 111989,
+   "instructions": 108927057,
+   "cycles": 17622992
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 12578583,
+   "total": 913277,
+   "instructions": 395723907,
+   "cycles": 53846522
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6877709,
+   "total": 48317,
+   "instructions": 146819620,
+   "cycles": 29455830
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6699750,
+   "total": 48317,
+   "instructions": 146680895,
+   "cycles": 28689607
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 7958459,
+   "total": 48317,
+   "instructions": 171087455,
+   "cycles": 34091804
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 7858209,
+   "total": 48317,
+   "instructions": 210946190,
+   "cycles": 33656125
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9808916,
+   "total": 111989,
+   "instructions": 229991508,
+   "cycles": 41976802
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7637666,
+   "total": 111989,
+   "instructions": 140395363,
+   "cycles": 32705108
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6905417,
+   "total": 48317,
+   "instructions": 146829576,
+   "cycles": 29580299
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7937167,
+   "total": 48317,
+   "instructions": 210919804,
+   "cycles": 33467955
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 7402042,
+   "total": 48317,
+   "instructions": 151633378,
+   "cycles": 30412340
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7303250,
+   "total": 48317,
+   "instructions": 171226212,
+   "cycles": 30387616
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 7579958,
+   "total": 48317,
+   "instructions": 171226175,
+   "cycles": 31476060
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 7145292,
+   "total": 48317,
+   "instructions": 151381105,
+   "cycles": 30081769
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8986209,
+   "total": 913277,
+   "instructions": 105858152,
+   "cycles": 37587413
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7360459,
+   "total": 935210,
+   "instructions": 162631660,
+   "cycles": 30593896
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9405541,
+   "total": 48317,
+   "instructions": 211091537,
+   "cycles": 39162024
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "looped",
+   "ns": 3985333,
+   "total": 111989,
+   "instructions": 105932439,
+   "cycles": 17070725
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10126000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 7139708,
+   "total": 48317,
+   "instructions": 146575169,
+   "cycles": 29626114
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 10041000,
+   "total": 913277,
+   "instructions": 99495368,
+   "cycles": 41952067
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7029041,
+   "total": 935210,
+   "instructions": 162354245,
+   "cycles": 29757106
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9895000,
+   "total": 913277,
+   "instructions": 132083874,
+   "cycles": 41074455
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7577166,
+   "total": 48317,
+   "instructions": 171374793,
+   "cycles": 31767942
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11598959,
+   "total": 48317,
+   "instructions": 384464879,
+   "cycles": 48302921
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7106833,
+   "total": 935210,
+   "instructions": 162354245,
+   "cycles": 29827127
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "vm",
+   "ns": 7984208,
+   "total": 935210,
+   "instructions": 175131122,
+   "cycles": 33437305
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11673625,
+   "total": 48317,
+   "instructions": 336350599,
+   "cycles": 47935784
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7181250,
+   "total": 48317,
+   "instructions": 151381105,
+   "cycles": 29882622
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 7135667,
+   "total": 48317,
+   "instructions": 146705243,
+   "cycles": 29143086
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7340625,
+   "total": 48317,
+   "instructions": 151519800,
+   "cycles": 30130403
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8566375,
+   "total": 111989,
+   "instructions": 230489791,
+   "cycles": 34896605
+  },
+  {
+   "trial": 0,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7690583,
+   "total": 48317,
+   "instructions": 217273437,
+   "cycles": 30686854
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "lua",
+   "ns": 10403000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18514833,
+   "total": 913277,
+   "instructions": 254318790,
+   "cycles": 75795693
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 18236625,
+   "total": 913277,
+   "instructions": 253919540,
+   "cycles": 75279129
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7157167,
+   "total": 48317,
+   "instructions": 151381080,
+   "cycles": 30264589
+  },
+  {
+   "trial": 0,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7123625,
+   "total": 48317,
+   "instructions": 151519837,
+   "cycles": 30285588
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7299334,
+   "total": 48317,
+   "instructions": 210778895,
+   "cycles": 31115931
+  },
+  {
+   "trial": 0,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7220042,
+   "total": 935210,
+   "instructions": 162492965,
+   "cycles": 30524539
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 15835000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "array",
+   "mode": "selected",
+   "ns": 11770417,
+   "total": 111989,
+   "instructions": 230384842,
+   "cycles": 50237573
+  },
+  {
+   "trial": 0,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7636916,
+   "total": 48317,
+   "instructions": 171226237,
+   "cycles": 32710467
+  },
+  {
+   "trial": 0,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 17709000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 0,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7355584,
+   "total": 48317,
+   "instructions": 210778562,
+   "cycles": 31018936
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 8203417,
+   "total": 48317,
+   "instructions": 170948735,
+   "cycles": 35115072
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7350667,
+   "total": 48317,
+   "instructions": 171226232,
+   "cycles": 31483475
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 17266000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "lua",
+   "ns": 8815000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 8849917,
+   "total": 48317,
+   "instructions": 211069531,
+   "cycles": 36372219
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7386042,
+   "total": 48317,
+   "instructions": 151381117,
+   "cycles": 30591419
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6957250,
+   "total": 48317,
+   "instructions": 146542242,
+   "cycles": 28903506
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 17650292,
+   "total": 913277,
+   "instructions": 254034868,
+   "cycles": 75257142
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10342000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "selected",
+   "ns": 11289250,
+   "total": 111989,
+   "instructions": 230102477,
+   "cycles": 47918818
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11283500,
+   "total": 48317,
+   "instructions": 384535223,
+   "cycles": 47186981
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9746833,
+   "total": 913277,
+   "instructions": 99468944,
+   "cycles": 41741133
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7580500,
+   "total": 48317,
+   "instructions": 217564033,
+   "cycles": 31966645
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10295000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7099083,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 30025822
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 6946792,
+   "total": 48317,
+   "instructions": 151381097,
+   "cycles": 29758289
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 10735208,
+   "total": 111989,
+   "instructions": 230256051,
+   "cycles": 45987370
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "looped",
+   "ns": 3991958,
+   "total": 111989,
+   "instructions": 105514245,
+   "cycles": 17104697
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9528000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8601375,
+   "total": 913277,
+   "instructions": 105715676,
+   "cycles": 36826636
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "vm",
+   "ns": 7826958,
+   "total": 935210,
+   "instructions": 175131128,
+   "cycles": 33525053
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 13770708,
+   "total": 48317,
+   "instructions": 336663123,
+   "cycles": 58870123
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9023834,
+   "total": 48317,
+   "instructions": 285441628,
+   "cycles": 38362259
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6789791,
+   "total": 48317,
+   "instructions": 146542212,
+   "cycles": 29085416
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17648708,
+   "total": 913277,
+   "instructions": 232398929,
+   "cycles": 75230567
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 13346791,
+   "total": 913277,
+   "instructions": 395750995,
+   "cycles": 57065427
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 17636291,
+   "total": 913277,
+   "instructions": 254046127,
+   "cycles": 75521781
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7068542,
+   "total": 935210,
+   "instructions": 162492940,
+   "cycles": 30285079
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 6943250,
+   "total": 48317,
+   "instructions": 151381092,
+   "cycles": 29744328
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7695000,
+   "total": 48317,
+   "instructions": 170810042,
+   "cycles": 32964885
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 6786375,
+   "total": 48317,
+   "instructions": 146542212,
+   "cycles": 29060477
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7315166,
+   "total": 48317,
+   "instructions": 211055160,
+   "cycles": 31335731
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7367625,
+   "total": 48317,
+   "instructions": 211055197,
+   "cycles": 31558569
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7063750,
+   "total": 935210,
+   "instructions": 162354245,
+   "cycles": 30261654
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7110375,
+   "total": 48317,
+   "instructions": 171226200,
+   "cycles": 30458236
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4138334,
+   "total": 111989,
+   "instructions": 109065927,
+   "cycles": 17559779
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7217917,
+   "total": 935210,
+   "instructions": 162493002,
+   "cycles": 29615014
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7224291,
+   "total": 935210,
+   "instructions": 162354245,
+   "cycles": 30096722
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7560292,
+   "total": 48317,
+   "instructions": 210916477,
+   "cycles": 31678889
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9678583,
+   "total": 913277,
+   "instructions": 131946235,
+   "cycles": 41046101
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12015000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7186208,
+   "total": 48317,
+   "instructions": 210916472,
+   "cycles": 30738409
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7100291,
+   "total": 935210,
+   "instructions": 162492997,
+   "cycles": 30420894
+  },
+  {
+   "trial": 1,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 16849000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9095291,
+   "total": 111989,
+   "instructions": 230107146,
+   "cycles": 38216990
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8192583,
+   "total": 111989,
+   "instructions": 230777004,
+   "cycles": 34245403
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 9450834,
+   "total": 48317,
+   "instructions": 170955053,
+   "cycles": 40490636
+  },
+  {
+   "trial": 1,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7180458,
+   "total": 111989,
+   "instructions": 140523032,
+   "cycles": 30759097
+  },
+  {
+   "trial": 1,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7129791,
+   "total": 48317,
+   "instructions": 171087521,
+   "cycles": 30543896
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6860917,
+   "total": 48317,
+   "instructions": 146819657,
+   "cycles": 29389603
+  },
+  {
+   "trial": 1,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9373750,
+   "total": 48317,
+   "instructions": 211061653,
+   "cycles": 40145042
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6932583,
+   "total": 48317,
+   "instructions": 146819645,
+   "cycles": 29495400
+  },
+  {
+   "trial": 1,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6992375,
+   "total": 48317,
+   "instructions": 146542200,
+   "cycles": 29026304
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 7504292,
+   "total": 48317,
+   "instructions": 151519874,
+   "cycles": 31167846
+  },
+  {
+   "trial": 1,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7505250,
+   "total": 935210,
+   "instructions": 162523378,
+   "cycles": 30443577
+  },
+  {
+   "trial": 1,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7142209,
+   "total": 48317,
+   "instructions": 151409183,
+   "cycles": 30054251
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9472958,
+   "total": 111989,
+   "instructions": 230400080,
+   "cycles": 39256653
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7662708,
+   "total": 48317,
+   "instructions": 171152561,
+   "cycles": 31769162
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7297042,
+   "total": 48317,
+   "instructions": 171257944,
+   "cycles": 31141479
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7128083,
+   "total": 935210,
+   "instructions": 162512548,
+   "cycles": 30377863
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6772792,
+   "total": 48317,
+   "instructions": 146680900,
+   "cycles": 28997850
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9544458,
+   "total": 48317,
+   "instructions": 210922696,
+   "cycles": 39958176
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 6929417,
+   "total": 48317,
+   "instructions": 151381117,
+   "cycles": 29031517
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 8012041,
+   "total": 48317,
+   "instructions": 211055195,
+   "cycles": 33672688
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "selected",
+   "ns": 12335333,
+   "total": 111989,
+   "instructions": 230145903,
+   "cycles": 51488597
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 6729709,
+   "total": 48317,
+   "instructions": 151539863,
+   "cycles": 28448702
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 8373084,
+   "total": 48317,
+   "instructions": 217291009,
+   "cycles": 34831112
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6868041,
+   "total": 48317,
+   "instructions": 146819657,
+   "cycles": 28638973
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "lua",
+   "ns": 10129000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7265042,
+   "total": 48317,
+   "instructions": 210925503,
+   "cycles": 30477527
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 7190041,
+   "total": 48317,
+   "instructions": 171087510,
+   "cycles": 30793262
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7339417,
+   "total": 935210,
+   "instructions": 162634265,
+   "cycles": 31004953
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6833084,
+   "total": 48317,
+   "instructions": 146681007,
+   "cycles": 28938014
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 13774542,
+   "total": 913277,
+   "instructions": 395732047,
+   "cycles": 56347287
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7165333,
+   "total": 48317,
+   "instructions": 210916420,
+   "cycles": 30200624
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8864875,
+   "total": 913277,
+   "instructions": 105577183,
+   "cycles": 37975678
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 15837000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6804875,
+   "total": 48317,
+   "instructions": 146558703,
+   "cycles": 29136792
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10035000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 7012125,
+   "total": 48317,
+   "instructions": 146852954,
+   "cycles": 29344341
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7462833,
+   "total": 48317,
+   "instructions": 171437836,
+   "cycles": 30632702
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9961209,
+   "total": 913277,
+   "instructions": 132162486,
+   "cycles": 42104308
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7071375,
+   "total": 48317,
+   "instructions": 151381117,
+   "cycles": 30259439
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7312791,
+   "total": 935210,
+   "instructions": 162492965,
+   "cycles": 30326877
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7432833,
+   "total": 935210,
+   "instructions": 162518546,
+   "cycles": 30801182
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7567083,
+   "total": 111989,
+   "instructions": 140263093,
+   "cycles": 31703753
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7036541,
+   "total": 48317,
+   "instructions": 151394463,
+   "cycles": 29541005
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 8165417,
+   "total": 48317,
+   "instructions": 210938328,
+   "cycles": 33932407
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11592417,
+   "total": 48317,
+   "instructions": 336515640,
+   "cycles": 47014185
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 18639000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12358000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 11177417,
+   "total": 48317,
+   "instructions": 285339959,
+   "cycles": 47870002
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 17527625,
+   "total": 913277,
+   "instructions": 254034608,
+   "cycles": 75072433
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 6995375,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 29955854
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11570791,
+   "total": 111989,
+   "instructions": 230246071,
+   "cycles": 48580540
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 7294541,
+   "total": 48317,
+   "instructions": 171087487,
+   "cycles": 30500012
+  },
+  {
+   "trial": 2,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7281208,
+   "total": 48317,
+   "instructions": 171087492,
+   "cycles": 30486963
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "lua",
+   "ns": 8542000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7224458,
+   "total": 48317,
+   "instructions": 210777700,
+   "cycles": 30625677
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10037000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17649666,
+   "total": 913277,
+   "instructions": 232281943,
+   "cycles": 75591744
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "looped",
+   "ns": 3970250,
+   "total": 111989,
+   "instructions": 105510964,
+   "cycles": 17008440
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8287208,
+   "total": 111989,
+   "instructions": 230493362,
+   "cycles": 35269287
+  },
+  {
+   "trial": 2,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 12481709,
+   "total": 48317,
+   "instructions": 384542250,
+   "cycles": 51833988
+  },
+  {
+   "trial": 2,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6730125,
+   "total": 48317,
+   "instructions": 146819620,
+   "cycles": 28815531
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 17604042,
+   "total": 913277,
+   "instructions": 254175125,
+   "cycles": 75405055
+  },
+  {
+   "trial": 2,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9721041,
+   "total": 913277,
+   "instructions": 99447145,
+   "cycles": 41639008
+  },
+  {
+   "trial": 2,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 6744416,
+   "total": 48317,
+   "instructions": 151390929,
+   "cycles": 28812702
+  },
+  {
+   "trial": 2,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4111083,
+   "total": 111989,
+   "instructions": 109057469,
+   "cycles": 17600033
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "looped",
+   "ns": 6929667,
+   "total": 935210,
+   "instructions": 162492977,
+   "cycles": 29684539
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 6980958,
+   "total": 935210,
+   "instructions": 162631660,
+   "cycles": 29906004
+  },
+  {
+   "trial": 2,
+   "case": "math",
+   "mode": "vm",
+   "ns": 7865459,
+   "total": 935210,
+   "instructions": 174984988,
+   "cycles": 33686555
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 10035125,
+   "total": 913277,
+   "instructions": 99719205,
+   "cycles": 41993700
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6992625,
+   "total": 48317,
+   "instructions": 146542175,
+   "cycles": 29469568
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7648125,
+   "total": 48317,
+   "instructions": 171087455,
+   "cycles": 32269143
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7132375,
+   "total": 935210,
+   "instructions": 162492940,
+   "cycles": 30169329
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7464333,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 30705786
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7250083,
+   "total": 48317,
+   "instructions": 171226175,
+   "cycles": 30520411
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7449375,
+   "total": 48317,
+   "instructions": 171226175,
+   "cycles": 31472174
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9655459,
+   "total": 913277,
+   "instructions": 131938611,
+   "cycles": 41286854
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17817167,
+   "total": 913277,
+   "instructions": 232240780,
+   "cycles": 74904234
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 7196583,
+   "total": 48317,
+   "instructions": 146927571,
+   "cycles": 29490585
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9619667,
+   "total": 48317,
+   "instructions": 211061444,
+   "cycles": 39477772
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7214667,
+   "total": 935210,
+   "instructions": 162492945,
+   "cycles": 30494573
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7408791,
+   "total": 48317,
+   "instructions": 210777737,
+   "cycles": 30763321
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 9325708,
+   "total": 48317,
+   "instructions": 171101854,
+   "cycles": 38968946
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7989125,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 33101088
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4082875,
+   "total": 111989,
+   "instructions": 105932777,
+   "cycles": 17208446
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 7504917,
+   "total": 48317,
+   "instructions": 171226175,
+   "cycles": 31565168
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11325375,
+   "total": 48317,
+   "instructions": 384388986,
+   "cycles": 47094728
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 7155083,
+   "total": 48317,
+   "instructions": 146683854,
+   "cycles": 29776270
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7415042,
+   "total": 111989,
+   "instructions": 140384130,
+   "cycles": 31021595
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "lua",
+   "ns": 9155000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 13511500,
+   "total": 913277,
+   "instructions": 395578551,
+   "cycles": 55969594
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7669875,
+   "total": 48317,
+   "instructions": 217312453,
+   "cycles": 30783801
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6895917,
+   "total": 48317,
+   "instructions": 146704670,
+   "cycles": 29134177
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "selected",
+   "ns": 12097708,
+   "total": 111989,
+   "instructions": 230113633,
+   "cycles": 51698364
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9815000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 9917000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7582750,
+   "total": 48317,
+   "instructions": 170968784,
+   "cycles": 31427974
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "vm",
+   "ns": 8518958,
+   "total": 935210,
+   "instructions": 175240394,
+   "cycles": 34345477
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4270041,
+   "total": 111989,
+   "instructions": 108823524,
+   "cycles": 17835169
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8303208,
+   "total": 111989,
+   "instructions": 230401812,
+   "cycles": 35187956
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 7823167,
+   "total": 48317,
+   "instructions": 211000659,
+   "cycles": 31759456
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9190750,
+   "total": 111989,
+   "instructions": 229997120,
+   "cycles": 38631645
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7244791,
+   "total": 935210,
+   "instructions": 162631977,
+   "cycles": 30292547
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 6866791,
+   "total": 48317,
+   "instructions": 151284120,
+   "cycles": 29133743
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7373875,
+   "total": 48317,
+   "instructions": 211117910,
+   "cycles": 31338235
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8832250,
+   "total": 913277,
+   "instructions": 105919823,
+   "cycles": 37421500
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 9355000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 17758833,
+   "total": 913277,
+   "instructions": 254404592,
+   "cycles": 75559673
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7286125,
+   "total": 48317,
+   "instructions": 210862803,
+   "cycles": 30817174
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7008666,
+   "total": 48317,
+   "instructions": 151279925,
+   "cycles": 29880074
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 11692000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 6961167,
+   "total": 48317,
+   "instructions": 151539998,
+   "cycles": 28966577
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6913291,
+   "total": 48317,
+   "instructions": 146562755,
+   "cycles": 29312447
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 15342000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7259417,
+   "total": 935210,
+   "instructions": 162493008,
+   "cycles": 30092693
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7312417,
+   "total": 935210,
+   "instructions": 162505460,
+   "cycles": 30375789
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 18360792,
+   "total": 913277,
+   "instructions": 254217839,
+   "cycles": 76162706
+  },
+  {
+   "trial": 3,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11276417,
+   "total": 48317,
+   "instructions": 337001852,
+   "cycles": 45459641
+  },
+  {
+   "trial": 3,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 12856125,
+   "total": 111989,
+   "instructions": 231117384,
+   "cycles": 52666506
+  },
+  {
+   "trial": 3,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 8080916,
+   "total": 48317,
+   "instructions": 211681992,
+   "cycles": 33080239
+  },
+  {
+   "trial": 3,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7391750,
+   "total": 935210,
+   "instructions": 162785369,
+   "cycles": 30592248
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9452959,
+   "total": 48317,
+   "instructions": 285872607,
+   "cycles": 39388148
+  },
+  {
+   "trial": 3,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 7367916,
+   "total": 48317,
+   "instructions": 151573000,
+   "cycles": 30494169
+  },
+  {
+   "trial": 3,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 17545000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 3,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 7132250,
+   "total": 48317,
+   "instructions": 146909647,
+   "cycles": 29822209
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "selected",
+   "ns": 12537334,
+   "total": 111989,
+   "instructions": 230664051,
+   "cycles": 52090627
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7277083,
+   "total": 935210,
+   "instructions": 162579153,
+   "cycles": 30714563
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 18017000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12164000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 18014750,
+   "total": 913277,
+   "instructions": 232554885,
+   "cycles": 75302950
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 10282625,
+   "total": 913277,
+   "instructions": 99465154,
+   "cycles": 41810517
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7185792,
+   "total": 48317,
+   "instructions": 171087480,
+   "cycles": 30054815
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7025583,
+   "total": 48317,
+   "instructions": 151381142,
+   "cycles": 29402508
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4154375,
+   "total": 111989,
+   "instructions": 108918522,
+   "cycles": 17559628
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7231834,
+   "total": 111989,
+   "instructions": 140097907,
+   "cycles": 29913940
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7376166,
+   "total": 48317,
+   "instructions": 210916507,
+   "cycles": 30582818
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7356791,
+   "total": 48317,
+   "instructions": 210639030,
+   "cycles": 30504365
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7210166,
+   "total": 935210,
+   "instructions": 162631747,
+   "cycles": 30546105
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7723833,
+   "total": 48317,
+   "instructions": 210951137,
+   "cycles": 32695026
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7195666,
+   "total": 935210,
+   "instructions": 162645906,
+   "cycles": 30101443
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6966166,
+   "total": 48317,
+   "instructions": 146829601,
+   "cycles": 29097427
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7577875,
+   "total": 48317,
+   "instructions": 171248670,
+   "cycles": 32971988
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7146500,
+   "total": 48317,
+   "instructions": 151390870,
+   "cycles": 30844302
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 16069000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11429625,
+   "total": 111989,
+   "instructions": 230152347,
+   "cycles": 47449683
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 10206333,
+   "total": 48317,
+   "instructions": 285310830,
+   "cycles": 41472830
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 8106125,
+   "total": 48317,
+   "instructions": 171230448,
+   "cycles": 33027463
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11402500,
+   "total": 48317,
+   "instructions": 336224984,
+   "cycles": 45295733
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 8030500,
+   "total": 48317,
+   "instructions": 217300372,
+   "cycles": 32623268
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7722625,
+   "total": 48317,
+   "instructions": 171232796,
+   "cycles": 32096193
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9779250,
+   "total": 111989,
+   "instructions": 230286563,
+   "cycles": 38680872
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "vm",
+   "ns": 8354000,
+   "total": 935210,
+   "instructions": 174746427,
+   "cycles": 34135591
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7191708,
+   "total": 935210,
+   "instructions": 162661838,
+   "cycles": 30101054
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7044083,
+   "total": 48317,
+   "instructions": 151411107,
+   "cycles": 29472259
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6890125,
+   "total": 48317,
+   "instructions": 146849415,
+   "cycles": 28948359
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 9838500,
+   "total": 48317,
+   "instructions": 171255096,
+   "cycles": 41679519
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7047333,
+   "total": 48317,
+   "instructions": 151253649,
+   "cycles": 29584226
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 19691375,
+   "total": 913277,
+   "instructions": 254364705,
+   "cycles": 77949836
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 7229708,
+   "total": 48317,
+   "instructions": 151425146,
+   "cycles": 30028870
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 7094500,
+   "total": 48317,
+   "instructions": 146830732,
+   "cycles": 29106190
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 7059792,
+   "total": 48317,
+   "instructions": 146542242,
+   "cycles": 28583089
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 9194625,
+   "total": 913277,
+   "instructions": 105880795,
+   "cycles": 38089207
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7241708,
+   "total": 935210,
+   "instructions": 162493011,
+   "cycles": 30143721
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 7144209,
+   "total": 48317,
+   "instructions": 146819682,
+   "cycles": 29543551
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8894459,
+   "total": 111989,
+   "instructions": 230746809,
+   "cycles": 36006043
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10189000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 13012750,
+   "total": 913277,
+   "instructions": 395577890,
+   "cycles": 53507180
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 10051208,
+   "total": 913277,
+   "instructions": 132084058,
+   "cycles": 41150578
+  },
+  {
+   "trial": 4,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 8329000,
+   "total": 48317,
+   "instructions": 151242385,
+   "cycles": 34186170
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11977500,
+   "total": 48317,
+   "instructions": 384792734,
+   "cycles": 48035680
+  },
+  {
+   "trial": 4,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7811042,
+   "total": 48317,
+   "instructions": 171236935,
+   "cycles": 32016319
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7520792,
+   "total": 48317,
+   "instructions": 211055160,
+   "cycles": 30859871
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10606000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9695000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4563584,
+   "total": 111989,
+   "instructions": 105686193,
+   "cycles": 18802723
+  },
+  {
+   "trial": 4,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18278000,
+   "total": 913277,
+   "instructions": 254553184,
+   "cycles": 75973656
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "lua",
+   "ns": 9202000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 8467042,
+   "total": 48317,
+   "instructions": 211017777,
+   "cycles": 34075717
+  },
+  {
+   "trial": 4,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9527208,
+   "total": 48317,
+   "instructions": 211176517,
+   "cycles": 39305621
+  },
+  {
+   "trial": 4,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7234959,
+   "total": 935210,
+   "instructions": 162597235,
+   "cycles": 30222410
+  },
+  {
+   "trial": 4,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6943208,
+   "total": 48317,
+   "instructions": 146906778,
+   "cycles": 29007667
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 18901500,
+   "total": 913277,
+   "instructions": 232653064,
+   "cycles": 77740326
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18705917,
+   "total": 913277,
+   "instructions": 253972896,
+   "cycles": 75741822
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7689917,
+   "total": 935210,
+   "instructions": 162651734,
+   "cycles": 30993808
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 7100458,
+   "total": 48317,
+   "instructions": 146561989,
+   "cycles": 29062555
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7410875,
+   "total": 48317,
+   "instructions": 151405251,
+   "cycles": 29798350
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 8321500,
+   "total": 48317,
+   "instructions": 171248258,
+   "cycles": 34813144
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 9202458,
+   "total": 913277,
+   "instructions": 106000064,
+   "cycles": 38764891
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 8023875,
+   "total": 48317,
+   "instructions": 210925354,
+   "cycles": 33101718
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7975042,
+   "total": 48317,
+   "instructions": 217273499,
+   "cycles": 33067501
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7713125,
+   "total": 48317,
+   "instructions": 171227062,
+   "cycles": 31719320
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7685375,
+   "total": 48317,
+   "instructions": 171226200,
+   "cycles": 31339354
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7394458,
+   "total": 48317,
+   "instructions": 210916445,
+   "cycles": 30297503
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7535792,
+   "total": 48317,
+   "instructions": 210777762,
+   "cycles": 30614495
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 14462542,
+   "total": 913277,
+   "instructions": 395292524,
+   "cycles": 57996721
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7564625,
+   "total": 111989,
+   "instructions": 140384240,
+   "cycles": 31103355
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9877459,
+   "total": 913277,
+   "instructions": 131803705,
+   "cycles": 41197362
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 11265000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11811500,
+   "total": 48317,
+   "instructions": 384569195,
+   "cycles": 50002487
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7199125,
+   "total": 48317,
+   "instructions": 151381080,
+   "cycles": 29869715
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10617000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 6876083,
+   "total": 48317,
+   "instructions": 146542237,
+   "cycles": 28582590
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7209458,
+   "total": 935210,
+   "instructions": 162500418,
+   "cycles": 29875255
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 7337292,
+   "total": 48317,
+   "instructions": 151381115,
+   "cycles": 30494055
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10398000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 7062792,
+   "total": 48317,
+   "instructions": 146542200,
+   "cycles": 28989407
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 16938000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7360667,
+   "total": 935210,
+   "instructions": 162499972,
+   "cycles": 30171516
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9942625,
+   "total": 913277,
+   "instructions": 99737644,
+   "cycles": 42120125
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11522167,
+   "total": 48317,
+   "instructions": 336497861,
+   "cycles": 46939132
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9326000,
+   "total": 48317,
+   "instructions": 211061447,
+   "cycles": 38200232
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7457416,
+   "total": 48317,
+   "instructions": 170973028,
+   "cycles": 31107738
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "vm",
+   "ns": 8122250,
+   "total": 935210,
+   "instructions": 175133925,
+   "cycles": 33956722
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7418792,
+   "total": 935210,
+   "instructions": 162508916,
+   "cycles": 31427959
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 7067959,
+   "total": 48317,
+   "instructions": 146819695,
+   "cycles": 29386148
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "lua",
+   "ns": 10130000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11683750,
+   "total": 111989,
+   "instructions": 230397217,
+   "cycles": 47630562
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 7015916,
+   "total": 48317,
+   "instructions": 146542200,
+   "cycles": 28796888
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 17646000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 18157292,
+   "total": 913277,
+   "instructions": 254215051,
+   "cycles": 75610873
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7275167,
+   "total": 935210,
+   "instructions": 162492965,
+   "cycles": 30143027
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 6939375,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 29095178
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7128583,
+   "total": 48317,
+   "instructions": 151381147,
+   "cycles": 29661494
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7172459,
+   "total": 935210,
+   "instructions": 162354332,
+   "cycles": 29508473
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8377083,
+   "total": 111989,
+   "instructions": 230636367,
+   "cycles": 34660695
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9195167,
+   "total": 111989,
+   "instructions": 230246407,
+   "cycles": 38157086
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 7944291,
+   "total": 48317,
+   "instructions": 171364920,
+   "cycles": 32606954
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9563084,
+   "total": 48317,
+   "instructions": 285323859,
+   "cycles": 39586332
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7625625,
+   "total": 48317,
+   "instructions": 210916470,
+   "cycles": 31610509
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4477459,
+   "total": 111989,
+   "instructions": 108897989,
+   "cycles": 18213328
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4209834,
+   "total": 111989,
+   "instructions": 105813069,
+   "cycles": 17312876
+  },
+  {
+   "trial": 5,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7459833,
+   "total": 48317,
+   "instructions": 171107804,
+   "cycles": 30999449
+  },
+  {
+   "trial": 5,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 6938000,
+   "total": 48317,
+   "instructions": 151381105,
+   "cycles": 28477193
+  },
+  {
+   "trial": 5,
+   "case": "math",
+   "mode": "lua",
+   "ns": 9487000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 5,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7459625,
+   "total": 48317,
+   "instructions": 210819473,
+   "cycles": 30520139
+  },
+  {
+   "trial": 5,
+   "case": "array",
+   "mode": "selected",
+   "ns": 12691750,
+   "total": 111989,
+   "instructions": 230251621,
+   "cycles": 51324777
+  },
+  {
+   "trial": 5,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 7085625,
+   "total": 48317,
+   "instructions": 146680925,
+   "cycles": 29083289
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18192375,
+   "total": 913277,
+   "instructions": 254193191,
+   "cycles": 75362670
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 15162000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 8639084,
+   "total": 48317,
+   "instructions": 171232451,
+   "cycles": 35458284
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11793917,
+   "total": 48317,
+   "instructions": 384673907,
+   "cycles": 47666456
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 7299209,
+   "total": 48317,
+   "instructions": 151381080,
+   "cycles": 29914938
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 9834000,
+   "total": 48317,
+   "instructions": 170816331,
+   "cycles": 40382074
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 18740916,
+   "total": 913277,
+   "instructions": 232137436,
+   "cycles": 75691142
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7393792,
+   "total": 48317,
+   "instructions": 217543350,
+   "cycles": 30633076
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 7207292,
+   "total": 48317,
+   "instructions": 151242403,
+   "cycles": 29480513
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 7204709,
+   "total": 48317,
+   "instructions": 146819645,
+   "cycles": 29540458
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7333416,
+   "total": 48317,
+   "instructions": 210777695,
+   "cycles": 30514454
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10018000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9549000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 7050833,
+   "total": 48317,
+   "instructions": 146831742,
+   "cycles": 29304240
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7329458,
+   "total": 935210,
+   "instructions": 162499733,
+   "cycles": 30164003
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6786541,
+   "total": 48317,
+   "instructions": 146545589,
+   "cycles": 29076776
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10151000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 18146291,
+   "total": 913277,
+   "instructions": 254202057,
+   "cycles": 75744011
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 8470666,
+   "total": 48317,
+   "instructions": 211137944,
+   "cycles": 35588101
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7345250,
+   "total": 935210,
+   "instructions": 162655274,
+   "cycles": 31034743
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7196333,
+   "total": 48317,
+   "instructions": 151639083,
+   "cycles": 30473797
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7265333,
+   "total": 935210,
+   "instructions": 162386449,
+   "cycles": 30985580
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9672167,
+   "total": 913277,
+   "instructions": 99450822,
+   "cycles": 41407126
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7568042,
+   "total": 48317,
+   "instructions": 171152815,
+   "cycles": 32145695
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "vm",
+   "ns": 7927500,
+   "total": 935210,
+   "instructions": 175054964,
+   "cycles": 33610419
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12383000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7003542,
+   "total": 48317,
+   "instructions": 151587198,
+   "cycles": 29235158
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7576584,
+   "total": 111989,
+   "instructions": 140177262,
+   "cycles": 32210806
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9570000,
+   "total": 48317,
+   "instructions": 210810023,
+   "cycles": 40642055
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7278750,
+   "total": 935210,
+   "instructions": 162378592,
+   "cycles": 30332383
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7406958,
+   "total": 48317,
+   "instructions": 210916507,
+   "cycles": 30687649
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11405917,
+   "total": 111989,
+   "instructions": 230384502,
+   "cycles": 47999937
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7397000,
+   "total": 48317,
+   "instructions": 171091628,
+   "cycles": 31442339
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9270542,
+   "total": 48317,
+   "instructions": 285478417,
+   "cycles": 39113223
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7669792,
+   "total": 48317,
+   "instructions": 171340218,
+   "cycles": 32045888
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7631750,
+   "total": 48317,
+   "instructions": 171302336,
+   "cycles": 32085684
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4230458,
+   "total": 111989,
+   "instructions": 108820650,
+   "cycles": 18126663
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "lua",
+   "ns": 9098000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6882250,
+   "total": 48317,
+   "instructions": 146594660,
+   "cycles": 29479369
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 7051875,
+   "total": 48317,
+   "instructions": 151553552,
+   "cycles": 30213692
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9662750,
+   "total": 913277,
+   "instructions": 131973897,
+   "cycles": 41398953
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6782250,
+   "total": 48317,
+   "instructions": 146691610,
+   "cycles": 29050504
+  },
+  {
+   "trial": 6,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6715791,
+   "total": 48317,
+   "instructions": 146819665,
+   "cycles": 28774222
+  },
+  {
+   "trial": 6,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7068333,
+   "total": 48317,
+   "instructions": 151409477,
+   "cycles": 30283945
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7060166,
+   "total": 935210,
+   "instructions": 162364997,
+   "cycles": 30205366
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 7932125,
+   "total": 48317,
+   "instructions": 210777725,
+   "cycles": 33980874
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8915375,
+   "total": 913277,
+   "instructions": 105860584,
+   "cycles": 38196570
+  },
+  {
+   "trial": 6,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 11727000,
+   "total": 48317,
+   "instructions": 336211758,
+   "cycles": 48997234
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 18490000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4191792,
+   "total": 111989,
+   "instructions": 105793986,
+   "cycles": 17206695
+  },
+  {
+   "trial": 6,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7139542,
+   "total": 935210,
+   "instructions": 162533824,
+   "cycles": 29905232
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 8889000,
+   "total": 111989,
+   "instructions": 230249178,
+   "cycles": 38083609
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8165166,
+   "total": 111989,
+   "instructions": 230483006,
+   "cycles": 34979861
+  },
+  {
+   "trial": 6,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7328750,
+   "total": 48317,
+   "instructions": 210916477,
+   "cycles": 31392763
+  },
+  {
+   "trial": 6,
+   "case": "array",
+   "mode": "selected",
+   "ns": 11620375,
+   "total": 111989,
+   "instructions": 230107200,
+   "cycles": 49780948
+  },
+  {
+   "trial": 6,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 14911500,
+   "total": 913277,
+   "instructions": 395566138,
+   "cycles": 63742112
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 14051458,
+   "total": 913277,
+   "instructions": 395578263,
+   "cycles": 57479610
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 7091500,
+   "total": 48317,
+   "instructions": 151381085,
+   "cycles": 29566343
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7070417,
+   "total": 48317,
+   "instructions": 210777762,
+   "cycles": 30289840
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 6936500,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 28806072
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6882583,
+   "total": 48317,
+   "instructions": 146542175,
+   "cycles": 28511682
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 7049041,
+   "total": 48317,
+   "instructions": 146680895,
+   "cycles": 29338988
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7397708,
+   "total": 48317,
+   "instructions": 171087507,
+   "cycles": 31089045
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "lua",
+   "ns": 8897000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7145375,
+   "total": 48317,
+   "instructions": 171087500,
+   "cycles": 29740277
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7446500,
+   "total": 48317,
+   "instructions": 217543289,
+   "cycles": 30845181
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7295292,
+   "total": 935210,
+   "instructions": 162492940,
+   "cycles": 30428365
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4072917,
+   "total": 111989,
+   "instructions": 105646337,
+   "cycles": 17451265
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 9363041,
+   "total": 913277,
+   "instructions": 105582118,
+   "cycles": 39561613
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 7767208,
+   "total": 48317,
+   "instructions": 171087500,
+   "cycles": 33270876
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6685208,
+   "total": 48317,
+   "instructions": 146423143,
+   "cycles": 28642613
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7356167,
+   "total": 48317,
+   "instructions": 171252946,
+   "cycles": 31446146
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7466125,
+   "total": 111989,
+   "instructions": 140509723,
+   "cycles": 31672131
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 18274000,
+   "total": 913277,
+   "instructions": 253973603,
+   "cycles": 77655747
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6686750,
+   "total": 48317,
+   "instructions": 146819640,
+   "cycles": 28649460
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7152500,
+   "total": 935210,
+   "instructions": 162492965,
+   "cycles": 29957967
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7329000,
+   "total": 48317,
+   "instructions": 210916472,
+   "cycles": 30950802
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "vm",
+   "ns": 7916166,
+   "total": 935210,
+   "instructions": 174895342,
+   "cycles": 33492941
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 12058167,
+   "total": 48317,
+   "instructions": 336535640,
+   "cycles": 50250057
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4161625,
+   "total": 111989,
+   "instructions": 108779802,
+   "cycles": 17831659
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 6690000,
+   "total": 48317,
+   "instructions": 151541220,
+   "cycles": 28662920
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9200750,
+   "total": 48317,
+   "instructions": 210962650,
+   "cycles": 39095136
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9691000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8152292,
+   "total": 111989,
+   "instructions": 230344319,
+   "cycles": 34821747
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10251000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6933750,
+   "total": 48317,
+   "instructions": 146819645,
+   "cycles": 29152273
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12323000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9935917,
+   "total": 913277,
+   "instructions": 99955446,
+   "cycles": 42101269
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "selected",
+   "ns": 12089834,
+   "total": 111989,
+   "instructions": 230107248,
+   "cycles": 51795859
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 7213458,
+   "total": 48317,
+   "instructions": 210916457,
+   "cycles": 30905705
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 6706416,
+   "total": 48317,
+   "instructions": 146680932,
+   "cycles": 28727594
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 7711417,
+   "total": 48317,
+   "instructions": 151519812,
+   "cycles": 33029377
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 17231000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7051916,
+   "total": 935210,
+   "instructions": 162357604,
+   "cycles": 30210369
+  },
+  {
+   "trial": 7,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10160000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17564167,
+   "total": 913277,
+   "instructions": 232249153,
+   "cycles": 75215282
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 6725333,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 28822626
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 7858708,
+   "total": 48317,
+   "instructions": 170948767,
+   "cycles": 33669751
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 7358083,
+   "total": 48317,
+   "instructions": 151242372,
+   "cycles": 30600128
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9406958,
+   "total": 111989,
+   "instructions": 230246302,
+   "cycles": 39179489
+  },
+  {
+   "trial": 7,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7681375,
+   "total": 48317,
+   "instructions": 171087455,
+   "cycles": 32278162
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9989042,
+   "total": 913277,
+   "instructions": 131944319,
+   "cycles": 41415901
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7691209,
+   "total": 48317,
+   "instructions": 211055160,
+   "cycles": 31809556
+  },
+  {
+   "trial": 7,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11691917,
+   "total": 111989,
+   "instructions": 230246042,
+   "cycles": 48825189
+  },
+  {
+   "trial": 7,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18574292,
+   "total": 913277,
+   "instructions": 254069078,
+   "cycles": 75588456
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 7856625,
+   "total": 48317,
+   "instructions": 210946754,
+   "cycles": 33451375
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7068000,
+   "total": 935210,
+   "instructions": 162492940,
+   "cycles": 30275344
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7169833,
+   "total": 935210,
+   "instructions": 162631665,
+   "cycles": 30703718
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 11084333,
+   "total": 48317,
+   "instructions": 384558127,
+   "cycles": 47384057
+  },
+  {
+   "trial": 7,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 16038000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 7,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9221458,
+   "total": 48317,
+   "instructions": 285329718,
+   "cycles": 38481870
+  },
+  {
+   "trial": 7,
+   "case": "math",
+   "mode": "looped",
+   "ns": 7236250,
+   "total": 935210,
+   "instructions": 162518380,
+   "cycles": 30590383
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "fieldread",
+   "ns": 6842583,
+   "total": 48317,
+   "instructions": 146844819,
+   "cycles": 29266947
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "aggregate",
+   "ns": 6759042,
+   "total": 48317,
+   "instructions": 146819657,
+   "cycles": 28918287
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "packed64",
+   "ns": 7231459,
+   "total": 48317,
+   "instructions": 210916507,
+   "cycles": 30960414
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "vm",
+   "ns": 8016875,
+   "total": 935210,
+   "instructions": 174857548,
+   "cycles": 33526999
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "tuned",
+   "ns": 7127083,
+   "total": 48317,
+   "instructions": 151242392,
+   "cycles": 29683015
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "vm",
+   "ns": 9276417,
+   "total": 48317,
+   "instructions": 285302106,
+   "cycles": 39323209
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "tuned",
+   "ns": 7292375,
+   "total": 48317,
+   "instructions": 211065890,
+   "cycles": 30983035
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "aggregate",
+   "ns": 7319000,
+   "total": 935210,
+   "instructions": 162363198,
+   "cycles": 31006625
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "selected",
+   "ns": 6951667,
+   "total": 48317,
+   "instructions": 146709322,
+   "cycles": 29199156
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "lua",
+   "ns": 10508000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "looped",
+   "ns": 7331042,
+   "total": 48317,
+   "instructions": 210961684,
+   "cycles": 31209306
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "aggregate",
+   "ns": 9838458,
+   "total": 913277,
+   "instructions": 132030684,
+   "cycles": 41737365
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "selected",
+   "ns": 7243792,
+   "total": 48317,
+   "instructions": 151242335,
+   "cycles": 29947966
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "fieldread",
+   "ns": 7157208,
+   "total": 935210,
+   "instructions": 162631665,
+   "cycles": 30422781
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "lua",
+   "ns": 16078000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "packed64",
+   "ns": 10038959,
+   "total": 48317,
+   "instructions": 171232466,
+   "cycles": 41693703
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "vm",
+   "ns": 12415542,
+   "total": 48317,
+   "instructions": 384389094,
+   "cycles": 51057543
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "lua",
+   "ns": 10091000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "selected",
+   "ns": 7051250,
+   "total": 935210,
+   "instructions": 162354266,
+   "cycles": 30210829
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "packed64",
+   "ns": 7005125,
+   "total": 935210,
+   "instructions": 162631697,
+   "cycles": 30007367
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "fieldread",
+   "ns": 17532458,
+   "total": 913277,
+   "instructions": 232240243,
+   "cycles": 75082000
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "selected",
+   "ns": 7324458,
+   "total": 48317,
+   "instructions": 170948772,
+   "cycles": 31377769
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "packed64",
+   "ns": 6874708,
+   "total": 48317,
+   "instructions": 151381055,
+   "cycles": 29451048
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "tuned",
+   "ns": 8963625,
+   "total": 913277,
+   "instructions": 105996980,
+   "cycles": 38393402
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "looped",
+   "ns": 6965667,
+   "total": 935210,
+   "instructions": 162492977,
+   "cycles": 29840972
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "tuned",
+   "ns": 7053916,
+   "total": 48317,
+   "instructions": 171226175,
+   "cycles": 30222423
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "lua",
+   "ns": 17951000,
+   "total": 913277,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "lua",
+   "ns": 9747000,
+   "total": 111989,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "tuned",
+   "ns": 4239375,
+   "total": 111989,
+   "instructions": 108791729,
+   "cycles": 17444119
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "selected",
+   "ns": 18222500,
+   "total": 913277,
+   "instructions": 254033233,
+   "cycles": 75280678
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "looped",
+   "ns": 4143625,
+   "total": 111989,
+   "instructions": 105793877,
+   "cycles": 17008804
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "fieldread",
+   "ns": 11623584,
+   "total": 111989,
+   "instructions": 229968117,
+   "cycles": 47274568
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "packed64",
+   "ns": 17916625,
+   "total": 913277,
+   "instructions": 254461181,
+   "cycles": 75745955
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "packed64",
+   "ns": 6826500,
+   "total": 48317,
+   "instructions": 146819657,
+   "cycles": 29248164
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "looped",
+   "ns": 7684542,
+   "total": 48317,
+   "instructions": 171094595,
+   "cycles": 32709847
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "tuned",
+   "ns": 7530792,
+   "total": 935210,
+   "instructions": 162910556,
+   "cycles": 31102624
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "fieldread",
+   "ns": 9406250,
+   "total": 48317,
+   "instructions": 210941732,
+   "cycles": 40292688
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "tuned",
+   "ns": 6788334,
+   "total": 48317,
+   "instructions": 146836583,
+   "cycles": 29079195
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "lua",
+   "ns": 12116000,
+   "total": 48317,
+   "instructions": null,
+   "cycles": null
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "vm",
+   "ns": 12521916,
+   "total": 913277,
+   "instructions": 395718404,
+   "cycles": 53638550
+  },
+  {
+   "trial": 8,
+   "case": "fields",
+   "mode": "looped",
+   "ns": 9816708,
+   "total": 913277,
+   "instructions": 99342537,
+   "cycles": 41761454
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "aggregate",
+   "ns": 8133208,
+   "total": 48317,
+   "instructions": 211123149,
+   "cycles": 34581319
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "packed64",
+   "ns": 9238334,
+   "total": 111989,
+   "instructions": 230447812,
+   "cycles": 39262030
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "aggregate",
+   "ns": 7167833,
+   "total": 48317,
+   "instructions": 171115882,
+   "cycles": 30710160
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "looped",
+   "ns": 6873167,
+   "total": 48317,
+   "instructions": 146851235,
+   "cycles": 29441944
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "vm",
+   "ns": 8052167,
+   "total": 111989,
+   "instructions": 230647139,
+   "cycles": 34498511
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "fieldread",
+   "ns": 6834167,
+   "total": 48317,
+   "instructions": 151542749,
+   "cycles": 29274641
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "vm",
+   "ns": 10423125,
+   "total": 48317,
+   "instructions": 336382323,
+   "cycles": 44656397
+  },
+  {
+   "trial": 8,
+   "case": "calls",
+   "mode": "vm",
+   "ns": 7227083,
+   "total": 48317,
+   "instructions": 217273479,
+   "cycles": 30965643
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "selected",
+   "ns": 11617167,
+   "total": 111989,
+   "instructions": 230237528,
+   "cycles": 49762329
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "looped",
+   "ns": 6927666,
+   "total": 48317,
+   "instructions": 151381130,
+   "cycles": 29681249
+  },
+  {
+   "trial": 8,
+   "case": "patch1",
+   "mode": "fieldread",
+   "ns": 7956500,
+   "total": 48317,
+   "instructions": 171123303,
+   "cycles": 34017997
+  },
+  {
+   "trial": 8,
+   "case": "patch0",
+   "mode": "aggregate",
+   "ns": 6633125,
+   "total": 48317,
+   "instructions": 151381130,
+   "cycles": 28415521
+  },
+  {
+   "trial": 8,
+   "case": "array",
+   "mode": "aggregate",
+   "ns": 7481125,
+   "total": 111989,
+   "instructions": 140405733,
+   "cycles": 32019208
+  },
+  {
+   "trial": 8,
+   "case": "patch3",
+   "mode": "selected",
+   "ns": 7306250,
+   "total": 48317,
+   "instructions": 210782053,
+   "cycles": 31304029
+  },
+  {
+   "trial": 8,
+   "case": "math",
+   "mode": "lua",
+   "ns": 8472000,
+   "total": 935210,
+   "instructions": null,
+   "cycles": null
+  }
+ ]
+}

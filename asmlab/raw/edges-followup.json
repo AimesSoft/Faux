@@ -1,0 +1,1117 @@
+[
+ {
+  "case": "math",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "selected",
+  "inject": {
+   "start": 126322567,
+   "temp": 12
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "aggregate",
+  "inject": {
+   "start": 126322567,
+   "temp": 12
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "looped",
+  "inject": {
+   "start": 126322567,
+   "temp": 12
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "tuned",
+  "inject": {
+   "start": 126322567,
+   "temp": 12
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "packed64",
+  "inject": {
+   "start": 126322567,
+   "temp": 12
+  },
+  "budget": 100000,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "selected",
+  "inject": {
+   "a": 9223372036854775807
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "aggregate",
+  "inject": {
+   "a": 9223372036854775807
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "looped",
+  "inject": {
+   "a": 9223372036854775807
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "tuned",
+  "inject": {
+   "a": 9223372036854775807
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "math",
+  "mode": "packed64",
+  "inject": {
+   "a": 9223372036854775807
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "selected",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": true,
+  "actual": [
+   "InvalidLocation",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "aggregate",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": true,
+  "actual": [
+   "InvalidLocation",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "looped",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": true,
+  "actual": [
+   "InvalidLocation",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "tuned",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": true,
+  "actual": [
+   "InvalidLocation",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "packed64",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": true,
+  "actual": [
+   "InvalidLocation",
+   0,
+   0,
+   "tick.9:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.10:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "selected",
+  "inject": {
+   "start": 715827883
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "aggregate",
+  "inject": {
+   "start": 715827883
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "looped",
+  "inject": {
+   "start": 715827883
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "tuned",
+  "inject": {
+   "start": 715827883
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "packed64",
+  "inject": {
+   "start": 715827883
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "selected",
+  "inject": {
+   "start": -2147483648
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "aggregate",
+  "inject": {
+   "start": -2147483648
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "looped",
+  "inject": {
+   "start": -2147483648
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "tuned",
+  "inject": {
+   "start": -2147483648
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "array",
+  "mode": "packed64",
+  "inject": {
+   "start": -2147483648
+  },
+  "budget": 65,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.25:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "selected",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Abandoned",
+   0,
+   0,
+   "tick.24:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "aggregate",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Abandoned",
+   0,
+   0,
+   "tick.24:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "looped",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Abandoned",
+   0,
+   0,
+   "tick.24:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "tuned",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Abandoned",
+   0,
+   0,
+   "tick.24:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "packed64",
+  "inject": {},
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Abandoned",
+   0,
+   0,
+   "tick.24:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "selected",
+  "inject": {
+   "left": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "aggregate",
+  "inject": {
+   "left": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "looped",
+  "inject": {
+   "left": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "tuned",
+  "inject": {
+   "left": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "packed64",
+  "inject": {
+   "left": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.14:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "selected",
+  "inject": {
+   "left": 1007,
+   "i": 2147483646,
+   "limiti": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.20:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "aggregate",
+  "inject": {
+   "left": 1007,
+   "i": 2147483646,
+   "limiti": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.20:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "looped",
+  "inject": {
+   "left": 1007,
+   "i": 2147483646,
+   "limiti": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.20:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "tuned",
+  "inject": {
+   "left": 1007,
+   "i": 2147483646,
+   "limiti": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.20:0"
+  ]
+ },
+ {
+  "case": "fields",
+  "mode": "packed64",
+  "inject": {
+   "left": 1007,
+   "i": 2147483646,
+   "limiti": 2147483647
+  },
+  "budget": 1,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "tick.20:0"
+  ]
+ },
+ {
+  "case": "calls",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "mix.0:0"
+  ]
+ },
+ {
+  "case": "calls",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "mix.0:0"
+  ]
+ },
+ {
+  "case": "calls",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "mix.0:0"
+  ]
+ },
+ {
+  "case": "calls",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "mix.0:0"
+  ]
+ },
+ {
+  "case": "calls",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 10,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "mix.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 3,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "hot.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 3,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "hot.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 3,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "hot.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 3,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "hot.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 3,
+  "empty": false,
+  "actual": [
+   "Overflow",
+   0,
+   0,
+   "hot.0:0"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 2,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:third/around:0/layer:2:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 2,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:third/around:0/layer:2:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 2,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:third/around:0/layer:2:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 2,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:third/around:0/layer:2:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 10,
+  "fuel": 2,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:third/around:0/layer:2:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "selected",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 3,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:first/around:0/layer:0:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "aggregate",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 3,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:first/around:0/layer:0:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "looped",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 3,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:first/around:0/layer:0:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "tuned",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 3,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:first/around:0/layer:0:1"
+  ]
+ },
+ {
+  "case": "patch3",
+  "mode": "packed64",
+  "inject": {
+   "start": 2147483647
+  },
+  "budget": 3,
+  "fuel": 0,
+  "empty": false,
+  "actual": [
+   "FuelExhausted",
+   0,
+   0,
+   "wrap_hot.Next@patch:first/around:0/layer:0:1"
+  ]
+ }
+]
