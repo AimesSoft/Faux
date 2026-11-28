@@ -17,3 +17,4 @@ import Faux.WeaveSugar
 import Faux.Stage
 import Faux.Core.PositionExamples
 import Faux.Core.Eval
+import Faux.Core.WeaveCheck

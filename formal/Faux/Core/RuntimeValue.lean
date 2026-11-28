@@ -9,6 +9,9 @@ inductive Datum where
   deriving Inhabited
 
 abbrev Env := List (String × Datum)
+
+def VariantFallback.bindPayload (tree : VariantFallback) (parts : List Val) : Env :=
+  (tree.payload.zip parts).filterMap fun (slot,part) => slot.map (fun spec => (spec.key,.val part))
 def Datum.value : Datum → Check Val
   | .val data => return data | _ => throw "需要一个值"
 def Datum.place : Datum → Check Loc

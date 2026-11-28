@@ -1,0 +1,25 @@
+{
+  "format": 1, "base": "demo-1", "pkg": "mod", "domain": "sim", "decls": [],
+  "imports": [
+    {"target": {"pkg": "base", "name": "tick"}, "kind": "system", "anchor": "1",
+      "api": {"params": [], "result": {"named": {"id": {"pkg": "base", "name": "Color"}}}, "captures": []},
+      "members": [], "uses": [], "domain": "sim", "allowed": {"read": true, "write": true, "suspend": false}},
+    {"target": {"pkg": "base", "name": "Color"}, "kind": "variant", "anchor": null,
+      "api": {"params": [], "result": {"prim": {"name": "unit"}}, "captures": []},
+      "members": [], "uses": [], "domain": "sim", "allowed": {"read": false, "write": false, "suspend": false}}
+  ],
+  "extensions": [{"target": {"pkg": "base", "name": "Color"}, "members": [{
+    "name": "Blue", "ty": {"prim": {"name": "unit"}}, "initial": null, "fallback": null,
+    "fallbackTree": {"decl": {"pkg": "mod", "name": "blueFallback"}, "payload": [],
+      "body": {"root": "body", "nodes": [{"key": "body", "op": {"construct": {"form": "variant", "names": ["Blue"]}},
+        "ty": {"named": {"id": {"pkg": "base", "name": "Color"}}}, "access": "value", "edges": [],
+        "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null}]}}
+  }]}],
+  "patches": [{"id": {"pkg": "mod", "name": "makeBlue"}, "target": {"decl": {"pkg": "base", "name": "tick"}, "key": "1"},
+    "api": {"params": [], "result": {"named": {"id": {"pkg": "base", "name": "Color"}}}, "captures": []},
+    "advice": "replace", "after": [],
+    "body": {"root": "body", "nodes": [{"key": "body", "op": {"construct": {"form": "variant", "names": ["Blue"]}},
+      "ty": {"named": {"id": {"pkg": "base", "name": "Color"}}}, "access": "value", "edges": [],
+      "site": {"pkg": "mod", "file": "mod.fx", "line": 2, "column": 1}, "tick": null}]}
+  }]
+}

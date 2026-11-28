@@ -1,0 +1,21 @@
+{
+  "format": 1, "base": "demo-1", "pkg": "mod", "domain": "sim", "extensions": [],
+  "imports": [{"target": {"pkg": "base", "name": "tick"}, "kind": "system", "anchor": "2",
+    "api": {"params": [], "result": {"prim": {"name": "args"}}, "captures": []},
+    "members": [], "uses": [], "domain": "sim", "allowed": {"read": true, "write": true, "suspend": false}}],
+  "decls": [{"id": {"pkg": "mod", "name": "other"}, "kind": "function", "generics": [],
+    "api": {"params": [{"key": "y", "ty": {"prim": {"name": "i32"}}, "mode": "val", "defaultRoot": null}],
+      "result": {"prim": {"name": "i32"}}, "captures": []},
+    "members": [], "initial": null, "body": null, "effects": {"read": false, "write": false, "suspend": false},
+    "stage": null, "after": [], "nosuspend": false}],
+  "patches": [{"id": {"pkg": "mod", "name": "changeArgs"}, "target": {"decl": {"pkg": "base", "name": "tick"}, "key": "2"},
+    "api": {"params": [], "result": {"prim": {"name": "args"}}, "captures": []}, "advice": "replace", "after": [],
+    "body": {"root": "args", "nodes": [
+      {"key": "value", "op": {"lit": {"v": 7}}, "ty": {"prim": {"name": "i32"}}, "access": "value", "edges": [],
+        "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null},
+      {"key": "args", "op": {"arguments": {"plan": {"target": {"pkg": "mod", "name": "other"}, "types": [], "receiver": false,
+        "slots": [["y", {"arg": {"index": 0}}]]}}}, "ty": {"prim": {"name": "args"}}, "access": "value",
+        "edges": [{"child": "value", "use": "read"}], "site": {"pkg": "mod", "file": "mod.fx", "line": 2, "column": 1}, "tick": null}
+    ]}
+  }]
+}

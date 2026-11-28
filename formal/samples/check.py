@@ -50,3 +50,15 @@ def repeated_ownership(_,base,mod):
 
 probe('around', repeated_ownership, 'repeated next with ownership')
 print('rejection, isolation and metering probes ok')
+
+cycle = subprocess.check_output(['lake', 'exe', 'fauxcore', root/'variant/script.json',
+    root/'variant/base.json', root/'weave-fallback-cycle/mod.json'], cwd=root.parent, text=True)
+fault = json.loads(cycle)['fault']
+assert (fault['message'], fault['semanticSite']['key']) == ('fallback cycle', '4'), fault
+print('回退环反例通过')
+
+actual = subprocess.check_output(['lake', 'exe', 'fauxcore', root/'around/script.json',
+    root/'around/base.json', root/'weave-args/mod.json'], cwd=root.parent, text=True)
+fault = json.loads(actual)['fault']
+assert (fault['message'], fault['semanticSite']['decl']) == ('missing argument', {'pkg': 'base', 'name': 'id'}), fault
+print('实参包织入反例通过')

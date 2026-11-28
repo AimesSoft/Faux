@@ -40,6 +40,22 @@ def prepareCase (ds : List Decl) (ty : Ty) (pat : Pattern) : Check CaseTest := d
   let depth := (toJson pat).compress.length+1
   return ⟨← patternSlots ds depth pat ty,← compileTest ds depth pat ty⟩
 
+theorem prepareCase_slots (ready : prepareCase ds ty pat = .ok branch) :
+    patternSlots ds ((toJson pat).compress.length+1) pat ty = .ok branch.slots := by
+  unfold prepareCase at ready
+  cases checked : patternSlots ds ((toJson pat).compress.length+1) pat ty with
+  | error message => simp [checked, Bind.bind, Except.bind] at ready
+  | ok slots =>
+    cases compiled : compileTest ds ((toJson pat).compress.length+1) pat ty with
+    | error message => simp [checked, compiled, Bind.bind, Except.bind] at ready
+    | ok run =>
+      simp [checked, compiled, Bind.bind, Except.bind, pure, Except.pure] at ready
+      subst branch
+      rfl
+
+theorem prepareCase_bind (ds : List Decl) (ty : Ty) (name : String) :
+    prepareCase ds ty (.bind name) = .ok ⟨[⟨name,ty,.val,none⟩], fun value => some [(name,.val value)]⟩ := rfl
+
 structure Loaded extends Program where
   literals : Table Anchor Val := []
   defaults : Table (Id × String) Val := []

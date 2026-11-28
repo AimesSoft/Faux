@@ -1,0 +1,15 @@
+{
+  "format": 1, "base": "weave-shadow", "pkg": "mod", "domain": "sim", "decls": [], "extensions": [],
+  "imports": [{"target": {"pkg": "base", "name": "f"}, "kind": "function", "anchor": "$entry",
+    "api": {"params": [], "result": {"prim": {"name": "i32"}}, "captures": []},
+    "members": [], "uses": [], "domain": "sim", "allowed": {"read": false, "write": false, "suspend": false}}],
+  "patches": [{
+    "id": {"pkg": "mod", "name": "replace_f"}, "target": {"decl": {"pkg": "base", "name": "f"}, "key": "$entry"},
+    "api": {"params": [{"key": "x", "ty": {"prim": {"name": "i32"}}, "mode": "val", "defaultRoot": null}],
+      "result": {"prim": {"name": "i32"}},
+      "captures": [{"key": "x", "ty": {"prim": {"name": "i32"}}, "mode": "val", "defaultRoot": null}]},
+    "advice": "replace", "after": [],
+    "body": {"root": "body", "nodes": [{"key": "body", "op": {"local": {"slot": "host.x"}}, "ty": {"prim": {"name": "i32"}},
+      "access": "value", "edges": [], "site": {"pkg": "mod", "file": "mod.fx", "line": 1, "column": 1}, "tick": null}]}
+  }]
+}

@@ -703,7 +703,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
           | [] => pure []
           | [_] => pure [payload]
           | _ => checked (itemsOf payload)
-        let env := (tree.payload.zip parts).filterMap fun (slot,part) => slot.map (fun s => (s.key,.val part))
+        let env := tree.bindPayload parts
         let .named id := input.ty | abortAt c.owner n "回退需要枚举"
         let addresses ← addressesFor tree.decl n (tree.api id).params env
         value ← checked (← ev ⟨tree.decl,tree.body,env,paid,none,addresses,[]⟩ tree.body.root).value

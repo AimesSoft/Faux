@@ -371,6 +371,11 @@ def topo [BEq κ] (key : α → κ) (after : α → List κ) (xs : List α) : Ch
     done_ := done_ ++ [x]
   return done_
 
+def anchorNodeApi (ds : List Decl) (node : Node) (captures : List Slot) : Check Interface := do
+  require (node.access == .value) "cannot patch a position"
+  if let .apply plan := node.op then return {((← lookup ds plan.target).instanceFor plan).api with captures}
+  return {result := node.ty,captures}
+
 def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
   let d ← lookup ds a.decl
   if a.key == "$entry" then
@@ -381,10 +386,7 @@ def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
   else do
     let body ← need d.body "目标没有节点表"
     pure (← body.get a.key,forestScopes d.api body.nodes body.root false ds)
-  require (n.access == .value) "cannot patch a position"
-  let captures := (contexts.lookup a.key).getD []
-  if let .apply plan := n.op then return {((← lookup ds plan.target).instanceFor plan).api with captures}
-  return {result := n.ty,captures}
+  anchorNodeApi ds n ((contexts.lookup a.key).getD [])
 
 def Patch.bodyApi (p : Patch) : Interface :=
   let params := p.api.params.map fun s => {s with defaultRoot := none}
@@ -393,6 +395,18 @@ def Patch.bodyApi (p : Patch) : Interface :=
   | .before | .after => ⟨params,unitTy,captures⟩
   | .map => ⟨params,p.api.result,⟨"$result",p.api.result,.val,none⟩ :: captures⟩
   | _ => ⟨params,p.api.result,captures⟩
+
+def Patch.wovenLayer (patch : Patch) (target : Interface) : Patch :=
+  {patch with api.params := target.params}
+
+def checkLayerBody (declarations : List Decl) (domains : List (String × Domain)) (patch : Patch) : Check Unit := do
+  if let some body := patch.body then
+    checkForest declarations patch.id patch.bodyApi true body.nodes body.root
+      (← need (domains.lookup patch.id.pkg) "缺少补丁域")
+  else
+    require (match patch.advice with
+      | .add _ | .scale _ | .atLeast _ | .atMost _ => (intFormat patch.api.result).any (·.mode == .checked)
+      | _ => false) "missing patch body"
 
 def captureFits (visible used : Slot) := visible.key == used.key && visible.ty == used.ty && used.mode != .own &&
   (used.mode != .inout || visible.mode == .inout)
@@ -482,12 +496,13 @@ def linkShapes (as : List Artifact) : Check Program := do
       require ((!d.effects.read || i.allowed.read) && (!d.effects.write || i.allowed.write) && (!d.effects.suspend || i.allowed.suspend)) "import effect"
   return ⟨host.pkg,(as.tail.map Artifact.pkg).filter (fun pkg => !["std.core","std.shell"].contains pkg),ds,[],as.map fun a => (a.pkg,a.domain)⟩
 
-def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Check Program := do
+def checkFallbackBody (shapes : Program) (target : Id) (tree : VariantFallback) : Check Unit := do
+  let domain ← need (shapes.domains.lookup tree.decl.pkg) "缺少扩展域"
+  checkForest shapes.ds tree.decl (tree.api target) false tree.body.nodes tree.body.root domain
+  require ((← tree.body.get tree.body.root).ty == .named target) "回退结果类型不符"
+
+def checkWeaveDecls (shapes : Program) (active : Id → Bool) : Check Unit := do
   let ds := shapes.ds
-  for (target,tree) in fallbackTrees ds do
-    let domain ← need (shapes.domains.lookup tree.decl.pkg) "缺少扩展域"
-    checkForest ds tree.decl (tree.api target) false tree.body.nodes tree.body.root domain
-    require ((← tree.body.get tree.body.root).ty == .named target) "回退结果类型不符"
   for d in ds.filter (fun d => active d.id) do
     let domain ← need (shapes.domains.lookup d.id.pkg) "缺少声明域"
     if d.defaultNodes.isEmpty && d.body.isSome then
@@ -498,13 +513,25 @@ def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Chec
         require (distinct ((d.defaultNodes ++ b.nodes).map Node.key)) "声明内节点身份重复"
         let api := {d.api with params := d.api.params.map fun slot => {slot with defaultRoot := none}}
         checkForest ds d.id api false b.nodes b.root domain
+
+def checkPatch (shapes : Program) (patch : Patch) : Check Unit := do
+  let target ← anchorApi shapes.ds patch.target
+  require (compatibleWindow patch.api.params target.params && target.result == patch.api.result &&
+    patch.api.captures.all (fun used => target.captures.any (captureFits · used))) ("patch interface " ++ patch.id.label)
+  checkLayerBody shapes.ds shapes.domains patch
+
+def checkWeaveInputs (shapes : Program) (ps : List Patch) (active : Id → Bool) : Check (List Patch) := do
+  (fallbackTrees shapes.ds).forM fun (target,tree) => checkFallbackBody shapes target tree
+  checkWeaveDecls shapes active
   let sorted ← topo Patch.id Patch.after ps
-  for p in sorted do
-    let target ← anchorApi ds p.target
-    require (compatibleWindow p.api.params target.params && target.result == p.api.result &&
-      p.api.captures.all (fun used => target.captures.any (captureFits · used))) ("patch interface " ++ p.id.label)
-    if let some b := p.body then checkForest ds p.id p.bodyApi true b.nodes b.root (← need (shapes.domains.lookup p.id.pkg) "缺少补丁域")
-    else require (match p.advice with | .add _ | .scale _ | .atLeast _ | .atMost _ => (intFormat p.api.result).any (·.mode == .checked) | _ => false) "missing patch body"
+  sorted.forM (checkPatch shapes)
+  return sorted
+
+def weaveLayers (ds : List Decl) (anchor : Anchor) (sorted : List Patch) : Check (List Patch) :=
+  (sorted.filter (·.target == anchor)).mapM fun layer => do
+    return layer.wovenLayer (← anchorApi ds anchor)
+
+def weaveRegions (ds : List Decl) (sorted : List Patch) (active : Id → Bool) : Check (List (Anchor × Woven)) := do
   let mut regions := []
   for d in ds.filter (fun d => active d.id) do
     let mut entries := d.defaultNodes.map fun node => (node.key,some node)
@@ -514,11 +541,13 @@ def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Chec
     else if d.kind == .function || d.kind == .constant then entries := ("$entry",none) :: entries
     for (key,original) in entries do
       let a := Anchor.mk d.id key
-      let mut layers := []
-      for layer in sorted.filter (·.target == a) do
-        let api ← anchorApi ds a
-        layers := layers ++ [{layer with api.params := api.params}]
+      let layers ← weaveLayers ds a sorted
       regions := (a,⟨original,layers⟩) :: regions
+  return regions
+
+def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Check Program := do
+  let sorted ← checkWeaveInputs shapes ps active
+  let regions ← weaveRegions shapes.ds sorted active
   return {shapes with regions}
 
 def link (as : List Artifact) : Check Program := do
