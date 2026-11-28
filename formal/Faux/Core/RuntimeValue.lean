@@ -74,6 +74,7 @@ def scalarLiteral (ty : Ty) (raw : Json) : Check Val := do
   if ty == boolTy then return basic (if ← raw.getBool? then 1 else 0)
   if ty == unitTy then return unitVal
   if ty == .prim "text" then return basic (textCode (← raw.getStr?))
+  if ty == .prim "entity" then return basic (← raw.getNat?)
   return intVal (← (← numericLiteral ty raw).getInt?)
 
 def decodeVal (ds : List Decl) : Nat → Ty → Json → Check Val
@@ -96,12 +97,49 @@ def decodeVal (ds : List Decl) : Nat → Ty → Json → Check Val
       if raw == .null then return noneVal else return someVal (← decode element (← raw.getObjVal? "some"))
     | .app (.prim "array") element | .app (.prim "set") element =>
       return sequence (← (← raw.getArr?).toList.mapM (decode element))
+    | .app (.app (.prim "fixedArray") element) (.prim size) =>
+      let items ← raw.getArr?
+      require (size.toNat? == some items.size) "定长数组项数不符"
+      return sequence (← items.toList.mapM (decode element))
     | .app (.app (.prim "map") keyTy) element | .app (.app (.prim "orderedMap") keyTy) element =>
       let entries ← fromJson? (α := List (Json × Json)) raw
       return family (← entries.zipIdx.mapM fun ((k,v),rank) => do
         let key ← decode keyTy k
         return (keyCode key,row rank key (← decode element v)))
     | _ => scalarLiteral ty raw
+
+def decodeInput (ds : List Decl) : Nat → Ty → Json → Check Val
+  | 0, _, _ => throw "输入嵌套过深"
+  | fuel+1, ty, raw => do
+    let decode := decodeInput ds fuel
+    match ty with
+    | .named id =>
+      let decl ← lookup ds id
+      if decl.kind == .variant then
+        let (tag,args) ← if let .str tag := raw then pure (tag,[]) else do
+          let [(tag,payload)] := (← raw.getObj?).toList | throw "输入变体格式不符"
+          pure (tag,(← payload.getArr?).toList)
+        let member ← need (decl.members.find? (·.name == tag)) "输入变体不存在"
+        match args with
+        | [] => require (member.ty == unitTy) "输入变体负载不符"; return variant tag unitVal
+        | [arg] => return variant tag (← decode member.ty arg)
+        | _ =>
+          let types ← need (tupleFields member.ty) "输入变体负载不符"
+          require (types.length == args.length) "输入变体负载项数不符"
+          return variant tag (sequence (← (types.zip args).mapM fun (t,v) => decode t v))
+      return product (← decl.members.mapM fun m => do return (m.name,← decode m.ty (← raw.getObjVal? m.name)))
+    | .app (.prim "optional") element => if raw == .null then pure noneVal else someVal <$> decode element raw
+    | .app (.prim "array") element => return sequence (← (← raw.getArr?).toList.mapM (decode element))
+    | _ =>
+      if let some (element,size) := fixedArray ty then
+        let items ← raw.getArr?
+        require (items.size == size) "定长数组项数不符"
+        return sequence (← items.toList.mapM (decode element))
+      if let some types := tupleFields ty then
+        let items ← raw.getArr?
+        require (items.size == types.length) "输入元组项数不符"
+        return sequence (← (types.zip items.toList).mapM fun (t,v) => decode t v)
+      scalarLiteral ty raw
 
 def boolVal (flag : Bool) := basic flag.toNat
 

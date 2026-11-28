@@ -15,6 +15,10 @@ def intTy := Ty.prim "i32"
 def boolTy := Ty.prim "bool"
 def arrayTy := Ty.app (.prim "array")
 def optionTy := Ty.app (.prim "optional")
+def entryTy (id : Id) := Ty.app (.prim "Id") (.named id)
+def fixedArray (ty : Ty) : Option (Ty × Nat) := do
+  let .app (.app (.prim "fixedArray") element) (.prim size) := ty | none
+  return (element,← size.toNat?)
 def tupleTy (items : List Ty) := items.foldl Ty.app (.prim "tuple")
 def specialize (types : List (String × Ty)) : Ty → Ty
   | .var k => (types.lookup k).getD (.var k)
@@ -27,6 +31,7 @@ def literalFits (ty : Ty) (v : Json) : Bool := match ty with
   | .prim "unit" => v == .null
   | .prim "bool" => v.getBool?.isOk
   | .prim "text" => v.getStr?.isOk
+  | .prim "entity" => v.getNat?.isOk
   | _ => (numericLiteral ty v).isOk
 
 def expectedTick : Op → Option Tick
@@ -61,7 +66,7 @@ def patternSlots (ds : List Decl) : Nat → Pattern → Ty → Check (List Slot)
       let decl ← lookup ds id
       require (decl.kind == .variant) "变体模式需要枚举"
       let member ← need (decl.members.find? (·.name == name)) "找不到模式变体"
-      group items (if member.ty == unitTy then [] else [member.ty])
+      group items (if member.ty == unitTy then [] else if items.length == 1 then [member.ty] else (tupleFields member.ty).getD [])
 
 def irrefutable : Nat → Pattern → Bool
   | 0, _ => false
@@ -70,8 +75,8 @@ def irrefutable : Nat → Pattern → Bool
 
 def coverage (ds : List Decl) (ty : Ty) (patterns : List Pattern) : Bool :=
   patterns.any (fun pat => irrefutable ((toJson pat).compress.length+1) pat) || (match ty with
-    | .named id => (lookup ds id).toOption.any fun d => d.kind == .variant && d.members.all (fun m => m.fallback.isSome || patterns.any fun pat =>
-        match pat with | .tag k ps => k == m.name && ps.length == (if m.ty == unitTy then 0 else 1) && ps.all coversAll | _ => false)
+    | .named id => (lookup ds id).toOption.any fun d => d.kind == .variant && d.members.all (fun m => m.fallbackTree.isSome || m.fallback.isSome || patterns.any fun pat =>
+        match pat with | .tag k ps => k == m.name && (patternSlots ds ((toJson pat).compress.length+1) pat ty).isOk && ps.all coversAll | _ => false)
     | .prim "bool" => patterns.contains (.literal (toJson true)) && patterns.contains (.literal (toJson false))
     | _ => false)
 
@@ -118,6 +123,20 @@ def forestScopes (api : Interface) (nodes : List Node) (main : Option String) (s
           return ((patternSlots ds ((toJson pat).compress.length+1) pat subject.ty).toOption.getD []) ++ env
         | .bind s => if i == 1 then (if storage then {s with mode := .own} else s) :: env else env
         | .alias s => if i == 1 then (if storage then {s with mode := .ref} else s) :: env else env
+        | .advanceRow _ slots => if i == 1 then slots ++ env else env
+        | .conditions checks => Id.run do
+          if i > checks.length then return env
+          let mut bound := env
+          for (check,index) in (checks.take i).zipIdx do
+            match check with
+            | .test => pure ()
+            | .probe slot => bound := slot :: bound
+            | .present pat =>
+              if let some edge := n.edges[index]? then
+                if let some child := nodes.find? (·.key == edge.child) then
+                  if let .app (.prim "optional") ty := child.ty then
+                    bound := ((patternSlots ds ((toJson pat).compress.length+1) pat ty).toOption.getD []) ++ bound
+          return bound
         | _ => env
       ctx := (edge.child,slots)::ctx
   return ctx
@@ -159,6 +178,31 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
     for id in required do require ((← lookup ds id).kind == .component) "query requires component"
     pure (distinct required && same [] (.prim "cursor"))
   | .advance => pure (same [.prim "cursor"] (optionTy (.prim "entity")))
+  | .openCursor source => do
+    let operands ← match source with
+      | .registry id => pure ((← lookup ds id).kind == .registry && ts.isEmpty)
+      | .inputs id => pure ([Kind.record,.variant].contains (← lookup ds id).kind && ts.isEmpty)
+      | .sequence => pure (match ts with
+        | [.app (.prim "array") _] | [.app (.prim "set") _]
+        | [.app (.app (.prim "map") _) _] | [.app (.app (.prim "orderedMap") _) _] => true
+        | [ty] => (fixedArray ty).isSome
+        | _ => false)
+      | .rows terms _ =>
+        let kinds ← terms.mapM fun (id,_) => return (← lookup ds id).kind
+        pure (ts.isEmpty && distinct (terms.map Prod.fst) && kinds.all (· == .component))
+    pure (operands && n.ty == .prim "cursor")
+  | .advanceRow _ slots => pure (same [.prim "cursor",unitTy,unitTy] unitTy && distinct (slots.map Slot.key))
+  | .conditions checks => do
+    let valid ← (checks.zip kids).allM fun (condition,kid) => do
+      match condition with
+      | .test => pure (kid.ty == boolTy && kid.access == .value)
+      | .probe slot => pure (slot.ty == kid.ty && kid.access != .value &&
+          (slot.mode == .ref || (slot.mode == .inout && kid.access == .write)))
+      | .present pat =>
+        let .app (.prim "optional") element := kid.ty | return false
+        let _ ← patternSlots ds ((toJson pat).compress.length+1) pat element
+        pure (kid.access == .value)
+    pure (valid && kids.length == checks.length+2 && (ts.drop checks.length) == [n.ty,n.ty])
   | .convert => pure ((ts == [intTy] && n.ty == boolTy) || (ts == [boolTy] && n.ty == intTy) || ts == [n.ty] || (ts.length == 1 && ts.all isNumeric && isNumeric n.ty))
   | .insert => pure (match kids with
     | [table,key,v] => table.ty == .app (.app (.prim "map") key.ty) v.ty && table.access == .write && key.access == .value && v.access == .value && n.ty == unitTy | _ => false)
@@ -193,7 +237,13 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
       (names.zip ts).all (fun (k,t) => d.members.any (fun m => m.name == k && m.ty == t)) &&
       d.members.all (fun m => names.contains m.name || m.initial.isSome))
   | .construct "tuple" [] => pure (n.ty == tupleTy ts)
-  | .construct "array" [] => pure (match n.ty with | .app (.prim "array") t => ts.all (· == t) | _ => false)
+  | .construct "array" [] => pure (match n.ty with
+    | .app (.prim "array") t => ts.all (· == t)
+    | _ => (fixedArray n.ty).any fun (t,size) => ts.length == size && ts.all (· == t))
+  | .construct "map" [] => pure (match n.ty with
+    | .app (.app (.prim "map") key) value | .app (.app (.prim "orderedMap") key) value =>
+      ts == (List.replicate (ts.length/2) [key,value]).flatten
+    | _ => false)
   | .construct "none" [] => pure (match n.ty with | .app (.prim "optional") _ => ts.isEmpty | _ => false)
   | .lift => pure (ts.length == 1 && ts.head?.any (fun t => n.ty == optionTy t))
   | .arguments plan => do let _ ← checkPlan ds plan kids; pure (n.ty == .prim "args")
@@ -207,7 +257,8 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
   | .construct "variant" [tag] => do
     let .named id := n.ty | throw "variant type"
     let d ← lookup ds id
-    pure (d.kind == .variant && d.members.any fun m => m.name == tag && ts == (if m.ty == unitTy then [] else [m.ty]))
+    pure (d.kind == .variant && d.members.any fun m => m.name == tag &&
+      (ts == (if m.ty == unitTy then [] else [m.ty]) || (tupleFields m.ty).any (· == ts)))
   | .matchOn ps => do
     let subject ← need ts.head? "匹配缺少被匹配值"
     for pat in ps do let _ ← patternSlots ds ((toJson pat).compress.length+1) pat subject
@@ -215,9 +266,13 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
       coverage ds subject ps && distinct ps && !ps.dropLast.any (fun pat => irrefutable ((toJson pat).compress.length+1) pat))
   | .miss => pure kids.isEmpty
   | .register id _ => do let d ← lookup ds id; pure (d.kind == .registry && same [d.api.result] unitTy)
+  | .registerValue id => do let d ← lookup ds id; pure (d.kind == .registry && same [.prim "text",d.api.result] (entryTy id))
+  | .entryId id _ => do let d ← lookup ds id; pure (d.kind == .registry && same [] (entryTy id))
+  | .entryName => pure (match ts with | [.app (.prim "Id") (.named _)] => n.ty == .prim "text" | _ => false)
+  | .snapshot => pure (same [] (.named ⟨"std.shell","WorldSnapshot"⟩))
   | .withScope _ | .deferScope _ => pure (same [n.ty,unitTy] n.ty)
   | _ => throw ("unsupported instruction " ++ (toJson n.op).compress)
-  unless (match n.op with | .load | .store | .insert | .field _ | .index | .inside | .alias _ | .arguments _ | .next _ => true | _ => false) do
+  unless (match n.op with | .load | .store | .insert | .field _ | .index | .inside | .alias _ | .arguments _ | .next _ | .openCursor .sequence | .conditions _ => true | _ => false) do
     require (kids.all (·.access == .value)) "position used as value"
   if n.op == .store then require (kids[1]?.any (·.access == .value)) "storing position"
   require ok "operand/result mismatch"
@@ -319,7 +374,7 @@ def topo [BEq κ] (key : α → κ) (after : α → List κ) (xs : List α) : Ch
 def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
   let d ← lookup ds a.decl
   if a.key == "$entry" then
-    require (d.body.isSome || d.kind == .function) "目标没有函数入口"
+    require (d.body.isSome || d.kind == .function || d.kind == .constant) "目标没有入口"
     return {d.api with captures := d.api.params}
   let (n,contexts) ← if let some node := d.defaultNodes.find? (·.key == a.key) then
     pure (node,forestScopes d.api d.defaultNodes none false ds)
@@ -380,6 +435,12 @@ theorem compatibleWindow_newDefault {old fresh : List Slot} (accepted : compatib
     simp [newSlot previous membership] at matchSlot
   · exact Option.isSome_iff_exists.mp found
 
+def VariantFallback.api (tree : VariantFallback) (target : Id) : Interface :=
+  {params := tree.payload.filterMap id, result := .named target}
+
+def fallbackTrees (ds : List Decl) : List (Id × VariantFallback) :=
+  ds.flatMap fun decl => decl.members.filterMap fun member => member.fallbackTree.map (decl.id, ·)
+
 def linkShapes (as : List Artifact) : Check Program := do
   let host ← need as.head? "missing base artifact"
   let mut ds := as.flatMap Artifact.decls
@@ -399,10 +460,19 @@ def linkShapes (as : List Artifact) : Check Program := do
       require ([Kind.variant,.record,.uniqueRecord,.component,.resource].contains d.kind) "not extensible"
       require (distinct ((d.members ++ ext.members).map Member.name)) "duplicate member"
       for m in ext.members do
-        if d.kind == .variant then require (m.fallback.any fun k => d.members.any (fun old => old.name == k && old.ty == m.ty)) "missing/incompatible fallback"
-        else require m.initial.isSome "extension requires default"
+        if d.kind == .variant then
+          if let some tree := m.fallbackTree then
+            require (tree.decl.pkg == a.pkg) "回退表达式不属于扩展模块"
+            let types := if m.ty == unitTy then [] else if tree.payload.length == 1 then [m.ty] else (tupleFields m.ty).getD []
+            require (types.length == tree.payload.length && (types.zip tree.payload).all (fun (ty,slot) =>
+              slot.all (fun s => s.ty == ty && s.mode == .val && s.defaultRoot.isNone))) "回退负载绑定不符"
+            require (distinct ((tree.api d.id).params.map Slot.key)) "回退负载绑定重复"
+          else require (m.fallback.any fun k => d.members.any (fun old => old.name == k && old.ty == m.ty)) "缺少兼容的回退变体"
+        else require (m.initial.isSome && m.fallbackTree.isNone) "字段扩展需要初值"
       ds := ds.map fun item => if item.id == d.id then {item with members := item.members ++ ext.members} else item
+  require (distinct (ds.map Decl.id ++ ps.map Patch.id ++ (fallbackTrees ds).map (·.2.decl))) "回退声明身份重复"
   for a in as do
+    require (a.decls.all (fun d => d.members.all (·.fallbackTree.isNone))) "回退表达式必须由扩展声明拥有"
     for i in a.imports do
       let d ← lookup ds i.target
       let api ← i.anchor.elim (pure d.api) (fun k => anchorApi ds ⟨i.target,k⟩)
@@ -410,10 +480,14 @@ def linkShapes (as : List Artifact) : Check Program := do
         i.members.all (fun m => d.members.any fun h => h.name == m.name && h.ty == m.ty) &&
         i.api.captures.all (fun used => api.captures.any (captureFits · used))) ("import shape " ++ i.target.label)
       require ((!d.effects.read || i.allowed.read) && (!d.effects.write || i.allowed.write) && (!d.effects.suspend || i.allowed.suspend)) "import effect"
-  return ⟨host.pkg,as.tail.map Artifact.pkg,ds,[],as.map fun a => (a.pkg,a.domain)⟩
+  return ⟨host.pkg,(as.tail.map Artifact.pkg).filter (fun pkg => !["std.core","std.shell"].contains pkg),ds,[],as.map fun a => (a.pkg,a.domain)⟩
 
 def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Check Program := do
   let ds := shapes.ds
+  for (target,tree) in fallbackTrees ds do
+    let domain ← need (shapes.domains.lookup tree.decl.pkg) "缺少扩展域"
+    checkForest ds tree.decl (tree.api target) false tree.body.nodes tree.body.root domain
+    require ((← tree.body.get tree.body.root).ty == .named target) "回退结果类型不符"
   for d in ds.filter (fun d => active d.id) do
     let domain ← need (shapes.domains.lookup d.id.pkg) "缺少声明域"
     if d.defaultNodes.isEmpty && d.body.isSome then
@@ -437,7 +511,7 @@ def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Chec
     if let some b := d.body then
       let root ← b.get b.root
       entries := ("$entry",some root) :: entries ++ b.nodes.map fun node => (node.key,some node)
-    else if d.kind == .function then entries := ("$entry",none) :: entries
+    else if d.kind == .function || d.kind == .constant then entries := ("$entry",none) :: entries
     for (key,original) in entries do
       let a := Anchor.mk d.id key
       let mut layers := []

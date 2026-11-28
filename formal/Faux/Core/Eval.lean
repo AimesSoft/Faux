@@ -13,6 +13,13 @@ structure Launch where
   args : Env := []
   metered : Bool := false
   deriving Inhabited
+abbrev Candidate := Nat × List (Id × Nat)
+inductive Scan where
+  | values (rows : List (List Val))
+  | sequence (place : Loc) (offset : Nat) (keys : Option (List Val))
+  | rows (terms : List (Id × QueryTerm)) (candidates : List Candidate)
+  | pairs (terms : List (Id × QueryTerm)) (first rest : List Candidate)
+
 structure Work extends Heap where
   frame : Nat := 0
   registries : List (Id × Table String Val) := []
@@ -20,7 +27,9 @@ structure Work extends Heap where
   visibleEvents : List EventValue := []
   pendingEvents : List EventValue := []
   inputs : List Val := []
+  typedInputs : List (Id × Val) := []
   cursors : Table Nat (List (Nat × List (Id × Nat))) := []
+  scans : Table Nat Scan := []
   started : List Launch := []
   fuel : Nat := 5000000
   budget : Nat := 10000000
@@ -158,17 +167,10 @@ def transferValue (id : Id) (n : Node) (datum : Datum) : Eval Datum := do
   changeWork fun s => {s with toHeap := {s.retire pos.root with cells := s.cells.erase pos.root}}
   return .val val
 
-def modifier (patch : Patch) : Option Faux.Sugar.Modifier := match patch.advice with
-  | .add x => some (.add x) | .scale x => some (.scale x)
-  | .atLeast x => some (.atLeast x) | .atMost x => some (.atMost x) | _ => none
-
 def adjust (ps : List Patch) (v : Datum) (id : Id) (n : Node) : Eval Datum := do
   let mods := ps.filterMap modifier
   if mods.isEmpty then return v
-  let raw ← checkedAt id n (intOf (← checkedAt id n v.value))
-  let fmt ← checkedAt id n (need (intFormat n.ty) "调整需要整数类型")
-  let value ← checkedAt id n (need (Faux.Sugar.modify mods raw fmt.lower fmt.upper) "overflow")
-  return .val (intVal value)
+  return .val (← checkedAt id n (v.value >>= adjustValue mods n.ty))
 
 def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eval Datum := do
   let check {α : Type} (result : Check α) := checkedAt caller node result
@@ -192,6 +194,25 @@ def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eva
     let negative ← check (binaryNumeric "lt" target.api.result number (intVal 0))
     if negative == boolVal true then return .val (← check (binaryNumeric "sub" target.api.result (intVal 0) number))
     return .val number
+  | "std.core","Array.len" | "std.core","Array.first" | "std.core","Array.contains"
+  | "std.core","Array.push" | "std.core","Array.pop" | "std.core","Array.clear" =>
+    let pos ← receiver
+    let items ← check (itemsOf (← positionAt caller node (.read pos) "stale position"))
+    match target.id.name with
+    | "Array.len" => return .val (intVal items.length)
+    | "Array.first" => return .val (items.head?.elim noneVal someVal)
+    | "Array.contains" => return .val (boolVal (items.contains (← value "item")))
+    | "Array.push" =>
+      positionAt caller node (.edit pos (.append (← value "item"))) "stale position"
+      return .val unitVal
+    | "Array.pop" =>
+      let some item := items.getLast? | return .val noneVal
+      positionAt caller node (.edit pos (.eraseSeq (items.length-1))) "stale position"
+      return .val (someVal item)
+    | _ =>
+      for index in (List.range items.length).reverse do
+        positionAt caller node (.edit pos (.eraseSeq index)) "stale position"
+      return .val unitVal
   | "std.core","Map.has" | "std.core","Map.len" | "std.core","Map.remove"
   | "std.core","OrderedMap.has" | "std.core","OrderedMap.len" | "std.core","OrderedMap.remove" =>
     let pos ← receiver
@@ -250,8 +271,113 @@ def call (prog : Loaded) (ev : Cursor → String → Eval Datum) (d : Decl) (b :
   disjointArgs d.id root d.api.params args
   let run : Down := fun env paid => do
     let locals ← addressesFor d.id root d.api.params env
-    boundary d.id (ev ⟨d.id,b,env,paid || d.id.pkg != prog.host,none,locals,[]⟩ b.root)
+    boundary d.id (ev ⟨d.id,b,env,paid || prog.mods.contains d.id.pkg,none,locals,[]⟩ b.root)
   enter prog ev d.id {root with key := "$entry"} run args meter (← addressesFor d.id root d.api.params args)
+
+inductive RowItem where
+  | datum (value : Datum)
+  | tuple (items : List RowItem)
+
+private def RowItem.copy (owner : Id) (node : Node) : Nat → RowItem → Eval Val
+  | 0, _ => abortAt owner node "游标行嵌套过深"
+  | _+1, .datum (.val value) => pure value
+  | _+1, .datum (.loc place) => positionAt owner node (.read place) "stale position"
+  | _+1, .datum (.args _) => abortAt owner node "游标行不能复制实参包"
+  | depth+1, .tuple items => sequence <$> items.mapM (RowItem.copy owner node depth)
+
+private def RowItem.bindings (owner : Id) (node : Node) : Nat → Pattern → RowItem → Eval Env
+  | 0, _, _ => abortAt owner node "游标行模式过深"
+  | depth+1, pat, item => match pat,item with
+    | .any, _ => pure []
+    | .bind key, .datum value => pure [(key,value)]
+    | .bind key, .tuple _ => do return [(key,.val (← item.copy owner node 3))]
+    | .tuple pats, .tuple items => do
+      unless pats.length == items.length do abortAt owner node "游标行分量数不符"
+      return (← (pats.zip items).mapM fun (pat,item) => RowItem.bindings owner node depth pat item).flatten
+    | .tuple pats, .datum _ => do
+      let items ← checkedAt owner node (itemsOf (← item.copy owner node 1))
+      unless pats.length == items.length do abortAt owner node "游标行分量数不符"
+      return (← (pats.zip items).mapM fun (pat,item) => RowItem.bindings owner node depth pat (.datum (.val item))).flatten
+    | _, _ => abortAt owner node "游标行模式必须不可反驳"
+
+private def matchesTerms (st : Work) (entity : Nat) (terms : List (Id × QueryTerm)) : Bool :=
+  st.entities.contains entity && terms.all fun (id,term) =>
+    let installed := (st.components.lookup (entity,id)).isSome
+    match term with | .without => !installed | .optional => true | _ => installed
+
+private def candidateLive (st : Work) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Bool :=
+  matchesTerms st candidate.1 terms && candidate.2.all fun (id,root) => st.components.lookup (candidate.1,id) == some root
+
+private def formRow (owner : Id) (node : Node) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Eval RowItem := do
+  let st ← readWork
+  let mut items := [RowItem.datum (.val (basic candidate.1))]
+  for (id,term) in terms do
+    match term with
+    | .without => pure ()
+    | .optional =>
+      let value ← match st.components.lookup (candidate.1,id) with
+        | none => pure noneVal
+        | some root => do
+          let loc ← positionAt owner node (.form root []) "stale root"
+          someVal <$> positionAt owner node (.read loc) "stale position"
+      items := items ++ [.datum (.val value)]
+    | _ =>
+      let root ← checkedAt owner node (need (candidate.2.lookup id) "候选缺少必需组件")
+      let loc ← positionAt owner node (.form root []) "stale root"
+      items := items ++ [.datum (.loc loc)]
+  return .tuple items
+
+private def nextPair : List Candidate → List Candidate → (Candidate → Bool) → Option (Candidate × Candidate × List Candidate × List Candidate)
+  | [], _, _ => none
+  | first::later, rest, live =>
+    if live first then
+      let valid := rest.dropWhile (fun item => !live item)
+      if let second::tail := valid then some (first,second,first::later,tail)
+      else nextPair later later.tail live
+    else nextPair later later.tail live
+
+private def stepScan (owner : Id) (node : Node) (cursor : Nat) : Eval (Option RowItem) := do
+  let st ← readWork
+  let scan ← checkedAt owner node (need (st.scans.lookup cursor) "游标不存在")
+  let save := fun next => changeWork fun world => {world with scans := put world.scans cursor next}
+  match scan with
+  | .values [] => return none
+  | .values (row::rest) =>
+    save (.values rest)
+    let items := row.map (RowItem.datum ∘ Datum.val)
+    return some (if let [item] := items then item else .tuple items)
+  | .rows terms candidates =>
+    let first::rest := candidates.dropWhile (fun item => !candidateLive st terms item) | return none
+    save (.rows terms rest)
+    return some (← formRow owner node terms first)
+  | .pairs terms first rest =>
+    let some (a,b,first,rest) := nextPair first rest (candidateLive st terms) | return none
+    save (.pairs terms first rest)
+    return some (.tuple [← formRow owner node terms a,← formRow owner node terms b])
+  | .sequence pos offset keys =>
+    let value ← positionAt owner node (.read pos) "stale position"
+    save (.sequence pos (offset+1) keys)
+    let project := fun loc step => positionAt owner node (.project loc step) "absent position"
+    match header value [], keys with
+    | some (.sequence size), none =>
+      if offset < size then return some (.datum (.loc (← project pos (.idx offset))))
+      return none
+    | some (.family), some keys =>
+      let some key := keys[offset]? | return none
+      let item ← project pos (.key (keyCode key))
+      return some (.tuple [.datum (.val key),.datum (.loc (← project item (.field "value")))])
+    | some (.sequence _), some keys => return keys[offset]?.map (RowItem.datum ∘ Datum.val)
+    | _,_ => abortAt owner node "不能遍历此值"
+
+private def instantiateBody (types : List (String × Ty)) (b : Body) : Body :=
+  let sub := specialize types
+  let plan := fun (p : Plan) => {p with types := p.types.map sub}
+  {b with nodes := b.nodes.map fun n => {n with ty := sub n.ty, op := match n.op with
+    | .arguments p => .arguments (plan p)
+    | .apply p => .apply (plan p)
+    | .start p => .start (plan p)
+    | .schedule p => .schedule (plan p)
+    | op => op}}
 
 def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor) (n : Node) : Eval Datum := do
   let child := fun (i : Nat) => ev c ((n.edges[i]?.map Edge.child).getD "")
@@ -265,7 +391,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
   let val : Nat → Eval Val := fun i => do checked (← child i).value
   let place : Nat → Eval Loc := fun i => do checked (← child i).place
   let form : Nat → Eval Loc := fun root => positionAt c.owner n (.form root []) "stale root"
-  let paid := c.metered || c.owner.pkg != prog.host
+  let paid := c.metered || prog.mods.contains c.owner.pkg
   let tick := charge c.owner n paid
   match n.op with
   | .lit _ => return .val (← checked (need (prog.literals.lookup ⟨c.owner,n.key⟩) "缺少已解码的字面量"))
@@ -326,6 +452,62 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     let valid := rows.dropWhile fun (ent,stamps) => !(st.entities.contains ent && stamps.all fun (id,stamp) => (st.components.lookup (ent,id)) == some stamp)
     changeWork fun s => {s with cursors := put s.cursors cursor valid.tail}
     return .val (valid.head?.elim noneVal (fun item => someVal (basic item.1)))
+  | .openCursor source =>
+    let state ← readWork
+    let scan : Scan ← match source with
+      | .inputs id => pure (.values ((state.typedInputs.filter (·.1 == id)).map fun (_,v) => [v]))
+      | .registry id => pure (.values (((state.registries.lookup id).getD []).map fun (key,v) => [basic (textCode key),v]))
+      | .sequence => do
+        let item ← child 0
+        match item with
+        | .val value =>
+          if let some .family := header value [] then
+            let rows ← checked ((mapRows value).mapM fun (_,item) => do
+              return (← scalar (view [.field "order"] item), [view [.field "key"] item,view [.field "value"] item]))
+            pure (Scan.values ((rows.mergeSort (fun a b => a.1 <= b.1)).map Prod.snd))
+          else pure (Scan.values ((← checked (itemsOf value)).map (· :: [])))
+        | .loc pos =>
+          let value ← positionAt c.owner n (.read pos) "stale position"
+          let ty ← operandTy 0
+          let keys ← match ty with
+            | .app (.prim "set") _ => some <$> checked (itemsOf value)
+            | .app (.app (.prim "map") _) _ | .app (.app (.prim "orderedMap") _) _ => do
+              let items ← checked ((mapRows value).mapM fun (_,item) => do
+                return (← scalar (view [.field "order"] item), view [.field "key"] item))
+              pure (some ((items.mergeSort (fun a b => a.1 <= b.1)).map Prod.snd))
+            | _ => pure none
+          pure (Scan.sequence pos 0 keys)
+        | .args _ => abortAt c.owner n "不能遍历实参包"
+      | .rows terms pairs =>
+        let candidates := state.entities.filterMap fun entity =>
+          if matchesTerms state entity terms then
+            some (entity,terms.filterMap fun (id,term) =>
+              if term == .read || term == .write then (state.components.lookup (entity,id)).map (id,·) else none)
+          else none
+        pure (if pairs then .pairs terms candidates candidates.tail else .rows terms candidates)
+    let state ← readWork
+    changeWork fun s => {s with toHeap := s.reserve, scans := put s.scans state.serial scan}
+    return .val (basic state.serial)
+  | .advanceRow pattern slots =>
+    let cursor ← checked (scalar (← val 0))
+    let some row ← stepScan c.owner n cursor | child 2
+    let bindings ← row.bindings c.owner n ((toJson pattern).compress.length+1) pattern
+    let bindings ← bindings.mapM fun (key,dato) => do
+      let slot ← checked (need (slots.find? (·.key == key)) "游标模式槽不存在")
+      if let .loc loc := dato then
+        if slot.mode == .val then return (key,.val (← positionAt c.owner n (.read loc) "stale position"))
+      return (key,dato)
+    let addresses ← slots.mapM fun slot => do
+      let dato ← checked (need (bindings.lookup slot.key) "游标缺少绑定")
+      let loc ← match dato with
+        | .loc loc => pure loc
+        | .val value =>
+          if slot.mode == .inout then abortAt c.owner n "游标值不能作为可写位置"
+          allocate c.owner n value
+        | _ => abortAt c.owner n "游标行不能绑定实参包"
+      return (slot.key,loc)
+    let edge ← checked (need n.edges[1]? "游标缺少行体")
+    ev {c with addresses := addresses ++ c.addresses} edge.child
   | .convert =>
     let v ← val 0
     let src ← operandTy 0
@@ -363,6 +545,31 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
       changeWork fun s => {s with toHeap := s.removeComponent ent id}
     return .val unitVal
   | .branch => if (← checked (scalar (← val 0))) == 1 then child 1 else child 2
+  | .conditions checks =>
+    let mut scope := c
+    for (condition,index) in checks.zipIdx do
+      let edge ← checked (need n.edges[index]? "条件缺少操作数")
+      match condition with
+      | .test =>
+        let value ← checked (← ev scope edge.child).value
+        if value != boolVal true then return ← child (checks.length+1)
+      | .present _ =>
+        let value ← checked (← ev scope edge.child).value
+        if (← checked (tagOf value)) != "some" then return ← child (checks.length+1)
+        let branch ← checked (need (prog.conditions.lookup (⟨c.owner,n.key⟩,index)) "缺少条件模式")
+        let some env := branch.test (view [.arm "some"] value) | return ← child (checks.length+1)
+        let addresses ← addressesFor c.owner n branch.slots env
+        scope := {scope with addresses := addresses ++ scope.addresses}
+      | .probe slot =>
+        let result ← try pure (some (← ev scope edge.child)) catch
+          | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity"].contains f.message then pure none else throw (.fault f)
+          | other => throw other
+        let some item := result | return ← child (checks.length+1)
+        let loc ← checked item.place
+        if (← positionAt c.owner n (.probe loc) "stale position").isNone then return ← child (checks.length+1)
+        scope := {scope with addresses := put scope.addresses slot.key loc}
+    let edge ← checked (need n.edges[checks.length]? "条件缺少成功分支")
+    ev scope edge.child
   | .binary name =>
     return .val (← checked (binaryNumeric name (← operandTy 0) (← val 0) (← val 1)))
   | .ret => throw (.returned c.owner (← child 0))
@@ -391,6 +598,14 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
   | .registryGet id =>
     let key ← checked (textOf (← val 0))
     return .val (← checked (need (((← readWork).registries.lookup id).bind (List.lookup key)) "unknown registry entry"))
+  | .entryId _ key => return .val (basic (textCode key))
+  | .entryName => return .val (← val 0)
+  | .snapshot =>
+    let state ← readWork
+    let roots := state.resources.map Prod.snd ++ state.components.map Prod.snd
+    return .val (sequence (← roots.mapM fun root => do
+      let pos ← form root
+      positionAt c.owner n (.read pos) "stale position"))
   | .construct "record" names =>
     let .named id := n.ty | abortAt c.owner n "record type"
     let d ← checked (lookup prog.ds id)
@@ -399,6 +614,14 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
       if let some v := explicit.lookup m.name then return (m.name,v)
       return (m.name,← checked (need (prog.defaults.lookup (id,m.name)) "缺少字段初值"))))
   | .construct "array" _ | .construct "tuple" _ => return .val (sequence (← checked ((← children ()).mapM Datum.value)))
+  | .construct "map" [] =>
+    let elements ← checked ((← children ()).mapM Datum.value)
+    let mut entries : Table Nat Val := []
+    for index in [0:elements.length/2] do
+      let key ← checked (need elements[2*index]? "表字面量缺少键")
+      let value ← checked (need elements[2*index+1]? "表字面量缺少值")
+      entries := put entries (keyCode key) (row index key value)
+    return .val (family entries)
   | .construct "none" _ => return .val noneVal
   | .lift => return .val (someVal (← val 0))
   | .arguments p =>
@@ -413,7 +636,9 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
         let key ← checked (need slot.defaultRoot "缺少默认值根")
         let b ← if d.defaultNodes.isEmpty then checked (need d.body "缺少默认值节点表") else pure ⟨d.defaultNodes,key⟩
         let prior := d.api.params.takeWhile (·.key != slot.key)
-        ev ⟨d.id,b,args,paid,none,← addressesFor d.id n prior args,[]⟩ key
+        let body := instantiateBody (d.generics.zip p.types) b
+        derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types])
+          (ev ⟨d.id,body,args,paid,none,← addressesFor d.id n prior args,[]⟩ key)
       args := put args slot.key v
     return .args args
   | .apply p =>
@@ -423,8 +648,11 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     tick
     let run : Down := fun window meter => do
       if let some body := d.body then
-        return ← derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types]) (call prog ev d body window meter)
-      let external : Down := fun values _ => runExternal c.owner n (d.instanceFor p) values
+        let body := instantiateBody (d.generics.zip p.types) body
+        return ← derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types]) (call prog ev (d.instanceFor p) body window meter)
+      let external : Down := fun values _ => try runExternal c.owner n (d.instanceFor p) values catch
+        | .fault f => throw (.fault {f with operation := 2})
+        | other => throw other
       enter prog ev d.id {n with key := "$entry"} external window meter (← addressesFor d.id n d.api.params window)
     enter prog ev c.owner n run args paid c.addresses
   | .next names =>
@@ -443,7 +671,9 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
       if delay < 0 then abortAt c.owner n "延迟不能为负数"
       changeWork fun s => {s with timers := s.timers ++ [(s.frame+delay.toNat,job)]}
     return .val unitVal
-  | .construct "variant" [tag] => return .val (variant tag ((← checked ((← children ()).mapM Datum.value)).head?.getD unitVal))
+  | .construct "variant" [tag] =>
+    let payload ← checked ((← children ()).mapM Datum.value)
+    return .val (variant tag (match payload with | [] => unitVal | [item] => item | _ => sequence payload))
   | .matchOn _ =>
     let mut value ← val 0
     let input ← checked (c.body.get ((n.edges.head?.map Edge.child).getD ""))
@@ -466,20 +696,34 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
             let addresses ← addressesFor p.id n slots env
             return ← boundary p.id (ev ⟨p.id,b,c.env,true,none,addresses ++ c.addresses,[]⟩ b.root)
       let tag ← checked (tagOf value)
-      let fallback ← checked (need ((members.find? (·.name == tag)).bind Member.fallback) "nonexhaustive match")
-      value := variant fallback (view [.arm tag] value)
+      let member ← checked (need (members.find? (·.name == tag)) "变体不存在")
+      let payload := view [.arm tag] value
+      if let some tree := member.fallbackTree then
+        let parts ← match tree.payload with
+          | [] => pure []
+          | [_] => pure [payload]
+          | _ => checked (itemsOf payload)
+        let env := (tree.payload.zip parts).filterMap fun (slot,part) => slot.map (fun s => (s.key,.val part))
+        let .named id := input.ty | abortAt c.owner n "回退需要枚举"
+        let addresses ← addressesFor tree.decl n (tree.api id).params env
+        value ← checked (← ev ⟨tree.decl,tree.body,env,paid,none,addresses,[]⟩ tree.body.root).value
+      else
+        let fallback ← checked (need member.fallback "匹配未穷尽")
+        value := variant fallback payload
     abortAt c.owner n "fallback cycle"
   | .withScope exits | .deferScope exits =>
     let res ← try pure (.ok (← child 0) : Except Signal Datum) catch e => pure (.error e)
     let exit := match res with | .ok _ => Exit.normal | .error (.returned ..) => .returned | .error (.broken _) => .broken | .error (.continued _) => .continued | _ => .fault
     if exit != .fault && exits.contains exit then let _ ← child 1
     match res with | .ok v => return v | .error e => throw e
-  | .register id key =>
-    let v ← val 0
+  | .register id _ | .registerValue id =>
+    let (key,v) ← match n.op with
+      | .register _ key => pure (key,← val 0)
+      | _ => pure (← checked (textOf (← val 0)),← val 1)
     let table := ((← readWork).registries.lookup id).getD []
     if (table.lookup key).isSome then abortAt c.owner n "duplicate registry key"
     changeWork fun s => {s with registries := put s.registries id (put table key v)}
-    return .val unitVal
+    return .val (if n.ty == unitTy then unitVal else basic (textCode key))
   | _ => abortAt c.owner n "unimplemented instruction"
 
 def eval (prog : Loaded) : Nat → Cursor → String → Eval Datum

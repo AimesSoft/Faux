@@ -1,4 +1,5 @@
 import Faux.Core.RuntimeValue
+import Faux.WeaveSugar
 
 namespace Faux.Core
 open Lean
@@ -30,7 +31,7 @@ private def compileTest (ds : List Decl) : Nat → Pattern → Ty → Check (Val
       let test : Val → Option Env ← match pats with
         | [] => pure (fun _ => some [])
         | [sub] => compileTest ds fuel sub member.ty
-        | _ => throw "变体模式的分量数不符"
+        | _ => compileTest ds fuel (.tuple pats) member.ty
       return fun value => do
         guard ((← (tagOf value).toOption) == name)
         test (view [.arm name] value)
@@ -44,26 +45,47 @@ structure Loaded extends Program where
   defaults : Table (Id × String) Val := []
   constants : Table Id Val := []
   cases : Table Anchor (List CaseTest) := []
+  conditions : Table (Anchor × Nat) CaseTest := []
   extra : Table Id CaseTest := []
 
 def loadInitial (ds : List Decl) (ty : Ty) (raw : Json) : Check Val := do
   let full ← initialValue ds (ds.length+raw.compress.length+100) ty raw
   decodeVal ds (full.compress.length+1) ty full
 
+def modifier (patch : Patch) : Option Faux.Sugar.Modifier := match patch.advice with
+  | .add x => some (.add x) | .scale x => some (.scale x)
+  | .atLeast x => some (.atLeast x) | .atMost x => some (.atMost x) | _ => none
+
+def adjustValue (modifiers : List Faux.Sugar.Modifier) (ty : Ty) (value : Val) : Check Val := do
+  if modifiers.isEmpty then return value
+  let number ← intOf value
+  let format ← need (intFormat ty) "调整需要整数类型"
+  return intVal (← need (Faux.Sugar.modify modifiers number format.lower format.upper) "overflow")
+
 def prepare (prog : Program) (patches : List Patch) (active : Id → Bool) : Check Loaded := do
   let mut code : Loaded := {toProgram := prog}
   for decl in prog.ds do
     if decl.kind == .constant then
       if let some init := decl.initial then
-        code := {code with constants := (decl.id,← loadInitial prog.ds decl.api.result init.value)::code.constants}
+        let layers := ((prog.regions.lookup ⟨decl.id,"$entry"⟩).map Woven.layers).getD []
+        let value ← adjustValue (layers.filterMap modifier) decl.api.result (← loadInitial prog.ds decl.api.result init.value)
+        code := {code with constants := (decl.id,value)::code.constants}
     for m in decl.members do
       if let some init := m.initial then
         code := {code with defaults := ((decl.id,m.name),← loadInitial prog.ds m.ty init.value)::code.defaults}
-  for (owner,nodes) in bodies (prog.ds.filter (fun d => active d.id)) patches do
+  let bodyTable := bodies prog.ds patches
+  for (owner,nodes) in bodyTable.filter (fun (id,_) => active id || (fallbackTrees prog.ds).any (·.2.decl == id)) do
     for node in nodes do
       let anchor := Anchor.mk owner node.key
       match node.op with
       | .lit raw => code := {code with literals := (anchor,← scalarLiteral node.ty raw)::code.literals}
+      | .conditions checks =>
+        for (condition, index) in checks.zipIdx do
+          if let .present pat := condition then
+            let edge ← need node.edges[index]? "条件缺少操作数"
+            let input ← need (nodes.find? (·.key == edge.child)) "条件操作数不存在"
+            let .app (.prim "optional") ty := input.ty | throw "条件操作数不是可选值"
+            code := {code with conditions := ((anchor,index),← prepareCase prog.ds ty pat)::code.conditions}
       | .matchOn pats =>
         let edge ← need node.edges.head? "匹配缺少对象"
         let input ← need (nodes.find? (·.key == edge.child)) "找不到匹配对象"

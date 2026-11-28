@@ -7,7 +7,10 @@ def Op.refs : Op → List Id
   | .arguments p | .apply p | .start p | .schedule p => [p.target]
   | .resource id | .component id | .events id | .register id _ | .registryGet id | .constant id
   | .install id | .remove id => [id]
-  | .query ids => ids | _ => []
+  | .query ids => ids
+  | .openCursor (.rows terms _) => terms.map Prod.fst
+  | .openCursor (.registry id) | .openCursor (.inputs id) | .registerValue id | .entryId id _ => [id]
+  | _ => []
 def Ty.refs : Ty → List Id
   | .named id => [id] | .app h a => h.refs ++ a.refs | _ => []
 
@@ -30,6 +33,10 @@ def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
         let val ← need ((v.getObjVal? m.name).toOption.orElse (fun _ => m.initial.map Initial.value)) ("missing field " ++ m.name)
         return (m.name,← initialValue ds fuel m.ty val))
     | .app (.prim "array") t => return toJson (← (← v.getArr?).toList.mapM (initialValue ds fuel t))
+    | .app (.app (.prim "fixedArray") t) (.prim size) =>
+      let items ← v.getArr?
+      require (size.toNat? == some items.size) "定长数组项数不符"
+      return toJson (← items.toList.mapM (initialValue ds fuel t))
     | .app (.prim "set") t =>
       let items ← (← v.getArr?).toList.mapM (initialValue ds fuel t)
       require (distinct items) "集合初值有重复元素"
@@ -47,7 +54,8 @@ def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
 def directEffect : Op → Effects
   | .yield => {suspend := true}
   | .store | .insert | .spawn | .destroy | .install _ | .remove _ | .emit | .start _ | .schedule _ => {write := true}
-  | .resource _ | .component _ | .events _ | .inputs | .query _ | .advance => {read := true}
+  | .resource _ | .component _ | .events _ | .inputs | .query _ | .advance
+  | .openCursor (.rows ..) | .openCursor (.inputs _) | .snapshot => {read := true}
   | _ => {}
 def unionEffect (a b : Effects) : Effects := ⟨a.read || b.read,a.write || b.write,a.suspend || b.suspend⟩
 def permits (allowed actual : Effects) := (!actual.read || allowed.read) && (!actual.write || allowed.write) && (!actual.suspend || allowed.suspend)
@@ -56,19 +64,40 @@ def closure [BEq α] (edges : List (α × List α)) (seed : List α) : List α :
   edges.foldl (fun found _ => (found ++ found.flatMap (fun k => (edges.lookup k).getD [])).eraseDups) seed
 
 def bodies (ds : List Decl) (ps : List Patch) : List (Id × List Node) :=
-  ds.map (fun d => (d.id,d.defaultNodes ++ (d.body.map Body.nodes).getD [])) ++ ps.map (fun p => (p.id,(p.body.map Body.nodes).getD []))
+  ds.map (fun d => (d.id,d.defaultNodes ++ (d.body.map Body.nodes).getD [])) ++ ps.map (fun p => (p.id,(p.body.map Body.nodes).getD [])) ++
+    (fallbackTrees ds).map (fun (_,tree) => (tree.decl,tree.body.nodes))
+
+private def localWrite (nodes : List Node) : Nat → String → Bool
+  | 0, _ => false
+  | fuel+1, key => Id.run do
+    let some node := nodes.find? (·.key == key) | return false
+    match node.op with
+    | .localPos key =>
+      let binders := nodes.filter fun candidate => match candidate.op with
+        | .bind slot | .alias slot => slot.key == key
+        | _ => false
+      match binders with
+      | [{op := .bind _, ..}] => return true
+      | [{op := .alias _, edges, ..}] => return edges.head?.any fun edge => localWrite nodes fuel edge.child
+      | _ => return false
+    | .field _ | .index | .inside => return node.edges.head?.any fun edge => localWrite nodes fuel edge.child
+    | _ => return false
 
 def effectsOf (ds : List Decl) (ps : List Patch) : List (Id × Effects) := Id.run do
   let bs := bodies ds ps
   let edges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with | .apply p | .arguments p => some p.target | _ => none) ++
     (ps.filter (·.target.decl == id)).map Patch.id)
-  let own := bs.map fun (id,ns) => (id,ns.foldl (fun effects n => unionEffect effects (directEffect n.op)) {})
+  let own := bs.map fun (id,ns) => (id,ns.foldl (fun effects node =>
+    let writesLocal := (node.op == .store || node.op == .insert) && node.edges.head?.any (fun edge => localWrite ns ns.length edge.child)
+    unionEffect effects (if writesLocal then {} else directEffect node.op)) {})
   return bs.map fun (id,_) => (id,(closure edges [id]).foldl (fun effects key => unionEffect effects ((own.lookup key).getD {})) {})
 
 def checkAdvice (p : Program) (ps : List Patch) : Check Unit := do
   for patch in ps do
     let host ← lookup p.ds patch.target.decl
     let ops := ((patch.body.map Body.nodes).getD []).map Node.op
+    if host.kind == .constant then
+      require (match patch.advice with | .add _ | .scale _ | .atLeast _ | .atMost _ => true | _ => false) "常量只支持整数调整"
     if (← anchorApi p.ds patch.target).params.any (·.mode == .own) then
       let nexts := ops.filter (fun o => match o with | .next _ => true | _ => false)
       require (nexts.length <= 1 && (nexts.isEmpty || !ops.contains .loop)) "repeated next with ownership"
@@ -90,14 +119,19 @@ def verify (as : List Artifact) (p : Program) : Check Unit := do
   let effects := effectsOf p.ds ps
   let bs := bodies p.ds ps
   let executableEdges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with | .apply plan | .start plan | .schedule plan => some plan.target | _ => none) ++ (ps.filter (·.target.decl == id)).map Patch.id)
-  let dataOnly := bs.filterMap fun (id,ns) => if ns.any (fun n => match n.op with | .register .. => true | _ => false) then some id else none
+  let dataOnly := bs.filterMap fun (id,ns) => if ns.any (fun n => match n.op with | .register .. | .registerValue _ => true | _ => false) then some id else none
   for a in as do
     let imported := fun (id : Id) => id.pkg == a.pkg || a.imports.any (·.target == id)
     for ext in a.extensions do require (imported ext.target) "extension target not imported"
     for patch in a.patches do
       require (patch.target.decl.pkg == a.pkg || a.imports.any (fun i => i.target == patch.target.decl && i.anchor == some patch.target.key)) "patch anchor not imported"
-    for (id,nodes) in bodies a.decls a.patches do
+    let fallbackBodies := a.extensions.flatMap fun ext => ext.members.filterMap fun member =>
+      member.fallbackTree.map fun tree => (tree.decl,tree.body.nodes)
+    for (id,nodes) in bodies a.decls a.patches ++ fallbackBodies do
       for n in nodes do require ((n.op.refs ++ n.ty.refs).all imported) (id.label ++ "/" ++ n.key ++ ": missing import")
+    for (id,_) in fallbackBodies do
+      require (permits {} ((effects.lookup id).getD {})) "变体回退必须是纯表达式"
+      require (!(closure executableEdges [id]).any dataOnly.contains) "变体回退不能注册数据"
     for d in a.decls do
       let executable := [Kind.function,.task,.action,.system,.generator,.entry].contains d.kind
       require (d.kind == .function || d.body.isSome == executable) ("declaration body: " ++ d.id.label)

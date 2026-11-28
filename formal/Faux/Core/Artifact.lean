@@ -106,6 +106,16 @@ private def readPat : Nat → Json → Except String Pattern
     return .tag (← obj.getObjValAs? String "name") (← (← obj.getObjValAs? (List Json) "payload").mapM (readPat fuel))
 
 instance : FromJson Pattern := ⟨fun j => readPat (j.compress.length+1) j⟩
+inductive QueryTerm where
+  | read | write | optional | without
+  deriving BEq, ToJson, FromJson
+inductive CursorSource where
+  | registry (id : Id) | sequence | inputs (id : Id)
+  | rows (terms : List (Id × QueryTerm)) (pairs : Bool)
+  deriving BEq, ToJson, FromJson
+inductive Condition where
+  | test | present (pattern : Pattern) | probe (slot : Slot)
+  deriving BEq, ToJson, FromJson
 inductive Op where
   | lit (v : Json) | local (slot : String) | localPos (slot : String)
   | field (name : String) | index | component (id : Id) | resource (id : Id) | inside
@@ -116,6 +126,9 @@ inductive Op where
   | yield | emit | events (eventType : Id) | inputs | constant (id : Id) | registryGet (id : Id)
   | start (plan : Plan) | schedule (plan : Plan)
   | spawn | destroy | install (id : Id) | remove (id : Id) | query (required : List Id) | advance
+  | openCursor (source : CursorSource) | advanceRow (pattern : Pattern) (slots : List Slot)
+  | conditions (checks : List Condition) | snapshot
+  | entryId (registry : Id) (key : String) | entryName | registerValue (registry : Id)
   | register (registry : Id) (key : String) | withScope (onExit : List Exit)
   | deferScope (onExit : List Exit) | mark (label : String) | next (replace : List String)
   deriving BEq, ToJson, FromJson, Inhabited
@@ -145,12 +158,23 @@ structure Body where
 structure Initial where
   value : Json
   deriving BEq, ToJson, FromJson, Inhabited
+structure VariantFallback where
+  decl : Id
+  payload : List (Option Slot)
+  body : Body
+  deriving BEq, ToJson, FromJson, Inhabited
 structure Member where
   name : String
   ty : Ty
   initial : Option Initial := none
   fallback : Option String := none
+  fallbackTree : Option VariantFallback := none
   deriving BEq, ToJson, FromJson, Inhabited
+private def readMember : Json → Except String Member := fromJson?
+instance (priority := high) : FromJson Member where
+  fromJson? value := do
+    let fields ← value.getObj?
+    readMember (if fields.contains "fallbackTree" then value else value.setObjVal! "fallbackTree" .null)
 structure Decl where
   id : Id
   kind : Kind
