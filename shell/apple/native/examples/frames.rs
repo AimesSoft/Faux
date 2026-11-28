@@ -1,6 +1,9 @@
 use faux::{SourceFile, build, run::Session};
 use std::{fs, path::Path, time::Instant};
 
+#[path = "../../../../compiler/web/src/tidegarden.rs"]
+mod tidegarden;
+
 fn measure(mods: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../out/FauxSources");
     let game = ["data", "model", "currents", "production", "weather", "rays", "commands", "render", "setup"];
@@ -12,7 +15,7 @@ fn measure(mods: &[&str]) {
         SourceFile { text: fs::read_to_string(root.join(&path)).unwrap(), is_mod: stem.starts_with("mods/"), path }
     }).collect::<Vec<_>>();
     let code = build(&files).unwrap().code;
-    let mut session = Session::new(code).unwrap();
+    let mut session = Session::new(code, tidegarden::NATIVES).unwrap();
     session.call("tidegarden.setup.new_game", vec![]).unwrap();
     for _ in 0..60 { assert!(session.step(vec![])); }
     let mut times = Vec::new();

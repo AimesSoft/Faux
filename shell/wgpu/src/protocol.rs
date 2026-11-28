@@ -1,7 +1,24 @@
-//! 解析 Faux 表现域（`std.gfx.*`）发出的原生请求，并负责向模拟域构造 `std.input.InputEvent`。
+//! 解析 Faux 表现域（`wgpu.gfx.*`）发出的原生请求，并负责向模拟域构造 `wgpu.input.InputEvent`。
 
 use faux::code::{Float, Value};
-use faux::vm::Request;
+use faux::vm::{Native, Request};
+
+/// `wgpu.gfx` 里有返回值的外部函数，创建会话时登记。颜色是 (r, g, b, a) 四元组。
+/// 其余没有返回值的函数由解释器记成请求，在 `collect_frame` 里解读。
+pub const NATIVES: &[(&str, Native)] = &[
+    ("wgpu.gfx.Color.rgb", |args| Some(Value::Tuple([args, &[Value::Float(Float(1.0))]].concat()))),
+    ("wgpu.gfx.Color.rgba", |args| Some(Value::Tuple(args.to_vec()))),
+    ("wgpu.gfx.Color.mix", color_mix),
+];
+
+fn color_mix(args: &[Value]) -> Option<Value> {
+    let [Value::Tuple(a), Value::Tuple(b), Value::Float(Float(ratio))] = args else { return None };
+    let float = |value: &Value| match value {
+        Value::Float(Float(x)) => *x,
+        _ => 0.0,
+    };
+    Some(Value::Tuple(a.iter().zip(b).map(|(a, b)| Value::Float(Float(float(a) + (float(b) - float(a)) * ratio))).collect()))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct CameraCmd {
@@ -130,10 +147,10 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     let mut cmd = FrameCommands::default();
     for req in requests {
         match (req.name.as_str(), req.args.as_slice()) {
-            ("std.gfx.clear", [color]) => {
+            ("wgpu.gfx.clear", [color]) => {
                 cmd.clear_color = as_color(color);
             }
-            ("std.gfx.camera", [ex, ey, ez, yaw, pitch, fov]) => {
+            ("wgpu.gfx.camera", [ex, ey, ez, yaw, pitch, fov]) => {
                 cmd.camera = CameraCmd {
                     eye: [as_f32(ex), as_f32(ey), as_f32(ez)],
                     yaw: as_f32(yaw),
@@ -141,7 +158,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     fov_deg: as_f32(fov).clamp(20.0, 130.0),
                 };
             }
-            ("std.gfx.light", [dx, dy, dz, intensity, ambient]) => {
+            ("wgpu.gfx.light", [dx, dy, dz, intensity, ambient]) => {
                 let mut dir = [as_f32(dx), as_f32(dy), as_f32(dz)];
                 let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
                 if len > 1e-5 {
@@ -151,10 +168,10 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 }
                 cmd.light = LightCmd { dir, intensity: as_f32(intensity), ambient: as_f32(ambient) };
             }
-            ("std.gfx.load_texture", [slot, path]) => {
+            ("wgpu.gfx.load_texture", [slot, path]) => {
                 cmd.textures.push(TextureLoadCmd { slot: as_i32(slot), path: as_text(path) });
             }
-            ("std.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
+            ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
                 cmd.boxes.push(BoxCmd {
                     pos: [as_f32(x), as_f32(y), as_f32(z)],
                     size: [as_f32(sx), as_f32(sy), as_f32(sz)],
@@ -164,7 +181,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     tex_bottom: as_i32(tb),
                 });
             }
-            ("std.gfx.draw_rect_2d", [x, y, w, h, color, tex]) => {
+            ("wgpu.gfx.draw_rect_2d", [x, y, w, h, color, tex]) => {
                 cmd.rects_2d.push(Rect2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
@@ -175,7 +192,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     uv: [0.0, 0.0, 1.0, 1.0],
                 });
             }
-            ("std.gfx.draw_rect_2d", [x, y, w, h, color, tex, u0, v0, u1, v1]) => {
+            ("wgpu.gfx.draw_rect_2d", [x, y, w, h, color, tex, u0, v0, u1, v1]) => {
                 cmd.rects_2d.push(Rect2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
@@ -186,7 +203,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     uv: [as_f32(u0), as_f32(v0), as_f32(u1), as_f32(v1)],
                 });
             }
-            ("std.gfx.set_post_shader", [name, wgsl]) => {
+            ("wgpu.gfx.set_post_shader", [name, wgsl]) => {
                 let src = as_text(wgsl);
                 if src.trim().is_empty() {
                     cmd.post_shader = None;
@@ -203,12 +220,124 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use faux::{SourceFile, build, run::Session};
+
+    #[test]
+    fn api_and_view_mod_patch_run_through_session() {
+        let file = |path: &str, text: &str, is_mod| SourceFile { path: path.into(), text: text.into(), is_mod };
+        let host_sim = r#"
+module demo.world : sim
+use wgpu.input.*
+
+resource state { x: fix, jumps: i32, vw: i32, vh: i32 }
+phase input
+
+system handle in input {
+    for ev in inputs(InputEvent) {
+        match ev {
+            InputEvent.Key(k, down) => {
+                if k == "Space" and down { world.state.jumps += 1 }
+            }
+            InputEvent.Tick(dt) => { world.state.x += dt }
+            InputEvent.Resize(w, h) => {
+                world.state.vw = w
+                world.state.vh = h
+            }
+            _ => {}
+        }
+    }
+}
+"#;
+        let host_view = r#"
+module demo.view : view
+use demo.world.*
+use wgpu.gfx.*
+
+fn sky_color() -> Color {
+    Color.rgb(0.4, 0.7, 1.0)
+}
+
+system draw_scene in render {
+    clear(sky_color())
+    camera(0.0, 2.0, 5.0, 0.0, 0.0)
+    light(0.5, 1.0, 0.3)
+    draw_box(f32(world.state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
+}
+
+system draw_hud in hud {
+    draw_rect_2d(10.0, 10.0, 100.0, 12.0, Color.rgba(1.0, 1.0, 1.0, 0.8))
+    draw_rect_2d(20.0, 30.0, 64.0, 16.0, Color.rgb(1.0, 1.0, 1.0), 3, 0.25, 0.5, 0.75, 1.0)
+}
+"#;
+        let view_mod = r#"
+module mod_sunset : view
+use wgpu.gfx.*
+use demo.view.sky_color
+
+patch warm_sky on sky_color {
+    around() -> Color {
+        Color.mix(next(), Color.rgb(1.0, 0.45, 0.2), ratio: 0.5)
+    }
+}
+
+system post_fx in hud {
+    set_post_shader("warm", "// wgsl stub")
+}
+"#;
+        let sources = vec![
+            file("std/core.fx", include_str!("../../../std/core.fx"), false),
+            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
+            file("api/input.fx", include_str!("../api/input.fx"), false),
+            file("api/gfx.fx", include_str!("../api/gfx.fx"), false),
+            file("game/world.fx", host_sim, false),
+            file("game/view.fx", host_view, false),
+            file("mods/sunset.fx", view_mod, true),
+        ];
+        let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+        let mut session = Session::new(built.code, NATIVES).expect("session init");
+
+        let inputs = [r#"{"Key":["Space",true]}"#, r#"{"Resize":[1280,720]}"#, r#"{"Tick":[0.5]}"#];
+        let inputs = inputs.iter().map(|json| session.input("InputEvent", json).unwrap()).collect();
+        assert!(session.step(inputs));
+        assert!(session.view_errors.is_empty(), "view errors: {:?}", session.view_errors);
+
+        let state_json = session.value_json(session.resource("state").expect("state resource"));
+        assert!(state_json.contains("\"vw\":1280"), "expected vw=1280 in {state_json}");
+        assert!(state_json.contains("\"vh\":720"), "expected vh=720 in {state_json}");
+
+        let calls: Vec<&str> = session.overlay.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            calls,
+            vec![
+                "wgpu.gfx.clear",
+                "wgpu.gfx.camera",
+                "wgpu.gfx.light",
+                "wgpu.gfx.draw_box",
+                "wgpu.gfx.draw_rect_2d",
+                "wgpu.gfx.draw_rect_2d",
+                "wgpu.gfx.set_post_shader",
+            ]
+        );
+        assert_eq!(session.overlay[4].args.len(), 10);
+        let uv_rect = &session.overlay[5];
+        assert_eq!(uv_rect.args.len(), 10);
+        assert_eq!(session.value_json(&uv_rect.args[5]), "3");
+        assert_eq!(session.value_json(&uv_rect.args[6]), "0.25");
+        assert_eq!(session.value_json(&uv_rect.args[9]), "1");
+
+        // 天空色经模组的补丁和外壳的 Color.mix 算出来：(0.4, 0.7, 1.0) 与 (1.0, 0.45, 0.2) 各半。
+        let frame = collect_frame(&session.overlay);
+        for (got, want) in frame.clear_color.iter().zip([0.7, 0.575, 0.6, 1.0]) {
+            assert!((got - want).abs() < 1e-5, "{:?}", frame.clear_color);
+        }
+        assert_eq!(frame.rects_2d[0].color, [1.0, 1.0, 1.0, 0.8]);
+    }
 
     #[test]
     fn collects_draw_commands_without_json() {
         let reqs = vec![
             Request {
-                name: "std.gfx.clear".into(),
+                name: "wgpu.gfx.clear".into(),
                 args: vec![Value::Tuple(vec![
                     Value::Float(Float(0.1)),
                     Value::Float(Float(0.2)),
@@ -217,7 +346,7 @@ mod tests {
                 ])],
             },
             Request {
-                name: "std.gfx.draw_box".into(),
+                name: "wgpu.gfx.draw_box".into(),
                 args: vec![
                     Value::Float(Float(1.0)),
                     Value::Float(Float(2.0)),
@@ -237,7 +366,7 @@ mod tests {
                 ],
             },
             Request {
-                name: "std.gfx.draw_rect_2d".into(),
+                name: "wgpu.gfx.draw_rect_2d".into(),
                 args: vec![
                     Value::Float(Float(10.0)),
                     Value::Float(Float(20.0)),
@@ -253,7 +382,7 @@ mod tests {
                 ],
             },
             Request {
-                name: "std.gfx.draw_rect_2d".into(),
+                name: "wgpu.gfx.draw_rect_2d".into(),
                 args: vec![
                     Value::Float(Float(30.0)),
                     Value::Float(Float(40.0)),
@@ -273,7 +402,7 @@ mod tests {
                 ],
             },
             Request {
-                name: "std.gfx.set_post_shader".into(),
+                name: "wgpu.gfx.set_post_shader".into(),
                 args: vec![Value::Text("warm".into()), Value::Text("// wgsl".into())],
             },
         ];

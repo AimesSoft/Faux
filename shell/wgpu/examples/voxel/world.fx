@@ -1,6 +1,6 @@
 // 100% 纯 Faux 编写的 3D 体素浮空岛模拟域示例（零外部素材、零 JS）。
 module voxel.world : sim
-use std.input.*
+use wgpu.input.*
 
 /// 体素方块类型：
 /// 1 = 草方块, 2 = 泥土, 3 = 石砖, 4 = 原木, 5 = 树叶, 6 = 泉水, 7 = 辉金灯笼

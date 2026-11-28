@@ -1,7 +1,7 @@
-// 3D 体素浮空岛的表现域渲染逻辑：纯 std.gfx 调用，开放给表现域模组打补丁。
+// 3D 体素浮空岛的表现域渲染逻辑：纯 wgpu.gfx 调用，开放给表现域模组打补丁。
 module voxel.view : view
 use voxel.world.*
-use std.gfx.*
+use wgpu.gfx.*
 
 /// 天空背景色（可供模组通过 patch 改写）。
 fn sky_color() -> Color {

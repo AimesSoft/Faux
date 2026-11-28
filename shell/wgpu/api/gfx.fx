@@ -1,6 +1,6 @@
-// 跨平台原生 GPU 渲染标准接口（表现域）。
-// 仅含声明，具体实现由原生外壳（如 shell/wgpu）基于 Metal / Vulkan / DX12 / WebGPU 履行。
-module std.gfx : view
+// shell/wgpu 外壳的绘制接口（表现域）。
+// 仅含声明，由这个外壳基于 Metal / Vulkan / DX12 / WebGPU 履行。
+module wgpu.gfx : view
 
 /// 场景主体绘制阶段（3D/2D 世界）。
 phase render
@@ -21,7 +21,8 @@ extern fn camera(eye_x: f32, eye_y: f32, eye_z: f32, yaw: f32, pitch: f32, fov: 
 /// 设置主方向光方向与强度，以及环境光强度。
 extern fn light(dx: f32, dy: f32, dz: f32, intensity: f32 = 1.0, ambient: f32 = 0.45)
 
-/// 按整数槽位加载本地贴图（PNG，采用 Nearest 像素采样）。
+/// 按整数槽位加载贴图（PNG，采用 Nearest 像素采样）。
+/// path 是资源根目录下的相对路径；绝对路径、含 `..` 的或落在资源根目录之外的路径（包括经符号链接）一律被外壳拒绝。
 extern fn load_texture(slot: i32, path: Text)
 
 /// 绘制一个 3D 立方体/长方体（中心位于 (x, y, z)，尺寸 (sx, sy, sz)）。
