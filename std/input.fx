@@ -12,4 +12,6 @@ enum InputEvent {
     Wheel(i32)
     /// 帧时间步长（秒，定点数）。
     Tick(fix)
+    /// 逻辑视口尺寸变化（宽度、高度，单位逻辑像素）。
+    Resize(i32, i32)
 }

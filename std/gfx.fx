@@ -40,7 +40,18 @@ extern fn draw_box(
 )
 
 /// 绘制屏幕像素坐标的 2D 矩形或精灵（原点在左上角）。
-extern fn draw_rect_2d(x: f32, y: f32, w: f32, h: f32, color: Color, tex: i32 = -1)
+extern fn draw_rect_2d(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    tex: i32 = -1,
+    u0: f32 = 0.0,
+    v0: f32 = 0.0,
+    u1: f32 = 1.0,
+    v1: f32 = 1.0,
+)
 
 /// 注册或启用全屏后处理 WGSL 着色器（由外壳经 naga 合法编译为原生 GPU 指令，零 CPU JIT）。
 /// 传入空字符串可关闭后处理。

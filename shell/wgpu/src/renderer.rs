@@ -151,6 +151,8 @@ pub struct GpuRenderer {
     pub target_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
+    logical_width: f32,
+    logical_height: f32,
 
     uniform_buf: wgpu::Buffer,
     uniform_bg: wgpu::BindGroup,
@@ -159,6 +161,7 @@ pub struct GpuRenderer {
     sampler_linear: wgpu::Sampler,
 
     pipeline_3d: wgpu::RenderPipeline,
+    pipeline_3d_translucent: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
     post_bgl: wgpu::BindGroupLayout,
     post_passthrough: wgpu::RenderPipeline,
@@ -181,9 +184,13 @@ impl GpuRenderer {
         target_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
+        logical_width: f32,
+        logical_height: f32,
     ) -> Self {
         let width = width.max(1);
         let height = height.max(1);
+        let logical_width = logical_width.max(1.0);
+        let logical_height = logical_height.max(1.0);
         let scene_format = wgpu::TextureFormat::Rgba8Unorm;
 
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -261,51 +268,55 @@ impl GpuRenderer {
             bind_group_layouts: &[&uniform_bgl, &tex_bgl],
             push_constant_ranges: &[],
         });
-        let pipeline_3d = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("faux_pipeline_3d"),
-            layout: Some(&layout_3d),
-            vertex: wgpu::VertexState {
-                module: &mod_3d,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex3D>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x3,
-                        2 => Float32x2,
-                        3 => Float32x4
-                    ],
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &mod_3d,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: scene_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
-                front_face: wgpu::FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let make_pipeline_3d = |label: &str, depth_write_enabled: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout_3d),
+                vertex: wgpu::VertexState {
+                    module: &mod_3d,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex3D>() as wgpu::BufferAddress,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Float32x3,
+                            2 => Float32x2,
+                            3 => Float32x4
+                        ],
+                    }],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &mod_3d,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: scene_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: Some(wgpu::Face::Back),
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true);
+        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false);
 
         let mod_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_2d"),
@@ -394,12 +405,15 @@ impl GpuRenderer {
             target_format,
             width,
             height,
+            logical_width,
+            logical_height,
             uniform_buf,
             uniform_bg,
             tex_bgl,
             sampler_nearest,
             sampler_linear,
             pipeline_3d,
+            pipeline_3d_translucent,
             pipeline_2d,
             post_bgl,
             post_passthrough,
@@ -414,9 +428,11 @@ impl GpuRenderer {
         }
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, width: u32, height: u32, logical_width: f32, logical_height: f32) {
         let width = width.max(1);
         let height = height.max(1);
+        self.logical_width = logical_width.max(1.0);
+        self.logical_height = logical_height.max(1.0);
         if self.width == width && self.height == height {
             return;
         }
@@ -493,7 +509,7 @@ impl GpuRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -642,25 +658,63 @@ impl GpuRenderer {
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
-        // 按贴图槽位合批 3D 立方体面
-        let mut batches_3d: HashMap<i32, Vec<Vertex3D>> = HashMap::new();
+        // 分离不透明与半透明 3D 盒体：不透明先按贴图槽位合批并写入深度；半透明按距相机由远到近排序且关闭深度写入。
+        let mut batches_3d_opaque: HashMap<i32, Vec<Vertex3D>> = HashMap::new();
+        let mut translucent_boxes: Vec<&BoxCmd> = Vec::new();
         for b in &frame.boxes {
-            emit_box(&mut batches_3d, b);
+            if b.color[3] >= 0.99 {
+                emit_box(&mut batches_3d_opaque, b);
+            } else {
+                translucent_boxes.push(b);
+            }
         }
-        let mut gpu_3d: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
-        for (slot, verts) in batches_3d {
+        let mut gpu_3d_opaque: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
+        for (slot, verts) in batches_3d_opaque {
             if verts.is_empty() {
                 continue;
             }
             let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("faux_batch_3d"),
+                label: Some("faux_batch_3d_opaque"),
                 contents: bytemuck::cast_slice(&verts),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            gpu_3d.push((slot, buf, verts.len() as u32));
+            gpu_3d_opaque.push((slot, buf, verts.len() as u32));
         }
 
-        // 按贴图槽位合批 2D HUD 矩形（保持提交顺序以保留层级）
+        let eye = frame.camera.eye;
+        translucent_boxes.sort_by(|a, b| {
+            let da = (a.pos[0] - eye[0]).powi(2) + (a.pos[1] - eye[1]).powi(2) + (a.pos[2] - eye[2]).powi(2);
+            let db = (b.pos[0] - eye[0]).powi(2) + (b.pos[1] - eye[1]).powi(2) + (b.pos[2] - eye[2]).powi(2);
+            db.total_cmp(&da)
+        });
+        let mut gpu_3d_translucent: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
+        let mut cur_t_slot: Option<i32> = None;
+        let mut cur_t_verts: Vec<Vertex3D> = Vec::new();
+        for b in translucent_boxes {
+            for (slot, face_verts) in box_face_vertices(b) {
+                if cur_t_slot.is_some() && cur_t_slot != Some(slot) {
+                    let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("faux_batch_3d_translucent"),
+                        contents: bytemuck::cast_slice(&cur_t_verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    gpu_3d_translucent.push((cur_t_slot.unwrap(), buf, cur_t_verts.len() as u32));
+                    cur_t_verts.clear();
+                }
+                cur_t_slot = Some(slot);
+                cur_t_verts.extend_from_slice(&face_verts);
+            }
+        }
+        if let Some(slot) = cur_t_slot && !cur_t_verts.is_empty() {
+            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("faux_batch_3d_translucent"),
+                contents: bytemuck::cast_slice(&cur_t_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            gpu_3d_translucent.push((slot, buf, cur_t_verts.len() as u32));
+        }
+
+        // 按贴图槽位合批 2D HUD 矩形（保持提交顺序以保留层级，使用逻辑分辨率消除 HiDPI 缩放偏差）
         let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
         let mut cur_slot: Option<i32> = None;
         let mut cur_verts: Vec<Vertex2D> = Vec::new();
@@ -675,7 +729,7 @@ impl GpuRenderer {
                 cur_verts.clear();
             }
             cur_slot = Some(r.tex);
-            emit_rect_2d(&mut cur_verts, r, self.width as f32, self.height as f32);
+            emit_rect_2d(&mut cur_verts, r, self.logical_width, self.logical_height);
         }
         if let Some(slot) = cur_slot && !cur_verts.is_empty() {
             let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -690,7 +744,7 @@ impl GpuRenderer {
             label: Some("faux_frame_encoder"),
         });
 
-        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view
+        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先不透明后半透明）
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_3d"),
@@ -717,11 +771,21 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline_3d);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
-            for (slot, buf, count) in &gpu_3d {
+            for (slot, buf, count) in &gpu_3d_opaque {
                 let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
                 pass.set_bind_group(1, bg, &[]);
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
+            }
+            if !gpu_3d_translucent.is_empty() {
+                pass.set_pipeline(&self.pipeline_3d_translucent);
+                pass.set_bind_group(0, &self.uniform_bg, &[]);
+                for (slot, buf, count) in &gpu_3d_translucent {
+                    let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
             }
         }
 
@@ -846,7 +910,7 @@ impl GpuRenderer {
     }
 }
 
-fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
+fn box_face_vertices(b: &BoxCmd) -> [(i32, [Vertex3D; 6]); 6] {
     let hx = b.size[0] * 0.5;
     let hy = b.size[1] * 0.5;
     let hz = b.size[2] * 0.5;
@@ -868,10 +932,15 @@ fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
     ];
     let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
-    for (normal, c, slot) in faces {
-        let list = batches.entry(slot).or_default();
+    faces.map(|(normal, c, slot)| {
         let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
-        list.extend_from_slice(&[mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]);
+        (slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)])
+    })
+}
+
+fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
+    for (slot, verts) in box_face_vertices(b) {
+        batches.entry(slot).or_default().extend_from_slice(&verts);
     }
 }
 
@@ -880,12 +949,13 @@ fn emit_rect_2d(out: &mut Vec<Vertex2D>, r: &Rect2DCmd, vw: f32, vh: f32) {
     let x1 = ((r.x + r.w) / vw) * 2.0 - 1.0;
     let y0 = 1.0 - (r.y / vh) * 2.0;
     let y1 = 1.0 - ((r.y + r.h) / vh) * 2.0;
+    let [u0, v0, u1, v1] = r.uv;
     let c = r.color;
-    let v0 = Vertex2D { pos: [x0, y1], uv: [0.0, 1.0], color: c };
-    let v1 = Vertex2D { pos: [x1, y1], uv: [1.0, 1.0], color: c };
-    let v2 = Vertex2D { pos: [x1, y0], uv: [1.0, 0.0], color: c };
-    let v3 = Vertex2D { pos: [x0, y0], uv: [0.0, 0.0], color: c };
-    out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+    let v0_v = Vertex2D { pos: [x0, y1], uv: [u0, v1], color: c };
+    let v1_v = Vertex2D { pos: [x1, y1], uv: [u1, v1], color: c };
+    let v2_v = Vertex2D { pos: [x1, y0], uv: [u1, v0], color: c };
+    let v3_v = Vertex2D { pos: [x0, y0], uv: [u0, v0], color: c };
+    out.extend_from_slice(&[v0_v, v1_v, v2_v, v0_v, v2_v, v3_v]);
 }
 
 fn mat4_identity() -> [[f32; 4]; 4] {

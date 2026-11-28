@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 struct CliArgs {
     sources: Vec<(String, bool)>,
@@ -27,6 +27,8 @@ struct CliArgs {
     frames: u64,
     headless_png: Option<PathBuf>,
     asset_root: PathBuf,
+    fps_cursor: bool,
+    send_inputs: Vec<String>,
 }
 
 const USAGE: &str = "用法：
@@ -36,8 +38,10 @@ const USAGE: &str = "用法：
         --width <像素>           窗口或输出宽度（默认 960）
         --height <像素>          窗口或输出高度（默认 600）
         --asset-root <目录>      贴图相对路径的基准目录（默认当前目录）
+        --fps-cursor             启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
         --headless-png <文件>    不弹窗，用真实 GPU 离屏推进并导出 PNG
-        --frames <帧数>          离屏模式推进的帧数（默认 10）";
+        --frames <帧数>          离屏模式推进的帧数（默认 10）
+        --send-input <JSON>      离屏模式第 0 帧注入的 InputEvent（可重复）";
 
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = std::env::args().skip(1);
@@ -50,6 +54,8 @@ fn parse_args() -> Result<CliArgs, String> {
         frames: 10,
         headless_png: None,
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        fps_cursor: false,
+        send_inputs: Vec::new(),
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,7 +70,9 @@ fn parse_args() -> Result<CliArgs, String> {
             "--height" => cli.height = args.next().ok_or("--height 缺少数值")?.parse().map_err(|_| "无效 height")?,
             "--frames" => cli.frames = args.next().ok_or("--frames 缺少数值")?.parse().map_err(|_| "无效 frames")?,
             "--asset-root" => cli.asset_root = PathBuf::from(args.next().ok_or("--asset-root 缺少路径")?),
+            "--fps-cursor" => cli.fps_cursor = true,
             "--headless-png" => cli.headless_png = Some(PathBuf::from(args.next().ok_or("--headless-png 缺少路径")?)),
+            "--send-input" => cli.send_inputs.push(args.next().ok_or("--send-input 缺少 JSON 事件")?),
             other => cli.sources.push((other.into(), false)),
         }
     }
@@ -92,8 +100,19 @@ fn load_session(cli: &CliArgs) -> Result<Session, String> {
 
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let mut session = load_session(cli)?;
-    for _ in 0..cli.frames.max(1) {
+    for frame_idx in 0..cli.frames.max(1) {
         let mut inputs = Vec::new();
+        if frame_idx == 0 {
+            if let Ok(resize) = session.input("InputEvent", &format!(r#"{{"Resize":[{},{}]}}"#, cli.width, cli.height)) {
+                inputs.push(resize);
+            }
+            for raw in &cli.send_inputs {
+                let ev = session
+                    .input("InputEvent", raw)
+                    .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
+                inputs.push(ev);
+            }
+        }
         if let Ok(tick) = session.input("InputEvent", r#"{"Tick":[0.05]}"#) {
             inputs.push(tick);
         }
@@ -121,7 +140,15 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
         .map_err(|e| format!("创建 GPU 设备失败: {e}"))?;
 
-    let mut gpu = GpuRenderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, cli.width, cli.height);
+    let mut gpu = GpuRenderer::new(
+        device,
+        queue,
+        wgpu::TextureFormat::Rgba8Unorm,
+        cli.width,
+        cli.height,
+        cli.width as f32,
+        cli.height as f32,
+    );
     gpu.render_to_png(&frame_cmds, &cli.asset_root, out_path)?;
     println!(
         "faux-wgpu headless: {} 帧, {} 个 3D 盒体, {} 个 2D 矩形, 后处理={} -> {}",
@@ -145,11 +172,41 @@ struct WindowedApp {
     last_frame: Instant,
     last_cursor: Option<(f64, f64)>,
     dragging: bool,
+    scale_factor: f64,
+    cursor_locked: bool,
 }
 
 impl WindowedApp {
     fn push_event(&mut self, json: String) {
         self.pending_inputs.push(json);
+    }
+
+    fn logical_dims(phys_w: u32, phys_h: u32, scale: f64) -> (i32, i32) {
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let lw = ((phys_w as f64) / scale).round().max(1.0) as i32;
+        let lh = ((phys_h as f64) / scale).round().max(1.0) as i32;
+        (lw, lh)
+    }
+
+    fn lock_cursor(&mut self) {
+        if let Some(window) = &self.window {
+            let grabbed = window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_ok();
+            if grabbed {
+                window.set_cursor_visible(false);
+                self.cursor_locked = true;
+            }
+        }
+    }
+
+    fn unlock_cursor(&mut self) {
+        if let Some(window) = &self.window {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        }
+        self.cursor_locked = false;
     }
 }
 
@@ -163,6 +220,11 @@ impl ApplicationHandler for WindowedApp {
             .with_inner_size(LogicalSize::new(self.cli.width, self.cli.height));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let size = window.inner_size();
+        let scale = window.scale_factor();
+        self.scale_factor = scale;
+        let phys_w = size.width.max(1);
+        let phys_h = size.height.max(1);
+        let (lw, lh) = Self::logical_dims(phys_w, phys_h, scale);
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
         let surface = instance.create_surface(window.clone()).expect("create surface");
@@ -180,13 +242,13 @@ impl ApplicationHandler for WindowedApp {
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width: phys_w,
+            height: phys_h,
             present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -194,31 +256,80 @@ impl ApplicationHandler for WindowedApp {
         };
         surface.configure(&device, &config);
 
-        let gpu = GpuRenderer::new(device, queue, format, config.width, config.height);
+        let gpu = GpuRenderer::new(device, queue, format, config.width, config.height, lw as f32, lh as f32);
         self.gpu = Some(gpu);
         self.surface_config = Some(config);
         self.surface = Some(surface);
         self.window = Some(window);
         self.last_frame = Instant::now();
+        self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if self.cli.fps_cursor
+            && self.cursor_locked
+            && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+        {
+            let sx = dx * 0.0025;
+            let sy = dy * 0.0025;
+            self.push_event(format!(r#"{{"PointerDelta":[{sx:.5},{sy:.5}]}}"#));
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(false) => {
+                if self.cursor_locked {
+                    self.unlock_cursor();
+                }
+            }
             WindowEvent::Resized(new_size) => {
+                if let Some(window) = &self.window {
+                    self.scale_factor = window.scale_factor();
+                }
+                let phys_w = new_size.width.max(1);
+                let phys_h = new_size.height.max(1);
+                let (lw, lh) = Self::logical_dims(phys_w, phys_h, self.scale_factor);
                 if let (Some(surface), Some(cfg), Some(gpu)) =
                     (&self.surface, &mut self.surface_config, &mut self.gpu)
                 {
-                    cfg.width = new_size.width.max(1);
-                    cfg.height = new_size.height.max(1);
+                    cfg.width = phys_w;
+                    cfg.height = phys_h;
                     surface.configure(&gpu.device, cfg);
-                    gpu.resize(cfg.width, cfg.height);
+                    gpu.resize(cfg.width, cfg.height, lw as f32, lh as f32);
                 }
+                self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = scale_factor;
+                let (phys_w, phys_h) = if let Some(cfg) = &self.surface_config {
+                    (cfg.width.max(1), cfg.height.max(1))
+                } else if let Some(window) = &self.window {
+                    let sz = window.inner_size();
+                    (sz.width.max(1), sz.height.max(1))
+                } else {
+                    (self.cli.width.max(1), self.cli.height.max(1))
+                };
+                let (lw, lh) = Self::logical_dims(phys_w, phys_h, self.scale_factor);
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.resize(phys_w, phys_h, lw as f32, lh as f32);
+                }
+                self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
                     if code == KeyCode::Escape && down {
+                        if self.cli.fps_cursor && self.cursor_locked {
+                            self.unlock_cursor();
+                            return;
+                        }
                         event_loop.exit();
                         return;
                     }
@@ -227,9 +338,15 @@ impl ApplicationHandler for WindowedApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let down = state == ElementState::Pressed;
+                if self.cli.fps_cursor && !self.cursor_locked && down {
+                    self.lock_cursor();
+                    return;
+                }
                 let idx = match button {
                     MouseButton::Left => {
-                        self.dragging = down;
+                        if !self.cli.fps_cursor {
+                            self.dragging = down;
+                        }
                         0
                     }
                     MouseButton::Middle => 1,
@@ -239,10 +356,12 @@ impl ApplicationHandler for WindowedApp {
                 self.push_event(format!(r#"{{"MouseButton":[{idx},{down}]}}"#));
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some((lx, ly)) = self.last_cursor && self.dragging {
-                    let dx = (position.x - lx) * 0.005;
-                    let dy = (position.y - ly) * 0.005;
-                    self.push_event(format!(r#"{{"PointerDelta":[{dx:.4},{dy:.4}]}}"#));
+                if !self.cli.fps_cursor {
+                    if let Some((lx, ly)) = self.last_cursor && self.dragging {
+                        let dx = (position.x - lx) * 0.005;
+                        let dy = (position.y - ly) * 0.005;
+                        self.push_event(format!(r#"{{"PointerDelta":[{dx:.4},{dy:.4}]}}"#));
+                    }
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
@@ -334,6 +453,8 @@ fn main() -> ExitCode {
         last_frame: Instant::now(),
         last_cursor: None,
         dragging: false,
+        scale_factor: 1.0,
+        cursor_locked: false,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("窗口事件循环异常: {err}");
