@@ -9,6 +9,7 @@ inductive Term where
   | assignmentBlock (op : Token) (place value : Term)
   | labelled (label : Token) (value : Term)
   | valueBlock (start : Token) (value : Option Term)
+  | escapeBlock (op : Token) (value : Option Term)
   | atom (token : Token)
   | project (base : Term) (field : Token)
   | binary (op : Token) (left right : Term)
@@ -29,7 +30,7 @@ def Term.atPos : Term → Pos
   | .ifAlias name .. => name.pos
   | .assignmentBlock op .. => op.pos
   | .labelled label _ => label.pos
-  | .valueBlock start _ => start.pos
+  | .valueBlock start _ | .escapeBlock start _ => start.pos
   | .atom token | .project _ token | .binary token .. | .negative token _
   | .call token _ | .borrow token _ | .record token _ | .choose token ..
   | .aggregate token .. | .index token .. | .optional token _ | .memberCall _ token _ | .marked token _ => token.pos
@@ -88,8 +89,16 @@ private def exprP : Nat → Nat → Bool → Parser Term
         if let [single] := elements then pure single else pure (.aggregate first true elements)
       else if ← takeIf "{" then do
         lines
-        if ← takeIf "}" then pure (.valueBlock first none) else
-          if ["let","var","return","alias"].contains (← peek).text then gap "尚未检查带语句的块表达式"
+        let op ← peek
+        if ← takeIf "}" then pure (.valueBlock first none)
+        else if (← takeIf "return") || (← takeIf "break") || (← takeIf "continue") then do
+          let next ← peek
+          let value ← if op.text == "return" && next.tag != .newline && !(← has ";") && !(← has "}") then some <$> child 0 else pure none
+          lines
+          unless ← takeIf "}" do gap "尚未检查出口后的多语句值块"
+          pure (.escapeBlock op value)
+        else
+          if ["let","var","alias"].contains (← peek).text then gap "尚未检查带语句的块表达式"
           let value ← child 0
           let op ← peek
           if op.tag == .sym && ["=","+=","-=","*=","/=","%="].contains op.text then
@@ -224,12 +233,13 @@ private def conditions (fuel : Nat) : Parser (List Condition) := do
   failAt "syntax" "条件列表没有结束"
 
 inductive Command where
+  | anchored (label : Token) (command : Command)
   | bind (pattern : MatchPattern) (writable : Bool) (ty : Option Ty) (init : Term)
   | alias (name : Token) (target : Term)
   | assign (place : Term) (op : Token) (value : Term)
   | eval (expr : Term)
   | ret (token : Token) (value : Option Term)
-  | suspend (token : Token)
+  | suspend (token : Token) (label : Option Token)
   | startTask (token target : Token) (args : List Term)
   | register (token registry : Token) (key value : Term)
   | loopExit (token : Token)
@@ -245,6 +255,10 @@ inductive Command where
   | repeatDo (body : List Command)
   | cleanup (body : List Command)
   | withTicket (name : Token) (issuer : Term) (body : List Command)
+
+def Command.unmarked : Command → Command
+  | .anchored _ command => command
+  | command => command
 
 private def separator : Parser Bool := do
   return (← peek).tag == .eof || (← peek).tag == .newline || (← has ";") || (← has "}")
@@ -263,6 +277,15 @@ private def commandList (pkg : String) (vars : List String) : Nat → Bool → P
         if nested || !(← get).rest.isEmpty then failAt "syntax" "块缺少右花括号"
         return out.toList
       if nested && (← takeIf "}") then return out.toList
+      let rest := (← get).rest
+      let label ← if head.text == "#" && head.tag == .sym && rest[2]?.any (fun tok => tok.tag == .sym && tok.text == ":") then do
+          need "#"
+          let label ← ident
+          need ":"
+          lines
+          pure (some label)
+        else pure none
+      let head ← peek
       let exprFuel := (← get).rest.length+1
       let expr := expression exprFuel 0
       let beforeBlock := exprP exprFuel 0 true
@@ -283,8 +306,8 @@ private def commandList (pkg : String) (vars : List String) : Nat → Bool → P
       else if ← takeIf "return" then do
         pure (.ret head (← if ← separator then pure none else some <$> expr))
       else if ← takeIf "yield" then do
-        if ← takeIf "#" then discard ident
-        pure (.suspend head)
+        let label ← if ← takeIf "#" then some <$> ident else pure none
+        pure (.suspend head label)
       else if ← takeIf "emit" then pure (.emit head (← expr))
       else if ← takeIf "start" then do
         let name ← peek
@@ -391,7 +414,11 @@ private def commandList (pkg : String) (vars : List String) : Nat → Bool → P
         gap "尚未检查此表达式后缀或语句延续"
       discard (takeIf ";")
       lines
-      out := out.push cmd
+      if let some mark := label then
+        unless cmd matches .assign .. | .bind .. | .eval .. | .conditional .. | .range .. | .inputs .. | .events .. | .collectionEach .. | .queryEach .. | .whileDo .. | .repeatDo .. | .ret .. do
+          throw ⟨mark.pos,"syntax","此类语句不能加标记"⟩
+        out := out.push (.anchored mark cmd)
+      else out := out.push cmd
     failAt "syntax" "块没有结束"
 
 def commands (pkg : String) (vars : List String) : Parser (List Command) :=

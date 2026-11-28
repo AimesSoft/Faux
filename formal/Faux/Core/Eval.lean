@@ -284,7 +284,7 @@ private def RowItem.copy (owner : Id) (node : Node) : Nat → RowItem → Eval V
   | _+1, .datum (.args _) => abortAt owner node "游标行不能复制实参包"
   | depth+1, .tuple items => sequence <$> items.mapM (RowItem.copy owner node depth)
 
-private def RowItem.bindings (ds : List Decl) (owner : Id) (node : Node) : Nat → Ty → Pattern → RowItem → Eval (Option Env)
+def RowItem.bindings (ds : List Decl) (owner : Id) (node : Node) : Nat → Ty → Pattern → RowItem → Eval (Option Env)
   | 0, _, _, _ => abortAt owner node "游标行模式过深"
   | depth+1, ty, pat, item => match pat,item with
     | .any, _ => pure (some [])
@@ -307,10 +307,10 @@ private def matchesTerms (st : Work) (entity : Nat) (terms : List (Id × QueryTe
     let installed := (st.components.lookup (entity,id)).isSome
     match term with | .without => !installed | .optional => true | _ => installed
 
-private def candidateLive (st : Work) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Bool :=
+def candidateLive (st : Work) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Bool :=
   matchesTerms st candidate.1 terms && candidate.2.all fun (id,root) => st.components.lookup (candidate.1,id) == some root
 
-private def formRow (owner : Id) (node : Node) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Eval RowItem := do
+def formRow (owner : Id) (node : Node) (terms : List (Id × QueryTerm)) (candidate : Candidate) : Eval RowItem := do
   let st ← readWork
   let mut items := [RowItem.datum (.val (basic candidate.1))]
   for (id,term) in terms do
@@ -370,6 +370,27 @@ private def stepScan (owner : Id) (node : Node) (cursor : Nat) : Eval (Option Ro
       return some (.tuple [.datum (.val key),.datum (.loc (← project item (.field "value")))])
     | some (.sequence _), some keys => return keys[offset]?.map (RowItem.datum ∘ Datum.val)
     | _,_ => abortAt owner node "不能遍历此值"
+
+def enterCursorRow (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor) (n : Node)
+    (depth : Nat) (ty : Ty) (pattern : Pattern) (slots : List Slot) (row : RowItem) : Eval Datum := do
+  let checked {α : Type} := @checkedAt α c.owner n
+  let some bindings ← row.bindings prog.ds c.owner n depth ty pattern | return .val unitVal
+  let bindings ← bindings.mapM fun (key,dato) => do
+    let slot ← checked (need (slots.find? (·.key == key)) "游标模式槽不存在")
+    if let .loc loc := dato then
+      if slot.mode == .val then return (key,.val (← positionAt c.owner n (.read loc) "stale position"))
+    return (key,dato)
+  let addresses ← slots.mapM fun slot => do
+    let dato ← checked (need (bindings.lookup slot.key) "游标缺少绑定")
+    let loc ← match dato with
+      | .loc loc => pure loc
+      | .val value =>
+        if slot.mode == .inout then abortAt c.owner n "游标值不能作为可写位置"
+        allocate c.owner n value
+      | _ => abortAt c.owner n "游标行不能绑定实参包"
+    return (slot.key,loc)
+  let edge ← checked (need n.edges[1]? "游标缺少行体")
+  ev {c with addresses := addresses ++ c.addresses} edge.child
 
 private def instantiateBody (types : List (String × Ty)) (b : Body) : Body :=
   let sub := specialize types
@@ -508,23 +529,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     let cursor ← checked (scalar (← val 0))
     let some row ← stepScan c.owner n cursor | child 2
     let (ty,_) ← checked (need ((← readWork).scans.lookup cursor) "游标不存在")
-    let some bindings ← row.bindings prog.ds c.owner n ((toJson pattern).compress.length+1) ty pattern | return .val unitVal
-    let bindings ← bindings.mapM fun (key,dato) => do
-      let slot ← checked (need (slots.find? (·.key == key)) "游标模式槽不存在")
-      if let .loc loc := dato then
-        if slot.mode == .val then return (key,.val (← positionAt c.owner n (.read loc) "stale position"))
-      return (key,dato)
-    let addresses ← slots.mapM fun slot => do
-      let dato ← checked (need (bindings.lookup slot.key) "游标缺少绑定")
-      let loc ← match dato with
-        | .loc loc => pure loc
-        | .val value =>
-          if slot.mode == .inout then abortAt c.owner n "游标值不能作为可写位置"
-          allocate c.owner n value
-        | _ => abortAt c.owner n "游标行不能绑定实参包"
-      return (slot.key,loc)
-    let edge ← checked (need n.edges[1]? "游标缺少行体")
-    ev {c with addresses := addresses ++ c.addresses} edge.child
+    enterCursorRow prog ev c n ((toJson pattern).compress.length+1) ty pattern slots row
   | .convert =>
     let v ← val 0
     let src ← operandTy 0

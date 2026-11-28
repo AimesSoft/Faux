@@ -24,15 +24,24 @@ STD = [ROOT / 'std' / file for file in ('core.fx', 'shell.fx')]
 DIAG = re.compile(r'^(.+?):(\d+):\d+: (.+)$', re.M)
 
 
-def build():
+def build(sampler):
     subprocess.run(['lake', 'build'], cwd=HERE, check=True, env={**os.environ, 'LEAN_NUM_THREADS': '1'})
     for manifest, binary in [(ROOT / 'compiler/Cargo.toml', 'fauxc'),
                              (HERE / 'sampler/Cargo.toml', 'front-samples')]:
+        if sampler is not None and binary == 'front-samples':
+            continue
         subprocess.run(['cargo', 'build', '--locked', '--manifest-path', manifest, '--bin', binary],
                        env={**os.environ, 'CARGO_TARGET_DIR': str(TARGET), 'CARGO_BUILD_JOBS': '1'}, check=True)
 
 
 def cases(work, seeds, sampler_path=TARGET/'debug/front-samples'):
+    findings = ROOT/'fuzz/found/c7c55210ab79e59f3370d7ec3f27cb416b497f5d'
+    for label in ('003', '004', '005'):
+        folder = findings/label
+        mods = [arg for path in sorted(folder.glob('mod_*.fx')) for arg in ('--mod', path)]
+        yield 'regression', label, [folder/'host.fx', *mods], None
+    loop_patch = HERE/'examples/loop-patch'
+    yield 'regression', 'loop-patch', [loop_patch/'host.fx', '--mod', loop_patch/'mod_1.fx'], None
     for contract in sorted((ROOT / 'conformance').glob('*/*/expect.txt')):
         folder = contract.parent
         mods = [arg for path in sorted(folder.glob('mod_*.fx')) for arg in ('--mod', path)]
@@ -110,7 +119,7 @@ def compare(case, *, rust_path=TARGET/'debug/fauxc', lean_path=HERE/'.lake/build
     elif lean.returncode == 3: status = 'unsupported'
     elif rust.returncode != lean.returncode: status = 'disagree'
     elif rust.returncode == 0: status = 'contract-error' if expected else 'accept'
-    elif group == 'conformance' and expected is None: status = 'contract-error'
+    elif group in ('conformance', 'regression') and expected is None: status = 'contract-error'
     elif common and contract: status = 'reject'
     else: status = 'diagnostic'
     report = dict(group=group, case=label, status=status, rust=rust.returncode, lean=lean.returncode)
@@ -126,13 +135,14 @@ def main():
     parser.add_argument('--seeds', type=int, default=1024)
     parser.add_argument('--jobs', type=int, choices=(1, 2), default=1)
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--sampler', type=Path, help='已从只读依赖快照构建的生成器')
     options = parser.parse_args()
-    build()
+    build(options.sampler)
     totals = defaultdict(Counter)
     all_covered = 0
     with tempfile.TemporaryDirectory(prefix='faux-front-') as work, options.report.open('w') as report, ThreadPoolExecutor(options.jobs) as pool:
         binaries = [Path(shutil.copy2(path, work)) for path in
-                    (TARGET/'debug/fauxc', HERE/'.lake/build/bin/fauxfront', TARGET/'debug/front-samples')]
+                    (TARGET/'debug/fauxc', HERE/'.lake/build/bin/fauxfront', options.sampler or TARGET/'debug/front-samples')]
         compare_snapshot = partial(compare, rust_path=binaries[0], lean_path=binaries[1])
         for row in pool.map(compare_snapshot, cases(Path(work), options.seeds, binaries[2])):
             totals[row['group']][row['status']] += 1

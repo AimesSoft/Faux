@@ -1,28 +1,28 @@
 {
   "seeds": 1024,
-  "programs": 2301,
-  "sourceReport": "/tmp/faux-c14-cleanup-final.jsonl",
+  "programs": 2307,
+  "sourceReport": "/private/tmp/faux-c24-notices.Av3gsc/a.jsonl",
   "snapshotBeforeCurrentChanges": false,
-  "strictMatches": 2225,
-  "rejectWithAllDiagnosticsCovered": 1205,
-  "rejectWithOnlySomeDiagnosticsCovered": 72,
+  "strictMatches": 2254,
+  "rejectWithAllDiagnosticsCovered": 1224,
+  "rejectWithOnlySomeDiagnosticsCovered": 53,
   "byCorpus": {
+    "regression": {
+      "accept": 4
+    },
     "conformance": {
       "reject": 37,
-      "accept": 105,
-      "unsupported": 2
+      "accept": 109
     },
     "std": {
       "accept": 1
     },
     "demo": {
-      "accept": 8,
-      "unsupported": 1
+      "accept": 9
     },
     "docs": {
-      "accept": 44,
-      "reject": 54,
-      "unsupported": 1
+      "accept": 45,
+      "reject": 54
     },
     "generated": {
       "accept": 756,
@@ -35,81 +35,58 @@
   },
   "diagnosticSeeds": [],
   "remaining": {
+    "regression": [],
     "conformance": [
-      "patches/host-return",
-      "patches/loop-exits",
-      "shell/ticket-return",
-      "tasks/queued-inout",
       "values/conditional-alias"
     ],
     "std": [],
-    "demo": [
-      "symbiosis.fx"
-    ],
+    "demo": [],
     "docs": [
       "docs/src/game/data-stages.md:42",
       "docs/src/mods/first-mod.md:51",
       "docs/src/mods/ordering-and-conflicts.md:31",
       "docs/src/mods/ordering-and-conflicts.md:44",
-      "docs/src/mods/selectors.md:105",
       "docs/src/mods/selectors.md:126",
       "docs/src/mods/suspending.md:40",
       "docs/src/mods/view-mods.md:32"
     ],
-    "generated": [
-      "232",
-      "257",
-      "345",
-      "359",
-      "444",
-      "593",
-      "694",
-      "1023"
-    ],
+    "generated": [],
     "mutated": [
       "21",
+      "22",
       "29",
-      "49",
-      "52",
-      "85",
-      "93",
-      "109",
       "110",
-      "116",
-      "133",
+      "125",
+      "167",
       "183",
       "201",
-      "205",
-      "213",
       "221",
+      "230",
       "237",
-      "253",
       "275",
-      "301",
       "302",
       "309",
       "327",
-      "359",
       "430",
       "437",
       "439",
-      "444",
+      "454",
       "463",
       "464",
       "471",
       "493",
       "532",
+      "551",
       "630",
       "639",
-      "669",
-      "677",
       "694",
       "701",
-      "797",
       "813",
-      "860",
+      "814",
+      "822",
+      "838",
+      "854",
       "878",
-      "879",
       "887",
       "953",
       "981",
@@ -117,12 +94,61 @@
       "990",
       "992",
       "995",
-      "997",
       "1006",
       "1013",
       "1023"
     ]
   },
-  "artifactComparisons": 0,
-  "frameComparisons": 0
+  "artifactComparisons": 2021,
+  "identicalArtifacts": 132,
+  "pairedArtifactFieldDifferences": {
+    "decls": 148412,
+    "extensions": 970,
+    "imports": 2521,
+    "patches": 284
+  },
+  "pairedFieldsAbsentInLean": {
+    "decls": 61826,
+    "imports": 2197,
+    "patches": 10
+  },
+  "pairedFieldsAbsentInRust": {
+    "decls": 28383,
+    "imports": 2258,
+    "patches": 28
+  },
+  "jointlyAccepted": 1030,
+  "completeArtifactPrograms": 979,
+  "identicalArtifactPrograms": 0,
+  "frameComparisons": 1791,
+  "identicalFrames": 1197,
+  "missingFrames": 1,
+  "identicalReplayPrograms": 631,
+  "unreplayedPrograms": 51,
+  "pairedFaultRecords": 102,
+  "layersReport": "/private/tmp/faux-c24-notices.Av3gsc/verified.jsonl",
+  "rustArtifactReplayControl": "/tmp/faux-c24-s1-control.jsonl",
+  "otherSnapshots": {
+    "equal": 5,
+    "different": 1
+  },
+  "firstReplayDifference": {
+    "['fault', 'semanticSite', 'key']": 101,
+    "['fault']": 1,
+    "['mods', 1]": 92,
+    "['mods', 0]": 154
+  },
+  "missingArtifactFiles": {
+    "missingLean": 232,
+    "missingBoth": 9
+  },
+  "samplerSourceCommit": null,
+  "samplerSource": "工作区",
+  "workspaceHead": "e1962ceab687be61faf54b14f9e30d932a61666a",
+  "replayPrograms": {
+    "equal": 631,
+    "skipped": 51,
+    "different": 348
+  },
+  "fuelReplayReport": "/tmp/faux-c24-notices.Av3gsc/fuel.jsonl"
 }

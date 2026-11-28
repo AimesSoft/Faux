@@ -41,7 +41,7 @@ private def collectTerm (mod : Module) : Nat → Term → Sources
     | .assignmentBlock _ target value => return ((recur target).merge (recur value)).merge {writes := worldPlace target}
     | .registration _ key value => return (recur key).merge (recur value)
     | .labelled _ value => return recur value
-    | .valueBlock _ value => return (value.map recur).getD {}
+    | .valueBlock _ value | .escapeBlock _ value => return (value.map recur).getD {}
     | .atom _ => return {}
     | .project (.atom root) field => return if root.text == "world" then {world := true, resources := [field]} else {}
     | .project base _ | .negative _ base | .borrow _ base | .optional _ base | .marked _ base => return recur base
@@ -88,12 +88,13 @@ private def collectBlock (mod : Module) (exprFuel : Nat) : Nat → List Command 
       acc.merge <| match condition with | .test expr | .bind _ _ expr => term expr) {}
     body.foldl (fun acc cmd => acc.merge <|
       match cmd with
+      | .anchored _ inner => block [inner]
       | .bind _ _ _ init | .alias _ init | .eval init => term init
       | .assign target _ value => ((term target).merge (term value)).merge {writes := worldPlace target}
       | .register _ _ key value => (term key).merge (term value)
       | .ret _ value => (value.map term).getD {}
       | .loopExit _ => {}
-      | .suspend _ => {suspend := true}
+      | .suspend .. => {suspend := true}
       | .startTask _ target args =>
         let facts := args.foldl (fun found arg => found.merge (term arg)) {world := true, writes := true}
         if let some decl := mod.lookup target.text then
@@ -125,6 +126,19 @@ private def declarationSources (mod : Module) (decl : Signature) : List (Vertex 
     else if let some tokens := decl.initial then expr tokens else some {}
   if let some sources := body then return (.body decl.identity,sources) :: defaults
   return defaults
+
+def emittedEffects (modules : List Module) : List (Faux.Core.Id × Effects) := Id.run do
+  let graph := modules.flatMap fun item => item.decls.flatMap (declarationSources item)
+  let mut values := graph.map fun (vertex,facts) => (vertex, Effects.mk facts.world facts.writes facts.suspend)
+  for _ in [:graph.length] do
+    let next := graph.map fun (vertex,facts) => (vertex, facts.calls.foldl (fun acc target =>
+      match values.lookup target with
+      | none => acc
+      | some called => Effects.mk (acc.read || called.read) (acc.write || called.write) (acc.suspend || called.suspend))
+      (Effects.mk facts.world facts.writes facts.suspend))
+    if next == values then break
+    values := next
+  return values.filterMap fun (vertex,effects) => match vertex with | .body target => some (target,effects) | _ => none
 
 def constantEffectIssues (modules : List Module) (mod : Module) : List Issue := Id.run do
   let mut graph := modules.flatMap fun item => item.decls.flatMap (declarationSources item)

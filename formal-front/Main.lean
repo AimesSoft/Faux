@@ -1,4 +1,4 @@
-import Front.Effects
+import Front.Emit
 
 open Front
 
@@ -24,7 +24,13 @@ private def report (problems : Array (String × Issue)) : IO UInt32 := do
   return outcome
 
 def main (args : List String) : IO UInt32 := do
-  let "check" :: paths := args | IO.eprintln "用法：fauxfront check 源文件… [--mod 文件]…"; return 2
+  let command :: rest := args | IO.eprintln "用法：fauxfront check 源文件… 或 emit 源文件… -o 目录"; return 2
+  unless ["check","emit"].contains command do IO.eprintln "需要 check 或 emit 子命令"; return 2
+  let (paths,output) ← if command == "emit" then do
+      let paths := rest.takeWhile (· != "-o")
+      let ["-o",dir] := rest.drop paths.length | IO.eprintln "emit 需要在末尾指定 -o 目录"; return 2
+      pure (paths,some dir)
+    else pure (rest,none)
   let .ok files := sources paths | IO.eprintln "源文件参数无效"; return 2
   if files.isEmpty then IO.eprintln "缺少源文件"; return 2
   let mut modules : Array (String × Module) := #[]
@@ -32,7 +38,7 @@ def main (args : List String) : IO UInt32 := do
   for (path,_) in files do
     match parse (← IO.FS.readFile path) (do discard <| expression ((← get).rest.length+1) 0) validateSyntax with
     | .error issue => problems := problems.push (path,issue)
-    | .ok mod => modules := modules.push (path,mod)
+    | .ok mod => modules := modules.push (path,{mod with sourceFile := path})
   unless problems.isEmpty do return ← report problems
   let resolved := resolveModules (modules.toList.map Prod.snd)
   let mut shapes := []
@@ -47,4 +53,16 @@ def main (args : List String) : IO UInt32 := do
     let prior := ((all.take index).filter (·.pkg == mod.pkg)).flatMap (·.decls)
     for issue in imports ++ orderIssues all mod ++ checkModule mod prior ++ constantEffectIssues all mod ++ checkAdjustments all mod do
       problems := problems.push (path,issue)
-  report problems
+  if !problems.isEmpty || output.isNone then return ← report problems
+  let some dir := output | return 2
+  match emitArtifacts all with
+  | .error issue => report #[issue]
+  | .ok artifacts =>
+    let mut encoded := #[]
+    for artifact in artifacts do
+      match encodeFile artifact with
+      | .error msg => IO.eprintln msg; return 1
+      | .ok text => encoded := encoded.push (artifact.pkg ++ ".json",text)
+    IO.FS.createDirAll dir
+    for (name,text) in encoded do IO.FS.writeFile ((System.FilePath.mk dir) / name) text
+    pure 0

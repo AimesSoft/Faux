@@ -85,7 +85,7 @@ def resolveModules (modules : List Module) : List (Module × List Issue) := Id.r
 private def sameClass (left right : Signature) : Bool :=
   left.kind == right.kind && left.dataStage == right.dataStage
 
-private def predecessors (mod : Module) (decl : Signature) (all : List Module) : List (Faux.Core.Id × Faux.Core.Id) × List Issue := Id.run do
+def predecessors (mod : Module) (decl : Signature) (all : List Module) : List (Faux.Core.Id × Faux.Core.Id) × List Issue := Id.run do
   let mut edges := []
   let mut errors := []
   for order in decl.orders do

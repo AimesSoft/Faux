@@ -17,7 +17,7 @@ private def indexed : Ty → Option (Ty × Ty)
   | .app (.app (.prim "map") key) elem | .app (.app (.prim "orderedMap") key) elem => some (key,elem)
   | _ => none
 
-private def tupleElements : Ty → Option (List Ty)
+def tupleElements : Ty → Option (List Ty)
   | .prim "tuple" => some []
   | .app head item => return (← tupleElements head) ++ [item]
   | _ => none
@@ -44,7 +44,7 @@ private def intInfo (name : String) := do
   guard ([8,16,32,64].contains bits)
   return (first == 'i', bits)
 
-private def number (mod : Module) (tok : Token) (negative : Bool) (want : Option Ty) : Result Ty := do
+def number (mod : Module) (tok : Token) (negative : Bool) (want : Option Ty) : Result Ty := do
   let raw := tok.text.replace "_" ""
   let digits := raw.toList.takeWhile fun ch => ch.isDigit || ch == '.'
   let suffix := String.ofList (raw.toList.drop digits.length)
@@ -247,6 +247,47 @@ private def isComponent (mod : Module) : Ty → Bool
   | .named id => (mod.lookupId id).any (·.kind == .component)
   | _ => false
 
+private def appliedType (mod : Module) (locals : List Local) (recur : Term → Option Ty → Result Ty)
+    (pos : Pos) (decl : Signature) (params : List Param) (args : List Term)
+    (initialBindings : List (String × Ty) := []) (initialWrites : List String := []) : Result Ty := do
+  let slots ← argumentSlots pos params args
+  let mut writes := initialWrites
+  let mut bindings := initialBindings
+  for (arg,param) in slots.supplied do
+    match param.mode,arg with
+    | .val, _ =>
+      let ty ← recur arg (instantiate bindings param.ty)
+      bindings ← constrain arg.atPos param.ty ty bindings
+    | .own,.borrow op _ =>
+      if op.text != "move" then err op.pos "argument-only" "需要移交所有权"
+      let .borrow _ (.atom token) := arg | err op.pos "argument-only" "只能移交本地变量"
+      let loc ← place mod locals (.atom token)
+      bindings ← constrain op.pos param.ty loc.ty bindings
+    | mode,.borrow op base =>
+      unless op.text == "&" do err op.pos "argument-only" "需要传位置"
+      discard <| recur base none
+      let loc ← place mod locals base
+      bindings ← constrain op.pos param.ty loc.ty bindings
+      if mode == .inout then
+        checkSharedWrite mod loc op.pos
+        unless loc.writable do err op.pos "readonly" "需要可写位置"
+        if !(loc.name.contains '[') && writes.any (fun old => !(old.contains '[') &&
+            (old == loc.name || old.startsWith (loc.name ++ ".") || loc.name.startsWith (old ++ "."))) then
+          err op.pos "overlap" "两个可写实参重叠"
+        writes := loc.name :: writes
+    | _,_ =>
+      if let .error issue := recur arg none then
+        if issue.rule == "scope" then throw issue
+      err arg.atPos "argument-only" "没有按声明的方式传参"
+  let some result := instantiate bindings decl.result | pending pos "泛型结果还需上下文定型"
+  pure result
+
+private def exitsValue : Nat → Term → Bool
+  | fuel+1,.choose _ _ arms => !arms.isEmpty && arms.all (fun arm => exitsValue fuel arm.2)
+  | fuel+1,.marked _ value | fuel+1,.valueBlock _ (some value) => exitsValue fuel value
+  | _+1,.escapeBlock .. => true
+  | _,_ => false
+
 private def infer (mod : Module) (locals : List Local) (fuel : Nat) (term : Term) (want : Option Ty) : Result Ty := do
   let fuel+1 := fuel | pending term.atPos "表达式检查深度不足"
   let recur := infer mod locals fuel
@@ -280,6 +321,18 @@ private def infer (mod : Module) (locals : List Local) (fuel : Nat) (term : Term
     | .labelled label _ => pending label.pos "尚未检查此构造的具名实参"
     | .valueBlock _ none => pure unitTy
     | .valueBlock _ (some value) => recur value want
+    | .escapeBlock op value => do
+      if mod.inCleanup then err op.pos "defer-exit" "收尾块不能提前退出"
+      if op.text == "return" then
+        let some target := mod.returnTarget | err op.pos "advice-return" "此处没有返回目标"
+        unless mod.returnAllowed do err op.pos "advice-return" "此通知不能返回"
+        if let some expr := value then
+          discard <| recur expr (some target)
+          independent mod locals expr target
+        else discard <| requireType op.pos unitTy (some target)
+      else unless mod.loopActive do err op.pos "loop-exit" "此处不在循环内"
+      let some ty := want | pending op.pos "无正常出口的表达式需要所在上下文"
+      pure ty
     | .marked _ inner => recur inner want
     | .atom tok => do
       if tok.tag == .num then number mod tok false want
@@ -396,10 +449,15 @@ private def infer (mod : Module) (locals : List Local) (fuel : Nat) (term : Term
         unless ← useful mod pattern.atPos (4*(fuel+1)) rows [shape] [subjectTy] do
           err pattern.atPos "unreachable" "此分支不可达"
         rows := [shape] :: rows
-        types := (← infer mod (bindings ++ locals) fuel value want) :: types
+        if exitsValue (fuel+1) value then
+          discard <| infer mod (bindings ++ locals) fuel value (some unitTy)
+        else types := (← infer mod (bindings ++ locals) fuel value want) :: types
       if ← useful mod token.pos (4*(fuel+1)) rows [.any] [subjectTy] then
         err token.pos "coverage" "分支没有覆盖全部情况"
-      let some first := types.head? | err token.pos "coverage" "匹配没有分支"
+      let some first := types.head? | do
+        if arms.isEmpty then err token.pos "coverage" "匹配没有分支"
+        let some ty := want | pending token.pos "无正常出口的匹配需要所在上下文"
+        pure ty
       let target := (types.find? (fun ty => ty != unlift ty)).getD first
       for ty in types do discard <| requireType token.pos ty (some target)
       pure target
@@ -446,10 +504,14 @@ private def infer (mod : Module) (locals : List Local) (fuel : Nat) (term : Term
       let some method := lookup mod methodName | pending member.pos "尚未检查此集合方法"
       let some receiver := method.params.head? | err member.pos "arity" "方法缺少接收者"
       unless receiver.name.text == "self" do err member.pos "argument-only" "点调用需要 self 参数"
-      let value := match receiver.mode with
-        | .ref | .inout => Term.borrow {member with text := "&"} base
-        | _ => base
-      recur (.call {member with text := methodName} (value :: args)) want
+      let bindings ← constrain base.atPos receiver.ty receiverTy []
+      let mut writes := []
+      if receiver.mode == .inout then
+        let .ok loc := place mod locals base | err base.atPos "readonly" "方法需要可写的接收者"
+        unless loc.writable do err base.atPos "readonly" "方法需要可写的接收者"
+        checkSharedWrite mod loc base.atPos
+        writes := [loc.name]
+      appliedType mod locals recur member.pos method method.params.tail args bindings writes
     | .binary op left right => do
       if op.text == "??" then
         let .app (.prim "optional") inner ← recur left none | err op.pos "exact-type" "`??` 左侧需要可选值"
@@ -521,37 +583,7 @@ private def infer (mod : Module) (locals : List Local) (fuel : Nat) (term : Term
         if locals.any (·.name == name.text) then err name.pos "exact-type" "局部值不是函数"
         err name.pos "scope" s!"找不到名字 `{name.text}`"
       unless decl.kind == .function do err name.pos "exact-type" "此名字不是函数"
-      let slots ← argumentSlots name.pos decl.params args
-      let mut writes : List String := []
-      let mut bindings := []
-      for (arg,param) in slots.supplied do
-        match param.mode,arg with
-        | .val, _ =>
-          let ty ← recur arg (instantiate bindings param.ty)
-          bindings ← constrain arg.atPos param.ty ty bindings
-        | .own,.borrow op _ =>
-          if op.text != "move" then err op.pos "argument-only" "需要移交所有权"
-          let .borrow _ (.atom token) := arg | err op.pos "argument-only" "只能移交本地变量"
-          let loc ← place mod locals (.atom token)
-          bindings ← constrain op.pos param.ty loc.ty bindings
-        | mode,.borrow op base =>
-          unless op.text == "&" do err op.pos "argument-only" "需要传位置"
-          discard <| recur base none
-          let loc ← place mod locals base
-          bindings ← constrain op.pos param.ty loc.ty bindings
-          if mode == .inout then
-            checkSharedWrite mod loc op.pos
-            unless loc.writable do err op.pos "readonly" "需要可写位置"
-            if !(loc.name.contains '[') && writes.any (fun old => !(old.contains '[') &&
-                (old == loc.name || old.startsWith (loc.name ++ ".") || loc.name.startsWith (old ++ "."))) then
-              err op.pos "overlap" "两个可写实参重叠"
-            writes := loc.name :: writes
-        | _,_ =>
-          if let .error issue := recur arg none then
-            if issue.rule == "scope" then throw issue
-          err arg.atPos "argument-only" "没有按声明的方式传参"
-      let some result := instantiate bindings decl.result | pending name.pos "泛型结果还需上下文定型"
-      pure result
+      appliedType mod locals recur name.pos decl decl.params args
   requireType term.atPos ty want
 
 private def validTy (mod : Module) (pos : Pos) : Ty → Result Unit
@@ -576,8 +608,8 @@ private def transfers (outer : List String) : Nat → Term → List String → R
       return ((left.erase name.text) ++ initial.filter (· == name.text) ++ right).eraseDups
     | .assignmentBlock _ target value | .registration _ target value => visit value (← visit target moved)
     | .labelled _ value => visit value moved
-    | .valueBlock _ none => pure moved
-    | .valueBlock _ (some value) => visit value moved
+    | .valueBlock _ none | .escapeBlock _ none => pure moved
+    | .valueBlock _ (some value) | .escapeBlock _ (some value) => visit value moved
     | .atom name =>
       if name.tag == .word && moved.contains name.text then err name.pos "after-move" "这个变量已经交出"
       return moved
@@ -594,7 +626,11 @@ private def transfers (outer : List String) : Nat → Term → List String → R
     | .record _ fields => fields.foldlM (fun state field => visit field.2 state) moved
     | .choose _ subject arms =>
       let initial ← visit subject moved
-      return (← arms.mapM (fun arm => visit arm.2 initial)).flatten.eraseDups
+      let mut after := []
+      for (_,value) in arms do
+        let moved ← visit value initial
+        unless exitsValue (fuel+1) value do after := moved ++ after
+      return after.eraseDups
 
 private def mergeBranches (pos : Pos) (lhs rhs : Option Ty) : Result (Option Ty) := do
   match lhs, rhs with
@@ -669,6 +705,53 @@ private def pairedBindings (row : List (Ty × Bool)) : Nat → MatchPattern → 
       return ← queryBindings pattern [(nested,false),(nested,false)]
     | _ => err pattern.atPos "arity" "配对模式需要两项"
 
+private def collectionSlots (mod : Module) (exprFuel : Nat) (locals : List Local) (pattern : MatchPattern) (source : Term) : Result (List Local) := do
+  let check := infer mod locals exprFuel
+  let registry : Option Signature := match source with
+    | .atom name => if locals.any (·.name == name.text) then none else (lookup mod name.text).filter (fun (decl : Signature) => decl.kind == .registry)
+    | _ => none
+  let bindings : List Local ← if let some decl := registry then do
+      let rowTy := Ty.app (.app (.prim "tuple") (registryKeyTy decl)) decl.result
+      pure (← patternShape mod exprFuel pattern rowTy).2
+    else do
+      let writable := (place mod locals source).toOption.any Local.writable
+      match ← check source none with
+      | .app (.prim "array") elem | .app (.app (.prim "fixedArray") elem) _ =>
+        let (_,slots) ← patternShape mod exprFuel pattern elem
+        pure (slots.map fun (slot : Local) => {slot with writable})
+      | .app (.prim "set") elem => pure (← patternShape mod exprFuel pattern elem).2
+      | .app (.app (.prim "orderedMap") key) value => queryBindings pattern [(key,false),(value,writable)]
+      | .app (.app (.prim "map") _) _ => err source.atPos "map-iteration" "Map 只能查找，不能遍历"
+      | _ => err source.atPos "exact-type" "此类型不能用 for 遍历"
+  return bindings
+
+private def querySlots (mod : Module) (token : Token) (pairs : Nat) (pattern : MatchPattern) (terms : List (Token × String)) : Result (List Local) := do
+  if mod.domain == .any || mod.domain == .gpu then err token.pos "domain" "此域没有世界"
+  let mut row := [(.prim "entity",false)]
+  for (name,access) in terms do
+    let some component := lookup mod name.text | err name.pos "scope" "找不到组件"
+    unless component.kind == .component do err name.pos "exact-type" "查询项必须是组件"
+    if access == "write" && mod.domain != .sim then err name.pos "readonly" "此域不能查询可写组件"
+    let ty := Ty.named component.identity
+    if access != "exclude" then
+      row := row ++ [(if access == "optional" then .app (.prim "optional") ty else ty, access == "write")]
+  let bindings ← pairedBindings row pairs pattern
+  return bindings
+
+def rangeType (mod : Module) (exprFuel : Nat) (locals : List Local) (first last : Term) : Result Ty := do
+  let check := infer mod locals exprFuel
+  let ty ← match first with
+    | .atom tok =>
+      if tok.tag == .num && tok.text.toNat?.isSome then do
+        let endpoint ← check last none
+        check first (some endpoint)
+      else check first none
+    | _ => check first none
+  unless (match ty with | .prim prim => (intInfo prim).isSome | _ => false) do
+    err first.atPos "exact-type" "区间需要整数端点"
+  discard <| check last (some ty)
+  return ty
+
 private def checkBlock (mod : Module) (decl : Signature) (exprFuel : Nat) :
     Nat → List Command → List Local → List String → Option (List String) → Option Ty → Result (Option Ty × List String × Bool)
   | 0, _, _, _, _, _ => pending decl.name.pos "块检查深度不足"
@@ -682,13 +765,15 @@ private def checkBlock (mod : Module) (decl : Signature) (exprFuel : Nat) :
    let mut falls := true
    let mut breaks := false
    for (cmd,index) in body.zipIdx do
-    let mod := scope
+    let cmd := cmd.unmarked
+    let mod := {scope with returnTarget := some decl.result, returnAllowed := decl.allowReturn, loopActive := outer.isSome}
     let recur := checkBlock mod decl exprFuel fuel
     let check := infer mod locals exprFuel
     let transfer := transfers (outer.getD []) exprFuel
     let hint := if index+1 == body.length then expected else none
     result := unitTy
     match cmd with
+    | .anchored label _ => err label.pos "duplicate" "同一语句不能多次标记"
     | .cleanup inner =>
       discard <| checkBlock {mod with inCleanup := true} decl exprFuel fuel inner locals moved outer none
     | .withTicket name issuer inner =>
@@ -724,51 +809,18 @@ private def checkBlock (mod : Module) (decl : Signature) (exprFuel : Nat) :
       unless (mod.lookupId id).any (·.isEvent) do err value.atPos "exact-type" "需要事件值"
     | .collectionEach pattern source inner =>
       moved ← transfer source moved
-      let registry : Option Signature := match source with
-        | .atom name => if locals.any (·.name == name.text) then none else (lookup mod name.text).filter (fun (decl : Signature) => decl.kind == .registry)
-        | _ => none
-      let bindings : List Local ← if let some decl := registry then do
-          let rowTy := Ty.app (.app (.prim "tuple") (registryKeyTy decl)) decl.result
-          pure (← patternShape mod exprFuel pattern rowTy).2
-        else do
-          let writable := (place mod locals source).toOption.any Local.writable
-          match ← check source none with
-          | .app (.prim "array") elem | .app (.app (.prim "fixedArray") elem) _ =>
-            let (_,slots) ← patternShape mod exprFuel pattern elem
-            pure (slots.map fun (slot : Local) => {slot with writable})
-          | .app (.prim "set") elem => pure (← patternShape mod exprFuel pattern elem).2
-          | .app (.app (.prim "orderedMap") key) value => queryBindings pattern [(key,false),(value,writable)]
-          | .app (.app (.prim "map") _) _ => err source.atPos "map-iteration" "Map 只能查找，不能遍历"
-          | _ => err source.atPos "exact-type" "此类型不能用 for 遍历"
+      let bindings ← collectionSlots mod exprFuel locals pattern source
       let names := bindings.map Local.name
       discard <| recur inner (bindings ++ locals) (moved.filter (fun name => !names.contains name))
         (some ((locals.map Local.name).filter (fun name => !names.contains name))) none
     | .queryEach token pairs pattern terms inner =>
-      if mod.domain == .any || mod.domain == .gpu then err token.pos "domain" "此域没有世界"
-      let mut row := [(.prim "entity",false)]
-      for (name,access) in terms do
-        let some component := lookup mod name.text | err name.pos "scope" "找不到组件"
-        unless component.kind == .component do err name.pos "exact-type" "查询项必须是组件"
-        if access == "write" && mod.domain != .sim then err name.pos "readonly" "此域不能查询可写组件"
-        let ty := Ty.named component.identity
-        if access != "exclude" then
-          row := row ++ [(if access == "optional" then .app (.prim "optional") ty else ty, access == "write")]
-      let bindings ← pairedBindings row pairs pattern
+      let bindings ← querySlots mod token pairs pattern terms
       let names := bindings.map Local.name
       discard <| recur inner (bindings ++ locals) (moved.filter (fun name => !names.contains name))
         (some ((locals.map Local.name).filter (fun name => !names.contains name))) none
     | .range name first last inner =>
       moved ← transfer last (← transfer first moved)
-      let ty ← match first with
-        | .atom tok =>
-          if tok.tag == .num && tok.text.toNat?.isSome then do
-            let endpoint ← check last none
-            check first (some endpoint)
-          else check first none
-        | _ => check first none
-      unless (match ty with | .prim prim => (intInfo prim).isSome | _ => false) do
-        err first.atPos "exact-type" "区间需要整数端点"
-      discard <| check last (some ty)
+      let ty ← rangeType mod exprFuel locals first last
       let innerLocals := ⟨name.text,ty,false⟩ :: locals
       discard <| recur inner innerLocals (moved.erase name.text) (some ((locals.map Local.name).erase name.text)) none
     | .repeatDo inner =>
@@ -806,6 +858,7 @@ private def checkBlock (mod : Module) (decl : Signature) (exprFuel : Nat) :
     | .eval term =>
       moved ← transfer term moved
       result ← check term hint
+      if unique mod result then err term.atPos "unique-copy" "不可复制值不能作为普通语句结果；签发的值须用 with 持有"
       if hint.isSome then independent mod locals term result
     | .bind pattern writable ty value =>
       moved ← transfer value moved
@@ -849,14 +902,19 @@ private def checkBlock (mod : Module) (decl : Signature) (exprFuel : Nat) :
       if let some value := value then
         moved ← transfer value moved
         discard <| check value (some decl.result)
+        if unique mod decl.result then err value.atPos "unique-copy" "不能把不可复制值交作返回值"
         independent mod locals value decl.result
       else discard <| requireType tok.pos unitTy (some decl.result)
       falls := false
-    | .suspend tok => if mod.inCleanup then err tok.pos "defer-exit" "收尾块不能让出"
+    | .suspend tok _ => if mod.inCleanup then err tok.pos "defer-exit" "收尾块不能让出"
     | .startTask token target args =>
       unless mod.domain == .sim do err token.pos "domain" "只能在模拟域启动任务"
       let some task := lookup mod target.text | err target.pos "scope" "找不到任务"
       unless task.kind == .task do err target.pos "exact-type" "启动目标必须是任务"
+      if task.params.any (·.mode != .val) then
+        discard <| appliedType mod locals check target.pos task task.params args
+        for arg in args do moved ← transfer arg moved
+        continue
       let slots ← argumentSlots target.pos task.params args
       let mut bindings := []
       for (arg,param) in slots.supplied do
@@ -971,9 +1029,56 @@ private def constantAmount (mod : Module) : Nat → Term → Bool
 private def parameterScope (target : Signature) : List Local := target.params.reverse.map fun param =>
   ⟨param.name.text,param.ty,param.mode == .inout⟩
 
+private def markedScopes (target : Signature) (label : Token) (initSlot : Bool) (size : Nat) :
+    Nat → Module → List Local → List Command → Result (List (Ty × List Local))
+  | 0,_,_,_ => pending label.pos "选择器作用域过深"
+  | fuel+1,owner,initial,body => do
+  let mut locals := initial
+  let mut found := []
+  for (cmd,index) in body.zipIdx do
+    if let .anchored mark _ := cmd then
+      if !initSlot && mark.text == label.text then return [(unitTy,locals)]
+    let cmd := cmd.unmarked
+    match cmd with
+    | .alias name source =>
+      let loc ← place owner locals source
+      locals := {loc with name := name.text} :: locals
+    | .bind (.atom name) writable annotation value =>
+      let actual ← infer owner locals size value (annotation.map owner.resolveType)
+      if initSlot && name.text == label.text then found := (actual,locals) :: found
+      if let .marked tag _ := value then
+        if !initSlot && tag.text == label.text then return [(actual,locals)]
+      locals := ⟨name.text,actual,writable⟩ :: locals
+    | .eval value | .ret _ (some value) =>
+      if let .marked name inner := value then
+        if !initSlot && name.text == label.text then
+          let expected := if target.result != unitTy && ((!owner.loopActive && index+1 == body.length) || (cmd matches .ret ..)) then some target.result else none
+          return [(← infer owner locals size inner expected,locals)]
+    | .range name first last inner =>
+      let ty ← rangeType owner size locals first last
+      found := found ++ (← markedScopes target label initSlot size fuel {owner with loopActive := true} (⟨name.text,ty,false⟩ :: locals) inner)
+      if !initSlot && !found.isEmpty then return found
+    | .repeatDo inner | .whileDo _ inner =>
+      found := found ++ (← markedScopes target label initSlot size fuel {owner with loopActive := true} locals inner)
+    | .inputs name record inner | .events name record inner =>
+      let some shape := owner.lookup record.text | err record.pos "scope" "找不到迭代项类型"
+      found := found ++ (← markedScopes target label initSlot size fuel {owner with loopActive := true} (⟨name.text,.named shape.identity,false⟩ :: locals) inner)
+    | .collectionEach pattern source inner =>
+      let slots ← collectionSlots owner size locals pattern source
+      found := found ++ (← markedScopes target label initSlot size fuel {owner with loopActive := true} (slots ++ locals) inner)
+    | .queryEach token pairs pattern terms inner =>
+      let slots ← querySlots owner token pairs pattern terms
+      found := found ++ (← markedScopes target label initSlot size fuel {owner with loopActive := true} (slots ++ locals) inner)
+    | .conditional _ tests yes no =>
+      let (passed,_,_) ← checkConditions owner size tests locals [] []
+      found := found ++ (← markedScopes target label initSlot size fuel owner passed yes)
+      found := found ++ (← markedScopes target label initSlot size fuel owner locals no)
+    | _ => if initSlot then pending label.pos "尚未检查嵌套局部绑定的选择器"
+  return found
+
 private def adjustmentType (owner : Module) (target : Signature) (label : Token) (initSlot : Bool) : Result (Ty × List Local) := do
-  let tokens := target.body <|> target.initial
-  let some tokens := tokens | err label.pos "selector-count" "目标没有表达式节点"
+  let owner := {owner with returnTarget := target.body.map (fun _ => target.result), returnAllowed := target.allowReturn}
+  let some tokens := target.body <|> target.initial | err label.pos "selector-count" "目标没有表达式节点"
   let labels := (tokens.zip (tokens.drop 1)).filter fun (marker,name) =>
     marker.tag == .sym && marker.text == "#" && name.tag == .word && name.text == label.text
   if !initSlot && labels.length != 1 then err label.pos "selector-count" "选择器必须恰好选中一个节点"
@@ -983,68 +1088,105 @@ private def adjustmentType (owner : Module) (target : Signature) (label : Token)
     if initSlot then err label.pos "selector-count" "常量没有局部绑定"
     return (target.result,[])
   let (body,_) ← (commands owner.pkg target.vars).run ⟨tokens,target.name.pos⟩
-  let mut locals := parameterScope target
-  let mut found := []
-  for (cmd,index) in body.zipIdx do
-    match cmd with
-    | .alias name source =>
-      let loc ← place owner locals source
-      locals := {loc with name := name.text} :: locals
-    | .bind (.atom name) writable annotation value =>
-      let actual ← infer owner locals (tokens.length+1) value (annotation.map owner.resolveType)
-      if initSlot && name.text == label.text then found := (actual,locals) :: found
-      if let .marked tag _ := value then
-        if !initSlot && tag.text == label.text then return (actual,locals)
-      locals := ⟨name.text,actual,writable⟩ :: locals
-    | .eval value | .ret _ (some value) =>
-      if let .marked name inner := value then
-        if !initSlot && name.text == label.text then
-          let expected := if target.result != unitTy && (index+1 == body.length || (cmd matches .ret ..)) then some target.result else none
-          return (← infer owner locals (tokens.length+1) inner expected,locals)
-    | _ => if initSlot then pending label.pos "尚未检查嵌套局部绑定的选择器"
-  if initSlot then
-    let [site] := found | err label.pos "selector-count" "初值选择器必须恰好选中一个节点"
-    return site
+  let found ← markedScopes target label initSlot (tokens.length+1) (tokens.length+1) owner (parameterScope target) body
+  if let [site] := found then return site
+  if initSlot then err label.pos "selector-count" "初值选择器必须恰好选中一个节点"
   pending label.pos "尚未检查嵌套表达式选择器"
 
-private def termCalls (owner : Module) (callee : Signature) : Nat → Term → List Token
-  | 0,_ => []
-  | fuel+1,term =>
-    let visit := termCalls owner callee fuel
-    let hit := fun (name : Token) => if (owner.lookup name.text).any (·.identity == callee.identity) then [name] else []
+private abbrev CallSites := Array (List Local)
+
+private def termSites (owner : Module) (callee : Signature) (exprFuel : Nat) :
+    Nat → List Local → Term → CallSites → Result CallSites
+  | 0,_,term,_ => pending term.atPos "调用位置嵌套过深"
+  | fuel+1,locals,term,sites => do
+    let recur := termSites owner callee exprFuel fuel
+    let visit := recur locals
+    let many := fun (items : List Term) (acc : CallSites) => items.foldlM (fun acc item => visit item acc) acc
+    let hit := fun (path : String) (acc : CallSites) =>
+      if (owner.lookup path).any (·.identity == callee.identity) then acc.push locals else acc
     match term with
-    | .atom _ => []
-    | .call name args => args.flatMap visit ++ hit name
-    | .memberCall base member args => visit base ++ args.flatMap visit ++ (match base with
-      | .atom root => hit {member with text := root.text ++ "." ++ member.text}
-      | _ => [])
-    | .record _ fields => fields.flatMap (visit ∘ Prod.snd)
-    | .aggregate _ _ items => items.flatMap visit
-    | .ifAlias _ probe yes no => visit probe ++ visit yes ++ no.toList.flatMap visit
-    | .choose _ subject arms => visit subject ++ arms.flatMap (visit ∘ Prod.snd)
-    | .binary _ lhs rhs | .assignmentBlock _ lhs rhs | .registration _ lhs rhs | .index _ lhs rhs => visit lhs ++ visit rhs
-    | .valueBlock _ value => value.toList.flatMap visit
-    | .labelled _ value | .marked _ value | .borrow _ value | .optional _ value | .negative _ value | .project value _ => visit value
+    | .atom _ => return sites
+    | .call name args => return hit name.text (← many args sites)
+    | .memberCall base member args =>
+      let acc ← many args (← visit base sites)
+      if let .atom root := base then
+        if !locals.any (·.name == root.text) then return hit (root.text ++ "." ++ member.text) acc
+      return acc
+    | .record _ fields => many (fields.map Prod.snd) sites
+    | .aggregate _ _ items => many items sites
+    | .ifAlias name probe yes no =>
+      let acc ← visit probe sites
+      let .optional _ base := probe | pending probe.atPos "尚未定位条件别名"
+      let .app (.prim "optional") ty ← infer owner locals exprFuel probe none | err probe.atPos "exact-type" "需要可选值"
+      let loc ← place owner locals base
+      many no.toList (← recur (⟨name.text,ty,loc.writable⟩ :: locals) yes acc)
+    | .choose _ subject arms =>
+      let ty ← infer owner locals exprFuel subject none
+      arms.foldlM (fun acc (pattern,value) => do
+        let (_,bindings) ← patternShape owner exprFuel pattern ty
+        recur (bindings ++ locals) value acc) (← visit subject sites)
+    | .binary _ lhs rhs | .assignmentBlock _ lhs rhs | .registration _ lhs rhs | .index _ lhs rhs => many [lhs,rhs] sites
+    | .valueBlock _ value | .escapeBlock _ value => many value.toList sites
+    | .labelled _ value | .marked _ value | .borrow _ value | .optional _ value | .negative _ value | .project value _ => visit value sites
+
+private def blockSites (owner : Module) (callee : Signature) (exprFuel : Nat) :
+    Nat → List Local → List Command → CallSites → Result CallSites
+  | 0,_,_,_ => pending callee.name.pos "调用位置嵌套过深"
+  | fuel+1,initial,body,initialSites => do
+    let recur := blockSites owner callee exprFuel fuel
+    let term := termSites owner callee exprFuel exprFuel
+    let mut locals := initial
+    let mut sites := initialSites
+    for cmd in body do
+      let visit := term locals
+      match cmd.unmarked with
+      | .anchored mark _ => err mark.pos "duplicate" "同一语句不能多次标记"
+      | .bind pattern writable annotation value =>
+        sites ← visit value sites
+        let ty ← infer owner locals exprFuel value (annotation.map owner.resolveType)
+        let (_,slots) ← patternShape owner exprFuel pattern ty
+        locals := slots.map (fun slot => {slot with writable}) ++ locals
+      | .alias name value =>
+        sites ← visit value sites
+        locals := {(← place owner locals value) with name := name.text} :: locals
+      | .eval value | .emit _ value | .ret _ (some value) => sites ← visit value sites
+      | .assign lhs _ rhs | .register _ _ lhs rhs => sites ← visit rhs (← visit lhs sites)
+      | .startTask _ _ args => for arg in args do sites ← visit arg sites
+      | .conditional _ clauses _ no | .guardElse _ clauses no =>
+        let mut inner := locals
+        for clause in clauses do
+          let value := match clause with | .test value | .bind _ _ value => value
+          sites ← term inner value sites
+          let (next,_,_) ← checkConditions owner exprFuel [clause] inner [] []
+          inner := next
+        if let .conditional _ _ yes _ := cmd then sites ← recur inner yes sites
+        sites ← recur locals no sites
+        if cmd matches .guardElse .. then locals := inner
+      | .whileDo condition inner => sites ← recur locals inner (← visit condition sites)
+      | .repeatDo inner | .cleanup inner => sites ← recur locals inner sites
+      | .range name first last inner =>
+        let ty ← rangeType owner exprFuel locals first last
+        sites ← recur (⟨name.text,ty,false⟩ :: locals) inner (← visit last (← visit first sites))
+      | .withTicket name issuer inner =>
+        let ty ← infer owner locals exprFuel issuer none
+        sites ← recur (⟨name.text,ty,false⟩ :: locals) inner (← visit issuer sites)
+      | .inputs name record inner | .events name record inner =>
+        let some decl := owner.lookup record.text | err record.pos "scope" "找不到类型"
+        sites ← recur (⟨name.text,.named decl.identity,false⟩ :: locals) inner sites
+      | .collectionEach pattern source inner =>
+        let slots ← collectionSlots owner exprFuel locals pattern source
+        sites ← recur (slots ++ locals) inner (← visit source sites)
+      | .queryEach token pairs pattern terms inner =>
+        let slots ← querySlots owner token pairs pattern terms
+        sites ← recur (slots ++ locals) inner sites
+      | .ret _ none | .suspend .. | .loopExit _ => pure ()
+    return sites
 
 private def callScope (owner : Module) (target callee : Signature) (selector : Token) (index : Option Nat) : Result (List Local) := do
   let some tokens := target.body | err selector.pos "selector-count" "无函数体可选调用"
   let fuel := tokens.length+1
   let (body,_) ← (commands owner.pkg target.vars).run ⟨tokens,target.name.pos⟩
-  let mut locals := parameterScope target
-  let mut sites := #[]
-  let visit := termCalls owner callee fuel
-  for command in body do
-    let terms ← match command with
-      | .bind _ _ _ value | .alias _ value | .eval value => pure [value]
-      | .ret _ value => pure value.toList
-      | .assign place _ value => pure [place,value]
-      | .suspend _ | .loopExit _ => pure []
-      | _ => pending selector.pos "尚未解析此语句内的调用位置"
-    for _ in terms.flatMap visit do sites := sites.push locals
-    if let .bind (.atom name) writable annotation value := command then
-      let actual ← infer owner locals fuel value (annotation.map owner.resolveType)
-      locals := ⟨name.text,actual,writable⟩ :: locals
-    else if command matches .bind .. | .alias .. then pending selector.pos "尚未解析此调用位置的绑定"
+  let sites ← blockSites owner callee fuel fuel (parameterScope target) body #[]
   let selected := match index with
     | some (number+1) => sites[number]?
     | some 0 => none
@@ -1108,6 +1250,11 @@ def checkAdjustments (modules : List Module) (mod : Module) : List Issue := Id.r
   for patch in mod.adjustments do
     if names.contains patch.name.text then issues := ⟨patch.name.pos,"duplicate","重复的补丁名"⟩ :: issues
     names := patch.name.text :: names
+    if let some target := mod.lookup patch.target.text then
+      for (_,tokens) in patch.amounts do
+        if let .ok amount := initializer target tokens then
+          unless constantAmount mod (tokens.length+1) amount do
+            issues := ⟨amount.atPos,"adjust-constant","修改的量必须是常量表达式"⟩ :: issues
     let result : Result Unit := do
       let some target := mod.lookup patch.target.text | err patch.target.pos "scope" "找不到补丁目标"
       if let some tokens := patch.condition then
@@ -1122,24 +1269,50 @@ def checkAdjustments (modules : List Module) (mod : Module) : List Issue := Id.r
         else if let some label := patch.label then do
           let some owner := modules.find? (fun candidate => candidate.decls.any (·.identity == target.identity))
             | err label.pos "scope" "找不到目标所属模块"
-          let (ty,scope) ← adjustmentType owner target label patch.initSlot
+          let (ty,scope) ← (adjustmentType owner target label patch.initSlot).mapError fun issue =>
+            if owner.pkg == mod.pkg || issue.pos == label.pos then issue else
+              {issue with pos := label.pos, msg := s!"无法确定宿主选择位置：{issue.msg}"}
           pure (ty,scope,[])
         else pure (target.result,parameterScope target,target.params)
       let site ← if let some selector := patch.matchTarget then do
           let some owner := modules.find? (fun candidate => candidate.decls.any (·.identity == target.identity)) | err selector.pos "scope" "找不到宿主模块"
           pure (some (← rootMatch owner mod target selector))
         else pure none
-      for advice in patch.advice do checkAdvice mod (if site.isSome then [] else params) target ty host site advice
+      let statement : Option Token := do
+        let label ← patch.label
+        if patch.initSlot then none else
+          let tokens : List Token ← target.body
+          let idx ← (tokens.zipIdx.find? fun entry => let (mark,index) := entry; mark.tag == .sym && mark.text == "#" &&
+            tokens[index+1]?.any (·.text == label.text) && tokens[index+2]?.any (fun colon => colon.tag == .sym && colon.text == ":")).map Prod.snd
+          ((tokens.drop (idx+3)).dropWhile (·.tag == .newline)).head?
+      for advice in patch.advice do
+        if let some head := statement then
+          unless ["before","after","around","replace"].contains advice.op.text && advice.binders.isEmpty do
+            err advice.op.pos "arity" "语句通知不收参数，也不映射结果"
+          if ["let","var"].contains head.text && ["around","replace"].contains advice.op.text then
+            let (commands,_) ← (commands mod.pkg target.vars).run ⟨advice.body,advice.op.pos⟩
+            let mut nextCount := 0
+            for cmd in commands do
+              match cmd with
+              | .eval (.call name []) => if name.text == "next" then nextCount := nextCount+1
+              | _ => pending advice.op.pos "尚未证明此通知的所有正常路径均执行一次 next"
+            unless nextCount == 1 do err advice.op.pos "binding-next" "绑定语句的每条正常路径必须执行一次 next"
+        checkAdvice mod (if site.isSome then [] else params) target ty host site advice
       if !patch.amounts.isEmpty && !isNumber ty then err patch.target.pos "exact-type" "可交换修改需要数值结果"
       for (_,tokens) in patch.amounts do
         let amount ← initializer target tokens
-        unless constantAmount mod (tokens.length+1) amount do err amount.atPos "adjust-constant" "修改的量必须是常量表达式"
         discard <| infer mod [] (tokens.length+1) amount (some ty)
     if let .error issue := result then issues := issue :: issues
   return issues.reverse
 
 private def checkDecl (mod : Module) (decl : Signature) : Result Unit := do
   let mod := {mod with inGenerator := decl.kind == .generator}
+  let mut anchors := []
+  for tokens in decl.body.toList ++ decl.initial.toList ++ decl.params.filterMap (·.initial) do
+    for (mark,name) in tokens.zip (tokens.drop 1) do
+      if mark.tag == .sym && mark.text == "#" && name.tag == .word then
+        if anchors.contains name.text then err name.pos "duplicate" "声明内的锚点名字重复"
+        anchors := name.text :: anchors
   let mut locals := []
   validTy mod decl.name.pos decl.result
   if let some tokens := decl.initial then
@@ -1182,6 +1355,22 @@ private def checkDecl (mod : Module) (decl : Signature) : Result Unit := do
   let (result,_) ← checkBlock mod decl (tokens.length+1) (tokens.length+1) body locals [] none hint
   if let some ty := result then discard <| requireType decl.name.pos ty hint
 
+private def siblingIssues (mod : Module) (decl : Signature) (first : Issue) : List Issue := Id.run do
+  let some tokens := decl.body | return []
+  if tokens.any (fun token => token.tag == .word && token.text == "move") then return []
+  let .ok (body,_) := (commands mod.pkg decl.vars).run ⟨tokens,decl.name.pos⟩ | return []
+  let size := tokens.length+1
+  let mut found := false
+  let mut issues := []
+  for (cmd,index) in body.zipIdx do
+    unless cmd.unmarked matches .assign .. | .eval .. | .inputs .. | .events .. | .queryEach .. | .emit .. | .startTask .. | .range .. do break
+    let hint := if index+1 == body.length && decl.result != unitTy then some decl.result else none
+    let scope := {mod with inGenerator := decl.kind == .generator}
+    if let .error issue := checkBlock scope decl size size [cmd] (parameterScope decl) [] none hint then
+      if found then issues := issue :: issues
+      else found := issue.pos == first.pos && issue.rule == first.rule
+  return issues.reverse
+
 def checkModule (mod : Module) (prior : List Signature) : List Issue := Id.run do
   let mut issues := #[]
   let mut names := prior.map (·.name.text)
@@ -1193,7 +1382,8 @@ def checkModule (mod : Module) (prior : List Signature) : List Issue := Id.run d
     if let some stage := decl.stage then
       unless (lookup mod stage.text).any (fun candidate => candidate.kind == .stage && candidate.dataStage == (decl.kind == .generator)) do
         issues := issues.push ⟨stage.pos,"missing-order","找不到所属阶段"⟩
-    if let .error issue := checkDecl mod decl then issues := issues.push issue
+    if let .error issue := checkDecl mod decl then
+      issues := (issues.push issue) ++ (siblingIssues mod decl issue).toArray
   return issues.toList
 
 end Front

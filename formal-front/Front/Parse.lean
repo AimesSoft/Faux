@@ -160,6 +160,7 @@ structure Adjustment where
 
 structure Signature where
   name : Token
+  start : Pos := ⟨1,1⟩
   kind : Kind
   vars : List String := []
   params : List Param := []
@@ -183,8 +184,13 @@ structure Signature where
   deriving Inhabited
 
 structure Module where
+  sourceFile : String := ""
+  tokenCount : Nat := 0
   inGenerator : Bool := false
   inCleanup : Bool := false
+  returnTarget : Option Ty := none
+  returnAllowed : Bool := true
+  loopActive : Bool := false
   sharedSources : List (String × Pos) := []
   pkg : String
   domain : Domain
@@ -503,13 +509,13 @@ private def moduleP (readExpr : Parser Unit) (validate : String → Signature �
       else if ← takeIf "extend" then extensions := extensions.push (← extension pkg readExpr)
       else if ← takeIf "patch" then adjustments := adjustments.push (← adjustment pkg readExpr)
       else
-        let signature := { (← declaration pkg readExpr) with owner := pkg }
+        let signature := { (← declaration pkg readExpr) with owner := pkg, start := tok.pos }
         if let .error issue := validate pkg signature then throw issue
         decls := decls.push signature
   failAt "syntax" "没有读到文件末尾"
 
 def parse (source : String) (readExpr : Parser Unit) (validate : String → Signature → Except Issue Unit) : Except Issue Module := do
   let tokens ← lex source
-  return (← (moduleP readExpr validate).run ⟨tokens.toList, tokens.back!.pos⟩).1
+  return { (← (moduleP readExpr validate).run ⟨tokens.toList, tokens.back!.pos⟩).1 with tokenCount := tokens.size }
 
 end Front
