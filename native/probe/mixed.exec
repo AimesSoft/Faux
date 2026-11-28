@@ -1,0 +1,17 @@
+{"session":"mixed.1","entry":"parent","layouts":{"i32":"I32","bool":"Bool"},"resources":{"counter":["i32",8]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":4}
+region parent {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"}},"owner":null,"lower":null}
+parent.left:0 - Int ["left",33]
+parent.call:0 ! Call ["right","child",{}]
+parent.check:0 ! Call ["right","echo",{"value":"right"}]
+parent.sum:0 ! Add ["left","left","right"]
+parent.return:0 - Return "left"
+region child {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"i32"},"value":{"Value":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+child.bind:0 - Resource ["place","counter"]
+child.park:0 - Yield
+child.read:0 ! Read ["value","place"]
+child.one:0 - Int ["one",1]
+child.add:0 ! Add ["value","value","one"]
+child.write:0 ! Write ["place","value"]
+child.return:0 - Return "value"
+region echo {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+echo.return:0 - Return "value"

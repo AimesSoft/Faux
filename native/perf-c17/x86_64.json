@@ -1,0 +1,46 @@
+{
+  "comparison": {
+    "attempts": 2000,
+    "committed": 2000,
+    "fault": null,
+    "interpreted_segments": 8000,
+    "native_frame_ns": 108052448554,
+    "native_ns": 108052448554,
+    "native_regions": 41,
+    "oracle_frame_ns": 1745142935196,
+    "oracle_ns": 1745142935196,
+    "snapshots": 2001,
+    "timed_frames": 2000,
+    "warmup_frames": 0
+  },
+  "rounds_ms": {
+    "native": [
+      20.48036903,
+      20.32322274,
+      19.73638531,
+      20.00081882,
+      19.71621489
+    ],
+    "exec": [
+      143.18093505,
+      142.31577047,
+      140.25541279,
+      142.34937214,
+      141.26943604
+    ],
+    "compiler": [
+      3.21828303,
+      3.25101425,
+      3.24496533,
+      3.2861266,
+      3.33528881
+    ]
+  },
+  "median_ms": {
+    "native": 20.00081882,
+    "exec": 142.31577047,
+    "compiler": 3.25101425
+  },
+  "clang": "Ubuntu clang 21.1.8",
+  "lock": "/tmp/faux-bench.lock"
+}

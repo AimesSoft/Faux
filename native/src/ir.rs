@@ -45,6 +45,14 @@ pub fn int(width: u16, value: i128) -> Val {
         owner: 0,
     }
 }
+pub fn null() -> Val {
+    Val {
+        ty: Ty::Ptr,
+        name: "null".into(),
+        origin: None,
+        owner: 0,
+    }
+}
 #[derive(Default)]
 struct Block {
     lines: Vec<String>,
@@ -115,6 +123,7 @@ pub struct Fun {
     owner: usize,
     calls: BTreeMap<String, (Ty, Vec<Ty>)>,
     fault_fields: Vec<(Cell, Val)>,
+    no_jump_tables: bool,
 }
 static IDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 fn ident(s: &str) {
@@ -137,7 +146,11 @@ impl Fun {
             owner: IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             calls: BTreeMap::new(),
             fault_fields: Vec::new(),
+            no_jump_tables: false,
         }
+    }
+    pub fn no_jump_tables(&mut self) {
+        self.no_jump_tables = true;
     }
     pub fn arg(&self, index: usize) -> Val {
         Val {
@@ -195,6 +208,7 @@ impl Fun {
                         | "shl"
                         | "and"
                         | "or"
+                        | "xor"
                 ),
                 Ty::F32 | Ty::F64 => matches!(op, "fadd" | "fsub" | "fmul" | "fdiv" | "frem"),
                 _ => false,
@@ -209,14 +223,39 @@ impl Fun {
     }
     pub fn cmp(&mut self, op: &str, left: &Val, right: &Val) -> Val {
         assert!(
-            matches!(left.ty, Ty::I(_))
-                && left.ty == right.ty
-                && matches!(op, "eq" | "ne" | "slt" | "sgt" | "ult" | "ugt"),
+            left.ty == right.ty
+                && (left.ty == Ty::Ptr && matches!(op, "eq" | "ne")
+                    || matches!(left.ty, Ty::I(_))
+                        && matches!(
+                            op,
+                            "eq" | "ne"
+                                | "slt"
+                                | "sgt"
+                                | "sle"
+                                | "sge"
+                                | "ult"
+                                | "ugt"
+                                | "ule"
+                                | "uge"
+                        )),
             "比较类型不符"
         );
         self.emit(
             Ty::I(1),
             format!("icmp {op} {} {}, {}", left.ty, left.name, right.name),
+            &[left, right],
+        )
+    }
+    pub fn float_cmp(&mut self, op: &str, left: &Val, right: &Val) -> Val {
+        assert!(
+            matches!(left.ty, Ty::F32 | Ty::F64)
+                && left.ty == right.ty
+                && matches!(op, "oeq" | "une" | "olt" | "ole" | "ogt" | "oge"),
+            "浮点比较类型不符"
+        );
+        self.emit(
+            Ty::I(1),
+            format!("fcmp {op} {} {}, {}", left.ty, left.name, right.name),
             &[left, right],
         )
     }
@@ -226,8 +265,10 @@ impl Fun {
             match (val.ty, to) {
                 (I(a), I(b)) => matches!(op, "sext" | "zext") && a < b || op == "trunc" && a > b,
                 (F32, F64) => op == "fpext",
+                (Ptr, I(64)) => op == "ptrtoint",
                 (F64, F32) => op == "fptrunc",
                 (I(_), F32 | F64) => matches!(op, "sitofp" | "uitofp"),
+                (I(64), Ptr) => op == "inttoptr",
                 _ => false,
             },
             "转换类型不符"
@@ -272,6 +313,44 @@ impl Fun {
         let ptr = self.arg(index);
         assert_eq!(ptr.ty, Ty::Ptr, "输出不是指针");
         Cell { ptr, ty }
+    }
+    pub fn offset(&mut self, base: &Val, index: &Val) -> Cell {
+        assert!(
+            base.ty == Ty::Ptr && index.ty == Ty::I(64),
+            "字槽地址类型不符"
+        );
+        Cell {
+            ptr: self.emit(
+                Ty::Ptr,
+                format!("getelementptr i64, ptr {}, i64 {}", base.name, index.name),
+                &[base, index],
+            ),
+            ty: Ty::I(64),
+        }
+    }
+    pub fn words(&mut self, count: usize) -> Val {
+        self.emit(Ty::Ptr, format!("alloca i64, i64 {count}"), &[])
+    }
+    pub fn indirect(&mut self, target: &Val, sig: &Sig, args: &[&Val]) -> Val {
+        assert!(
+            target.ty == Ty::Ptr && sig.1 == args.iter().map(|arg| arg.ty).collect::<Vec<_>>(),
+            "外部入口签名不符"
+        );
+        let mut uses = vec![target];
+        uses.extend(args);
+        self.emit(
+            sig.0,
+            format!(
+                "call {} {}({})",
+                sig.0,
+                target.name,
+                args.iter()
+                    .map(|arg| format!("{} {}", arg.ty, arg.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            &uses,
+        )
     }
     pub fn read(&mut self, cell: &Cell) -> Val {
         self.emit(
@@ -326,6 +405,9 @@ impl Fun {
     pub fn fault_site(&mut self, fields: Vec<(Cell, Val)>) {
         self.fault_fields = fields;
     }
+    pub fn fault_fields(&self) -> &[(Cell, Val)] {
+        &self.fault_fields
+    }
     pub fn fail(&mut self, status: i32) {
         for (cell, value) in self.fault_fields.clone() {
             self.store(&cell, &value);
@@ -367,7 +449,7 @@ impl Fun {
             }
         }
         let mut text = format!(
-            "define {} @{}({}) {{\n",
+            "define {} @{}({}){} {{\n",
             self.sig.0,
             self.name,
             self.sig
@@ -376,7 +458,12 @@ impl Fun {
                 .enumerate()
                 .map(|(i, t)| format!("{t} %a{i}"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            if self.no_jump_tables {
+                " \"no-jump-tables\"=\"true\""
+            } else {
+                ""
+            },
         );
         for (i, block) in self.blocks.iter().enumerate() {
             for &(src, pos, use_pos) in &block.uses {
@@ -398,4 +485,9 @@ impl Fun {
 pub struct Cell {
     ptr: Val,
     ty: Ty,
+}
+impl Cell {
+    pub fn address(&self) -> &Val {
+        &self.ptr
+    }
 }

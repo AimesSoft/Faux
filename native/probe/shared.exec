@@ -1,0 +1,22 @@
+{"session":"shared","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"counter":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"zero":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["zero",0]
+start:0 ! Start ["worker",{}]
+main.end:0 - Return "zero"
+region system {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+system.p:0 - Resource ["p","counter"]
+system.v:0 - Int ["v",20]
+system.write:0 ! Write ["p","v"]
+system.end:0 - Return "v"
+region worker {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"},"one":{"Value":"i32"}},"owner":"mod","lower":null}
+worker.p:0 - Resource ["p","counter"]
+worker.v:0 ! Read ["v","p"]
+worker.one:0 - Int ["one",1]
+worker.call:0 ! Call ["v","increment",{"arg":"v"}]
+worker.write:0 ! Write ["p","v"]
+worker.park:0 - Yield
+worker.end:0 - Return "v"
+region increment {"signature":{"params":[["arg",{"Value":"i32"}]],"result":"i32"},"slots":{"one":{"Value":"i32"}},"owner":null,"lower":null}
+increment.one:0 - Int ["one",1]
+increment.add:0 ! Add ["arg","arg","one"]
+increment.end:0 - Return "arg"

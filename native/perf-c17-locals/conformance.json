@@ -1,0 +1,1707 @@
+{
+  "budget": 20000,
+  "counts": {
+    "前端拒绝": 30,
+    "一致": 72,
+    "有模组": 39,
+    "让出一致": 3
+  },
+  "cases": {
+    "control/break-outside": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/control/break-outside/host.fx:5:1: 这里不在循环里\n1 处错误"
+    ],
+    "control/guard-fallthrough": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/control/guard-fallthrough/host.fx:5:1: `guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束\n1 处错误"
+    ],
+    "control/guard-unpack": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 28166,
+        "native_ns": 28166,
+        "native_regions": 1,
+        "oracle_frame_ns": 51667,
+        "oracle_ns": 51667,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "control/loop-guard": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 13458,
+        "native_ns": 13458,
+        "native_regions": 1,
+        "oracle_frame_ns": 56750,
+        "oracle_ns": 56750,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "control/missing-arm": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/control/missing-arm/host.fx:5:15: 这个匹配没有覆盖 `bool` 的所有情况\n1 处错误"
+    ],
+    "control/total-match": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11583,
+        "native_ns": 11583,
+        "native_regions": 1,
+        "oracle_frame_ns": 16208,
+        "oracle_ns": 16208,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "control/total-variant-payload": [
+      "一致",
+      {
+        "attempts": 2,
+        "committed": 2,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 24709,
+        "native_ns": 24709,
+        "native_regions": 2,
+        "oracle_frame_ns": 64749,
+        "oracle_ns": 64749,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "control/unreachable": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/control/unreachable/host.fx:5:45: 这个分支永远走不到：前面的分支已经覆盖了它\n1 处错误"
+    ],
+    "data/define": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 12041,
+        "native_ns": 12041,
+        "native_regions": 1,
+        "oracle_frame_ns": 17125,
+        "oracle_ns": 17125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "data/generate": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 7250,
+        "native_ns": 7250,
+        "native_regions": 0,
+        "oracle_frame_ns": 2708,
+        "oracle_ns": 2708,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "data/impure-constant": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/data/impure-constant/host.fx:5:19: 常量的初值不能读写世界\n1 处错误"
+    ],
+    "data/isolated": [
+      "有模组"
+    ],
+    "data/optional-absent": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 7250,
+        "native_ns": 7250,
+        "native_regions": 0,
+        "oracle_frame_ns": 3125,
+        "oracle_ns": 3125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "data/order-cycle": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/data/order-cycle/host.fx:3:1: 先后约束成环：t.blocked\n1 处错误"
+    ],
+    "data/refutable-row": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/data/refutable-row/host.fx:10:5: 这里的模式必须一定对得上\n/Users/sakiko/Desktop/faux/conformance/data/refutable-row/host.fx:10:47: `n` 在这里没有槽\n2 处错误"
+    ],
+    "data/required-absent": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/data/required-absent/host.fx:6:1: 找不到模块 `absent`\n1 处错误"
+    ],
+    "data/resource-default": [
+      "一致",
+      {
+        "attempts": 0,
+        "committed": 0,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 0,
+        "native_ns": 0,
+        "native_regions": 0,
+        "oracle_frame_ns": 0,
+        "oracle_ns": 0,
+        "snapshots": 1,
+        "timed_frames": 0,
+        "warmup_frames": 0
+      }
+    ],
+    "data/visible": [
+      "有模组"
+    ],
+    "domains/any-decimal": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/domains/any-decimal/host.fx:2:18: 这里的类型定不下来，请写出类型\n1 处错误"
+    ],
+    "domains/any-math": [
+      "有模组"
+    ],
+    "domains/any-world": [
+      "有模组"
+    ],
+    "domains/sim-world": [
+      "一致",
+      {
+        "attempts": 2,
+        "committed": 2,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 12250,
+        "native_ns": 12250,
+        "native_regions": 1,
+        "oracle_frame_ns": 18250,
+        "oracle_ns": 18250,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "domains/view-read": [
+      "有模组"
+    ],
+    "domains/view-spawn": [
+      "有模组"
+    ],
+    "domains/view-write": [
+      "有模组"
+    ],
+    "frames/abandon": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Abandoned",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s7\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 742791,
+        "native_ns": 742791,
+        "native_regions": 1,
+        "oracle_frame_ns": 5761000,
+        "oracle_ns": 5761000,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/event-same-segment": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 21000,
+        "native_ns": 21000,
+        "native_regions": 1,
+        "oracle_frame_ns": 27417,
+        "oracle_ns": 27417,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/event-successor": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 39292,
+        "native_ns": 39292,
+        "native_regions": 2,
+        "oracle_frame_ns": 46833,
+        "oracle_ns": 46833,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/fuel-action": [
+      "有模组"
+    ],
+    "frames/fuel-downstream": [
+      "有模组"
+    ],
+    "frames/input-length": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 8541,
+        "native_ns": 8541,
+        "native_regions": 1,
+        "oracle_frame_ns": 17875,
+        "oracle_ns": 17875,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/input-nested": [
+      "一致",
+      {
+        "attempts": 2,
+        "committed": 2,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 34709,
+        "native_ns": 34709,
+        "native_regions": 1,
+        "oracle_frame_ns": 47583,
+        "oracle_ns": 47583,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/input-u64": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 18125,
+        "native_ns": 18125,
+        "native_regions": 1,
+        "oracle_frame_ns": 31541,
+        "oracle_ns": 31541,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/input-width": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 8541,
+        "native_ns": 8541,
+        "native_regions": 1,
+        "oracle_frame_ns": 17167,
+        "oracle_ns": 17167,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/load-atomic": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11625,
+        "native_ns": 11625,
+        "native_regions": 1,
+        "oracle_frame_ns": 15333,
+        "oracle_ns": 15333,
+        "snapshots": 3,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/ready-retry": [
+      "一致",
+      {
+        "attempts": 0,
+        "committed": 0,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 0,
+        "native_ns": 0,
+        "native_regions": 1,
+        "oracle_frame_ns": 0,
+        "oracle_ns": 0,
+        "snapshots": 2,
+        "timed_frames": 0,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/retry-input": [
+      "一致",
+      {
+        "attempts": 2,
+        "committed": 0,
+        "fault": [
+          "DivideZero",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e15\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 12500,
+        "native_ns": 12500,
+        "native_regions": 1,
+        "oracle_frame_ns": 23167,
+        "oracle_ns": 23167,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/segment-rollback": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "DivideZero",
+          0,
+          1,
+          {
+            "node": "[\"t::worker\",\"e13\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 16333,
+        "native_ns": 16333,
+        "native_regions": 2,
+        "oracle_frame_ns": 25833,
+        "oracle_ns": 25833,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/setup-event": [
+      "一致",
+      {
+        "attempts": 0,
+        "committed": 0,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 0,
+        "native_ns": 0,
+        "native_regions": 1,
+        "oracle_frame_ns": 0,
+        "oracle_ns": 0,
+        "snapshots": 1,
+        "timed_frames": 0,
+        "warmup_frames": 0
+      }
+    ],
+    "frames/task-outbox": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 15333,
+        "native_ns": 15333,
+        "native_regions": 2,
+        "oracle_frame_ns": 27625,
+        "oracle_ns": 27625,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/default-scope": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11083,
+        "native_ns": 11083,
+        "native_regions": 2,
+        "oracle_frame_ns": 20167,
+        "oracle_ns": 20167,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/disjoint": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 27459,
+        "native_ns": 27459,
+        "native_regions": 2,
+        "oracle_frame_ns": 37959,
+        "oracle_ns": 37959,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/generic-fault-site": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "DivideZero",
+          0,
+          0,
+          {
+            "node": "[\"t::fail\",\"e10\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 5458,
+        "native_ns": 5458,
+        "native_regions": 3,
+        "oracle_frame_ns": 17083,
+        "oracle_ns": 17083,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/named-order": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 13500,
+        "native_ns": 13500,
+        "native_regions": 3,
+        "oracle_frame_ns": 33666,
+        "oracle_ns": 33666,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/newline-list": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/functions/newline-list/host.fx:5:8: 这里应当是逗号或 `)`，实际是 `b`\n1 处错误"
+    ],
+    "functions/own-exact": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/functions/own-exact/host.fx:7:6: 这里需要 `i32?`，实际是 `i32`\n1 处错误"
+    ],
+    "functions/pass-modes": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 15500,
+        "native_ns": 15500,
+        "native_regions": 2,
+        "oracle_frame_ns": 26125,
+        "oracle_ns": 26125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/ref-exact": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/functions/ref-exact/host.fx:6:6: 这里需要 `i32?`，实际是 `i32`\n1 处错误"
+    ],
+    "functions/runtime-overlap": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "OverlappingInout",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e36\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 26708,
+        "native_ns": 26708,
+        "native_regions": 2,
+        "oracle_frame_ns": 25542,
+        "oracle_ns": 25542,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "functions/static-overlap": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/functions/static-overlap/host.fx:6:19: 这个位置和前面一个可写的实参重叠\n1 处错误"
+    ],
+    "game/query-whole-row": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 21583,
+        "native_ns": 21583,
+        "native_regions": 1,
+        "oracle_frame_ns": 37959,
+        "oracle_ns": 37959,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/abs-min": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e13\",[]]",
+            "ordinal": 2
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 9125,
+        "native_ns": 9125,
+        "native_regions": 1,
+        "oracle_frame_ns": 13750,
+        "oracle_ns": 13750,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/f32-round": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11875,
+        "native_ns": 11875,
+        "native_regions": 1,
+        "oracle_frame_ns": 48958,
+        "oracle_ns": 48958,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/fix-exact": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11584,
+        "native_ns": 11584,
+        "native_regions": 1,
+        "oracle_frame_ns": 19125,
+        "oracle_ns": 19125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/fix-literal": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/numbers/fix-literal/host.fx:4:31: 字面量 `2147483648.0` 超出 `fix` 的范围\n1 处错误"
+    ],
+    "numbers/i16-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 6833,
+        "native_ns": 6833,
+        "native_regions": 1,
+        "oracle_frame_ns": 16500,
+        "oracle_ns": 16500,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/i32-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 4625,
+        "native_ns": 4625,
+        "native_regions": 1,
+        "oracle_frame_ns": 13375,
+        "oracle_ns": 13375,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/i64-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 7584,
+        "native_ns": 7584,
+        "native_regions": 1,
+        "oracle_frame_ns": 17083,
+        "oracle_ns": 17083,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/i8-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 6916,
+        "native_ns": 6916,
+        "native_regions": 1,
+        "oracle_frame_ns": 16084,
+        "oracle_ns": 16084,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/sat-arithmetic": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11292,
+        "native_ns": 11292,
+        "native_regions": 1,
+        "oracle_frame_ns": 22166,
+        "oracle_ns": 22166,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/sat-literal": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/numbers/sat-literal/host.fx:5:15: 字面量 `200` 超出 `Sat<i8>` 的范围\n1 处错误"
+    ],
+    "numbers/u16-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 7500,
+        "native_ns": 7500,
+        "native_regions": 1,
+        "oracle_frame_ns": 16959,
+        "oracle_ns": 16959,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/u32-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 6917,
+        "native_ns": 6917,
+        "native_regions": 1,
+        "oracle_frame_ns": 17083,
+        "oracle_ns": 17083,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/u64-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 7333,
+        "native_ns": 7333,
+        "native_regions": 1,
+        "oracle_frame_ns": 16417,
+        "oracle_ns": 16417,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/u8-literal": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/numbers/u8-literal/host.fx:5:15: 字面量 `256` 超出 `u8` 的范围\n1 处错误"
+    ],
+    "numbers/u8-overflow": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "Overflow",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s6\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 7209,
+        "native_ns": 7209,
+        "native_regions": 1,
+        "oracle_frame_ns": 16125,
+        "oracle_ns": 16125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/wrap-arithmetic": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11667,
+        "native_ns": 11667,
+        "native_regions": 1,
+        "oracle_frame_ns": 22583,
+        "oracle_ns": 22583,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "numbers/wrap-literal": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/numbers/wrap-literal/host.fx:5:15: 字面量 `200` 超出 `Wrap<i8>` 的范围\n1 处错误"
+    ],
+    "patches/adjust-ab": [
+      "有模组"
+    ],
+    "patches/adjust-ba": [
+      "有模组"
+    ],
+    "patches/ambiguous-call": [
+      "有模组"
+    ],
+    "patches/anchor": [
+      "有模组"
+    ],
+    "patches/before-return": [
+      "有模组"
+    ],
+    "patches/chain": [
+      "有模组"
+    ],
+    "patches/constant-adjust": [
+      "有模组"
+    ],
+    "patches/disabled-case": [
+      "有模组"
+    ],
+    "patches/enabled-case": [
+      "有模组"
+    ],
+    "patches/exact-adjust": [
+      "有模组"
+    ],
+    "patches/extension-field": [
+      "有模组"
+    ],
+    "patches/extern-boundary": [
+      "有模组"
+    ],
+    "patches/fallback": [
+      "有模组"
+    ],
+    "patches/fallback-expression": [
+      "有模组"
+    ],
+    "patches/host-capture": [
+      "有模组"
+    ],
+    "patches/host-return": [
+      "有模组"
+    ],
+    "patches/init": [
+      "有模组"
+    ],
+    "patches/injected-yield-1": [
+      "有模组"
+    ],
+    "patches/injected-yield-2": [
+      "有模组"
+    ],
+    "patches/layer-order": [
+      "有模组"
+    ],
+    "patches/loop-exits": [
+      "有模组"
+    ],
+    "patches/missing-extension-default": [
+      "有模组"
+    ],
+    "patches/next-overlap": [
+      "有模组"
+    ],
+    "patches/nth-call": [
+      "有模组"
+    ],
+    "patches/optional-next": [
+      "有模组"
+    ],
+    "patches/order-missing": [
+      "有模组"
+    ],
+    "patches/ordered": [
+      "有模组"
+    ],
+    "patches/return-adjust": [
+      "有模组"
+    ],
+    "patches/when-false": [
+      "有模组"
+    ],
+    "patches/when-type": [
+      "有模组"
+    ],
+    "queries/destroy": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 35708,
+        "native_ns": 35708,
+        "native_regions": 1,
+        "oracle_frame_ns": 53584,
+        "oracle_ns": 53584,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/exclude": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 27791,
+        "native_ns": 27791,
+        "native_regions": 1,
+        "oracle_frame_ns": 50000,
+        "oracle_ns": 50000,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/optional": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 42041,
+        "native_ns": 42041,
+        "native_regions": 1,
+        "oracle_frame_ns": 71417,
+        "oracle_ns": 71417,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/pairs": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 32625,
+        "native_ns": 32625,
+        "native_regions": 1,
+        "oracle_frame_ns": 77542,
+        "oracle_ns": 77542,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/readonly": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/queries/readonly/host.fx:6:25: 这里不能写：左边不是一个可写的位置\n1 处错误"
+    ],
+    "queries/reinstall": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 35000,
+        "native_ns": 35000,
+        "native_regions": 1,
+        "oracle_frame_ns": 58000,
+        "oracle_ns": 58000,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/remove": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 32083,
+        "native_ns": 32083,
+        "native_regions": 1,
+        "oracle_frame_ns": 54166,
+        "oracle_ns": 54166,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/spawn-frozen": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 37375,
+        "native_ns": 37375,
+        "native_regions": 1,
+        "oracle_frame_ns": 71667,
+        "oracle_ns": 71667,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "queries/stale-row": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e31\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 24708,
+        "native_ns": 24708,
+        "native_regions": 1,
+        "oracle_frame_ns": 37083,
+        "oracle_ns": 37083,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "shell/authorized": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 13958,
+        "native_ns": 13958,
+        "native_regions": 1,
+        "oracle_frame_ns": 18750,
+        "oracle_ns": 18750,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "shell/double-use": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/shell/double-use/host.fx:10:23: `ticket` 已经用 `move` 交出去了\n1 处错误"
+    ],
+    "shell/rollback": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "DivideZero",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e32\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 14584,
+        "native_ns": 14584,
+        "native_regions": 1,
+        "oracle_frame_ns": 22292,
+        "oracle_ns": 22292,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "shell/ticket-return": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/shell/ticket-return/host.fx:6:1: 票据等 `unique struct` 值不能由有函数体的函数返回\n/Users/sakiko/Desktop/faux/conformance/shell/ticket-return/host.fx:6:57: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数\n2 处错误"
+    ],
+    "shell/ticket-scope": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/shell/ticket-scope/host.fx:6:24: 找不到名字 `ticket`\n1 处错误"
+    ],
+    "shell/wrong-slot": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 13833,
+        "native_ns": 13833,
+        "native_regions": 1,
+        "oracle_frame_ns": 19417,
+        "oracle_ns": 19417,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "tasks/queued-action-ref": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/tasks/queued-action-ref/host.fx:2:1: 任务和动作的参数必须是值，不能是位置\n1 处错误"
+    ],
+    "tasks/queued-inout": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/tasks/queued-inout/host.fx:4:1: 任务和动作的参数必须是值，不能是位置\n1 处错误"
+    ],
+    "tasks/schedule": [
+      "一致",
+      {
+        "attempts": 2,
+        "committed": 2,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 16125,
+        "native_ns": 16125,
+        "native_regions": 2,
+        "oracle_frame_ns": 33251,
+        "oracle_ns": 33251,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "tasks/stale-install": [
+      "让出一致",
+      {
+        "attempts": 2,
+        "committed": 1,
+        "fault": [
+          "InvalidLocation",
+          1,
+          1,
+          {
+            "node": "[\"t::watcher\",\"e14\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 39083,
+        "native_ns": 39083,
+        "native_regions": 3,
+        "oracle_frame_ns": 40417,
+        "oracle_ns": 40417,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "tasks/yield-1": [
+      "让出一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 2,
+        "native_frame_ns": 49750,
+        "native_ns": 49750,
+        "native_regions": 1,
+        "oracle_frame_ns": 31333,
+        "oracle_ns": 31333,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "tasks/yield-2": [
+      "让出一致",
+      {
+        "attempts": 2,
+        "committed": 2,
+        "fault": null,
+        "interpreted_segments": 4,
+        "native_frame_ns": 74749,
+        "native_ns": 74749,
+        "native_regions": 1,
+        "oracle_frame_ns": 50666,
+        "oracle_ns": 50666,
+        "snapshots": 3,
+        "timed_frames": 2,
+        "warmup_frames": 0
+      }
+    ],
+    "values/absent-unwrap": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e10\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 7959,
+        "native_ns": 7959,
+        "native_regions": 1,
+        "oracle_frame_ns": 11750,
+        "oracle_ns": 11750,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/address-expression": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/address-expression/host.fx:5:9: `&` 和 `move` 只能写在实参前面\n1 处错误"
+    ],
+    "values/after-move": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/after-move/host.fx:9:15: `item` 已经用 `move` 交出去了\n1 处错误"
+    ],
+    "values/array-pop-aba": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e31\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 29125,
+        "native_ns": 29125,
+        "native_regions": 1,
+        "oracle_frame_ns": 27042,
+        "oracle_ns": 27042,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/array-replaced": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s21\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 25958,
+        "native_ns": 25958,
+        "native_regions": 1,
+        "oracle_frame_ns": 25500,
+        "oracle_ns": 25500,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/collection-clone": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/collection-clone/host.fx:6:35: `[i32]` 上没有函数 `clone`\n/Users/sakiko/Desktop/faux/conformance/values/collection-clone/host.fx:8:19: `&` 和 `move` 只能写在实参前面\n2 处错误"
+    ],
+    "values/collection-loan": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 2458,
+        "native_ns": 2458,
+        "native_regions": 0,
+        "oracle_frame_ns": 4000,
+        "oracle_ns": 4000,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/collection-moved": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/collection-moved/host.fx:4:17: `&` 和 `move` 只能写在实参前面\n1 处错误"
+    ],
+    "values/collection-var": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 2750,
+        "native_ns": 2750,
+        "native_regions": 0,
+        "oracle_frame_ns": 3875,
+        "oracle_ns": 3875,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/conditional-alias": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/conditional-alias/host.fx:5:1: 这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`\n/Users/sakiko/Desktop/faux/conformance/values/conditional-alias/host.fx:5:1: 这里应当是一个位置\n2 处错误"
+    ],
+    "values/copy-and-alias": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 12875,
+        "native_ns": 12875,
+        "native_regions": 1,
+        "oracle_frame_ns": 22416,
+        "oracle_ns": 22416,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/index-once": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 27083,
+        "native_ns": 27083,
+        "native_regions": 3,
+        "oracle_frame_ns": 34584,
+        "oracle_ns": 34584,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/map-upsert": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 24667,
+        "native_ns": 24667,
+        "native_regions": 1,
+        "oracle_frame_ns": 29125,
+        "oracle_ns": 29125,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/missing-map-alias": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e10\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 8583,
+        "native_ns": 8583,
+        "native_regions": 1,
+        "oracle_frame_ns": 13292,
+        "oracle_ns": 13292,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/move": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 15625,
+        "native_ns": 15625,
+        "native_regions": 2,
+        "oracle_frame_ns": 24708,
+        "oracle_ns": 24708,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/move-expression": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/move-expression/host.fx:6:9: `&` 和 `move` 只能写在实参前面\n1 处错误"
+    ],
+    "values/nested-optional": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 19042,
+        "native_ns": 19042,
+        "native_regions": 2,
+        "oracle_frame_ns": 38500,
+        "oracle_ns": 38500,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/optional-aba": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"s23\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 14792,
+        "native_ns": 14792,
+        "native_regions": 1,
+        "oracle_frame_ns": 25250,
+        "oracle_ns": 25250,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/optional-read": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 24959,
+        "native_ns": 24959,
+        "native_regions": 1,
+        "oracle_frame_ns": 30708,
+        "oracle_ns": 30708,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/optional-same-arm": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 18625,
+        "native_ns": 18625,
+        "native_regions": 1,
+        "oracle_frame_ns": 28083,
+        "oracle_ns": 28083,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/projection-before-use": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 0,
+        "fault": [
+          "InvalidLocation",
+          0,
+          0,
+          {
+            "node": "[\"t::s\",\"e12\",[]]",
+            "ordinal": 0
+          }
+        ],
+        "interpreted_segments": 0,
+        "native_frame_ns": 19375,
+        "native_ns": 19375,
+        "native_regions": 1,
+        "oracle_frame_ns": 19417,
+        "oracle_ns": 19417,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/stale-forward": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 28292,
+        "native_ns": 28292,
+        "native_regions": 2,
+        "oracle_frame_ns": 33917,
+        "oracle_ns": 33917,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/temporary-field": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 11542,
+        "native_ns": 11542,
+        "native_regions": 2,
+        "oracle_frame_ns": 21209,
+        "oracle_ns": 21209,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/tuple-optional": [
+      "一致",
+      {
+        "attempts": 1,
+        "committed": 1,
+        "fault": null,
+        "interpreted_segments": 0,
+        "native_frame_ns": 16708,
+        "native_ns": 16708,
+        "native_regions": 2,
+        "oracle_frame_ns": 34834,
+        "oracle_ns": 34834,
+        "snapshots": 2,
+        "timed_frames": 1,
+        "warmup_frames": 0
+      }
+    ],
+    "values/unique-copy": [
+      "前端拒绝",
+      "/Users/sakiko/Desktop/faux/conformance/values/unique-copy/host.fx:8:12: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数\n1 处错误"
+    ]
+  }
+}

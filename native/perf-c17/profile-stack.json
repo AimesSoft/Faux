@@ -1,0 +1,404 @@
+{
+  "frames": 500,
+  "samples": 16992,
+  "sampled_ms_per_frame": 33.984,
+  "groups_ms": {
+    "运行时": 15.386,
+    "ABI分派及未单独符号化的转换": 10.186,
+    "事务与写屏障": 4.528,
+    "ABI值与位置转换": 2.21,
+    "调度及其他": 1.4,
+    "原生区域": 0.226,
+    "解释段自身及辅助函数": 0.048
+  },
+  "top20_by_self": [
+    {
+      "symbol": "<deduplicated_symbol>",
+      "self_ms": 5.984,
+      "inclusive_ms": 6.066
+    },
+    {
+      "symbol": "_platform_memcmp",
+      "self_ms": 4.09,
+      "inclusive_ms": 4.09
+    },
+    {
+      "symbol": "faux_runtime::world::Bank$LT$K$C$V$GT$::barrier",
+      "self_ms": 2.438,
+      "inclusive_ms": 4.326
+    },
+    {
+      "symbol": "alloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get",
+      "self_ms": 1.512,
+      "inclusive_ms": 3.438
+    },
+    {
+      "symbol": "faux_native::program::run::Context::dispatch",
+      "self_ms": 1.458,
+      "inclusive_ms": 31.35
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::leave",
+      "self_ms": 1.394,
+      "inclusive_ms": 4.264
+    },
+    {
+      "symbol": "_platform_memmove",
+      "self_ms": 0.922,
+      "inclusive_ms": 0.922
+    },
+    {
+      "symbol": "_xzm_malloc_tc",
+      "self_ms": 0.876,
+      "inclusive_ms": 0.876
+    },
+    {
+      "symbol": "_xzm_free_tc",
+      "self_ms": 0.85,
+      "inclusive_ms": 0.85
+    },
+    {
+      "symbol": "DYLD-STUB$$memcmp",
+      "self_ms": 0.808,
+      "inclusive_ms": 0.808
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::route",
+      "self_ms": 0.692,
+      "inclusive_ms": 0.692
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::scoped_local",
+      "self_ms": 0.674,
+      "inclusive_ms": 6.354
+    },
+    {
+      "symbol": "faux_native::program::slot_type",
+      "self_ms": 0.662,
+      "inclusive_ms": 2.308
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::project",
+      "self_ms": 0.586,
+      "inclusive_ms": 2.684
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::witness",
+      "self_ms": 0.562,
+      "inclusive_ms": 0.564
+    },
+    {
+      "symbol": "__xzm_xzone_free_to_freelist_chunk",
+      "self_ms": 0.522,
+      "inclusive_ms": 0.792
+    },
+    {
+      "symbol": "faux_native::program::run::Context::raw",
+      "self_ms": 0.494,
+      "inclusive_ms": 1.094
+    },
+    {
+      "symbol": "mach_absolute_time",
+      "self_ms": 0.472,
+      "inclusive_ms": 0.472
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::read",
+      "self_ms": 0.454,
+      "inclusive_ms": 4.582
+    },
+    {
+      "symbol": "_free",
+      "self_ms": 0.342,
+      "inclusive_ms": 0.342
+    }
+  ],
+  "runtime_by_inclusive": [
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::scoped_local",
+      "self_ms": 0.674,
+      "inclusive_ms": 6.354
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::read",
+      "self_ms": 0.454,
+      "inclusive_ms": 4.582
+    },
+    {
+      "symbol": "faux_runtime::world::Bank$LT$K$C$V$GT$::barrier",
+      "self_ms": 2.438,
+      "inclusive_ms": 4.326
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::leave",
+      "self_ms": 1.394,
+      "inclusive_ms": 4.264
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::slot",
+      "self_ms": 0.096,
+      "inclusive_ms": 3.246
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::project",
+      "self_ms": 0.586,
+      "inclusive_ms": 2.684
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$faux_runtime..Storage$GT$::read",
+      "self_ms": 0.048,
+      "inclusive_ms": 1.772
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::value",
+      "self_ms": 0.26,
+      "inclusive_ms": 1.246
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::route",
+      "self_ms": 0.692,
+      "inclusive_ms": 0.692
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::locate",
+      "self_ms": 0.282,
+      "inclusive_ms": 0.592
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::witness",
+      "self_ms": 0.562,
+      "inclusive_ms": 0.564
+    },
+    {
+      "symbol": "_$LT$faux_runtime..Value$u20$as$u20$core..clone..Clone$GT$::clone",
+      "self_ms": 0.112,
+      "inclusive_ms": 0.412
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$faux_runtime..Storage$GT$::witness",
+      "self_ms": 0.034,
+      "inclusive_ms": 0.388
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Value$GT$",
+      "self_ms": 0.316,
+      "inclusive_ms": 0.356
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::update",
+      "self_ms": 0.004,
+      "inclusive_ms": 0.338
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$faux_runtime..Storage$GT$::make",
+      "self_ms": 0.058,
+      "inclusive_ms": 0.302
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::init",
+      "self_ms": 0.148,
+      "inclusive_ms": 0.234
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::finish",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.208
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::edit",
+      "self_ms": 0.032,
+      "inclusive_ms": 0.124
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..world..Row$GT$",
+      "self_ms": 0.024,
+      "inclusive_ms": 0.122
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$faux_runtime..Storage$GT$::edit",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.118
+    },
+    {
+      "symbol": "faux_runtime::ffi::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..ffi..Command$GT$::deserialize",
+      "self_ms": 0.006,
+      "inclusive_ms": 0.108
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::next_born",
+      "self_ms": 0.034,
+      "inclusive_ms": 0.108
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..packed..Packed$GT$",
+      "self_ms": 0.018,
+      "inclusive_ms": 0.104
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Place$GT$",
+      "self_ms": 0.098,
+      "inclusive_ms": 0.098
+    },
+    {
+      "symbol": "_$LT$faux_runtime..world..World$LT$faux_runtime..packed..Packed$GT$$u20$as$u20$faux_runtime..ffi..Commands$GT$::apply",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.09
+    },
+    {
+      "symbol": "faux_runtime::layout::AbiShape::field",
+      "self_ms": 0.084,
+      "inclusive_ms": 0.084
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::open",
+      "self_ms": 0.042,
+      "inclusive_ms": 0.072
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$$LP$faux_runtime..Step$C$$LP$u64$C$u64$RP$$RP$$GT$$GT$",
+      "self_ms": 0.072,
+      "inclusive_ms": 0.072
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Step$GT$::deserialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.068
+    },
+    {
+      "symbol": "_$LT$faux_runtime..key..Key$u20$as$u20$serde_core..de..Deserialize$GT$::deserialize",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.058
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::edit",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.056
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Place$GT$::serialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.052
+    },
+    {
+      "symbol": "_$LT$faux_runtime..Value$u20$as$u20$core..cmp..PartialEq$GT$::eq",
+      "self_ms": 0.022,
+      "inclusive_ms": 0.038
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::assign",
+      "self_ms": 0.016,
+      "inclusive_ms": 0.032
+    },
+    {
+      "symbol": "_$LT$faux_runtime..key..Key$u20$as$u20$serde_core..ser..Serialize$GT$::serialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.026
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Value$GT$::deserialize",
+      "self_ms": 0.01,
+      "inclusive_ms": 0.026
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Root$GT$::deserialize",
+      "self_ms": 0.008,
+      "inclusive_ms": 0.026
+    },
+    {
+      "symbol": "faux_runtime::ffi::Bytes::json",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.024
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Root$GT$::serialize",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.014
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::unique",
+      "self_ms": 0.004,
+      "inclusive_ms": 0.012
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$core..clone..Clone$GT$::clone",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.01
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Edit$GT$::serialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.01
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Step$GT$::serialize",
+      "self_ms": 0.004,
+      "inclusive_ms": 0.01
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Value$GT$::serialize",
+      "self_ms": 0.006,
+      "inclusive_ms": 0.01
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$faux_runtime..packed..Packed$GT$::direct",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.006
+    },
+    {
+      "symbol": "faux_runtime::key::Key::text",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.004
+    },
+    {
+      "symbol": "faux_runtime::world::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..world..Declaration$GT$::serialize",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "_$LT$faux_runtime.._..$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Step$GT$..deserialize..__FieldVisitor$u20$as$u20$serde_core..de..Visitor$GT$::visit_str",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "faux_runtime::packed::Table::get",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::detach",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::drop_cell",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "_$LT$faux_runtime.._..$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Value$GT$..deserialize..__FieldVisitor$u20$as$u20$serde_core..de..Visitor$GT$::visit_str",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::create",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "faux_runtime::Place::overlaps",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Edit$GT$",
+      "self_ms": 0.002,
+      "inclusive_ms": 0.002
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$faux_runtime..Value$GT$$GT$",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.002
+    }
+  ],
+  "swim_inclusive_ms": 0.102
+}

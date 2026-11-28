@@ -1,0 +1,58 @@
+{
+  "comparison": {
+    "attempts": 2000,
+    "committed": 2000,
+    "fault": null,
+    "interpreted_segments": 8000,
+    "native_frame_ns": 31164946425,
+    "native_ns": 31164946425,
+    "native_regions": 41,
+    "oracle_frame_ns": 779335981299,
+    "oracle_ns": 779335981299,
+    "snapshots": 2001,
+    "timed_frames": 2000,
+    "warmup_frames": 0
+  },
+  "static": {
+    "regions": 41,
+    "emitted": 41,
+    "removed_in_both": [
+      "region14"
+    ],
+    "machine_equal": 42,
+    "machine_differing": [],
+    "ir_equal": 42,
+    "ir_differing": [],
+    "smoke_frames": 3,
+    "ios_object": "sealed-only-ios.o",
+    "ios_executable": "sealed-only-ios"
+  },
+  "rounds_ms": {
+    "native": [
+      7.65640996,
+      7.64332751,
+      7.6481096,
+      7.61352954,
+      7.6269124900000005
+    ],
+    "exec": [
+      98.1158175,
+      97.69885751000001,
+      97.56770793000001,
+      97.24347467,
+      97.10173247
+    ],
+    "compiler": [
+      2.87548625,
+      2.70694125,
+      2.6932925,
+      2.69248542,
+      2.67936208
+    ]
+  },
+  "median_ms": {
+    "native": 7.64332751,
+    "exec": 97.56770793000001,
+    "compiler": 2.6932925
+  }
+}

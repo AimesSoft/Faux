@@ -1,0 +1,505 @@
+use faux_exec::{
+    abi::Layout,
+    ir::{Op, Program},
+    model::{Place, Root},
+    number::Number,
+    reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
+};
+use faux_native::program::{
+    lower, lower_alternate, lower_static,
+    run::{Library, Session},
+};
+use faux_pipeline::{
+    Control, Script,
+    link::{key, link_modules, topo},
+    load_modules,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, fs, path::Path, process::Command, time::Instant};
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))
+}
+
+fn can_suspend(program: &Program, roots: &[String]) -> bool {
+    let mut pending = roots.to_vec();
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let region = &program.regions[&name];
+        for step in &region.steps {
+            match &step.op {
+                Op::Yield => return true,
+                Op::Call(_, target, _) | Op::Start(target, _) | Op::Schedule(target, _, _) => {
+                    pending.push(target.clone())
+                }
+                Op::Next(..) => pending.extend(region.header.lower.clone()),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn fault(failure: &ExecutionFault) -> Value {
+    json!([failure.kind, failure.frame, failure.segment, failure.site])
+}
+fn input_value(
+    program: &Program,
+    linked: &faux_pipeline::link::Linked,
+    layout: &str,
+    value: &Value,
+) -> Result<Option<Value>, String> {
+    let shape = &program.config.layouts[layout];
+    Ok(match shape {
+        Layout::Record(fields) if fields.contains_key("$tag") => {
+            let ordinal = linked.decls[layout]
+                .members
+                .iter()
+                .position(|member| Some(member.name.as_str()) == value["tag"].as_str());
+            ordinal.map(|index| json!({"$tag":index}))
+        }
+        Layout::Record(fields) if layout.starts_with("tuple<") => {
+            let Some(items) = value.as_array().filter(|items| items.len() == fields.len()) else {
+                return Ok(None);
+            };
+            let mut record = serde_json::Map::new();
+            for (index, item) in items.iter().enumerate() {
+                let name = index.to_string();
+                let Some(field) = input_value(program, linked, &fields[&name], item)? else {
+                    return Ok(None);
+                };
+                record.insert(name, field);
+            }
+            Some(Value::Object(record))
+        }
+        Layout::Record(fields) => {
+            let Some(record) = value.as_object() else {
+                return Ok(None);
+            };
+            if record.len() != fields.len() {
+                return Ok(None);
+            }
+            let mut normalized = serde_json::Map::new();
+            for (name, layout) in fields {
+                let Some(value) = record.get(name) else {
+                    return Ok(None);
+                };
+                let Some(value) = input_value(program, linked, layout, value)? else {
+                    return Ok(None);
+                };
+                normalized.insert(name.clone(), value);
+            }
+            Some(Value::Object(normalized))
+        }
+        Layout::Array(item) | Layout::FixedArray(item, _) => {
+            let Some(items) = value.as_array() else {
+                return Ok(None);
+            };
+            if matches!(shape,Layout::FixedArray(_,size) if items.len()!=*size) {
+                return Ok(None);
+            }
+            let mut normalized = vec![];
+            for value in items {
+                let Some(value) = input_value(program, linked, item, value)? else {
+                    return Ok(None);
+                };
+                normalized.push(value);
+            }
+            Some(Value::Array(normalized))
+        }
+        Layout::Entity => value.as_u64().map(|_| value.clone()),
+        Layout::RegistryId(names) => value
+            .as_str()
+            .filter(|name| names.iter().any(|item| item == name))
+            .map(|_| value.clone()),
+        Layout::Sum(tags) if layout.starts_with("optional<") => {
+            if value.is_null() {
+                Some(json!({"none":{}}))
+            } else if let Some(inner) = value.get("some") {
+                input_value(program, linked, &tags["some"], inner)?.map(|data| json!({"some":data}))
+            } else {
+                None
+            }
+        }
+        Layout::Sum(tags) => {
+            let (Some(tag), Some(args)) = (value["tag"].as_str(), value["args"].as_array()) else {
+                return Ok(None);
+            };
+            let Some(ty) = tags.get(tag) else {
+                return Ok(None);
+            };
+            if ty == "unit" && args.is_empty() {
+                Some(json!({tag:{}}))
+            } else if ty.starts_with("tuple<") {
+                input_value(program, linked, ty, &value["args"])?.map(|data| json!({tag:data}))
+            } else if let [inner] = args.as_slice() {
+                input_value(program, linked, ty, inner)?.map(|data| json!({tag:data}))
+            } else {
+                None
+            }
+        }
+        Layout::Map(item) | Layout::RegistryMap(_, item) => {
+            let Some(rows) = value.as_array() else {
+                return Ok(None);
+            };
+            let mut output = serde_json::Map::new();
+            for row in rows {
+                let Some([key, data]) = row.as_array().map(Vec::as_slice) else {
+                    return Ok(None);
+                };
+                let key = if let Layout::RegistryMap(key_ty, _) = shape {
+                    let Some(Value::String(name)) = input_value(program, linked, key_ty, key)?
+                    else {
+                        return Ok(None);
+                    };
+                    name
+                } else {
+                    let Some(number) = key.as_i64().and_then(|number| i32::try_from(number).ok())
+                    else {
+                        return Ok(None);
+                    };
+                    number.to_string()
+                };
+                let Some(data) = input_value(program, linked, item, data)? else {
+                    return Ok(None);
+                };
+                if output.insert(key, data).is_some() {
+                    return Ok(None);
+                }
+            }
+            Some(Value::Object(output))
+        }
+        Layout::Snapshot | Layout::SaveTicket => None,
+        Layout::Bool => value.as_bool().map(|_| value.clone()),
+        Layout::Text => value.as_str().map(|_| value.clone()),
+        _ => Number::of(shape)
+            .ok_or_else(|| format!("未支持外部输入布局：{layout}"))?
+            .from_literal(value),
+    })
+}
+fn run() -> Result<(), String> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
+        return Err("用法：program audit|compare|emit|emit-static|emit-static-alt 制品目录 脚本 输出目录 本体模块…".into());
+    };
+    if !matches!(
+        mode.as_str(),
+        "audit" | "compare" | "emit" | "emit-alt" | "emit-static" | "emit-static-alt"
+    ) {
+        return Err("未知程序构建模式".into());
+    }
+    let script: Script = serde_json::from_str(&read(Path::new(script))?)
+        .map_err(|error| format!("脚本格式不符：{error}"))?;
+    let (controls, modules) = if let [flag, path, rest @ ..] = modules
+        && flag == "--control"
+    {
+        let controls: Vec<Control> = serde_json::from_str(&read(Path::new(path))?)
+            .map_err(|error| format!("会话控制格式不符：{error}"))?;
+        (controls, rest)
+    } else {
+        (vec![], modules)
+    };
+    let artifacts = modules
+        .iter()
+        .map(|pkg| {
+            serde_json::from_str(&read(&Path::new(directory).join(format!("{pkg}.json")))?)
+                .map_err(|error| format!("制品格式不符：{error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let linked = link_modules(artifacts.clone(), modules.len(), None)?;
+    let loaded = load_modules(artifacts, modules.len(), &script)?;
+    let program = &loaded.program;
+    let graph = |kind: &str| {
+        linked
+            .order
+            .iter()
+            .filter(|id| format!("{:?}", linked.decls[*id].kind) == kind)
+            .map(|id| {
+                (
+                    id.clone(),
+                    linked.decls[id].after.iter().map(key).collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let stages = topo(&graph("Stage"), &BTreeSet::new())?;
+    let mut order = vec![];
+    let mut prior = BTreeSet::new();
+    for stage in std::iter::once(None).chain(stages.into_iter().map(Some)) {
+        let group = graph("System")
+            .into_iter()
+            .filter(|(id, _)| linked.decls[id].stage.as_ref().map(key) == stage)
+            .collect::<Vec<_>>();
+        let sorted = topo(&group, &prior)?;
+        prior.extend(sorted.iter().cloned());
+        order.extend(sorted);
+    }
+    let (views, systems): (Vec<_>, Vec<_>) = order
+        .into_iter()
+        .partition(|id| format!("{:?}", linked.domains[&linked.decls[id].id.pkg]) == "View");
+    let kickoff = script
+        .call
+        .as_ref()
+        .map(|call| {
+            call.rsplit_once('.')
+                .map(|(pkg, name)| format!("{pkg}::{name}"))
+                .ok_or("开局函数缺模块名")
+        })
+        .transpose()?;
+    let roots = systems
+        .iter()
+        .chain(&views)
+        .chain(&kickoff)
+        .cloned()
+        .collect::<Vec<_>>();
+    if mode == "audit" && can_suspend(program, &roots) {
+        return Err("不在封闭验收范围：可达让出".into());
+    }
+    if mode == "audit" {
+        println!("符合封闭筛选");
+        return Ok(());
+    }
+    let inputs = script
+        .inputs
+        .iter()
+        .map(|frame| {
+            let mut events = vec![];
+            for item in frame {
+                let (Some(name), Some(value)) =
+                    (item.get("type").and_then(Value::as_str), item.get("data"))
+                else {
+                    continue;
+                };
+                let Some((layout, _)) = linked
+                    .decls
+                    .iter()
+                    .find(|(id, decl)| id.as_str() == name || decl.id.name == name)
+                else {
+                    continue;
+                };
+                if program.config.layouts.contains_key(layout)
+                    && let Some(value) = input_value(program, &linked, layout, value)?
+                {
+                    events.push(Event {
+                        layout: layout.clone(),
+                        value,
+                    });
+                }
+            }
+            Ok::<_, String>(events)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let image = if mode == "emit-alt" {
+        lower_alternate(program, &roots)?
+    } else if mode.starts_with("emit-static") {
+        lower_static(program, &roots, mode == "emit-static-alt")?
+    } else {
+        lower(program, &roots)?
+    };
+    let output = Path::new(output);
+    fs::create_dir_all(output).map_err(|error| format!("无法创建生成目录：{error}"))?;
+    let ll = output.join("program.ll");
+    fs::write(&ll, &image.ll).map_err(|error| format!("无法写入 LLVM：{error}"))?;
+    if mode.starts_with("emit") {
+        fs::write(
+            output.join("symbols.json"),
+            json!(image.symbols).to_string(),
+        )
+        .map_err(|error| format!("无法写入符号：{error}"))?;
+        if mode.starts_with("emit-static") {
+            fs::write(output.join("linked.json"), json!({
+                "program": program.to_string(), "symbols": image.symbols, "sites": image.sites,
+                "systems": systems, "views": views, "kickoff": kickoff,
+                "inputs": inputs.iter().map(|frame| frame.iter().map(|event| (&event.layout, &event.value)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                "frames": script.frames, "budget": script.budget, "fuel": script.fuel,
+            }).to_string()).map_err(|error| format!("无法写入静态调度数据：{error}"))?;
+        }
+        return Ok(());
+    }
+    let dylib = output.join("program.dylib");
+    if !Command::new("clang")
+        .args([
+            "-O3",
+            if cfg!(target_vendor = "apple") {
+                "-dynamiclib"
+            } else {
+                "-shared"
+            },
+            "-fPIC",
+            "-Wno-override-module",
+        ])
+        .arg(ll)
+        .arg("-o")
+        .arg(&dylib)
+        .status()
+        .map_err(|error| format!("无法启动 clang：{error}"))?
+        .success()
+    {
+        return Err("clang 拒绝原生程序".into());
+    }
+    let path = dylib
+        .canonicalize()
+        .map_err(|error| format!("无法找到动态库：{error}"))?;
+    let library = unsafe { Library::open(&path) }?;
+    let mut oracle = Oracle::new(program)?;
+    let mut native = unsafe { Session::new(program, &image, &library) }?;
+    let meter = || FrameMeter {
+        budget: script.budget,
+        fuel: script.fuel,
+    };
+    if let Some(target) = kickoff {
+        let expected = oracle.root(&target, 0, false, meter())?;
+        let actual = native.root(&target, script.budget, script.fuel);
+        if actual != expected {
+            return Err(format!(
+                "开局故障不一致：{:?} ≠ {:?}",
+                actual.as_ref().err().map(fault),
+                expected.as_ref().err().map(fault)
+            ));
+        }
+        if let Err(failure) = actual {
+            return Err(format!("开局调用故障：{}", fault(&failure)));
+        }
+    }
+    let warmup = std::env::var("N6_WARMUP")
+        .ok()
+        .map(|value| value.parse::<u64>().map_err(|_| "预热帧数不合法"))
+        .transpose()?
+        .unwrap_or(0);
+    let mut frames = 0;
+    let mut timed = 0;
+    let mut native_ns = 0;
+    let mut oracle_ns = 0;
+    let mut native_view_ns = 0;
+    let mut oracle_view_ns = 0;
+    let mut failure = None;
+    let mut controls = controls.into_iter();
+    let mut advance = false;
+    let mut snapshots = 0;
+    'compare: loop {
+        if advance {
+            let attempt = frames + 1;
+            let input = inputs
+                .get(native.frame() as usize)
+                .cloned()
+                .unwrap_or_default();
+            let oracle_input = input.clone();
+            let start = Instant::now();
+            let actual = native.step(&systems, input, script.budget, script.fuel);
+            let native_elapsed = start.elapsed().as_nanos();
+            let start = Instant::now();
+            let expected = oracle.step(&systems, oracle_input, meter())?;
+            let oracle_elapsed = start.elapsed().as_nanos();
+            if attempt > warmup {
+                native_ns += native_elapsed;
+                oracle_ns += oracle_elapsed;
+                timed += 1;
+            }
+            if actual.as_ref().err() != expected.as_ref().err() {
+                return Err(format!(
+                    "第 {attempt} 次尝试故障不一致：{:?} ≠ {:?}",
+                    actual.as_ref().err().map(fault),
+                    expected.as_ref().err().map(fault)
+                ));
+            }
+            if let Ok(segments) = expected
+                && !views.is_empty()
+            {
+                let start = Instant::now();
+                let mut view = oracle.clone();
+                view.frame -= 1;
+                let mut view_faults = vec![];
+                for (index, target) in views.iter().enumerate() {
+                    if let Err(failure) =
+                        view.root(target, segments + index as u64, true, meter())?
+                    {
+                        view_faults.push(failure);
+                    }
+                }
+                oracle.output = view.output;
+                oracle.overlay = view.overlay;
+                if attempt > warmup {
+                    oracle_view_ns += start.elapsed().as_nanos();
+                }
+                let start = Instant::now();
+                let actual = native.views(&views, script.budget, script.fuel);
+                if attempt > warmup {
+                    native_view_ns += start.elapsed().as_nanos();
+                }
+                if actual != view_faults {
+                    return Err(format!("第 {attempt} 次尝试表现域故障不一致"));
+                }
+            }
+            failure = actual.err();
+            frames += 1;
+        }
+        snapshots += 1;
+        let attempt = frames;
+        if native.frame() != oracle.frame {
+            return Err(format!("第 {attempt} 次尝试帧号不同"));
+        }
+        for name in program.config.resources.keys() {
+            let expected = oracle
+                .world
+                .read(&Place {
+                    root: Root::Resource(name.clone()),
+                    path: vec![],
+                })
+                .unwrap();
+            let got = native.resource(name);
+            if got != expected {
+                return Err(format!(
+                    "第 {attempt} 次尝试资源 {name}：{got} ≠ {expected}"
+                ));
+            }
+        }
+        if native.entities() != oracle.world.entity_snapshot() {
+            return Err(format!("第 {attempt} 次尝试实体不同"));
+        }
+        if native.events != oracle.events || native.task_count() != oracle.task_count() {
+            return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
+        }
+        if native.output != oracle.output
+            || native.log != oracle.log
+            || native.overlay != oracle.overlay
+        {
+            return Err(format!("第 {attempt} 次尝试含未接入的外壳观察"));
+        }
+        if advance && script.frames >= 100 && attempt % 100 == 0 {
+            eprintln!("已核对 {attempt} 帧");
+        }
+        if failure.is_none() && frames < script.frames {
+            advance = true;
+            continue;
+        }
+        advance = loop {
+            match controls.next() {
+                Some(Control::BadLoad) => {
+                    if load_modules(vec![], 1, &script).is_ok() {
+                        return Err("无效的新程序未遭拒绝".into());
+                    }
+                }
+                Some(Control::Snapshot) => break false,
+                Some(Control::Retry) => break failure.is_some(),
+                None => break 'compare,
+            }
+        };
+    }
+    println!(
+        "{}",
+        json!({"attempts":frames,"snapshots":snapshots,"committed":native.frame(),"fault":failure.as_ref().map(fault),"native_ns":native_ns,"oracle_ns":oracle_ns,"native_frame_ns":native_ns+native_view_ns,"oracle_frame_ns":oracle_ns+oracle_view_ns,"native_regions":image.symbols.len(),"interpreted_segments":native.interpreted_segments,"timed_frames":timed,"warmup_frames":warmup})
+    );
+    Ok(())
+}
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

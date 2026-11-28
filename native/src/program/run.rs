@@ -1,0 +1,2104 @@
+use super::*;
+mod interpreted;
+use faux_exec::{
+    abi::{Names, QueryAccess},
+    model::Fault,
+    reference::{Event, ExecutionFault},
+};
+use faux_runtime as rt;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    ffi::{CString, c_char, c_int, c_void},
+    path::Path,
+    ptr,
+};
+
+#[repr(C)]
+struct Bytes {
+    data: *mut u8,
+    len: usize,
+}
+#[repr(C)]
+struct NativeRoot {
+    born: u64,
+    install: u64,
+    id: u32,
+    kind: u32,
+}
+unsafe extern "C" {
+    fn n3_v1_new() -> *mut c_void;
+    fn n3_v1_free(world: *mut c_void);
+    fn n3_v1_begin(world: *mut c_void);
+    fn n3_v1_finish(world: *mut c_void, rollback: u32);
+    fn n3_v1_command(world: *mut c_void, data: *const u8, len: usize, result: *mut Bytes) -> u32;
+    fn n3_v1_bytes_free(bytes: Bytes);
+    fn n3_v1_open(world: *mut c_void, query: *const c_void) -> *mut c_void;
+    fn n3_v1_next(world: *const c_void, cursor: *mut c_void, born: *mut u64) -> u32;
+    fn n3_v1_words(
+        world: *mut c_void,
+        root: NativeRoot,
+        has_side: u32,
+        side: u32,
+        out: *mut *mut u64,
+    ) -> u32;
+    fn n3_v1_array(
+        world: *mut c_void,
+        root: NativeRoot,
+        has_side: u32,
+        side: u32,
+        out: *mut *mut u64,
+        len: *mut usize,
+    ) -> u32;
+    fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlerror() -> *const c_char;
+    fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+struct World(*mut c_void);
+fn world_fault(fault: rt::Fault) -> u32 {
+    match fault {
+        rt::Fault::InvalidLocation => 5,
+        rt::Fault::AlreadyInstalled => 6,
+        rt::Fault::ResumeMismatch => unreachable!("非恢复操作返回版本错误"),
+    }
+}
+impl World {
+    fn fast(&self) -> &rt::Fast {
+        unsafe { &*self.0.cast::<rt::Fast>() }
+    }
+    fn fast_mut(&mut self) -> &mut rt::Fast {
+        unsafe { &mut *self.0.cast::<rt::Fast>() }
+    }
+    fn new() -> Self {
+        Self(unsafe { n3_v1_new() })
+    }
+    fn begin(&mut self) {
+        unsafe { n3_v1_begin(self.0) }
+    }
+    fn finish(&mut self, rollback: bool) {
+        unsafe { n3_v1_finish(self.0, rollback.into()) }
+    }
+    fn command<T: DeserializeOwned>(&self, command: Value) -> Result<T, u32> {
+        let request = serde_json::to_vec(&command).unwrap();
+        let mut result = std::mem::MaybeUninit::uninit();
+        let status =
+            unsafe { n3_v1_command(self.0, request.as_ptr(), request.len(), result.as_mut_ptr()) };
+        match status {
+            0 => unsafe {
+                let bytes = result.assume_init();
+                let value =
+                    serde_json::from_slice(std::slice::from_raw_parts(bytes.data, bytes.len));
+                n3_v1_bytes_free(bytes);
+                Ok(value.expect("运行时 C 接口结果不合约定"))
+            },
+            1 => Err(5),
+            2 => Err(6),
+            _ => panic!("运行时 C 接口错误：{status}，{command}"),
+        }
+    }
+    fn effect(&self, command: Value) -> Result<(), u32> {
+        self.command::<Value>(command).map(drop)
+    }
+    fn open(&self, query: &rt::Query) -> rt::Cursor {
+        let cursor = unsafe { n3_v1_open(self.0, ptr::from_ref(query).cast()) };
+        *unsafe { Box::from_raw(cursor.cast::<rt::Cursor>()) }
+    }
+    fn next(&self, cursor: &mut rt::Cursor) -> Option<u64> {
+        let mut born = 0;
+        match unsafe { n3_v1_next(self.0, ptr::from_mut(cursor).cast(), &mut born) } {
+            0 => Some(born),
+            5 => None,
+            status => unreachable!("查询游标返回未知状态：{status}"),
+        }
+    }
+    fn row(&self, query: &rt::Query, born: u64) -> Result<rt::Row, u32> {
+        let component = |id| self.fast().component(born, id).map_err(world_fault);
+        let root_place = |root| rt::Place { root, path: vec![] };
+        let required = query
+            .required
+            .iter()
+            .map(|&id| component(id).map(root_place))
+            .collect::<Result<_, _>>()?;
+        let optional = query
+            .optional
+            .iter()
+            .map(|&id| match component(id) {
+                Ok(root) => self.command(json!({"Read":root_place(root)})).map(Some),
+                Err(5) => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(rt::Row {
+            born,
+            required,
+            optional,
+        })
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        unsafe { n3_v1_free(self.0) }
+    }
+}
+
+pub struct Library(*mut c_void);
+impl Library {
+    /// # Safety
+    /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
+    pub unsafe fn open(path: &Path) -> Result<Self, String> {
+        let path = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "路径含空字节")?;
+        let handle = unsafe { dlopen(path.as_ptr(), 2) };
+        if handle.is_null() {
+            return Err(dl_error());
+        }
+        Ok(Self(handle))
+    }
+    fn entry(&self, index: usize) -> Result<Entry, String> {
+        let target = self.symbol(&format!("region{index}"))?;
+        Ok(unsafe { std::mem::transmute::<*mut c_void, Entry>(target) })
+    }
+    pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
+        let name = CString::new(name).map_err(|_| "符号含空字节")?;
+        let target = unsafe { dlsym(self.0, name.as_ptr()) };
+        if target.is_null() {
+            return Err(dl_error());
+        }
+        Ok(target)
+    }
+}
+fn dl_error() -> String {
+    unsafe {
+        std::ffi::CStr::from_ptr(dlerror())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe {
+            dlclose(self.0);
+        }
+    }
+}
+pub type Bridge =
+    unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, *mut u64, *const u64) -> u32;
+type Entry = unsafe extern "C" fn(
+    *mut c_void,
+    *mut u64,
+    *mut u64,
+    Bridge,
+    *mut u64,
+    *const u64,
+    *const u64,
+    u64,
+) -> u32;
+pub type Dispatch = unsafe extern "C" fn(
+    usize,
+    *mut c_void,
+    *mut u64,
+    *mut u64,
+    Bridge,
+    *mut u64,
+    *const u64,
+    *const u64,
+    u64,
+) -> u32;
+
+#[derive(serde::Deserialize)]
+struct LinkedProgram {
+    program: String,
+    symbols: BTreeMap<String, usize>,
+    sites: Vec<Site>,
+    systems: Vec<String>,
+    views: Vec<String>,
+    kickoff: Option<String>,
+    inputs: Vec<Vec<(String, Value)>>,
+    frames: u64,
+    budget: u64,
+    fuel: u64,
+}
+
+/// # Safety
+/// 静态入口及生成的描述数据必须来自同一镜像。
+pub unsafe fn play_linked(
+    spec: &str,
+    dispatch: Dispatch,
+    frames: Option<u64>,
+) -> Result<(), String> {
+    let spec: LinkedProgram =
+        serde_json::from_str(spec).map_err(|error| format!("静态描述格式错误：{error}"))?;
+    let program = spec.program.parse()?;
+    let image = Image {
+        ll: String::new(),
+        symbols: spec.symbols,
+        sites: spec.sites,
+    };
+    let mut session = unsafe { Session::linked(&program, &image, dispatch)? };
+    let report = |failure: ExecutionFault| {
+        format!(
+            "执行故障：{:?} {}.{} {}",
+            failure.kind, failure.frame, failure.segment, failure.site
+        )
+    };
+    if let Some(target) = &spec.kickoff {
+        session
+            .root(target, spec.budget, spec.fuel)
+            .map_err(report)?;
+    }
+    let mut inputs = spec.inputs.into_iter();
+    let trace = std::env::var_os("N6_TRACE").is_some();
+    for _ in 0..frames.unwrap_or(spec.frames) {
+        let events = inputs
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(layout, value)| Event { layout, value })
+            .collect();
+        session
+            .step(&spec.systems, events, spec.budget, spec.fuel)
+            .map_err(report)?;
+        let view_errors = session.views(&spec.views, spec.budget, spec.fuel);
+        if trace {
+            let resources = program
+                .config
+                .resources
+                .keys()
+                .filter(|id| !id.starts_with("$literal:"))
+                .map(|id| (id, session.resource(id)))
+                .collect::<BTreeMap<_, _>>();
+            println!(
+                "{}",
+                json!({"frame":session.frame(),"tasks":session.task_count(),"fault":null,
+                "resources":resources,"entities":session.entities(),"output":session.output,"log":session.log,
+                "overlay":session.overlay,"viewErrors":view_errors.iter().map(|failure| json!([failure.kind,failure.frame,failure.segment,failure.site])).collect::<Vec<_>>(),
+                "events":session.events.iter().map(|event| json!([event.layout,event.value])).collect::<Vec<_>>() })
+            );
+        }
+    }
+    if trace {
+        return Ok(());
+    }
+    let resources = program
+        .config
+        .resources
+        .keys()
+        .map(|name| (name, session.resource(name)))
+        .collect::<BTreeMap<_, _>>();
+    println!(
+        "{}",
+        json!({"frame":session.frame(), "resources":resources, "entities":session.entities()})
+    );
+    Ok(())
+}
+
+pub struct DynamicEntries<'a> {
+    entries: BTreeMap<String, Entry>,
+    _library: &'a Library,
+}
+
+pub struct LinkedEntries(Dispatch);
+
+pub trait Entries {
+    /// # Safety
+    /// 参数必须符合所绑定镜像的调用 ABI。
+    unsafe fn invoke(
+        &self,
+        name: &str,
+        index: usize,
+        context: *mut c_void,
+        meter: *mut u64,
+        site: *mut u64,
+        result: *mut u64,
+        args: *const u64,
+        activation: *const u64,
+        metered: bool,
+    ) -> u32;
+}
+impl Entries for DynamicEntries<'_> {
+    unsafe fn invoke(
+        &self,
+        name: &str,
+        _: usize,
+        context: *mut c_void,
+        meter: *mut u64,
+        site: *mut u64,
+        result: *mut u64,
+        args: *const u64,
+        activation: *const u64,
+        metered: bool,
+    ) -> u32 {
+        unsafe {
+            self.entries[name](
+                context,
+                meter,
+                site,
+                n6_world,
+                result,
+                args,
+                activation,
+                metered.into(),
+            )
+        }
+    }
+}
+impl Entries for LinkedEntries {
+    unsafe fn invoke(
+        &self,
+        _: &str,
+        index: usize,
+        context: *mut c_void,
+        meter: *mut u64,
+        site: *mut u64,
+        result: *mut u64,
+        args: *const u64,
+        activation: *const u64,
+        metered: bool,
+    ) -> u32 {
+        unsafe {
+            (self.0)(
+                index,
+                context,
+                meter,
+                site,
+                n6_world,
+                result,
+                args,
+                activation,
+                metered.into(),
+            )
+        }
+    }
+}
+
+struct Codec<'a> {
+    layouts: &'a Names<Layout>,
+    ids: BTreeMap<String, u32>,
+}
+impl Codec<'_> {
+    fn shape(&self, id: &str) -> rt::Layout {
+        match &self.layouts[id] {
+            Layout::Record(fields) => rt::Layout::Record(
+                fields
+                    .iter()
+                    .map(|(key, ty)| (self.ids[key], self.shape(ty)))
+                    .collect(),
+            ),
+            Layout::Sum(cases) => rt::Layout::Sum(
+                cases
+                    .iter()
+                    .map(|(key, ty)| (self.ids[key], self.shape(ty)))
+                    .collect(),
+            ),
+            Layout::Array(ty) | Layout::FixedArray(ty, _) => {
+                rt::Layout::Array(Box::new(self.shape(ty)))
+            }
+            Layout::Map(ty) | Layout::RegistryMap(_, ty) => {
+                rt::Layout::Map(Box::new(self.shape(ty)))
+            }
+            Layout::Text | Layout::SaveTicket | Layout::RegistryId(_) => rt::Layout::Text,
+            layout if scalar(layout) => rt::Layout::Word,
+            _ => unreachable!("布局必须在建立会话前检查"),
+        }
+    }
+    fn to_value(&self, id: &str, value: &Value) -> rt::Value {
+        match &self.layouts[id] {
+            Layout::Record(fields) => rt::Value::Record(
+                fields
+                    .iter()
+                    .map(|(key, ty)| (self.ids[key], self.to_value(ty, &value[key])))
+                    .collect(),
+            ),
+            Layout::Sum(cases) => {
+                let (tag, item) = value.as_object().unwrap().iter().next().unwrap();
+                rt::Value::Case(self.ids[tag], Box::new(self.to_value(&cases[tag], item)))
+            }
+            Layout::Array(ty) | Layout::FixedArray(ty, _) => rt::Value::Array(
+                value
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| self.to_value(ty, item))
+                    .collect(),
+            ),
+            Layout::Map(ty) => rt::Value::Map(
+                value
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, item)| {
+                        (rt::Key::Int(key.parse().unwrap()), self.to_value(ty, item))
+                    })
+                    .collect(),
+            ),
+            Layout::RegistryMap(_, ty) => rt::Value::Map(
+                value
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, item)| (rt::Key::text(key), self.to_value(ty, item)))
+                    .collect(),
+            ),
+            Layout::Text | Layout::SaveTicket | Layout::RegistryId(_) => {
+                rt::Value::Text(value.as_str().unwrap().into())
+            }
+            layout if scalar(layout) => rt::Value::Word(match layout {
+                Layout::Bool => value.as_bool().unwrap().into(),
+                _ => {
+                    let raw = value
+                        .as_u64()
+                        .unwrap_or_else(|| value.as_i64().unwrap() as u64);
+                    if let Some(Num::Int(bits, ..)) = numeric(layout) {
+                        raw & (u64::MAX >> (64 - bits))
+                    } else {
+                        raw
+                    }
+                }
+            }),
+            _ => unreachable!("布局必须在建立会话前检查"),
+        }
+    }
+    fn decode(&self, id: &str, value: &rt::Value) -> Value {
+        match (&self.layouts[id], value) {
+            (Layout::Record(fields), rt::Value::Record(values)) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, ty)| (key.clone(), self.decode(ty, &values[&self.ids[key]])))
+                    .collect(),
+            ),
+            (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
+                let (key, ty) = cases
+                    .iter()
+                    .find(|(key, _)| self.ids[*key] == *tag)
+                    .unwrap();
+                json!({key:self.decode(ty,item)})
+            }
+            (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(values)) => {
+                Value::Array(values.iter().map(|item| self.decode(ty, item)).collect())
+            }
+            (Layout::Map(ty), rt::Value::Map(values)) => Value::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| {
+                        let rt::Key::Int(key) = key else {
+                            unreachable!()
+                        };
+                        (key.to_string(), self.decode(ty, value))
+                    })
+                    .collect(),
+            ),
+            (Layout::RegistryMap(_, ty), rt::Value::Map(values)) => Value::Object(
+                values
+                    .iter()
+                    .map(|(key, value)| {
+                        let rt::Key::Bytes(key) = key else {
+                            unreachable!()
+                        };
+                        (
+                            std::str::from_utf8(key).unwrap().to_owned(),
+                            self.decode(ty, value),
+                        )
+                    })
+                    .collect(),
+            ),
+            (Layout::Text | Layout::SaveTicket | Layout::RegistryId(_), rt::Value::Text(text)) => {
+                json!(text)
+            }
+            (Layout::Bool, rt::Value::Word(word)) => json!(*word != 0),
+            (layout, rt::Value::Word(word)) => match numeric(layout) {
+                Some(Num::Int(bits, true, _)) => {
+                    json!(((*word << (64 - bits)) as i64) >> (64 - bits))
+                }
+                Some(Num::Fix) => json!(*word as i64),
+                _ => json!(word),
+            },
+            _ => unreachable!("执行值与布局不符"),
+        }
+    }
+}
+
+fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> bool {
+    if !seen.insert(id.into()) {
+        return false;
+    }
+    let result = match &layouts[id] {
+        Layout::Record(fields) | Layout::Sum(fields) => {
+            fields.values().all(|ty| supported(layouts, ty, seen))
+        }
+        Layout::Array(ty)
+        | Layout::FixedArray(ty, _)
+        | Layout::Map(ty)
+        | Layout::RegistryMap(_, ty) => supported(layouts, ty, seen),
+        layout => {
+            scalar(layout)
+                || matches!(
+                    layout,
+                    Layout::Text | Layout::SaveTicket | Layout::RegistryId(_)
+                )
+        }
+    };
+    seen.remove(id);
+    result
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+enum SavedSlot {
+    Empty,
+    Value(rt::Value),
+    Place(rt::Place),
+    Query(QueryState),
+    Array(rt::Place, usize),
+    Frozen(Site, usize),
+    Inputs(Vec<Value>, usize),
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ResumeFrame {
+    point: Site,
+    schema: String,
+    slots: BTreeMap<String, SavedSlot>,
+    locals: Vec<u64>,
+    window: Vec<SavedSlot>,
+    layer: bool,
+    destination: Option<String>,
+}
+#[derive(Clone)]
+struct Launch {
+    target: String,
+    args: Vec<rt::Value>,
+    metered: bool,
+    resume: Option<ResumeFrame>,
+    parents: VecDeque<Launch>,
+}
+impl Launch {
+    fn root(target: &str) -> Self {
+        Self {
+            target: target.into(),
+            args: vec![],
+            metered: false,
+            resume: None,
+            parents: VecDeque::new(),
+        }
+    }
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct QueryState {
+    query: rt::Query,
+    next: rt::Cursor,
+    pair: Option<(u64, rt::Cursor, rt::Cursor)>,
+}
+#[derive(Default)]
+struct OperandPlan {
+    id: u32,
+    word: bool,
+    fields: Box<[(u32, bool)]>,
+}
+
+impl OperandPlan {
+    fn build(region: &Region, op: &Op, codec: &Codec<'_>) -> Self {
+        let layout = |slot: &str| layout_id(slot_type(region, slot));
+        let mut plan = Self::default();
+        match op {
+            Op::Local(_, src) | Op::ReadOnlyLocal(_, src) => {
+                plan.id = codec.ids[layout(src)];
+                plan.word = scalar(&codec.layouts[layout(src)]);
+            }
+            Op::Resource(_, name)
+            | Op::Field(_, _, name)
+            | Op::Case(_, _, name)
+            | Op::EntityComponent(_, _, name, _)
+            | Op::ProbeComponentPlace(_, _, name, ..) => {
+                plan.id = codec.ids[name];
+            }
+            Op::Write(_, src) => plan.word = scalar(&codec.layouts[layout(src)]),
+            Op::PackRecord(_, fields) => {
+                plan.fields = fields
+                    .iter()
+                    .map(|(key, src)| (codec.ids[key], scalar(&codec.layouts[layout(src)])))
+                    .collect();
+            }
+            _ => {}
+        }
+        plan
+    }
+}
+
+struct Context<'a> {
+    world: World,
+    codec: Codec<'a>,
+    regions: Vec<&'a Region>,
+    operands: Vec<Box<[OperandPlan]>>,
+    program: &'a Program,
+    values: Vec<rt::Value>,
+    places: Vec<rt::Place>,
+    locals: BTreeMap<usize, Vec<u64>>,
+    local_serial: u64,
+    schedules: Vec<(u64, Launch)>,
+    started: Vec<Launch>,
+    suspended: Option<Launch>,
+    resumed_locals: Vec<u64>,
+    schemas: BTreeMap<String, String>,
+    frame: u64,
+    entities: BTreeMap<u64, BTreeSet<String>>,
+    births: Births,
+    frozen: Vec<usize>,
+    queries: Vec<QueryState>,
+    arrays: Vec<(rt::Place, usize)>,
+    emitted: Vec<Event>,
+    visible: Vec<Event>,
+    output: Vec<String>,
+    log: Vec<String>,
+    overlay: Vec<Value>,
+    inputs: Vec<(Vec<Value>, usize)>,
+    frame_inputs: Vec<Event>,
+}
+
+struct Births(Vec<u64>);
+impl Births {
+    fn logical(&self, row: u64) -> Result<u64, u32> {
+        let Some(&last) = self.0.last() else {
+            return Ok(row);
+        };
+        if row <= self.0.len() as u64 {
+            return Ok(self.0[row as usize - 1]);
+        }
+        last.checked_add(row - self.0.len() as u64).ok_or(1)
+    }
+    fn row(&self, born: u64) -> Result<u64, u32> {
+        let Some(&last) = self.0.last() else {
+            return Ok(born);
+        };
+        if born <= last {
+            return self
+                .0
+                .binary_search(&born)
+                .map(|index| index as u64 + 1)
+                .map_err(|_| 5);
+        }
+        (born - last).checked_add(self.0.len() as u64).ok_or(5)
+    }
+}
+impl Context<'_> {
+    fn place(&mut self, place: rt::Place) -> u64 {
+        let index = self.places.len() as u64;
+        self.places.push(place);
+        index
+    }
+    fn value(&mut self, value: rt::Value) -> u64 {
+        if let rt::Value::Word(value) = value {
+            value
+        } else {
+            let index = self.values.len() as u64;
+            self.values.push(value);
+            index
+        }
+    }
+    fn raw(&self, ty: &str, word: u64) -> rt::Value {
+        self.operand(scalar(&self.codec.layouts[ty]), word)
+    }
+    fn operand(&self, is_word: bool, word: u64) -> rt::Value {
+        if is_word {
+            rt::Value::Word(word)
+        } else {
+            self.values[word as usize].clone()
+        }
+    }
+    fn key(&self, ty: &str, value: u64) -> rt::Key {
+        match self.raw(ty, value) {
+            rt::Value::Text(key) => rt::Key::text(&key),
+            rt::Value::Word(key) => rt::Key::Int(key as i32),
+            _ => unreachable!("集合键布局不符"),
+        }
+    }
+    fn index(&self, ty: &str, value: u64) -> Result<i32, u32> {
+        self.codec
+            .decode(ty, &rt::Value::Word(value))
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or(5)
+    }
+    fn optional(&mut self, layout: &str, value: Option<rt::Value>) -> u64 {
+        let value = match value {
+            Some(value) => rt::Value::Case(self.codec.ids["some"], Box::new(value)),
+            None => self.codec.to_value(layout, &json!({"none":{}})),
+        };
+        self.value(value)
+    }
+    fn reset(&mut self) {
+        self.places.clear();
+        self.values.clear();
+        self.locals.clear();
+        self.started.clear();
+        self.suspended = None;
+        self.resumed_locals.clear();
+        self.frozen.clear();
+        self.queries.clear();
+        self.arrays.clear();
+        self.emitted.clear();
+        self.visible.clear();
+        self.inputs.clear();
+        self.output.clear();
+        self.log.clear();
+        self.overlay.clear();
+    }
+    fn open_query(&mut self, query: rt::Query) -> Result<Option<u64>, u32> {
+        let cursor = self.world.open(&query);
+        let handle = self.queries.len();
+        self.queries.push(QueryState {
+            query,
+            next: cursor,
+            pair: None,
+        });
+        Ok(Some(handle as u64))
+    }
+    fn query_row(&mut self, cursor: usize) -> Result<Option<rt::Row>, u32> {
+        let state = &mut self.queries[cursor];
+        self.world
+            .next(&mut state.next)
+            .map(|born| self.world.row(&state.query, born))
+            .transpose()
+    }
+    fn query_pair(&mut self, cursor: usize) -> Result<Option<[rt::Row; 2]>, u32> {
+        loop {
+            let state = &mut self.queries[cursor];
+            if let Some((born, checkpoint, right)) = &mut state.pair {
+                let mut left = checkpoint.clone();
+                let visible = std::iter::from_fn(|| self.world.next(&mut left))
+                    .find(|candidate| *candidate >= *born);
+                if visible == Some(*born)
+                    && let Some(partner) = self.world.next(right)
+                {
+                    return Ok(Some([
+                        self.world.row(&state.query, *born)?,
+                        self.world.row(&state.query, partner)?,
+                    ]));
+                }
+            }
+            let checkpoint = state.next.clone();
+            let Some(born) = self.world.next(&mut state.next) else {
+                return Ok(None);
+            };
+            state.pair = Some((born, checkpoint, state.next.clone()));
+        }
+    }
+    fn dispatch(
+        &mut self,
+        index: usize,
+        pc: i64,
+        left: u64,
+        right: u64,
+        out: *mut u64,
+        extra: *const u64,
+    ) -> Result<Option<u64>, u32> {
+        let region = self.regions[index];
+        let plan = || &self.operands[index][pc as usize];
+        let place = |id| self.places[id as usize].clone();
+        let id = |name: &str| self.codec.ids[name];
+        let ty = |slot: &str| layout_id(slot_type(region, slot));
+        let act = extra as usize;
+        let result = match pc as i128 {
+            RESUME => {
+                self.locals
+                    .insert(act, std::mem::take(&mut self.resumed_locals));
+                None
+            }
+            LEAVE => {
+                if let Some(locals) = self.locals.remove(&act) {
+                    for activation in locals {
+                        self.world.fast_mut().leave(activation);
+                    }
+                }
+                None
+            }
+            OVERLAP => {
+                if place(left).overlaps(&place(right)) {
+                    return Err(7);
+                }
+                None
+            }
+            WORDS | ARRAY_WORDS => {
+                let rt::Root::Resource(id) = place(left).root else {
+                    unreachable!("直接偏移只接受资源根")
+                };
+                let root = NativeRoot {
+                    born: 0,
+                    install: 0,
+                    id,
+                    kind: 1,
+                };
+                let mut base = ptr::null_mut();
+                let mut len = 0;
+                let status = if pc as i128 == WORDS {
+                    unsafe { n3_v1_words(self.world.0, root, 0, 0, &mut base) }
+                } else {
+                    unsafe { n3_v1_array(self.world.0, root, 0, 0, &mut base, &mut len) }
+                };
+                if status != 0 {
+                    return Err(5);
+                }
+                Some(base as usize as u64)
+            }
+            _ => match &region.steps[pc as usize].op {
+                Op::Yield | Op::Call(..) | Op::Next(..) => {
+                    let target = self.program.regions.keys().nth(index).unwrap().clone();
+                    let capture = |index, ty: Ty| {
+                        let raw = unsafe { extra.add(index).read() };
+                        match ty {
+                            Ty::Value(layout) if scalar(&self.codec.layouts[&layout]) => {
+                                SavedSlot::Value(rt::Value::Word(raw))
+                            }
+                            _ if raw == u64::MAX => SavedSlot::Empty,
+                            Ty::Value(_) | Ty::Maybe(_) => {
+                                SavedSlot::Value(self.values[raw as usize].clone())
+                            }
+                            Ty::Inout(_) | Ty::ReadOnly(_) => SavedSlot::Place(place(raw)),
+                            Ty::Cursor(_) | Ty::EntityCursor(_) | Ty::QueryCursor(..) => {
+                                SavedSlot::Query(self.queries[raw as usize].clone())
+                            }
+                            Ty::InputCursor(_) => {
+                                let (items, offset) = self.inputs[raw as usize].clone();
+                                SavedSlot::Inputs(items, offset)
+                            }
+                            Ty::ArrayCursor(..) => {
+                                let (place, offset) = self.arrays[raw as usize].clone();
+                                SavedSlot::Array(place, offset)
+                            }
+                            Ty::FrozenCursor(_) => SavedSlot::Frozen(
+                                region.steps[(raw >> 32) as usize].site.clone(),
+                                self.frozen[raw as u32 as usize],
+                            ),
+                        }
+                    };
+                    let keys = saved_slots(region);
+                    let width = keys.len();
+                    let slots = keys
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (id, ty))| (id, capture(index, ty)))
+                        .collect();
+                    let params = &region.header.signature.params;
+                    let window = params
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (_, ty))| capture(width + index, ty.clone()))
+                        .collect();
+                    let destination = match &region.steps[pc as usize].op {
+                        Op::Call(dst, ..) | Op::Next(dst, ..) => Some(dst.clone()),
+                        _ => None,
+                    };
+                    let caller = destination.is_some();
+                    let launch = Launch {
+                        resume: Some(ResumeFrame {
+                            point: region.steps[pc as usize + 1].site.clone(),
+                            schema: self.schemas[&target].clone(),
+                            slots,
+                            window,
+                            destination,
+                            layer: unsafe { extra.add(width + params.len()).read() } != 0,
+                            locals: self.locals.remove(&(left as usize)).unwrap_or_default(),
+                        }),
+                        target,
+                        args: vec![],
+                        metered: right != 0,
+                        parents: VecDeque::new(),
+                    };
+                    if caller {
+                        self.suspended.as_mut().unwrap().parents.push_back(launch);
+                    } else {
+                        self.suspended = Some(launch);
+                    }
+                    None
+                }
+                Op::Resource(..) => Some(self.place(rt::Place {
+                    root: rt::Root::Resource(plan().id),
+                    path: vec![],
+                })),
+                Op::Local(..) | Op::ReadOnlyLocal(..) => {
+                    let plan = plan();
+                    self.local_serial += 1;
+                    let serial = self.local_serial;
+                    self.locals.entry(act).or_default().push(serial);
+                    let initial = self.operand(plan.word, left);
+                    let value = self.world.fast_mut().local(serial, plan.id, &initial);
+                    Some(self.place(value))
+                }
+                Op::Field(..) if right == 1 => {
+                    let rt::Value::Record(fields) = &self.values[left as usize] else {
+                        unreachable!("私有字段的基值不是记录")
+                    };
+                    Some(self.value(fields[&plan().id].clone()))
+                }
+                Op::Field(..) if right == 2 => Some(
+                    self.world
+                        .fast()
+                        .read_field_word(&self.places[left as usize], plan().id)
+                        .map_err(world_fault)?,
+                ),
+                Op::Field(..) | Op::Case(..) => {
+                    let step = if matches!(region.steps[pc as usize].op, Op::Field(..)) {
+                        rt::Step::Field(plan().id)
+                    } else {
+                        rt::Step::Case(plan().id)
+                    };
+                    let value = self
+                        .world
+                        .fast()
+                        .project(&self.places[left as usize], step)
+                        .map_err(world_fault)?;
+                    Some(self.place(value))
+                }
+                Op::Index(_, _, key) | Op::Key(_, _, key) => {
+                    let step = if matches!(region.steps[pc as usize].op, Op::Index(..)) {
+                        rt::Step::Index(self.index(ty(key), right)?)
+                    } else {
+                        rt::Step::Key(self.key(ty(key), right))
+                    };
+                    let value = self
+                        .world
+                        .fast()
+                        .project(&self.places[left as usize], step)
+                        .map_err(world_fault)?;
+                    Some(self.place(value))
+                }
+                Op::ProbeIndex(dst, base, key) => {
+                    let projection = match self.codec.layouts[ty(base)] {
+                        Layout::Array(_) | Layout::FixedArray(..) => {
+                            self.index(ty(key), right).map(rt::Step::Index)
+                        }
+                        _ => Ok(rt::Step::Key(self.key(ty(key), right))),
+                    };
+                    let result = projection.and_then(|step| {
+                        self.world
+                            .command::<rt::Place>(json!({"Project":[place(left),step]}))
+                    });
+                    let value = match result {
+                        Ok(place) => Some(self.world.command(json!({"Read":place}))?),
+                        Err(5) => None,
+                        Err(error) => return Err(error),
+                    };
+                    Some(self.optional(ty(dst), value))
+                }
+                Op::ProbePlace(_, _, projection, _) => {
+                    use faux_exec::ir::PlaceProjection::*;
+                    let source = place(left);
+                    let projection = match projection {
+                        Identity => None,
+                        Field(name) => Some(rt::Step::Field(id(name))),
+                        Case(name) => Some(rt::Step::Case(id(name))),
+                        Key(key) => Some(rt::Step::Key(self.key(ty(key), right))),
+                        Index(key) => Some(rt::Step::Index(
+                            self.index(ty(key), right).map_err(|_| 8u32)?,
+                        )),
+                    };
+                    let observed = if let Some(projection) = projection {
+                        self.world.command(json!({"Project":[source,projection]}))
+                    } else {
+                        self.world
+                            .command::<rt::Value>(json!({"Read":source}))
+                            .map(|_| source)
+                    };
+                    Some(
+                        self.place(
+                            observed.map_err(|status| if status == 5 { 8 } else { status })?,
+                        ),
+                    )
+                }
+                Op::Read(..) | Op::TakeLocal(..) => {
+                    let source = &self.places[left as usize];
+                    let value = self.world.fast().read(source).map_err(world_fault)?;
+                    if matches!(region.steps[pc as usize].op, Op::TakeLocal(..)) {
+                        let rt::Root::Local(serial, _) = source.root else {
+                            return Err(5);
+                        };
+                        if !source.path.is_empty()
+                            || !self
+                                .locals
+                                .get(&act)
+                                .is_some_and(|locals| locals.contains(&serial))
+                        {
+                            return Err(5);
+                        }
+                        self.world.fast_mut().leave(serial);
+                    }
+                    Some(self.value(value))
+                }
+                Op::TryRead(..) => {
+                    let value = self.world.fast().try_read(&self.places[left as usize]);
+                    let handle = self.values.len() as u64;
+                    self.values.push(value.map_or_else(
+                        || rt::Value::Record(BTreeMap::new()),
+                        |value| rt::Value::Case(0, Box::new(value)),
+                    ));
+                    Some(handle)
+                }
+                Op::Adjust {
+                    dst,
+                    src,
+                    delta,
+                    scale,
+                    floor,
+                    cap,
+                } => {
+                    let layout = ty(src);
+                    let exact = |text: &String| text.parse().unwrap();
+                    let value = self.codec.decode(layout, &self.raw(layout, left));
+                    let value = Number::of(&self.codec.layouts[layout])
+                        .unwrap()
+                        .adjust_integer(
+                            &value,
+                            &exact(delta),
+                            &exact(scale),
+                            floor.as_ref().map(exact),
+                            cap.as_ref().map(exact),
+                        )
+                        .map_err(|_| 1u32)?;
+                    Some(self.value(self.codec.to_value(ty(dst), &value)))
+                }
+                Op::Write(..) => {
+                    let edit = rt::Edit::Write(self.operand(plan().word, right));
+                    self.world
+                        .fast_mut()
+                        .edit(&self.places[left as usize], &edit)
+                        .map_err(world_fault)?;
+                    None
+                }
+                Op::Put(_, key, src) | Op::Insert(_, key, src) => {
+                    let value = self.raw(ty(src), unsafe { extra.read() });
+                    let edit = if matches!(region.steps[pc as usize].op, Op::Put(..)) {
+                        rt::Edit::Put(self.key(ty(key), right), value)
+                    } else {
+                        rt::Edit::Insert(self.index(ty(key), right)?, value)
+                    };
+                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    None
+                }
+                Op::Remove(_, key) | Op::Erase(_, key) => {
+                    let edit = if matches!(region.steps[pc as usize].op, Op::Remove(..)) {
+                        rt::Edit::Remove(self.key(ty(key), right))
+                    } else {
+                        rt::Edit::Erase(self.index(ty(key), right)?)
+                    };
+                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    None
+                }
+                Op::Sort(_) | Op::Clear(_) => {
+                    let edit = if matches!(region.steps[pc as usize].op, Op::Sort(..)) {
+                        rt::Edit::Sort
+                    } else {
+                        rt::Edit::Clear
+                    };
+                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    None
+                }
+                Op::Equal(_, src, _, negate) => {
+                    Some(((*negate) ^ (self.raw(ty(src), left) == self.raw(ty(src), right))).into())
+                }
+                Op::Builtin(dst, kind, args, _) => {
+                    use Builtin::*;
+                    let src = &args[0];
+                    let value = match kind {
+                        EntryName | SaveSlot | IssueTicket => left,
+                        ColorRgb | ColorMix => {
+                            let third = unsafe { extra.read() };
+                            let narrow = |bits| f32::from_bits(bits as u32) as f64;
+                            let output = if *kind == ColorRgb {
+                                [narrow(left), narrow(right), narrow(third)]
+                            } else {
+                                let first = self.codec.decode(ty(src), &self.raw(ty(src), left));
+                                let second = self
+                                    .codec
+                                    .decode(ty(&args[1]), &self.raw(ty(&args[1]), right));
+                                ["0", "1", "2"].map(|lane| {
+                                    let start = f64::from_bits(first[lane].as_u64().unwrap());
+                                    let end = f64::from_bits(second[lane].as_u64().unwrap());
+                                    start + (end - start) * narrow(third)
+                                })
+                            }
+                            .map(f64::to_bits);
+                            self.value(self.codec.to_value(
+                                ty(dst),
+                                &json!({"0":output[0],"1":output[1],"2":output[2]}),
+                            ))
+                        }
+                        FillCell | PanelText => {
+                            let first = self.codec.decode(ty(src), &self.raw(ty(src), left));
+                            let second = self
+                                .codec
+                                .decode(ty(&args[1]), &self.raw(ty(&args[1]), right));
+                            self.overlay.push(if *kind == FillCell {
+                                let layout = ty(&args[2]);
+                                let color = self.codec.decode(layout, &self.raw(layout, unsafe { extra.read() }));
+                                let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
+                                json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
+                            } else {
+                                json!({"call":"tidegarden.render.panel_text","args":[first,second]})
+                            });
+                            self.value(rt::Value::Record(BTreeMap::new()))
+                        }
+                        TextConcat => {
+                            let rt::Value::Text(mut prefix) = self.raw(ty(src), left) else {
+                                unreachable!("拼接左值不是文本")
+                            };
+                            let rt::Value::Text(suffix) = self.raw(ty(&args[1]), right) else {
+                                unreachable!("拼接右值不是文本")
+                            };
+                            prefix.push_str(&suffix);
+                            self.value(rt::Value::Text(prefix))
+                        }
+                        Format => {
+                            let layout = ty(src);
+                            let value = self.codec.decode(layout, &self.raw(layout, left));
+                            let text = match Number::of(&self.codec.layouts[layout]) {
+                                Some(Number::Integer { .. }) => value.to_string(),
+                                Some(number) => {
+                                    let digits = usize::try_from(right as i32).map_err(|_| 1u32)?;
+                                    if digits as u64 > unsafe { extra.read() } {
+                                        return Err(3);
+                                    }
+                                    let raw = match number {
+                                        Number::Fix => {
+                                            value.as_i64().unwrap() as f64 / (1u64 << 32) as f64
+                                        }
+                                        Number::F32 => {
+                                            f32::from_bits(value.as_u64().unwrap() as u32) as f64
+                                        }
+                                        Number::F64 => f64::from_bits(value.as_u64().unwrap()),
+                                        Number::Integer { .. } => unreachable!(),
+                                    };
+                                    format!("{raw:.digits$}")
+                                }
+                                None => match value {
+                                    Value::String(text) => text,
+                                    Value::Bool(flag) => flag.to_string(),
+                                    _ => unreachable!("格式化值布局不符"),
+                                },
+                            };
+                            self.value(rt::Value::Text(text))
+                        }
+                        WriteSave => {
+                            let rt::Value::Text(issued) = self.raw(ty(src), left) else {
+                                unreachable!("存档票据不是文本")
+                            };
+                            let rt::Value::Text(slot) = self.raw(ty(&args[1]), right) else {
+                                unreachable!("存档槽不是文本")
+                            };
+                            let frame = self.frame;
+                            self.log.push(if issued==slot{format!("第 {frame} 帧：已存档到「{slot}」")}else{format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")});
+                            self.value(rt::Value::Record(BTreeMap::new()))
+                        }
+                        Print => {
+                            let rt::Value::Text(text) = self.raw(ty(src), left) else {
+                                unreachable!("打印参数不是文本")
+                            };
+                            self.output.push(text);
+                            self.value(rt::Value::Record(BTreeMap::new()))
+                        }
+                        Abs => {
+                            let layout = ty(src);
+                            let input = self.codec.decode(layout, &self.raw(layout, left));
+                            let result = Number::of(&self.codec.layouts[layout])
+                                .unwrap()
+                                .abs(&input)
+                                .map_err(|_| 1u32)?;
+                            self.value(self.codec.to_value(ty(dst), &result))
+                        }
+                        MapRemove => {
+                            let edit = rt::Edit::Remove(self.key(ty(&args[1]), right));
+                            let value = self.world.command(json!({"Edit":[place(left),edit]}))?;
+                            self.optional(ty(dst), value)
+                        }
+                        ArrayClear => {
+                            self.world
+                                .effect(json!({"Edit":[place(left),rt::Edit::Clear]}))?;
+                            self.value(rt::Value::Record(BTreeMap::new()))
+                        }
+                        ArrayLength | ArrayFirst | ArrayContains | ArrayPush | ArrayPop => {
+                            let target = place(left);
+                            let rt::Value::Array(mut values) =
+                                self.world.command(json!({"Read":target}))?
+                            else {
+                                unreachable!("数组操作布局不符")
+                            };
+                            match kind {
+                                ArrayLength => {
+                                    i32::try_from(values.len()).map_err(|_| 1u32)? as u64
+                                }
+                                ArrayFirst => self.optional(ty(dst), values.into_iter().next()),
+                                ArrayContains => {
+                                    values.contains(&self.raw(ty(&args[1]), right)).into()
+                                }
+                                ArrayPush => {
+                                    let item = self.raw(ty(&args[1]), right);
+                                    let end = i32::try_from(values.len()).map_err(|_| 1u32)?;
+                                    self.world.effect(
+                                        json!({"Edit":[target,rt::Edit::Insert(end,item)]}),
+                                    )?;
+                                    self.value(rt::Value::Record(BTreeMap::new()))
+                                }
+                                ArrayPop => {
+                                    let item = values.pop();
+                                    if item.is_some() {
+                                        let end = i32::try_from(values.len()).map_err(|_| 1u32)?;
+                                        self.world.effect(
+                                            json!({"Edit":[target,rt::Edit::Erase(end)]}),
+                                        )?;
+                                    }
+                                    self.optional(ty(dst), item)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        _ => unreachable!("内建未降级"),
+                    };
+                    Some(value)
+                }
+                Op::PackRecord(..) => {
+                    let values = plan()
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &(key, word))| {
+                            (key, self.operand(word, unsafe { *extra.add(index) }))
+                        })
+                        .collect();
+                    Some(self.value(rt::Value::Record(values)))
+                }
+                Op::PackSum(_, tag, src) => {
+                    Some(self.value(rt::Value::Case(id(tag), Box::new(self.raw(ty(src), left)))))
+                }
+                Op::IsCase(_, src, tag) => Some(
+                    matches!(self.raw(ty(src),left),rt::Value::Case(value,_) if value==id(tag))
+                        .into(),
+                ),
+                Op::Spawn(_) => {
+                    let born = self.births.logical(self.world.command(json!("Spawn"))?)?;
+                    self.entities.insert(born, BTreeSet::new());
+                    Some(born)
+                }
+                Op::Snapshot(_) => Some(self.frame),
+                Op::Destroy(_) => {
+                    if self.entities.remove(&left).is_some() {
+                        self.world
+                            .effect(json!({"Destroy":self.births.row(left)?}))?;
+                    }
+                    None
+                }
+                Op::Attach(_, name, src) | Op::Install(_, name, src) => {
+                    let born = match region.steps[pc as usize].op {
+                        Op::Install(born, ..) => born,
+                        _ => left,
+                    };
+                    self.world
+                        .effect(json!({"Install":[self.births.row(born)?,id(name),self.raw(ty(src),right)]}))?;
+                    self.entities.get_mut(&born).unwrap().insert(name.clone());
+                    None
+                }
+                Op::DetachEntity(_, name) | Op::Detach(_, name) => {
+                    let born = match region.steps[pc as usize].op {
+                        Op::Detach(born, ..) => born,
+                        _ => left,
+                    };
+                    self.world
+                        .effect(json!({"Detach":[self.births.row(born)?,id(name)]}))?;
+                    self.entities.get_mut(&born).unwrap().remove(name);
+                    None
+                }
+                Op::EntityComponent(..) | Op::ProbeComponentPlace(..) => {
+                    let root = self.births.row(left).and_then(|row| {
+                        self.world
+                            .fast()
+                            .component(row, plan().id)
+                            .map_err(world_fault)
+                    });
+                    if matches!(region.steps[pc as usize].op, Op::ProbeComponentPlace(..))
+                        && matches!(root, Err(5))
+                    {
+                        return Err(8);
+                    }
+                    Some(self.place(rt::Place {
+                        root: root?,
+                        path: vec![],
+                    }))
+                }
+                Op::ProbeComponent(dst, _, name) => {
+                    let root = self.births.row(left).and_then(|row| {
+                        self.world
+                            .fast()
+                            .component(row, id(name))
+                            .map_err(world_fault)
+                    });
+                    let value = match root {
+                        Ok(root) => rt::Value::Case(
+                            id("some"),
+                            Box::new(
+                                self.world
+                                    .command(json!({"Read":rt::Place{root,path:vec![]}}))?,
+                            ),
+                        ),
+                        Err(5) => self.codec.to_value(ty(dst), &json!({"none":{}})),
+                        Err(error) => return Err(error),
+                    };
+                    Some(self.value(value))
+                }
+                Op::RegistryLookup(dst, src, rows) => {
+                    let value = self.raw(ty(src), left);
+                    let rt::Value::Text(key) = value else {
+                        unreachable!("登记键不是文本")
+                    };
+                    Some(self.value(self.codec.to_value(ty(dst), &rows[&key])))
+                }
+                Op::OpenFrozen(..) => {
+                    let cursor = self.frozen.len();
+                    self.frozen.push(0);
+                    Some(((pc as u64) << 32) | cursor as u64)
+                }
+                Op::AdvanceFrozen(_, dst, _) => {
+                    let Op::OpenFrozen(_, layout, items) = &region.steps[(left >> 32) as usize].op
+                    else {
+                        unreachable!("游标没有冻结表")
+                    };
+                    let position = &mut self.frozen[left as u32 as usize];
+                    let Some(item) = items.get(*position) else {
+                        return Err(8);
+                    };
+                    *position += 1;
+                    dst.as_ref()
+                        .map(|_| self.value(self.codec.to_value(layout, item)))
+                }
+                Op::OpenEntities(_, keys) => {
+                    return self.open_query(rt::Query {
+                        required: keys.iter().map(|key| id(key)).collect(),
+                        ..rt::Query::default()
+                    });
+                }
+                Op::Open(_, key) => {
+                    return self.open_query(rt::Query {
+                        required: vec![id(key)],
+                        ..rt::Query::default()
+                    });
+                }
+                Op::Row(..) => {
+                    let mut row = self.query_row(left as usize)?.ok_or(8u32)?;
+                    Some(self.place(row.required.pop().unwrap()))
+                }
+                Op::OpenQuery(_, terms, _) => {
+                    let mut query = rt::Query::default();
+                    for (key, access) in terms {
+                        match access {
+                            QueryAccess::Read | QueryAccess::Write => &mut query.required,
+                            QueryAccess::Without => &mut query.without,
+                            QueryAccess::Optional => &mut query.optional,
+                        }
+                        .push(id(key));
+                    }
+                    return self.open_query(query);
+                }
+                Op::AdvanceEntity(dst, _) => {
+                    let row = self.query_row(left as usize)?;
+                    let value = row
+                        .map(|row| self.births.logical(row.born).map(rt::Value::Word))
+                        .transpose()?;
+                    Some(self.optional(ty(dst), value))
+                }
+                Op::AdvanceQuery(cursor, bindings, _) => {
+                    let Ty::QueryCursor(terms, pairs) = slot_type(region, cursor) else {
+                        unreachable!("查询游标类型不符")
+                    };
+                    let rows = if *pairs {
+                        self.query_pair(left as usize)?.map(Vec::from)
+                    } else {
+                        self.query_row(left as usize)?.map(|row| vec![row])
+                    };
+                    let Some(rows) = rows else {
+                        return Err(8);
+                    };
+                    let mut index = 0;
+                    for row in rows {
+                        let mut required = row.required.into_iter();
+                        let mut optional = row.optional.into_iter();
+                        if bindings[index].is_some() {
+                            unsafe {
+                                out.add(index).write(self.births.logical(row.born)?);
+                            }
+                        }
+                        index += 1;
+                        for (_, access) in terms {
+                            let value = match access {
+                                QueryAccess::Read | QueryAccess::Write => {
+                                    let place = required.next().unwrap();
+                                    bindings[index].as_ref().map(|_| self.place(place))
+                                }
+                                QueryAccess::Optional => {
+                                    let value = optional.next().unwrap();
+                                    bindings[index]
+                                        .as_ref()
+                                        .map(|dst| self.optional(ty(dst), value))
+                                }
+                                QueryAccess::Without => continue,
+                            };
+                            if let Some(value) = value {
+                                unsafe {
+                                    out.add(index).write(value);
+                                }
+                            }
+                            index += 1;
+                        }
+                    }
+                    None
+                }
+                Op::OpenArray(..) => {
+                    let target = place(left);
+                    self.array_len(&target)?;
+                    let handle = self.arrays.len();
+                    self.arrays.push((target, 0));
+                    Some(handle as u64)
+                }
+                Op::AdvanceArray(..) => {
+                    let (target, index) = &self.arrays[left as usize];
+                    if *index >= self.array_len(target)? {
+                        return Err(8);
+                    }
+                    let step = rt::Step::Index(i32::try_from(*index).map_err(|_| 1u32)?);
+                    let item = self.world.command(json!({"Project":[target,step]}))?;
+                    self.arrays[left as usize].1 += 1;
+                    Some(self.place(item))
+                }
+                Op::Component(_, born, name) => {
+                    let root = self
+                        .world
+                        .command(json!({"Component":[self.births.row(*born)?,id(name)]}))?;
+                    Some(self.place(rt::Place { root, path: vec![] }))
+                }
+                Op::Emit(layout, _) => {
+                    let value = self.codec.decode(layout, &self.raw(layout, left));
+                    self.emitted.push(Event {
+                        layout: layout.clone(),
+                        value,
+                    });
+                    None
+                }
+                Op::Events(dst, layout) => {
+                    let values = self
+                        .visible
+                        .iter()
+                        .filter(|event| event.layout == *layout)
+                        .map(|event| event.value.clone())
+                        .collect();
+                    Some(self.value(self.codec.to_value(ty(dst), &Value::Array(values))))
+                }
+                Op::OpenInputs(_, layout) => {
+                    let items = self
+                        .frame_inputs
+                        .iter()
+                        .filter(|event| event.layout == *layout)
+                        .map(|event| event.value.clone())
+                        .collect();
+                    let handle = self.inputs.len();
+                    self.inputs.push((items, 0));
+                    Some(handle as u64)
+                }
+                Op::AdvanceInput(cursor, dst, _) => {
+                    let Ty::InputCursor(layout) = slot_type(region, cursor) else {
+                        unreachable!("输入游标类型不符")
+                    };
+                    let (items, next) = &mut self.inputs[left as usize];
+                    let Some(item) = items.get(*next) else {
+                        return Err(8);
+                    };
+                    *next += 1;
+                    let value = self.codec.to_value(layout, item);
+                    dst.as_ref().map(|_| self.value(value))
+                }
+                Op::Start(target, _) | Op::Schedule(target, _, _) => {
+                    let args = self.program.regions[target]
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (_, ty))| {
+                            self.raw(layout_id(ty), unsafe { extra.add(index).read() })
+                        })
+                        .collect();
+                    let launch = Launch {
+                        target: target.clone(),
+                        args,
+                        metered: right != 0,
+                        resume: None,
+                        parents: VecDeque::new(),
+                    };
+                    if matches!(region.steps[pc as usize].op, Op::Schedule(..)) {
+                        let due = self
+                            .frame
+                            .checked_add((left as i32).max(1) as u64)
+                            .ok_or(1u32)?;
+                        self.schedules.push((due, launch));
+                    } else {
+                        self.started.push(launch);
+                    }
+                    None
+                }
+                _ => unreachable!("未降级的世界操作"),
+            },
+        };
+        Ok(result)
+    }
+    fn array_len(&self, target: &rt::Place) -> Result<usize, u32> {
+        self.world
+            .fast()
+            .collection_len(target)
+            .map(|len| len as usize)
+            .map_err(world_fault)
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn n6_world(
+    context: *mut c_void,
+    region: u64,
+    pc: u64,
+    left: u64,
+    right: u64,
+    out: *mut u64,
+    extra: *const u64,
+) -> u32 {
+    let context = unsafe { &mut *context.cast::<Context<'_>>() };
+    match context.dispatch(region as usize, pc as i64, left, right, out, extra) {
+        Ok(value) => {
+            if let Some(value) = value {
+                unsafe { out.write(value) }
+            }
+            0
+        }
+        Err(status) => status,
+    }
+}
+
+pub struct Session<'a, E = DynamicEntries<'a>> {
+    interpreted: BTreeMap<String, usize>,
+    pub interpreted_segments: u64,
+    program: &'a Program,
+    image: &'a Image,
+    entries: E,
+    context: Context<'a>,
+    frame: u64,
+    queued: Vec<Launch>,
+    published: Vec<(u64, Event)>,
+    pub events: Vec<Event>,
+    pub output: Vec<String>,
+    pub log: Vec<String>,
+    pub overlay: Vec<Value>,
+    last_segments: u64,
+}
+impl<'a> Session<'a> {
+    /// # Safety
+    /// `image` 必须由 `program` 降级，且 `library` 必须由该镜像按同一 ABI 构建。
+    pub unsafe fn new(
+        program: &'a Program,
+        image: &'a Image,
+        library: &'a Library,
+    ) -> Result<Self, String> {
+        let entries = image
+            .symbols
+            .iter()
+            .map(|(name, index)| Ok((name.clone(), library.entry(*index)?)))
+            .collect::<Result<_, String>>()?;
+        Self::with_entries(
+            program,
+            image,
+            DynamicEntries {
+                entries,
+                _library: library,
+            },
+        )
+    }
+}
+
+impl<'a> Session<'a, LinkedEntries> {
+    /// # Safety
+    /// `dispatch` 必须与镜像的区域编号及调用 ABI 一致。
+    pub unsafe fn linked(
+        program: &'a Program,
+        image: &'a Image,
+        dispatch: Dispatch,
+    ) -> Result<Self, String> {
+        Self::with_entries(program, image, LinkedEntries(dispatch))
+    }
+}
+
+impl<'a, E: Entries> Session<'a, E> {
+    fn with_entries(program: &'a Program, image: &'a Image, entries: E) -> Result<Self, String> {
+        let mut ids = BTreeSet::new();
+        let config = &program.config;
+        for (name, layout) in &config.layouts {
+            ids.insert(name.clone());
+            if let Layout::Record(fields) | Layout::Sum(fields) = layout {
+                ids.extend(fields.keys().cloned());
+            }
+        }
+        ids.extend(
+            config
+                .resources
+                .keys()
+                .chain(config.components.keys())
+                .cloned(),
+        );
+        let codec = Codec {
+            layouts: &config.layouts,
+            ids: ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| (key, index.try_into().unwrap()))
+                .collect(),
+        };
+        let world = World::new();
+        let declare = |kind: rt::Kind, ty: &str| -> Result<(), String> {
+            if !supported(&config.layouts, ty, &mut BTreeSet::new()) {
+                return Err(format!("未支持运行时布局：{ty}"));
+            }
+            let decl = rt::Declaration {
+                base: codec.shape(ty),
+                extensions: vec![],
+            };
+            world.effect(json!({"Declare":[kind,decl]})).unwrap();
+            Ok(())
+        };
+        for (name, (ty, value)) in &config.resources {
+            let id = codec.ids[name];
+            declare(rt::Kind::Resource(id), ty)?;
+            world
+                .effect(json!({"Resource":[id,codec.to_value(ty,value)]}))
+                .unwrap();
+        }
+        for (name, ty) in &config.components {
+            declare(rt::Kind::Component(codec.ids[name]), ty)?;
+        }
+        let mut locals = BTreeSet::new();
+        let interpreted: BTreeMap<_, _> = interpreted_tasks(program)
+            .into_iter()
+            .map(|name| {
+                let index = program.regions.keys().position(|key| key == &name).unwrap();
+                (name, index)
+            })
+            .collect();
+        for name in image.symbols.keys().chain(interpreted.keys()) {
+            let region = &program.regions[name];
+            for step in &region.steps {
+                if let Op::Local(_, src) | Op::ReadOnlyLocal(_, src) = &step.op {
+                    locals.insert(layout_id(slot_type(region, src)));
+                }
+            }
+        }
+        for ty in locals {
+            declare(rt::Kind::Local(codec.ids[ty]), ty)?;
+        }
+        let mut entities: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+        for (born, name, _) in &config.installed {
+            entities.entry(*born).or_default().insert(name.clone());
+        }
+        let births = Births(entities.keys().copied().collect());
+        for &born in &births.0 {
+            let row: u64 = world.command(json!("Spawn")).unwrap();
+            assert_eq!(births.logical(row), Ok(born), "预装实体行序不符");
+        }
+        for (born, name, value) in &config.installed {
+            let shape = &config.components[name];
+            world.effect(json!({"Install":[births.row(*born).unwrap(),codec.ids[name],codec.to_value(shape,value)]})).unwrap();
+        }
+        let context = Context {
+            world,
+            operands: program
+                .regions
+                .values()
+                .map(|region| {
+                    region
+                        .steps
+                        .iter()
+                        .map(|step| OperandPlan::build(region, &step.op, &codec))
+                        .collect()
+                })
+                .collect(),
+            codec,
+            program,
+            regions: program.regions.values().collect(),
+            values: vec![],
+            places: vec![],
+            locals: BTreeMap::new(),
+            local_serial: 0,
+            schedules: vec![],
+            started: vec![],
+            suspended: None,
+            resumed_locals: vec![],
+            schemas: sleepers(program)
+                .into_iter()
+                .map(|name| {
+                    let schema = format!(
+                        "{}:native.2:{}",
+                        program.config.session,
+                        faux_pipeline::resume::region_schema(&program.regions[&name])
+                    );
+                    (name, schema)
+                })
+                .collect(),
+            frame: 0,
+            entities,
+            births,
+            frozen: vec![],
+            queries: vec![],
+            arrays: vec![],
+            emitted: vec![],
+            visible: vec![],
+            inputs: vec![],
+            frame_inputs: vec![],
+            output: vec![],
+            log: vec![],
+            overlay: vec![],
+        };
+        Ok(Self {
+            program,
+            interpreted,
+            interpreted_segments: 0,
+            image,
+            entries,
+            context,
+            frame: 0,
+            queued: vec![],
+            published: vec![],
+            events: vec![],
+            output: vec![],
+            log: vec![],
+            overlay: vec![],
+            last_segments: 0,
+        })
+    }
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+    pub fn resource(&self, name: &str) -> Value {
+        let context = &self.context;
+        let place = rt::Place {
+            root: rt::Root::Resource(context.codec.ids[name]),
+            path: vec![],
+        };
+        let value = context.world.command(json!({"Read":place})).unwrap();
+        context
+            .codec
+            .decode(&self.program.config.resources[name].0, &value)
+    }
+    pub fn entities(&self) -> BTreeMap<u64, Names<Value>> {
+        self.context
+            .entities
+            .iter()
+            .map(|(&entity, components)| {
+                let components = components
+                    .iter()
+                    .map(|component| {
+                        let id = self.context.codec.ids[component];
+                        let root = self
+                            .context
+                            .world
+                            .command(
+                                json!({"Component":[self.context.births.row(entity).unwrap(),id]}),
+                            )
+                            .unwrap();
+                        let place = rt::Place { root, path: vec![] };
+                        let value = self.context.world.command(json!({"Read":place})).unwrap();
+                        (
+                            component.clone(),
+                            self.context
+                                .codec
+                                .decode(&self.program.config.components[component], &value),
+                        )
+                    })
+                    .collect();
+                (entity, components)
+            })
+            .collect()
+    }
+    pub fn task_count(&self) -> usize {
+        self.queued.len()
+    }
+    fn invoke(
+        &mut self,
+        mut launch: Launch,
+        segment: u64,
+        meter: &mut [u64; 2],
+    ) -> Result<(), ExecutionFault> {
+        let mut parents = std::mem::take(&mut launch.parents);
+        loop {
+            let layer_token = 0u64;
+            let mut activation = ptr::null();
+            let mut site = 0;
+            let mut result = 0;
+            let mut args = launch
+                .args
+                .into_iter()
+                .map(|arg| self.context.value(arg))
+                .collect::<Vec<_>>();
+            if self.context.schemas.contains_key(&launch.target) {
+                let region = &self.program.regions[&launch.target];
+                let params = &region.header.signature.params;
+                if let Some(frame) = launch.resume {
+                    assert_eq!(
+                        frame.schema, self.context.schemas[&launch.target],
+                        "续体的恢复格式不符"
+                    );
+                    if frame.layer {
+                        activation = ptr::from_ref(&layer_token);
+                    }
+                    for slot in frame.window {
+                        args.push(match slot {
+                            SavedSlot::Value(value) => self.context.value(value),
+                            SavedSlot::Place(place) => self.context.place(place),
+                            _ => unreachable!("参数窗口需要值或位置"),
+                        });
+                    }
+                    args.push(
+                        region
+                            .steps
+                            .iter()
+                            .position(|s| s.site == frame.point)
+                            .unwrap() as u64,
+                    );
+                    self.context.resumed_locals = frame.locals;
+                    for slot in frame.slots.into_values() {
+                        args.push(match slot {
+                            SavedSlot::Empty => u64::MAX,
+                            SavedSlot::Value(value) => self.context.value(value),
+                            SavedSlot::Place(place) => self.context.place(place),
+                            SavedSlot::Query(query) => {
+                                self.context.queries.push(query);
+                                self.context.queries.len() as u64 - 1
+                            }
+                            SavedSlot::Array(place, offset) => {
+                                self.context.arrays.push((place, offset));
+                                self.context.arrays.len() as u64 - 1
+                            }
+                            SavedSlot::Inputs(values, offset) => {
+                                self.context.inputs.push((values, offset));
+                                self.context.inputs.len() as u64 - 1
+                            }
+                            SavedSlot::Frozen(site, offset) => {
+                                let pc = region
+                                    .steps
+                                    .iter()
+                                    .position(|step| step.site == site)
+                                    .unwrap();
+                                self.context.frozen.push(offset);
+                                ((pc as u64) << 32) | (self.context.frozen.len() as u64 - 1)
+                            }
+                        });
+                    }
+                } else {
+                    args.push(0);
+                    for key in saved_slots(region).keys() {
+                        let index = params.iter().position(|(id, _)| id == key);
+                        args.push(index.map_or(u64::MAX, |index| args[index]));
+                    }
+                }
+            }
+            let context = ptr::from_mut(&mut self.context).cast();
+            if let Some(&index) = self.interpreted.get(&launch.target) {
+                self.interpreted_segments += 1;
+                return self.interpret(index, &args, segment, meter, launch.metered);
+            }
+            let status = unsafe {
+                self.entries.invoke(
+                    &launch.target,
+                    self.image.symbols[&launch.target],
+                    context,
+                    meter.as_mut_ptr(),
+                    &mut site,
+                    &mut result,
+                    args.as_ptr(),
+                    activation,
+                    launch.metered,
+                )
+            };
+            let kind = match status {
+                0 => {
+                    let Some(mut parent) = parents.pop_front() else {
+                        return Ok(());
+                    };
+                    let frame = parent.resume.as_mut().unwrap();
+                    let destination = frame.destination.take().unwrap();
+                    let layout = &self.program.regions[&launch.target].header.signature.result;
+                    frame.slots.insert(
+                        destination,
+                        SavedSlot::Value(self.context.raw(layout, result)),
+                    );
+                    if !activation.is_null() {
+                        frame.locals.extend(
+                            self.context
+                                .locals
+                                .remove(&(activation as usize))
+                                .unwrap_or_default(),
+                        );
+                    }
+                    launch = parent;
+                    continue;
+                }
+                10 => {
+                    self.context
+                        .suspended
+                        .as_mut()
+                        .unwrap()
+                        .parents
+                        .append(&mut parents);
+                    return Ok(());
+                }
+                1 => Fault::Overflow,
+                2 => Fault::DivideZero,
+                3 => Fault::Abandoned,
+                4 => Fault::FuelExhausted,
+                5 => Fault::InvalidLocation,
+                6 => Fault::AlreadyInstalled,
+                7 => Fault::OverlappingInout,
+                9 => Fault::Todo,
+                _ => unreachable!("原生退出状态未知"),
+            };
+            return Err(ExecutionFault {
+                kind,
+                frame: self.frame,
+                segment,
+                site: self.image.sites[site as usize].clone(),
+            });
+        }
+    }
+    pub fn step(
+        &mut self,
+        systems: &[String],
+        inputs: Vec<Event>,
+        budget: u64,
+        fuel: u64,
+    ) -> Result<(), ExecutionFault> {
+        self.context.frame_inputs = inputs;
+        self.attempt(systems, budget, fuel, true)
+    }
+    pub fn root(&mut self, target: &str, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
+        self.attempt(&[target.into()], budget, fuel, false)
+    }
+    pub fn views(&mut self, targets: &[String], budget: u64, fuel: u64) -> Vec<ExecutionFault> {
+        if targets.is_empty() {
+            return vec![];
+        }
+        self.frame -= 1;
+        self.context.frame = self.frame;
+        let mut failures = vec![];
+        for (offset, target) in targets.iter().enumerate() {
+            self.context.world.begin();
+            self.context.visible = self.events.clone();
+            let serial = self.context.local_serial;
+            let result = self.invoke(
+                Launch::root(target),
+                self.last_segments + offset as u64,
+                &mut [budget, fuel],
+            );
+            self.context.world.finish(true);
+            self.context.local_serial = serial;
+            match result {
+                Ok(()) => {
+                    self.overlay.append(&mut self.context.overlay);
+                    self.output.append(&mut self.context.output);
+                }
+                Err(failure) => failures.push(failure),
+            }
+            self.context.reset();
+        }
+        self.frame += 1;
+        failures
+    }
+    fn attempt(
+        &mut self,
+        systems: &[String],
+        budget: u64,
+        fuel: u64,
+        advance: bool,
+    ) -> Result<(), ExecutionFault> {
+        for name in systems {
+            assert!(
+                self.program.regions[name]
+                    .header
+                    .signature
+                    .params
+                    .is_empty(),
+                "根入口需要参数"
+            );
+        }
+        let mut meter = [budget, fuel];
+        let mut roots = VecDeque::new();
+        let timers = self.context.schedules.clone();
+        let entities = self.context.entities.clone();
+        let serial = self.context.local_serial;
+        let mut queue = VecDeque::from(if advance { self.queued.clone() } else { vec![] });
+        let mut published: Vec<(u64, Event)> = vec![];
+        let mut sleeping = vec![];
+        let mut output = vec![];
+        let mut log = vec![];
+        self.context.world.begin();
+        self.context.frame = self.frame;
+        if advance {
+            self.context.schedules.retain(|(due, launch)| {
+                if *due <= self.frame {
+                    roots.push_back(launch.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        roots.extend(systems.iter().map(|target| Launch::root(target)));
+        let mut segment = 0;
+        while let Some(launch) = roots
+            .pop_front()
+            .or_else(|| if advance { queue.pop_front() } else { None })
+        {
+            if advance {
+                self.context.visible = self
+                    .published
+                    .iter()
+                    .filter(|(index, _)| *index >= segment)
+                    .chain(&published)
+                    .map(|(_, event)| event.clone())
+                    .collect();
+            }
+            if let Err(fault) = self.invoke(launch, segment, &mut meter) {
+                self.context.world.finish(true);
+                self.context.schedules = timers;
+                self.context.entities = entities;
+                self.context.local_serial = serial;
+                self.context.reset();
+                return Err(fault);
+            }
+            queue.extend(std::mem::take(&mut self.context.started));
+            sleeping.extend(self.context.suspended.take());
+            published.extend(
+                std::mem::take(&mut self.context.emitted)
+                    .into_iter()
+                    .map(|event| (segment, event)),
+            );
+            output.append(&mut self.context.output);
+            log.append(&mut self.context.log);
+            self.context.reset();
+            segment += 1;
+        }
+        if advance {
+            self.events = published.iter().map(|(_, event)| event.clone()).collect();
+            self.overlay.clear();
+            self.published = published;
+            self.queued = sleeping;
+        } else {
+            self.events
+                .extend(published.into_iter().map(|(_, event)| event));
+            self.queued.extend(queue);
+            self.queued.extend(sleeping);
+        }
+        self.output.extend(output);
+        self.log.extend(log);
+        self.context.world.finish(false);
+        self.frame += u64::from(advance);
+        self.last_segments = segment;
+        Ok(())
+    }
+}

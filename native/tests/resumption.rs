@@ -1,0 +1,264 @@
+use faux_exec::{
+    ir::Program,
+    reference::{FrameMeter, Session as Oracle},
+};
+use faux_native::program::{
+    lower,
+    run::{Library, Session},
+};
+use std::{fs, process::Command};
+
+fn compile(image: &faux_native::program::Image, name: &str) -> Library {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("generated/test-resume")
+        .join(name);
+    fs::create_dir_all(&directory).unwrap();
+    let ir = directory.join("program.ll");
+    let object = directory.join("program.dylib");
+    fs::write(&ir, &image.ll).unwrap();
+    assert!(
+        Command::new("clang")
+            .args(["-O3", "-dynamiclib", "-Wno-override-module"])
+            .arg(ir)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .unwrap()
+            .success()
+    );
+    unsafe { Library::open(&object).unwrap() }
+}
+
+fn compare(source: &str, name: &str, frames: usize) {
+    let program: Program = source.parse().unwrap();
+    let root = program.config.entry.clone();
+    let image = lower(&program, std::slice::from_ref(&root)).unwrap();
+    let library = compile(&image, name);
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let meter = || FrameMeter { budget: 8, fuel: 4 };
+    assert_eq!(
+        native.root(&root, 8, 4),
+        oracle.root(&root, 0, false, meter()).unwrap()
+    );
+    assert_eq!(native.task_count(), oracle.task_count());
+    for _ in 0..frames {
+        assert_eq!(
+            native.step(&[], vec![], 8, 4),
+            oracle.step(&[], vec![], meter()).unwrap().map(|_| ())
+        );
+        assert_eq!(native.task_count(), oracle.task_count());
+        assert_eq!(native.entities(), oracle.world.entity_snapshot());
+    }
+    assert_eq!(native.task_count(), 0);
+    for key in program.config.resources.keys() {
+        let place = faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource(key.clone()),
+            path: vec![],
+        };
+        assert_eq!(native.resource(key), oracle.world.read(&place).unwrap());
+    }
+}
+
+#[test]
+fn layered_parent_after_two_yields() {
+    let source=include_str!("../../exec/samples/default.exec").replace("main:0 - Return \"x\"", "main:0 - Resource [\"out\",\"count\"]\nmain:1 ! Write [\"out\",\"x\"]\nmain:2 - Return \"x\"").replacen("\"slots\":{", "\"slots\":{\"out\":{\"Inout\":\"i32\"},",1);
+    compare(&source, "layer", 2);
+}
+
+#[test]
+fn sparse_initial_births() {
+    compare(include_str!("../../exec/samples/query.exec"), "query", 1);
+}
+
+#[test]
+fn private_local_requires_no_borrowers() {
+    let config = include_str!("../probe/shared.exec").lines().next().unwrap();
+    for borrowed in [false, true] {
+        let get = if borrowed {
+            r#"call:0 ! Call ["value","load",{"arg":"place"}]"#
+        } else {
+            r#"read:0 ! Read ["value","place"]"#
+        };
+        let source = format!(
+            r#"{config}
+region main {{"signature":{{"params":[],"result":"i32"}},"slots":{{"place":{{"Inout":"i32"}},"value":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+one:0 - Int ["value",1]
+bind:0 - Local ["place","value"]
+{get}
+end:0 - Return "value"
+region load {{"signature":{{"params":[["arg",{{"Inout":"i32"}}]],"result":"i32"}},"slots":{{"value":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+get:0 ! Read ["value","arg"]
+return:0 - Return "value"
+"#
+        );
+        let program: Program = source.parse().unwrap();
+        let image = faux_native::program::lower_static(&program, &["main".into()], false).unwrap();
+        let symbol = format!("@region{}(", image.symbols["main"]);
+        let body = image
+            .ll
+            .split_once(&symbol)
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert_eq!(body.contains("call i32 @n6_world"), borrowed);
+    }
+}
+
+#[test]
+fn queued_location_contract() {
+    for kind in ["Inout", "ReadOnly"] {
+        for queue in [
+            r#"Start ["queued",{"arg":"place"}]"#,
+            r#"Schedule ["queued",{"arg":"place"},"delay"]"#,
+        ] {
+            let source = format!(
+                r#"{{"session":"queue","entry":"main","layouts":{{"i32":"I32","bool":"Bool"}},"resources":{{"cell":["i32",0]}},"components":{{}},"installed":[],"budget":8,"fuel":4}}
+region main {{"signature":{{"params":[],"result":"i32"}},"slots":{{"place":{{"Inout":"i32"}},"delay":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+cell:0 - Resource ["place","cell"]
+delay:0 - Int ["delay",1]
+send:0 ! {queue}
+end:0 - Return "delay"
+region queued {{"signature":{{"params":[["arg",{{"{kind}":"i32"}}]],"result":"i32"}},"slots":{{"value":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+read:0 ! Read ["value","arg"]
+return:0 - Return "value"
+"#
+            );
+            let program: Program = source.parse().unwrap();
+            assert_eq!(
+                program.check().unwrap_err(),
+                "区域 main：排队只能保存值参数"
+            );
+            assert_eq!(
+                lower(&program, &["main".into()]).err().unwrap(),
+                "区域 main：排队只能保存值参数"
+            );
+        }
+    }
+}
+
+#[test]
+fn private_field_preserves_alias_on_write() {
+    for (case, change, expected) in [
+        ("private-record", "", 3),
+        ("replace-record", "write:0 ! Write [\"p\",\"other\"]", 9),
+        ("write-field", "write:0 ! Write [\"field\",\"nine\"]", 9),
+    ] {
+        let source = format!(
+            r#"{{"session":"field","entry":"main","layouts":{{"bool":"Bool","i32":"I32","rec":{{"Record":{{"x":"i32"}}}}}},"resources":{{"output":["i32",0]}},"components":{{}},"installed":[],"before_resume":null,"budget":8,"fuel":8}}
+region main {{"signature":{{"params":[],"result":"i32"}},"slots":{{"three":{{"Value":"i32"}},"nine":{{"Value":"i32"}},"record":{{"Value":"rec"}},"other":{{"Value":"rec"}},"p":{{"Inout":"rec"}},"field":{{"Inout":"i32"}},"output_slot":{{"Inout":"i32"}},"result":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+three:0 - Int ["three",3]
+nine:0 - Int ["nine",9]
+first:0 - PackRecord ["record",{{"x":"three"}}]
+second:0 - PackRecord ["other",{{"x":"nine"}}]
+local:0 - Local ["p","record"]
+project:0 ! Field ["field","p","x"]
+{change}
+read:0 ! Read ["result","field"]
+output:0 - Resource ["output_slot","output"]
+store:0 ! Write ["output_slot","result"]
+end:0 - Return "result"
+"#
+        );
+        let program: Program = source.parse().unwrap();
+        let image = lower(&program, &["main".into()]).unwrap();
+        let lib = compile(&image, case);
+        let mut native = unsafe { Session::new(&program, &image, &lib).unwrap() };
+        let mut oracle = Oracle::new(&program).unwrap();
+        let reference = oracle
+            .root("main", 0, false, FrameMeter { budget: 8, fuel: 8 })
+            .unwrap();
+        assert!(reference.is_ok());
+        assert_eq!(native.root("main", 8, 8), reference);
+        assert_eq!(native.resource("output"), serde_json::json!(expected));
+    }
+}
+
+#[test]
+fn stale_immediate_field_faults_at_projection() {
+    let source = r#"{"session":"stale-field","entry":"main","layouts":{"i32":"I32","bool":"Bool","record":{"Record":{"x":"i32"}}},"resources":{},"components":{"pos":"record"},"installed":[[7,"pos",{"x":10}]],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"base":{"Inout":"record"},"field":{"Inout":"i32"},"result":{"Value":"i32"}},"lower":null,"owner":null}
+get:0 ! Component ["base",7,"pos"]
+drop:0 ! Detach [7,"pos"]
+field:2 ! Field ["field","base","x"]
+read:5 ! Read ["result","field"]
+done:0 - Return "result"
+"#;
+    let program: Program = source.parse().unwrap();
+    let image = lower(&program, &["main".into()]).unwrap();
+    let lib = compile(&image, "stale-immediate");
+    let mut native = unsafe { Session::new(&program, &image, &lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let expected = oracle
+        .root("main", 0, false, FrameMeter { budget: 8, fuel: 8 })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(expected.site.ordinal, 2);
+    assert_eq!(native.root("main", 8, 8), Err(expected));
+}
+
+#[test]
+fn interpreted_task_shares_transaction() {
+    let program: Program = include_str!("../probe/shared.exec").parse().unwrap();
+    let image = lower(&program, &["main".into(), "system".into()]).unwrap();
+    assert!(!image.symbols.contains_key("worker"));
+    let library = compile(&image, "shared");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let meter = |budget, fuel| FrameMeter { budget, fuel };
+    native.root("main", 8, 8).unwrap();
+    oracle.root("main", 0, false, meter(8, 8)).unwrap().unwrap();
+    for (budget, fuel, expected) in [
+        (0, 8, Some(faux_exec::model::Fault::Abandoned)),
+        (8, 0, Some(faux_exec::model::Fault::FuelExhausted)),
+        (8, 8, None),
+    ] {
+        let roots = ["system".into()];
+        let actual = native.step(&roots, vec![], budget, fuel);
+        assert_eq!(
+            actual,
+            oracle
+                .step(&roots, vec![], meter(budget, fuel))
+                .unwrap()
+                .map(|_| ())
+        );
+        assert_eq!(
+            actual.as_ref().err().map(|fault| fault.kind.clone()),
+            expected
+        );
+        assert_eq!(native.frame(), oracle.frame);
+        assert_eq!(native.task_count(), oracle.task_count());
+        assert_eq!(
+            native.resource("counter"),
+            serde_json::json!(if expected.is_some() { 0 } else { 21 })
+        );
+    }
+    assert_eq!(
+        native.step(&[], vec![], 8, 8),
+        oracle.step(&[], vec![], meter(8, 8)).unwrap().map(|_| ())
+    );
+    assert_eq!(native.task_count(), 0);
+    assert_eq!(native.interpreted_segments, 4);
+}
+
+#[test]
+fn install_without_entity_contract_gap() {
+    let source = include_str!("../../exec/samples/query.exec");
+    let (config, _) = source.split_once('\n').unwrap();
+    let program: Program = format!("{config}\nregion main {{\"signature\":{{\"params\":[],\"result\":\"i32\"}},\"slots\":{{\"v\":{{\"Value\":\"i32\"}}}},\"owner\":null,\"lower\":null}}\nseed:0 - Int [\"v\",1]\nmissing:0 ! Install [99,\"HP\",\"v\"]\nend:0 - Return \"v\"\n").parse().unwrap();
+    program.check().unwrap();
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle
+        .root("main", 0, false, FrameMeter { budget: 8, fuel: 4 })
+        .unwrap()
+        .unwrap();
+    assert!(oracle.world.component(99, "HP").is_ok());
+    assert!(!oracle.world.entity_snapshot().contains_key(&99));
+    let mut world = faux_runtime::Fast::default();
+    assert_eq!(
+        world.install(99, 1, &faux_runtime::Value::Word(1)),
+        Err(faux_runtime::Fault::InvalidLocation)
+    );
+}

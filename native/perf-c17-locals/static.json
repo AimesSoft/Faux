@@ -1,0 +1,14 @@
+{
+  "regions": 41,
+  "emitted": 41,
+  "removed_in_both": [
+    "region14"
+  ],
+  "machine_equal": 42,
+  "machine_differing": [],
+  "ir_equal": 42,
+  "ir_differing": [],
+  "smoke_frames": 3,
+  "ios_object": "sealed-only-ios.o",
+  "ios_executable": "sealed-only-ios"
+}

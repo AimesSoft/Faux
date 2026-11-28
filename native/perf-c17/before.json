@@ -1,0 +1,369 @@
+{
+  "frames": 180,
+  "samples": 17795,
+  "sampled_ms_per_frame": 98.8611,
+  "groups_ms": {
+    "ABI值与位置转换": 56.9611,
+    "运行时": 24.6556,
+    "ABI分派及未单独符号化的转换": 12.3056,
+    "事务与写屏障": 3.9222,
+    "调度及其他": 0.7611,
+    "原生区域": 0.2444,
+    "解释段自身及辅助函数": 0.0111
+  },
+  "top20_by_self": [
+    {
+      "symbol": "<deduplicated_symbol>",
+      "self_ms": 7.0,
+      "inclusive_ms": 10.3667
+    },
+    {
+      "symbol": "_xzm_free_tc",
+      "self_ms": 5.9944,
+      "inclusive_ms": 5.9944
+    },
+    {
+      "symbol": "_platform_memmove",
+      "self_ms": 5.8056,
+      "inclusive_ms": 5.8056
+    },
+    {
+      "symbol": "_xzm_malloc_tc",
+      "self_ms": 5.3167,
+      "inclusive_ms": 5.3167
+    },
+    {
+      "symbol": "serde_json::ser::format_escaped_str",
+      "self_ms": 3.3278,
+      "inclusive_ms": 4.8389
+    },
+    {
+      "symbol": "_platform_memcmp",
+      "self_ms": 3.1611,
+      "inclusive_ms": 3.1611
+    },
+    {
+      "symbol": "_$LT$serde_json..read..SliceRead$u20$as$u20$serde_json..read..Read$GT$::parse_str",
+      "self_ms": 3.0444,
+      "inclusive_ms": 5.7833
+    },
+    {
+      "symbol": "core::str::converts::from_utf8",
+      "self_ms": 2.7,
+      "inclusive_ms": 2.7
+    },
+    {
+      "symbol": "_malloc_zone_malloc",
+      "self_ms": 2.65,
+      "inclusive_ms": 2.65
+    },
+    {
+      "symbol": "serde_json::de::Deserializer$LT$R$GT$::parse_integer",
+      "self_ms": 2.4833,
+      "inclusive_ms": 2.4833
+    },
+    {
+      "symbol": "faux_runtime::world::Bank$LT$K$C$V$GT$::barrier",
+      "self_ms": 2.3556,
+      "inclusive_ms": 3.7778
+    },
+    {
+      "symbol": "_xzm_xzone_malloc_tiny",
+      "self_ms": 2.1778,
+      "inclusive_ms": 2.1778
+    },
+    {
+      "symbol": "_free",
+      "self_ms": 2.1667,
+      "inclusive_ms": 2.1667
+    },
+    {
+      "symbol": "_$LT$serde_json..de..SeqAccess$LT$R$GT$$u20$as$u20$serde_core..de..SeqAccess$GT$::next_element_seed::has_next_element",
+      "self_ms": 1.7833,
+      "inclusive_ms": 1.7833
+    },
+    {
+      "symbol": "serde_json::value::ser::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$serde_json..value..Value$GT$::serialize",
+      "self_ms": 1.7333,
+      "inclusive_ms": 5.4556
+    },
+    {
+      "symbol": "_$LT$serde_json..de..VariantAccess$LT$R$GT$$u20$as$u20$serde_core..de..EnumAccess$GT$::variant_seed",
+      "self_ms": 1.5944,
+      "inclusive_ms": 5.9778
+    },
+    {
+      "symbol": "__xzm_xzone_free_to_freelist_chunk",
+      "self_ms": 1.5889,
+      "inclusive_ms": 1.9389
+    },
+    {
+      "symbol": "_$LT$faux_runtime..world..World$LT$faux_runtime..packed..Packed$GT$$u20$as$u20$faux_runtime..ffi..Commands$GT$::apply",
+      "self_ms": 1.4111,
+      "inclusive_ms": 25.6778
+    },
+    {
+      "symbol": "DYLD-STUB$$free",
+      "self_ms": 1.3056,
+      "inclusive_ms": 1.3056
+    },
+    {
+      "symbol": "_$LT$u64$u20$as$u20$itoa..Unsigned$GT$::fmt",
+      "self_ms": 1.2611,
+      "inclusive_ms": 1.2611
+    }
+  ],
+  "runtime_by_inclusive": [
+    {
+      "symbol": "_$LT$faux_runtime..world..World$LT$faux_runtime..packed..Packed$GT$$u20$as$u20$faux_runtime..ffi..Commands$GT$::apply",
+      "self_ms": 1.4111,
+      "inclusive_ms": 25.6778
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Place$GT$::serialize",
+      "self_ms": 0.1556,
+      "inclusive_ms": 13.9944
+    },
+    {
+      "symbol": "faux_runtime::ffi::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..ffi..Command$GT$::deserialize",
+      "self_ms": 0.5944,
+      "inclusive_ms": 13.7056
+    },
+    {
+      "symbol": "faux_runtime::ffi::Bytes::json",
+      "self_ms": 0.1222,
+      "inclusive_ms": 8.35
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Root$GT$::deserialize",
+      "self_ms": 0.3444,
+      "inclusive_ms": 5.2167
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Root$GT$::serialize",
+      "self_ms": 0.45,
+      "inclusive_ms": 4.6833
+    },
+    {
+      "symbol": "faux_runtime::world::Bank$LT$K$C$V$GT$::barrier",
+      "self_ms": 2.3556,
+      "inclusive_ms": 3.7778
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Value$GT$::deserialize",
+      "self_ms": 0.4611,
+      "inclusive_ms": 3.6056
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::read",
+      "self_ms": 0.2778,
+      "inclusive_ms": 3.5667
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::slot",
+      "self_ms": 0.0778,
+      "inclusive_ms": 2.8389
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::create",
+      "self_ms": 0.25,
+      "inclusive_ms": 2.4889
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Step$GT$::deserialize",
+      "self_ms": 0.2278,
+      "inclusive_ms": 2.2556
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::drop_cell",
+      "self_ms": 0.5389,
+      "inclusive_ms": 2.0611
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::project",
+      "self_ms": 0.4167,
+      "inclusive_ms": 1.8222
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Value$GT$::serialize",
+      "self_ms": 0.2667,
+      "inclusive_ms": 1.4556
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::value",
+      "self_ms": 0.3056,
+      "inclusive_ms": 0.9278
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::locate",
+      "self_ms": 0.2556,
+      "inclusive_ms": 0.5444
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::route",
+      "self_ms": 0.5333,
+      "inclusive_ms": 0.5333
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Step$GT$::serialize",
+      "self_ms": 0.2389,
+      "inclusive_ms": 0.4667
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::witness",
+      "self_ms": 0.4278,
+      "inclusive_ms": 0.4278
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Place$GT$",
+      "self_ms": 0.3944,
+      "inclusive_ms": 0.3944
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Value$GT$",
+      "self_ms": 0.3167,
+      "inclusive_ms": 0.3667
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::update",
+      "self_ms": 0.0222,
+      "inclusive_ms": 0.3444
+    },
+    {
+      "symbol": "_$LT$faux_runtime..Value$u20$as$u20$core..clone..Clone$GT$::clone",
+      "self_ms": 0.0889,
+      "inclusive_ms": 0.3278
+    },
+    {
+      "symbol": "_$LT$faux_runtime..ffi.._..$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..ffi..Command$GT$..deserialize..__FieldVisitor$u20$as$u20$serde_core..de..Visitor$GT$::visit_str",
+      "self_ms": 0.3222,
+      "inclusive_ms": 0.3222
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$faux_runtime..Storage$GT$::witness",
+      "self_ms": 0.0389,
+      "inclusive_ms": 0.2722
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Edit$GT$::deserialize",
+      "self_ms": 0.0167,
+      "inclusive_ms": 0.2444
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::init",
+      "self_ms": 0.1778,
+      "inclusive_ms": 0.2278
+    },
+    {
+      "symbol": "_$LT$faux_runtime.._..$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Value$GT$..deserialize..__FieldVisitor$u20$as$u20$serde_core..de..Visitor$GT$::visit_str",
+      "self_ms": 0.2056,
+      "inclusive_ms": 0.2056
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::finish",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.2
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..packed..Packed$GT$",
+      "self_ms": 0.0611,
+      "inclusive_ms": 0.1944
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::edit",
+      "self_ms": 0.05,
+      "inclusive_ms": 0.1667
+    },
+    {
+      "symbol": "_$LT$faux_runtime.._..$LT$impl$u20$serde_core..de..Deserialize$u20$for$u20$faux_runtime..Step$GT$..deserialize..__FieldVisitor$u20$as$u20$serde_core..de..Visitor$GT$::visit_str",
+      "self_ms": 0.1,
+      "inclusive_ms": 0.1
+    },
+    {
+      "symbol": "faux_runtime::layout::AbiShape::field",
+      "self_ms": 0.0944,
+      "inclusive_ms": 0.0944
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::next_born",
+      "self_ms": 0.05,
+      "inclusive_ms": 0.0944
+    },
+    {
+      "symbol": "_$LT$faux_runtime..key..Key$u20$as$u20$serde_core..de..Deserialize$GT$::deserialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.0611
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::assign",
+      "self_ms": 0.0222,
+      "inclusive_ms": 0.0444
+    },
+    {
+      "symbol": "_$LT$faux_runtime..packed..Packed$u20$as$u20$core..clone..Clone$GT$::clone",
+      "self_ms": 0.0056,
+      "inclusive_ms": 0.0444
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..world..Row$GT$",
+      "self_ms": 0.0111,
+      "inclusive_ms": 0.0389
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::open",
+      "self_ms": 0.0222,
+      "inclusive_ms": 0.0333
+    },
+    {
+      "symbol": "faux_runtime::packed::Grid::unique",
+      "self_ms": 0.0111,
+      "inclusive_ms": 0.0222
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$S$GT$::edit",
+      "self_ms": 0.0056,
+      "inclusive_ms": 0.0222
+    },
+    {
+      "symbol": "_$LT$faux_runtime..key..Key$u20$as$u20$serde_core..ser..Serialize$GT$::serialize",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.0167
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$$LP$faux_runtime..Step$C$$LP$u64$C$u64$RP$$RP$$GT$$GT$",
+      "self_ms": 0.0167,
+      "inclusive_ms": 0.0167
+    },
+    {
+      "symbol": "_$LT$faux_runtime..Value$u20$as$u20$core..cmp..PartialEq$GT$::eq",
+      "self_ms": 0.0056,
+      "inclusive_ms": 0.0167
+    },
+    {
+      "symbol": "faux_runtime::world::World$LT$faux_runtime..packed..Packed$GT$::direct",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.0111
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Step$GT$",
+      "self_ms": 0.0111,
+      "inclusive_ms": 0.0111
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$faux_runtime..Edit$GT$",
+      "self_ms": 0.0111,
+      "inclusive_ms": 0.0111
+    },
+    {
+      "symbol": "faux_runtime::_::_$LT$impl$u20$serde_core..ser..Serialize$u20$for$u20$faux_runtime..Edit$GT$::serialize",
+      "self_ms": 0.0111,
+      "inclusive_ms": 0.0111
+    },
+    {
+      "symbol": "core::ptr::drop_in_place$LT$$LP$faux_runtime..world..Cursor$C$alloc..rc..Rc$LT$alloc..vec..Vec$LT$$LP$u64$C$u64$RP$$GT$$GT$$RP$$GT$",
+      "self_ms": 0.0,
+      "inclusive_ms": 0.0056
+    }
+  ],
+  "swim_inclusive_ms": null
+}

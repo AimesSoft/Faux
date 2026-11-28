@@ -1,0 +1,55 @@
+{
+  "target": "arm64-apple-darwin",
+  "c17": {"arm64":"perf-c17/arm64.json","x86_64":"perf-c17/x86_64.json","profile":"perf-c17/after.json","interpreted_stack_profile":"perf-c17/profile-stack.json"},
+  "hybrid_full_demo": {
+    "compiler_pipeline_snapshot": "bff5acec240f5c9dfae6ae057c4974c1e12051b6",
+    "runtime_world_sha256": "61d69383d513b9867dc7396fd7d6cea798942187167595b9a20a0986178352f7",
+    "exec_matched_frames": 2000,
+    "exec_snapshots": 2001,
+    "compiler_session_matched_frames": 2000,
+    "interpreted_swim_segments": 8000,
+    "native_regions": 41,
+    "native_regions_and_dispatch_equal": {"machine":42,"optimized_ir":42},
+    "conformance_matched": {"non_yielding":70,"yielding":3},
+    "timing": {"rounds":5,"warmup_frames":20,"timed_frames":100,"median_ms":{"native":83.75770708,"exec":103.31252038,"compiler_session":2.99411667}},
+    "timing_note": "完整游戏无模组、空输入；不计开局和差分取快照。五轮串行运行，不调整优先级。",
+    "summary": "generated/program/demo-with-tasks/hybrid/summary.json",
+    "ios_object": "generated/program/demo-with-tasks/static/sealed-only-ios.o",
+    "location_arguments": "规范 B-4 禁止任务及持久动作以位置为参数；exec 校验和 native 降级均拒绝四种组合。"
+  },
+  "previous_reference_snapshot": "ac7a661",
+  "conformance": {
+    "budget": 20000,
+    "cases": 138,
+    "matched": 70,
+    "frontend_rejected": 26,
+    "modded": 39,
+    "yield_reachable": 3
+  },
+  "demo_without_swim": {
+    "verified_frames": 2000,
+    "verified_snapshots": 2001,
+    "long_run_start_head": "3304c66",
+    "long_run": "generated/program/demo-no-tasks/continued/result.json",
+    "pipeline_vs_compiler_session_frames": 2000,
+    "warmup_frames": 20,
+    "timed_frames": 100,
+    "native_ns": 6561793128,
+    "exec_reference_ns": 8154817548,
+    "benchmark": "generated/program/demo-no-tasks/continued-bench/result.json",
+    "direct_projection_sites": 14,
+    "static_regions_and_dispatch": 36,
+    "static_machine_code_equal": 36,
+    "static_optimized_ir_equal": 36,
+    "ios_object": "generated/program/demo-no-tasks/static/sealed-only-ios.o",
+    "ios_executable": "generated/program/demo-no-tasks/static/sealed-only-ios"
+  },
+  "mixed_probe": {
+    "logical_stack_frames": 2,
+    "abandoned_coordinate": [1, 2, "parent.check:1"],
+    "location_value_after_rollback": 8,
+    "location_value_after_retry": 9,
+    "return_after_retry": 42,
+    "rejected_incompatible_schemas": 2
+  }
+}

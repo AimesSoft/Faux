@@ -1,0 +1,1414 @@
+use crate::{
+    ir::{self, Cell, Fun, Module, Sig, Val, int},
+    number::{self, Mode, Num},
+};
+use faux_exec::{
+    abi::{Layout, Ty},
+    ir::{Builtin, IntArithmetic, Op, Program, Region, Site},
+    number::{Number, NumericOp, Overflow},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub mod run;
+
+fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
+    let sleeping = sleepers(program);
+    let mut started = BTreeSet::new();
+    let mut called = BTreeSet::new();
+    for region in program.regions.values() {
+        for step in &region.steps {
+            match &step.op {
+                Op::Start(name, _) | Op::Schedule(name, ..) => {
+                    started.insert(name.clone());
+                }
+                Op::Call(_, name, _) => {
+                    called.insert(name.clone());
+                }
+                Op::Next(..) => {
+                    called.extend(region.header.lower.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    started
+        .into_iter()
+        .filter(|name| {
+            sleeping.contains(name)
+                && !called.contains(name)
+                && program.regions[name]
+                    .steps
+                    .iter()
+                    .all(|step| match &step.op {
+                        Op::Yield
+                        | Op::Mark
+                        | Op::Jump(_)
+                        | Op::Back(_)
+                        | Op::Branch(..)
+                        | Op::Int(..)
+                        | Op::Copy(..)
+                        | Op::Numeric(..)
+                        | Op::Local(..)
+                        | Op::ReadOnlyLocal(..)
+                        | Op::Resource(..)
+                        | Op::Field(..)
+                        | Op::Read(..)
+                        | Op::Write(..)
+                        | Op::ProbeComponentPlace(..)
+                        | Op::Return(_) => true,
+                        Op::Call(_, target, _) => !sleeping.contains(target),
+                        Op::Builtin(dst, Builtin::Min | Builtin::Max, _, _) => matches!(
+                            &program.config.layouts
+                                [layout_id(slot_type(&program.regions[name], dst))],
+                            Layout::I32
+                        ),
+                        _ => false,
+                    })
+        })
+        .collect()
+}
+
+const WORD: ir::Ty = ir::Ty::I(64);
+const STATUS: ir::Ty = ir::Ty::I(32);
+const PTR: ir::Ty = ir::Ty::Ptr;
+const LEAVE: i128 = -1;
+const OVERLAP: i128 = -2;
+const WORDS: i128 = -3;
+const ARRAY_WORDS: i128 = -4;
+const RESUME: i128 = -5;
+
+fn sleeping(region: &Region) -> bool {
+    region.steps.iter().any(|step| matches!(step.op, Op::Yield))
+}
+
+fn sleepers(program: &Program) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    loop {
+        let size = set.len();
+        for (name, region) in &program.regions {
+            if sleeping(region)
+                || region.steps.iter().any(|step| match &step.op {
+                    Op::Call(_, target, _) => set.contains(target),
+                    Op::Next(..) => region
+                        .header
+                        .lower
+                        .as_ref()
+                        .is_some_and(|target| set.contains(target)),
+                    _ => false,
+                })
+            {
+                set.insert(name.clone());
+            }
+        }
+        if size == set.len() {
+            return set;
+        }
+    }
+}
+
+fn saved_slots(region: &Region) -> BTreeMap<String, Ty> {
+    region
+        .header
+        .slots
+        .clone()
+        .into_iter()
+        .chain(region.header.signature.params.iter().cloned())
+        .collect()
+}
+
+fn word(value: usize) -> Val {
+    int(64, value as i128)
+}
+fn abi() -> Sig {
+    Sig(STATUS, [vec![PTR; 7], vec![WORD]].concat())
+}
+fn bridge_abi() -> Sig {
+    Sig(STATUS, vec![PTR, WORD, WORD, WORD, WORD, PTR, PTR])
+}
+fn slot_type<'a>(region: &'a Region, id: &str) -> &'a Ty {
+    region.header.slots.get(id).unwrap_or_else(|| {
+        &region
+            .header
+            .signature
+            .params
+            .iter()
+            .find(|(key, _)| key == id)
+            .unwrap()
+            .1
+    })
+}
+fn layout_id(ty: &Ty) -> &str {
+    match ty {
+        Ty::Value(id) | Ty::Inout(id) | Ty::ReadOnly(id) | Ty::Maybe(id) => id,
+        _ => unreachable!("游标不是值布局"),
+    }
+}
+fn scalar(layout: &Layout) -> bool {
+    matches!(
+        layout,
+        Layout::Bool
+            | Layout::Entity
+            | Layout::I32
+            | Layout::I64
+            | Layout::Number(_)
+            | Layout::Snapshot
+    )
+}
+fn numeric(layout: &Layout) -> Option<Num> {
+    Some(match Number::of(layout)? {
+        Number::Integer {
+            bits,
+            signed,
+            overflow,
+        } => Num::Int(
+            bits.into(),
+            signed,
+            match overflow {
+                Overflow::Check => Mode::Check,
+                Overflow::Wrap => Mode::Wrap,
+                Overflow::Saturate => Mode::Sat,
+            },
+        ),
+        Number::Fix => Num::Fix,
+        Number::F32 => Num::F32,
+        Number::F64 => Num::F64,
+    })
+}
+fn operand(fun: &mut Fun, value: Val, num: Num) -> Val {
+    if num == Num::F32 {
+        let narrowed = fun.cast("trunc", &value, ir::Ty::I(32));
+        return fun.bits(&narrowed, ir::Ty::F32);
+    }
+    if num == Num::F64 {
+        return fun.bits(&value, ir::Ty::F64);
+    }
+    if num.ty() == WORD {
+        value
+    } else {
+        fun.cast("trunc", &value, num.ty())
+    }
+}
+fn widen(fun: &mut Fun, mut value: Val) -> Val {
+    value = match value.ty {
+        ir::Ty::F32 => fun.bits(&value, ir::Ty::I(32)),
+        ir::Ty::F64 => fun.bits(&value, WORD),
+        _ => value,
+    };
+    if value.ty == WORD {
+        value
+    } else {
+        fun.cast("zext", &value, WORD)
+    }
+}
+
+fn successors(op: &Op, pc: usize, sites: &BTreeMap<Site, usize>) -> Vec<usize> {
+    let target = |id: &str| sites[&id.parse::<Site>().unwrap()];
+    match op {
+        Op::Return(_) | Op::Todo => vec![],
+        Op::Jump(to) | Op::Back(to) => vec![target(to)],
+        Op::Branch(_, yes, no) => vec![target(yes), target(no)],
+        Op::AdvanceFrozen(_, _, end)
+        | Op::AdvanceInput(_, _, end)
+        | Op::ProbeComponentPlace(_, _, _, _, end)
+        | Op::ProbePlace(_, _, _, end)
+        | Op::AdvanceQuery(_, _, end)
+        | Op::AdvanceArray(_, _, end)
+        | Op::Row(_, _, end) => vec![pc + 1, target(end)],
+        _ => vec![pc + 1],
+    }
+}
+
+enum Offset<'a> {
+    Field(usize),
+    Index(&'a str),
+}
+
+fn adjacent_projection<'a>(
+    program: &Program,
+    region: &'a Region,
+    predecessors: &[Vec<usize>],
+    pc: usize,
+) -> Option<(&'a str, Offset<'a>)> {
+    let (Op::Read(_, place) | Op::Write(place, _)) = &region.steps[pc].op else {
+        return None;
+    };
+    if pc < 2 || predecessors[pc] != [pc - 1] || predecessors[pc - 1] != [pc - 2] {
+        return None;
+    }
+    let Op::Resource(base, resource) = &region.steps[pc - 2].op else {
+        return None;
+    };
+    let layout = &program.config.layouts[&program.config.resources[resource].0];
+    let offset = match (&region.steps[pc - 1].op, layout) {
+        (Op::Field(dst, source, field), Layout::Record(fields))
+            if dst == place
+                && source == base
+                && fields
+                    .values()
+                    .all(|id| scalar(&program.config.layouts[id])) =>
+        {
+            Offset::Field(fields.keys().position(|name| name == field)?)
+        }
+        (Op::Index(dst, source, index), Layout::Array(item) | Layout::FixedArray(item, _))
+            if dst == place && source == base && scalar(&program.config.layouts[item]) =>
+        {
+            Offset::Index(index)
+        }
+        _ => return None,
+    };
+    Some((base, offset))
+}
+
+pub struct Image {
+    pub ll: String,
+    pub symbols: BTreeMap<String, usize>,
+    pub sites: Vec<Site>,
+}
+
+fn immediate_words(
+    program: &Program,
+    region: &Region,
+    predecessors: &[Vec<usize>],
+) -> BTreeSet<usize> {
+    fn count(value: serde_json::Value, uses: &mut BTreeMap<String, usize>) {
+        match value {
+            serde_json::Value::String(name) => *uses.entry(name).or_default() += 1,
+            serde_json::Value::Array(items) => items.into_iter().for_each(|item| count(item, uses)),
+            serde_json::Value::Object(fields) => {
+                for (name, item) in fields {
+                    *uses.entry(name).or_default() += 1;
+                    count(item, uses);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut uses = BTreeMap::new();
+    for step in &region.steps {
+        count(serde_json::to_value(&step.op).unwrap(), &mut uses);
+    }
+    region
+        .steps
+        .windows(2)
+        .enumerate()
+        .filter_map(|(pc, steps)| {
+            let (Op::Field(field, _, _), Op::Read(dst, source)) = (&steps[0].op, &steps[1].op)
+            else {
+                return None;
+            };
+            (field == source
+                && predecessors[pc + 1] == [pc]
+                && uses[field] == 2
+                && region.header.slots.contains_key(field)
+                && scalar(&program.config.layouts[layout_id(slot_type(region, dst))]))
+            .then_some(pc)
+        })
+        .collect()
+}
+
+fn private_slots(region: &Region) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut candidates = BTreeSet::new();
+    let mut exposed = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    let mut fields = BTreeMap::new();
+    fn collect(value: serde_json::Value, names: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::String(name) => {
+                names.insert(name);
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect(item, names);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for (name, item) in fields {
+                    names.insert(name);
+                    collect(item, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    for step in &region.steps {
+        match &step.op {
+            Op::Local(dst, src) | Op::ReadOnlyLocal(dst, src) => {
+                candidates.insert(dst.clone());
+                exposed.insert(src.clone());
+            }
+            Op::Field(dst, src, _) => {
+                if fields.insert(dst.clone(), src.clone()).is_some() {
+                    exposed.insert(dst.clone());
+                }
+            }
+            Op::Read(dst, _) => {
+                exposed.insert(dst.clone());
+            }
+            Op::Write(dst, src) => {
+                writes.insert(dst.clone());
+                exposed.insert(src.clone());
+            }
+            other => collect(serde_json::to_value(other).unwrap(), &mut exposed),
+        }
+    }
+    exposed.extend(
+        region
+            .header
+            .signature
+            .params
+            .iter()
+            .map(|(name, _)| name.clone()),
+    );
+    let projected: BTreeSet<_> = fields.values().cloned().collect();
+    for (child, parent) in &fields {
+        if exposed.contains(child)
+            || writes.contains(child)
+            || projected.contains(child)
+            || candidates.contains(child)
+            || writes.contains(parent)
+        {
+            exposed.insert(parent.clone());
+        }
+    }
+    candidates.retain(|name| !exposed.contains(name) && !fields.contains_key(name));
+    let children = fields
+        .into_iter()
+        .filter(|(_, parent)| candidates.contains(parent))
+        .map(|(child, _)| child)
+        .collect();
+    (candidates, children)
+}
+
+pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
+    lower_with_prefix(program, roots, "region", false)
+}
+
+pub fn lower_alternate(program: &Program, roots: &[String]) -> Result<Image, String> {
+    lower_with_prefix(program, roots, "alternate_region", false)
+}
+
+pub fn lower_static(program: &Program, roots: &[String], alternate: bool) -> Result<Image, String> {
+    let prefix = if alternate {
+        "alternate_region"
+    } else {
+        "region"
+    };
+    lower_with_prefix(program, roots, prefix, true)
+}
+
+fn lower_with_prefix(
+    program: &Program,
+    roots: &[String],
+    prefix: &str,
+    direct: bool,
+) -> Result<Image, String> {
+    program.check()?;
+    let sleepers = sleepers(program);
+    let interpreted = interpreted_tasks(program);
+    let symbols: BTreeMap<_, _> = program
+        .regions
+        .keys()
+        .enumerate()
+        .map(|(index, key)| (key.clone(), index))
+        .collect();
+    let mut module = Module::default();
+    let has_layers = program
+        .regions
+        .values()
+        .any(|region| region.header.lower.is_some());
+    let has_owner = program
+        .regions
+        .values()
+        .any(|region| region.header.owner.is_some());
+    if direct {
+        module.declare("n6_world", bridge_abi());
+    }
+    let mut faults = vec![];
+    let mut emitted = BTreeSet::new();
+    let mut pending = roots.to_vec();
+    while let Some(name) = pending.pop() {
+        if interpreted.contains(&name) {
+            pending.extend(program.regions[&name].steps.iter().filter_map(|step| {
+                if let Op::Call(_, target, _) = &step.op {
+                    Some(target.clone())
+                } else {
+                    None
+                }
+            }));
+            continue;
+        }
+        if !emitted.insert(name.clone()) {
+            continue;
+        }
+        let region = program
+            .regions
+            .get(&name)
+            .ok_or_else(|| format!("入口不存在：{name}"))?;
+        let sites = region
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(pc, step)| (step.site.clone(), pc))
+            .collect::<BTreeMap<_, _>>();
+        let mut reachable = BTreeSet::new();
+        let mut work = vec![0];
+        while let Some(pc) = work.pop() {
+            if reachable.insert(pc) {
+                work.extend(successors(&region.steps[pc].op, pc, &sites));
+            }
+        }
+        let mut predecessors = vec![vec![]; region.steps.len()];
+        for &pc in &reachable {
+            for next in successors(&region.steps[pc].op, pc, &sites) {
+                predecessors[next].push(pc);
+            }
+        }
+        let mut fun = Fun::new(&format!("{prefix}{}", symbols[&name]), abi());
+        let slots = region
+            .header
+            .slots
+            .keys()
+            .chain(region.header.signature.params.iter().map(|(key, _)| key))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|key| (key.clone(), fun.slot(WORD)))
+            .collect();
+        let scratch = fun.words(
+            program
+                .regions
+                .values()
+                .map(|callee| callee.header.signature.params.len())
+                .chain(region.steps.iter().filter_map(|step| match &step.op {
+                    Op::PackRecord(_, fields) => Some(fields.len()),
+                    Op::AdvanceQuery(_, fields, _) => Some(fields.len()),
+                    _ => None,
+                }))
+                .max()
+                .unwrap_or(0)
+                .max(1),
+        );
+        let own_activation = fun.words(1);
+        let activation = if has_layers {
+            let parent = fun.arg(6);
+            let independent = fun.cmp("eq", &parent, &ir::null());
+            fun.select(&independent, &own_activation, &parent)
+        } else {
+            own_activation
+        };
+        let metered = if region.header.owner.is_some() {
+            Some(word(1))
+        } else if has_owner {
+            Some(fun.arg(7))
+        } else {
+            None
+        };
+        let blocks = reachable
+            .iter()
+            .map(|&pc| (pc, fun.block()))
+            .collect::<BTreeMap<_, _>>();
+        let mut body = Body {
+            fun,
+            program,
+            region,
+            slots,
+            scratch,
+            activation,
+            region_index: symbols[&name],
+            direct,
+            metered,
+        };
+        for (index, (id, _)) in region.header.signature.params.iter().enumerate() {
+            let input = body.fun.arg(5);
+            let cell = body.fun.offset(&input, &word(index));
+            let val = body.fun.read(&cell);
+            body.put(id, &val);
+        }
+        if sleepers.contains(&name) {
+            let params = region.header.signature.params.len();
+            let input = body.fun.arg(5);
+            let point = body.fun.offset(&input, &word(params));
+            let point = body.fun.read(&point);
+            let slots = saved_slots(region);
+            for (index, id) in slots.keys().enumerate() {
+                let cell = body.fun.offset(&input, &word(params + 1 + index));
+                let value = body.fun.read(&cell);
+                body.put(id, &value);
+            }
+            let restored = body.fun.block();
+            let fresh = body.fun.cmp("eq", &point, &word(0));
+            body.fun.branch(&fresh, blocks[&0], restored);
+            body.fun.enter(restored);
+            body.bridge_status(RESUME, &word(0), &word(0), None, &body.activation.clone());
+            for (pc, step) in region.steps.iter().enumerate() {
+                if match &step.op {
+                    Op::Yield => true,
+                    Op::Call(_, target, _) => sleepers.contains(target),
+                    Op::Next(..) => sleepers.contains(region.header.lower.as_ref().unwrap()),
+                    _ => false,
+                } {
+                    let next = body.fun.block();
+                    let hit = body.fun.cmp("eq", &point, &word(pc + 1));
+                    body.fun.branch(&hit, blocks[&(pc + 1)], next);
+                    body.fun.enter(next);
+                }
+            }
+            body.fun.ret(&int(32, 9));
+        } else {
+            body.fun.jump(blocks[&0]);
+        }
+        let (private, private_fields) = if sleepers.contains(&name) {
+            Default::default()
+        } else {
+            private_slots(region)
+        };
+        let folded = if sleepers.contains(&name) {
+            BTreeSet::new()
+        } else {
+            immediate_words(program, region, &predecessors)
+        };
+        for pc in reachable {
+            let step = &region.steps[pc];
+            body.fun.enter(blocks[&pc]);
+            let fault = |body: &mut Body<'_>, faults: &mut Vec<Site>, ordinal| {
+                let cell = body.fun.output(2, WORD);
+                body.fun.fault_site(vec![(cell, word(faults.len()))]);
+                faults.push(Site {
+                    node: step.site.node.clone(),
+                    ordinal: step.site.ordinal + ordinal,
+                });
+            };
+            fault(&mut body, &mut faults, 0);
+            let next = successors(&step.op, pc, &sites);
+            if folded.contains(&pc) {
+                let Op::Field(dst, src, _) = &step.op else {
+                    unreachable!()
+                };
+                let input = body.get(src);
+                let out = body.slots[dst].clone();
+                let kind = if private_fields.contains(dst) { 1 } else { 2 };
+                body.bridge(pc as i128, &input, &word(kind), Some(&out));
+                body.fun.jump(blocks[&next[0]]);
+                continue;
+            }
+            if pc > 0 && folded.contains(&(pc - 1)) {
+                let Op::Read(dst, src) = &step.op else {
+                    unreachable!()
+                };
+                let value = body.get(src);
+                body.put(dst, &value);
+                body.fun.jump(blocks[&next[0]]);
+                continue;
+            }
+            if let Some((base, offset)) = adjacent_projection(program, region, &predecessors, pc) {
+                let handle = body.get(base);
+                let (op, offset) = match offset {
+                    Offset::Field(index) => (WORDS, word(index)),
+                    Offset::Index(index) => (ARRAY_WORDS, body.get(index)),
+                };
+                let out = body.fun.offset(&body.scratch, &word(0));
+                body.bridge(op, &handle, &word(0), Some(&out));
+                let address = body.fun.read(&out);
+                let pointer = body.fun.cast("inttoptr", &address, PTR);
+                let cell = body.fun.offset(&pointer, &offset);
+                match &step.op {
+                    Op::Read(dst, _) => {
+                        let value = body.fun.read(&cell);
+                        body.put(dst, &value);
+                    }
+                    Op::Write(_, src) => {
+                        let value = body.get(src);
+                        body.fun.store(&cell, &value);
+                    }
+                    _ => unreachable!(),
+                }
+                body.fun.jump(blocks[&next[0]]);
+                continue;
+            }
+            use Op::*;
+            match &step.op {
+                Local(dst, src) | ReadOnlyLocal(dst, src) if private.contains(dst) => {
+                    let value = body.get(src);
+                    body.put(dst, &value);
+                }
+                Field(dst, src, _) if private_fields.contains(dst) => {
+                    let value = body.get(src);
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &value, &word(1), Some(&out));
+                }
+                Read(dst, src) if private.contains(src) || private_fields.contains(src) => {
+                    let value = body.get(src);
+                    body.put(dst, &value);
+                }
+                Write(dst, src) if private.contains(dst) => {
+                    let value = body.get(src);
+                    body.put(dst, &value);
+                }
+                Yield => {
+                    body.suspend(pc);
+                    continue;
+                }
+                Return(src) => {
+                    let val = body.get(src);
+                    body.fun.store(&body.fun.output(4, WORD), &val);
+                    if has_layers {
+                        let own = body.fun.cmp("eq", &body.fun.arg(6), &ir::null());
+                        let leave = body.fun.block();
+                        let done = body.fun.block();
+                        body.fun.branch(&own, leave, done);
+                        body.fun.enter(leave);
+                        body.bridge(LEAVE, &word(0), &word(0), None);
+                        body.fun.jump(done);
+                        body.fun.enter(done);
+                    } else if region
+                        .steps
+                        .iter()
+                        .any(|step| matches!(&step.op, Local(dst,_) | ReadOnlyLocal(dst,_) if !private.contains(dst)))
+                    {
+                        body.bridge(LEAVE, &word(0), &word(0), None);
+                    }
+                    body.fun.ret(&int(32, 0));
+                    continue;
+                }
+                Branch(test, _, _) => {
+                    let test = body.get(test);
+                    let yes = body.fun.cmp("ne", &test, &word(0));
+                    body.fun.branch(&yes, blocks[&next[0]], blocks[&next[1]]);
+                    continue;
+                }
+                Todo => {
+                    body.fun.fail(9);
+                    continue;
+                }
+                Back(_) => {
+                    body.charge(false);
+                }
+                ChargeNext | GuardInout(..) => {
+                    if let GuardInout(slots, _) = &step.op {
+                        body.check_overlap(slots.iter().map(String::as_str));
+                    }
+                    if !matches!(step.op, GuardInout(_, false)) {
+                        fault(&mut body, &mut faults, 1);
+                        body.charge(true);
+                    }
+                }
+                Jump(_) | Mark => {}
+                Int(dst, value) => body.put(dst, &int(64, i128::from(*value as u32))),
+                Copy(dst, src) => {
+                    let value = body.get(src);
+                    body.put(dst, &value);
+                }
+                Add(dst, left, right) | Add64(dst, left, right) => {
+                    body.math(dst, NumericOp::Add, left, right)?
+                }
+                Arithmetic32(dst, op, left, right) => body.math(
+                    dst,
+                    match op {
+                        IntArithmetic::Sub => NumericOp::Sub,
+                        IntArithmetic::Mul => NumericOp::Mul,
+                        IntArithmetic::Div => NumericOp::Div,
+                        IntArithmetic::Rem => NumericOp::Rem,
+                    },
+                    left,
+                    right,
+                )?,
+                Numeric(dst, op, left, right) => body.math(dst, *op, left, right)?,
+                Less(dst, left, right) => body.math(dst, NumericOp::Lt, left, right)?,
+                Equal(dst, left, right, negate) if scalar(body.layout(left)) => {
+                    let left = body.get(left);
+                    let right = body.get(right);
+                    let result = body
+                        .fun
+                        .cmp(if *negate { "ne" } else { "eq" }, &left, &right);
+                    body.put_small(dst, result);
+                }
+                Equal(dst, left, right, _) | ProbeIndex(dst, left, right) => {
+                    let left = body.get(left);
+                    let right = body.get(right);
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &left, &right, Some(&out));
+                }
+                Builtin(dst, kind, args, charge)
+                    if matches!(
+                        kind,
+                        crate::program::Builtin::Min
+                            | crate::program::Builtin::Max
+                            | crate::program::Builtin::Clamp
+                            | crate::program::Builtin::Floor
+                            | crate::program::Builtin::SinTurns
+                            | crate::program::Builtin::CosTurns
+                    ) =>
+                {
+                    if *charge {
+                        fault(&mut body, &mut faults, 1);
+                        body.charge(false);
+                        fault(&mut body, &mut faults, 2);
+                    }
+                    use crate::program::Builtin::*;
+                    let first = body.get(&args[0]);
+                    let result = match kind {
+                        Floor => body.fun.bin("and", &first, &int(64, -(1i128 << 32))),
+                        SinTurns | CosTurns => sine(&mut body.fun, first, *kind == CosTurns),
+                        Min | Max | Clamp => {
+                            let num = body.num(&args[0])?;
+                            let second = body.get(&args[1]);
+                            let gt = body.greater(num, &first, &second);
+                            let result = if *kind == Min {
+                                body.fun.select(&gt, &second, &first)
+                            } else {
+                                body.fun.select(&gt, &first, &second)
+                            };
+                            if *kind == Clamp {
+                                let high = body.get(&args[2]);
+                                let gt = body.greater(num, &result, &high);
+                                body.fun.select(&gt, &high, &result)
+                            } else {
+                                result
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    body.put_small(dst, result);
+                }
+                Builtin(dst, kind, args, charge)
+                    if matches!(
+                        kind,
+                        crate::program::Builtin::ArrayPush
+                            | crate::program::Builtin::ArrayPop
+                            | crate::program::Builtin::ArrayClear
+                            | crate::program::Builtin::ArrayLength
+                            | crate::program::Builtin::ArrayFirst
+                            | crate::program::Builtin::ArrayContains
+                            | crate::program::Builtin::MapRemove
+                            | crate::program::Builtin::Abs
+                            | crate::program::Builtin::EntryName
+                            | crate::program::Builtin::SaveSlot
+                            | crate::program::Builtin::IssueTicket
+                            | crate::program::Builtin::WriteSave
+                            | crate::program::Builtin::Print
+                            | crate::program::Builtin::TextConcat
+                            | crate::program::Builtin::Format
+                            | crate::program::Builtin::ColorRgb
+                            | crate::program::Builtin::ColorMix
+                            | crate::program::Builtin::FillCell
+                            | crate::program::Builtin::PanelText
+                    ) =>
+                {
+                    if *charge {
+                        fault(&mut body, &mut faults, 1);
+                        body.charge(false);
+                        fault(&mut body, &mut faults, 2);
+                    }
+                    let left = body.get(&args[0]);
+                    let right = args.get(1).map_or_else(|| word(0), |arg| body.get(arg));
+                    let out = body.slots[dst].clone();
+                    if *kind == crate::program::Builtin::Format {
+                        body.bridge_args(pc as i128, &left, &right, Some(&out), &body.fun.arg(1));
+                    } else if let Some(third) = args.get(2) {
+                        let third = body.get(third);
+                        let scratch = body.scratch.clone();
+                        let cell = body.fun.offset(&scratch, &word(0));
+                        body.fun.store(&cell, &third);
+                        body.bridge_args(pc as i128, &left, &right, Some(&out), &scratch);
+                    } else {
+                        body.bridge(pc as i128, &left, &right, Some(&out));
+                    }
+                }
+                Convert(dst, src) => {
+                    let from = body.num(src)?;
+                    let to = body.num(dst)?;
+                    let val = body.get(src);
+                    let val = operand(&mut body.fun, val, from);
+                    let result = number::convert(&mut body.fun, &mut module, from, to, &val);
+                    body.put_small(dst, result);
+                }
+                Call(dst, _, args) | Next(dst, args) => {
+                    let target = match &step.op {
+                        Call(_, target, _) => target,
+                        Next(..) => region.header.lower.as_ref().unwrap(),
+                        _ => unreachable!(),
+                    };
+                    let values = program.regions[target]
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .map(|(param, _)| {
+                            if let Some(source) = args.get(param) {
+                                body.get(source)
+                            } else {
+                                let index = region
+                                    .header
+                                    .signature
+                                    .params
+                                    .iter()
+                                    .position(|(name, _)| name == param)
+                                    .unwrap();
+                                let cell = body.fun.offset(&body.fun.arg(5), &word(index));
+                                body.fun.read(&cell)
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let callee = &program.regions[target];
+                    let exclusive = callee
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .zip(&values)
+                        .filter(|((_, ty), _)| matches!(ty, Ty::Inout(_)))
+                        .map(|(_, val)| val)
+                        .collect::<Vec<_>>();
+                    for (index, left) in exclusive.iter().enumerate() {
+                        for other in &exclusive[..index] {
+                            body.bridge(OVERLAP, left, other, None);
+                        }
+                    }
+                    fault(&mut body, &mut faults, 1);
+                    body.charge(false);
+                    let async_call = sleepers.contains(target);
+                    let window = if async_call {
+                        let slots = saved_slots(callee);
+                        let storage = body.fun.words(values.len() + 1 + slots.len());
+                        let point = body.fun.offset(&storage, &word(values.len()));
+                        body.fun.store(&point, &word(0));
+                        for (index, key) in slots.keys().enumerate() {
+                            let cell = body.fun.offset(&storage, &word(values.len() + 1 + index));
+                            let value = callee
+                                .header
+                                .signature
+                                .params
+                                .iter()
+                                .position(|(name, _)| name == key)
+                                .map(|i| values[i].clone())
+                                .unwrap_or_else(|| int(64, -1));
+                            body.fun.store(&cell, &value);
+                        }
+                        storage
+                    } else {
+                        body.scratch.clone()
+                    };
+                    for (index, val) in values.iter().enumerate() {
+                        let cell = body.fun.offset(&window, &word(index));
+                        body.fun.store(&cell, val);
+                    }
+                    let result = body.slots[dst].address();
+                    let activation = if matches!(step.op, Next(..)) {
+                        body.activation.clone()
+                    } else {
+                        ir::null()
+                    };
+                    let status = body.fun.call(
+                        &format!("{prefix}{}", symbols[target]),
+                        &abi(),
+                        &[
+                            &body.fun.arg(0),
+                            &body.fun.arg(1),
+                            &body.fun.arg(2),
+                            &body.fun.arg(3),
+                            result,
+                            &window,
+                            &activation,
+                            &body.metered.clone().unwrap_or_else(|| word(0)),
+                        ],
+                    );
+                    if async_call {
+                        let asleep = body.fun.cmp("eq", &status, &int(32, 10));
+                        let save = body.fun.block();
+                        let done = body.fun.block();
+                        body.fun.branch(&asleep, save, done);
+                        body.fun.enter(save);
+                        body.suspend(pc);
+                        body.fun.enter(done);
+                    }
+                    body.propagate(status, None);
+                    pending.push(target.clone());
+                }
+                Resource(dst, _)
+                | Component(dst, ..)
+                | Spawn(dst)
+                | Snapshot(dst)
+                | OpenFrozen(dst, ..)
+                | OpenInputs(dst, _)
+                | Events(dst, _)
+                | OpenEntities(dst, _)
+                | Open(dst, _)
+                | OpenQuery(dst, _, _) => {
+                    if matches!(step.op, Spawn(_)) {
+                        body.charge(false);
+                        fault(&mut body, &mut faults, 1);
+                    }
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &word(0), &word(0), Some(&out));
+                }
+                Local(dst, src)
+                | ReadOnlyLocal(dst, src)
+                | Field(dst, src, _)
+                | Case(dst, src, _)
+                | Read(dst, src)
+                | TryRead(dst, src)
+                | Adjust { dst, src, .. }
+                | TakeLocal(dst, src)
+                | IsCase(dst, src, _)
+                | PackSum(dst, _, src)
+                | EntityComponent(dst, src, ..)
+                | ProbeComponent(dst, src, ..)
+                | RegistryLookup(dst, src, ..)
+                | AdvanceEntity(dst, src)
+                | OpenArray(dst, src, _) => {
+                    let val = body.get(src);
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &val, &word(0), Some(&out));
+                }
+                Put(place, key, src) | Insert(place, key, src) => {
+                    let target = body.get(place);
+                    let key = body.get(key);
+                    let value = body.get(src);
+                    let scratch = body.scratch.clone();
+                    let cell = body.fun.offset(&scratch, &word(0));
+                    body.fun.store(&cell, &value);
+                    body.bridge_args(pc as i128, &target, &key, None, &scratch);
+                }
+                Remove(place, key) | Erase(place, key) => {
+                    let target = body.get(place);
+                    let key = body.get(key);
+                    body.bridge(pc as i128, &target, &key, None);
+                }
+                Sort(place) | Clear(place) => {
+                    let target = body.get(place);
+                    body.bridge(pc as i128, &target, &word(0), None);
+                }
+                Index(dst, src, index) | Key(dst, src, index) => {
+                    let place = body.get(src);
+                    let index = body.get(index);
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &place, &index, Some(&out));
+                }
+                PackRecord(dst, fields) => {
+                    let temporary = body.scratch.clone();
+                    for (index, src) in fields.values().enumerate() {
+                        let value = body.get(src);
+                        let cell = body.fun.offset(&temporary, &word(index));
+                        body.fun.store(&cell, &value);
+                    }
+                    let out = body.slots[dst].clone();
+                    body.bridge_args(pc as i128, &word(0), &word(0), Some(&out), &temporary);
+                }
+                AdvanceFrozen(cursor, Some(dst), _)
+                | AdvanceInput(cursor, Some(dst), _)
+                | ProbeComponentPlace(dst, cursor, ..)
+                | ProbePlace(dst, cursor, ..)
+                | Row(dst, cursor, _)
+                | AdvanceArray(cursor, dst, _) => {
+                    let value = body.get(cursor);
+                    let key = match &step.op {
+                        Op::ProbePlace(
+                            _,
+                            _,
+                            faux_exec::ir::PlaceProjection::Index(key)
+                            | faux_exec::ir::PlaceProjection::Key(key),
+                            _,
+                        ) => body.get(key),
+                        _ => word(0),
+                    };
+                    let out = body.slots[dst].clone();
+                    let status = body.bridge_status(
+                        pc as i128,
+                        &value,
+                        &key,
+                        Some(&out),
+                        &body.activation.clone(),
+                    );
+                    let end = body.fun.cmp("eq", &status, &int(32, 8));
+                    let good = body.fun.block();
+                    body.fun.branch(&end, blocks[&next[1]], good);
+                    body.fun.enter(good);
+                    body.propagate(status, Some(body.current_site()[0].clone()));
+                }
+                AdvanceQuery(cursor, bindings, _) => {
+                    let value = body.get(cursor);
+                    let status = body.bridge_status(
+                        pc as i128,
+                        &value,
+                        &word(0),
+                        None,
+                        &body.activation.clone(),
+                    );
+                    let end = body.fun.cmp("eq", &status, &int(32, 8));
+                    let good = body.fun.block();
+                    body.fun.branch(&end, blocks[&next[1]], good);
+                    body.fun.enter(good);
+                    body.propagate(status, Some(body.current_site()[0].clone()));
+                    for (index, dst) in bindings.iter().enumerate() {
+                        if let Some(dst) = dst {
+                            let cell = body.fun.offset(&body.scratch, &word(index));
+                            let value = body.fun.read(&cell);
+                            body.put(dst, &value);
+                        }
+                    }
+                }
+                AdvanceFrozen(cursor, None, _) | AdvanceInput(cursor, None, _) => {
+                    let value = body.get(cursor);
+                    let status = body.bridge_status(
+                        pc as i128,
+                        &value,
+                        &word(0),
+                        None,
+                        &body.activation.clone(),
+                    );
+                    let end = body.fun.cmp("eq", &status, &int(32, 8));
+                    let good = body.fun.block();
+                    body.fun.branch(&end, blocks[&next[1]], good);
+                    body.fun.enter(good);
+                    body.propagate(status, Some(body.current_site()[0].clone()));
+                }
+                Detach(_, _) => body.bridge(pc as i128, &word(0), &word(0), None),
+                Destroy(entity) | DetachEntity(entity, _) => {
+                    let entity = body.get(entity);
+                    body.bridge(pc as i128, &entity, &word(0), None);
+                }
+                Attach(entity, _, src) => {
+                    let entity = body.get(entity);
+                    let value = body.get(src);
+                    body.bridge(pc as i128, &entity, &value, None);
+                }
+                Install(_, _, src) => {
+                    let value = body.get(src);
+                    body.bridge(pc as i128, &word(0), &value, None);
+                }
+                IntegerRepr(dst, src) | BorrowRead(dst, src) => {
+                    let value = body.get(src);
+                    body.put(dst, &value);
+                }
+                Write(dst, src) => {
+                    let place = body.get(dst);
+                    let val = body.get(src);
+                    body.bridge(pc as i128, &place, &val, None);
+                }
+                Emit(_, src) => {
+                    let value = body.get(src);
+                    body.bridge(pc as i128, &value, &word(0), None);
+                }
+                Start(target, args) | Schedule(target, args, _) => {
+                    if matches!(step.op, Start(..)) {
+                        body.charge(false);
+                        fault(&mut body, &mut faults, 1);
+                    }
+                    let delay = if let Schedule(_, _, delay) = &step.op {
+                        body.get(delay)
+                    } else {
+                        word(0)
+                    };
+                    let scratch = body.scratch.clone();
+                    for (index, (param, _)) in program.regions[target]
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .enumerate()
+                    {
+                        let value = body.get(&args[param]);
+                        let cell = body.fun.offset(&scratch, &word(index));
+                        body.fun.store(&cell, &value);
+                    }
+                    let metered = body.metered.clone().unwrap_or_else(|| word(0));
+                    body.bridge_args(pc as i128, &delay, &metered, None, &scratch);
+                    pending.push(target.clone());
+                }
+                _ => return Err(format!("未支持执行形：{name} {} {:?}", step.site, step.op)),
+            }
+            body.fun.jump(blocks[&next[0]]);
+        }
+        module.add(body.fun);
+    }
+    if direct {
+        let signature = Sig(STATUS, [vec![WORD], abi().1].concat());
+        let mut entry = Fun::new(&format!("{prefix}_entry"), signature);
+        entry.no_jump_tables();
+        let args = (1..=8).map(|index| entry.arg(index)).collect::<Vec<_>>();
+        let args = args.iter().collect::<Vec<_>>();
+        for (name, index) in symbols.iter().filter(|(name, _)| emitted.contains(*name)) {
+            if !roots.contains(name) && !interpreted.iter().any(|task|program.regions[task].steps.iter().any(|step|matches!(&step.op,Op::Call(_,target,_) if target == name))) && !program.regions.values().any(|region| {
+                region.steps.iter().any(|step| matches!(&step.op, Op::Start(target, _) | Op::Schedule(target, _, _) if target == name))
+            }) {
+                continue;
+            }
+            let yes = entry.block();
+            let no = entry.block();
+            let test = entry.cmp("eq", &entry.arg(0), &word(*index));
+            entry.branch(&test, yes, no);
+            entry.enter(yes);
+            let result = entry.call(&format!("{prefix}{index}"), &abi(), &args);
+            entry.ret(&result);
+            entry.enter(no);
+        }
+        entry.ret(&int(32, u32::MAX.into()));
+        module.add(entry);
+    }
+    Ok(Image {
+        ll: module.finish(),
+        symbols: symbols
+            .into_iter()
+            .filter(|(name, _)| emitted.contains(name))
+            .collect(),
+        sites: faults,
+    })
+}
+
+fn sine(fun: &mut Fun, turns: Val, cosine: bool) -> Val {
+    let turns = if cosine {
+        fun.bin("add", &turns, &int(64, 1 << 30))
+    } else {
+        turns
+    };
+    let fraction = fun.bin("and", &turns, &int(64, 0xffff_ffff));
+    let quadrant = fun.bin("lshr", &fraction, &int(64, 30));
+    let odd = fun.bin("and", &quadrant, &int(64, 1));
+    let odd = fun.cmp("ne", &odd, &int(64, 0));
+    let within = fun.bin("and", &fraction, &int(64, 0x3fff_ffff));
+    let reflected = fun.bin("sub", &int(64, 1 << 30), &within);
+    let within = fun.select(&odd, &reflected, &within);
+    let wide = ir::Ty::I(128);
+    let within = fun.cast("zext", &within, wide);
+    let angle = fun.bin("mul", &within, &int(128, 6_746_518_852));
+    let angle = fun.bin("ashr", &angle, &int(128, 30));
+    let square = fun.bin("mul", &angle, &angle);
+    let square = fun.bin("ashr", &square, &int(128, 32));
+    let mut term = angle.clone();
+    let mut sum = angle;
+    for divisor in [6, 20, 42, 72, 110] {
+        let product = fun.bin("mul", &term, &square);
+        let scaled = fun.bin("ashr", &product, &int(128, 32));
+        let negated = fun.bin("sub", &int(128, 0), &scaled);
+        term = fun.bin("sdiv", &negated, &int(128, divisor));
+        sum = fun.bin("add", &sum, &term);
+    }
+    let negative = fun.cmp("uge", &quadrant, &int(64, 2));
+    let negated = fun.bin("sub", &int(128, 0), &sum);
+    let result = fun.select(&negative, &negated, &sum);
+    fun.cast("trunc", &result, WORD)
+}
+
+struct Body<'a> {
+    fun: Fun,
+    program: &'a Program,
+    region: &'a Region,
+    slots: BTreeMap<String, Cell>,
+    scratch: Val,
+    activation: Val,
+    region_index: usize,
+    direct: bool,
+    metered: Option<Val>,
+}
+impl Body<'_> {
+    fn suspend(&mut self, pc: usize) {
+        let keys = saved_slots(self.region);
+        let params = self.region.header.signature.params.len();
+        let packet = self.fun.words(keys.len() + params + 1);
+        for (index, id) in keys.keys().enumerate() {
+            let value = self.get(id);
+            let cell = self.fun.offset(&packet, &word(index));
+            self.fun.store(&cell, &value);
+        }
+        for index in 0..params {
+            let input = self.fun.offset(&self.fun.arg(5), &word(index));
+            let value = self.fun.read(&input);
+            let dst = self.fun.offset(&packet, &word(keys.len() + index));
+            self.fun.store(&dst, &value);
+        }
+        let layer = self.fun.cmp("ne", &self.fun.arg(6), &ir::null());
+        let layer = self.fun.cast("zext", &layer, WORD);
+        let dst = self.fun.offset(&packet, &word(keys.len() + params));
+        self.fun.store(&dst, &layer);
+        let owner = self.fun.cast("ptrtoint", &self.activation, WORD);
+        let metered = self.metered.clone().unwrap_or_else(|| word(0));
+        self.bridge_args(pc as i128, &owner, &metered, None, &packet);
+        self.fun.ret(&int(32, 10));
+    }
+    fn get(&mut self, id: &str) -> Val {
+        self.fun.read(&self.slots[id])
+    }
+    fn put(&mut self, id: &str, value: &Val) {
+        self.fun.store(&self.slots[id], value)
+    }
+    fn put_small(&mut self, id: &str, value: Val) {
+        let value = widen(&mut self.fun, value);
+        self.put(id, &value);
+    }
+    fn layout(&self, id: &str) -> &Layout {
+        &self.program.config.layouts[layout_id(slot_type(self.region, id))]
+    }
+    fn num(&self, id: &str) -> Result<Num, String> {
+        numeric(self.layout(id)).ok_or_else(|| format!("未支持原生数值布局：{:?}", self.layout(id)))
+    }
+    fn greater(&mut self, num: Num, left: &Val, right: &Val) -> Val {
+        let key = |fun: &mut Fun, value: &Val| {
+            let raw = operand(fun, value.clone(), num);
+            if !matches!(num, Num::F32 | Num::F64) {
+                return raw;
+            }
+            let wide = if num == Num::F32 {
+                fun.cast("fpext", &raw, ir::Ty::F64)
+            } else {
+                raw
+            };
+            let bits = fun.bits(&wide, WORD);
+            let sign = fun.bin("ashr", &bits, &word(63));
+            let mask = fun.bin("lshr", &sign, &word(1));
+            fun.bin("xor", &bits, &mask)
+        };
+        let left = key(&mut self.fun, left);
+        let right = key(&mut self.fun, right);
+        self.fun.cmp(
+            if matches!(num, Num::Int(_, false, _)) {
+                "ugt"
+            } else {
+                "sgt"
+            },
+            &left,
+            &right,
+        )
+    }
+    fn math(&mut self, dst: &str, op: NumericOp, left: &str, right: &str) -> Result<(), String> {
+        let num = self.num(left)?;
+        let lhs = self.get(left);
+        let rhs = self.get(right);
+        if op.shift() {
+            let rhs_num = self.num(right)?;
+            let lhs = operand(&mut self.fun, lhs, num);
+            let rhs = operand(&mut self.fun, rhs, rhs_num);
+            let result = number::shift(
+                &mut self.fun,
+                num,
+                rhs_num,
+                op == NumericOp::Shl,
+                &lhs,
+                &rhs,
+            );
+            self.put_small(dst, result);
+            return Ok(());
+        }
+        let left = operand(&mut self.fun, lhs, num);
+        let right = operand(&mut self.fun, rhs, num);
+        let value = if op.comparison() && matches!(num, Num::F32 | Num::F64) {
+            let predicate = match op {
+                NumericOp::Eq => "oeq",
+                NumericOp::Ne => "une",
+                NumericOp::Lt => "olt",
+                NumericOp::Le => "ole",
+                NumericOp::Gt => "ogt",
+                NumericOp::Ge => "oge",
+                _ => unreachable!(),
+            };
+            self.fun.float_cmp(predicate, &left, &right)
+        } else if op.comparison() {
+            let signed = !matches!(num, Num::Int(_, false, _));
+            let predicate = match (op, signed) {
+                (NumericOp::Eq, _) => "eq",
+                (NumericOp::Ne, _) => "ne",
+                (NumericOp::Lt, true) => "slt",
+                (NumericOp::Le, true) => "sle",
+                (NumericOp::Gt, true) => "sgt",
+                (NumericOp::Ge, true) => "sge",
+                (NumericOp::Lt, false) => "ult",
+                (NumericOp::Le, false) => "ule",
+                (NumericOp::Gt, false) => "ugt",
+                (NumericOp::Ge, false) => "uge",
+                _ => unreachable!(),
+            };
+            self.fun.cmp(predicate, &left, &right)
+        } else {
+            let name = match op {
+                NumericOp::Add => "add",
+                NumericOp::Sub => "sub",
+                NumericOp::Mul => "mul",
+                NumericOp::Div => "div",
+                NumericOp::Rem => "rem",
+                _ => unreachable!(),
+            };
+            if num == Num::F32 {
+                let left = self.fun.cast("fpext", &left, ir::Ty::F64);
+                let right = self.fun.cast("fpext", &right, ir::Ty::F64);
+                let result = number::binary(&mut self.fun, Num::F64, name, &left, &right);
+                self.fun.cast("fptrunc", &result, ir::Ty::F32)
+            } else {
+                number::binary(&mut self.fun, num, name, &left, &right)
+            }
+        };
+        self.put_small(dst, value);
+        Ok(())
+    }
+    fn check_overlap<'a>(&mut self, slots: impl Iterator<Item = &'a str>) {
+        let values = slots.map(|slot| self.get(slot)).collect::<Vec<_>>();
+        for (index, left) in values.iter().enumerate() {
+            for right in &values[..index] {
+                self.bridge(OVERLAP, left, right, None);
+            }
+        }
+    }
+    fn charge(&mut self, force_fuel: bool) {
+        self.debit(0, 3);
+        if force_fuel || self.region.header.owner.is_some() {
+            self.debit(1, 4);
+        } else if let Some(metered) = &self.metered {
+            let active = self.fun.cmp("ne", metered, &word(0));
+            let charge = self.fun.block();
+            let done = self.fun.block();
+            self.fun.branch(&active, charge, done);
+            self.fun.enter(charge);
+            self.debit(1, 4);
+            self.fun.jump(done);
+            self.fun.enter(done);
+        }
+    }
+    fn debit(&mut self, index: usize, status: i32) {
+        let meters = self.fun.arg(1);
+        let cell = self.fun.offset(&meters, &word(index));
+        let balance = self.fun.read(&cell);
+        let empty = self.fun.cmp("eq", &balance, &word(0));
+        number::guard(&mut self.fun, &empty, status);
+        let next = self.fun.bin("sub", &balance, &word(1));
+        self.fun.store(&cell, &next);
+    }
+    fn current_site(&self) -> &[(Cell, Val)] {
+        self.fun.fault_fields()
+    }
+    fn propagate(&mut self, status: Val, site: Option<(Cell, Val)>) {
+        let good = self.fun.block();
+        let fail = self.fun.block();
+        let ok = self.fun.cmp("eq", &status, &int(32, 0));
+        self.fun.branch(&ok, good, fail);
+        self.fun.enter(fail);
+        if let Some((cell, value)) = site {
+            self.fun.store(&cell, &value);
+        }
+        self.fun.ret(&status);
+        self.fun.enter(good);
+    }
+    fn bridge(&mut self, pc: i128, left: &Val, right: &Val, out: Option<&Cell>) {
+        self.bridge_args(pc, left, right, out, &self.activation.clone());
+    }
+    fn bridge_args(&mut self, pc: i128, left: &Val, right: &Val, out: Option<&Cell>, extra: &Val) {
+        let site = self.current_site()[0].clone();
+        let status = self.bridge_status(pc, left, right, out, extra);
+        self.propagate(status, Some(site));
+    }
+    fn bridge_status(
+        &mut self,
+        pc: i128,
+        left: &Val,
+        right: &Val,
+        out: Option<&Cell>,
+        extra: &Val,
+    ) -> Val {
+        let out = out.map_or(&self.scratch, Cell::address);
+        let context = self.fun.arg(0);
+        let region = word(self.region_index);
+        let pc = int(64, pc);
+        let args = [&context, &region, &pc, left, right, out, extra];
+        if self.direct {
+            self.fun.call("n6_world", &bridge_abi(), &args)
+        } else {
+            self.fun.indirect(&self.fun.arg(3), &bridge_abi(), &args)
+        }
+    }
+}

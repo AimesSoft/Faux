@@ -194,8 +194,9 @@ fn compare_vm() {
                 slots: 3,
                 code: vec![instr, Instr::Ret(2)],
                 origin: vec![],
+                sites: vec![],
             });
-            let mut vm = Machine::new(Rc::new(program));
+            let mut vm = Machine::new(Rc::new(program), &[]);
             let values = data(from);
             for left in &values {
                 for right in values

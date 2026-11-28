@@ -131,6 +131,53 @@ pub fn binary(fun: &mut Fun, num: Num, op: &str, left: &Val, right: &Val) -> Val
     }
     fit(fun, result, bits, signed, mode, !signed && op == "mul")
 }
+pub fn shift(
+    fun: &mut Fun,
+    num: Num,
+    rhs_num: Num,
+    leftward: bool,
+    left: &Val,
+    right: &Val,
+) -> Val {
+    let Num::Int(bits, signed, mode) = num else {
+        unreachable!("移位左侧不是整数")
+    };
+    let Num::Int(_, rhs_signed, _) = rhs_num else {
+        unreachable!("移位右侧不是整数")
+    };
+    let lhs = extend(fun, left, signed);
+    let rhs = extend(fun, right, rhs_signed);
+    let zero = int(128, 0);
+    let last = int(128, 127);
+    let above = fun.cmp("sgt", &rhs, &last);
+    let below = fun.cmp("slt", &rhs, &zero);
+    if !leftward {
+        let nonnegative = fun.select(&below, &zero, &rhs);
+        let count = fun.select(&above, &last, &nonnegative);
+        let shifted = fun.bin("ashr", &lhs, &count);
+        return fun.cast("trunc", &shifted, I(bits));
+    }
+    let count = fun.bin("and", &rhs, &last);
+    let shifted = fun.bin("shl", &lhs, &count);
+    if mode == Mode::Wrap {
+        return fun.cast("trunc", &shifted, I(bits));
+    }
+    let restored = fun.bin("ashr", &shifted, &count);
+    let lost = fun.cmp("ne", &restored, &lhs);
+    let out_of_range = fun.bin("or", &above, &below);
+    let bad = fun.bin("or", &out_of_range, &lost);
+    let exact = if mode == Mode::Check {
+        guard(fun, &bad, 1);
+        shifted
+    } else {
+        fun.select(
+            &bad,
+            &int(128, (1i128 << (bits - u16::from(signed))) - 1),
+            &shifted,
+        )
+    };
+    fit(fun, exact, bits, signed, mode, false)
+}
 pub fn convert(fun: &mut Fun, module: &mut Module, from: Num, to: Num, value: &Val) -> Val {
     assert_eq!(value.ty, from.ty(), "转换源类型不符");
     if from == to {
