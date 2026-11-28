@@ -101,7 +101,7 @@ fn first_failure() {
             failure.segment,
             failure.site.to_string()
         ),
-        (Fault::Abandoned, 1, 0, "args.default:1".into())
+        (Fault::Abandoned, 0, 0, "args.default:1".into())
     );
 }
 
@@ -143,4 +143,28 @@ fn changed_move() {
         .is_err()
     );
     assert_eq!(code.run_fast().trace, source.run().unwrap().0);
+}
+
+#[test]
+fn fused_map_fault_order() {
+    let text = include_str!("../loads/map.exec");
+    for (source, kind, node) in [
+        (
+            text.replace("[\"a\", \"i\", 13]", "[\"a\", \"i\", 2147483647]"),
+            Fault::Overflow,
+            "tick.21",
+        ),
+        (
+            text.replace("\"budget\": 100000", "\"budget\": 140"),
+            Fault::Abandoned,
+            "tick.29",
+        ),
+    ] {
+        let code = compile_text(&source).unwrap();
+        let fast = code.batch::<true>(1).unwrap_err();
+        let safe = code.batch::<false>(1).unwrap_err();
+        assert_eq!(fast, safe);
+        assert_eq!(fast.kind, kind);
+        assert_eq!(fast.site.node, node);
+    }
 }

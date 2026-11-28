@@ -1,58 +1,82 @@
 use super::*;
 
 #[derive(Clone, Copy)]
+struct Divisor {
+    multiplier: i64,
+    shift: u32,
+    divisor: i32,
+}
+impl Divisor {
+    fn new(divisor: i32) -> Self {
+        assert!(divisor > 0, "取余的立即数须为正数");
+        let shift = 32 + (divisor as u32).ilog2();
+        Self {
+            multiplier: (1u64 << shift).div_ceil(divisor as u64) as i64,
+            shift,
+            divisor,
+        }
+    }
+
+    #[inline(always)]
+    fn remainder(self, value: i32) -> i32 {
+        let signed = i64::from(value);
+        let bias = ((1i64 << self.shift) - 1) & (signed >> 63);
+        let quotient = ((signed * self.multiplier + bias) >> self.shift) as i32;
+        value.wrapping_sub(quotient.wrapping_mul(self.divisor))
+    }
+}
+
+#[derive(Clone, Copy)]
 enum WordOp {
-    Leaf(Reg, Reg, usize, i32, i32, i32),
+    Leaf(Reg, Reg, usize, i32, i32, Divisor),
+    LeafPair(Reg, Reg, usize),
+    LayerLeaf(Reg, Reg, usize),
     MulAdd(Reg, Reg, i32, Reg),
-    MulRem(Reg, Reg, i32, i32),
+    MulRem(Reg, Reg, i32, Divisor),
     MapGet(Reg, Reg, Reg),
+    MapFold(Reg, Reg, Reg, Reg, i32, Divisor, i32, Reg),
+    MapFill(Reg, Reg, Reg, i32, Reg, Reg, Reg),
     MapPut(Reg, Reg, Reg),
     Exit,
     Int(Reg, i32),
     Add(Reg, Reg, Reg),
     Less(Reg, Reg, Reg, usize, usize),
     Step(Reg, Reg, Reg, usize),
-    Mix(Reg, Reg, i32, Reg, i32),
-    MixConst(Reg, Reg, i32, Reg, i32, i32),
+    Mix(Reg, Reg, i32, Reg, Divisor),
+    MixQuarter(Reg, Reg, i32, Reg, Divisor, Reg, Option<Reg>),
+    MixConst(Reg, Reg, i32, Reg, i32, Divisor),
     Field(Reg, Reg, usize),
     Index(Reg, Reg, Reg),
     Read(Reg, Reg),
     Write(Reg, Reg),
     FieldRead(Reg, Reg, usize, Reg),
     IndexRead(Reg, Reg, Reg, Reg),
+    ArrayInit(Reg, Reg, Reg, Reg, Reg, Option<Reg>),
     ArrayUpdate {
         fold: Option<Reg>,
         root: Reg,
         key: Reg,
-        dst: Reg,
-        tmp: Reg,
-        acc: Reg,
+        save: [Option<Reg>; 3],
         rhs: Reg,
         mul: i32,
-        div: i32,
+        div: Divisor,
     },
     FieldUpdate {
         root: Reg,
-        dst: Reg,
-        tmp: Reg,
-        acc: Reg,
-        rhs: Reg,
+        save: [Option<Reg>; 4],
         left: usize,
         right: usize,
-        div: i32,
+        div: Divisor,
     },
     FieldAdd {
         root: Reg,
-        dst: Reg,
-        tmp: Reg,
-        val: Reg,
-        acc: Reg,
-        rhs: Reg,
+        save: [Option<Reg>; 4],
+        rhs: Option<Reg>,
         left: usize,
         right: usize,
-        div: i32,
+        div: Divisor,
     },
-    AddRem(Reg, Reg, Reg, i32),
+    AddRem(Reg, Reg, Reg, Divisor),
     Fixed(Fixed, Reg, Reg, Reg),
     QuarterAdd(Reg, Reg, Reg),
     Enter(Reg, usize, Reg, bool),
@@ -66,12 +90,76 @@ struct Link {
     dst: Reg,
     metered: bool,
 }
+type LoopStep = (Reg, Reg, Reg, Reg, Reg, Reg, usize);
+
+fn loop_step(ops: &[WordOp], body: usize, width: usize) -> Option<LoopStep> {
+    let WordOp::Step(out, left, right, target) = ops[body + width] else {
+        return None;
+    };
+    let WordOp::Less(test, index, limit, yes, no) = ops[target] else {
+        return None;
+    };
+    (yes == body).then_some((out, left, right, test, index, limit, no))
+}
+struct LeafPlan {
+    layers: Vec<usize>,
+    core: usize,
+    mul: i32,
+    add: i32,
+    div: Divisor,
+}
 pub(super) struct Engine {
+    pub(super) field_reads: Vec<Vec<Option<(Reg, FieldWord)>>>,
+    pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
+    pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
+    pub(super) pairs: Vec<Vec<Option<Rc<[String; 2]>>>>,
+    pub(super) wide_pairs: Vec<Vec<Option<Rc<[String; 2]>>>>,
+    pub(super) pair_shifts: Vec<Vec<u8>>,
+    pub(super) constant_reads: Vec<Vec<Option<(Reg, Slot)>>>,
+    pub(super) frame_locals: Vec<Vec<bool>>,
+    pub(super) numbers: Vec<Vec<Option<faux_exec::number::Number>>>,
+    pub(super) symbols: Vec<Vec<u32>>,
     pub(super) columns: Vec<Vec<Option<Column>>>,
+    pub(super) spawns: Vec<Vec<Option<SpawnRecord>>>,
     ops: Vec<Vec<WordOp>>,
     words: Vec<u64>,
     links: Vec<Link>,
     offsets: Vec<Option<usize>>,
+    leaves: Vec<Option<LeafPlan>>,
+}
+#[derive(Clone, Copy)]
+pub(super) enum FieldWord { Cell, Signed, Unsigned, Bool, Signed32 }
+#[derive(Clone, Copy)]
+pub(super) struct EntityLoop {
+    pub writes: [Option<Reg>; 5],
+    pub none: usize,
+    pub some: usize,
+    pub inverted: bool,
+}
+#[derive(Clone)]
+pub(super) struct Memo {
+    pub key: [u64; 4],
+    pub budget: u64,
+    pub value: Slot,
+}
+pub(super) fn memo_key(regs: &[Slot], args: &[(Reg, Reg)]) -> Option<([u64; 4], usize)> {
+    let mut key = [0; 4];
+    let mut hash = 0u64;
+    for &(arg, src) in args {
+        let words = match &regs[src] {
+            Slot::Cell(word) | Slot::Pair(word, _) => [*word, 0],
+            Slot::WidePair(words, _) => [words[0] as u64, words[1] as u64],
+            _ => return None,
+        };
+        key[arg*2..arg*2+2].copy_from_slice(&words);
+        for word in words { hash = hash.rotate_left(21) ^ word.wrapping_mul(0x9e3779b97f4a7c15); }
+    }
+    Some((key, ((hash ^ (hash >> 32)) >> 54) as usize))
+}
+pub(super) struct SpawnRecord {
+    pub key: u32,
+    pub inputs: Vec<(u32, Reg)>,
+    pub value: faux_runtime::Value,
 }
 pub(super) struct Column {
     pub key: String,
@@ -93,8 +181,10 @@ fn unused(func: &Function, entry: usize, reg: Reg) -> bool {
         seen[pc] = true;
         let op = &func.ops[pc];
         match op {
-            Open(dst, _) if *dst == reg => continue,
-            Field(dst, src, _) if *dst == reg && *src != reg => continue,
+            Open(dst, _) | Int(dst, _) | Resource(dst, _) if *dst == reg => continue,
+            Field(dst, src, _) | Case(dst, src, _) | Read(dst, src) if *dst == reg && *src != reg => continue,
+            Record(dst, inputs) if *dst == reg && inputs.iter().all(|(_, src)| *src != reg) => continue,
+            Index(dst, src, key) if *dst == reg && *src != reg && *key != reg => continue,
             Row(dst, cur, end) if *dst == reg && *cur != reg => {
                 work.push(*end);
                 continue;
@@ -102,12 +192,35 @@ fn unused(func: &Function, entry: usize, reg: Reg) -> bool {
             _ if uses(op, reg) => return false,
             Jump(target) | Back(target) | Yield(target) => work.push(*target),
             Branch(_, yes, no) => work.extend([*yes, *no]),
-            Return(_) => {}
-            Row(_, _, end) => work.extend([pc + 1, *end]),
+            Return(_) | Todo => {}
+            Row(_, _, end)
+            | ProbePlace(_, _, _, end)
+            | EntityComponent(_, _, _, _, Some(end))
+            | AdvanceQuery(_, _, end)
+            | AdvanceFrozen(_, _, end)
+            | AdvanceInput(_, _, end)
+            | AdvanceArray(_, _, end) => work.extend([pc + 1, *end]),
             _ => work.push(pc + 1),
         }
     }
     true
+}
+fn spawn_record(code: &Code, world: &World, func: &Function, pc: usize) -> Option<SpawnRecord> {
+    let [Ins::Record(dst, fields), Ins::Spawn(key, source), _, ..] = &func.ops[pc..] else {
+        return None;
+    };
+    if dst != source
+        || func.ops.iter().any(|op| op.branches_to(pc + 1))
+        || !fields.iter().all(|(_, reg)| matches!(&func.types[*reg], Ty::Value(ty)
+            if matches!(ty.as_str(), "i32" | "bool")
+                && matches!(code.cfg.layouts[ty], Layout::I32 | Layout::Bool)))
+        || !unused(func, pc + 2, *dst)
+    {
+        return None;
+    }
+    let inputs: Vec<_> = fields.iter().map(|(key, reg)| (world.id(key), *reg)).collect();
+    let value = faux_runtime::Value::Record(inputs.iter().map(|(key, _)| (*key, faux_runtime::Value::Word(0))).collect());
+    Some(SpawnRecord { key: world.id(key), inputs, value })
 }
 fn column(func: &Function, pc: usize) -> Option<Column> {
     use Ins::*;
@@ -171,7 +284,21 @@ fn column(func: &Function, pc: usize) -> Option<Column> {
 fn select(func: &Function, pc: usize) -> WordOp {
     use Ins::*;
     use WordOp as W;
+    let live = |exit, reg| (!unused(func, exit, reg)).then_some(reg);
     match &func.ops[pc..] {
+        [
+            Index(place, root, key),
+            Add(value, left, right),
+            Write(dst, src),
+            ..,
+        ] if place == dst
+            && value == src
+            && func.direct[pc].is_some()
+            && value != key
+            && (left == key || right == key) =>
+        {
+            W::ArrayInit(*root, *key, *value, *left, *right, live(pc + 3, *place))
+        }
         [
             Index(dst, root, key),
             Index(tmp, parent, index),
@@ -192,36 +319,36 @@ fn select(func: &Function, pc: usize) -> WordOp {
             && func.direct[pc].is_some()
             && func.direct[pc + 1].is_some() =>
         {
+            let fold = match &func.ops[pc + 7..] {
+                [
+                    Index(ptr, other, index),
+                    Read(val, src),
+                    Add(total, old, add),
+                    ..,
+                ] if ptr == tmp
+                    && other == root
+                    && index == key
+                    && src == tmp
+                    && val == acc
+                    && old == total
+                    && add == acc
+                    && key != acc
+                    && total != acc
+                    && func.direct[pc + 7].is_some() =>
+                {
+                    Some(*total)
+                }
+                _ => None,
+            };
+            let exit = pc + if fold.is_some() { 10 } else { 7 };
             W::ArrayUpdate {
-                fold: match &func.ops[pc + 7..] {
-                    [
-                        Index(ptr, other, index),
-                        Read(val, src),
-                        Add(total, old, add),
-                        ..,
-                    ] if ptr == tmp
-                        && other == root
-                        && index == key
-                        && src == tmp
-                        && val == acc
-                        && old == total
-                        && add == acc
-                        && key != acc
-                        && total != acc
-                        && func.direct[pc + 7].is_some() =>
-                    {
-                        Some(*total)
-                    }
-                    _ => None,
-                },
+                fold,
                 root: *root,
                 key: *key,
-                dst: *dst,
-                tmp: *tmp,
-                acc: *acc,
+                save: [*dst, *tmp, *acc].map(|reg| live(exit, reg)),
                 rhs: *rhs,
                 mul: *mul,
-                div: *div,
+                div: Divisor::new(*div),
             }
         }
         [
@@ -251,13 +378,10 @@ fn select(func: &Function, pc: usize) -> WordOp {
         {
             W::FieldUpdate {
                 root: *root,
-                dst: *dst,
-                tmp: *tmp,
-                acc: *acc,
-                rhs: *rhs,
+                save: [*dst, *tmp, *acc, *rhs].map(|reg| live(pc + 8, reg)),
                 left: func.direct[pc].unwrap(),
                 right: func.direct[pc + 3].unwrap(),
-                div: *div,
+                div: Divisor::new(*div),
             }
         }
         [
@@ -281,14 +405,11 @@ fn select(func: &Function, pc: usize) -> WordOp {
         {
             W::FieldAdd {
                 root: *root,
-                dst: *dst,
-                tmp: *tmp,
-                val: *val,
-                acc: *acc,
-                rhs: *rhs,
+                save: [*dst, *tmp, *val, *acc].map(|reg| live(pc + 6, reg)),
+                rhs: (*rhs != *val).then_some(*rhs),
                 left: func.direct[pc].unwrap(),
                 right: func.direct[pc + 1].unwrap(),
-                div: *div,
+                div: Divisor::new(*div),
             }
         }
         [Less(dst, lhs, rhs), Branch(test, yes, no), ..] if test == dst => {
@@ -308,7 +429,36 @@ fn select(func: &Function, pc: usize) -> WordOp {
             && last == dst
             && rem == dst =>
         {
-            W::MixConst(*dst, *src, *mul, *tmp, *num, *div)
+            W::MixConst(*dst, *src, *mul, *tmp, *num, Divisor::new(*div))
+        }
+        [
+            MulImm(dst, src, mul),
+            Add(out, left, right),
+            RemImm(last, rem, div),
+            Fixed(crate::code::Fixed::FromInt, tmp, converted, _),
+            Fixed(crate::code::Fixed::Quarter, portion, base, _),
+            Fixed(crate::code::Fixed::Add, sum, old, delta),
+            ..,
+        ] if dst == out
+            && dst == left
+            && last == dst
+            && rem == dst
+            && converted == dst
+            && tmp == portion
+            && tmp == base
+            && tmp == delta
+            && old == sum
+            && tmp != sum =>
+        {
+            W::MixQuarter(
+                *dst,
+                *src,
+                *mul,
+                *right,
+                Divisor::new(*div),
+                *sum,
+                live(pc + 6, *tmp),
+            )
         }
         [
             MulImm(dst, src, mul),
@@ -316,10 +466,10 @@ fn select(func: &Function, pc: usize) -> WordOp {
             RemImm(last, rem, div),
             ..,
         ] if dst == out && dst == left && last == dst && rem == dst => {
-            W::Mix(*dst, *src, *mul, *right, *div)
+            W::Mix(*dst, *src, *mul, *right, Divisor::new(*div))
         }
         [Add(dst, lhs, rhs), RemImm(out, src, div), ..] if dst == out && src == dst => {
-            W::AddRem(*dst, *lhs, *rhs, *div)
+            W::AddRem(*dst, *lhs, *rhs, Divisor::new(*div))
         }
         [Field(dst, root, _), Read(out, src), ..] if src == dst && func.direct[pc].is_some() => {
             W::FieldRead(*dst, *root, func.direct[pc].unwrap(), *out)
@@ -337,7 +487,7 @@ fn select(func: &Function, pc: usize) -> WordOp {
             W::MulAdd(*dst, *src, *mul, *right)
         }
         [MulImm(dst, src, mul), RemImm(out, left, div), ..] if dst == out && dst == left => {
-            W::MulRem(*dst, *src, *mul, *div)
+            W::MulRem(*dst, *src, *mul, Divisor::new(*div))
         }
         [Int(dst, num), ..] => W::Int(*dst, *num),
         [Add(dst, lhs, rhs), ..] => W::Add(*dst, *lhs, *rhs),
@@ -354,17 +504,68 @@ fn select(func: &Function, pc: usize) -> WordOp {
     }
 }
 impl Engine {
-    pub(super) fn new(code: &Code) -> Self {
+    pub(super) fn new(code: &Code, world: &World) -> Self {
+        let mut mutable = std::collections::BTreeSet::new();
+        for func in &code.funcs {
+            for (pc, op) in func.ops.iter().enumerate() {
+                if let Ins::Resource(place, key) = op
+                    && !(matches!(func.ops.get(pc + 1), Some(Ins::Read(_, src)) if src == place)
+                        && !func.ops.iter().any(|op| op.branches_to(pc + 1))
+                        && unused(func, pc + 2, *place))
+                {
+                    mutable.insert(key);
+                }
+            }
+        }
+        let constant_reads = code.funcs.iter().map(|func| func.ops.iter().enumerate().map(|(pc, op)| {
+            let Ins::Resource(_, key) = op else { return None };
+            if mutable.contains(key) { return None; }
+            let Ins::Read(dst, _) = func.ops[pc + 1] else { unreachable!() };
+            let value = &code.cfg.resources[key].1;
+            let slot = match &func.types[dst] {
+                Ty::Value(id) if matches!(code.cfg.layouts.get(id), Some(Layout::Sum(arms)) if arms.get("some").is_some_and(|ty| matches!(code.cfg.layouts[ty],Layout::Entity))) && value.get("none").and_then(Value::as_object).is_some_and(|unit| unit.is_empty()) => Slot::MaybeEntity(None),
+                _ => Slot::data(value.clone(), &func.types[dst]),
+            };
+            Some((dst, slot))
+        }).collect()).collect();
         let mut ops:Vec<Vec<_>>=code.funcs.iter().map(|func|{
+            let int=|reg:Reg|matches!(&func.types[reg],Ty::Value(id) if id=="i32");
             let direct=|reg:Reg|func.ops.iter().enumerate().any(|(pc,op)|matches!(op,Ins::Field(dst,..)|Ins::Index(dst,..) if *dst==reg && func.direct[pc].is_some()));
             (0..func.ops.len()).map(|pc|match func.ops[pc] {
-                Ins::Key(ptr,root,key) if matches!(func.ops.get(pc+1),Some(Ins::Read(out,src)) if *src==ptr && matches!(&func.types[*out],Ty::Value(id) if id=="i32")) && func.ops.iter().enumerate().all(|(at,op)|at==pc||at==pc+1||!uses(op,ptr)) && !func.ops.iter().any(|op|matches!(op,Ins::Branch(_,yes,no) if *yes==pc+1||*no==pc+1)||matches!(op,Ins::Row(_,_,target)|Ins::Back(target)|Ins::Jump(target)|Ins::Yield(target) if *target==pc+1))=>{let Ins::Read(out,_)=func.ops[pc+1]else{unreachable!()};WordOp::MapGet(out,root,key)},
-                Ins::Put(root,key,src) if matches!(&func.types[src],Ty::Value(id) if id=="i32")=>WordOp::MapPut(root,key,src),
+                Ins::Key(ptr,root,key) if int(key) && matches!(func.ops.get(pc+1),Some(Ins::Read(out,src)) if *src==ptr && int(*out)) && func.ops.iter().enumerate().all(|(at,op)|at==pc||at==pc+1||!uses(op,ptr)) && !func.ops.iter().any(|op|op.branches_to(pc+1))=>{let Ins::Read(out,_)=func.ops[pc+1]else{unreachable!()};WordOp::MapGet(out,root,key)},
+                Ins::Put(root,key,src) if int(key) && int(src)=>WordOp::MapPut(root,key,src),
                 Ins::Read(dst,src) if direct(src)=>WordOp::Read(dst,src),
                 Ins::Write(dst,src) if direct(dst)=>WordOp::Write(dst,src),
                 _=>select(func,pc),
             }).collect()
         }).collect();
+        for (func, selected) in code.funcs.iter().zip(&mut ops) {
+            for pc in 0..selected.len().saturating_sub(4) {
+                let [WordOp::MulAdd(key, source, scale, shift), _, WordOp::Add(value, start, offset), WordOp::MapPut(root, lookup, item), WordOp::Step(..), ..] = selected[pc..] else { continue };
+                let Some((out, left, stride, test, index, limit, _)) = loop_step(selected, pc, 4) else { continue };
+                let written = [key, value, index, test];
+                if source == index && offset == index && out == index && left == index
+                    && lookup == key && item == value && index != key && index != value && key != value
+                    && [start, shift, stride, limit].iter().all(|reg| !written.contains(reg))
+                    && !(pc + 1..=pc + 5).any(|target| func.ops.iter().any(|op| op.branches_to(target)))
+                {
+                    selected[pc] = WordOp::MapFill(key, value, index, scale, shift, start, root);
+                }
+            }
+            for pc in 0..selected.len().saturating_sub(7) {
+                let [WordOp::MulRem(temp, src, mult, div), _, WordOp::MulAdd(key, from, scale, shift), _, WordOp::MapGet(value, root, lookup), _, WordOp::Add(total, sum, item), WordOp::Step(..), ..] = selected[pc..] else { continue };
+                let Some((out, left, right, test, index, limit, _)) = loop_step(selected, pc, 7) else { continue };
+                if [from, key, value, lookup, item].into_iter().all(|reg| reg == temp)
+                    && out == index && left == index && src == index && sum == total
+                    && index != total
+                    && [index, total, test, shift, right, limit].iter().all(|&reg| reg != temp)
+                    && [shift, right, limit].iter().all(|reg| ![index, total, test].contains(reg))
+                    && !(pc + 1..=pc + 8).any(|target| func.ops.iter().any(|op| op.branches_to(target)))
+                {
+                    selected[pc] = WordOp::MapFold(temp, index, root, total, mult, div, scale, shift);
+                }
+            }
+        }
         let mut pure = vec![false; ops.len()];
         loop {
             let mut changed = false;
@@ -403,6 +604,77 @@ impl Engine {
                 break;
             }
         }
+        let leaves: Vec<_> = (0..ops.len())
+            .map(|entry| {
+                let mut core = entry;
+                let mut layers = Vec::new();
+                while pure[core] {
+                    let func = &code.funcs[core];
+                    match func.ops.as_slice() {
+                        [
+                            Ins::Enter {
+                                dst: 0,
+                                target,
+                                args,
+                                layer: true,
+                            },
+                            Ins::Return(0),
+                        ] if func.types.len() == 1 && args.as_slice() == [(0, 0)] => {
+                            layers.push(core);
+                            core = *target;
+                        }
+                        [_, _, _, _, Ins::Return(ret)] => {
+                            if let WordOp::MixConst(result, 0, mul, _, add, div) = ops[core][0]
+                                && result == *ret
+                            {
+                                return Some(LeafPlan {
+                                    layers,
+                                    core,
+                                    mul,
+                                    add,
+                                    div,
+                                });
+                            }
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                None
+            })
+            .collect();
+        let pairs: Vec<_> = code
+            .funcs
+            .iter()
+            .map(|func| match func.ops.as_slice() {
+                [
+                    Ins::Enter {
+                        dst: 0,
+                        target: left,
+                        args: first,
+                        layer: false,
+                    },
+                    Ins::Enter {
+                        dst: 0,
+                        target: right,
+                        args: second,
+                        layer: false,
+                    },
+                    Ins::Return(0),
+                ] if func.types.len() == 1
+                    && func.params == 1
+                    && left == right
+                    && first.as_slice() == [(0, 0)]
+                    && second.as_slice() == [(0, 0)]
+                    && leaves[*left]
+                        .as_ref()
+                        .is_some_and(|plan| plan.layers.is_empty()) =>
+                {
+                    Some(*left)
+                }
+                _ => None,
+            })
+            .collect();
         for (index, func) in code.funcs.iter().enumerate() {
             for (pc, op) in func.ops.iter().enumerate() {
                 match op {
@@ -412,23 +684,84 @@ impl Engine {
                         args,
                         layer,
                     } if pure[*target] && matches!(args.as_slice(), [(0, _)]) => {
-                        let callee = &code.funcs[*target];
-                        ops[index][pc] = match (ops[*target][0], callee.ops.as_slice()) {
-                            (
-                                WordOp::MixConst(result, 0, mul, _, add, div),
-                                [_, _, _, _, Ins::Return(ret)],
-                            ) if !layer && result == *ret => {
-                                WordOp::Leaf(*dst, args[0].1, *target, mul, add, div)
+                        ops[index][pc] = match (&leaves[*target], layer) {
+                            (None, false) if pairs[*target].is_some() => {
+                                WordOp::LeafPair(*dst, args[0].1, *target)
                             }
+                            (Some(plan), false) if plan.layers.is_empty() => WordOp::Leaf(
+                                *dst, args[0].1, plan.core, plan.mul, plan.add, plan.div,
+                            ),
+                            (Some(_), false) => WordOp::LayerLeaf(*dst, args[0].1, *target),
                             _ => WordOp::Enter(*dst, *target, args[0].1, *layer),
-                        }
+                        };
                     }
                     Ins::Return(src) if pure[index] => ops[index][pc] = WordOp::Return(*src),
                     _ => {}
                 }
             }
         }
-        Self {
+        let mut engine = Self {
+            field_reads: vec![],
+            entity_loops: vec![],
+            memo: vec![],
+            constant_reads,
+            wide_pairs: code.funcs.iter().map(|func| func.types.iter().map(|ty| {
+                use faux_exec::number::Number;
+                let Ty::Value(id) = ty else { return None };
+                let Some(Layout::Record(fields)) = code.cfg.layouts.get(id) else { return None };
+                if fields.len() != 2 || !fields.values().all(|id| matches!(code.cfg.layouts[id], Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, bits: 64, .. }))) { return None; }
+                let mut keys = fields.keys();
+                Some(Rc::new([keys.next().unwrap().clone(), keys.next().unwrap().clone()]))
+            }).collect()).collect(),
+            pairs: code.funcs.iter().map(|func| func.types.iter().map(|ty| {
+                let Ty::Value(id) = ty else { return None };
+                let Some(Layout::Record(fields)) = code.cfg.layouts.get(id) else { return None };
+                if fields.len() != 2 || !fields.values().all(|ty| matches!(code.cfg.layouts[ty], Layout::I32 | Layout::Number(faux_exec::number::Number::Integer { signed: true, bits: 8 | 16 | 32, .. }))) { return None; }
+                let mut keys = fields.keys();
+                Some(Rc::new([keys.next().unwrap().clone(), keys.next().unwrap().clone()]))
+            }).collect()).collect(),
+            pair_shifts: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                if let Ins::Record(_, fields) = op && fields.len() == 2 {
+                    return if fields[0].0 > fields[1].0 { 32 } else { 0 };
+                }
+                if let Ins::Field(_, parent, key) = op
+                    && let Ty::Inout(id) | Ty::ReadOnly(id) = &func.types[*parent]
+                    && let Some(Layout::Record(fields)) = code.cfg.layouts.get(id)
+                    && fields.keys().nth(1) == Some(key) { 32 } else { 0 }
+            }).collect()).collect(),
+            frame_locals: code.funcs.iter().map(|func| {
+                (0..func.types.len()).map(|reg| {
+                    reg >= func.params && func.ops.iter().any(|op| matches!(op, Ins::Local(dst, _) | Ins::ReadOnlyLocal(dst, _) if *dst == reg))
+                        && func.ops.iter().enumerate().all(|(pc, op)| !uses(op, reg) || match op {
+                            Ins::Local(dst, _) | Ins::ReadOnlyLocal(dst, _) => *dst == reg && func.direct[pc].is_none(),
+                            Ins::Field(dst, parent, _) | Ins::Case(dst, parent, _) if *parent == reg && *dst != reg =>
+                                matches!(func.ops.get(pc + 1), Some(Ins::Read(_, src)) if src == dst)
+                                && !func.ops.iter().any(|op| op.branches_to(pc + 1))
+                                && unused(func, pc + 2, *dst),
+                            Ins::Read(_, src) | Ins::TakeLocal(_, src) => *src == reg,
+                            Ins::Builtin(_, builtin, args, _) if args.first() == Some(&reg) => {
+                                use faux_exec::ir::Builtin::*;
+                                matches!(builtin, ArrayLength | ArrayFirst | ArrayContains | ArrayPush | ArrayPop | ArrayClear)
+                            }
+                            Ins::Write(dst, _) => *dst == reg,
+                            _ => false,
+                        })
+                }).collect()
+            }).collect(),
+            numbers: code.funcs.iter().map(|func| func.types.iter().map(|ty| match ty {
+                Ty::Value(id) => code.cfg.layouts.get(id).and_then(faux_exec::number::Number::of),
+                _ => None,
+            }).collect()).collect(),
+            symbols: code.funcs.iter().map(|func| func.ops.iter().map(|op| match op {
+                Ins::Field(_, _, key) | Ins::Case(_, _, key) | Ins::Resource(_, key)
+                | Ins::EntityComponent(_, _, key, _, _) | Ins::ProbeComponent(_, _, key)
+                | Ins::ProbePlace(_, _, Project::Field(key) | Project::Case(key), _) => world.id(key),
+                Ins::Read(dst, _) => match &func.types[*dst] { Ty::Value(key) => world.id(key), _ => unreachable!() },
+                _ => 0,
+            }).collect()).collect(),
+            spawns: code.funcs.iter().map(|func| {
+                (0..func.ops.len()).map(|pc| spawn_record(code, world, func, pc)).collect()
+            }).collect(),
             columns: code
                 .funcs
                 .iter()
@@ -438,7 +771,46 @@ impl Engine {
             words: vec![],
             links: vec![],
             offsets: vec![],
-        }
+            leaves,
+        };
+        engine.field_reads = code.funcs.iter().enumerate().map(|(index,func)| (0..func.ops.len()).map(|pc| {
+            use faux_exec::number::Number;
+            let [Ins::Field(place,parent,_),Ins::Read(dst,src),..] = &func.ops[pc..] else {return None};
+            if src != place || engine.frame_locals[index][*parent] || func.direct[pc].is_some() || !unused(func,pc+2,*place) {return None;}
+            let Ty::Value(id) = &func.types[*dst] else {return None};
+            let kind = match &code.cfg.layouts[id] {
+                Layout::I32 if id=="i32" => FieldWord::Cell,
+                Layout::Bool if id=="bool" => FieldWord::Cell,
+                Layout::I32 => FieldWord::Signed32,
+                Layout::Bool => FieldWord::Bool,
+                Layout::I64 | Layout::Number(Number::Integer{signed:true,..}|Number::Fix) => FieldWord::Signed,
+                Layout::Number(_) | Layout::Entity | Layout::Snapshot => FieldWord::Unsigned,
+                _ => return None,
+            }; Some((*dst,kind))
+        }).collect()).collect();
+        engine.entity_loops = code.funcs.iter().enumerate().map(|(index, func)| (0..func.ops.len()).map(|pc| {
+            use Ins::*;
+            let [AdvanceEntity(value,_), Local(local,initial), Read(actual,place), Resource(..), Read(none,_), Equal(test,left,right,inverted), Branch(condition,yes,no), ..] = &func.ops[pc..] else { return None };
+            if value != initial || local != place || left != actual || right != none || condition != test || actual == none
+                || !engine.frame_locals[index][*local] || !matches!(&engine.constant_reads[index][pc+3],Some((_,Slot::MaybeEntity(None)))) {return None;}
+            let writes = [*value,*local,*actual,*none,*test].map(|reg| (!unused(func,*yes,reg) || !unused(func,*no,reg)).then_some(reg));
+            Some(EntityLoop {writes, none: if *inverted {*no} else {*yes}, some: if *inverted {*yes} else {*no}, inverted:*inverted})
+        }).collect()).collect();
+        engine.memo = code.funcs.iter().enumerate().map(|(index, func)| {
+            use Ins::*;
+            use faux_exec::ir::Builtin::{Abs, Floor};
+            let pure = (1..=2).contains(&func.params) && func.lower.is_none() && func.ops.len() >= 6
+                && func.types[..func.params].iter().all(|ty| matches!(ty, Ty::Value(_)))
+                && func.ops.iter().enumerate().all(|(pc, op)| match op {
+                    Local(dst, _) | ReadOnlyLocal(dst, _) => engine.frame_locals[index][*dst],
+                    Resource(..) => engine.constant_reads[index][pc].is_some(),
+                    Return(src) => matches!(&func.types[*src],Ty::Value(id) if id=="i32" || id=="bool") || engine.pairs[index][*src].is_some(),
+                    Mark | Read(..) | Field(..) | Int(..) | Copy(..) | Numeric(..) | Arithmetic32(..) | Add(..) | Convert(..) | Builtin(_, Abs | Floor, _, _) | Record(..) | Branch(..) | Jump(..) => true,
+                    _ => false,
+                });
+            pure.then(|| vec![None;1024])
+        }).collect();
+        engine
     }
     pub(super) fn active(&self, func: usize, pc: usize) -> bool {
         matches!(self.ops[func][pc], WordOp::Less(..))
@@ -446,15 +818,21 @@ impl Engine {
                 self.ops[func].get(pc + 2),
                 Some(
                     WordOp::ArrayUpdate { .. }
+                        | WordOp::ArrayInit(..)
                         | WordOp::MulAdd(..)
                         | WordOp::MulRem(..)
+                        | WordOp::MapFold(..)
+                        | WordOp::MapFill(..)
                         | WordOp::FieldUpdate { .. }
                         | WordOp::FieldAdd { .. }
                         | WordOp::Index(..)
                         | WordOp::Field(..)
                         | WordOp::Enter(..)
                         | WordOp::Leaf(..)
+                        | WordOp::LeafPair(..)
+                        | WordOp::LayerLeaf(..)
                         | WordOp::Mix(..)
+                        | WordOp::MixQuarter(..)
                 )
             )
     }
@@ -535,7 +913,8 @@ impl Engine {
                     pc += 2
                 }
                 W::MulRem(dst, src, mul, div) => {
-                    word!(dst) = (checked!((word!(src) as i32).checked_mul(mul), 0) % div) as u64;
+                    word!(dst) =
+                        div.remainder(checked!((word!(src) as i32).checked_mul(mul), 0)) as u64;
                     pc += 2
                 }
                 W::MapGet(dst, root, key) => {
@@ -554,6 +933,61 @@ impl Engine {
                         .map_word(word!(key) as i32)
                         .map_err(|_| fail!(Fault::InvalidLocation, 0, 0))?;
                     pc += 2
+                }
+                W::MapFold(temp, index, root, total, mult, div, scale, shift) => {
+                    let (_, _, stride, test, _, limit, exit) = loop_step(&self.ops[func], pc, 7).unwrap();
+                    let mut current = word!(index) as i32;
+                    let mut sum = word!(total) as i32;
+                    let stride = word!(stride) as i32;
+                    let limit = word!(limit) as i32;
+                    let shift = word!(shift) as i32;
+                    let mut table = None;
+                    loop {
+                        let first = checked!(current.checked_mul(mult), 0);
+                        let scaled = checked!(div.remainder(first).checked_mul(scale), 2);
+                        let key = checked!(scaled.checked_add(shift), 3);
+                        if table.is_none() {
+                            table = Some(world.map_snapshot(frame.regs[root].place()).map_err(|kind| fail!(kind, 4, 0))?);
+                        }
+                        let value = table.as_ref().unwrap().map_word(key).map_err(|_| fail!(Fault::InvalidLocation, 4, 0))?;
+                        sum = checked!(sum.checked_add(value as i32), 6);
+                        current = checked!(current.checked_add(stride), 7);
+                        charge!(8, 0);
+                        if current >= limit {
+                            word!(temp) = value;
+                            break;
+                        }
+                    }
+                    word!(total) = sum as u64;
+                    word!(index) = current as u64;
+                    word!(test) = 0;
+                    pc = exit;
+                }
+                W::MapFill(key, value, index, scale, shift, start, root) => {
+                    let (_, _, stride, test, _, limit, exit) = loop_step(&self.ops[func], pc, 4).unwrap();
+                    let mut current = word!(index) as i32;
+                    let start = word!(start) as i32;
+                    let shift = word!(shift) as i32;
+                    let stride = word!(stride) as i32;
+                    let limit = word!(limit) as i32;
+                    map = None;
+                    loop {
+                        let scaled = checked!(current.checked_mul(scale), 0);
+                        let entry = checked!(scaled.checked_add(shift), 1);
+                        let payload = checked!(start.checked_add(current), 2);
+                        world.put_word(frame.regs[root].place(), entry, payload as u64)
+                            .map_err(|kind| fail!(kind, 3, 0))?;
+                        current = checked!(current.checked_add(stride), 4);
+                        charge!(5, 0);
+                        if current >= limit {
+                            word!(key) = entry as u64;
+                            word!(value) = payload as u64;
+                            break;
+                        }
+                    }
+                    word!(index) = current as u64;
+                    word!(test) = 0;
+                    pc = exit;
                 }
                 W::MapPut(root, key, src) => {
                     map = None;
@@ -578,7 +1012,7 @@ impl Engine {
                     let val = checked!((word!(lhs) as i32).checked_add(word!(rhs) as i32), 0);
                     match self.ops[func][pc] {
                         W::AddRem(_, _, _, div) => {
-                            word!(dst) = (val % div) as u64;
+                            word!(dst) = div.remainder(val) as u64;
                             pc += 2
                         }
                         W::Step(_, _, _, target) => {
@@ -605,14 +1039,47 @@ impl Engine {
                 W::MixConst(dst, src, mul, tmp, num, div) => {
                     let val = checked!((word!(src) as i32).checked_mul(mul), 0);
                     word!(tmp) = num as u64;
-                    word!(dst) = (checked!(val.checked_add(num), 2) % div) as u64;
+                    word!(dst) = div.remainder(checked!(val.checked_add(num), 2)) as u64;
                     pc += 4
                 }
                 W::Mix(dst, src, mul, rhs, div) => {
                     let val = checked!((word!(src) as i32).checked_mul(mul), 0);
                     let add = if rhs == dst { val } else { word!(rhs) as i32 };
-                    word!(dst) = (checked!(val.checked_add(add), 1) % div) as u64;
+                    word!(dst) = div.remainder(checked!(val.checked_add(add), 1)) as u64;
                     pc += 3
+                }
+                W::MixQuarter(dst, src, mul, rhs, div, sum, tmp) => {
+                    let repeat = loop_step(&self.ops[func], pc, 6);
+                    loop {
+                        let product = checked!((word!(src) as i32).checked_mul(mul), 0);
+                        let add = if rhs == dst {
+                            product
+                        } else {
+                            word!(rhs) as i32
+                        };
+                        let value = div.remainder(checked!(product.checked_add(add), 1));
+                        let quarter = i64::from(value) << 30;
+                        word!(sum) = checked!((word!(sum) as i64).checked_add(quarter), 5) as u64;
+                        word!(dst) = value as u64;
+                        if let Some(tmp) = tmp {
+                            word!(tmp) = quarter as u64;
+                        }
+                        if let Some((out, left, right, test, index, limit, exit)) = repeat {
+                            word!(out) =
+                                checked!((word!(left) as i32).checked_add(word!(right) as i32), 6)
+                                    as u64;
+                            charge!(7, 0);
+                            let again = (word!(index) as i32) < (word!(limit) as i32);
+                            word!(test) = again as u64;
+                            if again {
+                                continue;
+                            }
+                            pc = exit;
+                        } else {
+                            pc += 6;
+                        }
+                        break;
+                    }
                 }
                 W::Fixed(kind, dst, lhs, rhs) => {
                     let val = word!(lhs) as i64;
@@ -630,44 +1097,95 @@ impl Engine {
                     word!(dst) = checked!((word!(dst) as i64).checked_add(part), 2) as u64;
                     pc += 3
                 }
+                W::ArrayInit(root, key, value, left, right, place) => {
+                    let repeat = loop_step(&self.ops[func], pc, 3);
+                    loop {
+                        let block = word!(root) as usize;
+                        let index = word!(key) as i32 as usize;
+                        let cell = frame.blocks[block]
+                            .get_mut(index)
+                            .ok_or_else(|| fail!(Fault::InvalidLocation, 0, 0))?;
+                        let result =
+                            checked!((word!(left) as i32).checked_add(word!(right) as i32), 1)
+                                as u64;
+                        *cell = result;
+                        word!(value) = result;
+                        if let Some(place) = place {
+                            self.offsets[place] = Some(block);
+                            word!(place) = index as u64;
+                        }
+                        if let Some((out, left, right, test, index, limit, exit)) = repeat {
+                            word!(out) =
+                                checked!((word!(left) as i32).checked_add(word!(right) as i32), 3)
+                                    as u64;
+                            charge!(4, 0);
+                            let again = (word!(index) as i32) < (word!(limit) as i32);
+                            word!(test) = again as u64;
+                            if again {
+                                continue;
+                            }
+                            pc = exit;
+                        } else {
+                            pc += 3;
+                        }
+                        break;
+                    }
+                }
                 W::ArrayUpdate {
                     fold,
                     root,
                     key,
-                    dst,
-                    tmp,
-                    acc,
+                    save: [dst, tmp, acc],
                     rhs,
                     mul,
                     div,
                 } => {
-                    let block = word!(root) as usize;
-                    let index = word!(key) as i32 as usize;
-                    let cell = frame.blocks[block]
-                        .get_mut(index)
-                        .ok_or_else(|| fail!(Fault::InvalidLocation, 0, 0))?;
-                    let product = checked!((*cell as i32).checked_mul(mul), 3);
-                    let result = (checked!(product.checked_add(word!(rhs) as i32), 4) % div) as u64;
-                    *cell = result;
-                    word!(acc) = result;
-                    for reg in [dst, tmp] {
-                        self.offsets[reg] = Some(block);
-                        word!(reg) = index as u64
-                    }
-                    if let Some(total) = fold {
-                        word!(total) =
-                            checked!((word!(total) as i32).checked_add(result as i32), 9) as u64;
-                        pc += 10
-                    } else {
-                        pc += 7
+                    let width = if fold.is_some() { 10 } else { 7 };
+                    let repeat = loop_step(&self.ops[func], pc, width);
+                    loop {
+                        let block = word!(root) as usize;
+                        let index = word!(key) as i32 as usize;
+                        let cell = frame.blocks[block]
+                            .get_mut(index)
+                            .ok_or_else(|| fail!(Fault::InvalidLocation, 0, 0))?;
+                        let product = checked!((*cell as i32).checked_mul(mul), 3);
+                        let result = div
+                            .remainder(checked!(product.checked_add(word!(rhs) as i32), 4))
+                            as u64;
+                        *cell = result;
+                        if let Some(acc) = acc {
+                            word!(acc) = result;
+                        }
+                        for reg in [dst, tmp].into_iter().flatten() {
+                            self.offsets[reg] = Some(block);
+                            word!(reg) = index as u64;
+                        }
+                        if let Some(total) = fold {
+                            word!(total) =
+                                checked!((word!(total) as i32).checked_add(result as i32), 9)
+                                    as u64;
+                        }
+                        if let Some((out, left, right, test, index, limit, exit)) = repeat {
+                            word!(out) = checked!(
+                                (word!(left) as i32).checked_add(word!(right) as i32),
+                                width
+                            ) as u64;
+                            charge!(width + 1, 0);
+                            let again = (word!(index) as i32) < (word!(limit) as i32);
+                            word!(test) = again as u64;
+                            if again {
+                                continue;
+                            }
+                            pc = exit;
+                        } else {
+                            pc += width;
+                        }
+                        break;
                     }
                 }
                 W::FieldUpdate {
                     root,
-                    dst,
-                    tmp,
-                    acc,
-                    rhs,
+                    save: [dst, tmp, acc, rhs],
                     left,
                     right,
                     div,
@@ -675,23 +1193,27 @@ impl Engine {
                     let block = word!(root) as usize;
                     let data = &mut frame.blocks[block];
                     let add = data[right];
-                    let result =
-                        (checked!((data[left] as i32).checked_add(add as i32), 5) % div) as u64;
+                    let result = div
+                        .remainder(checked!((data[left] as i32).checked_add(add as i32), 5))
+                        as u64;
                     data[left] = result;
-                    word!(acc) = result;
-                    word!(rhs) = add;
+                    if let Some(acc) = acc {
+                        word!(acc) = result;
+                    }
+                    if let Some(rhs) = rhs {
+                        word!(rhs) = add;
+                    }
                     for (reg, index) in [(dst, left), (tmp, right)] {
-                        self.offsets[reg] = Some(block);
-                        word!(reg) = index as u64
+                        if let Some(reg) = reg {
+                            self.offsets[reg] = Some(block);
+                            word!(reg) = index as u64
+                        }
                     }
                     pc += 8
                 }
                 W::FieldAdd {
                     root,
-                    dst,
-                    tmp,
-                    val,
-                    acc,
+                    save: [dst, tmp, val, acc],
                     rhs,
                     left,
                     right,
@@ -699,14 +1221,22 @@ impl Engine {
                 } => {
                     let block = word!(root) as usize;
                     let data = &mut frame.blocks[block];
-                    word!(val) = data[right];
-                    let result = (checked!((word!(val) as i32).checked_add(word!(rhs) as i32), 3)
-                        % div) as u64;
+                    let value = data[right];
+                    let add = rhs.map_or(value, |reg| word!(reg));
+                    let result =
+                        div.remainder(checked!((value as i32).checked_add(add as i32), 3)) as u64;
                     data[left] = result;
-                    word!(acc) = result;
+                    if let Some(val) = val {
+                        word!(val) = value;
+                    }
+                    if let Some(acc) = acc {
+                        word!(acc) = result;
+                    }
                     for (reg, index) in [(dst, left), (tmp, right)] {
-                        self.offsets[reg] = Some(block);
-                        word!(reg) = index as u64
+                        if let Some(reg) = reg {
+                            self.offsets[reg] = Some(block);
+                            word!(reg) = index as u64
+                        }
                     }
                     pc += 6
                 }
@@ -759,7 +1289,74 @@ impl Engine {
                         .checked_mul(mul)
                         .ok_or_else(|| overflow(0))?;
                     word!(dst) =
-                        (product.checked_add(add).ok_or_else(|| overflow(2))? % div) as u64;
+                        div.remainder(product.checked_add(add).ok_or_else(|| overflow(2))?) as u64;
+                    pc += 1
+                }
+                W::LeafPair(dst, src, target) => {
+                    charge!(0, 1);
+                    *serial += 1;
+                    let pair = &code.funcs[target];
+                    let Ins::Enter { target: leaf, .. } = pair.ops[0] else {
+                        unreachable!()
+                    };
+                    let plan = self.leaves[leaf].as_ref().unwrap();
+                    let inner_metered = metered || pair.owner.is_some();
+                    let mut value = word!(src) as i32;
+                    for step in 0..2 {
+                        let fault = |kind| {
+                            let mut site = pair.sites[step].clone();
+                            site.ordinal += 1;
+                            (kind, site)
+                        };
+                        *budget = budget
+                            .checked_sub(1)
+                            .ok_or_else(|| fault(Fault::Abandoned))?;
+                        if inner_metered {
+                            *fuel = fuel
+                                .checked_sub(1)
+                                .ok_or_else(|| fault(Fault::FuelExhausted))?;
+                        }
+                        *serial += 1;
+                        let overflow =
+                            |at: usize| (Fault::Overflow, code.funcs[leaf].sites[at].clone());
+                        let product = value.checked_mul(plan.mul).ok_or_else(|| overflow(0))?;
+                        value = plan
+                            .div
+                            .remainder(product.checked_add(plan.add).ok_or_else(|| overflow(2))?);
+                    }
+                    word!(dst) = value as u64;
+                    pc += 1;
+                }
+                W::LayerLeaf(dst, src, target) => {
+                    charge!(0, 1);
+                    *serial += 1;
+                    let plan = self.leaves[target].as_ref().unwrap();
+                    let mut layer_metered = metered;
+                    for &layer in &plan.layers {
+                        layer_metered |= code.funcs[layer].owner.is_some();
+                        let fault = |kind| {
+                            let mut site = code.funcs[layer].sites[0].clone();
+                            site.ordinal += 1;
+                            (kind, site)
+                        };
+                        *budget = budget
+                            .checked_sub(1)
+                            .ok_or_else(|| fault(Fault::Abandoned))?;
+                        if layer_metered {
+                            *fuel = fuel
+                                .checked_sub(1)
+                                .ok_or_else(|| fault(Fault::FuelExhausted))?;
+                        }
+                    }
+                    let overflow =
+                        |at: usize| (Fault::Overflow, code.funcs[plan.core].sites[at].clone());
+                    let product = (word!(src) as i32)
+                        .checked_mul(plan.mul)
+                        .ok_or_else(|| overflow(0))?;
+                    word!(dst) = plan
+                        .div
+                        .remainder(product.checked_add(plan.add).ok_or_else(|| overflow(2))?)
+                        as u64;
                     pc += 1
                 }
                 W::Enter(dst, target, src, layer) => {
@@ -809,5 +1406,38 @@ impl Engine {
         }
         frame.pc = pc;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Divisor;
+
+    #[test]
+    fn reciprocal_remainder() {
+        let mut seed = 17u64;
+        for denominator in (1..=1024).chain([i32::MAX, i32::MAX - 1, 1 << 30, (1 << 30) + 1]) {
+            let divisor = Divisor::new(denominator);
+            for value in [
+                i32::MIN,
+                i32::MIN + 1,
+                -denominator,
+                -1,
+                0,
+                1,
+                denominator - 1,
+                denominator,
+                i32::MAX,
+            ] {
+                assert_eq!(divisor.remainder(value), value % denominator);
+            }
+            for _ in 0..64 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let value = (seed >> 32) as i32;
+                assert_eq!(divisor.remainder(value), value % denominator);
+                let odd = (seed as i32 & i32::MAX) | 1;
+                assert_eq!(Divisor::new(odd).remainder(value), value % odd);
+            }
+        }
     }
 }

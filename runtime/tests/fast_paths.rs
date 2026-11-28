@@ -17,6 +17,36 @@ unsafe impl GlobalAlloc for Meter {
 }
 #[global_allocator]
 static ALLOCATOR: Meter = Meter;
+
+#[test]
+fn narrow_pair_keeps_signed_halves() {
+    let mut world = Fast::default();
+    let pair = Layout::Record([(3, Layout::Scalar(Scalar::I64)), (9, Layout::Scalar(Scalar::I32))].into());
+    world.declare(Kind::Local(4), &Declaration { base: pair, extensions: vec![] });
+    let record = Value::Record([(3, Value::Word((-32768i64) as u64)), (9, Value::Word((-7i64) as u64))].into());
+    let place = world.local(5, 4, &record);
+    let bits = world.read_pair_i32(&place).unwrap();
+    assert_eq!((bits as i32, (bits >> 32) as i32), (-32768, -7));
+    world.leave(5);
+    assert!(world.read_pair_i32(&place).is_err());
+}
+#[test]
+fn scalar_field_preserves_wide_words_and_root_witness() {
+    let mut world = Fast::default();
+    let pair = Layout::Record(vec![(3, Layout::Scalar(Scalar::Fix)), (9, Layout::Scalar(Scalar::I64))]);
+    let value = Value::Record([(3, Value::Word(i64::MIN as u64)), (9, Value::Word(i64::MAX as u64))].into());
+    world.declare(Kind::Local(4), &Declaration {base: pair.clone(), extensions:vec![]});
+    let place = world.local(6, 4, &value);
+    assert_eq!(world.read_signed_pair(&place), Ok([i64::MIN, i64::MAX]));
+    assert_eq!(world.read_field_word(&place, 3), Ok(i64::MIN as u64));
+    assert_eq!(world.read_field_word(&place, 5), Err(Fault::InvalidLocation));
+    world.leave(6);
+    assert_eq!(world.read_field_word(&place, 3), Err(Fault::InvalidLocation));
+    world.declare(Kind::Resource(5), &Declaration {base:pair, extensions:vec![(11, Layout::Word, Value::Word(7))]});
+    let place = world.resource(5, &value);
+    assert_eq!(world.read_field_word(&place, 11), Ok(7));
+}
+
 #[test]
 fn warm_paths() {
     let mut world = Fast::default();

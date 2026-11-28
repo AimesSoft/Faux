@@ -3,6 +3,29 @@ use faux_runtime::*;
 use serde_json::{Value as Json, json};
 use support::TestWorld;
 
+#[test]
+fn scoped_local_rollback() {
+    let mut world = Fast::default();
+    world.declare(Kind::Local(1), &Declaration { base: Layout::Word, extensions: vec![] });
+    let first = world.scoped_local(7, 11, 1, &Value::Word(11));
+    let second = world.scoped_local(7, 12, 1, &Value::Word(12));
+    let outer = world.scoped_local(8, 13, 1, &Value::Word(13));
+    for rollback in [true, false] {
+        world.begin();
+        assert!(world.consume_local(8, &first).is_err());
+        world.consume_local(7, &first).unwrap();
+        assert_eq!(world.read(&second), Ok(Value::Word(12)));
+        let temporary = world.scoped_local(7, 14, 1, &Value::Word(14));
+        world.leave(7);
+        assert!(world.read(&second).is_err());
+        assert!(world.read(&temporary).is_err());
+        world.finish(rollback);
+        assert_eq!(world.read(&outer), Ok(Value::Word(13)));
+        assert_eq!(world.read(&first).ok(), rollback.then_some(Value::Word(11)));
+        assert_eq!(world.read(&second).ok(), rollback.then_some(Value::Word(12)));
+    }
+}
+
 fn setup<S: TestWorld>() -> (S, Place, Cursor, Serial) {
     let mut world = S::default();
     for kind in [Kind::Component(1), Kind::Component(2), Kind::Local(1)] {

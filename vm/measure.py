@@ -31,4 +31,4 @@ for _ in range(9):
     rng.shuffle(order);report['paired_patches'].append({case:sample(case,510)['ns'] for case in order})
 report['copy_scope']='显式的标量负载搬运，包括格窗口、桥接、物化读写、首次分离寄存器；不含 runtime 内部页和堆复制。'
 report['witness_scope']='传给 runtime 的已保存路径长度加组件根核验次数；不是 runtime 内部硬件计数。'
-(base/'results-n7.json').write_text(json.dumps(report,indent=2)+'\n')
+Path(os.environ.get('N7_REPORT', base/'results-n7.json')).write_text(json.dumps(report,indent=2)+'\n')

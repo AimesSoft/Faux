@@ -33,6 +33,7 @@ version = "0.1.0"
 dependencies = [
  "faux-exec",
  "faux-runtime",
+ "num-bigint",
  "serde",
  "serde_json",
 ]

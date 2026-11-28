@@ -154,6 +154,7 @@ pub struct World<S: Storage> {
     columns: BTreeMap<Kind, Columns>,
     pages: Bank<PageKey, Page<S>>,
     alive: Bank<u64, ()>,
+    locals: Bank<u64, Vec<(u64, Id)>>,
     mail: Bank<Serial, Envelope>,
     numbers: Counters,
     start: Option<Counters>,
@@ -194,6 +195,7 @@ impl<S: Storage> Default for World<S> {
             columns: BTreeMap::new(),
             pages: Bank::default(),
             alive: Bank::default(),
+            locals: Bank::default(),
             mail: Bank::default(),
             numbers: Counters {
                 frame: 1,
@@ -244,6 +246,7 @@ impl<S: Storage> World<S> {
         self.start = Some(self.numbers);
         self.pages.active = true;
         self.alive.active = true;
+        self.locals.active = true;
         self.mail.active = true;
     }
     pub fn finish(&mut self, rollback: bool) {
@@ -266,6 +269,7 @@ impl<S: Storage> World<S> {
             }
         }
         self.alive.finish(rollback);
+        self.locals.finish(rollback);
         self.mail.finish(rollback);
         if rollback {
             self.numbers = old;
@@ -364,27 +368,31 @@ impl<S: Storage> World<S> {
         self.place(root).unwrap()
     }
     pub fn local(&mut self, activation: u64, id: Id, value: &Value) -> Place {
-        let root = Root::Local(activation, id);
+        self.scoped_local(activation, activation, id, value)
+    }
+    pub fn scoped_local(&mut self, owner: u64, identity: u64, id: Id, value: &Value) -> Place {
+        let root = Root::Local(identity, id);
         assert!(self.cell(root, None).is_err(), "局部槽重复初始化");
         self.create(root, value);
+        self.locals.barrier(&owner);
+        self.locals.now.entry(owner).or_default().push((identity, id));
         self.place(root).unwrap()
     }
+    pub fn consume_local(&mut self, owner: u64, place: &Place) -> Result<()> {
+        let Root::Local(identity, id) = place.root else { return Err(InvalidLocation) };
+        if !place.path.is_empty() { return Err(InvalidLocation); }
+        let index = self.locals.now.get(&owner).and_then(|cells| cells.iter().position(|cell| *cell == (identity, id))).ok_or(InvalidLocation)?;
+        self.locals.barrier(&owner);
+        let cells = self.locals.now.get_mut(&owner).unwrap();
+        cells.swap_remove(index);
+        if cells.is_empty() { self.locals.now.remove(&owner); }
+        self.drop_cell(place.root, None);
+        Ok(())
+    }
     pub fn leave(&mut self, activation: u64) {
-        let ids: Vec<_> = self
-            .columns
-            .keys()
-            .filter_map(|kind| {
-                if let Kind::Local(id) = kind {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        for id in ids {
-            let root = Root::Local(activation, id);
-            if self.cell(root, None).is_ok() {
-                self.drop_cell(root, None)
+        if self.locals.now.contains_key(&activation) {
+            for (identity, id) in self.locals.remove(&activation).unwrap() {
+                self.drop_cell(Root::Local(identity, id), None);
             }
         }
     }
@@ -719,6 +727,29 @@ impl<S: Storage> World<S> {
     }
 }
 impl Fast {
+    pub fn read_field_word(&self, place: &Place, id: Id) -> Result<u64> {
+        let (side, path) = self.route(place);
+        let cell = self.cell(place.root, side)?;
+        if place.path.is_empty() && let Some((shape, _)) = self.columns[&place.root.address().0].sides.get(&id) {
+            if !matches!(shape.plan, Plan::Word) {return Err(InvalidLocation);}
+            return Ok(self.cell(place.root, Some(id))?.word(0));
+        }
+        cell.field_word(path, id)
+    }
+    pub fn read_signed_pair(&self, place: &Place) -> Result<[i64; 2]> {
+        let (side, path) = self.route(place);
+        if place.path.is_empty() && !self.columns.get(&place.root.address().0).ok_or(InvalidLocation)?.sides.is_empty() {
+            return Err(InvalidLocation);
+        }
+        self.cell(place.root, side)?.signed_pair(path)
+    }
+    pub fn read_pair_i32(&self, place: &Place) -> Result<u64> {
+        let (side, path) = self.route(place);
+        if place.path.is_empty() && !self.columns.get(&place.root.address().0).ok_or(InvalidLocation)?.sides.is_empty() {
+            return Err(InvalidLocation);
+        }
+        self.cell(place.root, side)?.pair_i32(path)
+    }
     pub fn collection_len(&self, place: &Place) -> Result<i32> {
         let (side, path) = self.route(place);
         self.cell(place.root, side)?.collection_len(path)

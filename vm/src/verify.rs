@@ -1,6 +1,41 @@
 use crate::code::*;
-use faux_exec::abi::{Layout, Ty};
+use faux_exec::abi::{Layout, QueryAccess, Ty};
 use std::collections::{BTreeSet, VecDeque};
+
+pub(crate) fn fits(
+    value: &serde_json::Value,
+    ty: &str,
+    layouts: &faux_exec::abi::Names<Layout>,
+) -> bool {
+    let Some(layout) = layouts.get(ty) else {
+        return false;
+    };
+    let item_fits = |value, ty: &str| fits(value, ty, layouts);
+    match layout {
+        Layout::I32 => value.as_i64().is_some_and(|num| i32::try_from(num).is_ok()),
+        Layout::I64 => value.as_i64().is_some(),
+        Layout::Entity => value.as_u64().is_some(),
+        Layout::Number(number) => number.fits(value),
+        Layout::Text => value.is_string(),
+        Layout::RegistryId(entries) => value.as_str().is_some_and(|key| entries.iter().any(|entry| entry == key)),
+        Layout::SaveTicket | Layout::Snapshot => false,
+        Layout::Bool => value.is_boolean(),
+        Layout::Array(item) | Layout::FixedArray(item, _) => value.as_array().is_some_and(|rows| {
+            !matches!(layout, Layout::FixedArray(_, len) if *len != rows.len())
+                && rows.iter().all(|row| item_fits(row, item))
+        }),
+        Layout::Record(fields) => value.as_object().is_some_and(|row| {
+            row.len() == fields.len() && fields.iter().all(|(key, ty)| row.get(key).is_some_and(|cell| item_fits(cell, ty)))
+        }),
+        Layout::Map(item) => value.as_object().is_some_and(|rows| rows.iter().all(|(key, row)|
+            key.parse::<i32>().is_ok_and(|num| num.to_string() == *key) && item_fits(row, item))),
+        Layout::RegistryMap(key, item) => value.as_object().is_some_and(|rows| {
+            matches!(layouts.get(key), Some(Layout::RegistryId(entries)) if rows.iter().all(|(key, row)| entries.contains(key) && item_fits(row, item)))
+        }),
+        Layout::Sum(cases) => value.as_object().is_some_and(|row| row.len() == 1
+            && row.iter().all(|(key, cell)| cases.get(key).is_some_and(|ty| item_fits(cell, ty)))),
+    }
+}
 
 impl Code {
     pub fn check_cache(&self, bytes: &[u8]) -> Result<(), String> {
@@ -64,6 +99,20 @@ impl Code {
             let value = |name: &str| Ty::Value(name.into());
             let expect = |reg: Reg, ty: &Ty| if read(reg)? == ty { Ok(()) } else { Err(bad()) };
             let int = |reg: Reg| expect(reg, &value("i32"));
+            let index = |reg: Reg| match read(reg)? {
+                Ty::Value(ty)
+                    if matches!(
+                        self.cfg
+                            .layouts
+                            .get(ty)
+                            .and_then(faux_exec::number::Number::of),
+                        Some(faux_exec::number::Number::Integer { .. })
+                    ) =>
+                {
+                    Ok(())
+                }
+                _ => Err(bad()),
+            };
             let place = |reg: Reg, write: bool| match read(reg)? {
                 Ty::Inout(id) => Ok(id),
                 Ty::ReadOnly(id) if !write => Ok(id),
@@ -76,8 +125,324 @@ impl Code {
                 after[reg] = true;
                 Ok(())
             };
+            let optional = |reg: Reg, item: &str| {
+                let Some(Ty::Value(ty)) = func.types.get(reg) else {
+                    return Err(bad());
+                };
+                if !matches!(self.cfg.layouts.get(ty), Some(Layout::Sum(cases))
+                    if cases.len() == 2 && cases.get("some").is_some_and(|key| key == item)
+                    && matches!(cases.get("none").and_then(|key| self.cfg.layouts.get(key)),
+                        Some(Layout::Record(fields)) if fields.is_empty()))
+                {
+                    return Err(bad());
+                }
+                Ok(value(ty))
+            };
+            let component = |key: &str| self.cfg.components.get(key).ok_or_else(bad);
             match op {
                 Int(dst, _) => set(*dst, value("i32"))?,
+                Mark | ChargeNext => (),
+                GuardInout(slots, _) => {
+                    for &slot in slots {
+                        if !matches!(read(slot)?, Ty::Inout(_)) {
+                            return Err(bad());
+                        }
+                    }
+                }
+                Builtin(dst, builtin, args, _) => {
+                    use faux_exec::{ir::Builtin::*, number::Number};
+                    let shape = |reg| {
+                        let Ty::Value(ty) = read(reg)? else {
+                            return Err(bad());
+                        };
+                        self.cfg.layouts.get(ty).ok_or_else(bad)
+                    };
+                    let kind = |reg, layout| {
+                        if *shape(reg)? == layout {
+                            Ok(())
+                        } else {
+                            Err(bad())
+                        }
+                    };
+                    let destination = || {
+                        let Some(Ty::Value(ty)) = func.types.get(*dst) else {
+                            return Err(bad());
+                        };
+                        Ok(ty)
+                    };
+                    let array = |reg, writable| {
+                        let Some(Layout::Array(ty)) = self.cfg.layouts.get(place(reg, writable)?)
+                        else {
+                            return Err(bad());
+                        };
+                        Ok(ty)
+                    };
+                    let unit = || {
+                        if !matches!(self.cfg.layouts.get("unit"), Some(Layout::Record(fields)) if fields.is_empty())
+                        {
+                            return Err(bad());
+                        }
+                        Ok(value("unit"))
+                    };
+                    let text = || {
+                        if self.cfg.layouts.get("text") != Some(&Layout::Text) {
+                            return Err(bad());
+                        }
+                        Ok(value("text"))
+                    };
+                    let ty = match (builtin, args.as_slice()) {
+                        (Print, [src]) => {
+                            kind(*src, Layout::Text)?;
+                            unit()?
+                        }
+                        (WriteSave, [ticket, slot, snapshot]) => {
+                            kind(*ticket, Layout::SaveTicket)?;
+                            kind(*slot, Layout::Text)?;
+                            kind(*snapshot, Layout::Snapshot)?;
+                            unit()?
+                        }
+                        (PanelText, [panel, src]) => {
+                            kind(*panel, Layout::Text)?;
+                            kind(*src, Layout::Text)?;
+                            unit()?
+                        }
+                        (FillCell, [label, index, src]) => {
+                            kind(*label, Layout::Text)?;
+                            kind(
+                                *index,
+                                Layout::Number(Number::integer(
+                                    32,
+                                    false,
+                                    faux_exec::number::Overflow::Check,
+                                )),
+                            )?;
+                            let Layout::Record(fields) = shape(*src)? else {
+                                return Err(bad());
+                            };
+                            if fields.len() != 3
+                                || ["0", "1", "2"]
+                                    .iter()
+                                    .any(|key| fields.get(*key).is_none_or(|ty| ty != "f64"))
+                                || self.cfg.layouts.get("f64") != Some(&Layout::Number(Number::F64))
+                            {
+                                return Err(bad());
+                            }
+                            unit()?
+                        }
+                        (Abs | Floor | SinTurns | CosTurns, [src]) => {
+                            let number = Number::of(shape(*src)?).ok_or_else(bad)?;
+                            if *builtin != Abs && number != Number::Fix {
+                                return Err(bad());
+                            }
+                            read(*src)?.clone()
+                        }
+                        (Min | Max, [left, right]) | (Clamp, [left, right, _]) => {
+                            Number::of(shape(*left)?).ok_or_else(bad)?;
+                            let ty = read(*left)?;
+                            expect(*right, ty)?;
+                            if *builtin == Clamp {
+                                expect(args[2], ty)?;
+                            }
+                            ty.clone()
+                        }
+                        (Format, [src, digits]) => {
+                            let shape = shape(*src)?;
+                            if Number::of(shape).is_none()
+                                && !matches!(shape, Layout::Text | Layout::Bool)
+                            {
+                                return Err(bad());
+                            }
+                            int(*digits)?;
+                            text()?
+                        }
+                        (TextConcat, [left, right]) => {
+                            kind(*left, Layout::Text)?;
+                            kind(*right, Layout::Text)?;
+                            text()?
+                        }
+                        (EntryName, [src]) => {
+                            if !matches!(shape(*src)?, Layout::RegistryId(_)) {
+                                return Err(bad());
+                            }
+                            text()?
+                        }
+                        (SaveSlot | IssueTicket, [src]) => {
+                            kind(*src, Layout::Text)?;
+                            let ty = destination()?;
+                            let layout = if *builtin == IssueTicket {
+                                Layout::SaveTicket
+                            } else {
+                                Layout::Text
+                            };
+                            if self.cfg.layouts.get(ty) != Some(&layout) {
+                                return Err(bad());
+                            }
+                            value(ty)
+                        }
+                        (ArrayLength, [src]) => {
+                            array(*src, false)?;
+                            value("i32")
+                        }
+                        (ArrayFirst | ArrayPop, [src]) => {
+                            optional(*dst, array(*src, *builtin == ArrayPop)?)?
+                        }
+                        (ArrayContains, [src, item]) => {
+                            expect(*item, &value(array(*src, false)?))?;
+                            value("bool")
+                        }
+                        (ArrayClear, [src]) => {
+                            array(*src, true)?;
+                            unit()?
+                        }
+                        (ArrayPush, [src, item]) => {
+                            expect(*item, &value(array(*src, true)?))?;
+                            unit()?
+                        }
+                        (MapRemove, [src, key]) => {
+                            let item =
+                                match self.cfg.layouts.get(place(*src, true)?).ok_or_else(bad)? {
+                                    Layout::Map(item) => {
+                                        int(*key)?;
+                                        item
+                                    }
+                                    Layout::RegistryMap(ty, item) => {
+                                        expect(*key, &value(ty))?;
+                                        item
+                                    }
+                                    _ => return Err(bad()),
+                                };
+                            optional(*dst, item)?
+                        }
+                        (ColorRgb | ColorMix, [first, second, ratio]) => {
+                            let ty = destination()?;
+                            let Some(Layout::Record(fields)) = self.cfg.layouts.get(ty) else {
+                                return Err(bad());
+                            };
+                            if fields.len() != 3
+                                || ["0", "1", "2"]
+                                    .iter()
+                                    .any(|key| fields.get(*key).is_none_or(|ty| ty != "f64"))
+                                || self.cfg.layouts.get("f64") != Some(&Layout::Number(Number::F64))
+                            {
+                                return Err(bad());
+                            }
+                            kind(*ratio, Layout::Number(Number::F32))?;
+                            if *builtin == ColorRgb {
+                                kind(*first, Layout::Number(Number::F32))?;
+                                kind(*second, Layout::Number(Number::F32))?;
+                            } else {
+                                expect(*first, &value(ty))?;
+                                expect(*second, &value(ty))?;
+                            }
+                            value(ty)
+                        }
+                        _ => return Err(bad()),
+                    };
+                    set(*dst, ty)?;
+                    if *builtin == WriteSave {
+                        after[args[0]] = false;
+                    }
+                }
+                Todo => fall = false,
+                Snapshot(dst) => {
+                    let Some(Ty::Value(ty)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    if self.cfg.layouts.get(ty) != Some(&Layout::Snapshot) {
+                        return Err(bad());
+                    }
+                    set(*dst, value(ty))?;
+                }
+                PackSum(dst, tag, src) => {
+                    let Some(Ty::Value(ty)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    let Some(Layout::Sum(arms)) = self.cfg.layouts.get(ty) else {
+                        return Err(bad());
+                    };
+                    expect(*src, &value(arms.get(tag).ok_or_else(bad)?))?;
+                    set(*dst, value(ty))?;
+                }
+                IsCase(dst, src, tag) => {
+                    let Ty::Value(ty) = read(*src)? else {
+                        return Err(bad());
+                    };
+                    if !matches!(self.cfg.layouts.get(ty), Some(Layout::Sum(arms)) if arms.contains_key(tag))
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, value("bool"))?;
+                }
+                Add64(dst, left, right) => {
+                    expect(*left, &value("i64"))?;
+                    expect(*right, &value("i64"))?;
+                    set(*dst, value("i64"))?;
+                }
+                Adjust(dst, src, coefficients) => {
+                    let Ty::Value(ty) = read(*src)? else {
+                        return Err(bad());
+                    };
+                    if !matches!(
+                        faux_exec::number::Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?),
+                        Some(faux_exec::number::Number::Integer { .. })
+                    ) || coefficients[..2].iter().any(Option::is_none)
+                        || coefficients
+                            .iter()
+                            .flatten()
+                            .any(|text| text.parse::<num_bigint::BigInt>().is_err())
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, value(ty))?;
+                }
+                Arithmetic32(dst, _, left, right) => {
+                    int(*left)?;
+                    int(*right)?;
+                    set(*dst, value("i32"))?;
+                }
+                Equal(dst, left, right, _) => {
+                    let Ty::Value(ty) = read(*left)? else {
+                        return Err(bad());
+                    };
+                    expect(*right, &value(ty))?;
+                    set(*dst, value("bool"))?;
+                }
+                Numeric(dst, kind, left, right) => {
+                    use faux_exec::number::Number;
+                    let Ty::Value(ty) = read(*left)? else {
+                        return Err(bad());
+                    };
+                    let number =
+                        Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?).ok_or_else(bad)?;
+                    if kind.shift() {
+                        let Ty::Value(rhs) = read(*right)? else {
+                            return Err(bad());
+                        };
+                        if !matches!(number, Number::Integer { .. })
+                            || !matches!(
+                                Number::of(self.cfg.layouts.get(rhs).ok_or_else(bad)?),
+                                Some(Number::Integer { .. })
+                            )
+                        {
+                            return Err(bad());
+                        }
+                    } else {
+                        expect(*right, &value(ty))?;
+                    }
+                    set(*dst, value(if kind.comparison() { "bool" } else { ty }))?;
+                }
+                Convert(dst, src) => {
+                    let (Ty::Value(from), Some(Ty::Value(to))) =
+                        (read(*src)?, func.types.get(*dst))
+                    else {
+                        return Err(bad());
+                    };
+                    for ty in [from, to] {
+                        faux_exec::number::Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?)
+                            .ok_or_else(bad)?;
+                    }
+                    set(*dst, value(to))?;
+                }
                 Add(dst, left, right) | Less(dst, left, right) => {
                     int(*left)?;
                     int(*right)?;
@@ -128,11 +493,50 @@ impl Code {
                         after[*src] = false
                     }
                 }
-                Local(dst, src) => {
+                Local(dst, src) | ReadOnlyLocal(dst, src) => {
                     let Ty::Value(ty) = read(*src)? else {
                         return Err(bad());
                     };
-                    set(*dst, Ty::Inout(ty.clone()))?
+                    set(
+                        *dst,
+                        if matches!(op, Local(..)) {
+                            Ty::Inout(ty.clone())
+                        } else {
+                            Ty::ReadOnly(ty.clone())
+                        },
+                    )?;
+                    if self.cfg.layouts.get(ty) == Some(&Layout::SaveTicket) {
+                        after[*src] = false;
+                    }
+                }
+                BorrowRead(dst, src) => {
+                    let ty = place(*src, false)?;
+                    if self.cfg.layouts.get(ty) == Some(&Layout::SaveTicket) {
+                        return Err(bad());
+                    }
+                    set(*dst, Ty::ReadOnly(ty.clone()))?;
+                }
+                IntegerRepr(dst, src) => {
+                    use faux_exec::number::{Number, Overflow};
+                    let from = place(*src, false)?;
+                    let Some(Ty::ReadOnly(to)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    let Some(Number::Integer {
+                        bits,
+                        signed,
+                        overflow,
+                    }) = Number::of(self.cfg.layouts.get(from).ok_or_else(bad)?)
+                    else {
+                        return Err(bad());
+                    };
+                    if overflow == Overflow::Check
+                        || Number::of(self.cfg.layouts.get(to).ok_or_else(bad)?)
+                            != Some(Number::integer(bits, signed, Overflow::Check))
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, Ty::ReadOnly(to.clone()))?;
                 }
                 Resource(dst, key) => set(
                     *dst,
@@ -149,9 +553,16 @@ impl Code {
                         | (Case(_, _, key), Layout::Sum(fields)) => {
                             fields.get(key).ok_or_else(bad)?
                         }
-                        (Index(_, _, key), Layout::Array(item))
-                        | (Key(_, _, key), Layout::Map(item)) => {
+                        (Index(_, _, key), Layout::Array(item) | Layout::FixedArray(item, _)) => {
+                            index(*key)?;
+                            item
+                        }
+                        (Key(_, _, key), Layout::Map(item)) => {
                             int(*key)?;
+                            item
+                        }
+                        (Key(_, _, key), Layout::RegistryMap(key_ty, item)) => {
+                            expect(*key, &value(key_ty))?;
                             item
                         }
                         _ => return Err(bad()),
@@ -164,6 +575,42 @@ impl Code {
                             Ty::ReadOnly(item.clone())
                         },
                     )?
+                }
+                ProbePlace(dst, src, projection, end) => {
+                    let base = place(*src, false)?;
+                    let shape = self.cfg.layouts.get(base).ok_or_else(bad)?;
+                    let item = match (projection, shape) {
+                        (Project::Identity, _) => base,
+                        (Project::Field(key), Layout::Record(fields))
+                        | (Project::Case(key), Layout::Sum(fields)) => {
+                            fields.get(key).ok_or_else(bad)?
+                        }
+                        (
+                            Project::Index(key),
+                            Layout::Array(item) | Layout::FixedArray(item, _),
+                        ) => {
+                            index(*key)?;
+                            item
+                        }
+                        (Project::Key(key), Layout::Map(item)) => {
+                            int(*key)?;
+                            item
+                        }
+                        (Project::Key(key), Layout::RegistryMap(key_ty, item)) => {
+                            expect(*key, &value(key_ty))?;
+                            item
+                        }
+                        _ => return Err(bad()),
+                    };
+                    let ty = match func.types.get(*dst) {
+                        Some(Ty::ReadOnly(_)) => Ty::ReadOnly(item.clone()),
+                        Some(Ty::Inout(_)) if matches!(read(*src)?, Ty::Inout(_)) => {
+                            Ty::Inout(item.clone())
+                        }
+                        _ => return Err(bad()),
+                    };
+                    successors.push((*end, before.clone()));
+                    set(*dst, ty)?;
                 }
                 Read(dst, src) | TryRead(dst, src) => {
                     let ty = place(*src, false)?;
@@ -180,19 +627,26 @@ impl Code {
                 Put(dst, key, src) | Insert(dst, key, src) => {
                     let item = match (op, self.cfg.layouts.get(place(*dst, true)?)) {
                         (Put(..), Some(Layout::Map(item)))
-                        | (Insert(..), Some(Layout::Array(item))) => item,
+                        | (Insert(..), Some(Layout::Array(item))) => {
+                            int(*key)?;
+                            item
+                        }
+                        (Put(..), Some(Layout::RegistryMap(key_ty, item))) => {
+                            expect(*key, &value(key_ty))?;
+                            item
+                        }
                         _ => return Err(bad()),
                     };
-                    int(*key)?;
                     expect(*src, &value(item))?
                 }
                 Remove(dst, key) | Erase(dst, key) => {
-                    int(*key)?;
-                    if !matches!(
-                        (op, self.cfg.layouts.get(place(*dst, true)?)),
-                        (Remove(..), Some(Layout::Map(_))) | (Erase(..), Some(Layout::Array(_)))
-                    ) {
-                        return Err(bad());
+                    match (op, self.cfg.layouts.get(place(*dst, true)?)) {
+                        (Remove(..), Some(Layout::Map(_)))
+                        | (Erase(..), Some(Layout::Array(_))) => int(*key)?,
+                        (Remove(..), Some(Layout::RegistryMap(key_ty, _))) => {
+                            expect(*key, &value(key_ty))?
+                        }
+                        _ => return Err(bad()),
                     }
                 }
                 Sort(dst) | Clear(dst) => {
@@ -209,6 +663,230 @@ impl Code {
                 }
                 DestroyRow(src) => {
                     place(*src, true)?;
+                }
+                Queue(target, args, delay) => {
+                    let callee = self.funcs.get(*target).ok_or_else(bad)?;
+                    if args.len() != callee.params {
+                        return Err(bad());
+                    }
+                    let mut seen = BTreeSet::new();
+                    for (param, src) in args {
+                        if *param >= callee.params || !seen.insert(param) {
+                            return Err(bad());
+                        }
+                        let ty = &callee.types[*param];
+                        let Ty::Value(layout) = ty else {
+                            return Err(bad());
+                        };
+                        if self.cfg.layouts.get(layout) == Some(&Layout::SaveTicket) {
+                            return Err(bad());
+                        }
+                        expect(*src, ty)?;
+                    }
+                    if let Some(delay) = delay {
+                        int(*delay)?;
+                    }
+                }
+                TakeLocal(dst, src) => {
+                    let ty = place(*src, true)?;
+                    if !func
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, Local(reg, _) if reg == src))
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, value(ty))?;
+                    after[*src] = false;
+                }
+                ProbeIndex(dst, src, key) => {
+                    let item = match self.cfg.layouts.get(place(*src, false)?).ok_or_else(bad)? {
+                        Layout::Array(item) | Layout::FixedArray(item, _) => {
+                            index(*key)?;
+                            item
+                        }
+                        Layout::Map(item) => {
+                            int(*key)?;
+                            item
+                        }
+                        Layout::RegistryMap(ty, item) => {
+                            expect(*key, &value(ty))?;
+                            item
+                        }
+                        _ => return Err(bad()),
+                    };
+                    set(*dst, optional(*dst, item)?)?;
+                }
+                OpenArray(dst, src, writable) => {
+                    let Some(Layout::Array(item) | Layout::FixedArray(item, _)) =
+                        self.cfg.layouts.get(place(*src, *writable)?)
+                    else {
+                        return Err(bad());
+                    };
+                    set(*dst, Ty::ArrayCursor(item.clone(), *writable))?;
+                }
+                AdvanceArray(cursor, dst, target) => {
+                    let Ty::ArrayCursor(item, writable) = read(*cursor)? else {
+                        return Err(bad());
+                    };
+                    set(
+                        *dst,
+                        if *writable {
+                            Ty::Inout(item.clone())
+                        } else {
+                            Ty::ReadOnly(item.clone())
+                        },
+                    )?;
+                    successors.push((*target, before.clone()));
+                }
+                OpenFrozen(dst, ty, rows) => {
+                    if !self.cfg.layouts.contains_key(ty)
+                        || !rows.iter().all(|row| fits(row, ty, &self.cfg.layouts))
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, Ty::FrozenCursor(ty.clone()))?;
+                }
+                AdvanceFrozen(cursor, dst, target) => {
+                    let Ty::FrozenCursor(item) = read(*cursor)? else {
+                        return Err(bad());
+                    };
+                    if let Some(dst) = dst {
+                        set(*dst, value(item))?;
+                    }
+                    successors.push((*target, before.clone()));
+                }
+                OpenInputs(dst, ty) => {
+                    if !self.cfg.layouts.contains_key(ty) {
+                        return Err(bad());
+                    }
+                    set(*dst, Ty::InputCursor(ty.clone()))?;
+                }
+                AdvanceInput(cursor, dst, target) => {
+                    let Ty::InputCursor(item) = read(*cursor)? else {
+                        return Err(bad());
+                    };
+                    if let Some(dst) = dst {
+                        set(*dst, value(item))?;
+                    }
+                    successors.push((*target, before.clone()));
+                }
+                Emit(ty, src) => {
+                    if !matches!(self.cfg.layouts.get(ty), Some(Layout::Record(_))) {
+                        return Err(bad());
+                    }
+                    expect(*src, &value(ty))?;
+                }
+                Events(dst, ty) => {
+                    if !matches!(self.cfg.layouts.get(ty), Some(Layout::Record(_))) {
+                        return Err(bad());
+                    }
+                    let Some(Ty::Value(array)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    if self.cfg.layouts.get(array) != Some(&Layout::Array(ty.clone())) {
+                        return Err(bad());
+                    }
+                    set(*dst, value(array))?;
+                }
+                RegistryLookup(dst, key, rows) => {
+                    let (Ty::Value(key), Some(Ty::Value(item))) =
+                        (read(*key)?, func.types.get(*dst))
+                    else {
+                        return Err(bad());
+                    };
+                    let Some(Layout::RegistryId(entries)) = self.cfg.layouts.get(key) else {
+                        return Err(bad());
+                    };
+                    if rows.len() != entries.len()
+                        || !entries.iter().all(|key| {
+                            rows.get(key)
+                                .is_some_and(|row| fits(row, item, &self.cfg.layouts))
+                        })
+                    {
+                        return Err(bad());
+                    }
+                    set(*dst, value(item))?;
+                }
+                SpawnEntity(dst) => {
+                    if self.cfg.layouts.get("entity") != Some(&Layout::Entity) {
+                        return Err(bad());
+                    }
+                    set(*dst, value("entity"))?;
+                }
+                DestroyEntity(src) => expect(*src, &value("entity"))?,
+                Attach(entity, key, src) => {
+                    expect(*entity, &value("entity"))?;
+                    expect(*src, &value(component(key)?))?;
+                }
+                DetachEntity(src, key) => {
+                    expect(*src, &value("entity"))?;
+                    component(key)?;
+                }
+                EntityComponent(dst, src, key, writable, target) => {
+                    expect(*src, &value("entity"))?;
+                    let ty = component(key)?.clone();
+                    set(
+                        *dst,
+                        if *writable {
+                            Ty::Inout(ty)
+                        } else {
+                            Ty::ReadOnly(ty)
+                        },
+                    )?;
+                    if let Some(target) = target {
+                        successors.push((*target, before.clone()));
+                    }
+                }
+                ProbeComponent(dst, src, key) => {
+                    expect(*src, &value("entity"))?;
+                    set(*dst, optional(*dst, component(key)?)?)?;
+                }
+                OpenEntities(dst, keys) => {
+                    for key in keys {
+                        component(key)?;
+                    }
+                    set(*dst, Ty::EntityCursor(keys.clone()))?;
+                }
+                AdvanceEntity(dst, src) => {
+                    if !matches!(read(*src)?, Ty::EntityCursor(_)) {
+                        return Err(bad());
+                    }
+                    let ty = optional(*dst, "entity")?;
+                    if ty != value("optional<entity>") {
+                        return Err(bad());
+                    }
+                    set(*dst, ty)?;
+                }
+                OpenQuery(dst, terms, pairs) => {
+                    for (key, _) in terms {
+                        component(key)?;
+                    }
+                    set(*dst, Ty::QueryCursor(terms.clone(), *pairs))?;
+                }
+                AdvanceQuery(src, bindings, target) => {
+                    let Ty::QueryCursor(terms, pairs) = read(*src)? else {
+                        return Err(bad());
+                    };
+                    let mut row = vec![value("entity")];
+                    for (key, access) in terms {
+                        let ty = component(key)?;
+                        row.push(match access {
+                            QueryAccess::Read => Ty::ReadOnly(ty.clone()),
+                            QueryAccess::Write => Ty::Inout(ty.clone()),
+                            QueryAccess::Optional => value(&format!("optional<{ty}>")),
+                            QueryAccess::Without => continue,
+                        });
+                    }
+                    if bindings.len() != row.len() * (1 + usize::from(*pairs)) {
+                        return Err(bad());
+                    }
+                    for (binding, ty) in bindings.iter().zip(row.iter().cycle()) {
+                        if let Some(dst) = binding {
+                            set(*dst, ty.clone())?;
+                        }
+                    }
+                    successors.push((*target, before.clone()));
                 }
                 Open(dst, key) => {
                     self.cfg.components.get(key).ok_or_else(bad)?;

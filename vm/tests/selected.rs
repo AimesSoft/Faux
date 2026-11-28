@@ -70,12 +70,95 @@ fn fused_exits() {
             "Int [\"three\", 2147483647]",
             "mix.2:0",
         ),
+        (
+            "定点混合",
+            include_str!("../loads/math.exec"),
+            "MulImm [\"start\", \"start\", 17]",
+            "MulImm [\"start\", \"start\", 2147483647]",
+            "tick.10:0",
+        ),
     ] {
         assert!(source.contains(before));
         let code = compile_text(&source.replace(before, after)).unwrap();
         let fast = code.batch::<true>(1).unwrap_err();
         assert_eq!(fast, code.batch::<false>(1).unwrap_err());
         assert_eq!(fast.site.to_string(), expected, "{name}")
+    }
+}
+
+#[test]
+fn fused_loops_keep_their_dispatch_counts() {
+    for (source, limit) in [
+        (include_str!("../loads/math.exec"), 1100),
+        (include_str!("../loads/calls.exec"), 550),
+    ] {
+        let code = compile_text(source).unwrap();
+        let (_, fast, counts) = code.batch::<true>(1).unwrap();
+        let (_, safe, _) = code.batch::<false>(1).unwrap();
+        assert_eq!(fast, safe);
+        assert!(counts[0] < limit, "分派次数：{}", counts[0]);
+    }
+}
+
+#[test]
+fn fused_loop_and_pair_charge_sites() {
+    for source in [
+        include_str!("../loads/math.exec"),
+        include_str!("../loads/calls.exec"),
+    ] {
+        let (header, body) = source.split_once('\n').unwrap();
+        let mut config: Value = serde_json::from_str(header).unwrap();
+        for budget in 0..9 {
+            config["budget"] = json!(budget);
+            let code = compile_text(&format!("{config}\n{body}")).unwrap();
+            assert_eq!(
+                code.batch::<true>(1).unwrap_err(),
+                code.batch::<false>(1).unwrap_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn fused_query_charge_sites() {
+    let (header, body) = include_str!("../loads/query.exec").split_once('\n').unwrap();
+    let mut config: Value = serde_json::from_str(header).unwrap();
+    let code = compile_text(&format!("{config}\n{body}")).unwrap();
+    assert_eq!(code.batch::<true>(1).unwrap().1, code.batch::<false>(1).unwrap().1);
+    for budget in [0, 1, 2, 63, 127, 128, 129, 193, 647, 648] {
+        config["budget"] = json!(budget);
+        let code = compile_text(&format!("{config}\n{body}")).unwrap();
+        assert_eq!(
+            code.batch::<true>(1).unwrap_err(),
+            code.batch::<false>(1).unwrap_err(),
+            "预算 {budget}"
+        );
+    }
+}
+
+#[test]
+fn cached_leaf_charge_exits() {
+    let text = r#"
+{"session":"memo","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"arg":{"Value":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["arg",-8]
+first:0 ! Call ["result","leaf",{"value":"arg"}]
+second:0 ! Call ["result","leaf",{"value":"arg"}]
+main:3 - Return "result"
+region leaf {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{"copy":{"Value":"i32"}},"owner":"test","lower":null}
+leaf:0 - Copy ["copy","value"]
+absolute:0 ! Builtin ["copy","Abs",["copy"],true]
+leaf:2 - Mark
+again:0 ! Builtin ["copy","Abs",["copy"],true]
+leaf:4 - Mark
+leaf:5 - Return "copy"
+"#;
+    for budget in 0..=6 {
+        for fuel in 0..=4 {
+            let code = compile_text(&text.replace("\"budget\":20", &format!("\"budget\":{budget}"))
+                .replace("\"fuel\":20", &format!("\"fuel\":{fuel}"))).unwrap();
+            assert_eq!(code.batch::<true>(1).map(|run|run.1), code.batch::<false>(1).map(|run|run.1));
+        }
     }
 }
 

@@ -685,6 +685,44 @@ impl Packed {
             grid: grid.copy_range(at, shape.cells),
         })
     }
+    pub(crate) fn field_word(&self, path: &[(Step, Witness)], id: Id) -> Result<u64> {
+        let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
+        if matches!(shape.plan, Plan::Large(_)) {
+            let Heap::Large(inner) = &*grid.heaps[&at] else { unreachable!() };
+            return inner.field_word(&[], id);
+        }
+        let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
+        let (offset, field) = fields.get(&id).ok_or(InvalidLocation)?;
+        if !matches!(field.plan, Plan::Word) { return Err(InvalidLocation); }
+        Ok(grid.words[at + offset])
+    }
+    pub(crate) fn signed_pair(&self, path: &[(Step, Witness)]) -> Result<[i64; 2]> {
+        let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
+        let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
+        if fields.len() != 2 {
+            return Err(InvalidLocation);
+        }
+        let mut words = [0; 2];
+        for (word, (offset, field)) in words.iter_mut().zip(fields.values()) {
+            let bits = grid.words[at + offset];
+            *word = match field.scalar {
+                Some(Scalar::I32) => i64::from(bits as i32),
+                Some(Scalar::I64 | Scalar::Fix) => bits as i64,
+                _ => return Err(InvalidLocation),
+            };
+        }
+        Ok(words)
+    }
+    pub(crate) fn pair_i32(&self, path: &[(Step, Witness)]) -> Result<u64> {
+        let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
+        let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
+        if fields.len() != 2 || !fields.values().all(|(offset, field)| match field.scalar {
+            Some(Scalar::I32) => true,
+            Some(Scalar::I64) => i32::try_from(grid.words[at + offset] as i64).is_ok(),
+            _ => false,
+        }) { return Err(InvalidLocation); }
+        Ok(u64::from(grid.words[at] as u32) | (grid.words[at+1] << 32))
+    }
     pub fn assign_snapshot(&mut self, source: &Self, clock: &mut Serial) {
         self.grid
             .assign_snapshot(0, &source.grid, 0, &self.shape, clock)

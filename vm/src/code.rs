@@ -1,10 +1,19 @@
 use faux_exec::{
-    abi::{Names, Ty},
-    ir::{Config, Op, Program, Site},
+    abi::{Names, QueryAccess, Ty},
+    ir::{Builtin, Config, IntArithmetic, Op, Program, Site},
+    number::NumericOp,
 };
 use serde::{Deserialize, Serialize};
 
 pub(crate) type Reg = usize;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Project {
+    Identity,
+    Field(String),
+    Case(String),
+    Index(Reg),
+    Key(Reg),
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Ins {
     Literal(Reg, serde_json::Value),
@@ -12,6 +21,26 @@ pub(crate) enum Ins {
     MulImm(Reg, Reg, i32),
     RemImm(Reg, Reg, i32),
     Spawn(String, Reg),
+    SpawnEntity(Reg),
+    DestroyEntity(Reg),
+    Attach(Reg, String, Reg),
+    DetachEntity(Reg, String),
+    EntityComponent(Reg, Reg, String, bool, Option<usize>),
+    ProbeComponent(Reg, Reg, String),
+    OpenEntities(Reg, Vec<String>),
+    AdvanceEntity(Reg, Reg),
+    OpenQuery(Reg, Vec<(String, QueryAccess)>, bool),
+    AdvanceQuery(Reg, Vec<Option<Reg>>, usize),
+    ProbeIndex(Reg, Reg, Reg),
+    OpenArray(Reg, Reg, bool),
+    AdvanceArray(Reg, Reg, usize),
+    OpenFrozen(Reg, String, std::rc::Rc<[serde_json::Value]>),
+    AdvanceFrozen(Reg, Option<Reg>, usize),
+    OpenInputs(Reg, String),
+    AdvanceInput(Reg, Option<Reg>, usize),
+    Emit(String, Reg),
+    Events(Reg, String),
+    RegistryLookup(Reg, Reg, Names<serde_json::Value>),
     DestroyRow(Reg),
     Fixed(Fixed, Reg, Reg, Reg),
     Start {
@@ -19,8 +48,28 @@ pub(crate) enum Ins {
         target: usize,
         args: Vec<(Reg, Reg)>,
     },
+    Queue(usize, Vec<(Reg, Reg)>, Option<Reg>),
     Int(Reg, i32),
     Add(Reg, Reg, Reg),
+    Add64(Reg, Reg, Reg),
+    Adjust(Reg, Reg, [Option<String>; 4]),
+    Arithmetic32(Reg, IntArithmetic, Reg, Reg),
+    Numeric(Reg, NumericOp, Reg, Reg),
+    Convert(Reg, Reg),
+    Equal(Reg, Reg, Reg, bool),
+    Mark,
+    ChargeNext,
+    GuardInout(Vec<Reg>, bool),
+    Builtin(Reg, Builtin, Vec<Reg>, bool),
+    Todo,
+    Snapshot(Reg),
+    PackSum(Reg, String, Reg),
+    IsCase(Reg, Reg, String),
+    ReadOnlyLocal(Reg, Reg),
+    TakeLocal(Reg, Reg),
+    BorrowRead(Reg, Reg),
+    IntegerRepr(Reg, Reg),
+    ProbePlace(Reg, Reg, Project, usize),
     Less(Reg, Reg, Reg),
     Copy(Reg, Reg),
     Move(Reg, Reg),
@@ -172,7 +221,9 @@ pub fn compile_text(text: &str) -> Result<Code, String> {
                 base += &format!("{site} ! Add {}\n", serde_json::json!(names));
                 extension.insert((region.to_owned(), site.to_string()), *op);
             }
-            [site, "!", "Start", args] => {
+            [site, "!", "Start", args]
+                if serde_json::from_str::<(String, String, Names<String>)>(args).is_ok() =>
+            {
                 base += &format!("{site} ! Call {args}\n");
                 extension.insert((region.to_owned(), site.to_string()), "Start");
             }
@@ -278,8 +329,12 @@ pub fn compile_text(text: &str) -> Result<Code, String> {
     for func in &code.funcs {
         for (site, op) in func.sites.iter().zip(&func.ops) {
             let phases = match op {
-                Ins::Enter { .. } => 3,
-                Ins::Start { .. } | Ins::Spawn(..) | Ins::Back(_) => 2,
+                Ins::Enter { .. } | Ins::ChargeNext | Ins::GuardInout(_, true) | Ins::Builtin(_, _, _, true) => 3,
+                Ins::Start { .. }
+                | Ins::Queue(_, _, None)
+                | Ins::Spawn(..)
+                | Ins::SpawnEntity(_)
+                | Ins::Back(_) => 2,
                 _ => 1,
             };
             for phase in 0..phases {
@@ -325,7 +380,9 @@ fn compile_base(text: &str) -> Result<Code, String> {
             region = header.split_once(' ').ok_or("缺区域头")?.0;
         }
         let parts: Vec<_> = line.splitn(4, ' ').collect();
-        if let [site, "!", op @ ("Spawn" | "DestroyRow"), args] = parts.as_slice() {
+        if let [site, "!", op @ ("Spawn" | "DestroyRow"), args] = parts.as_slice()
+            && (*op == "DestroyRow" || args.starts_with('['))
+        {
             let (key, src): (String, String) =
                 serde_json::from_str(args).map_err(|_| "世界操作数错误")?;
             world_ops.insert(format!("{region} {site}"), *op);
@@ -407,7 +464,41 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         | Sort(dst)
         | Return(dst)
         | DestroyRow(dst) => *dst == reg,
+        Mark | Todo | ChargeNext => false,
+        GuardInout(slots, _) => slots.contains(&reg),
+        Builtin(dst, _, args, _) => *dst == reg || args.contains(&reg),
+        SpawnEntity(dst)
+        | DestroyEntity(dst)
+        | DetachEntity(dst, _)
+        | OpenEntities(dst, _)
+        | OpenQuery(dst, ..)
+        | OpenFrozen(dst, ..)
+        | OpenInputs(dst, _)
+        | Events(dst, _)
+        | Emit(_, dst) => *dst == reg,
+        EntityComponent(dst, src, ..) | ProbeComponent(dst, src, _) | AdvanceEntity(dst, src) => {
+            [*dst, *src].contains(&reg)
+        }
+        Attach(entity, _, src) => [*entity, *src].contains(&reg),
+        AdvanceQuery(cursor, bindings, _) => *cursor == reg || bindings.contains(&Some(reg)),
+        AdvanceFrozen(cursor, dst, _) | AdvanceInput(cursor, dst, _) => {
+            *cursor == reg || *dst == Some(reg)
+        }
+        OpenArray(dst, src, _) | AdvanceArray(dst, src, _) | RegistryLookup(dst, src, _) => {
+            [*dst, *src].contains(&reg)
+        }
+        ProbeIndex(dst, base, key) => [*dst, *base, *key].contains(&reg),
+        Snapshot(dst) => *dst == reg,
+        ProbePlace(dst, src, step, _) => {
+            [*dst, *src].contains(&reg)
+                || matches!(step, Project::Index(key) | Project::Key(key) if *key == reg)
+        }
+        Convert(dst, src) | Adjust(dst, src, _) => [*dst, *src].contains(&reg),
         Fixed(_, dst, left, right)
+        | Numeric(dst, _, left, right)
+        | Arithmetic32(dst, _, left, right)
+        | Equal(dst, left, right, _)
+        | Add64(dst, left, right)
         | Add(dst, left, right)
         | Less(dst, left, right)
         | Index(dst, left, right)
@@ -417,6 +508,12 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         Copy(dst, src)
         | Move(dst, src)
         | Local(dst, src)
+        | TakeLocal(dst, src)
+        | ReadOnlyLocal(dst, src)
+        | BorrowRead(dst, src)
+        | IntegerRepr(dst, src)
+        | PackSum(dst, _, src)
+        | IsCase(dst, src, _)
         | Field(dst, src, _)
         | Case(dst, src, _)
         | Read(dst, src)
@@ -431,7 +528,28 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         Start { dst, args, .. } | Enter { dst, args, .. } => {
             *dst == reg || args.iter().any(|(_, src)| *src == reg)
         }
+        Queue(_, args, delay) => *delay == Some(reg) || args.iter().any(|(_, src)| *src == reg),
         Detach(..) | Yield(_) | Back(_) | Jump(_) => false,
+    }
+}
+
+impl Ins {
+    pub(crate) fn branches_to(&self, pc: usize) -> bool {
+        use Ins::*;
+        match self {
+            Branch(_, left, right) => *left == pc || *right == pc,
+            Row(_, _, target)
+            | ProbePlace(_, _, _, target)
+            | EntityComponent(_, _, _, _, Some(target))
+            | AdvanceQuery(_, _, target)
+            | AdvanceFrozen(_, _, target)
+            | AdvanceInput(_, _, target)
+            | AdvanceArray(_, _, target)
+            | Back(target)
+            | Jump(target)
+            | Yield(target) => *target == pc,
+            _ => false,
+        }
     }
 }
 
@@ -501,9 +619,63 @@ pub fn compile(source: &Program) -> Result<Code, String> {
             let ins = match &step.op {
                 Int(dst, num) => Ins::Int(reg(dst), *num),
                 Add(dst, left, right) => Ins::Add(reg(dst), reg(left), reg(right)),
+                Add64(dst, left, right) => Ins::Add64(reg(dst), reg(left), reg(right)),
+                Adjust {
+                    dst,
+                    src,
+                    delta,
+                    scale,
+                    floor,
+                    cap,
+                } => Ins::Adjust(
+                    reg(dst),
+                    reg(src),
+                    [
+                        Some(delta.clone()),
+                        Some(scale.clone()),
+                        floor.clone(),
+                        cap.clone(),
+                    ],
+                ),
+                Arithmetic32(dst, kind, left, right) => {
+                    Ins::Arithmetic32(reg(dst), *kind, reg(left), reg(right))
+                }
+                Numeric(dst, kind, left, right) => {
+                    Ins::Numeric(reg(dst), *kind, reg(left), reg(right))
+                }
+                Convert(dst, src) => Ins::Convert(reg(dst), reg(src)),
+                Equal(dst, left, right, negate) => {
+                    Ins::Equal(reg(dst), reg(left), reg(right), *negate)
+                }
+                Mark => Ins::Mark,
+                Todo => Ins::Todo,
+                Snapshot(dst) => Ins::Snapshot(reg(dst)),
+                PackSum(dst, tag, src) => Ins::PackSum(reg(dst), tag.clone(), reg(src)),
+                IsCase(dst, src, tag) => Ins::IsCase(reg(dst), reg(src), tag.clone()),
+                PackRecord(dst, fields) => Ins::Record(
+                    reg(dst),
+                    fields
+                        .iter()
+                        .map(|(key, src)| (key.clone(), reg(src)))
+                        .collect(),
+                ),
                 Less(dst, left, right) => Ins::Less(reg(dst), reg(left), reg(right)),
                 Copy(dst, src) => Ins::Copy(reg(dst), reg(src)),
                 Local(dst, src) => Ins::Local(reg(dst), reg(src)),
+                ReadOnlyLocal(dst, src) => Ins::ReadOnlyLocal(reg(dst), reg(src)),
+                BorrowRead(dst, src) => Ins::BorrowRead(reg(dst), reg(src)),
+                IntegerRepr(dst, src) => Ins::IntegerRepr(reg(dst), reg(src)),
+                ProbePlace(dst, src, step, end) => {
+                    use faux_exec::ir::PlaceProjection as P;
+                    let step = match step {
+                        P::Identity => Project::Identity,
+                        P::Field(key) => Project::Field(key.clone()),
+                        P::Case(key) => Project::Case(key.clone()),
+                        P::Index(key) => Project::Index(reg(key)),
+                        P::Key(key) => Project::Key(reg(key)),
+                    };
+                    Ins::ProbePlace(reg(dst), reg(src), step, addr(end))
+                }
                 Resource(dst, key) => Ins::Resource(reg(dst), key.clone()),
                 Component(dst, born, key) => Ins::Component(reg(dst), *born, key.clone()),
                 Field(dst, src, key) => Ins::Field(reg(dst), reg(src), key.clone()),
@@ -550,6 +722,76 @@ pub fn compile(source: &Program) -> Result<Code, String> {
                 Jump(key) => Ins::Jump(addr(key)),
                 Back(key) => Ins::Back(addr(key)),
                 Branch(test, yes, no) => Ins::Branch(reg(test), addr(yes), addr(no)),
+                Spawn(dst) => Ins::SpawnEntity(reg(dst)),
+                Destroy(src) => Ins::DestroyEntity(reg(src)),
+                Attach(entity, key, src) => Ins::Attach(reg(entity), key.clone(), reg(src)),
+                DetachEntity(entity, key) => Ins::DetachEntity(reg(entity), key.clone()),
+                EntityComponent(dst, entity, key, writable) => {
+                    Ins::EntityComponent(reg(dst), reg(entity), key.clone(), *writable, None)
+                }
+                ProbeComponentPlace(dst, entity, key, writable, end) => Ins::EntityComponent(
+                    reg(dst),
+                    reg(entity),
+                    key.clone(),
+                    *writable,
+                    Some(addr(end)),
+                ),
+                ProbeComponent(dst, entity, key) => {
+                    Ins::ProbeComponent(reg(dst), reg(entity), key.clone())
+                }
+                OpenEntities(dst, keys) => Ins::OpenEntities(reg(dst), keys.clone()),
+                AdvanceEntity(dst, cursor) => Ins::AdvanceEntity(reg(dst), reg(cursor)),
+                OpenQuery(dst, terms, pairs) => Ins::OpenQuery(reg(dst), terms.clone(), *pairs),
+                AdvanceQuery(cursor, bindings, end) => Ins::AdvanceQuery(
+                    reg(cursor),
+                    bindings
+                        .iter()
+                        .map(|binding| binding.as_ref().map(&reg))
+                        .collect(),
+                    addr(end),
+                ),
+                ProbeIndex(dst, base, key) => Ins::ProbeIndex(reg(dst), reg(base), reg(key)),
+                OpenArray(dst, src, writable) => Ins::OpenArray(reg(dst), reg(src), *writable),
+                AdvanceArray(cursor, dst, end) => {
+                    Ins::AdvanceArray(reg(cursor), reg(dst), addr(end))
+                }
+                OpenFrozen(dst, ty, rows) => {
+                    Ins::OpenFrozen(reg(dst), ty.clone(), rows.clone().into())
+                }
+                AdvanceFrozen(cursor, dst, end) => {
+                    Ins::AdvanceFrozen(reg(cursor), dst.as_ref().map(&reg), addr(end))
+                }
+                OpenInputs(dst, ty) => Ins::OpenInputs(reg(dst), ty.clone()),
+                AdvanceInput(cursor, dst, end) => {
+                    Ins::AdvanceInput(reg(cursor), dst.as_ref().map(&reg), addr(end))
+                }
+                Emit(ty, src) => Ins::Emit(ty.clone(), reg(src)),
+                Events(dst, ty) => Ins::Events(reg(dst), ty.clone()),
+                RegistryLookup(dst, key, rows) => {
+                    Ins::RegistryLookup(reg(dst), reg(key), rows.clone())
+                }
+                ChargeNext => Ins::ChargeNext,
+                GuardInout(slots, charge) => Ins::GuardInout(slots.iter().map(reg).collect(), *charge),
+                TakeLocal(dst, src) => Ins::TakeLocal(reg(dst), reg(src)),
+                Builtin(dst, kind, args, charge) => {
+                    Ins::Builtin(reg(dst), *kind, args.iter().map(&reg).collect(), *charge)
+                }
+                Start(target, args) | Schedule(target, args, _) => {
+                    let delay = if let Schedule(_, _, delay) = &step.op {
+                        Some(reg(delay))
+                    } else {
+                        None
+                    };
+                    let args = source.regions[target]
+                        .header
+                        .signature
+                        .params
+                        .iter()
+                        .enumerate()
+                        .map(|(param, (key, _))| (param, reg(&args[key])))
+                        .collect();
+                    Ins::Queue(entries[target], args, delay)
+                }
             };
             let repr = serde_json::to_value(&step.op).unwrap();
             function.labels.push(match repr {
@@ -564,7 +806,17 @@ pub fn compile(source: &Program) -> Result<Code, String> {
         if !function.ops.iter().any(|op| {
             matches!(
                 op,
-                Ins::Branch(..) | Ins::Row(..) | Ins::Jump(..) | Ins::Back(..) | Ins::Yield(_)
+                Ins::Branch(..)
+                    | Ins::Row(..)
+                    | Ins::ProbePlace(..)
+                    | Ins::EntityComponent(_, _, _, _, Some(_))
+                    | Ins::AdvanceQuery(..)
+                    | Ins::AdvanceArray(..)
+                    | Ins::AdvanceFrozen(..)
+                    | Ins::AdvanceInput(..)
+                    | Ins::Jump(..)
+                    | Ins::Back(..)
+                    | Ins::Yield(_)
             )
         }) {
             for pc in 0..function.ops.len() {
@@ -591,7 +843,7 @@ pub fn compile(source: &Program) -> Result<Code, String> {
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),
         funcs,
-        version: 2,
+        version: 4,
     })
 }
 pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {
@@ -629,7 +881,11 @@ pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {
                     };
                     (*dst, fields.keys().position(|key| key == field).unwrap())
                 }
-                Index(dst, parent, _) if parent == root => (*dst, 0),
+                Index(dst, parent, key)
+                    if parent == root && func.types[*key] == Ty::Value("i32".into()) =>
+                {
+                    (*dst, 0)
+                }
                 _ => {
                     valid = false;
                     break;
