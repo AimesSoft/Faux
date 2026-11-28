@@ -155,6 +155,8 @@ fn nonescaping_function_can_forward_but_cannot_be_saved() {
     assert!(forwarded.diagnostics.is_empty(), "{:?}", forwarded.diagnostics);
     let saved = checked(&format!("{prefix}fn outer(cb: fn() -> i32) {{ let saved = cb }}"));
     assert!(saved.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("不逃逸的函数值只能调用")), "{:?}", saved.diagnostics);
+    let collected = checked(&format!("{prefix}fn outer(cb: fn() -> i32) {{ let saved = [cb] }}"));
+    assert!(collected.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("不逃逸的函数值只能调用")), "{:?}", collected.diagnostics);
 }
 
 #[test]

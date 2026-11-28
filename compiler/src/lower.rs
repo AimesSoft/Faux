@@ -1324,7 +1324,7 @@ impl<'a> Lower<'a> {
             let target = crate::core::Id::named(symbol.module.clone(), symbol.name.clone());
             self.out.closures.insert(target.clone(), self.out.by_sym[id]);
             let dst = self.slot();
-            self.emit(Instr::MakeFn { target, captures: vec![], dst });
+            self.emit(Instr::MakeFn { target, types: vec![], captures: vec![], dst });
             return dst;
         }
         match &expr.kind {
@@ -1440,7 +1440,12 @@ impl<'a> Lower<'a> {
                 dst
             }
             ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
-            ExprKind::Labeled { inner, .. } => self.expr(inner),
+            ExprKind::Labeled { label, inner } => {
+                let previous = std::mem::replace(&mut self.f.key, label.clone());
+                let value = self.expr_node(inner);
+                self.f.key = previous;
+                value
+            }
             ExprKind::If { conds, then, otherwise } => {
                 let (fail, done, dst) = (self.label(), self.label(), self.slot());
                 self.conds(conds, fail);
@@ -1468,12 +1473,15 @@ impl<'a> Lower<'a> {
         let file = self.file;
         let key = (file, expr.id);
         let target = self.res.lambda_ids[&key].clone();
+        let types = self.sigs.routines.get(&self.res.lambda_owners[&key]).into_iter().flat_map(|owner| &owner.generics)
+            .map(|name| (name.clone(), self.in_default(crate::core::Ty::Var { name: name.clone() }))).collect();
         let captures = &self.res.lambda_captures[&key];
         let slots = captures.iter().map(|local| self.f.locals[local]).collect();
         if !self.out.closures.contains_key(&target) {
             let func = self.reserve(target.key_name(), file);
             self.out.closures.insert(target.clone(), func);
             let outer = self.begin(file, (captures.len() + params.len()) as Slot, (*result).clone());
+            let defaults = std::mem::take(&mut self.default_types);
             for (index, local) in captures.iter().enumerate() {
                 self.f.locals.insert(*local, index as Slot);
             }
@@ -1483,10 +1491,11 @@ impl<'a> Lower<'a> {
             let value = self.block_as(body, &result);
             self.emit(Instr::Ret(value));
             self.end(func, outer, file);
+            self.default_types = defaults;
         }
         self.pos = expr.pos;
         let dst = self.slot();
-        self.emit(Instr::MakeFn { target, captures: slots, dst });
+        self.emit(Instr::MakeFn { target, types, captures: slots, dst });
         dst
     }
 

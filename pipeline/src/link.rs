@@ -13,6 +13,7 @@ pub trait IdentityLedger {
 pub struct Linked {
     pub decls: Names<Decl>,
     pub(crate) rules: Vec<faux::instances::Rule>,
+    pub(crate) closures: Names<(Id, Vec<Ty>)>,
     pub order: Vec<String>,
     pub patches: Vec<Patch>,
     pub changes: Vec<Change>,
@@ -342,13 +343,14 @@ pub fn link_modules(
     let mut linked = Linked {
         decls,
         rules,
+        closures: faux::closure_instances(&artifacts)?.into_iter()
+            .map(|(id, types)| (crate::lower::region_key(&id, &types), (id, types))).collect(),
         order,
         patches,
         mods,
         domains,
         changes,
     };
-    faux::validate_instances(&artifacts)?;
     crate::composition::check(&linked, &artifacts)?;
     linked.verify_effects(&artifacts)?;
     crate::stage::compose_constants(&mut linked)?;

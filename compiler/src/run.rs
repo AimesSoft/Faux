@@ -511,8 +511,9 @@ impl Session {
             Value::Range(low, high) => {
                 let _ = write!(out, "[{low},{high}]");
             }
-            Value::Function { target, captures } => {
-                let _ = write!(out, "{{\"target\":{},\"captures\":{{", serde_json::to_string(target).unwrap());
+            Value::Function { target, types, captures } => {
+                let types = types.0.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
+                let _ = write!(out, "{{\"target\":{},\"captures\":{{", target.function_target(&types));
                 for (index, value) in captures.iter().enumerate() {
                     if index != 0 { out.push(','); }
                     let _ = write!(out, "\"capture{index}\":");

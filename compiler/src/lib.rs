@@ -21,7 +21,7 @@ mod exact;
 mod effects;
 mod linear;
 mod monomorph;
-pub use monomorph::validate_instances;
+pub use monomorph::{closure_instances, validate_instances};
 
 /// 一个源文件：路径，内容，是不是模组的。
 pub struct SourceFile {

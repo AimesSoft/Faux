@@ -88,7 +88,7 @@ pub enum Instr {
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
     Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
-    MakeFn { target: crate::core::Id, captures: Vec<Slot>, dst: Slot },
+    MakeFn { target: crate::core::Id, types: Vec<(String, crate::core::Ty)>, captures: Vec<Slot>, dst: Slot },
     CallFn { callee: Slot, args: Vec<Slot>, dst: Slot },
     CallMethod { receiver: crate::core::Ty, iface: crate::core::Id, method: String, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
@@ -259,12 +259,26 @@ pub enum Value {
     Map(Tag, BTreeMap<Value, (Tag, Value)>),
     Set(BTreeSet<Value>),
     Range(i128, i128),
-    Function { target: crate::core::Id, captures: Vec<Value> },
+    Function { target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
     // 下面这些只在槽里出现，不是语言里的值。
     Place(Place),
     Iter(Box<Iter>),
     Wide(Box<num_bigint::BigInt>),
     Exact(Box<crate::exact::Exact>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionTypes(pub Vec<(String, crate::core::Ty)>);
+
+impl PartialOrd for FunctionTypes {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+}
+
+impl Ord for FunctionTypes {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if self == other { return std::cmp::Ordering::Equal; }
+        serde_json::to_string(&self.0).unwrap().cmp(&serde_json::to_string(&other.0).unwrap())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

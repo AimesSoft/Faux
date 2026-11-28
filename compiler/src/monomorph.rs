@@ -29,9 +29,14 @@ struct Loader<'a> {
     reaches: BTreeMap<Key, HashSet<Key>>,
     proofs: Vec<Proof>,
     active: Vec<Frame<'a>>,
+    closures: BTreeMap<(Key, String), (Id, Vec<Ty>)>,
 }
 
 pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
+    closure_instances(artifacts).map(|_| ())
+}
+
+pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, String> {
     let declarations: BTreeMap<_, _> = artifacts.iter().flat_map(|artifact| &artifact.decls)
         .map(|decl| (key(&decl.id), decl)).collect();
     let (identities, rules): (Vec<_>, Vec<_>) = declarations.values().filter_map(|decl| {
@@ -45,6 +50,7 @@ pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
                 .flat_map(|patch| patch.body.iter().flat_map(|body| &body.nodes)));
         let mut targets = HashSet::new();
         for node in nodes {
+            if let Op::MakeFn { target } = &node.op { targets.insert(key(target)); }
             if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op {
                 match &plan.target {
                     PlanTarget::Decl(id) => { targets.insert(key(id)); }
@@ -58,7 +64,7 @@ pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
     let mut loader = Loader {
         patches, calls, reaches: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
-        seen: HashSet::new(), proofs: vec![], active: vec![],
+        seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
     for (identity, decl) in declarations {
         if decl.generics.is_empty() && decl.body.is_some() && !methods.contains(&identity) {
@@ -69,7 +75,7 @@ pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
         .filter_map(|member| member.fallback_tree.as_ref()) {
         loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
     }
-    Ok(())
+    Ok(loader.closures.into_values().collect())
 }
 
 fn failure(site: Option<&Source>, message: String) -> String {
@@ -204,6 +210,18 @@ impl<'a> Loader<'a> {
         for node in nodes {
             let site = Some(&node.site);
             self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
+            if let Op::MakeFn { target } = &node.op {
+                let callee = self.declarations.get(&key(target)).copied()
+                    .ok_or_else(|| failure(site, format!("函数值目标 `{}` 不存在", name(target))))?;
+                let types = callee.generics.iter().map(|param| Ty::Var { name: param.name().into() }).collect::<Vec<_>>();
+                let actuals = types.iter().map(|ty| {
+                    let Ty::Var { name } = ty else { unreachable!() };
+                    bindings.get(name).cloned().ok_or_else(|| failure(site, format!("函数值缺少泛型实参 `{name}`")))
+                }).collect::<Result<Vec<_>, _>>()?;
+                self.closures.insert((key(target), serde_json::to_string(&actuals).unwrap()), (target.clone(), actuals.clone()));
+                let edge = self.active.last().map(|_| InstanceEdge::Direct(types));
+                self.visit(callee, actuals, vec![], edge, site)?;
+            }
             if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op {
                 let (id, actuals, edge) = match &plan.target {
                     PlanTarget::Decl(id) => (id.clone(), plan.types.iter().map(|ty| {

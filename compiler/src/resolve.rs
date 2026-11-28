@@ -106,6 +106,7 @@ pub struct Resolution {
     pub binders: HashMap<(usize, NodeId), LocalId>,
     pub lambda_captures: HashMap<(usize, NodeId), Vec<LocalId>>,
     pub lambda_ids: HashMap<(usize, NodeId), crate::core::Id>,
+    pub lambda_owners: HashMap<(usize, NodeId), SymId>,
     pub lambda_sites: HashMap<(usize, NodeId), NodeId>,
     /// 可能被补丁选中的节点处可见的局部变量，内层的在后。
     pub visible: HashMap<(usize, NodeId), Vec<(Name, LocalId)>>,
@@ -182,12 +183,13 @@ struct Ctx {
     anchors: HashSet<Name>,
     in_lambda: bool,
     owner: Option<crate::core::Id>,
+    owner_sym: Option<SymId>,
     lambda: Option<NodeId>,
 }
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new(), in_lambda: false, owner: None, lambda: None }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new(), in_lambda: false, owner: None, owner_sym: None, lambda: None }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -474,7 +476,8 @@ impl<'a> Resolver<'a> {
         for (file, (_, ast)) in program.files.iter().enumerate() {
             for (index, decl) in ast.decls.iter().enumerate() {
                 let ctx = &mut Ctx::new(file);
-                ctx.owner = self.out.decl_syms.get(&(file, index)).map(|id| {
+                ctx.owner_sym = self.out.decl_syms.get(&(file, index)).copied();
+                ctx.owner = ctx.owner_sym.map(|id| {
                     let symbol = &self.out.symbols[id.0];
                     crate::core::Id::named(symbol.module.clone(), symbol.name.clone())
                 });
@@ -987,6 +990,7 @@ impl<'a> Resolver<'a> {
                 };
                 let id = crate::core::Id::derived(owner, format!("e{}", expr.id.0));
                 self.out.lambda_ids.insert(key, id.clone());
+                self.out.lambda_owners.insert(key, ctx.owner_sym.unwrap());
                 let outer: HashSet<_> = ctx.scopes.iter().flatten().map(|(_, local)| *local).collect();
                 self.scoped(ctx, |resolver, ctx| {
                     for param in params {

@@ -37,6 +37,12 @@ impl Id {
 
     pub fn derivation(&self) -> Option<&DerivedId> { self.derived.as_ref() }
 
+    pub fn function_target(&self, types: &[Ty]) -> Value {
+        let mut target = serde_json::to_value(self).unwrap();
+        if !types.is_empty() { target["path"] = serde_json::json!([{"types":types}]); }
+        target
+    }
+
     pub fn key_name(&self) -> String {
         match &self.derived {
             Some(derived) => format!("#derived{}", serde_json::to_string(derived).unwrap()),
@@ -334,6 +340,8 @@ pub enum Op {
     Arguments { plan: Plan },
     Apply { plan: Plan },
     MakeFn { target: Id },
+    #[serde(skip)]
+    MakeFnInstance { target: Id, types: Vec<Ty> },
     CallFn,
     Branch,
     MatchOn { patterns: Vec<Pattern> },

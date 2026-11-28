@@ -651,18 +651,20 @@ impl Machine {
                         self.top().pc = *to;
                     }
                 }
-                Instr::MakeFn { target, captures, dst } => {
+                Instr::MakeFn { target, types, captures, dst } => {
                     let captures = self.values(captures)?;
-                    self.set(*dst, Value::Function { target: target.clone(), captures });
+                    let types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
+                    self.set(*dst, Value::Function { target: target.clone(), types: crate::code::FunctionTypes(types), captures });
                 }
                 Instr::CallFn { callee, args, dst } => {
                     self.charge()?;
-                    let Value::Function { target, captures } = self.value(*callee)? else { unreachable!() };
+                    let Value::Function { target, types, captures } = self.value(*callee)? else { unreachable!() };
                     let func = code.closures[&target];
                     let metered = self.metered() || code.mods.contains(&code.funcs[func].module);
                     let mut values = captures;
                     values.extend(args.iter().map(|slot| self.raw(*slot).clone()));
-                    let frame = self.frame(func, values.into_iter(), *dst, metered);
+                    let mut frame = self.frame(func, values.into_iter(), *dst, metered);
+                    frame.types = types.0;
                     self.stack.push(frame);
                 }
                 Instr::Call { func, args, types, dst } => {

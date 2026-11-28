@@ -1087,11 +1087,14 @@ impl Tree<'_> {
                 }
                 let root = derived.source_block(body, &result)?;
                 ctx.names.borrow_mut().extend(derived.locals);
+                let generics = ctx.sigs.routines.get(&ctx.res.lambda_owners[&key]).map_or_else(Vec::new, |owner| {
+                    core_generics(ctx.res, &owner.generics, &owner.const_generics, &owner.bounds)
+                });
                 let declaration = Decl {
                     id: target.clone(), kind: Kind::Function, api,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false },
-                    nosuspend: true, default_nodes: vec![], generics: vec![], assoc: Option::None, implementation: Option::None,
+                    nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
                     members: vec![], initial: Option::None, stage: Option::None, after: vec![],
                 };
                 let mut declarations = ctx.derived.borrow_mut();
@@ -1402,6 +1405,24 @@ impl Tree<'_> {
         Ok(root)
     }
 
+    fn binding_init(&mut self, value: &ast::Expr, alias: bool) -> Result<usize, String> {
+        let child = self.expr(value, alias)?;
+        if !matches!(self.nodes[child].op, Op::Apply { .. }) {
+            return Ok(child);
+        }
+        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
+        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
+        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), self.nodes[outer].key.clone());
+        Ok(outer)
+    }
+
+    fn binding_anchor(&mut self, binding: usize, stmt: &ast::Stmt) -> usize {
+        let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
+        self.nodes[binding].key = anchor.clone();
+        self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
+        binding
+    }
+
     fn block(&mut self, stmts: &[ast::Stmt], pos: Pos, result: &Ty) -> Result<usize, String> {
         let mut children = vec![];
         for (offset, stmt) in stmts.iter().enumerate() {
@@ -1467,15 +1488,7 @@ impl Tree<'_> {
                 }
                 | StmtKind::Alias { binder, place: value } => {
                     let alias = matches!(stmt.kind, StmtKind::Alias { .. });
-                    let child = self.expr(value, alias)?;
-                    let child = if matches!(self.nodes[child].op, Op::Apply { .. }) {
-                        let outer = self.val(Op::Block, self.nodes[child].ty.clone(), value.pos, &[child]);
-                        self.nodes[outer].key = format!("{}$expr", self.nodes[child].key);
-                        self.ctx.keys.borrow_mut().insert((self.file, value.id, true), self.nodes[outer].key.clone());
-                        outer
-                    } else {
-                        child
-                    };
+                    let child = self.binding_init(value, alias)?;
                     let local = self.ctx.res.binders[&(self.file, binder.id)];
                     let key = format!("{}@{}", binder.name, stmt.id.0);
                     self.locals.insert(local, key.clone());
@@ -1501,10 +1514,7 @@ impl Tree<'_> {
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
                     let op = if alias { Op::Alias { slot } } else { Op::Bind { slot } };
                     let binding = self.val(op, result.clone(), pos, &[child, tail]);
-                    let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
-                    self.nodes[binding].key = anchor.clone();
-                    self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
-                    children.push(binding);
+                    children.push(self.binding_anchor(binding, stmt));
                     break;
                 }
                 StmtKind::Return(value) => {
@@ -1517,12 +1527,20 @@ impl Tree<'_> {
                     let child = self.lift(child, &result, pos);
                     self.val(Op::Ret, result, pos, &[child])
                 }
-                StmtKind::Let { pattern: pattern @ ast::Pattern::Tuple(_), value: Some(value), mutable: false, .. } => {
-                    let init = self.expr(value, false)?;
+                StmtKind::Let { pattern: pattern @ (ast::Pattern::Tuple(_) | ast::Pattern::Wildcard), value: Some(value), mutable: false, .. } => {
+                    let init = self.binding_init(value, false)?;
+                    let slot = self.slot("binding", self.nodes[init].ty.clone(), Mode::Val);
                     let pattern = self.pattern(pattern)?;
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
-                    let miss = self.val(Op::Miss, result.clone(), pos, &[]);
-                    children.push(self.val(Op::MatchOn { patterns: vec![pattern] }, result.clone(), pos, &[init, tail, miss]));
+                    let tail = if matches!(pattern, Pattern::Any) {
+                        tail
+                    } else {
+                        let read = self.local(&slot, pos, false);
+                        let miss = self.val(Op::Miss, result.clone(), pos, &[]);
+                        self.val(Op::MatchOn { patterns: vec![pattern] }, result.clone(), pos, &[read, tail, miss])
+                    };
+                    let binding = self.scope(slot, init, tail, pos, false);
+                    children.push(self.binding_anchor(binding, stmt));
                     break;
                 }
                 StmtKind::Yield { .. } => self.val(Op::Yield, unit(), pos, &[]),

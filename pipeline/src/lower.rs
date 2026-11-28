@@ -327,17 +327,17 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
     Ok(id)
 }
 
-fn closure_matches(decl: &c::Decl, signature: &c::FunctionType) -> bool {
-    decl.kind == c::Kind::Function && decl.body.is_some() && decl.generics.is_empty()
-        && decl.api.result == *signature.result && !decl.effects.suspend
+fn closure_matches(decl: &c::Decl, api: &c::Interface, signature: &c::FunctionType) -> bool {
+    decl.kind == c::Kind::Function && decl.body.is_some()
+        && api.result == *signature.result && !decl.effects.suspend
         && (!decl.effects.read || signature.effects.read) && (!decl.effects.write || signature.effects.write)
-        && decl.api.params.iter().map(|slot| (&slot.ty, &slot.mode))
+        && api.params.iter().map(|slot| (&slot.ty, &slot.mode))
             .eq(signature.params.iter().map(|param| (&param.ty, &param.mode)))
 }
 
-fn capture_layout(decl: &c::Decl, layouts: &mut Names<Layout>) -> Check<String> {
-    let id = format!("$captures:{}", key(&decl.id));
-    let fields = decl.api.captures.iter().map(|slot| Ok((slot.key.clone(), add_layout(&slot.ty, layouts)?)))
+fn capture_layout(target: &str, api: &c::Interface, layouts: &mut Names<Layout>) -> Check<String> {
+    let id = format!("$captures:{target}");
+    let fields = api.captures.iter().map(|slot| Ok((slot.key.clone(), add_layout(&slot.ty, layouts)?)))
         .collect::<Check<Names<_>>>()?;
     layouts.insert(id.clone(), Layout::Record(fields));
     Ok(id)
@@ -365,6 +365,13 @@ fn instantiate_nodes(linked: &Linked, nodes: &mut [c::Node], types: &Names<c::Ty
     for node in nodes {
         subst(&mut node.ty)?;
         match &mut node.op {
+            c::Op::MakeFn { target } => {
+                let decl = linked.decls.get(&key(target)).ok_or("函数值目标不存在")?;
+                let actuals = decl.generics.iter().map(|param| {
+                    types.get(param.name()).cloned().ok_or_else(|| format!("函数值缺少泛型实参 `{}`", param.name()))
+                }).collect::<Check<Vec<_>>>()?;
+                node.op = c::Op::MakeFnInstance { target: target.clone(), types: actuals };
+            }
             c::Op::ConstParam { name } => {
                 let Some(c::Ty::Const { ty, v }) = types.get(name) else {
                     return Err(format!("找不到常量形参 `{name}` 的实参"));
@@ -403,12 +410,23 @@ fn instantiate_nodes(linked: &Linked, nodes: &mut [c::Node], types: &Names<c::Ty
     }
     Ok(())
 }
-fn region_key(id: &c::Id, types: &[c::Ty]) -> String {
+pub(crate) fn region_key(id: &c::Id, types: &[c::Ty]) -> String {
     if types.is_empty() {
         key(id)
     } else {
         format!("{}#{}", key(id), json!(types))
     }
+}
+fn closure_api(linked: &Linked, decl: &c::Decl, actuals: &[c::Ty]) -> Check<c::Interface> {
+    let types = substitution(linked, decl, actuals)?;
+    let mut api = decl.api.clone();
+    instantiate(&mut api.result, &types);
+    linked.project(&mut api.result)?;
+    for slot in api.params.iter_mut().chain(api.captures.iter_mut()) {
+        instantiate(&mut slot.ty, &types);
+        linked.project(&mut slot.ty)?;
+    }
+    Ok(api)
 }
 fn builtin(id: &c::Id) -> Option<Builtin> {
     if id.pkg == "tidegarden.render" {
@@ -496,21 +514,25 @@ pub fn transform(
     dump: bool,
 ) -> Check<Value> {
     if let c::Ty::Fn(signature) = ty {
-        let (decl, captures) = if dump {
+        let (target, captures) = if dump {
             let object = value.as_object().filter(|object| object.len() == 1).ok_or("函数值布局错误")?;
             let (target, captures) = object.iter().next().unwrap();
-            (linked.decls.get(target).ok_or("函数值目标不存在")?, captures)
+            (target.clone(), captures)
         } else {
-            let id: c::Id = serde_json::from_value(value["target"].clone()).map_err(|_| "函数值缺目标身份")?;
-            (linked.decls.get(&key(&id)).ok_or("函数值目标不存在")?, &value["captures"])
+            let target = linked.closures.iter().find(|(_, (id, actuals))| id.function_target(actuals) == value["target"])
+                .ok_or("函数值目标不存在")?.0;
+            (target.clone(), &value["captures"])
         };
-        if !closure_matches(decl, signature) { return Err("函数值签名不符".into()); }
-        let captures = captures.as_object().filter(|captures| captures.len() == decl.api.captures.len()).ok_or("函数值捕获记录不符")?;
-        let record = decl.api.captures.iter().map(|slot| {
+        let (id, actuals) = linked.closures.get(&target).ok_or("函数值目标不存在")?;
+        let decl = &linked.decls[&key(id)];
+        let api = closure_api(linked, decl, actuals)?;
+        if !closure_matches(decl, &api, signature) { return Err("函数值签名不符".into()); }
+        let captures = captures.as_object().filter(|captures| captures.len() == api.captures.len()).ok_or("函数值捕获记录不符")?;
+        let record = api.captures.iter().map(|slot| {
             let value = captures.get(&slot.key).ok_or("函数值缺捕获槽")?;
             Ok((slot.key.clone(), transform(linked, tables, &slot.ty, value, dump)?))
         }).collect::<Check<serde_json::Map<_, _>>>()?;
-        return Ok(if dump { json!({"target":decl.id,"captures":record}) } else { json!({key(&decl.id):record}) });
+        return Ok(if dump { json!({"target":id.function_target(actuals),"captures":record}) } else { json!({target:record}) });
     }
     if let Some((_, key_ty, item)) = map_parts(ty)
         && let Some(registry) = registry_type(key_ty)
@@ -787,13 +809,14 @@ impl Builder<'_> {
     fn closure_cases(&mut self, ty: &c::Ty) -> Check<(String, Names<String>)> {
         let c::Ty::Fn(signature) = ty else { return Err("需要函数类型".into()); };
         let layout = layout(ty)?;
-        let targets = self.linked.decls.values().flat_map(|decl| decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes)))
-            .chain(self.linked.patches.iter().flat_map(|patch| patch.body.iter().flat_map(|body| &body.nodes)))
-            .filter_map(|node| if let c::Op::MakeFn { target } = &node.op { Some(key(target)) } else { None })
-            .collect::<BTreeSet<_>>();
-        let cases = self.linked.decls.values().filter(|decl| targets.contains(&key(&decl.id)) && closure_matches(decl, signature))
-            .map(|decl| Ok((key(&decl.id), capture_layout(decl, &mut self.pool.layouts)?)))
-            .collect::<Check<Names<_>>>()?;
+        let mut cases = Names::new();
+        for (target, (id, actuals)) in &self.linked.closures {
+            let decl = &self.linked.decls[&key(id)];
+            let api = closure_api(self.linked, decl, actuals)?;
+            if closure_matches(decl, &api, signature) {
+                cases.insert(target.clone(), capture_layout(target, &api, &mut self.pool.layouts)?);
+            }
+        }
         self.pool.layouts.insert(layout.clone(), Layout::Sum(cases.clone()));
         Ok((layout, cases))
     }
@@ -833,12 +856,13 @@ impl Builder<'_> {
                 self.emit(id, Op::Branch(flag.clone(), String::new(), String::new()));
                 Some((branch, flag))
             } else { None };
-            let decl = &self.linked.decls[&target];
-            let mut window = decl.api.params.iter().zip(&args).map(|(slot, arg)| (slot.key.clone(), arg.clone())).collect::<Names<_>>();
-            if !decl.api.captures.is_empty() {
+            let (decl, actuals) = &self.linked.closures[&target];
+            let api = closure_api(self.linked, &self.linked.decls[&key(decl)], actuals)?;
+            let mut window = api.params.iter().zip(&args).map(|(slot, arg)| (slot.key.clone(), arg.clone())).collect::<Names<_>>();
+            if !api.captures.is_empty() {
                 let captures = self.temp(Ty::ReadOnly(captures_layout));
                 self.emit(id, Op::Case(captures.clone(), place.clone(), target.clone()));
-                for slot in &decl.api.captures {
+                for slot in &api.captures {
                     let layout = layout(&slot.ty)?;
                     let field = self.temp(Ty::ReadOnly(layout.clone()));
                     self.emit(id, Op::Field(field.clone(), captures.clone(), slot.key.clone()));
@@ -1287,11 +1311,12 @@ impl Builder<'_> {
         use c::Op as C;
         let n = node(nodes, id)?;
         let kids = &n.edges;
-        if let C::MakeFn { target } = &n.op {
+        if let C::MakeFnInstance { target, types } = &n.op {
             let (layout, cases) = self.closure_cases(&n.ty)?;
-            let target = key(target);
-            let case = cases.get(&target).ok_or("函数值目标签名不符")?;
-            let captures = &self.linked.decls[&target].api.captures;
+            let instance = region_key(target, types);
+            let case = cases.get(&instance).ok_or("函数值目标签名不符")?;
+            let api = closure_api(self.linked, &self.linked.decls[&key(target)], types)?;
+            let captures = &api.captures;
             if captures.len() != kids.len() { return Err("捕获槽数量不符".into()); }
             let mut fields = Names::new();
             for (slot, edge) in captures.iter().zip(kids) {
@@ -1300,7 +1325,7 @@ impl Builder<'_> {
             let record = self.temp(Ty::Value(case.clone()));
             self.emit(id, Op::PackRecord(record.clone(), fields));
             let dst = self.temp(Ty::Value(layout));
-            self.emit(id, Op::PackSum(dst.clone(), target, record));
+            self.emit(id, Op::PackSum(dst.clone(), instance, record));
             return Ok(dst);
         }
         if n.op == C::CallFn { return self.call_closure(nodes, n, env); }
@@ -3363,6 +3388,7 @@ pub fn lower(
         })
         .map(|decl| (key(&decl.id), (decl.id.clone(), vec![])))
         .collect::<Names<_>>();
+    instances.extend(linked.closures.clone());
     while let Some((id, (decl, actuals))) = instances.pop_first() {
         if regions.contains_key(&id) {
             continue;
