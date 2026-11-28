@@ -6,29 +6,29 @@ ROOT="$(cd "$DIR/../.." && pwd)"
 OUT="$DIR/out"
 mkdir -p "$OUT"
 
-echo "==> [1/4] 运行 shell/wgpu 单元测试"
+echo "==> [1/5] 运行 shell/wgpu 单元测试"
 (cd "$DIR" && cargo test)
 
-echo "==> [2/4] 编译 faux-wgpu (release)"
+echo "==> [2/5] 编译 faux-wgpu (release)"
 (cd "$DIR" && cargo build --release)
-BIN="$DIR/target/release/faux-wgpu"
+BIN="${CARGO_TARGET_DIR:-$DIR/target}/release/faux-wgpu"
 
 COMMON_SRCS=(
   "$ROOT/std/core.fx"
   "$ROOT/std/shell.fx"
-  "$ROOT/std/input.fx"
-  "$ROOT/std/gfx.fx"
+  "$DIR/api/input.fx"
+  "$DIR/api/gfx.fx"
   "$DIR/examples/voxel/world.fx"
   "$DIR/examples/voxel/view.fx"
 )
 
-echo "==> [3/4] 真实 GPU 无头渲染：本体场景 -> out/base.png"
+echo "==> [3/5] 真实 GPU 无头渲染：本体场景 -> out/base.png"
 "$BIN" "${COMMON_SRCS[@]}" \
   --call voxel.world.setup \
   --width 960 --height 600 --frames 12 \
   --headless-png "$OUT/base.png"
 
-echo "==> [4/4] 真实 GPU 无头渲染：挂入日落 WGSL 后处理模组 -> out/modded.png"
+echo "==> [4/5] 真实 GPU 无头渲染：挂入日落 WGSL 后处理模组 -> out/modded.png"
 "$BIN" "${COMMON_SRCS[@]}" \
   --mod "$DIR/examples/voxel/mods/sunset_retro.fx" \
   --call voxel.world.setup \
@@ -51,3 +51,27 @@ b = check_png(sys.argv[2])
 assert a != b, "挂入模组前后渲染结果完全一致，模组未生效"
 print(f"验证通过: base.png={len(a)} bytes, modded.png={len(b)} bytes (两者存在显著渲染差异)")
 PY
+
+echo "==> [5/5] 模组读资源根目录之外的贴图会被拒绝"
+mkdir -p "$OUT/assets"
+ln -sf ../base.png "$OUT/assets/link.png"
+cp "$OUT/base.png" "$OUT/assets/ok.png"
+cat > "$OUT/escape.fx" <<'FX'
+module mod_escape : view
+use wgpu.gfx.*
+
+system escape in render {
+    load_texture(0, "/etc/hosts")
+    load_texture(1, "../../x.png")
+    load_texture(2, "../base.png")
+    load_texture(3, "link.png")
+    load_texture(4, "ok.png")
+}
+FX
+ERR="$("$BIN" "${COMMON_SRCS[@]}" --mod "$OUT/escape.fx" --call voxel.world.setup \
+  --asset-root "$OUT/assets" --frames 1 --headless-png "$OUT/escape.png" 2>&1 >/dev/null)"
+for path in /etc/hosts ../../x.png ../base.png link.png; do
+  grep -qF "path=$path: 拒绝" <<<"$ERR" || { echo "没有拒绝 $path：$ERR"; exit 1; }
+done
+if grep -qF "path=ok.png" <<<"$ERR"; then echo "资源根目录里的贴图没有加载：$ERR"; exit 1; fi
+echo "$ERR"

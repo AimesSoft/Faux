@@ -23,7 +23,7 @@ fn compile(text: &str, patches: &[&str]) -> Built {
 }
 
 fn program(text: &str, patches: &[&str]) -> Session {
-    Session::new(compile(text, patches).code).unwrap()
+    Session::new(compile(text, patches).code, &[]).unwrap()
 }
 
 fn rejected(text: &str, patches: &[&str], message: &str) {
@@ -244,7 +244,7 @@ resource out { n: i32 = A, zero: i32 }
     snapshot_has(&session, r#""out":{"n":2,"zero":0}"#);
     snapshot_has(&session, r#""first":{"n":2}"#);
     let cycle = compile("module t : sim\nconst A: i32 = B\nconst B: i32 = A", &[]);
-    assert_eq!(Session::new(cycle.code).err().unwrap().message, "常量初值循环依赖");
+    assert_eq!(Session::new(cycle.code, &[]).err().unwrap().message, "常量初值循环依赖");
 }
 
 #[test]
@@ -284,7 +284,7 @@ system s in p { world.out.n = f() }
         let effect = built.checked.effects[&faux::resolve::SymId(index)];
         assert_eq!((effect.reads_world, effect.writes_world), (reads, false));
     }
-    let mut session = Session::new(built.code).unwrap();
+    let mut session = Session::new(built.code, &[]).unwrap();
     step(&mut session);
     snapshot_has(&session, r#""n":5"#);
 }

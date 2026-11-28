@@ -1,5 +1,5 @@
-// 跨平台标准输入事件（模拟域）。由原生外壳在每帧步进时送入 inputs(InputEvent)。
-module std.input : sim
+// shell/wgpu 外壳的输入事件（模拟域）。由外壳在每帧步进时送入 inputs(InputEvent)。
+module wgpu.input : sim
 
 enum InputEvent {
     /// 键盘按键事件（键名如 "KeyW" / "Space"，true 表示按下、false 表示松开）。

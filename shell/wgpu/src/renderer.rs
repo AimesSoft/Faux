@@ -4,7 +4,7 @@
 use crate::protocol::{BoxCmd, FrameCommands, Rect2DCmd};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use wgpu::util::DeviceExt;
 
 const SHADER_3D: &str = r#"
@@ -588,12 +588,7 @@ impl GpuRenderer {
             if self.loaded_paths.get(&tex.slot).is_some_and(|p| p == &tex.path) {
                 continue;
             }
-            let full_path = if Path::new(&tex.path).is_absolute() {
-                Path::new(&tex.path).to_path_buf()
-            } else {
-                asset_root.join(&tex.path)
-            };
-            match image::open(&full_path) {
+            match asset_path(asset_root, &tex.path).and_then(|path| image::open(path).map_err(|err| err.to_string())) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let bg = Self::upload_rgba_texture(
@@ -609,7 +604,7 @@ impl GpuRenderer {
                     self.loaded_paths.insert(tex.slot, tex.path.clone());
                 }
                 Err(err) => {
-                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, full_path.display());
+                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, tex.path);
                 }
             }
         }
@@ -910,6 +905,24 @@ impl GpuRenderer {
     }
 }
 
+/// 模组给的贴图路径只能指到资源根目录之内：须是相对路径、不含 `..`，
+/// 并且规范化（解开符号链接）之后仍在根目录下。
+fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+    for part in Path::new(path).components() {
+        match part {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir => return Err("拒绝：路径里有 `..`".into()),
+            Component::RootDir | Component::Prefix(_) => return Err("拒绝：不是资源根目录下的相对路径".into()),
+        }
+    }
+    let root = root.canonicalize().map_err(|err| format!("资源根目录 {} 不可用: {err}", root.display()))?;
+    let full = root.join(path).canonicalize().map_err(|err| err.to_string())?;
+    if !full.starts_with(&root) {
+        return Err("拒绝：经符号链接指到了资源根目录之外".into());
+    }
+    Ok(full)
+}
+
 fn box_face_vertices(b: &BoxCmd) -> [(i32, [Vertex3D; 6]); 6] {
     let hx = b.size[0] * 0.5;
     let hy = b.size[1] * 0.5;
@@ -1002,4 +1015,40 @@ fn mat4_look_fps(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
         [right[2], up[2], -fwd[2], 0.0],
         [-dot(right, eye), -dot(up, eye), dot(fwd, eye), 1.0],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asset_path;
+    use std::fs;
+
+    #[test]
+    fn texture_paths_stay_inside_the_asset_root() {
+        let base = std::env::temp_dir().join(format!("faux-wgpu-assets-{}", std::process::id()));
+        let (root, outside) = (base.join("assets"), base.join("outside"));
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        for file in [root.join("inside.png"), root.join("sub/inner.png"), outside.join("secret.png")] {
+            fs::write(file, b"png").unwrap();
+        }
+        let canonical = root.canonicalize().unwrap();
+        assert_eq!(asset_path(&root, "inside.png"), Ok(canonical.join("inside.png")));
+        assert_eq!(asset_path(&root, "./sub/inner.png"), Ok(canonical.join("sub/inner.png")));
+
+        let absolute = root.join("inside.png").display().to_string();
+        for path in ["/etc/hosts", absolute.as_str(), "../outside/secret.png", "sub/../inside.png", "../../x.png"] {
+            let reason = asset_path(&root, path).unwrap_err();
+            assert!(reason.starts_with("拒绝"), "{path}: {reason}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.png"), root.join("link.png")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("linkdir")).unwrap();
+            for path in ["link.png", "linkdir/secret.png"] {
+                assert_eq!(asset_path(&root, path), Err("拒绝：经符号链接指到了资源根目录之外".into()), "{path}");
+            }
+        }
+        assert!(!asset_path(&root, "missing.png").unwrap_err().starts_with("拒绝"));
+        fs::remove_dir_all(&base).unwrap();
+    }
 }

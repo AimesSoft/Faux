@@ -37,7 +37,7 @@ const USAGE: &str = "用法：
         --title <标题>           窗口标题（默认 Faux）
         --width <像素>           窗口或输出宽度（默认 960）
         --height <像素>          窗口或输出高度（默认 600）
-        --asset-root <目录>      贴图相对路径的基准目录（默认当前目录）
+        --asset-root <目录>      资源根目录，贴图只能从这里面读（默认当前目录）
         --fps-cursor             启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
         --headless-png <文件>    不弹窗，用真实 GPU 离屏推进并导出 PNG
         --frames <帧数>          离屏模式推进的帧数（默认 10）
@@ -89,7 +89,7 @@ fn load_session(cli: &CliArgs) -> Result<Session, String> {
         files.push(SourceFile { path: path.clone(), text, is_mod: *is_mod });
     }
     let built = build(&files).map_err(|errs| errs.join("\n"))?;
-    let mut session = Session::new(built.code).map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
+    let mut session = Session::new(built.code, protocol::NATIVES).map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
     if let Some(setup) = &cli.setup {
         session
             .call(setup, vec![])

@@ -107,7 +107,7 @@ mdbook build docs
 ## 目录说明
 
 - `compiler/`：用 Rust 实现的编译器 `fauxc`、参考解释器、运行器与 WebAssembly 封装。
-- `std/`：标准库接口声明（`std.core`、`std.shell`、`std.gfx` 与 `std.input`）。
+- `std/`：标准库接口声明（`std.core` 与 `std.shell`）。
 - `docs/`：面向使用者的 mdBook 文档站。
 - `lang/`：表层语法、核心形制品与第二档执行架构的设计稿。
 - `spec/`：按编号整理的语义与运行政策参考规范。
