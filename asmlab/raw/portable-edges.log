@@ -1,0 +1,331 @@
+nice: setpriority: Operation not permitted
+   Compiling faux-vm v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/vm)
+   Compiling lab-check v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/oracle)
+   Compiling faux-runtime v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/runtime)
+   Compiling faux-exec v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/exec)
+warning: struct `State` is never constructed
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:2:8
+  |
+2 | struct State { words:*mut u64, pool:*const u64, data:*mut u64, len:usize, base:*const u8, meter:[u64;3], links:[usize;4], depth:usize, fa...
+  |        ^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `Handler` is never used
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:3:6
+  |
+3 | type Handler=unsafe fn(&mut State,usize)->u32;
+  |      ^^^^^^^
+
+warning: method `step` is never used
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:5:33
+  |
+4 | impl State {
+  | ---------- method in this implementation
+5 |     #[inline(always)] unsafe fn step<const OP:u8>(&mut self,pc:usize)->Result<usize,u32>{unsafe {
+  |                                 ^^^^
+
+warning: function `tail` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:28:28
+   |
+28 | #[inline(never)] unsafe fn tail<const OP:u8>(state:&mut State,pc:usize)->u32 {unsafe {match state.step::<OP>(pc){Ok(next)=>TABLE[*state.b...
+   |                            ^^^^
+
+warning: function `run` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:29:22
+   |
+29 | unsafe extern "C" fn run<const TAIL:bool>(words:*mut u64,base:*const u8,pool:*const u64,meter:*mut u64,data:*mut u64,len:usize)->u32 {uns...
+   |                      ^^^
+
+warning: constant `MATCH` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:34:18
+   |
+34 | pub(super) const MATCH:Core=run::<false>;
+   |                  ^^^^^
+
+warning: constant `TAIL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:35:18
+   |
+35 | pub(super) const TAIL:Core=run::<true>;
+   |                  ^^^^
+
+warning: constant `LESS` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:37:7
+   |
+37 | const LESS:u8=0;
+   |       ^^^^
+
+warning: constant `BRANCH` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:38:7
+   |
+38 | const BRANCH:u8=1;
+   |       ^^^^^^
+
+warning: constant `MULIMM` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:39:7
+   |
+39 | const MULIMM:u8=2;
+   |       ^^^^^^
+
+warning: constant `ADD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:40:7
+   |
+40 | const ADD:u8=3;
+   |       ^^^
+
+warning: constant `REMIMM` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:41:7
+   |
+41 | const REMIMM:u8=4;
+   |       ^^^^^^
+
+warning: constant `TOFIX` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:42:7
+   |
+42 | const TOFIX:u8=5;
+   |       ^^^^^
+
+warning: constant `QUARTER` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:43:7
+   |
+43 | const QUARTER:u8=6;
+   |       ^^^^^^^
+
+warning: constant `FIXADD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:44:7
+   |
+44 | const FIXADD:u8=7;
+   |       ^^^^^^
+
+warning: constant `BACK` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:45:7
+   |
+45 | const BACK:u8=8;
+   |       ^^^^
+
+warning: constant `EXIT` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:46:7
+   |
+46 | const EXIT:u8=9;
+   |       ^^^^
+
+warning: constant `CALL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:47:7
+   |
+47 | const CALL:u8=10;
+   |       ^^^^
+
+warning: constant `RETURN` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:48:7
+   |
+48 | const RETURN:u8=11;
+   |       ^^^^^^
+
+warning: constant `INT` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:49:7
+   |
+49 | const INT:u8=12;
+   |       ^^^
+
+warning: constant `FIELD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:50:7
+   |
+50 | const FIELD:u8=13;
+   |       ^^^^^
+
+warning: constant `READ` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:51:7
+   |
+51 | const READ:u8=14;
+   |       ^^^^
+
+warning: constant `WRITE` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:52:7
+   |
+52 | const WRITE:u8=15;
+   |       ^^^^^
+
+warning: constant `INDEX` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:53:7
+   |
+53 | const INDEX:u8=16;
+   |       ^^^^^
+
+warning: constant `NEXTFUEL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:54:7
+   |
+54 | const NEXTFUEL:u8=17;
+   |       ^^^^^^^^
+
+warning: constant `TABLE` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:55:7
+   |
+55 | const TABLE:[Handler;18]=[tail::<LESS>,tail::<BRANCH>,tail::<MULIMM>,tail::<ADD>,tail::<REMIMM>,tail::<TOFIX>,tail::<QUARTER>,tail::<FIXA...
+   |       ^^^^^
+
+warning: `faux-vm` (lib) generated 26 warnings
+    Finished `release` profile [optimized] target(s) in 8.45s
+nice: setpriority: Operation not permitted
+   Compiling lab-check v0.1.0 (/Users/sakiko/Desktop/faux/asmlab/build/oracle)
+warning: struct `State` is never constructed
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:2:8
+  |
+2 | struct State { words:*mut u64, pool:*const u64, data:*mut u64, len:usize, base:*const u8, meter:[u64;3], links:[usize;4], depth:usize, fa...
+  |        ^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: type alias `Handler` is never used
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:3:6
+  |
+3 | type Handler=unsafe fn(&mut State,usize)->u32;
+  |      ^^^^^^^
+
+warning: method `step` is never used
+ --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:5:33
+  |
+4 | impl State {
+  | ---------- method in this implementation
+5 |     #[inline(always)] unsafe fn step<const OP:u8>(&mut self,pc:usize)->Result<usize,u32>{unsafe {
+  |                                 ^^^^
+
+warning: function `tail` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:28:28
+   |
+28 | #[inline(never)] unsafe fn tail<const OP:u8>(state:&mut State,pc:usize)->u32 {unsafe {match state.step::<OP>(pc){Ok(next)=>TABLE[*state.b...
+   |                            ^^^^
+
+warning: function `run` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:29:22
+   |
+29 | unsafe extern "C" fn run<const TAIL:bool>(words:*mut u64,base:*const u8,pool:*const u64,meter:*mut u64,data:*mut u64,len:usize)->u32 {uns...
+   |                      ^^^
+
+warning: constant `MATCH` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:34:18
+   |
+34 | pub(super) const MATCH:Core=run::<false>;
+   |                  ^^^^^
+
+warning: constant `TAIL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:35:18
+   |
+35 | pub(super) const TAIL:Core=run::<true>;
+   |                  ^^^^
+
+warning: constant `LESS` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:37:7
+   |
+37 | const LESS:u8=0;
+   |       ^^^^
+
+warning: constant `BRANCH` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:38:7
+   |
+38 | const BRANCH:u8=1;
+   |       ^^^^^^
+
+warning: constant `MULIMM` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:39:7
+   |
+39 | const MULIMM:u8=2;
+   |       ^^^^^^
+
+warning: constant `ADD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:40:7
+   |
+40 | const ADD:u8=3;
+   |       ^^^
+
+warning: constant `REMIMM` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:41:7
+   |
+41 | const REMIMM:u8=4;
+   |       ^^^^^^
+
+warning: constant `TOFIX` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:42:7
+   |
+42 | const TOFIX:u8=5;
+   |       ^^^^^
+
+warning: constant `QUARTER` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:43:7
+   |
+43 | const QUARTER:u8=6;
+   |       ^^^^^^^
+
+warning: constant `FIXADD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:44:7
+   |
+44 | const FIXADD:u8=7;
+   |       ^^^^^^
+
+warning: constant `BACK` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:45:7
+   |
+45 | const BACK:u8=8;
+   |       ^^^^
+
+warning: constant `EXIT` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:46:7
+   |
+46 | const EXIT:u8=9;
+   |       ^^^^
+
+warning: constant `CALL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:47:7
+   |
+47 | const CALL:u8=10;
+   |       ^^^^
+
+warning: constant `RETURN` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:48:7
+   |
+48 | const RETURN:u8=11;
+   |       ^^^^^^
+
+warning: constant `INT` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:49:7
+   |
+49 | const INT:u8=12;
+   |       ^^^
+
+warning: constant `FIELD` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:50:7
+   |
+50 | const FIELD:u8=13;
+   |       ^^^^^
+
+warning: constant `READ` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:51:7
+   |
+51 | const READ:u8=14;
+   |       ^^^^
+
+warning: constant `WRITE` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:52:7
+   |
+52 | const WRITE:u8=15;
+   |       ^^^^^
+
+warning: constant `INDEX` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:53:7
+   |
+53 | const INDEX:u8=16;
+   |       ^^^^^
+
+warning: constant `NEXTFUEL` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:54:7
+   |
+54 | const NEXTFUEL:u8=17;
+   |       ^^^^^^^^
+
+warning: constant `TABLE` is never used
+  --> /Users/sakiko/Desktop/faux/asmlab/build/vm/src/machine/compare.rs:55:7
+   |
+55 | const TABLE:[Handler;18]=[tail::<LESS>,tail::<BRANCH>,tail::<MULIMM>,tail::<ADD>,tail::<REMIMM>,tail::<TOFIX>,tail::<QUARTER>,tail::<FIXA...
+   |       ^^^^^
+
+warning: `faux-vm` (lib) generated 26 warnings
+    Finished `release` profile [optimized] target(s) in 0.38s

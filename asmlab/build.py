@@ -1,5 +1,5 @@
 """将只读 VM 的帧边界接入实验核心，所有生成文件都在实验目录内。"""
-import hashlib,shutil,subprocess,os,json,tarfile
+import hashlib,shutil,subprocess,os,json,tarfile,sys
 from core import generate,variants,followup
 from lower import lab,cases,read
 
@@ -27,6 +27,7 @@ rs=['use super::*;', 'type Core = unsafe extern "C" fn(*mut u64,*const u8,*const
 for case in cases:
     src=pinned/'vm/loads'/f'{case}.exec'; dest=work/'inputs'/src.name; dest.parent.mkdir(exist_ok=True);shutil.copyfile(src,dest); provenance['vm/loads/'+src.name]=hashlib.sha256(dest.read_bytes()).hexdigest()
     guards.append(f'{lit(case)}=>include_str!("../../inputs/{case}.exec"),')
+portable='--portable' in sys.argv
 for mode in [*variants,*followup]:
     asm,images=generate(mode);(vm/'src'/f'{mode}.S').write_text(asm+'\n');rs.append(f'core::arch::global_asm!(include_str!("../{mode}.S")); unsafe extern "C" {{ fn lab_{mode}(a:*mut u64,b:*const u8,c:*const u64,d:*mut u64,e:*mut u64,f:usize)->u32; }}')
     for case,(unit,cache,pool,stream,faults) in images.items():
@@ -44,7 +45,16 @@ _,direct=generate('direct'); mapping={op:im[3][pc] for im in direct.values() for
 comparison=(lab/'compare.rs').read_text().replace('MATCH_ARMS',''.join(f'{op.upper()}=>state.step::<{op.upper()}>(pc),' for op in order)+'_=>unreachable!()'); comparison+='\n'+'\n'.join(f'const {op.upper()}:u8={mapping[op]};' for op in order)+f'\nconst TABLE:[Handler;{len(order)}]='+arr('tail::<'+op.upper()+'>' for op in order)+';';(vm/'src/machine/compare.rs').write_text(comparison);rs.append('#[path="compare.rs"] mod compare;')
 for mode in ('match','tail'):
     lookup.extend([row.replace('"direct"',lit(mode)).replace('core:lab_direct','core:compare::'+mode.upper()) for row in lookup if '"direct"' in row]);
-rs.append('pub(super) fn select(code:&Code)->Option<&\'static Image>{if !code.lab_checked{return None}let mode=std::env::var("ASM_MODE").unwrap_or_else(|_|"direct".into());match(code.cfg.session.as_str(),mode.as_str()){'+''.join(lookup)+'(_,"vm")=>None,_=>panic!("未知实验模式")}}')
+if portable:
+    from portable.emit import modes
+    rs=[line for line in rs if not line.startswith('core::arch::global_asm!')]
+    lookup=[row for row in lookup if ',"tuned")' in row]
+    original=list(lookup);lookup=['#[cfg(target_arch="aarch64")] '+row for row in original]
+    for name in ('tuned',*modes):
+        rs.append(f'unsafe extern "C" {{fn lab_{name}(a:*mut u64,b:*const u8,c:*const u64,d:*mut u64,e:*mut u64,f:usize)->u32;}}')
+        if name!='tuned':lookup.extend(row.replace('"tuned"',lit(name)).replace('core:lab_tuned','core:lab_'+name) for row in original)
+default='proved' if portable else 'direct'
+rs.append('pub(super) fn select(code:&Code)->Option<&\'static Image>{if !code.lab_checked{return None}let mode=std::env::var("ASM_MODE").unwrap_or_else(|_|"'+default+'".into());match(code.cfg.session.as_str(),mode.as_str()){'+''.join(lookup)+'(_,"vm")=>None,_=>panic!("未知实验模式")}}')
 rs.append('''impl Image {
     pub(super) fn active(&self,frame:&Frame,code:&Code)->bool{frame.func==code.root && frame.pc==self.start}
     pub(super) fn run(&self,frame:&mut Frame,budget:&mut u64,fuel:&mut u64,serial:&mut u64)->Result<(),(Fault,Site)>{
@@ -73,4 +83,9 @@ edit('src/code.rs','let mut base = String::new();','''let (header,body)=text.spl
 edit('src/code.rs','pub(crate) version: u32,','pub(crate) version: u32,\n    #[serde(skip)] pub(crate) lab_checked: bool,');edit('src/code.rs','version: 4,','version: 4,lab_checked:false,');edit('src/code.rs','Ok(code)\n}\nfn compile_base','code.lab_checked=true;Ok(code)\n}\nfn compile_base');edit('src/code.rs','let image: Code = serde_json','let mut image: Code = serde_json');edit('src/code.rs','code.check_stream(&image)?;','code.check_stream(&image)?;image.lab_checked=code.lab_checked;');
 subprocess.run(['cc','-O2','-c',lab/'counters.c','-o',work/'counts.o'],check=True);(vm/'build.rs').write_text('fn main(){println!("cargo:rustc-link-arg='+str(work/'counts.o')+'");}')
 edit('src/machine.rs','let start = std::time::Instant::now();','unsafe extern "C" {fn lab_counts(out:*mut u64);} let mut first=[0u64;2];let mut last=[0u64;2];unsafe{lab_counts(first.as_mut_ptr())};let start = std::time::Instant::now();');edit('src/machine.rs','Ok((\n            start.elapsed().as_nanos(),','let elapsed=start.elapsed().as_nanos();unsafe{lab_counts(last.as_mut_ptr())};eprintln!("计数 {} {}",last[0]-first[0],last[1]-first[1]);Ok((\n            elapsed,')
-subprocess.run(['cargo','build','--release','--locked','--offline'],cwd=vm,env=env,check=True)
+if portable:
+    from portable.targets import build_objects
+    edit('src/machine.rs','unsafe{lab_counts(first.as_mut_ptr())};let start','unsafe extern "C" {fn lab_pmu_begin(count:usize);fn lab_pmu_end();} unsafe{lab_counts(first.as_mut_ptr());lab_pmu_begin(count)};let start')
+    edit('src/machine.rs','unsafe{lab_counts(last.as_mut_ptr())}','unsafe{lab_pmu_end();lab_counts(last.as_mut_ptr())}')
+    build_objects(work,vm,lab)
+else:subprocess.run(['cargo','build','--release','--locked','--offline'],cwd=vm,env=env,check=True)

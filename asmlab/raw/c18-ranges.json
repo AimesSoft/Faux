@@ -1,0 +1,735 @@
+{
+ "bench": {
+  "math": {
+   "counts": {},
+   "sites": []
+  },
+  "calls": {
+   "counts": {},
+   "sites": []
+  },
+  "fields": {
+   "counts": {
+    "Add": 2,
+    "RemImm": 2,
+    "Step": 1
+   },
+   "sites": [
+    {
+     "kind": "Add",
+     "site": "tick.14:0",
+     "guards": [
+      "cell7==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=1009",
+      "ctx->length>1",
+      "(i64)block[0]>=-1008",
+      "(i64)block[0]<=1008",
+      "(i64)block[1]>=-1008",
+      "(i64)block[1]<=1008"
+     ]
+    },
+    {
+     "kind": "RemImm",
+     "site": "tick.15:0",
+     "guards": [
+      "cell7==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=1009",
+      "ctx->length>1",
+      "(i64)block[0]>=-1008",
+      "(i64)block[0]<=1008",
+      "(i64)block[1]>=-1008",
+      "(i64)block[1]<=1008"
+     ]
+    },
+    {
+     "kind": "Add",
+     "site": "tick.20:0",
+     "guards": [
+      "cell7==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=1009",
+      "ctx->length>1",
+      "(i64)block[0]>=-1008",
+      "(i64)block[0]<=1008",
+      "(i64)block[1]>=-1008",
+      "(i64)block[1]<=1008"
+     ]
+    },
+    {
+     "kind": "RemImm",
+     "site": "tick.21:0",
+     "guards": [
+      "cell7==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=1009",
+      "ctx->length>1",
+      "(i64)block[0]>=-1008",
+      "(i64)block[0]<=1008",
+      "(i64)block[1]>=-1008",
+      "(i64)block[1]<=1008"
+     ]
+    },
+    {
+     "kind": "Step",
+     "site": "tick.23:0",
+     "guards": [
+      "cell7==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=1009",
+      "ctx->length>1",
+      "(i64)block[0]>=-1008",
+      "(i64)block[0]<=1008",
+      "(i64)block[1]>=-1008",
+      "(i64)block[1]<=1008"
+     ]
+    }
+   ]
+  },
+  "array": {
+   "counts": {
+    "Index": 4,
+    "Step": 2
+   },
+   "sites": [
+    {
+     "kind": "Index",
+     "site": "tick.9:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    },
+    {
+     "kind": "Step",
+     "site": "tick.12:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    },
+    {
+     "kind": "Index",
+     "site": "tick.22:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    },
+    {
+     "kind": "Index",
+     "site": "tick.23:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    },
+    {
+     "kind": "Index",
+     "site": "tick.29:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    },
+    {
+     "kind": "Step",
+     "site": "tick.32:0",
+     "guards": [
+      "cell6==1",
+      "(i32)cell1>=0",
+      "(i32)cell1<(i32)cell2",
+      "cell2<=ctx->length"
+     ]
+    }
+   ]
+  },
+  "patch0": {
+   "counts": {},
+   "sites": []
+  },
+  "patch1": {
+   "counts": {},
+   "sites": []
+  },
+  "patch3": {
+   "counts": {},
+   "sites": []
+  }
+ },
+ "tests": [
+  {
+   "divisor": 2,
+   "left": 1,
+   "right": 1,
+   "limit": 2,
+   "budget": 2,
+   "exit": 0
+  },
+  {
+   "divisor": 2,
+   "left": -1,
+   "right": 1,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 2,
+   "left": 2,
+   "right": 1,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 2,
+   "left": 2147483647,
+   "right": 1,
+   "limit": 3,
+   "budget": 0,
+   "exit": 57
+  },
+  {
+   "divisor": 2,
+   "left": 1,
+   "right": 1,
+   "limit": 3,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 2,
+   "left": 1,
+   "right": 1,
+   "limit": 2,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 17,
+   "left": 1,
+   "right": 1,
+   "limit": 17,
+   "budget": 17,
+   "exit": 0
+  },
+  {
+   "divisor": 17,
+   "left": -16,
+   "right": 16,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 17,
+   "left": 17,
+   "right": 1,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 17,
+   "left": 2147483647,
+   "right": 1,
+   "limit": 3,
+   "budget": 0,
+   "exit": 57
+  },
+  {
+   "divisor": 17,
+   "left": 1,
+   "right": 1,
+   "limit": 18,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 17,
+   "left": 1,
+   "right": 1,
+   "limit": 2,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 1009,
+   "left": 1,
+   "right": 1,
+   "limit": 1009,
+   "budget": 1009,
+   "exit": 0
+  },
+  {
+   "divisor": 1009,
+   "left": -1008,
+   "right": 1008,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 1009,
+   "left": 1009,
+   "right": 1,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 1009,
+   "left": 2147483647,
+   "right": 1,
+   "limit": 3,
+   "budget": 0,
+   "exit": 57
+  },
+  {
+   "divisor": 1009,
+   "left": 1,
+   "right": 1,
+   "limit": 1010,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 1009,
+   "left": 1,
+   "right": 1,
+   "limit": 2,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 65537,
+   "left": 1,
+   "right": 1,
+   "limit": 65537,
+   "budget": 65537,
+   "exit": 0
+  },
+  {
+   "divisor": 65537,
+   "left": -65536,
+   "right": 65536,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 65537,
+   "left": 65537,
+   "right": 1,
+   "limit": 3,
+   "budget": 8,
+   "exit": 0
+  },
+  {
+   "divisor": 65537,
+   "left": 2147483647,
+   "right": 1,
+   "limit": 3,
+   "budget": 0,
+   "exit": 57
+  },
+  {
+   "divisor": 65537,
+   "left": 1,
+   "right": 1,
+   "limit": 65538,
+   "budget": 0,
+   "exit": 130
+  },
+  {
+   "divisor": 65537,
+   "left": 1,
+   "right": 1,
+   "limit": 2,
+   "budget": 0,
+   "exit": 130
+  }
+ ],
+ "game": {
+  "regions": 48,
+  "instructions": 2769,
+  "headers": {
+   "AdvanceEntity": 20,
+   "AdvanceInput": 1,
+   "Read": 4,
+   "AdvanceFrozen": 4,
+   "AdvanceArray": 2,
+   "AdvanceQuery": 1
+  },
+  "edges": [
+   {
+    "region": "symbiosis::bond_up",
+    "site": "[\"symbiosis::bond_up\",\"s35\",[]]:0",
+    "header": "[\"symbiosis::bond_up\",\"s35\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Builtin",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "symbiosis::hurt_reef_near",
+    "site": "[\"symbiosis::hurt_reef_near\",\"s111\",[]]:0",
+    "header": "[\"symbiosis::hurt_reef_near\",\"s111\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "symbiosis::neighbors",
+    "site": "[\"symbiosis::neighbors\",\"s13\",[]]:0",
+    "header": "[\"symbiosis::neighbors\",\"s13\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Builtin",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.commands::harvest",
+    "site": "[\"tidegarden.commands::harvest\",\"70\",[]]:2",
+    "header": "[\"tidegarden.commands::harvest\",\"s176\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.commands::harvest",
+    "site": "[\"tidegarden.commands::harvest\",\"s176\",[]]:0",
+    "header": "[\"tidegarden.commands::harvest\",\"s176\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.commands::occupied",
+    "site": "[\"tidegarden.commands::occupied\",\"s13\",[]]:0",
+    "header": "[\"tidegarden.commands::occupied\",\"s13\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.commands::run_commands",
+    "site": "[\"tidegarden.commands::run_commands\",\"s134\",[]]:0",
+    "header": "[\"tidegarden.commands::run_commands\",\"s134\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceInput",
+    "rejected": [
+     "AdvanceInput",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.currents::advance_tide",
+    "site": "[\"tidegarden.currents::advance_tide\",\"s70\",[]]:0",
+    "header": "[\"tidegarden.currents::advance_tide\",\"s70\",[{\"loop\":\"header\"}]]:0",
+    "first": "Read",
+    "rejected": [
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.currents::advance_tide",
+    "site": "[\"tidegarden.currents::advance_tide\",\"s82\",[]]:0",
+    "header": "[\"tidegarden.currents::advance_tide\",\"s82\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.currents::drift",
+    "site": "[\"tidegarden.currents::drift\",\"s100\",[]]:0",
+    "header": "[\"tidegarden.currents::drift\",\"s100\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.currents::drift",
+    "site": "[\"tidegarden.currents::drift\",\"s144\",[]]:0",
+    "header": "[\"tidegarden.currents::drift\",\"s144\",[{\"loop\":\"header\"}]]:0",
+    "first": "Read",
+    "rejected": [
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.currents::random_nutrient",
+    "site": "[\"tidegarden.currents::random_nutrient\",\"s230\",[]]:0",
+    "header": "[\"tidegarden.currents::random_nutrient\",\"s230\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceFrozen",
+    "rejected": [
+     "AdvanceFrozen",
+     "Builtin",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::absorb",
+    "site": "[\"tidegarden.production::absorb\",\"40\",[]]:2",
+    "header": "[\"tidegarden.production::absorb\",\"s43\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::absorb",
+    "site": "[\"tidegarden.production::absorb\",\"59\",[]]:2",
+    "header": "[\"tidegarden.production::absorb\",\"s43\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::absorb",
+    "site": "[\"tidegarden.production::absorb\",\"s43\",[]]:0",
+    "header": "[\"tidegarden.production::absorb\",\"s43\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::absorb",
+    "site": "[\"tidegarden.production::absorb\",\"97\",[]]:2",
+    "header": "[\"tidegarden.production::absorb\",\"s19\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::absorb",
+    "site": "[\"tidegarden.production::absorb\",\"s19\",[]]:0",
+    "header": "[\"tidegarden.production::absorb\",\"s19\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::balance",
+    "site": "[\"tidegarden.production::balance\",\"s203\",[]]:0",
+    "header": "[\"tidegarden.production::balance\",\"s203\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceFrozen",
+    "rejected": [
+     "AdvanceFrozen",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::has_inputs",
+    "site": "[\"tidegarden.production::has_inputs\",\"s106\",[]]:0",
+    "header": "[\"tidegarden.production::has_inputs\",\"s106\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceArray",
+    "rejected": [
+     "AdvanceArray",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::refine",
+    "site": "[\"tidegarden.production::refine\",\"23\",[]]:2",
+    "header": "[\"tidegarden.production::refine\",\"s124\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::refine",
+    "site": "[\"tidegarden.production::refine\",\"35\",[]]:2",
+    "header": "[\"tidegarden.production::refine\",\"s142\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceFrozen",
+    "rejected": [
+     "AdvanceFrozen",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::refine",
+    "site": "[\"tidegarden.production::refine\",\"s155\",[]]:0",
+    "header": "[\"tidegarden.production::refine\",\"s155\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceArray",
+    "rejected": [
+     "AdvanceArray",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::refine",
+    "site": "[\"tidegarden.production::refine\",\"s124\",[]]:0",
+    "header": "[\"tidegarden.production::refine\",\"s124\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceArray",
+     "AdvanceEntity",
+     "AdvanceFrozen",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.production::share",
+    "site": "[\"tidegarden.production::share\",\"s269\",[]]:0",
+    "header": "[\"tidegarden.production::share\",\"s269\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceQuery",
+    "rejected": [
+     "AdvanceQuery",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.rays::act",
+    "site": "[\"symbiosis::tending\",\"s166\",[{\"layer\":0,\"patch\":{\"name\":\"tending\",\"pkg\":\"symbiosis\"}}]]:0",
+    "header": "[\"symbiosis::tending\",\"s166\",[{\"layer\":0,\"patch\":{\"name\":\"tending\",\"pkg\":\"symbiosis\"}},{\"loop\":\"header\"}]]:0",
+    "first": "Read",
+    "rejected": [
+     "Builtin",
+     "Jump",
+     "Yield"
+    ]
+   },
+   {
+    "region": "tidegarden.rays::nearest_mote",
+    "site": "[\"tidegarden.rays::nearest_mote\",\"s17\",[]]:0",
+    "header": "[\"tidegarden.rays::nearest_mote\",\"s17\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.rays::swim",
+    "site": "[\"tidegarden.rays::swim\",\"s256\",[]]:0",
+    "header": "[\"tidegarden.rays::swim\",\"s256\",[{\"loop\":\"header\"}]]:0",
+    "first": "Read",
+    "rejected": [
+     "Builtin",
+     "Call",
+     "Jump",
+     "Yield"
+    ]
+   },
+   {
+    "region": "tidegarden.setup::new_game",
+    "site": "[\"tidegarden.setup::new_game\",\"s124\",[]]:0",
+    "header": "[\"tidegarden.setup::new_game\",\"s124\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceFrozen",
+    "rejected": [
+     "AdvanceFrozen",
+     "Builtin",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.setup::new_game",
+    "site": "[\"tidegarden.setup::new_game\",\"s143\",[]]:0",
+    "header": "[\"tidegarden.setup::new_game\",\"s143\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Builtin",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.weather::batter",
+    "site": "[\"tidegarden.weather::batter\",\"s167\",[]]:0",
+    "header": "[\"tidegarden.weather::batter\",\"s167\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.weather::mend",
+    "site": "[\"tidegarden.weather::mend\",\"s199\",[]]:0",
+    "header": "[\"tidegarden.weather::mend\",\"s199\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Builtin",
+     "Jump"
+    ]
+   },
+   {
+    "region": "tidegarden.weather::shelter_at",
+    "site": "[\"tidegarden.weather::shelter_at\",\"s10\",[]]:0",
+    "header": "[\"tidegarden.weather::shelter_at\",\"s10\",[{\"loop\":\"header\"}]]:0",
+    "first": "AdvanceEntity",
+    "rejected": [
+     "AdvanceEntity",
+     "Call",
+     "Jump"
+    ]
+   }
+  ],
+  "hits": {}
+ }
+}

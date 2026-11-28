@@ -1,0 +1,41 @@
+typedef __UINT64_TYPE__ u64;
+typedef __INT64_TYPE__ i64;
+typedef __INT32_TYPE__ i32;
+typedef __SIZE_TYPE__ usize;
+typedef unsigned char u8;
+typedef struct {const u8 *base; const u64 *pool; u64 *meter,*block; usize length;
+#ifdef TRAMPOLINE
+const u8 *resume; const u8 **stack;
+#endif
+} Context;
+#if defined(__aarch64__) || defined(__x86_64__)
+#define CC __attribute__((preserve_none))
+#else
+#define CC
+#endif
+#define ARGS Context *ctx,const u8 *pc,u64 *frame,u64 budget,u64 fuel,u64 cacheA,u64 cacheB,const u8 **ret
+typedef unsigned CC Handler(ARGS);
+DECLS
+static Handler *const table[]={ENTRIES};
+#define SAVE() do{ctx->meter[0]=budget;ctx->meter[1]=fuel;ctx->meter[4]=cacheA;ctx->meter[5]=cacheB;}while(0)
+#define STOP(kind) do{SAVE();ctx->meter[3]=pc-ctx->base;return kind;}while(0)
+#define CHARGE(balance,kind) do{if(!balance)STOP(kind);--balance;}while(0)
+#define CHECKED(type,fn,out,left,right,kind) do{type answer;if(fn((type)(left),(type)(right),&answer))STOP(kind);out=answer;}while(0)
+#define ADD32(...) CHECKED(i32,__builtin_add_overflow,__VA_ARGS__)
+#define MUL32(...) CHECKED(i32,__builtin_mul_overflow,__VA_ARGS__)
+#define ADD64(...) CHECKED(i64,__builtin_add_overflow,__VA_ARGS__)
+#ifdef TRAMPOLINE
+#define JUMP(target) do{SAVE();ctx->resume=next;ctx->stack=ret;return 255;}while(0)
+#else
+#define JUMP(target) __attribute__((musttail)) return (target)(ctx,next,frame,budget,fuel,cacheA,cacheB,ret)
+#endif
+static inline i32 reduce(i32 sum,i32 divisor){return sum>=divisor?sum-divisor:sum<=-divisor?sum+divisor:sum;}
+BODIES
+unsigned LAB_ENTRY(u64 *frame,const u8 *pc,const u64 *pool,u64 *meter,u64 *block,usize length){
+    const u8 *links[8]; Context context={pc,pool,meter,block,length}; const u8 **stack=links;
+    for(;;){unsigned result=table[*pc](&context,pc,frame,meter[0],meter[1],meter[4],meter[5],stack);
+#ifdef TRAMPOLINE
+        if(result==255){pc=context.resume;stack=context.stack;continue;}
+#endif
+        return result;}
+}

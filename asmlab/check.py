@@ -27,8 +27,9 @@ def canonical(case):
                 emit('$pool.'+site,'Resource',['$pool',args[1]],False);emit(site,'Read',[args[0],'$pool'],True)
             else:emit(site,op,args,op not in ('Int','Resource','Return','Branch','Less','Copy','Local'))
     return '\n'.join(lines)+'\n'
-work=lab/'build'; crate=work/'oracle';(crate/'src').mkdir(exist_ok=True,parents=True);shutil.copyfile(lab/'oracle.rs',crate/'src/main.rs');shutil.copyfile(work/'vm/build.rs',crate/'build.rs');(crate/'Cargo.toml').write_text('[package]\nname="lab-check"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nfaux-vm={path="../vm"}\nfaux-exec={path="../exec"}\nserde_json="1"\n');env=dict(os.environ,CARGO_TARGET_DIR='/tmp/asmlab-target');subprocess.run(['cargo','build','--offline','--release'],cwd=crate,env=env,check=True)
-with (lab/'raw/differential-rerun.jsonl').open('w') as log:
+if __name__=='__main__':
+  work=lab/'build'; crate=work/'oracle';(crate/'src').mkdir(exist_ok=True,parents=True);shutil.copyfile(lab/'oracle.rs',crate/'src/main.rs');shutil.copyfile(work/'vm/build.rs',crate/'build.rs');(crate/'Cargo.toml').write_text('[package]\nname="lab-check"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nfaux-vm={path="../vm"}\nfaux-exec={path="../exec"}\nserde_json="1"\n');env=dict(os.environ,CARGO_TARGET_DIR='/tmp/asmlab-target');subprocess.run(['cargo','build','--offline','--release'],cwd=crate,env=env,check=True)
+  with (lab/'raw/differential-rerun.jsonl').open('w') as log:
     for case in cases:
         canon=work/'inputs'/f'{case}.canon';canon.write_text(canonical(case))
         for mode in ['selected',*followup,'batch']:

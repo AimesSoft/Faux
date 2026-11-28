@@ -5,8 +5,8 @@ from superops import emit_sequence
 variants=['direct','central','wide','variable','scaled','cache1','cache2','aligned','prefetch','datahint','copy','fused','batch','inlinecold','reverse','selected']
 followup=['aggregate','looped','tuned','packed64','fieldread']
 
-def generate(mode):
-    handlers={}; images={}; name='lab_'+mode; cold=[]
+def encode(mode):
+    handlers={}; images={}
     for case in cases:
         unit=lower(case,window=mode!='copy',fuse=mode in ('fused','batch','selected',*followup))
         specialized=mode in ('aggregate','looped','tuned') and case in ('fields','array')
@@ -33,6 +33,10 @@ def generate(mode):
             if op.startswith('Super'):
                 unit.setdefault('subsites',{})[offsets[index]]=[(subsite,subargs[2][4] if subop=='Step' else None) for subsite,(subop,subargs) in zip(unit['details'][index],args)]
         images[case]=(unit,cache,pool,stream,faults)
+    return handlers,images
+
+def generate(mode):
+    handlers,images=encode(mode);name='lab_'+mode;cold=[]
     asm=[]; put=asm.append
     def label(tag):return f'L_{mode}_{tag}'
     def table():return label('table')
