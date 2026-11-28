@@ -247,8 +247,27 @@
               }
             },
             "ty": {
-              "prim": {
-                "name": "args"
+              "args": {
+                "slots": [
+                  {
+                    "key": "x",
+                    "ty": {
+                      "prim": {
+                        "name": "i32"
+                      }
+                    },
+                    "mode": "val"
+                  },
+                  {
+                    "key": "y",
+                    "ty": {
+                      "prim": {
+                        "name": "i32"
+                      }
+                    },
+                    "mode": "val"
+                  }
+                ]
               }
             },
             "access": "value",

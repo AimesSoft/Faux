@@ -1,0 +1,14 @@
+name = "fauxfront"
+version = "0.1.0"
+defaultTargets = ["fauxfront"]
+
+[[require]]
+name = "faux"
+path = "core-path"
+
+[[lean_lib]]
+name = "Front"
+
+[[lean_exe]]
+name = "fauxfront"
+root = "Main"

@@ -20,10 +20,21 @@ def fixedArray (ty : Ty) : Option (Ty × Nat) := do
   let .app (.app (.prim "fixedArray") element) (.prim size) := ty | none
   return (element,← size.toNat?)
 def tupleTy (items : List Ty) := items.foldl Ty.app (.prim "tuple")
+def plainSlot (key : String) := !key.contains '.' && !key.startsWith "$"
+def Pattern.validNames : Pattern → Bool
+  | .bind key => plainSlot key
+  | .tag _ ps | .tuple ps => ps.all Pattern.validNames
+  | _ => true
+def argumentTy (params : List Slot) := Ty.args (params.map fun s => ⟨s.key,s.ty,s.mode⟩)
 def specialize (types : List (String × Ty)) : Ty → Ty
   | .var k => (types.lookup k).getD (.var k)
   | .app h t => .app (specialize types h) (specialize types t)
+  | .args slots => .args (slots.map fun s => {s with ty := specialize types s.ty})
   | t => t
+termination_by t => sizeOf t
+decreasing_by
+  all_goals simp_wf
+  all_goals first | omega | (rename_i member; have := List.sizeOf_lt_of_mem member; cases s; simp_all <;> omega)
 def Decl.instanceFor (d : Decl) (p : Plan) : Decl := Id.run do
   let sub := specialize (d.generics.zip p.types)
   return {d with api := {d.api with result := sub d.api.result, params := d.api.params.map fun s => {s with ty := sub s.ty}}}
@@ -66,7 +77,7 @@ def patternSlots (ds : List Decl) : Nat → Pattern → Ty → Check (List Slot)
       let decl ← lookup ds id
       require (decl.kind == .variant) "变体模式需要枚举"
       let member ← need (decl.members.find? (·.name == name)) "找不到模式变体"
-      group items (if member.ty == unitTy then [] else if items.length == 1 then [member.ty] else (tupleFields member.ty).getD [])
+      group items (if member.ty == unitTy then [] else if items.length == 1 then [member.ty] else (tupleFields member.ty).getD [member.ty])
 
 def irrefutable : Nat → Pattern → Bool
   | 0, _ => false
@@ -106,50 +117,67 @@ def checkPlan (ds : List Decl) (p : Plan) (args : List Node) : Check Decl := do
   require (distinct used && used.length == args.length) "arguments not used exactly once"
   return d
 
-def forestScopes (api : Interface) (nodes : List Node) (main : Option String) (storage := false) (ds : List Decl := []) : List (String × List Slot) := Id.run do
-  let mut ctx := main.toList.map fun key => (key,api.params ++ api.captures)
-  let mut earlier := []
-  for s in api.params do
-    if let some k := s.defaultRoot then ctx := (k,earlier)::ctx
-    earlier := s::earlier
-  for n in nodes.reverse do
-    let env := (ctx.lookup n.key).getD []
-    for (edge,i) in n.edges.zipIdx do
-      let slots := match n.op with
-        | .matchOn pats => Id.run do
-          if i == 0 then return env
-          let some pat := pats[i-1]? | return env
-          let some subject := n.edges.head? >>= (fun e => nodes.find? (·.key == e.child)) | return env
-          return ((patternSlots ds ((toJson pat).compress.length+1) pat subject.ty).toOption.getD []) ++ env
-        | .bind s => if i == 1 then (if storage then {s with mode := .own} else s) :: env else env
-        | .alias s => if i == 1 then (if storage then {s with mode := .ref} else s) :: env else env
-        | .advanceRow _ slots => if i == 1 then slots ++ env else env
-        | .conditions checks => Id.run do
-          if i > checks.length then return env
-          let mut bound := env
-          for (check,index) in (checks.take i).zipIdx do
-            match check with
-            | .test => pure ()
-            | .probe slot => bound := slot :: bound
-            | .present pat =>
-              if let some edge := n.edges[index]? then
-                if let some child := nodes.find? (·.key == edge.child) then
-                  if let .app (.prim "optional") ty := child.ty then
-                    bound := ((patternSlots ds ((toJson pat).compress.length+1) pat ty).toOption.getD []) ++ bound
-          return bound
-        | _ => env
-      ctx := (edge.child,slots)::ctx
-  return ctx
+def edgeBindings (ds : List Decl) (nodes : List Node) (storage : Bool) (node : Node) (index : Nat) : List Slot := Id.run do
+  match node.op with
+  | .matchOn patterns =>
+    if index == 0 then return []
+    let some pat := patterns[index-1]? | return []
+    let some subject := node.edges.head? >>= (fun e => nodes.find? (·.key == e.child)) | return []
+    return (patternSlots ds ((toJson pat).compress.length+1) pat subject.ty).toOption.getD []
+  | .bind slot => return if index == 1 then [if storage then {slot with mode := .own} else slot] else []
+  | .alias slot => return if index == 1 then [if storage then {slot with mode := .ref} else slot] else []
+  | .advanceRow _ slots => return if index == 1 then slots else []
+  | .conditions checks =>
+    if index > checks.length then return []
+    let mut bound := []
+    for (check,part) in (checks.take index).zipIdx do
+      match check with
+      | .test => pure ()
+      | .probe slot => bound := slot :: bound
+      | .present pat =>
+        if let some edge := node.edges[part]? then
+          if let some child := nodes.find? (·.key == edge.child) then
+            if let .app (.prim "optional") ty := child.ty then
+              bound := ((patternSlots ds ((toJson pat).compress.length+1) pat ty).toOption.getD []) ++ bound
+    return bound
+  | _ => return []
+
+abbrev ScopeTable := List (String × List Slot)
+
+def spreadScopes (ds : List Decl) (nodes : List Node) (storage : Bool) (roots : ScopeTable) : ScopeTable :=
+  nodes.reverse.foldl (fun table node =>
+    let env := (table.lookup node.key).getD []
+    node.edges.zipIdx.foldl (fun acc (edge,index) =>
+      (edge.child,edgeBindings ds nodes storage node index ++ env) :: acc) table) roots
+
+def defaultScopes (earlier : List Slot) (roots : ScopeTable) : List Slot → ScopeTable
+  | [] => roots
+  | slot :: rest => defaultScopes (slot :: earlier)
+      (match slot.defaultRoot with | some key => (key,earlier) :: roots | none => roots) rest
+
+def forestScopes (api : Interface) (nodes : List Node) (main : Option String) (storage := false) (ds : List Decl := []) : ScopeTable :=
+  spreadScopes ds nodes storage (defaultScopes [] (main.toList.map fun key => (key,api.params ++ api.captures)) api.params)
 
 def scopes (api : Interface) (b : Body) := forestScopes api b.nodes b.root
 
-def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) : Check Unit := do
+def resolveSlots (scope : List Slot) : List String → Check (List Slot)
+  | [] => pure []
+  | key :: rest => do
+    let slot ← need (scope.find? (·.key == key)) "operand/result mismatch"
+    return slot :: (← resolveSlots scope rest)
+
+def nodeBindings (params scope : List Slot) : Op → Check (List Slot)
+  | .local key | .localPos key => resolveSlots scope [key]
+  | .next keys => resolveSlots params keys
+  | _ => pure []
+
+def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) : Check Unit := do
   let ts := kids.map Node.ty
   let same := fun (ins : List Ty) (out : Ty) => ts == ins && n.ty == out
   require (n.tick == expectedTick n.op) "fuel annotation"
   require (n.access == (match n.op with
     | .resource _ | .component _ => if domain == .view then .read else .write
-    | .localPos k => if (scope.find? (·.key == k)).any (fun s => [.inout,.own].contains s.mode) then .write else .read
+    | .localPos _ => if bindings.head?.any (fun s => [.inout,.own].contains s.mode) then .write else .read
     | .field _ | .index | .inside => (kids.head?.map Node.access).getD .value | _ => .value)) "access"
   for (e,c) in n.edges.zip kids do
     let mode := match n.op with
@@ -157,13 +185,13 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
         let idx := n.edges.idxOf e
         let origin := if plan.receiver && idx == 0 then Origin.receiver else .arg (idx - (if plan.receiver then 1 else 0))
         return ((lookup ds plan.target).toOption.bind fun d => ((plan.slots.find? (·.2 == origin)).bind fun item => (d.api.params.find? (·.key == item.1)).map Slot.mode))
-      | .next names => (names[n.edges.idxOf e]?.bind fun k => (api.params.find? (·.key == k)).map Slot.mode)
+      | .next _ => bindings[n.edges.idxOf e]?.map Slot.mode
       | _ => none
     require (e.use == (if mode == some .own then .consume else if c.access == .value then .read else if n.op == .load && n.ty == optionTy c.ty then .probe else .forward)) "operand use"
   let ok ← match n.op with
   | .lit v => pure (kids.isEmpty && literalFits n.ty v)
-  | .local k | .localPos k => pure (kids.isEmpty && (scope.find? (·.key == k)).any (·.ty == n.ty))
-  | .bind slot | .alias slot => pure (same [slot.ty,n.ty] n.ty && kids[1]?.any (·.access == .value) &&
+  | .local _ | .localPos _ => pure (kids.isEmpty && bindings.head?.any (·.ty == n.ty))
+  | .bind slot | .alias slot => pure (plainSlot slot.key && same [slot.ty,n.ty] n.ty && kids[1]?.any (·.access == .value) &&
       kids.head?.any (fun k => if n.op == .bind slot then k.access == .value else k.access != .value && (slot.mode != .inout || k.access == .write)))
   | .resource id => do let d ← lookup ds id; pure (d.kind == .resource && same [] d.api.result)
   | .field name => do
@@ -171,6 +199,7 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
     let d ← lookup ds id
     pure (kids.length == 1 && n.access != .value && d.members.any fun m => m.name == name && m.ty == n.ty)
   | .index => pure (n.access != .value && kids[1]?.any (·.access == .value) && (same [arrayTy n.ty,intTy] n.ty ||
+      ts.head?.any (fun base => (fixedArray base).any fun (element,_) => same [base,intTy] element) ||
       ts[1]?.any (fun key => same [.app (.app (.prim "map") key) n.ty,key] n.ty)))
   | .inside => pure (n.access != .value && same [optionTy n.ty] n.ty)
   | .spawn => pure (same [] (.prim "entity"))
@@ -191,14 +220,16 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
         let kinds ← terms.mapM fun (id,_) => return (← lookup ds id).kind
         pure (ts.isEmpty && distinct (terms.map Prod.fst) && kinds.all (· == .component))
     pure (operands && n.ty == .prim "cursor")
-  | .advanceRow _ slots => pure (same [.prim "cursor",unitTy,unitTy] unitTy && distinct (slots.map Slot.key))
+  | .advanceRow pat slots => pure (same [.prim "cursor",unitTy,unitTy] unitTy && distinct (slots.map Slot.key) &&
+      slots.all (fun s => plainSlot s.key) && pat.validNames)
   | .conditions checks => do
     let valid ← (checks.zip kids).allM fun (condition,kid) => do
       match condition with
       | .test => pure (kid.ty == boolTy && kid.access == .value)
-      | .probe slot => pure (slot.ty == kid.ty && kid.access != .value &&
+      | .probe slot => pure (plainSlot slot.key && slot.ty == kid.ty && kid.access != .value &&
           (slot.mode == .ref || (slot.mode == .inout && kid.access == .write)))
       | .present pat =>
+        require pat.validNames "模式绑定槽身份不合法"
         let .app (.prim "optional") element := kid.ty | return false
         let _ ← patternSlots ds ((toJson pat).compress.length+1) pat element
         pure (kid.access == .value)
@@ -218,10 +249,10 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
   | .branch => pure (same [boolTy,n.ty,n.ty] n.ty)
   | .block => pure (n.ty == (ts.getLast?.getD unitTy))
   | .mark label => pure (same [n.ty] n.ty && n.key == label)
-  | .next names => pure (patch && distinct names && names.length == kids.length && n.ty == api.result &&
-      (names.zip kids).all fun (k,arg) => api.params.any fun s => s.key == k && s.ty == arg.ty &&
+  | .next names => pure (patch && distinct names && names.length == kids.length && n.ty == result &&
+      (bindings.zip kids).all fun (s,arg) => s.ty == arg.ty &&
         (match s.mode with | .val => arg.access == .value | .ref => arg.access != .value | .inout => arg.access == .write | .own => match arg.op with | .localPos _ => true | _ => false))
-  | .ret => pure (same [api.result] api.result)
+  | .ret => pure (same [result] result)
   | .yield => pure (same [] unitTy)
   | .loop => pure (same [unitTy] unitTy)
   | .brk _ | .cont _ => pure (same [] unitTy)
@@ -246,14 +277,14 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
     | _ => false)
   | .construct "none" [] => pure (match n.ty with | .app (.prim "optional") _ => ts.isEmpty | _ => false)
   | .lift => pure (ts.length == 1 && ts.head?.any (fun t => n.ty == optionTy t))
-  | .arguments plan => do let _ ← checkPlan ds plan kids; pure (n.ty == .prim "args")
+  | .arguments plan => do let d ← checkPlan ds plan kids; pure (n.ty == argumentTy d.api.params)
   | .apply plan | .start plan | .schedule plan => do
     let d := (← lookup ds plan.target).instanceFor plan
     let kindOk := match n.op with | .start _ => d.kind == .task | .schedule _ => d.kind == .action | _ => d.kind == .function
     let arg := kids.getLast?
     pure (kindOk && arg.any (·.op == .arguments plan) && (match n.op with
-      | .apply _ => same [.prim "args"] d.api.result | .start _ => same [.prim "args"] unitTy
-      | _ => same [intTy,.prim "args"] unitTy))
+      | .apply _ => same [argumentTy d.api.params] d.api.result | .start _ => same [argumentTy d.api.params] unitTy
+      | _ => same [intTy,argumentTy d.api.params] unitTy))
   | .construct "variant" [tag] => do
     let .named id := n.ty | throw "variant type"
     let d ← lookup ds id
@@ -261,7 +292,9 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
       (ts == (if m.ty == unitTy then [] else [m.ty]) || (tupleFields m.ty).any (· == ts)))
   | .matchOn ps => do
     let subject ← need ts.head? "匹配缺少被匹配值"
-    for pat in ps do let _ ← patternSlots ds ((toJson pat).compress.length+1) pat subject
+    for pat in ps do
+      require pat.validNames "模式绑定槽身份不合法"
+      let _ ← patternSlots ds ((toJson pat).compress.length+1) pat subject
     pure (kids.length == ps.length+2 && kids.tail.all (·.ty == n.ty) && kids.getLast?.any (·.op == .miss) &&
       coverage ds subject ps && distinct ps && !ps.dropLast.any (fun pat => irrefutable ((toJson pat).compress.length+1) pat))
   | .miss => pure kids.isEmpty
@@ -277,28 +310,30 @@ def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bo
   if n.op == .store then require (kids[1]?.any (·.access == .value)) "storing position"
   require ok "operand/result mismatch"
 
-def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nodes : List Node) (main : Option String) (domain : Domain) : Check Unit := do
+def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) : Check Unit := do
+  checkBoundNode ds api.result (← nodeBindings api.params scope n.op) patch n kids domain
+
+def checkForestWith (id : Id) (result : Ty) (defaults : List (String × Ty))
+    (nodes : List Node) (main : Option String) (check : Node → List Node → Check Unit)
+    (owned : String → String → Check Slot) : Check Unit := do
   let mut seen : List Node := []
   let mut used : List String := []
-  let contexts := forestScopes api nodes main false ds
-  let ownership := forestScopes api nodes main true ds
   let getNode := fun key => need (nodes.find? (·.key == key)) ("找不到节点：" ++ key)
   for n in nodes do
     let atNode := id.label ++ "/" ++ n.key ++ ": "
     require (!n.key.isEmpty && n.key != "$entry" && !seen.any (·.key == n.key) && n.site.pkg == id.pkg) (atNode ++ "identity/source")
     let kids ← n.edges.mapM fun e => need (seen.find? (·.key == e.child)) (atNode ++ "missing earlier child " ++ e.child)
-    (checkNode ds api ((contexts.lookup n.key).getD []) patch n kids domain).mapError (atNode ++ ·)
+    (check n kids).mapError (atNode ++ ·)
     seen := n :: seen
     used := n.edges.map Edge.child ++ used
   if let some key := main then
     let root ← getNode key
-    require (root.ty == api.result && root.access == .value) (id.label ++ ": root result")
-  let roots := main.toList ++ (api.params.filterMap Slot.defaultRoot)
+    require (root.ty == result && root.access == .value) (id.label ++ ": root result")
+  let roots := main.toList ++ defaults.map Prod.fst
   require (distinct (roots ++ used) && roots.length + used.length == seen.length && roots.all (fun k => seen.any (·.key == k))) "not a tree/default forest"
-  for s in api.params do
-    if let some k := s.defaultRoot then
-      let node ← getNode k
-      require (node.ty == s.ty && node.access == .value) "默认值的类型或权限不符"
+  for (key,ty) in defaults do
+    let node ← getNode key
+    require (node.ty == ty && node.access == .value) "默认值的类型或权限不符"
   let mut depths : List (String × Nat) := []
   let mut moved : List String := []
   for n in nodes do
@@ -309,7 +344,7 @@ def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nod
       if edge.use == .consume then
         let source ← getNode edge.child
         let .localPos k := source.op | throw "move requires slot"
-        let slot ← need (((ownership.lookup n.key).getD []).find? (·.key == k)) "move out of scope"
+        let slot ← owned n.key k
         require (slot.mode == .own && !k.startsWith "host." && !moved.contains k) "not owned or already moved"
         moved := k::moved
   for n in nodes.reverse do
@@ -321,6 +356,13 @@ def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nod
     for e in n.edges do depths := (e.child,enclosing + (if n.op == .loop then 1 else 0))::depths
     if n.op == .miss then require (nodes.any fun parent => match parent.op with
       | .matchOn _ => parent.edges.getLast?.any (·.child == n.key) | _ => false) "orphan match miss"
+
+def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nodes : List Node) (main : Option String) (domain : Domain) : Check Unit :=
+  let contexts := forestScopes api nodes main false ds
+  let ownership := forestScopes api nodes main true ds
+  checkForestWith id api.result (api.params.filterMap fun slot => slot.defaultRoot.map (·,slot.ty)) nodes main
+    (fun node kids => checkNode ds api ((contexts.lookup node.key).getD []) patch node kids domain)
+    (fun node key => need (((ownership.lookup node).getD []).find? (·.key == key)) "move out of scope")
 
 structure Saved where
   point : Anchor
@@ -388,13 +430,14 @@ def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
     pure (← body.get a.key,forestScopes d.api body.nodes body.root false ds)
   anchorNodeApi ds n ((contexts.lookup a.key).getD [])
 
+def windowSlots (slots : List Slot) := slots.map fun slot => {slot with defaultRoot := none}
+
 def Patch.bodyApi (p : Patch) : Interface :=
-  let params := p.api.params.map fun s => {s with defaultRoot := none}
+  let params := windowSlots p.api.params
   let captures := p.api.captures.map fun s => {s with key := "host." ++ s.key, defaultRoot := none}
-  match p.advice with
-  | .before | .after => ⟨params,unitTy,captures⟩
-  | .map => ⟨params,p.api.result,⟨"$result",p.api.result,.val,none⟩ :: captures⟩
-  | _ => ⟨params,p.api.result,captures⟩
+  let result := match p.advice with | .before | .after => unitTy | _ => p.api.result
+  let captured := match p.advice with | .map => ⟨"$result",p.api.result,.val,none⟩ :: captures | _ => captures
+  ⟨params,result,captured⟩
 
 def Patch.wovenLayer (patch : Patch) (target : Interface) : Patch :=
   {patch with api.params := target.params}
@@ -436,7 +479,8 @@ def revisionPath (ledger : List Revision) (current : String) : Nat → String �
 def compatibleSlot (old fresh : Slot) := old.key == fresh.key && old.mode == fresh.mode && old.ty == fresh.ty
 
 def compatibleWindow (old fresh : List Slot) := distinct (old.map Slot.key) &&
-  old.all (fun slot => fresh.any (compatibleSlot slot)) && fresh.all (fun slot => old.any (compatibleSlot · slot) || slot.defaultRoot.isSome)
+  (windowSlots old).all (fun slot => decide ((windowSlots fresh).find? (·.key == slot.key) = some slot)) &&
+  fresh.all (fun slot => plainSlot slot.key) && fresh.all (fun slot => old.any (compatibleSlot · slot) || slot.defaultRoot.isSome)
 
 theorem compatibleWindow_newDefault {old fresh : List Slot} (accepted : compatibleWindow old fresh = true)
     (member : slot ∈ fresh) (newSlot : ∀ previous ∈ old, compatibleSlot previous slot = false) :
@@ -501,18 +545,19 @@ def checkFallbackBody (shapes : Program) (target : Id) (tree : VariantFallback) 
   checkForest shapes.ds tree.decl (tree.api target) false tree.body.nodes tree.body.root domain
   require ((← tree.body.get tree.body.root).ty == .named target) "回退结果类型不符"
 
-def checkWeaveDecls (shapes : Program) (active : Id → Bool) : Check Unit := do
-  let ds := shapes.ds
-  for d in ds.filter (fun d => active d.id) do
-    let domain ← need (shapes.domains.lookup d.id.pkg) "缺少声明域"
-    if d.defaultNodes.isEmpty && d.body.isSome then
-      if let some b := d.body then checkForest ds d.id d.api false b.nodes b.root domain
-    else
-      checkForest ds d.id d.api false d.defaultNodes none domain
-      if let some b := d.body then
-        require (distinct ((d.defaultNodes ++ b.nodes).map Node.key)) "声明内节点身份重复"
-        let api := {d.api with params := d.api.params.map fun slot => {slot with defaultRoot := none}}
-        checkForest ds d.id api false b.nodes b.root domain
+def checkDeclBody (ds : List Decl) (domains : List (String × Domain)) (d : Decl) : Check Unit := do
+  let domain ← need (domains.lookup d.id.pkg) "缺少声明域"
+  if d.defaultNodes.isEmpty && d.body.isSome then
+    if let some b := d.body then checkForest ds d.id d.api false b.nodes b.root domain
+  else
+    checkForest ds d.id d.api false d.defaultNodes none domain
+    if let some b := d.body then
+      require (distinct ((d.defaultNodes ++ b.nodes).map Node.key)) "声明内节点身份重复"
+      let api := {d.api with params := d.api.params.map fun slot => {slot with defaultRoot := none}}
+      checkForest ds d.id api false b.nodes b.root domain
+
+def checkWeaveDecls (shapes : Program) (active : Id → Bool) : Check Unit :=
+  (shapes.ds.filter (fun d => active d.id)).forM (checkDeclBody shapes.ds shapes.domains)
 
 def checkPatch (shapes : Program) (patch : Patch) : Check Unit := do
   let target ← anchorApi shapes.ds patch.target

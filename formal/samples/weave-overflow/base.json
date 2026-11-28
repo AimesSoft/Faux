@@ -1,0 +1,6 @@
+{
+  "format":1,"base":"overflow","pkg":"base","domain":"sim","imports":[],"extensions":[],"patches":[],
+  "decls":[{"id":{"pkg":"base","name":"limit"},"kind":"constant","generics":[],
+    "api":{"params":[],"captures":[],"result":{"prim":{"name":"i32"}}},"initial":{"value":2147483647},
+    "members":[],"body":null,"effects":{"read":false,"write":false,"suspend":false},"stage":null,"after":[],"nosuspend":false}]
+}

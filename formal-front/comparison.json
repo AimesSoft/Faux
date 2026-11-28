@@ -1,0 +1,128 @@
+{
+  "seeds": 1024,
+  "programs": 2301,
+  "sourceReport": "/tmp/faux-c14-cleanup-final.jsonl",
+  "snapshotBeforeCurrentChanges": false,
+  "strictMatches": 2225,
+  "rejectWithAllDiagnosticsCovered": 1205,
+  "rejectWithOnlySomeDiagnosticsCovered": 72,
+  "byCorpus": {
+    "conformance": {
+      "reject": 37,
+      "accept": 105,
+      "unsupported": 2
+    },
+    "std": {
+      "accept": 1
+    },
+    "demo": {
+      "accept": 8,
+      "unsupported": 1
+    },
+    "docs": {
+      "accept": 44,
+      "reject": 54,
+      "unsupported": 1
+    },
+    "generated": {
+      "accept": 756,
+      "reject": 268
+    },
+    "mutated": {
+      "reject": 918,
+      "accept": 106
+    }
+  },
+  "diagnosticSeeds": [],
+  "remaining": {
+    "conformance": [
+      "patches/host-return",
+      "patches/loop-exits",
+      "shell/ticket-return",
+      "tasks/queued-inout",
+      "values/conditional-alias"
+    ],
+    "std": [],
+    "demo": [
+      "symbiosis.fx"
+    ],
+    "docs": [
+      "docs/src/game/data-stages.md:42",
+      "docs/src/mods/first-mod.md:51",
+      "docs/src/mods/ordering-and-conflicts.md:31",
+      "docs/src/mods/ordering-and-conflicts.md:44",
+      "docs/src/mods/selectors.md:105",
+      "docs/src/mods/selectors.md:126",
+      "docs/src/mods/suspending.md:40",
+      "docs/src/mods/view-mods.md:32"
+    ],
+    "generated": [
+      "232",
+      "257",
+      "345",
+      "359",
+      "444",
+      "593",
+      "694",
+      "1023"
+    ],
+    "mutated": [
+      "21",
+      "29",
+      "49",
+      "52",
+      "85",
+      "93",
+      "109",
+      "110",
+      "116",
+      "133",
+      "183",
+      "201",
+      "205",
+      "213",
+      "221",
+      "237",
+      "253",
+      "275",
+      "301",
+      "302",
+      "309",
+      "327",
+      "359",
+      "430",
+      "437",
+      "439",
+      "444",
+      "463",
+      "464",
+      "471",
+      "493",
+      "532",
+      "630",
+      "639",
+      "669",
+      "677",
+      "694",
+      "701",
+      "797",
+      "813",
+      "860",
+      "878",
+      "879",
+      "887",
+      "953",
+      "981",
+      "985",
+      "990",
+      "992",
+      "995",
+      "997",
+      "1006",
+      "1013",
+      "1023"
+    ]
+  },
+  "artifactComparisons": 0,
+  "frameComparisons": 0
+}

@@ -78,13 +78,26 @@ def adjustValue (modifiers : List Faux.Sugar.Modifier) (ty : Ty) (value : Val) :
   let format ← need (intFormat ty) "调整需要整数类型"
   return intVal (← need (Faux.Sugar.modify modifiers number format.lower format.upper) "overflow")
 
+private def adjustConstant (layers : List Patch) (ty : Ty) (value : Val) : Check Val := do
+  let adjustments := layers.filterMap fun patch => (modifier patch).map (patch.id, ·)
+  match adjustValue (adjustments.map Prod.snd) ty value with
+  | .ok result => return result
+  | .error message =>
+    let rec blame : List (Id × Faux.Sugar.Modifier) → String
+      | [] => message
+      | (id,_) :: earlier =>
+        if (adjustValue (earlier.reverse.map Prod.snd) ty value).isOk then
+          "常量调整失败：" ++ id.label ++ "：" ++ message
+        else blame earlier
+    throw (blame adjustments.reverse)
+
 def prepare (prog : Program) (patches : List Patch) (active : Id → Bool) : Check Loaded := do
   let mut code : Loaded := {toProgram := prog}
   for decl in prog.ds do
     if decl.kind == .constant then
       if let some init := decl.initial then
         let layers := ((prog.regions.lookup ⟨decl.id,"$entry"⟩).map Woven.layers).getD []
-        let value ← adjustValue (layers.filterMap modifier) decl.api.result (← loadInitial prog.ds decl.api.result init.value)
+        let value ← adjustConstant layers decl.api.result (← loadInitial prog.ds decl.api.result init.value)
         code := {code with constants := (decl.id,value)::code.constants}
     for m in decl.members do
       if let some init := m.initial then

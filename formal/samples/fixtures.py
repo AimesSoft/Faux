@@ -13,7 +13,11 @@ def prim(name):
     return dict(prim=dict(name=name))
 
 
-I, U, ARGS = map(prim, ['i32', 'unit', 'args'])
+I, U = map(prim, ['i32', 'unit'])
+
+
+def argument_type(slots):
+    return dict(args=dict(slots=[dict(key=key, ty=ty, mode=mode) for key, ty, mode in slots]))
 
 
 def op(tag, **kw):
@@ -42,7 +46,7 @@ class Tree:
 
     def call(self, tag, name, args=(), slots=(), ty=I):
         plan=dict(target=ident(name), slots=slots)
-        pack=self.n(op('arguments',plan=plan), ARGS,*args)
+        pack=self.n(op('arguments',plan=plan), argument_type((key,I,'val') for key,_ in slots),*args)
         return self.n(op(tag,plan=plan),ty,pack,tick='call' if tag=='apply' else 'start')
 
 
@@ -65,6 +69,7 @@ def write(name, ds, mods, expected, registries=None, **script):
     def canonical(x):
         if isinstance(x,list): return [canonical(v) for v in x]
         if not isinstance(x,dict): return x
+        if set(x) == {'args'}: return x
         defaults={}
         if 'format' in x: defaults=dict(imports=[],decls=[],extensions=[],patches=[])
         elif 'kind' in x and 'id' in x: defaults=dict(generics=[],api=api(),members=[],initial=None,body=None,effects=dict(read=False),stage=None,after=[],nosuspend=False)

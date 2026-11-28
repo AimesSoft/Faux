@@ -168,8 +168,8 @@
               }
             },
             "ty": {
-              "prim": {
-                "name": "args"
+              "args": {
+                "slots": []
               }
             },
             "access": "value",

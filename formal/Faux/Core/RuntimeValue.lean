@@ -1,5 +1,5 @@
 import Faux.Core.Places
-import Faux.Core.Verify
+import Faux.Core.VerifyBase
 
 namespace Faux.Core
 open Lean

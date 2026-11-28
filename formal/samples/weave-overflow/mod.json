@@ -1,0 +1,7 @@
+{
+  "format":1,"base":"overflow","pkg":"mod","domain":"sim","extensions":[],"decls":[],
+  "imports":[{"target":{"pkg":"base","name":"limit"},"anchor":"$entry","kind":"constant","domain":"sim",
+    "api":{"params":[],"captures":[],"result":{"prim":{"name":"i32"}}},"allowed":{"read":false,"write":false,"suspend":false},"members":[],"uses":[]}],
+  "patches":[{"id":{"pkg":"mod","name":"increment"},"target":{"decl":{"pkg":"base","name":"limit"},"key":"$entry"},
+    "api":{"params":[],"captures":[],"result":{"prim":{"name":"i32"}}},"advice":{"add":{"n":1}},"body":null,"after":[]}]
+}

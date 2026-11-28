@@ -18,15 +18,58 @@ theorem id_json_roundtrip (id : Id) : fromJson? (toJson id) = .ok id := by cases
 theorem anchor_json_roundtrip (anchor : Anchor) : fromJson? (toJson anchor) = .ok anchor := by
   cases anchor with | mk id key => cases id; rfl
 
+inductive Mode where
+  | val | ref | inout | own
+  deriving BEq, Repr, ToJson, FromJson, Inhabited
+
+structure ArgSlot (α : Type) where
+  key : String
+  ty : α
+  mode : Mode
+  deriving BEq, Repr, ToJson, Inhabited
+
 inductive Ty where
   | prim (name : String) | var (name : String) | named (id : Id)
   | app (head arg : Ty)
+  | args (slots : List (ArgSlot Ty))
   deriving BEq, Repr, ToJson, Inhabited
+
+deriving instance DecidableEq for Id
+deriving instance DecidableEq for Mode
+mutual
+def Ty.decEqual (left right : Ty) : Decidable (left = right) := by
+  cases left <;> cases right <;> simp only [reduceCtorEq, Ty.prim.injEq, Ty.var.injEq, Ty.named.injEq, Ty.app.injEq, Ty.args.injEq] <;> first | infer_instance | apply Ty.slotsDecEqual | exact @instDecidableAnd _ _ (Ty.decEqual _ _) (Ty.decEqual _ _)
+termination_by sizeOf left
+decreasing_by all_goals simp_wf; all_goals omega
+def Ty.slotsDecEqual (left right : List (ArgSlot Ty)) : Decidable (left = right) := by
+  cases left with
+  | nil => cases right <;> simp only [reduceCtorEq] <;> infer_instance
+  | cons slot tail =>
+    cases right with
+    | nil => exact isFalse (by simp)
+    | cons other rest =>
+      cases slot with | mk key ty mode =>
+        cases other with | mk name arg passing =>
+          let _ := Ty.decEqual ty arg
+          let _ := Ty.slotsDecEqual tail rest
+          simp only [List.cons.injEq, ArgSlot.mk.injEq]
+          infer_instance
+termination_by sizeOf left
+decreasing_by all_goals simp_wf; all_goals omega
+end
+instance : DecidableEq Ty := Ty.decEqual
 
 private def readTy : Nat → Json → Except String Ty
   | 0, _ => throw "type nesting"
   | fuel+1, j => do
-    if let .ok obj := j.getObjVal? "prim" then return .prim (← obj.getObjValAs? String "name")
+    if let .ok obj := j.getObjVal? "prim" then
+      let name ← obj.getObjValAs? String "name"
+      if name == "args" then throw "实参包必须列出各项"
+      return .prim name
+    if let .ok obj := j.getObjVal? "args" then
+      let slots ← obj.getObjValAs? (List Json) "slots"
+      return .args (← slots.mapM fun slot => do
+        return ⟨← slot.getObjValAs? String "key", ← readTy fuel (← slot.getObjVal? "ty"), ← slot.getObjValAs? Mode "mode"⟩)
     if let .ok obj := j.getObjVal? "var" then return .var (← obj.getObjValAs? String "name")
     if let .ok obj := j.getObjVal? "named" then return .named (← obj.getObjValAs? Id "id")
     let obj ← j.getObjVal? "app"
@@ -34,9 +77,6 @@ private def readTy : Nat → Json → Except String Ty
 
 instance : FromJson Ty := ⟨fun j => readTy (j.compress.length+1) j⟩
 
-inductive Mode where
-  | val | ref | inout | own
-  deriving BEq, Repr, ToJson, FromJson, Inhabited
 inductive Access where
   | value | read | write
   deriving BEq, Repr, ToJson, FromJson, Inhabited
@@ -49,6 +89,7 @@ structure Slot where
   mode : Mode := .val
   defaultRoot : Option String := none
   deriving BEq, Repr, ToJson, FromJson, Inhabited
+deriving instance DecidableEq for Slot
 structure Interface where
   params : List Slot := []
   result : Ty := .prim "unit"

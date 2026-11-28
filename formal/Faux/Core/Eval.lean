@@ -29,7 +29,7 @@ structure Work extends Heap where
   inputs : List Val := []
   typedInputs : List (Id × Val) := []
   cursors : Table Nat (List (Nat × List (Id × Nat))) := []
-  scans : Table Nat Scan := []
+  scans : Table Nat (Ty × Scan) := []
   started : List Launch := []
   fuel : Nat := 5000000
   budget : Nat := 10000000
@@ -285,20 +285,23 @@ private def RowItem.copy (owner : Id) (node : Node) : Nat → RowItem → Eval V
   | _+1, .datum (.args _) => abortAt owner node "游标行不能复制实参包"
   | depth+1, .tuple items => sequence <$> items.mapM (RowItem.copy owner node depth)
 
-private def RowItem.bindings (owner : Id) (node : Node) : Nat → Pattern → RowItem → Eval Env
-  | 0, _, _ => abortAt owner node "游标行模式过深"
-  | depth+1, pat, item => match pat,item with
-    | .any, _ => pure []
-    | .bind key, .datum value => pure [(key,value)]
-    | .bind key, .tuple _ => do return [(key,.val (← item.copy owner node 3))]
+private def RowItem.bindings (ds : List Decl) (owner : Id) (node : Node) : Nat → Ty → Pattern → RowItem → Eval (Option Env)
+  | 0, _, _, _ => abortAt owner node "游标行模式过深"
+  | depth+1, ty, pat, item => match pat,item with
+    | .any, _ => pure (some [])
+    | .bind key, .datum value => pure (some [(key,value)])
+    | .bind key, .tuple _ => do return some [(key,.val (← item.copy owner node 3))]
     | .tuple pats, .tuple items => do
-      unless pats.length == items.length do abortAt owner node "游标行分量数不符"
-      return (← (pats.zip items).mapM fun (pat,item) => RowItem.bindings owner node depth pat item).flatten
-    | .tuple pats, .datum _ => do
-      let items ← checkedAt owner node (itemsOf (← item.copy owner node 1))
-      unless pats.length == items.length do abortAt owner node "游标行分量数不符"
-      return (← (pats.zip items).mapM fun (pat,item) => RowItem.bindings owner node depth pat (.datum (.val item))).flatten
-    | _, _ => abortAt owner node "游标行模式必须不可反驳"
+      let types ← checkedAt owner node (need (tupleFields ty) "游标行不是元组")
+      unless pats.length == items.length && pats.length == types.length do abortAt owner node "游标行分量数不符"
+      let mut env := []
+      for (sub,t,field) in pats.zip (types.zip items) do
+        let some bound ← RowItem.bindings ds owner node depth t sub field | return none
+        env := env ++ bound
+      return some env
+    | _, _ => do
+      let branch ← checkedAt owner node (prepareCase ds ty pat)
+      return branch.test (← item.copy owner node 3)
 
 private def matchesTerms (st : Work) (entity : Nat) (terms : List (Id × QueryTerm)) : Bool :=
   st.entities.contains entity && terms.all fun (id,term) =>
@@ -338,8 +341,8 @@ private def nextPair : List Candidate → List Candidate → (Candidate → Bool
 
 private def stepScan (owner : Id) (node : Node) (cursor : Nat) : Eval (Option RowItem) := do
   let st ← readWork
-  let scan ← checkedAt owner node (need (st.scans.lookup cursor) "游标不存在")
-  let save := fun next => changeWork fun world => {world with scans := put world.scans cursor next}
+  let (ty,scan) ← checkedAt owner node (need (st.scans.lookup cursor) "游标不存在")
+  let save := fun next => changeWork fun world => {world with scans := put world.scans cursor (ty,next)}
   match scan with
   | .values [] => return none
   | .values (row::rest) =>
@@ -454,6 +457,19 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     return .val (valid.head?.elim noneVal (fun item => someVal (basic item.1)))
   | .openCursor source =>
     let state ← readWork
+    let rowTy ← match source with
+      | .inputs id => pure (.named id)
+      | .registry id => do pure (tupleTy [.prim "text",(← checked (lookup prog.ds id)).api.result])
+      | .sequence => do
+        match ← operandTy 0 with
+        | .app (.app (.prim "map") key) value | .app (.app (.prim "orderedMap") key) value => pure (tupleTy [key,value])
+        | .app (.prim "set") item | .app (.prim "array") item => pure item
+        | ty => pure (← checked (need (fixedArray ty) "不能遍历此类型")).1
+      | .rows terms pairs => do
+        let fields := terms.filterMap fun (id,term) => match term with
+          | .without => none | .optional => some (optionTy (.named id)) | _ => some (.named id)
+        let row := tupleTy (.prim "entity" :: fields)
+        pure (if pairs then tupleTy [row,row] else row)
     let scan : Scan ← match source with
       | .inputs id => pure (.values ((state.typedInputs.filter (·.1 == id)).map fun (_,v) => [v]))
       | .registry id => pure (.values (((state.registries.lookup id).getD []).map fun (key,v) => [basic (textCode key),v]))
@@ -486,12 +502,13 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
           else none
         pure (if pairs then .pairs terms candidates candidates.tail else .rows terms candidates)
     let state ← readWork
-    changeWork fun s => {s with toHeap := s.reserve, scans := put s.scans state.serial scan}
+    changeWork fun s => {s with toHeap := s.reserve, scans := put s.scans state.serial (rowTy,scan)}
     return .val (basic state.serial)
   | .advanceRow pattern slots =>
     let cursor ← checked (scalar (← val 0))
     let some row ← stepScan c.owner n cursor | child 2
-    let bindings ← row.bindings c.owner n ((toJson pattern).compress.length+1) pattern
+    let (ty,_) ← checked (need ((← readWork).scans.lookup cursor) "游标不存在")
+    let some bindings ← row.bindings prog.ds c.owner n ((toJson pattern).compress.length+1) ty pattern | return .val unitVal
     let bindings ← bindings.mapM fun (key,dato) => do
       let slot ← checked (need (slots.find? (·.key == key)) "游标模式槽不存在")
       if let .loc loc := dato then

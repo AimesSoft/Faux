@@ -2,12 +2,208 @@ import Faux.Core.Verify
 import Faux.Core.Loaded
 
 namespace Faux.Core
+private def Refines (left right : Check α) := ∀ value, left = .ok value → right = .ok value
+private theorem same (left : Check α) : Refines left left := fun _ found => found
+private theorem bindRef {left right : Check α} {before after : α → Check β} (first : Refines left right)
+    (next : ∀ value, Refines (before value) (after value)) : Refines (left >>= before) (right >>= after) := by
+  intro result accepted
+  cases found : left with
+  | error message => simp [found, Bind.bind, Except.bind] at accepted
+  | ok value => simpa [first value found, Bind.bind, Except.bind] using next value result (by simpa [found, Bind.bind, Except.bind] using accepted)
+private theorem loopRef {before after : α → β → Check (ForInStep β)} (items : List α) (initial : β)
+    (step : ∀ item acc, Refines (before item acc) (after item acc)) : Refines (forIn items initial before) (forIn items initial after) := by
+  induction items generalizing initial with
+  | nil => apply same
+  | cons item rest ih =>
+    simp only [List.forIn_cons]
+    apply bindRef (step item initial)
+    intro action
+    cases action with
+    | done => apply same
+    | yield => apply ih
+private theorem mapRef (change : Refines left right) (message : String → String) :
+    Refines (left.mapError message) (right.mapError message) := by
+  intro result accepted
+  cases found : left with
+  | error err => simp [found, Except.mapError] at accepted
+  | ok val => simpa [change val found, Except.mapError] using (show val = result by simpa [found, Except.mapError] using accepted)
+section
+attribute [local irreducible] Refines
+private theorem forestRef (id : Faux.Core.Id) (checks : ∀ node kids, Refines (before node kids) (after node kids))
+    (moves : ∀ node key, Refines (old node key) (fresh node key)) :
+    Refines (checkForestWith id result defaults nodes main before old) (checkForestWith id result defaults nodes main after fresh) := by
+  unfold checkForestWith
+  cases main <;> dsimp only
+  all_goals repeat' first | (with_reducible apply same) | (with_reducible apply checks) | (with_reducible apply moves) | (with_reducible apply mapRef) | (with_reducible apply loopRef) | (with_reducible apply bindRef) | (intro x) | split
+
+end
+
+def ScopeExtends (old fresh : List Slot) : Prop :=
+  ∀ key slot, old.find? (·.key == key) = some slot → fresh.find? (·.key == key) = some slot
+
+def TableExtends (old fresh : ScopeTable) : Prop :=
+  ∀ key, ScopeExtends ((old.lookup key).getD []) ((fresh.lookup key).getD [])
+
+theorem ScopeExtends.locals (extends_ : ScopeExtends old fresh) (bindings : List Slot) :
+    ScopeExtends (bindings ++ old) (bindings ++ fresh) := by
+  intro key slot found
+  simp only [List.find?_append] at *
+  cases first : bindings.find? (·.key == key) with
+  | none => simpa [first] using extends_ key slot (by simpa [first] using found)
+  | some value => simpa [first] using found
+
+theorem TableExtends.cons (tables : TableExtends old fresh) (scopes : ScopeExtends before after) (node : String) :
+    TableExtends ((node,before) :: old) ((node,after) :: fresh) := by
+  intro key
+  by_cases same : key = node
+  · subst key; simpa using scopes
+  · have different : (key == node) = false := by simpa using same
+    simpa [List.lookup_cons,different] using tables key
+
+theorem spreadScopes_extends (roots : TableExtends old fresh) :
+    TableExtends (spreadScopes ds nodes storage old) (spreadScopes ds nodes storage fresh) := by
+  apply List.foldl_rel roots
+  intro node _ left right tables
+  apply List.foldl_rel tables
+  intro item _ _ _ current
+  exact current.cons ((tables node.key).locals _) item.1.child
+
+theorem resolveSlots_extends (window : ScopeExtends old fresh) (keys : List String)
+    (accepted : resolveSlots old keys = .ok slots) : resolveSlots fresh keys = .ok slots := by
+  induction keys generalizing slots with
+  | nil => exact accepted
+  | cons key rest ih =>
+    cases found : old.find? (·.key == key) with
+    | none => simp [resolveSlots, found, need, Bind.bind, Except.bind] at accepted
+    | some slot =>
+      cases tail : resolveSlots old rest with
+      | error message => simp [resolveSlots, found, need, tail, Bind.bind, Except.bind] at accepted
+      | ok remaining =>
+        simpa [resolveSlots, window key slot found, need, ih tail, Bind.bind, Except.bind, pure, Except.pure] using
+          (show Except.ok (ε := String) (slot :: remaining) = .ok slots from by
+            simpa [resolveSlots, found, need, tail, Bind.bind, Except.bind, pure, Except.pure] using accepted)
+
+theorem checkNode_extends (params : ScopeExtends old.params fresh.params) (env : ScopeExtends before after)
+    (result : old.result = fresh.result) (accepted : checkNode ds old before patch node kids domain = .ok ()) :
+    checkNode ds fresh after patch node kids domain = .ok () := by
+  cases bound : nodeBindings old.params before node.op with
+  | error message => simp [checkNode, bound, Bind.bind, Except.bind] at accepted
+  | ok slots =>
+    have same : nodeBindings fresh.params after node.op = .ok slots := by
+      generalize opEq : node.op = op at bound ⊢
+      cases op <;> first | exact bound | exact resolveSlots_extends env _ bound | exact resolveSlots_extends params _ bound
+    simpa [checkNode, same, bound, result, Bind.bind, Except.bind] using accepted
+
+private theorem defaultScopes_none (params earlier : List Slot) (roots : ScopeTable)
+    (cleared : ∀ slot ∈ params, slot.defaultRoot = none) : defaultScopes earlier roots params = roots := by
+  induction params generalizing earlier with
+  | nil => rfl
+  | cons first rest ih =>
+    simp [defaultScopes, cleared first (by simp), ih _ (fun slot member => cleared slot (by simp [member]))]
+
+theorem forestScopes_extends (root : ScopeExtends (old.params ++ old.captures) (fresh.params ++ fresh.captures))
+    (before : ∀ slot ∈ old.params, slot.defaultRoot = none) (after : ∀ slot ∈ fresh.params, slot.defaultRoot = none) :
+    TableExtends (forestScopes old nodes main storage ds) (forestScopes fresh nodes main storage ds) := by
+  unfold forestScopes
+  rw [defaultScopes_none _ _ _ before, defaultScopes_none _ _ _ after]
+  apply spreadScopes_extends
+  have empty : TableExtends [] [] := fun _ _ _ found => found
+  cases main with
+  | none => exact empty
+  | some key => exact empty.cons root key
+
+theorem checkForest_extends (params : ScopeExtends old.params fresh.params)
+    (root : ScopeExtends (old.params ++ old.captures) (fresh.params ++ fresh.captures))
+    (before : ∀ slot ∈ old.params, slot.defaultRoot = none) (after : ∀ slot ∈ fresh.params, slot.defaultRoot = none)
+    (result : old.result = fresh.result) (accepted : checkForest ds owner old patch nodes main domain = .ok ()) :
+    checkForest ds owner fresh patch nodes main domain = .ok () := by
+  have cleared (slots : List Slot) (h : ∀ slot ∈ slots, slot.defaultRoot = none) :
+      (slots.filterMap fun slot => slot.defaultRoot.map (·,slot.ty)) = [] := by
+    apply List.filterMap_eq_nil_iff.mpr
+    intro slot member
+    simp [h slot member]
+  unfold checkForest at accepted ⊢
+  rw [cleared _ before, result] at accepted
+  rw [cleared _ after]
+  apply forestRef owner _ _ () accepted
+  · intro node kids value ok
+    cases value
+    exact checkNode_extends params (forestScopes_extends root before after node.key) result ok
+  · intro node key slot found
+    have extends_ := forestScopes_extends (nodes := nodes) (main := main) (ds := ds) (storage := true) root before after node
+    generalize ((forestScopes old nodes main true ds).lookup node).getD [] = prior at found extends_
+    cases entry : prior.find? (·.key == key) with
+    | none => simp [need, entry] at found
+    | some value => simpa [need, extends_ key value entry] using (show value = slot by simpa [need, entry] using found)
+
+theorem reserved_lookup_after_params (locals params captures : List Slot) (key : String)
+    (valid : ∀ slot ∈ params, plainSlot slot.key = true) (reserved : plainSlot key = false) :
+    (locals ++ (params ++ captures)).find? (·.key == key) =
+      (locals ++ captures).find? (·.key == key) := by
+  have absent : params.find? (·.key == key) = none := by
+    apply List.find?_eq_none.mpr
+    intro slot member same
+    have eq : slot.key = key := eq_of_beq same
+    have := valid slot member
+    simp_all
+  simp [List.find?_append, absent]
+
+private theorem compatibleParams (accepted : compatibleWindow old fresh = true) :
+    ScopeExtends (windowSlots old) (windowSlots fresh) := by
+  simp only [compatibleWindow, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at accepted
+  intro key slot found
+  have eq : slot.key = key := eq_of_beq (List.find?_some (p := fun s : Slot => s.key == key) found)
+  exact eq ▸ accepted.1.1.2 slot (List.mem_of_find?_eq_some found)
+
+private theorem compatibleRoot (accepted : compatibleWindow old fresh = true)
+    (reserved : ∀ slot ∈ captures, plainSlot slot.key = false) :
+    ScopeExtends (windowSlots old ++ captures) (windowSlots fresh ++ captures) := by
+  intro key slot found
+  cases first : (windowSlots old).find? (·.key == key) with
+  | some previous => simpa [List.find?_append, compatibleParams accepted key previous first] using
+      (show previous = slot by simpa [List.find?_append, first] using found)
+  | none =>
+    have capture : captures.find? (·.key == key) = some slot := by simpa [List.find?_append, first] using found
+    have eq : slot.key = key := eq_of_beq (List.find?_some (p := fun s : Slot => s.key == key) capture)
+    have valid : ∀ item ∈ windowSlots fresh, plainSlot item.key = true := by
+      simp only [compatibleWindow, Bool.and_eq_true, List.all_eq_true] at accepted
+      intro item member
+      obtain ⟨prior,inside,rfl⟩ := List.mem_map.mp member
+      exact accepted.1.2 prior inside
+    simpa using (reserved_lookup_after_params [] _ captures key valid (eq ▸ reserved slot (List.mem_of_find?_eq_some capture))).trans capture
+
+theorem wovenLayer_checked (accepted : compatibleWindow patch.api.params target.params = true)
+    (checked : checkLayerBody ds domains patch = .ok ()) :
+    checkLayerBody ds domains (patch.wovenLayer target) = .ok () := by
+  cases body : patch.body with
+  | none => simpa [checkLayerBody, Patch.wovenLayer, body] using checked
+  | some tree =>
+    cases location : need (domains.lookup patch.id.pkg) "缺少补丁域" with
+    | error message => simp [checkLayerBody, body, location, Bind.bind, Except.bind] at checked
+    | ok domain =>
+      simp only [checkLayerBody, Patch.wovenLayer, body, location, Bind.bind, Except.bind] at checked ⊢
+      apply checkForest_extends _ _ _ _ _ checked
+      · exact compatibleParams accepted
+      · have hostKey (key : String) : plainSlot ("host." ++ key) = false := by
+          simp [plainSlot, String.contains_char_eq, String.toList_append]
+        apply compatibleRoot accepted
+        have resultKey : plainSlot "$result" = false := by
+          have starts : "$result".startsWith "$" := String.startsWith_string_iff.mpr ⟨"result".toList, rfl⟩
+          simp [plainSlot, starts]
+        cases adv : patch.advice <;> simp [Patch.bodyApi, adv, hostKey, List.mem_map] <;> grind
+      · simp [Patch.bodyApi, windowSlots]
+      · simp [Patch.bodyApi, windowSlots]
+      · rfl
+
+theorem wovenLayer_bodyless (bodyless : patch.body = none) :
+    checkLayerBody declarations domains (patch.wovenLayer target) = checkLayerBody declarations domains patch := by
+  simp [checkLayerBody, Patch.wovenLayer, bodyless]
 
 theorem wovenLayer_bodyApi_same {patch : Patch} {target : Interface}
     (same : target.params.map (fun slot => {slot with defaultRoot := none}) =
       patch.api.params.map (fun slot => {slot with defaultRoot := none})) :
     (patch.wovenLayer target).bodyApi = patch.bodyApi := by
-  cases patch.advice <;> simp_all [Patch.wovenLayer, Patch.bodyApi]
+  cases patch.advice <;> simp_all [Patch.wovenLayer, Patch.bodyApi, windowSlots]
 
 theorem wovenLayer_check_same {patch : Patch} {target : Interface}
     (same : target.params.map (fun slot => {slot with defaultRoot := none}) =
@@ -27,7 +223,7 @@ theorem compatibleWindow_empty_target {old : List Slot}
     (compatible : compatibleWindow old [] = true) : old = [] := by
   cases old with
   | nil => rfl
-  | cons slot rest => simp [compatibleWindow] at compatible
+  | cons slot rest => simp [compatibleWindow, windowSlots] at compatible
 
 theorem wovenLayer_checked_noParams {patch : Patch} {target : Interface}
     (empty : target.params = []) (compatible : compatibleWindow patch.api.params target.params = true)
@@ -121,6 +317,37 @@ private theorem forM_checked_member {items : List α} {check : α → Check Unit
       · apply ih _ later
         simpa [initial, Bind.bind, Except.bind] using accepted
 
+theorem weaveCode_decl_checked (woven : weaveCode shapes patches active = .ok program)
+    (member : decl ∈ program.ds) (enabled : active decl.id = true) :
+    checkDeclBody program.ds program.domains decl = .ok () := by
+  unfold weaveCode at woven
+  cases input : checkWeaveInputs shapes patches active with
+  | error message => simp [input, Bind.bind, Except.bind] at woven
+  | ok sorted =>
+    cases built : weaveRegions shapes.ds sorted active with
+    | error message => simp [input, built, Bind.bind, Except.bind] at woven
+    | ok regions =>
+      simp [input, built, Bind.bind, Except.bind, pure, Except.pure] at woven
+      subst program
+      apply forM_checked_member (items := shapes.ds.filter (fun d => active d.id)) _ (List.mem_filter.mpr ⟨member,enabled⟩)
+      unfold checkWeaveInputs at input
+      cases trees : (fallbackTrees shapes.ds).forM (fun (target,tree) => checkFallbackBody shapes target tree) with
+      | error message => simp [trees, Bind.bind, Except.bind] at input
+      | ok result =>
+        cases checked : checkWeaveDecls shapes active with
+        | error message => simp [trees, checked, Bind.bind, Except.bind] at input
+        | ok done_ => cases done_; exact checked
+
+theorem checkedWeave_decl_checked (accepted : checkedWeave artifacts = .ok program)
+    (member : decl ∈ program.ds) : checkDeclBody program.ds program.domains decl = .ok () := by
+  have linked := checkedWeave_linked accepted
+  unfold link at linked
+  cases shaped : linkShapes artifacts with
+  | error message => simp [shaped, Bind.bind, Except.bind] at linked
+  | ok shapes =>
+    rw [shaped] at linked
+    exact weaveCode_decl_checked linked member rfl
+
 theorem checkWeaveInputs_patch_checked (accepted : checkWeaveInputs shapes patches active = .ok sorted)
     (member : patch ∈ sorted) : checkPatch shapes patch = .ok () := by
   unfold checkWeaveInputs at accepted
@@ -173,13 +400,14 @@ theorem weaveLayers_checked_sameParams {target : Interface}
     rw [wovenLayer_check_same (same patch incoming)]
     exact (checkPatch_window found checked).2.2.2
 
-theorem weaveLayers_checked_emptyWindow {target : Interface}
+theorem weaveLayers_checked {target : Interface}
     (accepted : checkWeaveInputs shapes patches active = .ok sorted)
-    (anchorOK : anchorApi shapes.ds anchor = .ok target) (empty : target.params = [])
+    (anchorOK : anchorApi shapes.ds anchor = .ok target)
     (woven : weaveLayers shapes.ds anchor sorted = .ok layers) :
     ∀ layer ∈ layers, checkLayerBody shapes.ds shapes.domains layer = .ok () := by
-  apply weaveLayers_checked_noParams anchorOK empty _ woven
-  intro patch member
+  rw [weaveLayers_map anchorOK woven]
+  intro layer membership
+  obtain ⟨patch,member,rfl⟩ := List.mem_map.mp membership
   obtain ⟨source, sameAnchor⟩ := List.mem_filter.mp member
   have targetEq : patch.target = anchor := by
     generalize patch.target = origin at sameAnchor ⊢
@@ -194,7 +422,14 @@ theorem weaveLayers_checked_emptyWindow {target : Interface}
             change ((pkg == otherPkg && name == otherName) && key == otherKey) = true at sameAnchor
             simpa [Bool.and_eq_true] using sameAnchor
   have window := checkPatch_window (targetEq ▸ anchorOK) (checkWeaveInputs_patch_checked accepted source)
-  exact ⟨window.1,window.2.2.2⟩
+  exact wovenLayer_checked window.1 window.2.2.2
+
+theorem weaveLayers_checked_emptyWindow {target : Interface}
+    (accepted : checkWeaveInputs shapes patches active = .ok sorted)
+    (anchorOK : anchorApi shapes.ds anchor = .ok target) (_empty : target.params = [])
+    (woven : weaveLayers shapes.ds anchor sorted = .ok layers) :
+    ∀ layer ∈ layers, checkLayerBody shapes.ds shapes.domains layer = .ok () :=
+  weaveLayers_checked accepted anchorOK woven
 
 theorem anchorApi_entry (found : lookup declarations owner = .ok decl)
     (entry : (decl.body.isSome || decl.kind == .function || decl.kind == .constant) = true) :

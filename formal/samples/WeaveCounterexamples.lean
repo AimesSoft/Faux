@@ -2,23 +2,26 @@ import Faux.Core.WeaveCheck
 
 open Faux.Core
 
-private def load (basePath modPath : System.FilePath) : IO (List Artifact × Program) := do
-  let artifacts ← [basePath,modPath].mapM fun path => do
-    IO.ofExcept (decode (← IO.FS.readFile path))
-  let shapes ← IO.ofExcept (linkShapes artifacts)
-  IO.ofExcept (verify artifacts shapes)
-  return (artifacts,← IO.ofExcept (checkedWeave artifacts))
+private def load (base mod : String) : IO (List Artifact) :=
+  ["samples/" ++ base ++ "/base.json", "samples/" ++ mod ++ "/mod.json"].mapM fun path => do
+    IO.ofExcept (decode (← IO.FS.readFile (System.FilePath.mk path)))
+
+private def rejected (base mod expected : String) : IO Unit := do
+  match checkedWeave (← load base mod) with
+  | .ok _ => throw (IO.userError (mod ++ "：组合检查误收"))
+  | .error message => unless message == expected do throw (IO.userError (mod ++ "：" ++ message))
 
 def main : IO Unit := do
-  let (shadow,program) ← load "samples/weave-shadow/base.json" "samples/weave-shadow/mod.json"
-  let [source] := shadow.flatMap Artifact.patches | throw (IO.userError "反例应只有一个通知")
-  IO.ofExcept (checkLayerBody program.ds program.domains source)
-  let some region := program.regions.lookup source.target | throw (IO.userError "反例没有织入区域")
-  let [layer] := region.layers | throw (IO.userError "反例应只织入一层")
-  match checkLayerBody program.ds program.domains layer with
-  | .error "mod::replace_f/body: operand/result mismatch" => IO.println "织入层反例：补全参数遮蔽捕获槽"
-  | _ => throw (IO.userError "未复现补全参数遮蔽捕获槽")
-  let (extra,program) ← load "samples/variant/base.json" "samples/weave-case/mod.json"
-  match prepare program (extra.flatMap Artifact.patches) (fun _ => true) with
-  | .error "找不到模式变体" => IO.println "附加分支反例：组合检查通过，装载时找不到模式变体"
-  | _ => throw (IO.userError "未复现组合检查漏查附加分支模式")
+  rejected "around" "weave-args" "patch interface mod::changeArgs"
+  rejected "weave-shadow" "weave-shadow" "patch interface mod::replace_f"
+  rejected "variant" "weave-case" "找不到模式变体"
+  rejected "weave-overflow" "weave-overflow" "常量调整失败：mod::increment：overflow"
+  let [base,mod] ← load "weave-overflow" "weave-overflow" | throw (IO.userError "缺少溢出样例")
+  let [add] := mod.patches | throw (IO.userError "缺少调整补丁")
+  let cap := {add with id.name := "cap", advice := .atMost 9, after := [add.id]}
+  let artifacts := [base,{mod with patches := [add,cap]}]
+  let program ← IO.ofExcept (checkedWeave artifacts)
+  let code ← IO.ofExcept (prepare program (artifacts.flatMap Artifact.patches) (fun _ => true))
+  unless code.constants.lookup add.target.decl == some (intVal 9) do
+    throw (IO.userError "未按合并后的常量检查上下界")
+  IO.println "四项组合检查拒绝与合并限幅通过"

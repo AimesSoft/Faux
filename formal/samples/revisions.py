@@ -52,6 +52,7 @@ def changed_window(root, script):
     old = deepcopy(new)
     prior = old['decls'][1]
     prior['api']['params'].pop()
+    old['decls'][2]['body']['nodes'][1]['ty']['args']['slots'].pop()
     prior['defaultNodes'] = []
     prior['body']['nodes'][1]['op']['local']['slot'] = 'x'
     for node in old['decls'][2]['body']['nodes'][1:3]:

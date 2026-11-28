@@ -1,0 +1,9 @@
+[package]
+name = "front-samples"
+edition = "2024"
+version = "0.1.0"
+
+[dependencies]
+faux = { path = "../../compiler" }
+faux-pipeline = { path = "../../pipeline" }
+serde_json = "1"

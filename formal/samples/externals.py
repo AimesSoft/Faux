@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from fixtures import ROOT, Tree, U, ARGS, op, prim, ident
+from fixtures import ROOT, Tree, U, argument_type, op, prim, ident
 
 
 def probe(root, domain, fail, orphan=False):
@@ -26,7 +26,7 @@ def probe(root, domain, fail, orphan=False):
     external['defaultNodes'] = defaults.nodes
     tree = Tree('std.core')
     plan = dict(target=external['id'], types=[], receiver=False, slots=[['line', 'defaultValue']])
-    bundle = tree.n(op('arguments', plan=plan), ARGS)
+    bundle = tree.n(op('arguments', plan=plan), argument_type([('line', text, 'val')]))
     emit = tree.n(op('apply', plan=plan), U, bundle, tick='call')
     if fail:
         div = tree.binary('div', tree.num(1), tree.num(0))
