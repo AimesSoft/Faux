@@ -31,6 +31,11 @@ impl Code {
 }
 
 impl Simulation<'_> {
+    /// 返回探测数、实际复用数和已分配的桶数组字节数。
+    pub fn leaf_cache_stats(&self) -> (u64, u64, usize) {
+        let hot = &self.driver.hot;
+        (hot.probes, hot.hits, hot.memo.iter().flatten().map(|table| std::mem::size_of_val(table.as_slice())).sum())
+    }
     fn entry(&self, entry: &str) -> Result<Launch, String> {
         let target = self
             .driver

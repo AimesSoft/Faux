@@ -148,15 +148,33 @@ main:3 - Return "result"
 region leaf {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{"copy":{"Value":"i32"}},"owner":"test","lower":null}
 leaf:0 - Copy ["copy","value"]
 absolute:0 ! Builtin ["copy","Abs",["copy"],true]
-leaf:2 - Mark
+leaf:2 ! Add ["copy","copy","value"]
 again:0 ! Builtin ["copy","Abs",["copy"],true]
-leaf:4 - Mark
+leaf:4 ! Add ["copy","copy","value"]
+leaf:6 ! Add ["copy","copy","value"]
+leaf:7 ! Add ["copy","copy","value"]
 leaf:5 - Return "copy"
 "#;
+    let mut warm = compile_text(text).unwrap();
+    warm.set_leaf_cache(true);
+    let mut sim = warm.simulation();
+    sim.root::<true>("main", faux_exec::reference::FrameMeter {budget:20,fuel:20}).unwrap().unwrap();
+    let (probes,hits,_) = sim.leaf_cache_stats();
+    assert_eq!((probes,hits),(2,1));
+    let changed = text.replace("\"resources\":{}", "\"resources\":{\"visits\":[\"i32\",0]}")
+        .replace("\"slots\":{\"copy\"", "\"slots\":{\"visits\":{\"Inout\":\"i32\"},\"count\":{\"Value\":\"i32\"},\"one\":{\"Value\":\"i32\"},\"copy\"")
+        .replace("leaf:5 - Return", "visit:0 - Resource [\"visits\",\"visits\"]\nload:0 ! Read [\"count\",\"visits\"]\none:0 - Int [\"one\",1]\ninc:0 ! Add [\"count\",\"count\",\"one\"]\nsave:0 ! Write [\"visits\",\"count\"]\nleaf:5 - Return");
+    let mut relinked = compile_text(&changed).unwrap();
+    relinked.set_leaf_cache(true);
+    let mut sim = relinked.simulation();
+    sim.root::<true>("main", faux_exec::reference::FrameMeter { budget: 20, fuel: 20 }).unwrap().unwrap();
+    assert_eq!(sim.leaf_cache_stats(), (0, 0, 0));
+    assert_eq!(sim.resources()["visits"],json!(2));
     for budget in 0..=6 {
         for fuel in 0..=4 {
-            let code = compile_text(&text.replace("\"budget\":20", &format!("\"budget\":{budget}"))
+            let mut code = compile_text(&text.replace("\"budget\":20", &format!("\"budget\":{budget}"))
                 .replace("\"fuel\":20", &format!("\"fuel\":{fuel}"))).unwrap();
+            code.set_leaf_cache(true);
             assert_eq!(code.batch::<true>(1).map(|run|run.1), code.batch::<false>(1).map(|run|run.1));
         }
     }

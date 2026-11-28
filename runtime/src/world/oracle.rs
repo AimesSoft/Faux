@@ -202,6 +202,7 @@ impl Oracle {
             query: Rc::new(query.clone()),
             candidates: Rc::new(Candidates(rows)),
             next: 0,
+            epoch: None,
         }
     }
     pub fn next_born(&self, cursor: &mut Cursor) -> Option<u64> {

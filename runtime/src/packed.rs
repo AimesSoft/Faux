@@ -85,6 +85,7 @@ enum Heap {
 enum Change<'a> {
     Edit(&'a Edit),
     Copy(&'a Packed),
+    SignedPair([i64; 2]),
 }
 impl Grid {
     fn copy_range(&self, at: usize, len: usize) -> Self {
@@ -322,30 +323,35 @@ impl Grid {
         let Some(((step, stamp), tail)) = path.split_first() else {
             return Ok((self, at, shape));
         };
-        if self.witness(at, shape, step.clone())? != *stamp {
-            return Err(InvalidLocation);
-        }
-        match (&shape.plan, step.clone()) {
-            (Plan::Fields(_), Step::Field(id)) => {
-                let (offset, ty) = shape.field(id);
+        match (&shape.plan, step) {
+            (Plan::Fields(fields), Step::Field(id)) if *stamp == (0, 0) => {
+                let (offset, ty) = fields.get(id).ok_or(InvalidLocation)?;
                 self.locate(at + offset, ty, tail)
             }
-            (Plan::Arms(tags), Step::Case(tag)) => self.locate(at + 1, &tags[&tag], tail),
-            _ => {
-                let (item, rest) = match (&*self.heaps[&at], step.clone()) {
-                    (Heap::Words(grid, _), Step::Index(index)) => {
-                        let Plan::Array(ty) = &shape.plan else {
-                            unreachable!()
-                        };
-                        return grid.locate(index as usize, ty, tail);
-                    }
-                    (Heap::Array(items), Step::Index(index)) => (&items[index as usize].item, tail),
-                    (Heap::Map(table), Step::Key(key)) => (&table.get(&key).unwrap().item, tail),
-                    (Heap::Large(item), _) => (item, path),
-                    _ => unreachable!(),
-                };
-                item.grid.locate(0, &item.shape, rest)
+            (Plan::Arms(tags), Step::Case(tag)) if self.words[at] == u64::from(*tag) && *stamp == (self.epochs[&at], 0) => {
+                self.locate(at + 1, &tags[tag], tail)
             }
+            (Plan::Large(_), _) => {
+                let Heap::Large(item) = &*self.heaps[&at] else { unreachable!() };
+                item.grid.locate(0, &item.shape, path)
+            }
+            (Plan::Array(ty), Step::Index(index)) if self.epochs[&at] == stamp.0 => {
+                let index = *index as usize;
+                match &*self.heaps[&at] {
+                    Heap::Words(grid, serials) if serials.get(index) == Some(&stamp.1) => grid.locate(index, ty, tail),
+                    Heap::Array(items) => {
+                        let entry = items.get(index).filter(|entry| entry.serial == stamp.1).ok_or(InvalidLocation)?;
+                        entry.item.grid.locate(0, &entry.item.shape, tail)
+                    }
+                    _ => Err(InvalidLocation),
+                }
+            }
+            (Plan::Map(..), Step::Key(key)) if self.epochs[&at] == stamp.0 => {
+                let Heap::Map(table) = &*self.heaps[&at] else { unreachable!() };
+                let entry = table.get(key).filter(|entry| entry.serial == stamp.1).ok_or(InvalidLocation)?;
+                entry.item.grid.locate(0, &entry.item.shape, tail)
+            }
+            _ => Err(InvalidLocation),
         }
     }
     fn edit(
@@ -403,6 +409,16 @@ impl Grid {
             };
         }
         let edit = match edit {
+            Change::SignedPair(words) => {
+                let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
+                if fields.len() != 2 || !fields.values().all(|(_, child)| matches!(child.scalar, Some(Scalar::I32 | Scalar::I64 | Scalar::Fix))) {
+                    return Err(InvalidLocation);
+                }
+                for ((offset, _), word) in fields.values().zip(words) {
+                    self.words[at + offset] = word as u64;
+                }
+                return Ok(None);
+            }
             Change::Edit(edit) => edit,
             Change::Copy(rhs) => {
                 self.assign_snapshot(at, &rhs.grid, 0, shape, clock);
@@ -685,6 +701,20 @@ impl Packed {
             grid: grid.copy_range(at, shape.cells),
         })
     }
+    pub(crate) fn check_path(&self, path: &[(Step,Witness)]) -> Result<()> {
+        self.grid.locate(0,&self.shape,path).map(|_| ())
+    }
+    pub(crate) fn path_word(&self, path: &[(Step,Witness)]) -> Result<u64> {
+        let (grid, at, shape) = self.grid.locate(0,&self.shape,path)?;
+        match &shape.plan {
+            Plan::Word => Ok(grid.words[at]),
+            Plan::Large(_) => {
+                let Heap::Large(inner) = &*grid.heaps[&at] else {unreachable!()};
+                inner.path_word(&[])
+            }
+            _ => Err(InvalidLocation),
+        }
+    }
     pub(crate) fn field_word(&self, path: &[(Step, Witness)], id: Id) -> Result<u64> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
         if matches!(shape.plan, Plan::Large(_)) {
@@ -713,6 +743,9 @@ impl Packed {
         }
         Ok(words)
     }
+    pub(crate) fn store_signed_pair(&mut self, path: &[(Step, Witness)], words: [i64; 2], clock: &mut Serial) -> Result<()> {
+        self.grid.edit(0, &self.shape, path, Change::SignedPair(words), clock).map(|_| ())
+    }
     pub(crate) fn pair_i32(&self, path: &[(Step, Witness)]) -> Result<u64> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
         let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
@@ -736,6 +769,15 @@ impl Packed {
     }
     pub(crate) fn words_mut(&mut self) -> *mut u64 {
         self.grid.words.as_mut_ptr()
+    }
+    #[inline]
+    pub(crate) fn span(&self, layout: &Rc<AbiShape>, offset: usize, width: usize) -> Result<&[u64]> {
+        if !Rc::ptr_eq(layout, &self.shape) {return Err(InvalidLocation)}
+        Ok(&self.grid.words[offset..offset+width])
+    }
+    #[inline]
+    pub(crate) fn span_mut(&mut self, offset: usize, width: usize) -> &mut [u64] {
+        &mut self.grid.words[offset..offset+width]
     }
     #[inline]
     pub fn word(&self, offset: usize) -> u64 {
@@ -849,6 +891,11 @@ fn equal_value(shape: &AbiShape, left: &Value, right: &Value) -> bool {
 }
 impl Storage for Packed {
     const PAGE_ROWS: u64 = 64;
+    const FLAT_COMPONENTS: bool = true;
+    fn from_flat_words(shape: &Rc<AbiShape>, words: &[u64]) -> Self {
+        Self { shape: shape.clone(), grid: Grid { words: SmallVec::from_slice(words), ..Default::default() } }
+    }
+    fn flat_words(&self) -> &[u64] { &self.grid.words }
     fn make(shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Self {
         let mut grid = Grid {
             words: smallvec![0; shape.cells],

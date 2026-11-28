@@ -109,9 +109,16 @@ struct LeafPlan {
     div: Divisor,
 }
 pub(super) struct Engine {
-    pub(super) field_reads: Vec<Vec<Option<(Reg, FieldWord)>>>,
+    pub(super) entries: Vec<Vec<Entry>>,
+    pub(super) locations: Vec<Vec<Option<Rc<FieldLocation>>>>,
+    pub(super) flat_leaves: Vec<Option<flat_leaf::Leaf>>,
+    pub(super) leaf_words: [i64;128],
+    pub(super) field_reads: Vec<Vec<Option<(Reg, FieldWord, Option<(u32, faux_runtime::FieldSpan)>)>>>,
+    pub(super) field_stores: Vec<Vec<Option<(Reg, u32, faux_runtime::FieldSpan)>>>,
     pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
     pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
+    pub(super) probes: u64,
+    pub(super) hits: u64,
     pub(super) pairs: Vec<Vec<Option<Rc<[String; 2]>>>>,
     pub(super) wide_pairs: Vec<Vec<Option<Rc<[String; 2]>>>>,
     pub(super) pair_shifts: Vec<Vec<u8>>,
@@ -129,6 +136,13 @@ pub(super) struct Engine {
 }
 #[derive(Clone, Copy)]
 pub(super) enum FieldWord { Cell, Signed, Unsigned, Bool, Signed32 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Entry { Ordinary, Spawn, Column, Words }
+pub(super) struct FieldLocation {
+    pub component: u32,
+    pub field: u32,
+    pub span: faux_runtime::FieldSpan,
+}
 #[derive(Clone, Copy)]
 pub(super) struct EntityLoop {
     pub writes: [Option<Reg>; 5],
@@ -701,9 +715,23 @@ impl Engine {
             }
         }
         let mut engine = Self {
+            entries: vec![],
+            locations: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                let Ins::Field(_, parent, name) = op else { return None };
+                let (Ty::Inout(layout) | Ty::ReadOnly(layout)) = &func.types[*parent] else { return None };
+                let (key, _) = code.cfg.components.iter().find(|(_, ty)| *ty == layout)?;
+                let component = world.id(key);
+                let field = world.id(name);
+                Some(Rc::new(FieldLocation { component, field, span: world.link_field_span(component, field)? }))
+            }).collect()).collect(),
             field_reads: vec![],
+            field_stores: vec![],
+            flat_leaves:vec![],
+            leaf_words:[0;128],
             entity_loops: vec![],
             memo: vec![],
+            probes: 0,
+            hits: 0,
             constant_reads,
             wide_pairs: code.funcs.iter().map(|func| func.types.iter().map(|ty| {
                 use faux_exec::number::Number;
@@ -786,7 +814,25 @@ impl Engine {
                 Layout::I64 | Layout::Number(Number::Integer{signed:true,..}|Number::Fix) => FieldWord::Signed,
                 Layout::Number(_) | Layout::Entity | Layout::Snapshot => FieldWord::Unsigned,
                 _ => return None,
-            }; Some((*dst,kind))
+            };
+            let field = engine.symbols[index][pc];
+            let span = if let Ty::Inout(layout) | Ty::ReadOnly(layout) = &func.types[*parent] {
+                code.cfg.components.iter().find(|(_, ty)| *ty == layout).and_then(|(key, _)| {
+                    let component = world.id(key);
+                    world.link_field_span(component, field).map(|span| (component, span))
+                })
+            } else { None };
+            Some((*dst,kind,span))
+        }).collect()).collect();
+        engine.field_stores = code.funcs.iter().enumerate().map(|(index, func)| (0..func.ops.len()).map(|pc| {
+            let [Ins::Field(place,parent,_),Ins::Write(target,value),..] = &func.ops[pc..] else {return None};
+            if place != target || place == parent || func.direct[pc].is_some() || engine.frame_locals[index][*parent] || !unused(func,pc+2,*place) {return None}
+            let (Ty::Inout(layout)|Ty::ReadOnly(layout)) = &func.types[*parent] else {return None};
+            let Ty::Value(id) = &func.types[*value] else {return None};
+            if !matches!(code.cfg.layouts[id],Layout::Bool|Layout::I32|Layout::I64|Layout::Number(_)|Layout::Entity|Layout::Snapshot) {return None}
+            let (key,_)=code.cfg.components.iter().find(|(_,ty)|*ty==layout)?;
+            let component=world.id(key);
+            Some((*value,component,world.link_field_span(component,engine.symbols[index][pc])?))
         }).collect()).collect();
         engine.entity_loops = code.funcs.iter().enumerate().map(|(index, func)| (0..func.ops.len()).map(|pc| {
             use Ins::*;
@@ -796,7 +842,8 @@ impl Engine {
             let writes = [*value,*local,*actual,*none,*test].map(|reg| (!unused(func,*yes,reg) || !unused(func,*no,reg)).then_some(reg));
             Some(EntityLoop {writes, none: if *inverted {*no} else {*yes}, some: if *inverted {*yes} else {*no}, inverted:*inverted})
         }).collect()).collect();
-        engine.memo = code.funcs.iter().enumerate().map(|(index, func)| {
+        engine.flat_leaves = code.funcs.iter().enumerate().map(|(index, func)|flat_leaf::Leaf::select(func, &engine, index)).collect();
+        if code.leaf_cache { engine.memo = code.funcs.iter().enumerate().map(|(index, func)| {
             use Ins::*;
             use faux_exec::ir::Builtin::{Abs, Floor};
             let pure = (1..=2).contains(&func.params) && func.lower.is_none() && func.ops.len() >= 6
@@ -809,6 +856,14 @@ impl Engine {
                     _ => false,
                 });
             pure.then(|| vec![None;1024])
+        }).collect(); }
+        engine.entries = code.funcs.iter().enumerate().map(|(index, func)| {
+            (0..func.ops.len()).map(|pc| {
+                if engine.spawns[index][pc].is_some() { Entry::Spawn }
+                else if world.column_order() && engine.columns[index][pc].is_some() { Entry::Column }
+                else if engine.active(index, pc) { Entry::Words }
+                else { Entry::Ordinary }
+            }).collect()
         }).collect();
         engine
     }

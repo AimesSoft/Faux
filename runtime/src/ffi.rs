@@ -1,5 +1,6 @@
 use super::*;
 use std::{ptr, slice};
+mod typed;
 
 #[repr(C)]
 pub struct Bytes {

@@ -19,6 +19,65 @@ unsafe impl GlobalAlloc for Meter {
 static ALLOCATOR: Meter = Meter;
 
 #[test]
+fn linked_columns_restore_pages_across_directory_blocks() {
+    let mut world = Fast::default();
+    let component = u32::MAX;
+    let declaration = Declaration { base: Layout::Word, extensions: vec![] };
+    world.declare(Kind::Component(component), &declaration);
+    let field = world.link_field_span(component, &[]).unwrap();
+    let first = world.spawn();
+    let first_root = world.install(first, component, &Value::Word(11)).unwrap();
+    for _ in 0..4094 { world.spawn(); }
+    let far = world.spawn();
+    let far_root = world.install(far, component, &Value::Word(22)).unwrap();
+
+    world.begin();
+    world.destroy(first).unwrap();
+    world.row_words_mut(far_root, &field).unwrap()[0] = 33;
+    world.finish(true);
+    assert_eq!(world.row_words(first_root, &field), Ok(&[11][..]));
+    assert_eq!(world.row_words(far_root, &field), Ok(&[22][..]));
+    world.begin();
+    world.destroy(far).unwrap();
+    world.finish(false);
+    assert_eq!(world.row_words(far_root, &field), Err(Fault::InvalidLocation));
+    assert_eq!(world.row_words(first_root, &field), Ok(&[11][..]));
+
+    let mut other = Fast::default();
+    other.declare(Kind::Component(component), &declaration);
+    let born = other.spawn();
+    let root = other.install(born, component, &Value::Word(44)).unwrap();
+    assert_eq!(other.row_words(root, &field), Err(Fault::InvalidLocation));
+    assert_eq!(other.row_words_mut(root, &field), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn typed_write_and_reinstall_share_one_page_checkpoint() {
+    let mut world = Fast::default();
+    world.declare(Kind::Component(0), &Declaration {
+        base: Layout::Record(vec![(0, Layout::Word), (1, Layout::Word)]),
+        extensions: vec![],
+    });
+    let first = world.link_field_span(0, &[0]).unwrap();
+    let second = world.link_field_span(0, &[1]).unwrap();
+    let value = Value::Record([(0, Value::Word(5)), (1, Value::Word(7))].into());
+    let born = world.spawn();
+    let original = world.install(born, 0, &value).unwrap();
+    world.begin();
+    let copies = world.counts().0;
+    world.row_words_mut(original, &first).unwrap()[0] = 11;
+    world.row_words_mut(original, &second).unwrap()[0] = 13;
+    world.detach(born, 0).unwrap();
+    let replacement = world.install(born, 0, &value).unwrap();
+    assert!(world.row_words_mut(original, &first).is_err());
+    assert_eq!(world.counts().0 - copies, 1);
+    world.finish(true);
+    assert_eq!(world.row_words(original, &first).unwrap(), &[5]);
+    assert_eq!(world.row_words(original, &second).unwrap(), &[7]);
+    assert!(world.row_words(replacement, &first).is_err());
+}
+
+#[test]
 fn narrow_pair_keeps_signed_halves() {
     let mut world = Fast::default();
     let pair = Layout::Record([(3, Layout::Scalar(Scalar::I64)), (9, Layout::Scalar(Scalar::I32))].into());
@@ -122,6 +181,63 @@ fn warm_paths() {
         }
     }
 }
+#[test]
+fn flat_pages_share_writes_and_retire_on_rollback() {
+    let mut world = Fast::default();
+    world.declare(Kind::Component(1), &Declaration {
+        base: Layout::Record(vec![(2, Layout::Word), (3, Layout::Word)]),
+        extensions: vec![(4, Layout::Word, Value::Word(9))],
+    });
+    let value = Value::Record([(2, Value::Word(1)), (3, Value::Word(2))].into());
+    let first = world.spawn();
+    let root = world.install(first, 1, &value).unwrap();
+    let field = world.link_field_span(1, &[2]).unwrap();
+    let extension = world.link_field_span(1, &[4]).unwrap();
+    let place = world.project(&world.place(root).unwrap(), Step::Field(2)).unwrap();
+
+    world.begin();
+    world.row_words_mut(root, &field).unwrap()[0] = 11;
+    assert_eq!(world.read(&place), Ok(Value::Word(11)));
+    assert_eq!(world.load_place_word(&place), Ok(11));
+    assert_eq!(world.read_field_word(&world.place(root).unwrap(), 2), Ok(11));
+    let mut forged = place.clone();
+    forged.path[0].1 = (1, 0);
+    assert_eq!(world.store_place_word(&forged, 99), Err(Fault::InvalidLocation));
+    world.store_place_word(&place, 10).unwrap();
+    assert_eq!(world.row_words(root, &field), Ok(&[10][..]));
+    world.edit(&place, &Edit::Write(Value::Word(12))).unwrap();
+    assert_eq!(world.row_words(root, &field), Ok(&[12][..]));
+    world.row_words_mut(root, &extension).unwrap()[0] = 13;
+    let snapshot = world.snapshot(&world.place(root).unwrap()).unwrap();
+    assert_eq!(snapshot.value(), Value::Record([
+        (2, Value::Word(12)), (3, Value::Word(2)), (4, Value::Word(13)),
+    ].into()));
+    world.destroy(first).unwrap();
+    let trial = (0..64).map(|_| world.spawn()).last().unwrap();
+    let trial_root = world.install(trial, 1, &value).unwrap();
+    assert_eq!(world.row_words(trial_root, &field), Ok(&[1][..]));
+
+    world.finish(true);
+    assert_eq!(world.row_words(root, &field), Ok(&[1][..]));
+    assert_eq!(world.row_words(root, &extension), Ok(&[9][..]));
+    assert_eq!(world.row_words(trial_root, &field), Err(Fault::InvalidLocation));
+
+    world.begin();
+    world.detach(first, 1).unwrap();
+    world.finish(false);
+    assert_eq!(world.row_words(root, &field), Err(Fault::InvalidLocation));
+    let replacement = world.install(first, 1, &value).unwrap();
+    assert_eq!(world.row_words(root, &field), Err(Fault::InvalidLocation));
+    assert_eq!(world.row_words(replacement, &field), Ok(&[1][..]));
+    let allocations = ALLOCS.with(Cell::get);
+    for word in 0..16 {
+        world.begin();
+        world.row_words_mut(replacement, &field).unwrap()[0] = word;
+        world.finish(true);
+    }
+    assert_eq!(ALLOCS.with(Cell::get), allocations);
+}
+
 #[test]
 fn standard_methods() {
     let mut clock = 0;

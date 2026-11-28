@@ -129,6 +129,8 @@ pub(crate) struct Function {
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Code {
+    #[serde(skip)]
+    pub(crate) leaf_cache: bool,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) root: usize,
@@ -136,6 +138,10 @@ pub struct Code {
     pub(crate) version: u32,
 }
 impl Code {
+    /// 仅影响随后创建的驱动；缓存不随字节码或续体传递。
+    pub fn set_leaf_cache(&mut self, enabled: bool) {
+        self.leaf_cache = enabled;
+    }
     pub fn bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap()
     }
@@ -839,6 +845,7 @@ pub fn compile(source: &Program) -> Result<Code, String> {
         }
     }
     Ok(Code {
+        leaf_cache: false,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),

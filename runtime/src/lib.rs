@@ -3,6 +3,7 @@ mod key;
 pub use key::Key;
 mod layout;
 mod packed;
+mod record_page;
 mod simple;
 mod world;
 pub use layout::*;
@@ -108,6 +109,12 @@ pub enum Edit {
 }
 pub trait Storage: Clone {
     const PAGE_ROWS: u64;
+    #[doc(hidden)]
+    const FLAT_COMPONENTS: bool = false;
+    #[doc(hidden)]
+    fn from_flat_words(_shape: &Rc<AbiShape>, _words: &[u64]) -> Self { unreachable!() }
+    #[doc(hidden)]
+    fn flat_words(&self) -> &[u64] { unreachable!() }
     fn make(shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Self;
     fn read(&self, path: &[(Step, Witness)]) -> Result<Value>;
     fn witness(&self, path: &[(Step, Witness)], step: Step) -> Result<Witness>;

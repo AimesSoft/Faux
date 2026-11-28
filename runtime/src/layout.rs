@@ -36,6 +36,15 @@ pub struct AbiShape {
     pub plan: Plan,
     pub scalar: Option<Scalar>,
 }
+impl AbiShape {
+    pub(crate) fn is_flat(&self) -> bool {
+        match &self.plan {
+            Plan::Unit | Plan::Word => true,
+            Plan::Fields(fields) => fields.values().all(|(_, child)| child.is_flat()),
+            _ => false,
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub enum Plan {
     Unit,

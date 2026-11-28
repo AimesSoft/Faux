@@ -1,6 +1,37 @@
 use faux_exec::ir::Program;
 use faux_vm::{compile, verify};
 
+#[test]
+fn linked_field_call_and_reinstall() {
+    let source = r#"
+{"session":"field-call","entry":"main","layouts":{"i32":"I32","bool":"Bool","pair":{"Record":{"a":"i32","b":"i32"}}},"resources":{},"components":{"Pair":"pair"},"installed":[[7,"Pair",{"a":10,"b":31}]],"before_resume":null,"budget":50,"fuel":50}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"row":{"Inout":"pair"},"first":{"Inout":"i32"},"second":{"Inout":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 ! Component ["row",7,"Pair"]
+main:1 ! Field ["first","row","a"]
+main:2 ! Field ["second","row","b"]
+main:3 ! Call ["result","add",{"left":"first","right":"second"}]
+main:6 - Return "result"
+region add {"signature":{"params":[["left",{"Inout":"i32"}],["right",{"Inout":"i32"}]],"result":"i32"},"slots":{"lhs":{"Value":"i32"},"rhs":{"Value":"i32"},"row":{"Inout":"pair"},"old":{"Value":"pair"}},"owner":null,"lower":null}
+add:0 ! Read ["lhs","left"]
+add:1 ! Read ["rhs","right"]
+add:2 ! Add ["lhs","lhs","rhs"]
+add:3 ! Write ["left","lhs"]
+add:4 ! Read ["rhs","left"]
+add:5 - Return "rhs"
+"#;
+    let code = faux_vm::compile_text(source).unwrap();
+    assert_eq!(code.batch::<true>(1).unwrap().1, 41);
+    for (input, site) in [
+        (source.replace("\"second\",\"row\",\"b\"", "\"second\",\"row\",\"a\""), "main:3"),
+        (source.replace("add:3 ! Write", "swap:0 ! Component [\"row\",7,\"Pair\"]\nswap:1 ! Read [\"old\",\"row\"]\nswap:2 ! Detach [7,\"Pair\"]\nswap:3 ! Install [7,\"Pair\",\"old\"]\nadd:3 ! Write"), "add:3"),
+    ] {
+        let code = faux_vm::compile_text(&input).unwrap();
+        let fault = code.batch::<true>(1).unwrap_err();
+        assert_eq!(fault, code.batch::<false>(1).unwrap_err());
+        assert_eq!(fault.site.to_string(), site);
+    }
+}
+
 const SOURCE: &str = r#"
 {"session":"projection","entry":"main","layouts":{"i32":"I32","i64":"I64","bool":"Bool","a":{"FixedArray":["i32",2]},"id":{"RegistryId":["chosen"]},"table":{"RegistryMap":["id","i32"]}},"resources":{"array":["a",[17,19]],"map":["table",{}],"key":["id","chosen"],"index":["i64",1]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"a"},"map":{"Inout":"table"},"key":{"Inout":"id"},"index":{"Inout":"i64"},"name":{"Value":"id"},"wide":{"Value":"i64"},"cell":{"ReadOnly":"i32"},"entry":{"Inout":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}

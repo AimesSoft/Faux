@@ -725,7 +725,7 @@ impl World {
     }
     pub(crate) fn check_place(&mut self, place: &rt::Place) -> Outcome<()> {
         self.check(place);
-        self.data.snapshot(place).map(|_| ()).map_err(fault)
+        self.data.check_place(place).map_err(fault)
     }
     pub(crate) fn collection_len(&mut self, place: &rt::Place) -> Outcome<i32> {
         self.check(place);
@@ -803,6 +803,31 @@ impl World {
         self.copied += 8;
         Ok(word)
     }
+    pub(crate) fn link_field_span(&self, component: u32, field: u32) -> Option<rt::FieldSpan> {
+        self.data.link_field_span(component, &[field]).ok()
+    }
+    pub(crate) fn read_linked_word(&mut self, root: rt::Root, span: &rt::FieldSpan) -> Outcome<u64> {
+        self.witnesses += 1;
+        let words = self.data.row_words(root, span).map_err(fault)?;
+        self.copied += 8;
+        Ok(words[0])
+    }
+    pub(crate) fn linked_words(&mut self, root: rt::Root, span: &rt::FieldSpan) -> Outcome<&[u64]> {
+        self.witnesses += 1;
+        self.data.row_words(root, span).map_err(fault)
+    }
+    pub(crate) fn store_linked_pair(&mut self, root: rt::Root, span: &rt::FieldSpan, words: [u64; 2]) -> Outcome<()> {
+        self.witnesses += 1;
+        self.data.row_words_mut(root, span).map_err(fault)?.copy_from_slice(&words);
+        self.copied += 16;
+        Ok(())
+    }
+    pub(crate) fn store_linked_word(&mut self, root: rt::Root, span: &rt::FieldSpan, word: u64) -> Outcome<()> {
+        self.witnesses += 1;
+        self.data.row_words_mut(root, span).map_err(fault)?[0] = word;
+        self.copied += 8;
+        Ok(())
+    }
     pub(crate) fn read_signed_pair(&mut self, place: &rt::Place) -> Outcome<[i64; 2]> {
         self.check(place);
         let words = self.data.read_signed_pair(place).map_err(fault)?;
@@ -828,6 +853,12 @@ impl World {
     pub(crate) fn write_word(&mut self, place: &rt::Place, word: u64) -> Outcome<()> {
         self.copied += 8;
         self.edit(place, rt::Edit::Write(rt::Value::Word(word)))
+    }
+    pub(crate) fn store_signed_pair(&mut self, place: &rt::Place, words: [i64; 2]) -> Outcome<bool> {
+        if !self.data.store_signed_pair(place, words).map_err(fault)? { return Ok(false) }
+        self.check(place);
+        self.copied += 16;
+        Ok(true)
     }
     pub fn put(
         &mut self,

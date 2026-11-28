@@ -1,8 +1,6 @@
-use faux_exec::{
-    ir::Program,
-    reference::{FrameMeter, Session},
-};
+use faux_exec::reference::{FrameMeter, Session};
 use std::time::Instant;
+mod support;
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -13,22 +11,28 @@ fn main() -> Result<(), String> {
         .ok_or("缺帧数")?
         .parse()
         .map_err(|_| "帧数不合法")?;
-    let systems: Vec<_> = args.collect();
-    let source: Program = std::fs::read_to_string(path)
-        .map_err(|error| format!("读取执行形失败：{error}"))?
-        .parse()?;
+    let mut systems: Vec<_> = args.collect();
+    let scripted = systems.last().is_some_and(|flag| flag == "--script");
+    if scripted {
+        systems.pop();
+    }
+    let (source, inputs, warmup) = support::load(&path, frames, scripted)?;
     let code = faux_vm::compile(&source)?;
     let meter = || FrameMeter {
         budget: source.config.budget,
         fuel: source.config.fuel,
     };
+    let start = Instant::now();
     let mut vm = code.simulation();
-    let mut reference = Session::new(&source)?;
     vm.root::<true>(&root, meter())?
         .map_err(|error| format!("快版开局失败：{error:?}"))?;
+    let vm_setup = start.elapsed();
+    let start = Instant::now();
+    let mut reference = Session::new(&source)?;
     reference
         .root(&root, 0, false, meter())?
         .map_err(|error| format!("参考开局失败：{error:?}"))?;
+    println!("开局：快版 {:.3} ms，exec {:.3} ms", vm_setup.as_secs_f64() * 1000., start.elapsed().as_secs_f64() * 1000.);
     assert_eq!(
         vm.entities(),
         reference.world.entity_snapshot(),
@@ -36,16 +40,17 @@ fn main() -> Result<(), String> {
     );
     let mut samples = vec![];
     let mut reference_samples = vec![];
-    for frame in 0..frames {
+    for (frame, input) in inputs.into_iter().enumerate() {
+        let reference_input = input.clone();
         let start = Instant::now();
-        let actual = vm.step::<true>(&systems, vec![], meter())?;
+        let actual = vm.step::<true>(&systems, input, meter())?;
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-        if frame >= 60 {
+        if frame >= warmup {
             samples.push(elapsed);
         }
         let start = Instant::now();
-        let expected = reference.step(&systems, vec![], meter())?;
-        if frame >= 60 {
+        let expected = reference.step(&systems, reference_input, meter())?;
+        if frame >= warmup {
             reference_samples.push(start.elapsed().as_secs_f64() * 1000.0);
         }
         match (actual, expected) {
@@ -111,5 +116,10 @@ fn main() -> Result<(), String> {
         samples.get(samples.len() / 2),
         reference_samples.get(reference_samples.len() / 2)
     );
+    if !samples.is_empty() {
+        println!("稳态 {} 帧；快版均值 {:.6} ms，exec 均值 {:.6} ms", samples.len(),
+            samples.iter().sum::<f64>() / samples.len() as f64,
+            reference_samples.iter().sum::<f64>() / reference_samples.len() as f64);
+    }
     Ok(())
 }
