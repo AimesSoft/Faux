@@ -86,6 +86,11 @@ pub struct Request {
     pub args: Vec<Value>,
 }
 
+/// 外壳实现的外部函数：拿实参当场算出返回值；实参不是它能接受的就给 `None`，这一段出故障。
+/// 外壳在创建会话时按名字（`模块.函数`）登记它们。没有登记、声明里也没有返回值的外部函数，
+/// 调用记成请求，帧提交之后交给外壳。
+pub type Native = fn(&[Value]) -> Option<Value>;
+
 pub enum Outcome {
     Done(Value),
     Suspended(Task),
@@ -109,6 +114,7 @@ pub struct Machine {
     pub events: Vec<Value>,
     pub started: Vec<Task>,
     pub requests: Vec<Request>,
+    natives: HashMap<String, Native>,
     stack: Vec<Frame>,
     mod_files: Vec<bool>,
     /// 用过的槽数组，留着给下一次调用。
@@ -128,7 +134,7 @@ impl Machine {
         }
     }
 
-    pub fn new(code: Rc<Program>) -> Machine {
+    pub fn new(code: Rc<Program>, natives: &[(&str, Native)]) -> Machine {
         let mod_files = code.files.iter().map(|(_, module)| code.mods.contains(module)).collect();
         Machine {
             code,
@@ -144,6 +150,7 @@ impl Machine {
             events: vec![],
             started: vec![],
             requests: vec![],
+            natives: natives.iter().map(|(name, native)| (name.to_string(), *native)).collect(),
             stack: vec![],
             mod_files,
             spare: vec![],
@@ -602,10 +609,10 @@ impl Machine {
                     frame.types = types.iter().map(|(name, ty)| (name.clone(), ty.instance(&self.top().types))).collect();
                     self.stack.push(frame);
                 }
-                Instr::Extern { name, args, dst, result } => {
+                Instr::Extern { name, args, dst, result, unit } => {
                     self.charge()?;
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
-                    let mut value = self.external(name, args)?;
+                    let mut value = self.external(name, args, *unit)?;
                     if let (Value::Int(raw), Some(Num::Int { bits, signed, over })) = (&value, result) {
                         value = fit(Some(*raw), *raw, *bits, *signed, *over)?;
                     }
@@ -909,7 +916,7 @@ impl Machine {
 
     // ---- 运行时提供的函数 ----
 
-    fn external(&mut self, name: &str, args: Vec<Value>) -> Step_<Value> {
+    fn external(&mut self, name: &str, args: Vec<Value>, unit: bool) -> Step_<Value> {
         // 实参里的位置先读成值；要写回去的函数自己留着位置。
         let read = |machine: &Self, value: &Value| match value {
             Value::Place(place) => machine.find(place).cloned(),
@@ -956,8 +963,16 @@ impl Machine {
                 }
                 Value::Unit
             }
-            _ => crate::run::shell(name, &values, &mut self.requests)
-                .ok_or_else(|| Trouble::Internal(format!("运行时没有提供 `{name}`")))?,
+            ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
+            ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
+            _ => match self.natives.get(name) {
+                Some(native) => native(&values).ok_or_else(|| Trouble::Internal(format!("外壳的 `{name}` 不接受这些实参")))?,
+                None if unit => {
+                    self.requests.push(Request { name: name.into(), args: values });
+                    Value::Unit
+                }
+                None => return Err(Trouble::Internal(format!("运行时没有提供 `{name}`"))),
+            },
         })
     }
 }

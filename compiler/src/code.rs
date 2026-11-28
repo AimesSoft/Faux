@@ -83,7 +83,8 @@ pub enum Instr {
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
     Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
-    Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num> },
+    /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
+    Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
     Ret(Slot),
     /// 函数内部的跳转，`Back` 回到跳出的地方。织入后的 `next` 就是它。
     Sub(usize),

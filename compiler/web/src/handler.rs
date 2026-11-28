@@ -11,6 +11,9 @@ use faux::run::{Json, Session, quote};
 use faux::{SourceFile, build};
 use std::cell::RefCell;
 
+#[path = "tidegarden.rs"]
+mod tidegarden;
+
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
@@ -48,7 +51,7 @@ pub fn handle(request: &str) -> String {
                     Ok(built) => built,
                     Err(messages) => return errors(&messages),
                 };
-                let mut session = match Session::new(built.code) {
+                let mut session = match Session::new(built.code, tidegarden::NATIVES) {
                     Ok(session) => session,
                     Err(record) => return errors(&[format!("装载时出了故障：{}（{}:{}）", record.message, record.file, record.line)]),
                 };

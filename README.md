@@ -116,7 +116,7 @@ mdbook build docs
 - `fuzz/`：随机性质测试与多模组语义回归驱动。
 - `bench/`：参考解释器与 Rust、LuaJIT、Node 的性能基线与热点剖面。
 - `tools/`：VS Code 扩展、tree-sitter 文法与参考文档生成器 `fauxdoc`。
-- `shell/`：原生宿主外壳（当前为 Apple 平台 macOS / iOS 工程）。
+- `shell/`：原生宿主外壳（`shell/apple/` 为 Apple 平台工程，`shell/wgpu/` 为基于 `wgpu` 的跨平台原生 GPU 渲染外壳与纯 Faux 3D 示例）。
 - `demo/`：示范游戏《潮庭》本体、8 个模组以及浏览器表现层。
 
 ## 文档入口

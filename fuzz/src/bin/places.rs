@@ -97,7 +97,7 @@ fn main() {
             + 1;
         files[1].text = text;
         let built = build(&files).unwrap_or_else(|errors| panic!("种子 {seed}：{errors:?}"));
-        let mut session = Session::new(built.code).unwrap();
+        let mut session = Session::new(built.code, &[]).unwrap();
         let ok = session.step(vec![]);
         assert!(
             if fresh {

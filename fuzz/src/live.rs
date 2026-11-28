@@ -9,7 +9,7 @@ fn load(files: &[SourceFile], active: &[usize]) -> Result<Session, String> {
         .map(|file| source(&file.path, file.text.clone(), file.is_mod))
         .collect::<Vec<_>>();
     let built = build(&selected).map_err(|errors| errors.join("\n"))?;
-    Session::new(built.code).map_err(|error| error.message)
+    Session::new(built.code, &[]).map_err(|error| error.message)
 }
 
 pub fn run(seed: u64) -> Result<usize, String> {
