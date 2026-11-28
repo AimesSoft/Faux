@@ -1,6 +1,9 @@
 use faux::{Built, SourceFile, build, run::Session};
 use std::process::ExitCode;
 
+#[path = "../web/src/tidegarden.rs"]
+mod tidegarden;
+
 const USAGE: &str = "用法：
     fauxc <源文件>…                          检查
     fauxc emit <源文件>… [--mod 文件] -o 目录  写出核心形
@@ -78,7 +81,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut session = match Session::new(built.code) {
+    let mut session = match Session::new(built.code, tidegarden::NATIVES) {
         Ok(session) => session,
         Err(record) => {
             eprintln!("装载失败：{}（{}:{}:{}，{}）", record.message, record.file, record.line, record.col, record.function);

@@ -125,8 +125,8 @@ fn check(seed: u64) -> Result<(bool, usize, bool), String> {
         }
         Err(errors) => return Err(errors.join("\n")),
     };
-    let mut left = Session::new(code).map_err(|error| error.message)?;
-    let mut right = Session::new(compile().map_err(|errors| errors.join("\n"))?.code)
+    let mut left = Session::new(code, &[]).map_err(|error| error.message)?;
+    let mut right = Session::new(compile().map_err(|errors| errors.join("\n"))?.code, &[])
         .map_err(|error| error.message)?;
     let mut before = left.snapshot();
     if before != right.snapshot() {

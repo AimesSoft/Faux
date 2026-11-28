@@ -785,7 +785,7 @@ impl<'a> Lower<'a> {
                     Adjust::Scale => l.emit(Instr::Bin(BinOp::Mul, kind, dst, value, amount)),
                     Adjust::AtLeast | Adjust::AtMost => {
                         let name = if *op == Adjust::AtLeast { "std.core.max" } else { "std.core.min" };
-                        l.emit(Instr::Extern { name: name.into(), args: vec![value, amount], dst, result: None });
+                        l.emit(Instr::Extern { name: name.into(), args: vec![value, amount], dst, result: None, unit: false });
                     }
                 }
             }
@@ -1836,7 +1836,8 @@ impl<'a> Lower<'a> {
 
     fn emit_extern(&mut self, target: SymId, ty: &Ty, args: &[Slot], dst: Slot) {
         let result = num(ty).filter(|num| matches!(num, Num::Int { .. }));
-        self.emit(Instr::Extern { name: self.qualified(target), args: args.to_vec(), dst, result });
+        let unit = self.sigs.routines[&target].result == Ty::Unit;
+        self.emit(Instr::Extern { name: self.qualified(target), args: args.to_vec(), dst, result, unit });
     }
 
     fn extern_boundary(&mut self, target: SymId, ty: &Ty) -> usize {

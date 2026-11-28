@@ -20,7 +20,7 @@ fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
 
 fn load(host: &str, modules: &[&str]) -> Session {
     let built = build(&sources(host, modules)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    Session::new(built.code).unwrap()
+    Session::new(built.code, &[]).unwrap()
 }
 
 fn reject(host: &str, modules: &[&str]) -> String {

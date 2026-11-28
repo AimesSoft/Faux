@@ -3,6 +3,9 @@
 use faux::run::Session;
 use faux::{SourceFile, build};
 
+#[path = "../web/src/tidegarden.rs"]
+mod tidegarden;
+
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn read(dir: &str, is_mod: bool, only: &[&str]) -> Vec<SourceFile> {
@@ -23,7 +26,7 @@ fn game(mods: &[&str]) -> Session {
         sources.extend(read("demo/src/mods", true, mods));
     }
     let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    let mut session = Session::new(built.code).unwrap();
+    let mut session = Session::new(built.code, tidegarden::NATIVES).unwrap();
     session.call("tidegarden.setup.new_game", vec![]).unwrap();
     session
 }
@@ -36,7 +39,7 @@ fn program(text: &str, patch: &str) -> Session {
         sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim\nuse t.*\n{patch}"), is_mod: true });
     }
     let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    Session::new(built.code).unwrap()
+    Session::new(built.code, &[]).unwrap()
 }
 
 fn field(session: &Session, resource: &str, name: &str) -> String {
@@ -88,7 +91,7 @@ fn a_faulting_mod_stops_the_session_at_the_frame_start() {
     let mut sources = read("std", false, &[]);
     sources.extend(read("demo/src/game", false, &[]));
     sources.extend(read("demo/src/mods", true, &["buggy"]));
-    let mut session = Session::new(build(&sources).unwrap().code).unwrap();
+    let mut session = Session::new(build(&sources).unwrap().code, tidegarden::NATIVES).unwrap();
     // 场上没有游鳐：除以零。
     assert!(!session.step(vec![]));
     let record = session.fault().cloned().unwrap();

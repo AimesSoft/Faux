@@ -9,7 +9,7 @@ use crate::code::Num;
 use crate::number::{fixed, integer, num};
 use crate::resolve::SymId;
 use crate::types::Ty;
-use crate::vm::{Fault, Machine, Outcome, Request, State, Task, Trouble, fix_to_f64};
+use crate::vm::{Fault, Machine, Native, Outcome, Request, State, Task, Trouble, fix_to_f64};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -57,10 +57,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// 装载：登记内容，算出常量，建立资源。
-    pub fn new(code: Program) -> Result<Session, Box<Record>> {
+    /// 装载：登记外壳实现的外部函数和内容，算出常量，建立资源。
+    pub fn new(code: Program, natives: &[(&str, Native)]) -> Result<Session, Box<Record>> {
         let code = Rc::new(code);
-        let mut machine = Machine::new(code.clone());
+        let mut machine = Machine::new(code.clone(), natives);
         for (id, _, zero) in &code.resources {
             machine.state.world.resources.insert(*id, zero.clone());
         }
@@ -602,29 +602,6 @@ impl Session {
         let id: Option<SymId> = code.records.iter().find(|(_, info)| info.name == component).map(|(id, _)| *id);
         self.machine.state.world.entities.values().filter(|e| id.is_some_and(|id| e.contains_key(&id))).count()
     }
-}
-
-/// 外壳和游戏的表现层提供的函数。会影响外界的只记下请求，帧提交之后才处理。
-pub fn shell(name: &str, args: &[Value], requests: &mut Vec<Request>) -> Option<Value> {
-    let float = |value: &Value| match value {
-        Value::Float(Float(x)) => *x,
-        _ => 0.0,
-    };
-    Some(match (name, args) {
-        ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
-        ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
-        ("tidegarden.render.Color.rgb", [r, g, b]) => Value::Tuple(vec![r.clone(), g.clone(), b.clone()]),
-        ("tidegarden.render.Color.mix", [Value::Tuple(a), Value::Tuple(b), ratio]) => {
-            let ratio = float(ratio);
-            let mixed = a.iter().zip(b).map(|(a, b)| Value::Float(Float(float(a) + (float(b) - float(a)) * ratio)));
-            Value::Tuple(mixed.collect())
-        }
-        ("std.core.print" | "std.shell.write_save" | "tidegarden.render.fill_cell" | "tidegarden.render.panel_text", _) => {
-            requests.push(Request { name: name.into(), args: args.to_vec() });
-            Value::Unit
-        }
-        _ => return None,
-    })
 }
 
 pub fn quote(text: &str) -> String {
