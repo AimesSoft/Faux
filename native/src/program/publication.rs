@@ -1,0 +1,476 @@
+use super::{Image, Program, Region, successors};
+use crate::selection::{Rejection, publish, summarize};
+use faux_exec::{
+    abi::{
+        Binding, Domain, EntryKey, EntryKind, Fact, Layout, Meter, Names, Premise, SessionPlan, Ty,
+        Version,
+    },
+    ir::Op,
+};
+use faux_pipeline::{Loaded, resume::region_schema};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Serialize)]
+pub struct Audit {
+    pub plan: SessionPlan,
+    pub versions: Names<Version>,
+    pub signed: usize,
+    pub table: Vec<EntryKey>,
+    pub table_due_to_data: Vec<EntryKey>,
+    pub interpreted_due_to_code: Vec<EntryKey>,
+    pub checked: usize,
+    pub without_candidate: Vec<EntryKey>,
+    pub rejections: Vec<Rejection>,
+}
+
+impl Audit {
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "调用入口审计（未执行）：全速 {}，读表 {}，解释 {}，其中无候选 {}\n",
+            self.signed - self.table.len(),
+            self.table.len(),
+            self.checked,
+            self.without_candidate.len()
+        );
+        for (label, entries) in [
+            ("数据或常量变化：换读表版", Some(&self.table_due_to_data)),
+            ("代码补丁：进解释器", Some(&self.interpreted_due_to_code)),
+            ("其余原因：换读表版或进解释器", None),
+        ] {
+            text.push_str(label);
+            text.push('\n');
+            text.push_str(&summarize(self.rejections.iter().filter(|r| {
+                if let Some(entries) = entries {
+                    entries.contains(&r.entry)
+                } else {
+                    !self.table_due_to_data.contains(&r.entry)
+                        && !self.interpreted_due_to_code.contains(&r.entry)
+                }
+            })));
+        }
+        for entry in &self.without_candidate {
+            text.push_str(&format!("{}：本体镜像没有此候选\n", entry.region));
+        }
+        text
+    }
+}
+
+fn definition(region: &Region, name: &str) -> String {
+    region
+        .steps
+        .first()
+        .and_then(|step| serde_json::from_str::<(String, String, Vec<Value>)>(&step.site.node).ok())
+        .map_or_else(|| name.to_owned(), |(decl, _, _)| decl)
+}
+
+fn premises(program: &Program, region: &Region) -> BTreeMap<String, Layout> {
+    let signature = &region.header.signature;
+    let mut pending = vec![signature.result.clone()];
+    for ty in region
+        .header
+        .slots
+        .values()
+        .chain(signature.params.iter().map(|(_, ty)| ty))
+    {
+        match ty {
+            Ty::Value(id)
+            | Ty::Maybe(id)
+            | Ty::Inout(id)
+            | Ty::ReadOnly(id)
+            | Ty::Cursor(id)
+            | Ty::InputCursor(id)
+            | Ty::FrozenCursor(id)
+            | Ty::ArrayCursor(id, _) => pending.push(id.clone()),
+            Ty::EntityCursor(ids) => pending.extend(ids.iter().cloned()),
+            Ty::QueryCursor(ids, _) => pending.extend(ids.iter().map(|(id, _)| id.clone())),
+        }
+    }
+    for step in &region.steps {
+        match &step.op {
+            Op::Resource(_, id)
+            | Op::Component(_, _, id)
+            | Op::ProbeComponent(_, _, id)
+            | Op::ProbeComponentPlace(_, _, id, ..)
+            | Op::Attach(_, id, _)
+            | Op::DetachEntity(_, id)
+            | Op::EntityComponent(_, _, id, _)
+            | Op::Install(_, id, _)
+            | Op::Detach(_, id)
+            | Op::Open(_, id)
+            | Op::Events(_, id)
+            | Op::OpenInputs(_, id)
+            | Op::OpenFrozen(_, id, _)
+            | Op::Emit(id, _) => pending.push(id.clone()),
+            Op::OpenEntities(_, ids) => pending.extend(ids.iter().cloned()),
+            Op::OpenQuery(_, ids, _) => pending.extend(ids.iter().map(|(id, _)| id.clone())),
+            _ => (),
+        }
+    }
+    let mut used = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    while let Some(key) = pending.pop() {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some((layout, _)) = program.config.resources.get(&key) {
+            if layout != &key {
+                pending.push(layout.clone());
+            }
+        }
+        if let Some(layout) = program.config.components.get(&key) {
+            if layout != &key {
+                pending.push(layout.clone());
+            }
+        }
+        if let Some(layout) = program.config.layouts.get(&key) {
+            match layout {
+                Layout::Record(fields) | Layout::Sum(fields) => {
+                    pending.extend(fields.values().cloned())
+                }
+                Layout::Array(item) | Layout::FixedArray(item, _) | Layout::Map(item) => {
+                    pending.push(item.clone())
+                }
+                Layout::RegistryMap(id, item) => pending.extend([id.clone(), item.clone()]),
+                _ => (),
+            }
+            used.insert(key, layout.clone());
+        }
+    }
+    used
+}
+
+fn handler(program: &Program, name: &str) -> String {
+    let region = &program.regions[name];
+    let signatures: Vec<_> = region
+        .steps
+        .iter()
+        .filter_map(|step| match &step.op {
+            Op::Start(target, _) | Op::Schedule(target, ..) => {
+                Some((target, &program.regions[target].header.signature))
+            }
+            _ => None,
+        })
+        .collect();
+    faux_pipeline::resume::digest(
+        &serde_json::to_vec(&(
+            "native.dynamic.1",
+            region_schema(region),
+            signatures,
+            premises(program, region),
+        ))
+        .unwrap(),
+    )
+}
+
+fn calls(region: &Region) -> BTreeSet<String> {
+    let sites = region
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(pc, step)| (step.site.clone(), pc))
+        .collect();
+    let mut targets = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![0];
+    while let Some(pc) = pending.pop() {
+        if !seen.insert(pc) {
+            continue;
+        }
+        let op = &region.steps[pc].op;
+        match op {
+            Op::Call(_, target, _) => {
+                targets.insert(target.clone());
+            }
+            Op::Next(..) => targets.extend(region.header.lower.clone()),
+            _ => (),
+        }
+        pending.extend(successors(op, pc, &sites));
+    }
+    targets
+}
+
+pub fn audit(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    domains: &Names<Domain>,
+    folded_constants: &BTreeMap<(String, String), (String, String)>,
+) -> Result<Audit, String> {
+    audit_versions(baseline, current, image, None, domains, folded_constants)
+}
+
+fn table_shape(program: &Program, name: &str, sleeps: &BTreeSet<String>) -> String {
+    let mut region = program.regions[name].clone();
+    for step in &mut region.steps {
+        match &mut step.op {
+            Op::Int(_, value) => *value = 0,
+            Op::Resource(_, name) if name.starts_with("$literal:") => {
+                *name = program.config.resources[name].0.clone();
+            }
+            Op::OpenFrozen(_, _, items) => items.clear(),
+            Op::RegistryLookup(_, _, rows) => rows.clear(),
+            _ => (),
+        }
+    }
+    let representations: BTreeMap<_, _> = region
+        .header
+        .slots
+        .values()
+        .chain(region.header.signature.params.iter().map(|(_, ty)| ty))
+        .filter_map(|ty| match ty {
+            Ty::Value(id) | Ty::Maybe(id) | Ty::Inout(id) | Ty::ReadOnly(id) => Some(id),
+            _ => None,
+        })
+        .filter_map(|id| {
+            let layout = &program.config.layouts[id];
+            super::scalar(layout).then_some((id, layout))
+        })
+        .collect();
+    let targets: Vec<_> = region
+        .steps
+        .iter()
+        .filter_map(|step| match &step.op {
+            Op::Call(_, target, _) | Op::Start(target, _) | Op::Schedule(target, ..) => {
+                Some(target)
+            }
+            Op::Next(..) => region.header.lower.as_ref(),
+            _ => None,
+        })
+        .map(|target| {
+            (
+                target,
+                &program.regions[target].header.signature,
+                sleeps.contains(target),
+            )
+        })
+        .collect();
+    faux_pipeline::resume::digest(
+        &serde_json::to_vec(&(
+            "native.table.2",
+            region_schema(&region),
+            representations,
+            targets,
+            sleeps.contains(name),
+        ))
+        .unwrap(),
+    )
+}
+
+pub fn audit_versions(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    table_image: Option<&Image>,
+    domains: &Names<Domain>,
+    folded_constants: &BTreeMap<(String, String), (String, String)>,
+) -> Result<Audit, String> {
+    let entry = |name: &str| EntryKey {
+        region: name.into(),
+        instance: vec![],
+        domain: name
+            .split_once("::")
+            .and_then(|(pkg, _)| domains.get(pkg))
+            .cloned()
+            .unwrap_or(Domain::Sim),
+        kind: EntryKind::Call,
+        meter: Meter::Base,
+    };
+    let mut candidates: BTreeMap<_, Vec<_>> = current
+        .program
+        .regions
+        .keys()
+        .map(|name| (entry(name), vec![]))
+        .collect();
+    let mut versions = Names::new();
+    let mut facts: BTreeMap<_, _> = baseline
+        .changes
+        .iter()
+        .map(|change| (change.key.clone(), change.after.clone()))
+        .collect();
+    let mut handlers: Names<String> = current
+        .program
+        .regions
+        .keys()
+        .map(|name| {
+            (
+                format!("{name}/执行形与布局"),
+                handler(&current.program, name),
+            )
+        })
+        .collect();
+    for (name, index) in &image.symbols {
+        let key = entry(name);
+        let Some(list) = candidates.get_mut(&key) else {
+            continue;
+        };
+        let region = &baseline.program.regions[name];
+        let symbol = format!("region{index}");
+        let decl = definition(region, name);
+        let used = premises(&baseline.program, region);
+        let mut semantic = vec![
+            Fact::Body(decl.clone()),
+            Fact::Layers(decl.clone()),
+            Fact::Effects(decl),
+        ];
+        for step in &region.steps {
+            if let Ok((decl, node, _)) =
+                serde_json::from_str::<(String, String, Vec<Value>)>(&step.site.node)
+                && let Some((constant, value)) = folded_constants.get(&(decl, node))
+            {
+                let fact = Fact::Constant(constant.clone());
+                facts.insert(fact.clone(), value.clone());
+                semantic.push(fact);
+            }
+        }
+        for layout in used.keys() {
+            semantic.push(Fact::Layout(layout.clone()));
+            semantic.push(Fact::Variants(layout.clone()));
+            if let Some(registry) = layout
+                .strip_prefix("Id<")
+                .and_then(|name| name.strip_suffix('>'))
+            {
+                semantic.push(Fact::Registry(registry.into()));
+            }
+        }
+        semantic.sort();
+        semantic.dedup();
+        let mut requires = vec![Premise {
+            key: Fact::Handler(format!("{name}/执行形与布局")),
+            expected: handler(&baseline.program, name),
+        }];
+        requires.extend(semantic.into_iter().map(|key| {
+            let expected = facts
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    current
+                        .changes
+                        .iter()
+                        .find(|change| change.key == key)
+                        .map_or_else(|| "未织入".into(), |change| change.before.clone())
+                })
+                .clone();
+            Premise { key, expected }
+        }));
+        let direct_edges = calls(region)
+            .into_iter()
+            .map(|target| {
+                let target_index = image.symbols[&target];
+                (entry(&target), format!("region{target_index}"))
+            })
+            .collect();
+        list.push(symbol.clone());
+        versions.insert(
+            symbol.clone(),
+            Version {
+                symbol,
+                entry: key,
+                requires,
+                direct_edges,
+            },
+        );
+    }
+    if let Some(table) = table_image {
+        let baseline_sleep = super::sleepers(&baseline.program);
+        let current_sleep = super::sleepers(&current.program);
+        let mut expected = BTreeMap::new();
+        for name in table
+            .symbols
+            .keys()
+            .filter(|name| current.program.regions.contains_key(*name))
+        {
+            let key = format!("{name}/读表执行形与字表示");
+            let before = table_shape(&baseline.program, name, &baseline_sleep);
+            let after = table_shape(&current.program, name, &current_sleep);
+            expected.insert(name.clone(), before);
+            handlers.insert(key, after);
+        }
+        for (name, before) in expected {
+            let key = entry(&name);
+            let symbol = format!("region{}", table.symbols[&name]);
+            candidates.get_mut(&key).unwrap().push(symbol.clone());
+            versions.insert(
+                symbol.clone(),
+                Version {
+                    symbol,
+                    entry: key,
+                    requires: vec![Premise {
+                        key: Fact::Handler(format!("{name}/读表执行形与字表示")),
+                        expected: before,
+                    }],
+                    direct_edges: vec![],
+                },
+            );
+        }
+    }
+    let rejections = publish(
+        current,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &handlers,
+        &facts,
+    )?;
+    let plan = current.backend_plan().unwrap().clone();
+    let signed = plan
+        .entries
+        .iter()
+        .filter(|(_, binding)| matches!(binding, Binding::Signed(_)))
+        .count();
+    let table: Vec<_> = plan
+        .entries
+        .iter()
+        .filter_map(|(entry, binding)| {
+            let index = table_image?.symbols.get(&entry.region)?;
+            matches!(binding, Binding::Signed(symbol) if symbol == &format!("region{index}"))
+                .then(|| entry.clone())
+        })
+        .collect();
+    let causes = |entry: &EntryKey, predicate: fn(&Fact) -> bool| {
+        rejections
+            .iter()
+            .filter(|rejection| rejection.entry == *entry)
+            .any(|rejection| {
+                rejection
+                    .changes
+                    .iter()
+                    .any(|change| predicate(&change.key))
+            })
+    };
+    Ok(Audit {
+        checked: plan.entries.len() - signed,
+        signed,
+        table_due_to_data: table
+            .iter()
+            .filter(|entry| {
+                causes(entry, |fact| {
+                    matches!(
+                        fact,
+                        Fact::Constant(_) | Fact::Registry(_) | Fact::Layout(_) | Fact::Variants(_)
+                    )
+                })
+            })
+            .cloned()
+            .collect(),
+        interpreted_due_to_code: plan
+            .entries
+            .iter()
+            .filter_map(|(entry, binding)| {
+                (matches!(binding, Binding::CheckedCode(_))
+                    && causes(entry, |fact| {
+                        matches!(fact, Fact::Body(_) | Fact::Layers(_) | Fact::Effects(_))
+                    }))
+                .then(|| entry.clone())
+            })
+            .collect(),
+        table,
+        plan,
+        versions,
+        rejections,
+        without_candidate: candidates
+            .into_iter()
+            .filter_map(|(entry, versions)| versions.is_empty().then_some(entry))
+            .collect(),
+    })
+}

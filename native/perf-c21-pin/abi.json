@@ -1,0 +1,12 @@
+{
+  "arm64": [
+    "mov\tx20, x1",
+    "ARM64_RELOC_BRANCH26\t_region10",
+    "ldp\tx20, x19, [sp]"
+  ],
+  "x86": [
+    "movq\t%rsi, %r13",
+    "R_X86_64_PLT32\tregion10",
+    "popq\t%r13"
+  ]
+}

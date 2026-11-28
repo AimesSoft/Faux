@@ -1,0 +1,329 @@
+use faux::core::{Artifact, Domain as ArtifactDomain};
+use faux_exec::abi::{
+    Binding, Change, Domain, EntryKey, EntryKind, Fact, Meter, Names, Premise, Version,
+};
+use faux_native::selection::{publish, summarize};
+use faux_pipeline::load;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+#[test]
+fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
+    let artifact = Artifact {
+        format: 1,
+        base: "1".into(),
+        pkg: "host".into(),
+        domain: ArtifactDomain::Sim,
+        imports: vec![],
+        decls: vec![],
+        extensions: vec![],
+        patches: vec![],
+    };
+    let mut loaded = load(
+        vec![artifact],
+        &serde_json::from_value(json!({"frames":0})).unwrap(),
+    )
+    .unwrap();
+    let entry = |kind| EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind,
+    };
+    let caller = entry(EntryKind::Root);
+    let callee = entry(EntryKind::Call);
+    let independent = entry(EntryKind::QueuedAction);
+    let versions = Names::from([
+        (
+            "caller".into(),
+            Version {
+                symbol: "caller".into(),
+                entry: caller.clone(),
+                requires: vec![],
+                direct_edges: vec![(callee.clone(), "callee".into())],
+            },
+        ),
+        (
+            "callee".into(),
+            Version {
+                symbol: "callee".into(),
+                entry: callee.clone(),
+                requires: vec![Premise {
+                    key: Fact::Constant("host::speed".into()),
+                    expected: "1".into(),
+                }],
+                direct_edges: vec![],
+            },
+        ),
+        (
+            "independent".into(),
+            Version {
+                symbol: "independent".into(),
+                entry: independent.clone(),
+                requires: vec![],
+                direct_edges: vec![],
+            },
+        ),
+    ]);
+    let candidates = versions
+        .values()
+        .map(|version| (version.entry.clone(), vec![version.symbol.clone()]))
+        .collect();
+    let fact = Fact::Constant("host::speed".into());
+    let baseline = BTreeMap::from([(fact.clone(), "1".into())]);
+    assert!(
+        publish(
+            &mut loaded,
+            &candidates,
+            &versions,
+            &Names::new(),
+            &Names::new(),
+            &baseline
+        )
+        .unwrap()
+        .is_empty()
+    );
+    loaded.changes.push(Change {
+        key: fact.clone(),
+        before: "1".into(),
+        after: "2".into(),
+        patch: "mod::faster".into(),
+    });
+    let rejected = publish(
+        &mut loaded,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &Names::new(),
+        &baseline,
+    )
+    .unwrap();
+    let entries: BTreeMap<_, _> = loaded
+        .backend_plan()
+        .unwrap()
+        .entries
+        .iter()
+        .cloned()
+        .collect();
+    assert!(matches!(entries[&caller], Binding::CheckedCode(_)));
+    assert!(matches!(entries[&callee], Binding::CheckedCode(_)));
+    assert!(matches!(entries[&independent], Binding::Signed(_)));
+    assert!(
+        rejected
+            .iter()
+            .any(|item| item.fact == fact && item.changes[0].patch == "mod::faster")
+    );
+    assert!(rejected.iter().any(|item| {
+        item.fact == Fact::Direct(callee.clone())
+            && item
+                .changes
+                .iter()
+                .any(|change| change.patch == "mod::faster")
+    }));
+    assert!(summarize(&rejected).contains("mod::faster"));
+}
+
+#[test]
+fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
+    use faux_native::program::{
+        lower_patchable,
+        publication::audit,
+        run::{Library, Session},
+    };
+    use std::{fs, process::Command};
+
+    let dir = std::env::temp_dir().join(format!("N6-c31-selection-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let host = faux::SourceFile {
+        path: "base.fx".into(), is_mod: false,
+        text: "module base : sim\nresource out { n: i32 }\nfn changed() -> i32 { 1 }\nfn leaf() -> i32 { 2 }\nfn left() { world.out.n = changed() }\nfn right() { world.out.n = 3 }\nfn work(x: inout i32) { x = leaf() + 5 }\ntask worker() { work(&world.out.n); world.out.n += 1 }\nfn begin() { start worker() }".into(),
+    };
+    let addon = faux::SourceFile {
+        path: "addon.fx".into(), is_mod: true,
+        text: "module addon : sim\nuse base.{changed, leaf, work}\npatch replace_value on changed { around() { leaf() } }\npatch pause on work { before { yield } }".into(),
+    };
+    faux::emit::write(&[host, addon], &dir).unwrap();
+    let artifact = |name| faux::core::decode(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let baseline = load(vec![artifact("base.json")], &script).unwrap();
+    let mut current = load(vec![artifact("base.json"), artifact("addon.json")], &script).unwrap();
+    let roots = [
+        "base::left".to_owned(),
+        "base::right".to_owned(),
+        "base::leaf".to_owned(),
+        "base::begin".to_owned(),
+        "base::worker".to_owned(),
+    ];
+    let image = lower_patchable(&baseline.program, &roots).unwrap();
+    let report = audit(
+        &baseline,
+        &mut current,
+        &image,
+        &Names::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(report.rejections.iter().any(|item| {
+        item.entry.region == "base::left"
+            && item
+                .changes
+                .iter()
+                .any(|change| change.patch == "addon::replace_value")
+    }));
+    assert!(
+        report
+            .plan
+            .entries
+            .iter()
+            .any(|(entry, binding)| entry.region == "base::right"
+                && matches!(binding, Binding::Signed(_)))
+    );
+    let source = dir.join("program.ll");
+    let library = dir.join("program.dylib");
+    fs::write(&source, &image.ll).unwrap();
+    assert!(
+        Command::new("clang")
+            .args(["-shared", "-fPIC", "-Wno-override-module"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut image = image;
+    image.symbols.retain(|name, _| {
+        report
+            .plan
+            .entries
+            .iter()
+            .any(|(entry, binding)| entry.region == *name && matches!(binding, Binding::Signed(_)))
+    });
+    let dylib = unsafe { Library::open(&library).unwrap() };
+    assert_ne!(
+        image.symbols["base::right"],
+        current
+            .program
+            .regions
+            .keys()
+            .position(|name| name == "base::right")
+            .unwrap()
+    );
+    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib).unwrap() };
+    session.root("base::right", 100, 100).unwrap();
+    assert_eq!(session.resource("base::out"), json!({"n":3}));
+    session.root("base::left", 100, 100).unwrap();
+    assert_eq!(session.resource("base::out"), json!({"n":2}));
+    let mut oracle = faux_exec::reference::Session::new(&current.program).unwrap();
+    let meter = |fuel| faux_exec::reference::FrameMeter { budget: 100, fuel };
+    let systems = ["base::right".to_owned(), "base::left".to_owned()];
+    assert_eq!(
+        session.step(&systems, vec![], 100, 0).unwrap_err(),
+        oracle
+            .step(&systems, vec![], meter(0))
+            .unwrap()
+            .unwrap_err()
+    );
+    assert_eq!(session.resource("base::out"), json!({"n":2}));
+    oracle
+        .root("base::left", 0, false, meter(100))
+        .unwrap()
+        .unwrap();
+    let begin = ["base::begin".to_owned()];
+    assert_eq!(
+        session.step(&begin, vec![], 100, 100),
+        oracle.step(&begin, vec![], meter(100)).unwrap().map(|_| ())
+    );
+    assert_eq!(session.resource("base::out"), json!({"n":2}));
+    let faults = ["base::right".to_owned()];
+    assert_eq!(
+        session.step(&faults, vec![], 100, 0).unwrap_err(),
+        oracle.step(&faults, vec![], meter(0)).unwrap().unwrap_err()
+    );
+    assert_eq!(session.resource("base::out"), json!({"n":2}));
+    assert_eq!(
+        session.step(&[], vec![], 100, 100),
+        oracle.step(&[], vec![], meter(100)).unwrap().map(|_| ())
+    );
+    assert_eq!(session.resource("base::out"), json!({"n":8}));
+    drop(session);
+    drop(dylib);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn table_image_reads_session_constants_and_calls_patched_code() {
+    use faux_native::program::{
+        lower_patchable, lower_table,
+        publication::audit_versions,
+        run::{Library, Session},
+    };
+    use std::{fs, process::Command};
+
+    let dir = std::env::temp_dir().join(format!("N6-c31-table-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let host = faux::SourceFile {
+        path: "base.fx".into(), is_mod: false,
+        text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nresource out { item: Item }\nfn leaf() -> i32 { 1 }\nfn run() { world.out.item.n = interval + leaf() }".into(),
+    };
+    let addon = faux::SourceFile {
+        path: "addon.fx".into(), is_mod: true,
+        text: "module addon : sim\nuse base.*\nextend Item { bonus: i64 = 5 }\npatch cap on interval { at_most 2 }\npatch change_leaf on leaf { around() { 10 } }".into(),
+    };
+    faux::emit::write(&[host, addon], &dir).unwrap();
+    let artifact = |name| faux::core::decode(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let baseline = load(vec![artifact("base.json")], &script).unwrap();
+    let mut current = load(vec![artifact("base.json"), artifact("addon.json")], &script).unwrap();
+    let roots = ["base::run".to_owned()];
+    let mut image = lower_patchable(&baseline.program, &roots).unwrap();
+    let table = lower_table(&baseline.program, &roots, &image).unwrap();
+    let report = audit_versions(
+        &baseline,
+        &mut current,
+        &image,
+        Some(&table),
+        &Names::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(report.table.iter().any(|entry| entry.region == "base::run"));
+    assert!(
+        report
+            .plan
+            .entries
+            .iter()
+            .any(|(entry, binding)| entry.region == "base::leaf"
+                && matches!(binding, Binding::CheckedCode(_)))
+    );
+    image.symbols.clear();
+    image
+        .symbols
+        .insert(roots[0].clone(), table.symbols[&roots[0]]);
+    image.sites.extend(table.sites);
+    image.ll.push_str(&table.ll);
+    let source = dir.join("program.ll");
+    let library = dir.join("program.dylib");
+    fs::write(&source, &image.ll).unwrap();
+    assert!(
+        Command::new("clang")
+            .args(["-shared", "-fPIC", "-Wno-override-module"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dylib = unsafe { Library::open(&library).unwrap() };
+    let mut session = unsafe { Session::new_mixed(&current, &image, &dylib).unwrap() };
+    session.root(&roots[0], 100, 100).unwrap();
+    assert_eq!(
+        session.resource("base::out"),
+        json!({"item":{"n":12,"bonus":5}})
+    );
+    drop(session);
+    drop(dylib);
+    fs::remove_dir_all(dir).unwrap();
+}

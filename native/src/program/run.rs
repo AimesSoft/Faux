@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    ffi::{CString, c_char, c_int, c_void},
+    ffi::{CString, c_void},
     path::Path,
     ptr,
 };
@@ -51,10 +51,22 @@ unsafe extern "C" {
         out: *mut *mut u64,
         len: *mut usize,
     ) -> u32;
-    fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    fn dlerror() -> *const c_char;
-    fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn dlopen(file: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn dlerror() -> *const std::ffi::c_char;
+    fn dlclose(handle: *mut c_void) -> std::ffi::c_int;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(path: *const u16) -> *mut c_void;
+    fn GetProcAddress(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+    fn FreeLibrary(handle: *mut c_void) -> i32;
 }
 
 struct World(*mut c_void);
@@ -149,8 +161,22 @@ impl Library {
     /// # Safety
     /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
     pub unsafe fn open(path: &Path) -> Result<Self, String> {
-        let path = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "路径含空字节")?;
-        let handle = unsafe { dlopen(path.as_ptr(), 2) };
+        #[cfg(unix)]
+        let handle = {
+            let path =
+                CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| "路径含空字节")?;
+            unsafe { dlopen(path.as_ptr(), 2) }
+        };
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::ffi::OsStrExt;
+            let mut path: Vec<_> = path.as_os_str().encode_wide().collect();
+            if path.contains(&0) {
+                return Err("路径含空字符".into());
+            }
+            path.push(0);
+            unsafe { LoadLibraryW(path.as_ptr()) }
+        };
         if handle.is_null() {
             return Err(dl_error());
         }
@@ -162,13 +188,17 @@ impl Library {
     }
     pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
         let name = CString::new(name).map_err(|_| "符号含空字节")?;
+        #[cfg(unix)]
         let target = unsafe { dlsym(self.0, name.as_ptr()) };
+        #[cfg(windows)]
+        let target = unsafe { GetProcAddress(self.0, name.as_ptr()) };
         if target.is_null() {
             return Err(dl_error());
         }
         Ok(target)
     }
 }
+#[cfg(unix)]
 fn dl_error() -> String {
     unsafe {
         std::ffi::CStr::from_ptr(dlerror())
@@ -176,10 +206,17 @@ fn dl_error() -> String {
             .into_owned()
     }
 }
+#[cfg(windows)]
+fn dl_error() -> String {
+    std::io::Error::last_os_error().to_string()
+}
 impl Drop for Library {
     fn drop(&mut self) {
         unsafe {
+            #[cfg(unix)]
             dlclose(self.0);
+            #[cfg(windows)]
+            FreeLibrary(self.0);
         }
     }
 }
@@ -236,6 +273,7 @@ pub unsafe fn play_linked(
         symbols: spec.symbols,
         sites: spec.sites,
     };
+    let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
     let mut session = unsafe { Session::linked(&program, &image, dispatch)? };
     let report = |failure: ExecutionFault| {
         format!(
@@ -248,9 +286,20 @@ pub unsafe fn play_linked(
             .root(target, spec.budget, spec.fuel)
             .map_err(report)?;
     }
+    if let Some(start) = setup_start {
+        eprintln!("setup_ns={}", start.elapsed().as_nanos());
+    }
     let mut inputs = spec.inputs.into_iter();
     let trace = std::env::var_os("N6_TRACE").is_some();
-    for _ in 0..frames.unwrap_or(spec.frames) {
+    let warmup = std::env::var("N6_WARMUP")
+        .ok()
+        .map(|s| s.parse::<u64>().map_err(|_| "预热帧数不合法"))
+        .transpose()?;
+    let mut started = None;
+    for frame in 0..frames.unwrap_or(spec.frames) {
+        if warmup == Some(frame) {
+            started = Some(std::time::Instant::now());
+        }
         let events = inputs
             .next()
             .unwrap_or_default()
@@ -278,6 +327,9 @@ pub unsafe fn play_linked(
             );
         }
     }
+    if let Some(started) = started {
+        eprintln!("{}", started.elapsed().as_nanos());
+    }
     if trace {
         return Ok(());
     }
@@ -296,7 +348,14 @@ pub unsafe fn play_linked(
 
 pub struct DynamicEntries<'a> {
     entries: BTreeMap<String, Entry>,
+    bridge: Bridge,
     _library: &'a Library,
+}
+
+struct TableDispatch<'a> {
+    image: &'a Image,
+    entries: DynamicEntries<'a>,
+    checked: BTreeMap<String, usize>,
 }
 
 pub struct LinkedEntries(Dispatch);
@@ -335,7 +394,7 @@ impl Entries for DynamicEntries<'_> {
                 context,
                 meter,
                 site,
-                n6_world,
+                self.bridge,
                 result,
                 args,
                 activation,
@@ -566,7 +625,7 @@ struct ResumeFrame {
 #[derive(Clone)]
 struct Launch {
     target: String,
-    args: Vec<rt::Value>,
+    args: Vec<SavedSlot>,
     metered: bool,
     resume: Option<ResumeFrame>,
     parents: VecDeque<Launch>,
@@ -628,6 +687,10 @@ struct Context<'a> {
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
+    native_region_map: Vec<Option<usize>>,
+    table: Option<std::sync::Arc<TableDispatch<'a>>>,
+    table_fault: Option<ExecutionFault>,
+    segment: u64,
     operands: Vec<Box<[OperandPlan]>>,
     program: &'a Program,
     values: Vec<rt::Value>,
@@ -680,6 +743,32 @@ impl Births {
     }
 }
 impl Context<'_> {
+    fn capture_interpreted(
+        &mut self,
+        index: usize,
+        pc: usize,
+        slots: &BTreeMap<String, u64>,
+        window: &[u64],
+        owner: usize,
+        layer: bool,
+        metered: bool,
+    ) {
+        let mut packet: Vec<_> = saved_slots(self.regions[index])
+            .keys()
+            .map(|key| slots.get(key).copied().unwrap_or(u64::MAX))
+            .collect();
+        packet.extend_from_slice(window);
+        packet.push(layer.into());
+        self.dispatch(
+            index,
+            pc as i64,
+            owner as u64,
+            metered.into(),
+            ptr::null_mut(),
+            packet.as_ptr(),
+        )
+        .unwrap();
+    }
     fn place(&mut self, place: rt::Place) -> u64 {
         let index = self.places.len() as u64;
         self.places.push(place);
@@ -726,7 +815,7 @@ impl Context<'_> {
         self.value(value)
     }
     fn reset(&mut self) {
-        self.places.clear();
+        self.places.truncate(self.program.config.resources.len());
         self.values.clear();
         self.locals.clear();
         self.started.clear();
@@ -840,6 +929,7 @@ impl Context<'_> {
                 Some(base as usize as u64)
             }
             _ => match &region.steps[pc as usize].op {
+                Op::Int(_, value) => Some(*value as u32 as u64),
                 Op::Yield | Op::Call(..) | Op::Next(..) => {
                     let target = self.program.regions.keys().nth(index).unwrap().clone();
                     let capture = |index, ty: Ty| {
@@ -1518,7 +1608,14 @@ impl Context<'_> {
                         .iter()
                         .enumerate()
                         .map(|(index, (_, ty))| {
-                            self.raw(layout_id(ty), unsafe { extra.add(index).read() })
+                            let word = unsafe { extra.add(index).read() };
+                            match ty {
+                                Ty::Inout(_) | Ty::ReadOnly(_) => SavedSlot::Place(place(word)),
+                                Ty::Value(_) | Ty::Maybe(_) => {
+                                    SavedSlot::Value(self.raw(layout_id(ty), word))
+                                }
+                                _ => unreachable!("排队参数需要值或位置"),
+                            }
                         })
                         .collect();
                     let launch = Launch {
@@ -1554,6 +1651,55 @@ impl Context<'_> {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn n6_hot(
+    context: *mut c_void,
+    kind: u64,
+    left: u64,
+    right: u64,
+    out: *mut u64,
+) -> u32 {
+    let context = unsafe { &mut *context.cast::<Context<'_>>() };
+    let result = match kind as usize {
+        HOT_LOAD => context
+            .world
+            .fast()
+            .load_place_word(&context.places[left as usize])
+            .map_err(world_fault),
+        HOT_FIELD => context
+            .world
+            .fast()
+            .read_field_word(&context.places[left as usize], right as u32)
+            .map_err(world_fault),
+        HOT_STORE => {
+            return context
+                .world
+                .fast_mut()
+                .store_place_word(&context.places[left as usize], right)
+                .map_or_else(world_fault, |()| 0);
+        }
+        HOT_COMPONENT => context
+            .births
+            .row(left)
+            .and_then(|row| {
+                context
+                    .world
+                    .fast()
+                    .component(row, right as u32)
+                    .map_err(world_fault)
+            })
+            .map(|root| context.place(rt::Place { root, path: vec![] })),
+        _ => unreachable!("未知热访问"),
+    };
+    match result {
+        Ok(value) => {
+            unsafe { out.write(value) };
+            0
+        }
+        Err(status) => status,
+    }
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn n6_world(
     context: *mut c_void,
     region: u64,
@@ -1564,7 +1710,93 @@ unsafe extern "C" fn n6_world(
     extra: *const u64,
 ) -> u32 {
     let context = unsafe { &mut *context.cast::<Context<'_>>() };
-    match context.dispatch(region as usize, pc as i64, left, right, out, extra) {
+    world_dispatch(context, region as usize, pc, left, right, out, extra)
+}
+
+unsafe extern "C" fn n6_world_rebased(
+    context: *mut c_void,
+    region: u64,
+    pc: u64,
+    left: u64,
+    right: u64,
+    out: *mut u64,
+    extra: *const u64,
+) -> u32 {
+    let context = unsafe { &mut *context.cast::<Context<'_>>() };
+    let region = context.native_region_map[region as usize].expect("原生区域未发布");
+    if pc as i64 == TABLE_CALL as i64 {
+        let dispatch = context.table.as_ref().unwrap().clone();
+        let source = context.regions[region];
+        let target = match &source.steps[left as usize].op {
+            Op::Call(_, target, _) => target,
+            Op::Next(..) => source.header.lower.as_ref().unwrap(),
+            _ => unreachable!("读表调用位点不符"),
+        };
+        let [meter, site, args, activation] = unsafe { extra.cast::<[usize; 4]>().read() };
+        if let Some(&index) = dispatch.checked.get(target) {
+            let callee = context.regions[index];
+            let length = callee.header.signature.params.len()
+                + if context.schemas.contains_key(target) {
+                    1 + saved_slots(callee).len()
+                } else {
+                    0
+                };
+            let (frame, segment, program) = (context.frame, context.segment, context.program);
+            let result = interpreted::Interpreter {
+                context,
+                program,
+                image: dispatch.image,
+                entries: &dispatch.entries,
+                checked: &dispatch.checked,
+                frame,
+            }
+            .interpret(
+                index,
+                unsafe { std::slice::from_raw_parts(args as *const u64, length) },
+                segment,
+                unsafe { &mut *(meter as *mut [u64; 2]) },
+                right != 0,
+                activation as *const u64,
+            );
+            return match result {
+                Ok(Some(value)) => {
+                    unsafe { out.write(value) };
+                    0
+                }
+                Ok(None) => 10,
+                Err(fault) => {
+                    context.table_fault = Some(fault);
+                    11
+                }
+            };
+        }
+        return unsafe {
+            dispatch.entries.invoke(
+                target,
+                dispatch.image.symbols[target],
+                ptr::from_mut(context).cast(),
+                meter as *mut u64,
+                site as *mut u64,
+                out,
+                args as *const u64,
+                activation as *const u64,
+                right != 0,
+            )
+        };
+    }
+    world_dispatch(context, region, pc, left, right, out, extra)
+}
+
+fn world_dispatch(
+    context: &mut Context<'_>,
+    region: usize,
+    pc: u64,
+    left: u64,
+    right: u64,
+    out: *mut u64,
+    extra: *const u64,
+) -> u32 {
+    match context.dispatch(region, pc as i64, left, right, out, extra) {
         Ok(value) => {
             if let Some(value) = value {
                 unsafe { out.write(value) }
@@ -1577,6 +1809,7 @@ unsafe extern "C" fn n6_world(
 
 pub struct Session<'a, E = DynamicEntries<'a>> {
     interpreted: BTreeMap<String, usize>,
+    checked: BTreeMap<String, usize>,
     pub interpreted_segments: u64,
     program: &'a Program,
     image: &'a Image,
@@ -1599,6 +1832,99 @@ impl<'a> Session<'a> {
         image: &'a Image,
         library: &'a Library,
     ) -> Result<Self, String> {
+        Self::dynamic(program, image, library, n6_world)
+    }
+
+    /// # Safety
+    /// 镜像必须由动态降级器生成，只保留该会话已发布的签版及其直接目标。
+    /// 调度器只能进入这些签版或原有任务解释入口；本入口不提供通用解释回退。
+    pub unsafe fn new_rebased(
+        program: &'a Program,
+        image: &'a Image,
+        library: &'a Library,
+    ) -> Result<Self, String> {
+        let indices: BTreeMap<_, _> = program
+            .regions
+            .keys()
+            .enumerate()
+            .map(|(index, name)| (name, index))
+            .collect();
+        let mut map = vec![None; image.symbols.values().max().map_or(0, |index| index + 1)];
+        for (name, &index) in &image.symbols {
+            map[index] = Some(
+                *indices
+                    .get(name)
+                    .ok_or_else(|| format!("会话没有签版对应区域：{name}"))?,
+            );
+        }
+        let mut session = Self::dynamic(program, image, library, n6_world_rebased)?;
+        session.context.native_region_map = map;
+        Ok(session)
+    }
+
+    /// # Safety
+    /// 镜像必须是已发布计划所用的可替换动态镜像，且库来自同一镜像。
+    pub unsafe fn new_mixed(
+        loaded: &'a faux_pipeline::Loaded,
+        image: &'a Image,
+        library: &'a Library,
+    ) -> Result<Self, String> {
+        use faux_exec::abi::Binding;
+        let program = &loaded.program;
+        let plan = loaded.backend_plan().ok_or("会话没有已发布入口计划")?;
+        let signed: BTreeMap<_, _> = plan
+            .entries
+            .iter()
+            .filter_map(|(key, binding)| match binding {
+                Binding::Signed(symbol) => Some((key.region.as_str(), symbol.as_str())),
+                _ => None,
+            })
+            .collect();
+        for (name, index) in &image.symbols {
+            if signed.get(name.as_str()).copied() != Some(format!("region{index}").as_str()) {
+                return Err(format!("镜像符号不是会话签版：{name}"));
+            }
+        }
+        if image.symbols.len() != signed.len() {
+            return Err("镜像缺已发布签版".into());
+        }
+        let mut session = unsafe { Self::new_rebased(program, image, library)? };
+        session.interpreted.clear();
+        session.checked = program
+            .regions
+            .keys()
+            .enumerate()
+            .filter(|(_, name)| !image.symbols.contains_key(*name))
+            .map(|(index, name)| (name.clone(), index))
+            .collect();
+        for (name, &index) in &session.checked {
+            for step in &session.context.regions[index].steps {
+                if !interpreted::supports(&step.op) {
+                    return Err(format!(
+                        "混合解释缺操作：{name} {} {:?}",
+                        step.site, step.op
+                    ));
+                }
+            }
+        }
+        session.context.table = Some(std::sync::Arc::new(TableDispatch {
+            image,
+            entries: DynamicEntries {
+                entries: session.entries.entries.clone(),
+                bridge: n6_world_rebased,
+                _library: library,
+            },
+            checked: session.checked.clone(),
+        }));
+        Ok(session)
+    }
+
+    fn dynamic(
+        program: &'a Program,
+        image: &'a Image,
+        library: &'a Library,
+        bridge: Bridge,
+    ) -> Result<Self, String> {
         let entries = image
             .symbols
             .iter()
@@ -1609,6 +1935,7 @@ impl<'a> Session<'a> {
             image,
             DynamicEntries {
                 entries,
+                bridge,
                 _library: library,
             },
         )
@@ -1629,28 +1956,10 @@ impl<'a> Session<'a, LinkedEntries> {
 
 impl<'a, E: Entries> Session<'a, E> {
     fn with_entries(program: &'a Program, image: &'a Image, entries: E) -> Result<Self, String> {
-        let mut ids = BTreeSet::new();
         let config = &program.config;
-        for (name, layout) in &config.layouts {
-            ids.insert(name.clone());
-            if let Layout::Record(fields) | Layout::Sum(fields) = layout {
-                ids.extend(fields.keys().cloned());
-            }
-        }
-        ids.extend(
-            config
-                .resources
-                .keys()
-                .chain(config.components.keys())
-                .cloned(),
-        );
         let codec = Codec {
             layouts: &config.layouts,
-            ids: ids
-                .into_iter()
-                .enumerate()
-                .map(|(index, key)| (key, index.try_into().unwrap()))
-                .collect(),
+            ids: runtime_ids(program),
         };
         let world = World::new();
         let declare = |kind: rt::Kind, ty: &str| -> Result<(), String> {
@@ -1682,7 +1991,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 (name, index)
             })
             .collect();
-        for name in image.symbols.keys().chain(interpreted.keys()) {
+        for name in program.regions.keys() {
             let region = &program.regions[name];
             for step in &region.steps {
                 if let Op::Local(_, src) | Op::ReadOnlyLocal(_, src) = &step.op {
@@ -1719,11 +2028,22 @@ impl<'a, E: Entries> Session<'a, E> {
                         .collect()
                 })
                 .collect(),
+            places: config
+                .resources
+                .keys()
+                .map(|name| rt::Place {
+                    root: rt::Root::Resource(codec.ids[name]),
+                    path: vec![],
+                })
+                .collect(),
             codec,
             program,
             regions: program.regions.values().collect(),
+            native_region_map: vec![],
+            table: None,
+            table_fault: None,
+            segment: 0,
             values: vec![],
-            places: vec![],
             locals: BTreeMap::new(),
             local_serial: 0,
             schedules: vec![],
@@ -1758,6 +2078,7 @@ impl<'a, E: Entries> Session<'a, E> {
         Ok(Self {
             program,
             interpreted,
+            checked: BTreeMap::new(),
             interpreted_segments: 0,
             image,
             entries,
@@ -1825,6 +2146,7 @@ impl<'a, E: Entries> Session<'a, E> {
         segment: u64,
         meter: &mut [u64; 2],
     ) -> Result<(), ExecutionFault> {
+        self.context.segment = segment;
         let mut parents = std::mem::take(&mut launch.parents);
         loop {
             let layer_token = 0u64;
@@ -1834,7 +2156,11 @@ impl<'a, E: Entries> Session<'a, E> {
             let mut args = launch
                 .args
                 .into_iter()
-                .map(|arg| self.context.value(arg))
+                .map(|arg| match arg {
+                    SavedSlot::Value(value) => self.context.value(value),
+                    SavedSlot::Place(place) => self.context.place(place),
+                    _ => unreachable!("排队参数需要值或位置"),
+                })
                 .collect::<Vec<_>>();
             if self.context.schemas.contains_key(&launch.target) {
                 let region = &self.program.regions[&launch.target];
@@ -1899,22 +2225,48 @@ impl<'a, E: Entries> Session<'a, E> {
                 }
             }
             let context = ptr::from_mut(&mut self.context).cast();
-            if let Some(&index) = self.interpreted.get(&launch.target) {
+            let status = if let Some(&index) = self
+                .interpreted
+                .get(&launch.target)
+                .or_else(|| self.checked.get(&launch.target))
+            {
                 self.interpreted_segments += 1;
-                return self.interpret(index, &args, segment, meter, launch.metered);
-            }
-            let status = unsafe {
-                self.entries.invoke(
-                    &launch.target,
-                    self.image.symbols[&launch.target],
-                    context,
-                    meter.as_mut_ptr(),
-                    &mut site,
-                    &mut result,
-                    args.as_ptr(),
-                    activation,
+                match (interpreted::Interpreter {
+                    context: &mut self.context,
+                    program: self.program,
+                    image: self.image,
+                    entries: &self.entries,
+                    checked: &self.checked,
+                    frame: self.frame,
+                })
+                .interpret(
+                    index,
+                    &args,
+                    segment,
+                    meter,
                     launch.metered,
-                )
+                    activation,
+                )? {
+                    Some(value) => {
+                        result = value;
+                        0
+                    }
+                    None => 10,
+                }
+            } else {
+                unsafe {
+                    self.entries.invoke(
+                        &launch.target,
+                        self.image.symbols[&launch.target],
+                        context,
+                        meter.as_mut_ptr(),
+                        &mut site,
+                        &mut result,
+                        args.as_ptr(),
+                        activation,
+                        launch.metered,
+                    )
+                }
             };
             let kind = match status {
                 0 => {
@@ -1948,6 +2300,7 @@ impl<'a, E: Entries> Session<'a, E> {
                         .append(&mut parents);
                     return Ok(());
                 }
+                11 => return Err(self.context.table_fault.take().unwrap()),
                 1 => Fault::Overflow,
                 2 => Fault::DivideZero,
                 3 => Fault::Abandoned,

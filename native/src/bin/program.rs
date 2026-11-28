@@ -6,7 +6,7 @@ use faux_exec::{
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    lower, lower_alternate, lower_static,
+    lower, lower_alternate, lower_patchable, lower_static, lower_table,
     run::{Library, Session},
 };
 use faux_pipeline::{
@@ -15,7 +15,13 @@ use faux_pipeline::{
     load_modules,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path, process::Command, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+    time::Instant,
+};
 
 fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))
@@ -125,7 +131,15 @@ fn input_value(
             }
         }
         Layout::Sum(tags) => {
-            let (Some(tag), Some(args)) = (value["tag"].as_str(), value["args"].as_array()) else {
+            let (tag, payload) = if let Some(tag) = value["tag"].as_str() {
+                (tag, &value["args"])
+            } else if let Some(object) = value.as_object().filter(|object| object.len() == 1) {
+                let (tag, payload) = object.iter().next().unwrap();
+                (tag.as_str(), payload)
+            } else {
+                return Ok(None);
+            };
+            let Some(args) = payload.as_array() else {
                 return Ok(None);
             };
             let Some(ty) = tags.get(tag) else {
@@ -134,7 +148,7 @@ fn input_value(
             if ty == "unit" && args.is_empty() {
                 Some(json!({tag:{}}))
             } else if ty.starts_with("tuple<") {
-                input_value(program, linked, ty, &value["args"])?.map(|data| json!({tag:data}))
+                input_value(program, linked, ty, payload)?.map(|data| json!({tag:data}))
             } else if let [inner] = args.as_slice() {
                 input_value(program, linked, ty, inner)?.map(|data| json!({tag:data}))
             } else {
@@ -183,11 +197,19 @@ fn input_value(
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
-        return Err("用法：program audit|compare|emit|emit-static|emit-static-alt 制品目录 脚本 输出目录 本体模块…".into());
+        return Err("用法：program audit|compare|compare-mixed|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]".into());
     };
     if !matches!(
         mode.as_str(),
-        "audit" | "compare" | "emit" | "emit-alt" | "emit-static" | "emit-static-alt"
+        "audit"
+            | "compare"
+            | "compare-mixed"
+            | "emit"
+            | "emit-alt"
+            | "emit-static"
+            | "emit-static-alt"
+            | "facts"
+            | "audit-entries"
     ) {
         return Err("未知程序构建模式".into());
     }
@@ -202,15 +224,148 @@ fn run() -> Result<(), String> {
     } else {
         (vec![], modules)
     };
+    let (baseline_dir, modules) = if matches!(mode.as_str(), "audit-entries" | "compare-mixed") {
+        let [flag, dir, rest @ ..] = modules else {
+            return Err("入口审计缺 --baseline 本体制品目录".into());
+        };
+        if flag != "--baseline" {
+            return Err("入口审计缺 --baseline 本体制品目录".into());
+        }
+        (Some(dir), rest)
+    } else {
+        (None, modules)
+    };
+    let hosts = modules
+        .iter()
+        .position(|module| module == "--mods")
+        .unwrap_or(modules.len());
+    if hosts != modules.len()
+        && !matches!(mode.as_str(), "facts" | "audit-entries" | "compare-mixed")
+    {
+        return Err("模组组合须用 compare-mixed 对照，或用 facts、audit-entries 审计".into());
+    }
     let artifacts = modules
         .iter()
-        .map(|pkg| {
+        .enumerate()
+        .filter(|(index, _)| *index != hosts)
+        .map(|(_, pkg)| {
             serde_json::from_str(&read(&Path::new(directory).join(format!("{pkg}.json")))?)
                 .map_err(|error| format!("制品格式不符：{error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let linked = link_modules(artifacts.clone(), modules.len(), None)?;
-    let loaded = load_modules(artifacts, modules.len(), &script)?;
+    if mode == "facts" {
+        let loaded = load_modules(artifacts, hosts, &script)?;
+        println!(
+            "{}",
+            json!({"regions": loaded.program.regions.len(), "changes": loaded.changes})
+        );
+        return Ok(());
+    }
+    let linked = link_modules(artifacts.clone(), hosts, None)?;
+    let mut loaded = load_modules(artifacts, hosts, &script)?;
+    let mixed_image = if let Some(baseline_dir) = baseline_dir {
+        let base = modules[..hosts]
+            .iter()
+            .map(|pkg| {
+                serde_json::from_str(&read(&Path::new(baseline_dir).join(format!("{pkg}.json")))?)
+                    .map_err(|error| format!("本体制品格式不符：{error}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let base_link = link_modules(base.clone(), hosts, None)?;
+        let baseline = load_modules(base, hosts, &script)?;
+        let mut roots: Vec<_> = base_link
+            .decls
+            .iter()
+            .filter(|(_, decl)| format!("{:?}", decl.kind) == "System")
+            .map(|(name, _)| name.clone())
+            .collect();
+        if let Some(call) = &script.call {
+            let (pkg, name) = call.rsplit_once('.').ok_or("开局函数缺模块名")?;
+            roots.push(format!("{pkg}::{name}"));
+        }
+        let domains = linked
+            .domains
+            .clone()
+            .into_iter()
+            .filter_map(|(pkg, domain)| {
+                use faux_exec::abi::Domain;
+                let domain = match serde_json::to_value(domain).unwrap().as_str()? {
+                    "sim" => Domain::Sim,
+                    "view" => Domain::View,
+                    "gpu" => Domain::Gpu,
+                    "any" => return None,
+                    _ => unreachable!("未知模块域"),
+                };
+                Some((pkg, domain))
+            })
+            .collect();
+        let mut image = if hosts == modules.len() {
+            lower(&baseline.program, &roots)?
+        } else {
+            lower_patchable(&baseline.program, &roots)?
+        };
+        let table = lower_table(&baseline.program, &roots, &image)?;
+        let mut folded_constants = BTreeMap::new();
+        for (name, decl) in &base_link.decls {
+            let nodes = decl
+                .default_nodes
+                .iter()
+                .chain(decl.body.iter().flat_map(|body| &body.nodes));
+            for node in nodes {
+                let op = serde_json::to_value(&node.op).unwrap();
+                if let (Some(pkg), Some(constant)) = (
+                    op["constant"]["id"]["pkg"].as_str(),
+                    op["constant"]["id"]["name"].as_str(),
+                ) {
+                    let id = format!("{pkg}::{constant}");
+                    let initial = base_link.decls[&id].initial.as_ref().ok_or("常量缺初值")?;
+                    folded_constants.insert(
+                        (name.clone(), node.key.clone()),
+                        (id, initial.value.to_string()),
+                    );
+                }
+            }
+        }
+        let audit = faux_native::program::publication::audit_versions(
+            &baseline,
+            &mut loaded,
+            &image,
+            Some(&table),
+            &domains,
+            &folded_constants,
+        )?;
+        let output = Path::new(output);
+        fs::create_dir_all(output).map_err(|error| format!("无法创建审计目录：{error}"))?;
+        fs::write(
+            output.join("entries.json"),
+            serde_json::to_vec_pretty(&audit).unwrap(),
+        )
+        .map_err(|error| format!("无法写入入口计划：{error}"))?;
+        let text = audit.summary();
+        fs::write(output.join("entries.txt"), &text)
+            .map_err(|error| format!("无法写入入口摘要：{error}"))?;
+        if mode == "audit-entries" {
+            print!("{text}");
+            return Ok(());
+        }
+        use faux_exec::abi::Binding;
+        image.symbols = audit
+            .plan
+            .entries
+            .iter()
+            .filter_map(|(entry, binding)| match binding {
+                Binding::Signed(symbol) => {
+                    Some((entry.region.clone(), symbol[6..].parse().unwrap()))
+                }
+                _ => None,
+            })
+            .collect();
+        image.sites.extend(table.sites);
+        image.ll.push_str(&table.ll);
+        Some(image)
+    } else {
+        None
+    };
     let program = &loaded.program;
     let graph = |kind: &str| {
         linked
@@ -292,7 +447,9 @@ fn run() -> Result<(), String> {
             Ok::<_, String>(events)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let image = if mode == "emit-alt" {
+    let image = if let Some(image) = mixed_image {
+        image
+    } else if mode == "emit-alt" {
         lower_alternate(program, &roots)?
     } else if mode.starts_with("emit-static") {
         lower_static(program, &roots, mode == "emit-static-alt")?
@@ -319,18 +476,22 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let dylib = output.join("program.dylib");
-    if !Command::new("clang")
-        .args([
-            "-O3",
-            if cfg!(target_vendor = "apple") {
-                "-dynamiclib"
-            } else {
-                "-shared"
-            },
-            "-fPIC",
-            "-Wno-override-module",
-        ])
+    let dylib = output.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
+    let mut clang = Command::new("clang");
+    clang.args(["-O3", "-Wno-override-module"]);
+    if cfg!(target_vendor = "apple") {
+        clang.arg("-dynamiclib");
+    } else {
+        clang.arg("-shared");
+    }
+    if cfg!(windows) {
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
+    if !clang
         .arg(ll)
         .arg("-o")
         .arg(&dylib)
@@ -345,7 +506,13 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("无法找到动态库：{error}"))?;
     let library = unsafe { Library::open(&path) }?;
     let mut oracle = Oracle::new(program)?;
-    let mut native = unsafe { Session::new(program, &image, &library) }?;
+    let mut native = unsafe {
+        if mode == "compare-mixed" {
+            Session::new_mixed(&loaded, &image, &library)
+        } else {
+            Session::new(program, &image, &library)
+        }
+    }?;
     let meter = || FrameMeter {
         budget: script.budget,
         fuel: script.fuel,

@@ -9,6 +9,7 @@ use faux_exec::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod publication;
 pub mod run;
 
 fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
@@ -76,6 +77,7 @@ const OVERLAP: i128 = -2;
 const WORDS: i128 = -3;
 const ARRAY_WORDS: i128 = -4;
 const RESUME: i128 = -5;
+const TABLE_CALL: i128 = -6;
 
 fn sleeping(region: &Region) -> bool {
     region.steps.iter().any(|step| matches!(step.op, Op::Yield))
@@ -124,6 +126,33 @@ fn abi() -> Sig {
 }
 fn bridge_abi() -> Sig {
     Sig(STATUS, vec![PTR, WORD, WORD, WORD, WORD, PTR, PTR])
+}
+fn runtime_ids(program: &Program) -> BTreeMap<String, u32> {
+    let config = &program.config;
+    let mut ids: BTreeSet<_> = config
+        .layouts
+        .keys()
+        .chain(config.resources.keys())
+        .chain(config.components.keys())
+        .cloned()
+        .collect();
+    for layout in config.layouts.values() {
+        if let Layout::Record(fields) | Layout::Sum(fields) = layout {
+            ids.extend(fields.keys().cloned());
+        }
+    }
+    ids.into_iter()
+        .enumerate()
+        .map(|(index, key)| (key, index.try_into().unwrap()))
+        .collect()
+}
+
+const HOT_LOAD: usize = 0;
+const HOT_STORE: usize = 1;
+const HOT_FIELD: usize = 2;
+const HOT_COMPONENT: usize = 3;
+fn hot_abi() -> Sig {
+    Sig(STATUS, vec![PTR, WORD, WORD, WORD, PTR])
 }
 fn slot_type<'a>(region: &'a Region, id: &str) -> &'a Ty {
     region.header.slots.get(id).unwrap_or_else(|| {
@@ -380,11 +409,26 @@ fn private_slots(region: &Region) -> (BTreeSet<String>, BTreeSet<String>) {
 }
 
 pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_with_prefix(program, roots, "region", false)
+    lower_with_prefix(program, roots, "region", false, false)
+}
+
+pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
+    lower_with_prefix(program, roots, "region", false, true)
+}
+
+pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Result<Image, String> {
+    lower_image(
+        program,
+        roots,
+        "region",
+        false,
+        true,
+        Some((program.regions.len(), sealed.sites.len())),
+    )
 }
 
 pub fn lower_alternate(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_with_prefix(program, roots, "alternate_region", false)
+    lower_with_prefix(program, roots, "alternate_region", false, false)
 }
 
 pub fn lower_static(program: &Program, roots: &[String], alternate: bool) -> Result<Image, String> {
@@ -393,7 +437,7 @@ pub fn lower_static(program: &Program, roots: &[String], alternate: bool) -> Res
     } else {
         "region"
     };
-    lower_with_prefix(program, roots, prefix, true)
+    lower_with_prefix(program, roots, prefix, true, false)
 }
 
 fn lower_with_prefix(
@@ -401,6 +445,18 @@ fn lower_with_prefix(
     roots: &[String],
     prefix: &str,
     direct: bool,
+    patchable: bool,
+) -> Result<Image, String> {
+    lower_image(program, roots, prefix, direct, patchable, None)
+}
+
+fn lower_image(
+    program: &Program,
+    roots: &[String],
+    prefix: &str,
+    direct: bool,
+    patchable: bool,
+    table: Option<(usize, usize)>,
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
@@ -409,23 +465,35 @@ fn lower_with_prefix(
         .regions
         .keys()
         .enumerate()
-        .map(|(index, key)| (key.clone(), index))
+        .map(|(index, key)| (key.clone(), index + table.map_or(0, |(base, _)| base)))
         .collect();
     let mut module = Module::default();
-    let has_layers = program
-        .regions
-        .values()
-        .any(|region| region.header.lower.is_some());
-    let has_owner = program
-        .regions
-        .values()
-        .any(|region| region.header.owner.is_some());
+    let has_layers = patchable
+        || program
+            .regions
+            .values()
+            .any(|region| region.header.lower.is_some());
+    let has_owner = patchable
+        || program
+            .regions
+            .values()
+            .any(|region| region.header.owner.is_some());
     if direct {
         module.declare("n6_world", bridge_abi());
+        module.declare("n6_hot", hot_abi());
     }
+    let ids = runtime_ids(program);
+    let resource_handles: BTreeMap<_, _> = program
+        .config
+        .resources
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect();
     let mut faults = vec![];
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
+    pending.sort_unstable();
     while let Some(name) = pending.pop() {
         if interpreted.contains(&name) {
             pending.extend(program.regions[&name].steps.iter().filter_map(|step| {
@@ -566,12 +634,46 @@ fn lower_with_prefix(
         } else {
             immediate_words(program, region, &predecessors)
         };
+        let mut reads = BTreeMap::new();
+        let mut field_reads = BTreeMap::<(String, String), Val>::new();
         for pc in reachable {
             let step = &region.steps[pc];
+            // 仅沿唯一顺序前驱复用成功读取的字；不保存地址。写入、调用、让出、
+            // 回边、多入口和未证明纯的操作一律结束证明。重定义源槽也结束证明。
+            if pc == 0 || predecessors[pc] != [pc - 1] {
+                reads.clear();
+                field_reads.clear();
+            }
+            match &step.op {
+                Op::Read(dst, _)
+                | Op::Int(dst, _)
+                | Op::Copy(dst, _)
+                | Op::Convert(dst, _)
+                | Op::Add(dst, ..)
+                | Op::Add64(dst, ..)
+                | Op::Numeric(dst, ..)
+                | Op::Arithmetic32(dst, ..)
+                | Op::Less(dst, ..) => {
+                    reads.remove(dst);
+                    field_reads.retain(|(base, _), _| base != dst);
+                }
+                Op::Field(dst, ..) if folded.contains(&pc) => {
+                    reads.remove(dst);
+                    field_reads.retain(|(base, _), _| base != dst);
+                }
+                Op::Mark => (),
+                _ => {
+                    reads.clear();
+                    field_reads.clear();
+                }
+            }
             body.fun.enter(blocks[&pc]);
             let fault = |body: &mut Body<'_>, faults: &mut Vec<Site>, ordinal| {
                 let cell = body.fun.output(2, WORD);
-                body.fun.fault_site(vec![(cell, word(faults.len()))]);
+                body.fun.fault_site(vec![(
+                    cell,
+                    word(faults.len() + table.map_or(0, |(_, base)| base)),
+                )]);
                 faults.push(Site {
                     node: step.site.node.clone(),
                     ordinal: step.site.ordinal + ordinal,
@@ -580,13 +682,25 @@ fn lower_with_prefix(
             fault(&mut body, &mut faults, 0);
             let next = successors(&step.op, pc, &sites);
             if folded.contains(&pc) {
-                let Op::Field(dst, src, _) = &step.op else {
+                let Op::Field(dst, src, field) = &step.op else {
                     unreachable!()
                 };
                 let input = body.get(src);
                 let out = body.slots[dst].clone();
                 let kind = if private_fields.contains(dst) { 1 } else { 2 };
-                body.bridge(pc as i128, &input, &word(kind), Some(&out));
+                if direct && kind == 2 {
+                    let key = (src.clone(), field.clone());
+                    if let Some(word) = field_reads.get(&key) {
+                        body.put(dst, word);
+                    } else {
+                        body.hot(HOT_FIELD, &input, &word(ids[field] as usize), Some(&out));
+                        if dst != src {
+                            field_reads.insert(key, body.get(dst));
+                        }
+                    }
+                } else {
+                    body.bridge(pc as i128, &input, &word(kind), Some(&out));
+                }
                 body.fun.jump(blocks[&next[0]]);
                 continue;
             }
@@ -599,7 +713,10 @@ fn lower_with_prefix(
                 body.fun.jump(blocks[&next[0]]);
                 continue;
             }
-            if let Some((base, offset)) = adjacent_projection(program, region, &predecessors, pc) {
+            if table.is_none()
+                && let Some((base, offset)) =
+                    adjacent_projection(program, region, &predecessors, pc)
+            {
                 let handle = body.get(base);
                 let (op, offset) = match offset {
                     Offset::Field(index) => (WORDS, word(index)),
@@ -642,6 +759,39 @@ fn lower_with_prefix(
                 Write(dst, src) if private.contains(dst) => {
                     let value = body.get(src);
                     body.put(dst, &value);
+                }
+                Read(dst, src)
+                    if direct
+                        && scalar(&program.config.layouts[layout_id(slot_type(region, dst))]) =>
+                {
+                    if let Some(value) = reads.get(src).cloned() {
+                        body.put(dst, &value);
+                    } else {
+                        let place = body.get(src);
+                        let out = body.slots[dst].clone();
+                        body.hot(HOT_LOAD, &place, &word(0), Some(&out));
+                        if src != dst {
+                            reads.insert(src.clone(), body.get(dst));
+                        }
+                    }
+                }
+                Write(dst, src)
+                    if direct
+                        && scalar(&program.config.layouts[layout_id(slot_type(region, src))]) =>
+                {
+                    let place = body.get(dst);
+                    let value = body.get(src);
+                    body.hot(HOT_STORE, &place, &value, None);
+                }
+                EntityComponent(dst, src, component, _) if direct => {
+                    let born = body.get(src);
+                    let out = body.slots[dst].clone();
+                    body.hot(
+                        HOT_COMPONENT,
+                        &born,
+                        &word(ids[component] as usize),
+                        Some(&out),
+                    );
                 }
                 Yield => {
                     body.suspend(pc);
@@ -692,6 +842,10 @@ fn lower_with_prefix(
                     }
                 }
                 Jump(_) | Mark => {}
+                Int(dst, _) if table.is_some() => {
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &word(0), &word(0), Some(&out));
+                }
                 Int(dst, value) => body.put(dst, &int(64, i128::from(*value as u32))),
                 Copy(dst, src) => {
                     let value = body.get(src);
@@ -891,26 +1045,39 @@ fn lower_with_prefix(
                         let cell = body.fun.offset(&window, &word(index));
                         body.fun.store(&cell, val);
                     }
-                    let result = body.slots[dst].address();
+                    let result = body.slots[dst].address().clone();
                     let activation = if matches!(step.op, Next(..)) {
                         body.activation.clone()
                     } else {
                         ir::null()
                     };
-                    let status = body.fun.call(
-                        &format!("{prefix}{}", symbols[target]),
-                        &abi(),
-                        &[
-                            &body.fun.arg(0),
-                            &body.fun.arg(1),
-                            &body.fun.arg(2),
-                            &body.fun.arg(3),
-                            result,
-                            &window,
-                            &activation,
-                            &body.metered.clone().unwrap_or_else(|| word(0)),
-                        ],
-                    );
+                    let metered = body.metered.clone().unwrap_or_else(|| word(0));
+                    let args = [
+                        &body.fun.arg(0),
+                        &body.fun.arg(1),
+                        &body.fun.arg(2),
+                        &body.fun.arg(3),
+                        &result,
+                        &window,
+                        &activation,
+                        &metered,
+                    ];
+                    let status = if table.is_some() {
+                        let packet = body.fun.words(4);
+                        for (index, pointer) in [args[1], args[2], &window, &activation]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let cell = body.fun.offset(&packet, &word(index));
+                            let address = body.fun.cast("ptrtoint", pointer, WORD);
+                            body.fun.store(&cell, &address);
+                        }
+                        let out = body.slots[dst].clone();
+                        body.bridge_status(TABLE_CALL, &word(pc), &metered, Some(&out), &packet)
+                    } else {
+                        body.fun
+                            .call(&format!("{prefix}{}", symbols[target]), &abi(), &args)
+                    };
                     if async_call {
                         let asleep = body.fun.cmp("eq", &status, &int(32, 10));
                         let save = body.fun.block();
@@ -923,6 +1090,7 @@ fn lower_with_prefix(
                     body.propagate(status, None);
                     pending.push(target.clone());
                 }
+                Resource(dst, name) if direct => body.put(dst, &word(resource_handles[name])),
                 Resource(dst, _)
                 | Component(dst, ..)
                 | Spawn(dst)
@@ -1390,6 +1558,16 @@ impl Body<'_> {
     fn bridge_args(&mut self, pc: i128, left: &Val, right: &Val, out: Option<&Cell>, extra: &Val) {
         let site = self.current_site()[0].clone();
         let status = self.bridge_status(pc, left, right, out, extra);
+        self.propagate(status, Some(site));
+    }
+    fn hot(&mut self, kind: usize, left: &Val, right: &Val, out: Option<&Cell>) {
+        let site = self.current_site()[0].clone();
+        let out = out.map_or(&self.scratch, Cell::address);
+        let status = self.fun.call(
+            "n6_hot",
+            &hot_abi(),
+            &[&self.fun.arg(0), &word(kind), left, right, out],
+        );
         self.propagate(status, Some(site));
     }
     fn bridge_status(
