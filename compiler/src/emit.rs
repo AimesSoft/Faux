@@ -36,6 +36,7 @@ fn mode(mode: ast::Mode) -> Mode {
 }
 
 struct Context<'a> {
+    instance_check: bool,
     keys: std::cell::RefCell<HashMap<(usize, ast::NodeId, bool), String>>,
     names: std::cell::RefCell<HashMap<LocalId, String>>,
     program: &'a Program,
@@ -45,6 +46,16 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    fn initializers<'a>(&self, file: usize, expressions: impl Iterator<Item = &'a Expr>) -> Result<Option<Body>, String> {
+        let mut tree = self.tree(file, unit());
+        let mut root = None;
+        for expression in expressions {
+            let index = tree.expr(expression, false)?;
+            root.get_or_insert_with(|| tree.nodes[index].key.clone());
+        }
+        Ok(root.map(|root| Body { root, nodes: tree.nodes }))
+    }
+
     fn tree(&self, file: usize, result: Ty) -> Tree<'_> {
         Tree {
             ctx: self,
@@ -84,7 +95,7 @@ pub(crate) fn core_type(res: &Resolution, ty: &Type) -> Ty {
             Type::Wrap(inner) => unary("Wrap", inner),
             Type::Sat(inner) => unary("Sat", inner),
             Type::FixedArray(inner, size) => app(unary("fixedArray", inner), core_type(res, size)),
-            Type::Length(size) => Ty::Const { ty: Box::new(prim(if *size <= i32::MAX as u64 { "i32" } else { "u64" })), v: json!(size) },
+            Type::Length(size) => Ty::array_length(*size),
             Type::NumericConst(ty, v) => Ty::Const { ty: Box::new(core_type(res, ty)), v: v.clone() },
             Type::Tuple(items) => items.iter().fold(prim("tuple"), |head, item| app(head, core_type(res, item))),
             Type::Map(key, val) | Type::OrderedMap(key, val) => app(
@@ -119,6 +130,24 @@ pub(crate) fn core_implementation(res: &Resolution, implementation: &crate::type
     }
 }
 
+pub(crate) fn core_generics(res: &Resolution, names: &[String], constants: &HashMap<String, Type>, bounds: &[(String, SymId)]) -> Vec<Generic> {
+    names.iter().map(|name| match constants.get(name) {
+        Some(ty) => Generic::Declared { name: name.clone(), kind: GenericKind::Const { ty: core_type(res, ty) } },
+        None => {
+            let bounds: Vec<_> = bounds.iter().filter(|(param, _)| param == name).map(|(_, iface)| {
+                let symbol = &res.symbols[iface.0];
+                Id { pkg: symbol.module.clone(), name: symbol.name.clone() }
+            }).collect();
+            if bounds.is_empty() { Generic::Plain(name.clone()) }
+            else { Generic::Declared { name: name.clone(), kind: GenericKind::Type { bounds } } }
+        }
+    }).collect()
+}
+
+pub(crate) fn core_rule(res: &Resolution, implementation: &crate::types::Implementation) -> crate::instances::Rule {
+    (core_generics(res, &implementation.generics, &implementation.const_generics, &implementation.bounds), core_implementation(res, implementation))
+}
+
 impl Context<'_> {
     fn literal(&self, file: usize, expr: &Expr) -> Result<Value, String> {
         use crate::code::Value as Literal;
@@ -129,19 +158,7 @@ impl Context<'_> {
                     .map(Value::Number)
                     .ok_or("非有限浮点数没有 JSON 表示".into());
             }
-            Some(Literal::Fix(raw)) => {
-                let digits = num_bigint::BigInt::from(raw.unsigned_abs()) * num_bigint::BigInt::from(5u8).pow(32);
-                let text = format!("{digits:0>33}");
-                let (whole, fraction) = text.split_at(text.len() - 32);
-                let fraction = fraction.trim_end_matches('0');
-                return format!(
-                    "{}{whole}{}{fraction}",
-                    if *raw < 0 { "-" } else { "" },
-                    if fraction.is_empty() { "" } else { "." }
-                )
-                .parse()
-                .map_err(|_| "定点数编码失败".into());
-            }
+            Some(Literal::Fix(raw)) => return Ok(crate::number::fixed_json(*raw)),
             _ => {}
         }
         match &expr.kind {
@@ -245,7 +262,9 @@ impl Context<'_> {
             }
             DeclKind::Impl { .. } => {
                 decl.kind = Kind::Impl;
-                decl.implementation = Some(core_implementation(self.res, &self.sigs.implementations[&sym]));
+                let implementation = &self.sigs.implementations[&sym];
+                decl.generics = core_generics(self.res, &implementation.generics, &implementation.const_generics, &implementation.bounds);
+                decl.implementation = Some(core_implementation(self.res, implementation));
             }
             DeclKind::Record { flavor, fields, .. } => {
                 decl.kind = match flavor {
@@ -255,6 +274,10 @@ impl Context<'_> {
                     _ => Kind::Record,
                 };
                 decl.api.result = Ty::Named { id };
+                if self.instance_check {
+                    decl.body = self.initializers(file, fields.iter().filter_map(|field| field.default.as_ref()))?;
+                    return Ok(decl);
+                }
                 let mut values = serde_json::Map::new();
                 for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
                     let initial = field.default.as_ref().map(|expr| self.literal(file, expr)).transpose()?;
@@ -308,9 +331,11 @@ impl Context<'_> {
             DeclKind::Const { value, .. } => {
                 decl.kind = Kind::Constant;
                 decl.api.result = self.ty(&self.sigs.consts[&sym]);
-                decl.initial = Some(Initial {
-                    value: self.literal(file, value)?,
-                });
+                if self.instance_check {
+                    decl.body = self.initializers(file, std::iter::once(value))?;
+                } else {
+                    decl.initial = Some(Initial { value: self.literal(file, value)? });
+                }
             }
             DeclKind::Generate { body, .. } => {
                 decl.kind = Kind::Generator;
@@ -329,14 +354,7 @@ impl Context<'_> {
                     ast::RoutineKind::System => Kind::System,
                 };
                 let signature = &self.sigs.routines[&sym];
-                decl.generics = signature.generics.iter().map(|name| match signature.const_generics.get(name) {
-                    Some(ty) => Generic::Declared { name: name.clone(), kind: GenericKind::Const { ty: self.ty(ty) } },
-                    None => {
-                        let bounds: Vec<_> = signature.bounds.iter().filter(|(param, _)| param == name).map(|(_, iface)| self.id(*iface)).collect();
-                        if bounds.is_empty() { Generic::Plain(name.clone()) }
-                        else { Generic::Declared { name: name.clone(), kind: GenericKind::Type { bounds } } }
-                    }
-                }).collect();
+                decl.generics = core_generics(self.res, &signature.generics, &signature.const_generics, &signature.bounds);
                 decl.api.result = self.ty(&signature.result);
                 decl.nosuspend = routine.claims.iter().any(|claim| matches!(claim, ast::Claim::NoSuspend));
                 let mut tree = Tree {
@@ -823,6 +841,9 @@ impl Tree<'_> {
                 ty.unwrap(),
                 pos,
                 &[],
+            ),
+            Name(name) if target == Some(&Target::ConstGeneric) => self.val(
+                Op::ConstParam { name: name.clone() }, ty.unwrap(), pos, &[],
             ),
             None => self.val(
                 Op::Construct {
@@ -1724,11 +1745,26 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
         .filter_map(|(index, source)| source.is_mod.then_some(index))
         .collect::<Vec<_>>();
     crate::lower::lower(&program, &res, &sigs, &checked, &mods).map_err(|errors| crate::report(&program, &errors).join("\n"))?;
+    let artifacts = artifacts(&program, &res, &sigs, &checked, false)?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("不能创建制品目录：{err}"))?;
+    for artifact in artifacts {
+        let text = encode(&artifact)?;
+        if decode(&text)? != artifact {
+            return Err(format!("{} 的制品往返不一致", artifact.pkg));
+        }
+        let path = dir.join(format!("{}.json", artifact.pkg));
+        std::fs::write(&path, text).map_err(|err| format!("不能写入 {}：{err}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, checked: &Checked, instance_check: bool) -> Result<Vec<Artifact>, String> {
     let ctx = Context {
-        program: &program,
-        res: &res,
-        sigs: &sigs,
-        checked: &checked,
+        instance_check,
+        program,
+        res,
+        sigs,
+        checked,
         keys: Default::default(),
         names: Default::default(),
     };
@@ -1798,9 +1834,8 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                 let mut members = vec![];
                 for field in fields {
                     let ty = &sigs.fields[&sym].iter().find(|member| member.name == field.name).unwrap().ty;
-                    let initial = field
-                        .default
-                        .as_ref()
+                    let initial = (!instance_check).then_some(field)
+                        .and_then(|field| field.default.as_ref())
                         .map(|expr| ctx.literal(file, expr))
                         .transpose()?
                         .map(|value| Initial { value });
@@ -1812,6 +1847,9 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                         fallback_tree: None,
                         api: None,
                     });
+                }
+                if instance_check && let Some(body) = ctx.initializers(file, fields.iter().filter_map(|field| field.default.as_ref()))? {
+                    artifact.decls.push(instance_root(&artifact.pkg, format!("$extend-init.{index}"), body));
                 }
                 for variant in variants {
                     let item = sigs.variants[&sym].iter().find(|member| member.name == variant.name).unwrap();
@@ -1860,6 +1898,10 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                     match when.kind {
                         ExprKind::Bool(false) => continue,
                         ExprKind::Bool(true) => {}
+                        _ if instance_check => {
+                            let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
+                            artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
+                        }
                         _ => return Err(format!("{path}:{}: 格式 1 没有补丁启用条件", source.pos.line)),
                     }
                 }
@@ -1956,6 +1998,11 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
                                 tree.result = unit();
                                 (Advice::After, body)
                             }
+                            ast::Advice::After { result: Some(binder), body } if instance_check => {
+                                tree.locals.insert(res.binders[&(file, binder.id)], "$result".into());
+                                tree.result = unit();
+                                (Advice::After, body)
+                            }
                             _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
                         };
                         crate::walk::block(block, &mut |_| {}, &mut |expr| {
@@ -2043,6 +2090,7 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
             }
         }
     }
+    if instance_check { return Ok(artifacts); }
     let shapes = artifacts
         .iter()
         .flat_map(|artifact| artifact.decls.iter())
@@ -2055,14 +2103,14 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
     for (artifact, imports) in artifacts.iter_mut().zip(imported) {
         artifact.imports.extend(imports);
     }
-    std::fs::create_dir_all(dir).map_err(|err| format!("不能创建制品目录：{err}"))?;
-    for artifact in artifacts {
-        let text = encode(&artifact)?;
-        if decode(&text)? != artifact {
-            return Err(format!("{} 的制品往返不一致", artifact.pkg));
-        }
-        let path = dir.join(format!("{}.json", artifact.pkg));
-        std::fs::write(&path, text).map_err(|err| format!("不能写入 {}：{err}", path.display()))?;
+    Ok(artifacts)
+}
+
+fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
+    Decl {
+        id: Id { pkg: pkg.into(), name }, kind: Kind::Entry, api: interface(unit()),
+        default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
+        initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
+        stage: None, after: vec![], nosuspend: false,
     }
-    Ok(())
 }

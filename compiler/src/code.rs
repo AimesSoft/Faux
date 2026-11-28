@@ -32,6 +32,7 @@ pub enum Over {
 #[derive(Clone, Debug)]
 pub enum Instr {
     Const(Slot, Value),
+    ConstParam(Slot, crate::core::Ty),
     /// 取槽里的值；槽里放的是位置就读那个位置。
     Copy(Slot, Slot),
     /// 原样搬过去，位置仍是位置。
@@ -85,7 +86,7 @@ pub enum Instr {
     JumpIf(Slot, usize),
     JumpUnless(Slot, usize),
     Call { func: usize, args: Vec<Slot>, types: Vec<(String, crate::core::Ty)>, dst: Slot },
-    CallMethod { receiver: crate::core::Ty, choices: Vec<(crate::core::Ty, usize)>, args: Vec<Slot>, dst: Slot },
+    CallMethod { receiver: crate::core::Ty, iface: crate::core::Id, method: String, args: Vec<Slot>, dst: Slot },
     /// 外部函数。`unit` 表示声明里没有返回值：外壳没有实现它时，这次调用记成一条给外壳的请求。
     Extern { name: String, args: Vec<Slot>, dst: Slot, result: Option<Num>, unit: bool },
     Ret(Slot),
@@ -170,7 +171,8 @@ pub struct RecordInfo {
 #[derive(Default)]
 pub struct Program {
     pub funcs: Vec<Func>,
-    pub implementations: Vec<crate::core::Implementation>,
+    pub implementations: Vec<crate::instances::Rule>,
+    pub methods: HashMap<(String, String), usize>,
     pub by_sym: HashMap<SymId, usize>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
@@ -201,9 +203,10 @@ impl Program {
             Ty::App { head, arg } => Ty::App { head: Box::new(self.project(*head)), arg: Box::new(self.project(*arg)) },
             Ty::Assoc { of, iface, name } => {
                 let owner = self.project(*of);
-                let implementation = self.implementations.iter().find(|implementation| implementation.iface == iface && implementation.for_type == owner)
+                let (rule, bindings) = self.implementations.iter().filter(|rule| rule.1.iface == iface)
+                    .find_map(|rule| Some((rule, crate::instances::matches(rule, &owner, &[], &self.implementations)?)))
                     .expect("关联类型的实现已经检查");
-                implementation.assoc[&name].clone()
+                self.project(crate::instances::instantiate(&rule.1.assoc[&name], &bindings))
             }
             other => other,
         }

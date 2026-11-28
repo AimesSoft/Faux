@@ -11,6 +11,28 @@ pub fn literal_text(expr: &crate::ast::Expr) -> Option<String> {
     }
 }
 
+pub(crate) fn fixed_json(raw: i64) -> serde_json::Value {
+    let digits = BigInt::from(raw.unsigned_abs()) * BigInt::from(5u8).pow(32);
+    let text = format!("{digits:0>33}");
+    let (whole, fraction) = text.split_at(text.len() - 32);
+    let fraction = fraction.trim_end_matches('0');
+    format!("{}{whole}{}{fraction}", if raw < 0 { "-" } else { "" }, if fraction.is_empty() { "" } else { "." })
+        .parse().unwrap()
+}
+
+pub(crate) fn const_value(actual: &crate::core::Ty) -> crate::code::Value {
+    use crate::code::{Float, Value};
+    use crate::core::Ty;
+    let Ty::Const { ty, v } = actual else { unreachable!() };
+    let Ty::Prim { name } = &**ty else { unreachable!() };
+    match name.as_str() {
+        "fix" => Value::Fix(fixed(&v.to_string()).unwrap()),
+        "f32" => Value::Float(Float(f32::from_bits(v["bits"].as_u64().unwrap() as u32) as f64)),
+        "f64" => Value::Float(Float(f64::from_bits(v["bits"].as_u64().unwrap()))),
+        _ => Value::Int(v.to_string().parse().unwrap()),
+    }
+}
+
 pub fn num(ty: &Ty) -> Option<Num> {
     let int = |ty: &Ty, over| match ty {
         Ty::Int { bits, signed } => Some(Num::Int { bits: *bits, signed: *signed, over }),

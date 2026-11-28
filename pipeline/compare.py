@@ -38,6 +38,7 @@ def faults(snapshot):
 def uses_new_core(value):
     if isinstance(value, dict):
         return (value.get('kind') in ('interface', 'impl')
+                or 'constParam' in value
                 or isinstance(value.get('const'), dict) and 'ty' in value['const'] and 'v' in value['const']
                 or any(isinstance(param, dict) for param in value.get('generics', []))
                 or any(map(uses_new_core, value.values())))
@@ -50,9 +51,17 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     local = [sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
     full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', *local]
     expectation = json.loads((case / 'expect.txt').read_text())
-    duplicate_impl = expectation.get('reject', [None, None, None])[-1] == 'duplicate-impl'
+    rule = expectation.get('reject', [None, None, None])[-1]
     checked = run_command([compiler, *full])
-    if checked.returncode and not duplicate_impl:
+    recursion_rules = ('polymorphic-recursion', 'polymorphic-projection', 'polymorphic-dispatch')
+    load_rule = {'duplicate-impl': '实现冲突', 'polymorphic-recursion': '多态递归的类型实参不同构',
+                 'polymorphic-projection': '无法证明实例有限：环上有关联类型投影',
+                 'polymorphic-dispatch': '无法证明实例有限：环上派发目标不定',
+                 'interface-bound': '不满足接口约束'}.get(rule)
+    load_reject = load_rule and any('装载失败：' in line and load_rule in line for line in checked.stderr.splitlines())
+    if (rule == 'duplicate-impl' or rule in recursion_rules) and not load_reject:
+        return '不一致', '预期装载拒绝，实际没有报告对应装载错误：' + checked.stderr.strip()
+    if checked.returncode and not load_reject:
         return '前端拒绝', checked.stderr.strip().splitlines()[0]
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--frames', type=int, default=60)
@@ -63,10 +72,15 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     args = [*(token for item in options.input for token in ('--input', item)), *(['--call', options.call] if options.call else [])]
     run = lambda frames: run_command([compiler, 'run', *full, '--frames', str(frames), '--dump', *args])
     reference = run(options.frames)
-    files = local if duplicate_impl or not run_command([compiler, *local]).returncode else full
+    files = local
     emitted = run_command([compiler, 'emit', *files, '-o', tmp])
     if emitted.returncode:
+        files = full
+        emitted = run_command([compiler, 'emit', *files, '-o', tmp])
+    if emitted.returncode:
         return '未支持', '发射：' + emitted.stderr.strip()
+    if engine == 'Lean' and rule in recursion_rules:
+        return 'Lean 未支持', '未接入实例化环检查'
     if engine == 'Lean' and any(uses_new_core(json.loads(path.read_text())) for path in tmp.glob('*.json')):
         return 'Lean 未支持', '接口、约束或类型层面的常量需要新版核心形'
     controls = case / 'control.json'
@@ -92,10 +106,10 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     command = ([pipeline, tmp, script, *control_args, *hosts, modules[0], '--mods', *modules[1:]] if engine == '管线'
                else [lean, script, *(tmp / (mod + '.json') for mod in [modules[0], *hosts, *modules[1:]])])
     actual = run_command(command)
-    if duplicate_impl:
-        if reference.returncode > 0 and actual.returncode > 0 and all('实现冲突' in result.stderr for result in (reference, actual)):
+    if load_reject:
+        if reference.returncode > 0 and actual.returncode > 0 and all('装载失败：' in result.stderr and load_rule in result.stderr for result in (reference, actual)):
             return '装载拒绝一致', actual.stderr.strip()
-        return '不一致', f'实现冲突装载：参考={reference.returncode}，{engine}={actual.returncode}'
+        return '不一致', f'{load_rule}：参考={reference.stderr.strip()}；{engine}={actual.stderr.strip()}'
     if reference.returncode:
         return '未支持', '装载故障无逐帧快照：' + reference.stderr.strip()
     if actual.returncode:

@@ -12,11 +12,20 @@ pub trait IdentityLedger {
 }
 pub struct Linked {
     pub decls: Names<Decl>,
+    pub(crate) rules: Vec<faux::instances::Rule>,
     pub order: Vec<String>,
     pub patches: Vec<Patch>,
     pub changes: Vec<Change>,
     pub mods: Vec<String>,
     pub domains: Names<Domain>,
+}
+pub(crate) fn has_variables(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var { .. } => true,
+        Ty::App { head, arg } => has_variables(head) || has_variables(arg),
+        Ty::Assoc { of, .. } => has_variables(of),
+        _ => false,
+    }
 }
 impl Linked {
     pub(crate) fn project(&self, ty: &mut Ty) -> Check<()> {
@@ -25,12 +34,12 @@ impl Linked {
             Ty::Args { slots } => for slot in slots { self.project(&mut slot.ty)?; },
             Ty::Assoc { of, iface, name } => {
                 self.project(of)?;
-                if matches!(&**of, Ty::Var { .. }) { return Ok(()); }
-                let item = self.decls.values().filter_map(|decl| decl.implementation.as_ref())
-                    .find(|implementation| &implementation.iface == iface && &implementation.for_type == &**of)
-                    .and_then(|implementation| implementation.assoc.get(name))
+                if has_variables(of) { return Ok(()); }
+                let (rule, bindings) = self.implementation(iface, of)?;
+                let item = rule.1.assoc.get(name)
                     .ok_or_else(|| format!("接口 `{}` 缺少关联类型 `{name}` 的实现", key(iface)))?;
-                *ty = item.clone();
+                *ty = faux::instances::instantiate(item, &bindings);
+                self.project(ty)?;
             }
             _ => (),
         }
@@ -47,17 +56,25 @@ impl Linked {
         Ok(api)
     }
 
-    pub(crate) fn target(&self, target: &PlanTarget) -> Check<&Decl> {
-        let id = match target {
-            PlanTarget::Decl(id) => id,
+    fn implementation(&self, iface: &Id, ty: &Ty) -> Check<(&faux::instances::Rule, faux::instances::Bindings)> {
+        let mut matches = self.rules.iter().filter(|rule| &rule.1.iface == iface)
+            .filter_map(|rule| Some((rule, faux::instances::matches(rule, ty, &[], &self.rules)?)));
+        let selected = matches.next().ok_or_else(|| format!("接口 `{}` 缺少目标类型的实现", key(iface)))?;
+        if matches.next().is_some() { return Err(format!("接口 `{}` 的目标类型实现不唯一", key(iface))); }
+        Ok(selected)
+    }
+
+    pub(crate) fn call_target(&self, plan: &Plan) -> Check<(&Decl, Vec<Ty>)> {
+        let (id, types) = match &plan.target {
+            PlanTarget::Decl(id) => (id, plan.types.clone()),
             PlanTarget::Method { method } => {
-                let implementation = self.decls.values().filter_map(|decl| decl.implementation.as_ref())
-                    .find(|implementation| implementation.iface == method.iface && implementation.for_type == method.self_type)
-                    .ok_or_else(|| format!("接口 `{}` 缺少目标类型的实现", key(&method.iface)))?;
-                implementation.methods.get(&method.name).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?
+                let (rule, bindings) = self.implementation(&method.iface, &method.self_type)?;
+                let id = rule.1.methods.get(&method.name).ok_or_else(|| format!("接口 `{}` 没有方法 `{}`", key(&method.iface), method.name))?;
+                (id, rule.0.iter().map(|param| bindings[param.name()].clone()).collect())
             }
         };
-        self.decls.get(&key(id)).ok_or_else(|| format!("被调声明不存在：{}", key(id)))
+        let decl = self.decls.get(&key(id)).ok_or_else(|| format!("被调声明不存在：{}", key(id)))?;
+        Ok((decl, types))
     }
 }
 pub fn topo(items: &[(String, Vec<String>)], prior: &BTreeSet<String>) -> Check<Vec<String>> {
@@ -144,25 +161,24 @@ pub fn link_modules(
             patch_order.push((id, patch.after.iter().map(key).collect()));
         }
     }
-    let mut implementations = vec![];
+    let mut rules = vec![];
     for decl in decls.values() {
         let Some(implementation) = &decl.implementation else { continue; };
         let interface_id = key(&implementation.iface);
         let interface = decls.get(&interface_id).filter(|decl| decl.kind == Kind::Interface)
             .ok_or_else(|| format!("{}：找不到接口 `{interface_id}`", decl.id.pkg))?;
-        if let Some((_, _, pkg)) = implementations.iter().find(|(iface, ty, _)| iface == &&implementation.iface && ty == &&implementation.for_type) {
-            return Err(format!("接口 `{interface_id}` 的实现冲突：`{pkg}` 和 `{}`", decl.id.pkg));
-        }
-        implementations.push((&implementation.iface, &implementation.for_type, &decl.id.pkg));
+        let rule = (decl.generics.clone(), implementation.clone());
+        faux::instances::validate(&rule).map_err(|error| format!("{}：{error}", decl.id.pkg))?;
+        rules.push(rule);
         let assoc = interface.assoc.as_ref().unwrap();
-        if !decl.generics.is_empty() || assoc.len() != implementation.assoc.len()
+        if assoc.len() != implementation.assoc.len()
             || !assoc.iter().all(|name| implementation.assoc.contains_key(name)) || interface.members.len() != implementation.methods.len()
         {
             return Err(format!("{}：接口 `{interface_id}` 的实现绑定不符", decl.id.pkg));
         }
         for member in &interface.members {
             let target = implementation.methods.get(&member.name).and_then(|id| decls.get(&key(id)))
-                .filter(|target| target.kind == Kind::Function && target.generics.is_empty());
+                .filter(|target| target.kind == Kind::Function && target.generics == decl.generics);
             if !target.is_some_and(|target| implementation.matches(member.api.as_ref().unwrap(), &target.api)) {
                 return Err(format!("{}：接口 `{interface_id}` 的实现方法 `{}` 签名不符", decl.id.pkg, member.name));
             }
@@ -320,12 +336,14 @@ pub fn link_modules(
     }
     let mut linked = Linked {
         decls,
+        rules,
         order,
         patches,
         mods,
         domains,
         changes,
     };
+    faux::validate_instances(&artifacts)?;
     crate::composition::check(&linked, &artifacts)?;
     linked.verify_effects(&artifacts)?;
     crate::stage::compose_constants(&mut linked)?;
@@ -417,12 +435,15 @@ impl Linked {
                     }
                     match &node.op {
                         Op::Apply { plan } | Op::Arguments { plan } => {
-                            if let PlanTarget::Method { method } = &plan.target && matches!(method.self_type, Ty::Var { .. }) {
+                            if let PlanTarget::Method { method } = &plan.target {
                                 edges.extend(self.decls.values().filter_map(|decl| decl.implementation.as_ref())
                                     .filter(|implementation| implementation.iface == method.iface)
+                                    .filter(|implementation| has_variables(&method.self_type) || self.rules.iter().any(|rule| {
+                                        &rule.1 == *implementation && faux::instances::matches(rule, &method.self_type, &[], &self.rules).is_some()
+                                    }))
                                     .filter_map(|implementation| implementation.methods.get(&method.name)).map(key));
                             } else {
-                                edges.push(key(&self.target(&plan.target)?.id));
+                                edges.push(key(&self.call_target(plan)?.0.id));
                             }
                         }
                         Op::MatchOn { .. } => {

@@ -83,12 +83,16 @@ pub struct Signatures {
     pub routines: HashMap<SymId, Signature>,
     pub interfaces: HashMap<SymId, Vec<(Name, Signature)>>,
     pub implementations: HashMap<SymId, Implementation>,
+    pub instance_rules: Vec<(SymId, crate::instances::Rule)>,
     pub consts: HashMap<SymId, Ty>,
     /// 注册表里每一项的类型。
     pub registries: HashMap<SymId, Ty>,
 }
 
 pub struct Implementation {
+    pub generics: Vec<Name>,
+    pub const_generics: HashMap<Name, Ty>,
+    pub bounds: Vec<(Name, SymId)>,
     pub iface: SymId,
     pub for_type: Ty,
     pub assoc: Vec<(Name, Ty)>,
@@ -111,6 +115,12 @@ pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Ve
         }
     }
     c.check_implementations();
+    if c.diagnostics.is_empty() {
+        c.out.instance_rules = resolution.symbols.iter().enumerate().filter_map(|(index, _)| {
+            let id = SymId(index);
+            Some((id, crate::emit::core_rule(resolution, c.out.implementations.get(&id)?)))
+        }).collect();
+    }
     (c.out, c.diagnostics)
 }
 
@@ -145,6 +155,9 @@ impl Collector<'_> {
                 errors.push(format!("接口 `{}` 的实现方法表不符", iface.name));
             }
             if self.diagnostics.is_empty() && errors.is_empty() {
+                if let Err(error) = crate::instances::validate(&crate::emit::core_rule(self.resolution, implementation)) {
+                    errors.push(error);
+                }
                 let wire = crate::emit::core_implementation(self.resolution, implementation);
                 for (name, expected) in methods {
                     let target = implementation.methods.iter().find(|(item, _)| item == name).unwrap().1;
@@ -212,11 +225,20 @@ impl Collector<'_> {
                 }).collect();
                 self.out.interfaces.insert(id, methods);
             }
-            DeclKind::Impl { for_type, assoc, .. } => {
+            DeclKind::Impl { generics, for_type, assoc, .. } => {
                 let (iface, methods) = self.resolution.impls[&id].clone();
                 let for_type = self.lower(file, for_type, pos);
                 let assoc = assoc.iter().map(|(name, ty)| (name.clone(), self.lower(file, ty, pos))).collect();
-                self.out.implementations.insert(id, Implementation { iface, for_type, assoc, methods });
+                let const_generics = generics.iter().filter_map(|(name, ty, _)| {
+                    let ty = self.lower(file, ty.as_ref()?, pos);
+                    if !matches!(ty, Ty::Int { .. } | Ty::Fix | Ty::F32 | Ty::F64 | Ty::Error) {
+                        self.error(file, pos, "常量形参必须使用普通整数、定点数或浮点数类型");
+                    }
+                    Some((name.clone(), ty))
+                }).collect();
+                let generics = generics.iter().map(|(name, _, _)| name.clone()).collect();
+                let bounds = self.resolution.bounds.get(&(file, pos)).cloned().unwrap_or_default();
+                self.out.implementations.insert(id, Implementation { generics, const_generics, bounds, iface, for_type, assoc, methods });
             }
             _ => {}
         }

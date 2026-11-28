@@ -1,0 +1,318 @@
+use crate::core::*;
+use crate::instances::{self, Bindings, Proof, Rule};
+use std::collections::{BTreeMap, HashSet};
+
+type Key = (String, String);
+
+enum InstanceEdge {
+    Direct(Vec<Ty>),
+    Method { rule: usize, receiver: Ty },
+}
+
+struct Frame<'a> {
+    decl: &'a Decl,
+    actuals: Vec<Ty>,
+    defaults: Vec<String>,
+    edge: Option<InstanceEdge>,
+}
+
+fn key(id: &Id) -> Key { (id.pkg.clone(), id.name.clone()) }
+fn name(id: &Id) -> String { format!("{}.{}", id.pkg, id.name) }
+
+struct Loader<'a> {
+    declarations: BTreeMap<Key, &'a Decl>,
+    patches: Vec<&'a Patch>,
+    rules: Vec<Rule>,
+    identities: Vec<&'a Id>,
+    seen: HashSet<(Key, String, Vec<String>)>,
+    calls: BTreeMap<Key, HashSet<Key>>,
+    reaches: BTreeMap<Key, HashSet<Key>>,
+    proofs: Vec<Proof>,
+    active: Vec<Frame<'a>>,
+}
+
+pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
+    let declarations: BTreeMap<_, _> = artifacts.iter().flat_map(|artifact| &artifact.decls)
+        .map(|decl| (key(&decl.id), decl)).collect();
+    let (identities, rules): (Vec<_>, Vec<_>) = declarations.values().filter_map(|decl| {
+        Some((&decl.id, (decl.generics.clone(), decl.implementation.clone()?)))
+    }).unzip();
+    let methods: HashSet<_> = rules.iter().flat_map(|rule| rule.1.methods.values().map(key)).collect();
+    let patches: Vec<_> = artifacts.iter().flat_map(|artifact| &artifact.patches).collect();
+    let calls = declarations.iter().map(|(id, decl)| {
+        let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes))
+            .chain(patches.iter().filter(|patch| patch.target.decl == decl.id)
+                .flat_map(|patch| patch.body.iter().flat_map(|body| &body.nodes)));
+        let mut targets = HashSet::new();
+        for node in nodes {
+            if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op {
+                match &plan.target {
+                    PlanTarget::Decl(id) => { targets.insert(key(id)); }
+                    PlanTarget::Method { method } => targets.extend(rules.iter().filter(|rule| rule.1.iface == method.iface)
+                        .filter_map(|rule| rule.1.methods.get(&method.name)).map(key)),
+                }
+            }
+        }
+        (id.clone(), targets)
+    }).collect();
+    let mut loader = Loader {
+        patches, calls, reaches: BTreeMap::new(),
+        declarations: declarations.clone(), rules, identities,
+        seen: HashSet::new(), proofs: vec![], active: vec![],
+    };
+    for (identity, decl) in declarations {
+        if decl.generics.is_empty() && decl.body.is_some() && !methods.contains(&identity) {
+            loader.visit(decl, vec![], vec![], None, None)?;
+        }
+    }
+    for tree in artifacts.iter().flat_map(|artifact| &artifact.extensions).flat_map(|extension| &extension.members)
+        .filter_map(|member| member.fallback_tree.as_ref()) {
+        loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
+    }
+    Ok(())
+}
+
+fn failure(site: Option<&Source>, message: String) -> String {
+    match site {
+        Some(site) => format!("{}:{}:{}: 装载失败：{message}", site.file, site.line, site.column),
+        None => format!("装载失败：{message}"),
+    }
+}
+
+fn substitute(ty: &Ty, bindings: &Bindings) -> Ty {
+    match ty {
+        Ty::Args { slots } => Ty::Args { slots: slots.iter().map(|slot| ArgSlot {
+            ty: substitute(&slot.ty, bindings), ..slot.clone()
+        }).collect() },
+        Ty::Var { name } => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        Ty::App { head, arg } => Ty::App { head: Box::new(substitute(head, bindings)), arg: Box::new(substitute(arg, bindings)) },
+        Ty::Assoc { of, iface, name } => Ty::Assoc { of: Box::new(substitute(of, bindings)), iface: iface.clone(), name: name.clone() },
+        _ => ty.clone(),
+    }
+}
+
+fn bounds(param: &Generic) -> &[Id] {
+    match param {
+        Generic::Declared { kind: GenericKind::Type { bounds }, .. } => bounds,
+        _ => &[],
+    }
+}
+
+impl<'a> Loader<'a> {
+    fn select(&mut self, iface: &Id, ty: &Ty, site: Option<&Source>) -> Result<(usize, Bindings), String> {
+        let candidates = self.rules.iter().enumerate().filter(|(_, rule)| &rule.1.iface == iface).collect::<Vec<_>>();
+        let matched = candidates.iter().filter_map(|&(index, rule)| {
+            Some((index, instances::matches(rule, ty, &[], &self.rules)?))
+        }).collect::<Vec<_>>();
+        let show = |indices: Vec<usize>| if indices.is_empty() { "无".into() } else {
+            indices.into_iter().map(|index| name(self.identities[index])).collect::<Vec<_>>().join("、")
+        };
+        let target = format!("接口 `{}`，具体类型 `{}`", name(iface), serde_json::to_string(ty).unwrap());
+        let [(index, bindings)] = matched.as_slice() else {
+            return Err(failure(site, if matched.is_empty() {
+                format!("不满足接口约束（缺少实现）：{target}；候选实现：{}", show(candidates.iter().map(|(index, _)| *index).collect()))
+            } else {
+                format!("实现冲突：{target}；匹配实现：{}", show(matched.iter().map(|(index, _)| *index).collect()))
+            }));
+        };
+        let goal = (iface.clone(), ty.clone());
+        if !self.proofs.contains(&goal) {
+            self.proofs.push(goal);
+            let params = self.rules[*index].0.clone();
+            for param in &params {
+                for bound in bounds(param) { self.select(bound, &bindings[param.name()], site)?; }
+            }
+            self.proofs.pop();
+        }
+        Ok((*index, bindings.clone()))
+    }
+
+    fn project(&mut self, ty: Ty, site: Option<&Source>, path: &mut Vec<Ty>) -> Result<Ty, String> {
+        Ok(match ty {
+            Ty::App { head, arg } => Ty::App { head: Box::new(self.project(*head, site, path)?), arg: Box::new(self.project(*arg, site, path)?) },
+            Ty::Args { mut slots } => {
+                for slot in &mut slots { slot.ty = self.project(slot.ty.clone(), site, path)?; }
+                Ty::Args { slots }
+            }
+            Ty::Assoc { of, iface, name } => {
+                let owner = self.project(*of, site, path)?;
+                let (index, bindings) = self.select(&iface, &owner, site)?;
+                let goal = Ty::Assoc { of: Box::new(owner), iface, name: name.clone() };
+                if path.contains(&goal) { return Err(failure(site, "关联类型投影成环".into())); }
+                path.push(goal);
+                let item = self.rules[index].1.assoc.get(&name)
+                    .ok_or_else(|| failure(site, format!("找不到关联类型 `{name}`")))?;
+                let result = self.project(substitute(item, &bindings), site, path)?;
+                path.pop();
+                result
+            }
+            _ => ty,
+        })
+    }
+
+    fn visit(&mut self, decl: &'a Decl, actuals: Vec<Ty>, defaults: Vec<String>, edge: Option<InstanceEdge>, site: Option<&Source>) -> Result<(), String> {
+        let mut repeats = false;
+        if let Some(edge) = &edge {
+            for (start, ancestor) in self.active.iter().enumerate().rev().filter(|(_, frame)| frame.decl.id == decl.id) {
+                check_cycle(&self.active[start..], edge, &self.rules)
+                    .map_err(|message| failure(site, format!("{message}：`{}`", name(&decl.id))))?;
+                repeats |= ancestor.actuals == actuals && ancestor.defaults == defaults;
+            }
+        }
+        if repeats { return Ok(()); }
+        let identity = key(&decl.id);
+        let reachable = self.reaches.entry(identity.clone()).or_insert_with(|| {
+            let mut seen = HashSet::new();
+            let mut pending = vec![&identity];
+            while let Some(next) = pending.pop() {
+                if seen.insert(next.clone()) && let Some(targets) = self.calls.get(next) {
+                    pending.extend(targets);
+                }
+            }
+            seen
+        });
+        if !self.active.iter().any(|frame| reachable.contains(&key(&frame.decl.id))) &&
+            !self.seen.insert((identity, serde_json::to_string(&actuals).unwrap(), defaults.clone())) { return Ok(()); }
+        let bindings: Bindings = decl.generics.iter().map(|param| param.name().to_owned()).zip(actuals).collect();
+        if decl.generics.len() != bindings.len() { return Err(failure(site, "泛型实参数量不符".into())); }
+        for param in &decl.generics {
+            for bound in bounds(param) { self.select(bound, &bindings[param.name()], site)?; }
+        }
+        for ty in std::iter::once(&decl.api.result).chain(decl.api.params.iter().map(|slot| &slot.ty)) {
+            self.project(substitute(ty, &bindings), site, &mut vec![])?;
+        }
+        let actuals = decl.generics.iter().map(|param| bindings[param.name()].clone()).collect();
+        self.active.push(Frame { decl, actuals, defaults: defaults.clone(), edge });
+        for root in defaults { self.default_tree(decl, &root, &bindings)?; }
+        if let Some(body) = &decl.body {
+            self.nodes(&body.nodes, &bindings, Some(&decl.id))?;
+        }
+        for patch in self.patches.clone().into_iter().filter(|patch| patch.target.decl == decl.id && patch.target.key == "$entry") {
+            if let Some(body) = &patch.body { self.nodes(&body.nodes, &bindings, None)?; }
+        }
+        self.active.pop();
+        Ok(())
+    }
+
+    fn nodes(&mut self, nodes: &[Node], bindings: &Bindings, owner: Option<&Id>) -> Result<(), String> {
+        for node in nodes {
+            let site = Some(&node.site);
+            self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
+            if let Op::Apply { plan } | Op::Start { plan } | Op::Schedule { plan } = &node.op {
+                let (id, actuals, edge) = match &plan.target {
+                    PlanTarget::Decl(id) => (id.clone(), plan.types.iter().map(|ty| {
+                        self.project(substitute(ty, bindings), site, &mut vec![])
+                    }).collect::<Result<Vec<_>, _>>()?, self.active.last().map(|_| InstanceEdge::Direct(plan.types.clone()))),
+                    PlanTarget::Method { method } => {
+                        let ty = self.project(substitute(&method.self_type, bindings), site, &mut vec![])?;
+                        let (index, bindings) = self.select(&method.iface, &ty, site)?;
+                        let rule = &self.rules[index];
+                        let id = rule.1.methods.get(&method.name)
+                            .ok_or_else(|| failure(site, format!("找不到接口方法 `{}`", method.name)))?;
+                        let edge = self.active.last().map(|_| InstanceEdge::Method { rule: index, receiver: method.self_type.clone() });
+                        (id.clone(), rule.0.iter().map(|param| bindings[param.name()].clone()).collect(), edge)
+                    }
+                };
+                if let Some(callee) = self.declarations.get(&key(&id)).copied() {
+                    let defaults = plan.slots.iter().filter(|(_, origin)| *origin == Origin::DefaultValue)
+                        .filter_map(|(key, _)| callee.api.params.iter().find(|slot| &slot.key == key)?.default_root.clone()).collect();
+                    self.visit(callee, actuals, defaults, edge, site)?;
+                }
+            }
+            for patch in self.patches.clone().into_iter().filter(|patch| owner == Some(&patch.target.decl) && patch.target.key == node.key) {
+                if let Some(body) = &patch.body { self.nodes(&body.nodes, bindings, None)?; }
+            }
+        }
+        Ok(())
+    }
+
+    fn default_tree(&mut self, decl: &Decl, root: &str, bindings: &Bindings) -> Result<(), String> {
+        let mut pending = vec![root];
+        let mut nodes = vec![];
+        let mut seen = HashSet::new();
+        while let Some(child) = pending.pop() {
+            if !seen.insert(child) { continue; }
+            let node = decl.default_nodes.iter().find(|node| node.key == child).ok_or("缺默认值节点")?;
+            pending.extend(node.edges.iter().map(|edge| edge.child.as_str()));
+            nodes.push(node.clone());
+        }
+        self.nodes(&nodes, bindings, Some(&decl.id))
+    }
+}
+
+fn contains_projection(ty: &Ty) -> bool {
+    match ty {
+        Ty::Assoc { .. } => true,
+        Ty::App { head, arg } => contains_projection(head) || contains_projection(arg),
+        Ty::Args { slots } => slots.iter().any(|slot| contains_projection(&slot.ty)),
+        _ => false,
+    }
+}
+
+fn symbolic(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var { .. } => true,
+        Ty::App { head, arg } => symbolic(head) || symbolic(arg),
+        _ => false,
+    }
+}
+
+fn might_match(pattern: &Ty, receiver: &Ty) -> bool {
+    match (pattern, receiver) {
+        (Ty::Var { .. }, _) | (_, Ty::Var { .. }) => true,
+        (Ty::App { head, arg }, Ty::App { head: other_head, arg: other_arg }) => {
+            might_match(head, other_head) && might_match(arg, other_arg)
+        }
+        _ => pattern == receiver,
+    }
+}
+
+fn check_cycle(path: &[Frame<'_>], closing: &InstanceEdge, rules: &[Rule]) -> Result<(), &'static str> {
+    let edges: Vec<_> = path.iter().skip(1).map(|frame| (frame.decl, frame.edge.as_ref().unwrap()))
+        .chain([(path[0].decl, closing)]).collect();
+    if edges.iter().any(|(_, edge)| match edge {
+        InstanceEdge::Direct(types) => types.iter().any(contains_projection),
+        InstanceEdge::Method { receiver, .. } => contains_projection(receiver),
+    }) { return Err("无法证明实例有限：环上有关联类型投影"); }
+    for (start, frame) in path.iter().enumerate() {
+        let edges = edges[start..].iter().chain(&edges[..start]).copied();
+        let Some(mapping) = cycle_mapping(frame.decl, edges, rules) else { continue; };
+        let actuals: Bindings = frame.decl.generics.iter().map(|param| param.name().to_owned()).zip(frame.actuals.iter().cloned()).collect();
+        let unchanged = frame.decl.generics.iter().zip(&frame.actuals).all(|(param, original)| {
+            mapping.get(param.name()).is_some_and(|ty| substitute(ty, &actuals) == *original)
+        });
+        let mut names = HashSet::new();
+        if unchanged || mapping.len() == frame.decl.generics.len() && mapping.values().all(|ty| {
+            matches!(ty, Ty::Var { name } if mapping.contains_key(name) && names.insert(name))
+        }) { return Ok(()); }
+        return Err("多态递归的类型实参不同构");
+    }
+    Err("无法证明实例有限：环上派发目标不定")
+}
+
+fn cycle_mapping<'a>(first: &Decl, edges: impl Iterator<Item = (&'a Decl, &'a InstanceEdge)>, rules: &[Rule]) -> Option<Bindings> {
+    let mut mapping: Bindings = first.generics.iter().map(|param| {
+        (param.name().to_owned(), Ty::Var { name: param.name().to_owned() })
+    }).collect();
+    let assumptions: Vec<_> = first.generics.iter().flat_map(|param| {
+        bounds(param).iter().map(|iface| (iface.clone(), Ty::Var { name: param.name().to_owned() }))
+    }).collect();
+    for (decl, edge) in edges {
+        mapping = match edge {
+            InstanceEdge::Direct(types) => decl.generics.iter().zip(types).map(|(param, ty)| {
+                (param.name().to_owned(), substitute(ty, &mapping))
+            }).collect(),
+            InstanceEdge::Method { rule, receiver } => {
+                let implementation = &rules[*rule];
+                let receiver = substitute(receiver, &mapping);
+                if symbolic(&receiver) && rules.iter().enumerate().any(|(index, candidate)| {
+                    index != *rule && candidate.1.iface == implementation.1.iface && might_match(&candidate.1.for_type, &receiver)
+                }) {
+                    return None;
+                }
+                instances::matches(implementation, &receiver, &assumptions, rules)?
+            }
+        };
+    }
+    Some(mapping)
+}

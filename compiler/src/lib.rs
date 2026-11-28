@@ -6,6 +6,7 @@ pub mod emit;
 pub mod check;
 pub mod code;
 pub mod lexer;
+pub mod instances;
 pub mod lower;
 pub mod parser;
 pub mod resolve;
@@ -18,6 +19,8 @@ mod number;
 mod exact;
 mod effects;
 mod linear;
+mod monomorph;
+pub use monomorph::validate_instances;
 
 /// 一个源文件：路径，内容，是不是模组的。
 pub struct SourceFile {
@@ -38,19 +41,13 @@ pub struct Built {
 /// 从源码一路做到可以执行的程序。出错时返回各条错误信息。
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let (program, resolution, signatures, checked) = frontend(sources)?;
-    let mut implementations = vec![];
-    for (index, symbol) in resolution.symbols.iter().enumerate() {
-        let Some(implementation) = signatures.implementations.get(&resolve::SymId(index)) else { continue; };
-        if let Some((_, previous)) = implementations.iter().find(|(known, _): &&(&types::Implementation, &resolve::Symbol)| {
-            known.iface == implementation.iface && known.for_type == implementation.for_type
-        }) {
-            let interface = &resolution.symbols[implementation.iface.0];
-            let (path, file) = &program.files[symbol.file];
-            let pos = file.decls[symbol.decl].pos;
-            return Err(vec![format!("{path}:{}:{}: 装载失败：接口 `{}.{}` 对 `{}` 的实现冲突：`{}` 和 `{}`",
-                pos.line, pos.col, interface.module, interface.name, implementation.for_type, previous.module, symbol.module)]);
-        }
-        implementations.push((implementation, symbol));
+    if !signatures.implementations.is_empty() || checked.calls.values().any(|call| {
+        let symbol = &resolution.symbols[call.target.0];
+        call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
+            || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
+    }) {
+        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|error| vec![error])?;
+        validate_instances(&artifacts).map_err(|error| vec![error])?;
     }
     let mods: Vec<usize> = sources.iter().enumerate().filter(|(_, source)| source.is_mod).map(|(index, _)| index).collect();
     match lower::lower(&program, &resolution, &signatures, &checked, &mods) {

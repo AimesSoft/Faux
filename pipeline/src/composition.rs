@@ -29,18 +29,19 @@ pub(crate) fn interface(api: &Interface) -> Check<()> {
 }
 
 fn pack(linked: &Linked, plan: &Plan) -> Check<Ty> {
-    if let PlanTarget::Method { method } = &plan.target && matches!(method.self_type, Ty::Var { .. }) {
-        let api = linked.method_api(method)?;
+    if let PlanTarget::Method { method } = &plan.target {
+        let mut api = linked.method_api(method)?;
         if !plan.types.is_empty() || !api.params.iter().map(|slot| &slot.key).eq(plan.slots.iter().map(|(name, _)| name)) {
             return Err("接口实参包的参数顺序或类型实参不符".into());
         }
+        for slot in &mut api.params { linked.project(&mut slot.ty)?; }
         return Ok(Ty::Args { slots: api.params.into_iter().map(|slot| ArgSlot { key: slot.key, ty: slot.ty, mode: slot.mode }).collect() });
     }
-    let decl = linked.target(&plan.target)?;
-    if decl.generics.len() != plan.types.len() || !decl.api.params.iter().map(|slot| &slot.key).eq(plan.slots.iter().map(|(name, _)| name)) {
+    let (decl, actuals) = linked.call_target(plan)?;
+    if decl.generics.len() != actuals.len() || !decl.api.params.iter().map(|slot| &slot.key).eq(plan.slots.iter().map(|(name, _)| name)) {
         return Err("实参包的参数顺序或类型实参不符".into());
     }
-    let types = decl.generics.iter().map(|generic| generic.name().to_owned()).zip(plan.types.iter().cloned()).collect();
+    let types = decl.generics.iter().map(|generic| generic.name().to_owned()).zip(actuals).collect();
     Ok(Ty::Args { slots: decl.api.params.iter().map(|slot| {
         let mut ty = slot.ty.clone();
         crate::lower::instantiate(&mut ty, &types);

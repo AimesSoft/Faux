@@ -19,6 +19,54 @@ fn empty(pkg: &str, base: &str) -> Artifact {
         patches: vec![],
     }
 }
+
+#[test]
+fn legacy_array_lengths_link_with_typed_imports() {
+    fn legacy_lengths(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if let Some(array) = fields.get_mut("app")
+                    && array["head"]["app"]["head"]["prim"]["name"] == "fixedArray"
+                    && let Some(size) = array["arg"]["const"]["v"].as_u64()
+                {
+                    array["arg"] = json!({"prim": {"name": size.to_string()}});
+                }
+                fields.values_mut().for_each(legacy_lengths);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(legacy_lengths),
+            _ => (),
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("faux-legacy-arrays-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sources = [
+        faux::SourceFile { path: "host.fx".into(), is_mod: false, text: "module host : sim\nphase p\nresource values { xs: [i32; 2] }\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { world.values.xs[0] = sum(&world.values.xs) }".into() },
+        faux::SourceFile { path: "mod.fx".into(), is_mod: true, text: "module mod : sim\npatch plus on host.sum { around(xs) { next(&xs) + xs[1] + 1 } }".into() },
+    ];
+    faux::emit::write(&sources, &dir).unwrap();
+    let host = std::fs::read_to_string(dir.join("host.json")).unwrap();
+    let addon = std::fs::read_to_string(dir.join("mod.json")).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let modern = [faux::core::decode(&host).unwrap(), faux::core::decode(&addon).unwrap()];
+    let script = serde_json::from_value(json!({"frames":2})).unwrap();
+    let snapshots = |artifacts: Vec<Artifact>| {
+        let mut output = vec![];
+        load(artifacts, &script).unwrap().run(&script, |snapshot| output.push(snapshot)).unwrap();
+        output
+    };
+    let expected = snapshots(modern.to_vec());
+    assert_eq!(expected.len(), 2);
+    for index in 0..modern.len() {
+        let mut legacy: serde_json::Value = serde_json::to_value(&modern[index]).unwrap();
+        let before = legacy.clone();
+        legacy_lengths(&mut legacy);
+        assert_ne!(legacy, before);
+        let mut mixed = modern.to_vec();
+        mixed[index] = faux::core::decode(&legacy.to_string()).unwrap();
+        assert_eq!(snapshots(mixed), expected);
+    }
+}
 #[test]
 fn backend_publication_reports_only_verified_changes() {
     use faux_exec::abi::{Binding, EntryKey, EntryKind, Fact, Meter, Names, Premise, SessionPlan, Version};

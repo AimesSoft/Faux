@@ -242,6 +242,7 @@ impl Parser {
     fn implementation(&mut self, decls: &mut Vec<Decl>) -> Parse<()> {
         let pos = self.pos();
         self.expect("impl")?;
+        let generics = self.generic_params()?;
         let iface = self.path()?;
         self.expect("for")?;
         let for_type = self.type_()?;
@@ -265,6 +266,9 @@ impl Parser {
                     return Err(Error { pos: routine.name_pos, message: "实现方法不能声明自己的泛型、顺序或默认参数".into() });
                 }
                 let method = routine.name.pop().unwrap();
+                routine.generics = generics.iter().map(|(name, _, _)| name.clone()).collect();
+                routine.const_generics = generics.iter().filter_map(|(name, ty, _)| Some((name.clone(), ty.clone()?))).collect();
+                routine.bounds = generics.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect();
                 let symbol = format!("{name}.{method}");
                 routine.name.push(symbol.clone());
                 routine.implementation = Some(name.clone());
@@ -273,7 +277,7 @@ impl Parser {
             }
             self.end_of_statement()?;
         }
-        decls.push(Decl { pos, external: false, kind: DeclKind::Impl { name, iface, for_type, assoc, methods } });
+        decls.push(Decl { pos, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, methods } });
         decls.extend(routines);
         Ok(())
     }
@@ -407,22 +411,26 @@ impl Parser {
         Ok(Define { target, value: self.expr()? })
     }
 
-    fn routine(&mut self, flavor: RoutineKind, has_body: bool) -> Parse<Routine> {
-        let name_pos = self.pos();
-        let name = self.path()?;
-        let params = if self.is("<") {
+    fn generic_params(&mut self) -> Parse<GenericParams> {
+        if self.is("<") {
             self.list("<", ">", |parser| {
                 let constant = parser.eat("const");
                 let name = parser.name()?;
-                let ty = if constant { parser.expect(":")?; Some(parser.type_()?) } else { None };
+                let ty = if constant { parser.expect(":")?; Some(std::sync::Arc::new(parser.type_()?)) } else { None };
                 let mut bounds = vec![];
                 if !constant && parser.eat(":") {
                     bounds.push(parser.path()?);
                     while parser.eat("+") { bounds.push(parser.path()?); }
                 }
                 Ok((name, ty, bounds))
-            })?
-        } else { vec![] };
+            })
+        } else { Ok(vec![]) }
+    }
+
+    fn routine(&mut self, flavor: RoutineKind, has_body: bool) -> Parse<Routine> {
+        let name_pos = self.pos();
+        let name = self.path()?;
+        let params = self.generic_params()?;
         let generics = params.iter().map(|(name, _, _)| name.clone()).collect();
         let bounds = params.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect();
         let const_generics = params.into_iter().filter_map(|(name, ty, _)| ty.map(|ty| (name, ty))).collect();

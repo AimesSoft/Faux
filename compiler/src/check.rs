@@ -83,10 +83,12 @@ pub struct Checked {
 }
 
 pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
+    let rules: Vec<_> = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
     let checker = || Checker {
         program,
         res: resolution,
         sigs,
+        rules: &rules,
         vars: vec![],
         types: HashMap::new(),
         access: HashMap::new(),
@@ -138,11 +140,10 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
     }
     for (file, pos, caller, iface, ty) in std::mem::take(&mut c.bounds) {
         let ty = c.resolve(&ty);
-        let satisfied = match &ty {
-            Ty::Param(name) => caller.is_some_and(|id| c.sigs.routines[&id].bounds.iter().any(|(param, bound)| param == name && *bound == iface)),
-            Ty::Error => true,
-            _ => c.sigs.implementations.values().any(|implementation| implementation.iface == iface && implementation.for_type == ty),
-        };
+        let satisfied = ty == Ty::Error || source_terms(c.res, &ty).is_some_and(|terms| {
+            !terms.iter().any(|(term, _)| matches!(term, crate::core::Ty::Var { .. }))
+                || crate::instances::satisfies(&c.interface_id(iface), &terms[0].0, &c.assumptions(caller), c.rules)
+        });
         if !satisfied {
             c.file = file;
             let symbol = &c.res.symbols[iface.0];
@@ -248,6 +249,7 @@ struct Checker<'a> {
     program: &'a Program,
     res: &'a Resolution,
     sigs: &'a Signatures,
+    rules: &'a [crate::instances::Rule],
     vars: Vec<Var>,
     types: HashMap<(usize, NodeId), Ty>,
     access: HashMap<(usize, NodeId), Access>,
@@ -369,12 +371,35 @@ impl<'a> Checker<'a> {
             },
             Ty::Associated(owner, iface, name) => {
                 let owner = self.resolve(owner);
-                self.sigs.implementations.values().find(|implementation| implementation.iface == *iface && implementation.for_type == owner)
-                    .and_then(|implementation| implementation.assoc.iter().find(|(item, _)| item == name))
-                    .map_or_else(|| Ty::Associated(Box::new(owner), *iface, name.clone()), |(_, ty)| self.shallow(ty))
+                self.implementations(&owner).into_iter().find(|(implementation, _)| implementation.iface == *iface)
+                    .and_then(|(implementation, types)| implementation.assoc.iter().find(|(item, _)| item == name).map(|(_, ty)| instantiate(ty, &types)))
+                    .map_or_else(|| Ty::Associated(Box::new(owner), *iface, name.clone()), |ty| self.shallow(&ty))
             }
             _ => ty.clone(),
         }
+    }
+
+    fn interface_id(&self, iface: SymId) -> crate::core::Id {
+        let symbol = &self.res.symbols[iface.0];
+        crate::core::Id { pkg: symbol.module.clone(), name: symbol.name.clone() }
+    }
+
+    fn assumptions(&self, caller: Option<SymId>) -> Vec<crate::instances::Proof> {
+        caller.into_iter().flat_map(|caller| self.sigs.routines[&caller].bounds.iter()).map(|(name, iface)| {
+            (self.interface_id(*iface), crate::core::Ty::Var { name: name.clone() })
+        }).collect()
+    }
+
+    fn implementations(&self, ty: &Ty) -> Vec<(&'a crate::types::Implementation, Vec<(Name, Ty)>)> {
+        let Some(terms) = source_terms(self.res, ty) else { return vec![]; };
+        let assumptions = self.assumptions(self.routine_owner);
+        self.sigs.instance_rules.iter().zip(self.rules).filter_map(|((id, _), rule)| {
+            let bindings = crate::instances::matches(rule, &terms[0].0, &assumptions, self.rules)?;
+            let types = bindings.into_iter().map(|(name, ty)| {
+                (name, terms.iter().find(|(wire, _)| wire == &ty).unwrap().1.clone())
+            }).collect();
+            Some((&self.sigs.implementations[id], types))
+        }).collect()
     }
 
     fn resolve(&self, ty: &Ty) -> Ty {
@@ -1303,6 +1328,7 @@ impl<'a> Checker<'a> {
 
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
+            Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
             Some(Target::Local(id)) => match self.locals.get(id) {
                 Some(_) if self.moved.contains(id) => self.bad(expr.pos, format!("`{name}` 已经用 `move` 交出去了")),
                 Some(local) => (local.ty.clone(), local.access),
@@ -1621,12 +1647,16 @@ impl<'a> Checker<'a> {
                 return result;
             }
         }
-        let mut methods = self.sigs.implementations.values().filter(|implementation| implementation.for_type == concrete)
+        let methods = self.implementations(&concrete);
+        let mut seen = HashSet::new();
+        let mut methods = methods.iter().map(|(implementation, _)| implementation)
             .filter_map(|implementation| implementation.methods.iter().find(|(method, _)| method == name)
-                .map(|(_, target)| (implementation.iface, *target)));
+                .map(|(_, target)| (implementation.iface, *target)))
+            .filter(|(iface, _)| seen.insert(*iface));
         match (methods.next(), methods.next()) {
             (Some((iface, target)), None) => {
-                let result = self.apply(call, target, Some((base_ty, access, base)), args);
+                let signature = &self.sigs.interfaces[&iface].iter().find(|(method, _)| method == name).unwrap().1;
+                let result = self.apply_signature(call, target, signature, Some((base_ty, access, base)), args, Some(&concrete));
                 if let Some(plan) = self.calls.get_mut(&(self.file, call.id)) {
                     plan.method = Some((iface, name.clone(), concrete));
                 }
@@ -1679,7 +1709,7 @@ impl<'a> Checker<'a> {
         let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|name| {
             let argument = if sig.const_generics.contains_key(name) { explicit.next() } else { None };
             let ty = match argument {
-                Some(arg) => self.const_argument(arg),
+                Some(arg) => self.const_argument(arg, &sig.const_generics[name]),
                 None => self.fresh(Kind::Any, pos),
             };
             (name.clone(), ty)
@@ -1758,21 +1788,26 @@ impl<'a> Checker<'a> {
         inst(&sig.result)
     }
 
-    fn const_argument(&mut self, arg: &Expr) -> Ty {
-        let integer = |text: &str| text.replace('_', "").parse::<i64>().ok();
-        let value = match &arg.kind {
-            ExprKind::Name(name) if self.target(arg) == Some(&Target::ConstGeneric) => return Ty::Param(name.clone()),
-            ExprKind::Int(text) => integer(text),
-            ExprKind::Unary { op: UnOp::Neg, operand } => {
-                let ExprKind::Int(text) = &operand.kind else { unreachable!() };
-                integer(text).map(|value| -value)
+    fn const_argument(&mut self, arg: &Expr, ty: &Ty) -> Ty {
+        if let ExprKind::Name(name) = &arg.kind {
+            let owner = self.routine_owner.unwrap();
+            if &self.sigs.routines[&owner].const_generics[name] != ty {
+                return self.bad(arg.pos, format!("常量实参 `{name}` 的类型不相同，需要 `{ty}`")).0;
             }
+            return Ty::Param(name.clone());
+        }
+        let text = crate::number::literal_text(arg).unwrap().replace('_', "");
+        let value = match ty {
+            Ty::Int { bits, signed } => integer(&text, *bits, *signed).map(|value| serde_json::json!(value)),
+            Ty::Fix => fixed(&text).map(crate::number::fixed_json),
+            Ty::F32 => text.parse::<f32>().ok().filter(|value| value.is_finite()).map(|value| serde_json::json!({"bits": value.to_bits()})),
+            Ty::F64 => text.parse::<f64>().ok().filter(|value| value.is_finite()).map(|value| serde_json::json!({"bits": value.to_bits()})),
             _ => unreachable!(),
-        }.and_then(|value| i32::try_from(value).ok());
+        };
         match value {
-            Some(value) if value < 0 => Ty::NegativeConst(value),
-            Some(value) => Ty::Length(value as u64),
-            None => self.bad(arg.pos, "常量实参超出 `i32` 范围").0,
+            Some(value) if *ty == (Ty::Int { bits: 32, signed: true }) && value.is_u64() => Ty::Length(value.as_u64().unwrap()),
+            Some(value) => Ty::NumericConst(Box::new(ty.clone()), value),
+            None => self.bad(arg.pos, format!("常量实参超出 `{ty}` 范围或不是该类型的值")).0,
         }
     }
 
@@ -2410,6 +2445,27 @@ fn place_path(arg: &Expr) -> Option<Vec<String>> {
 }
 
 /// 把签名里的类型参数换成这次调用的待定类型。
+fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>> {
+    fn add(res: &Resolution, ty: &Ty, out: &mut Vec<(crate::core::Ty, Ty)>) -> Option<()> {
+        match ty {
+            Ty::Error | Ty::Var(_) => return None,
+            Ty::Array(inner) | Ty::Optional(inner) | Ty::Set(inner) | Ty::Wrap(inner) | Ty::Sat(inner)
+            | Ty::Range(inner) | Ty::Associated(inner, ..) | Ty::NumericConst(inner, _) => add(res, inner, out)?,
+            Ty::Map(left, right) | Ty::OrderedMap(left, right) | Ty::FixedArray(left, right) => {
+                add(res, left, out)?; add(res, right, out)?;
+            }
+            Ty::Tuple(items) => for item in items { add(res, item, out)?; },
+            _ => (),
+        }
+        out.push((crate::emit::core_type(res, ty), ty.clone()));
+        Some(())
+    }
+    let mut terms = vec![];
+    add(res, ty, &mut terms)?;
+    terms.reverse();
+    Some(terms)
+}
+
 fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
     let re = |inner: &Ty| Box::new(instantiate(inner, generics));
     match ty {

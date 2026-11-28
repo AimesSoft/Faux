@@ -15,6 +15,10 @@ ROOT = HERE.parent
 DEFAULT = ROOT / 'compiler/target/release/fauxc'
 RULES = {
     'interface-signature': '实现方法.*签名.*不符', 'duplicate-impl': '实现冲突', 'interface-bound': '不满足接口约束',
+    'polymorphic-recursion': '多态递归的类型实参不同构',
+    'polymorphic-projection': '无法证明实例有限：环上有关联类型投影',
+    'polymorphic-dispatch': '无法证明实例有限：环上派发目标不定',
+    'const-array-length-type': '数组长度的常量形参必须是 `i32`',
     'collection-save': '保存独立的集合.*clone', 'collection-loan': '共享的集合来源.*clone',
     'coverage': '没有覆盖|不穷尽', 'unreachable': '永远走不到|不可达',
     'guard-exit': 'else.*(退出|离开|走不到|结束|跳出)', 'loop-exit': '循环',

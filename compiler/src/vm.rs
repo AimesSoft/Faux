@@ -377,6 +377,10 @@ impl Machine {
             frame.pc += 1;
             match instr {
                 Instr::Const(dst, value) => self.set(*dst, value.clone()),
+                Instr::ConstParam(dst, actual) => {
+                    let value = crate::number::const_value(&actual.instance(&self.top().types));
+                    self.set(*dst, value);
+                }
                 Instr::Copy(dst, src) => {
                     let value = self.value(*src)?;
                     self.set(*dst, value);
@@ -631,13 +635,18 @@ impl Machine {
                     frame.types = types.iter().map(|(name, ty)| (name.clone(), code.project(ty.instance(&self.top().types)))).collect();
                     self.stack.push(frame);
                 }
-                Instr::CallMethod { receiver, choices, args, dst } => {
+                Instr::CallMethod { receiver, iface, method, args, dst } => {
                     self.charge()?;
                     let receiver = code.project(receiver.instance(&self.top().types));
-                    let (_, func) = choices.iter().find(|(ty, _)| ty == &receiver).expect("接口约束已检查");
-                    let metered = self.metered() || code.mods.contains(&code.funcs[*func].module);
+                    let (rule, bindings) = code.implementations.iter().filter(|rule| &rule.1.iface == iface)
+                        .find_map(|rule| Some((rule, crate::instances::matches(rule, &receiver, &[], &code.implementations)?)))
+                        .expect("接口约束已检查");
+                    let id = &rule.1.methods[method];
+                    let func = code.methods[&(id.pkg.clone(), id.name.clone())];
+                    let metered = self.metered() || code.mods.contains(&code.funcs[func].module);
                     let args: Vec<Value> = args.iter().map(|slot| self.raw(*slot).clone()).collect();
-                    let frame = self.frame(*func, args.into_iter(), *dst, metered);
+                    let mut frame = self.frame(func, args.into_iter(), *dst, metered);
+                    frame.types = rule.0.iter().map(|param| (param.name().to_owned(), bindings[param.name()].clone())).collect();
                     self.stack.push(frame);
                 }
                 Instr::Extern { name, args, dst, result, unit } => {

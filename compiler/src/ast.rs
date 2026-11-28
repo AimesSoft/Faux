@@ -56,7 +56,7 @@ pub enum DeclKind {
     Record { flavor: Record, name: Name, fields: Vec<Field> },
     Enum { name: Name, variants: Vec<Variant> },
     Interface { name: Name, assoc: Vec<Name>, methods: Vec<Routine> },
-    Impl { name: Name, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, methods: Vec<(Name, Name)> },
+    Impl { name: Name, generics: GenericParams, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, methods: Vec<(Name, Name)> },
     Registry { name: Name, entry: Type },
     Stage { name: Name, order: Vec<Order> },
     /// 系统所在的阶段。
@@ -109,6 +109,8 @@ pub struct Define {
     pub value: Expr,
 }
 
+pub type GenericParams = Vec<(Name, Option<std::sync::Arc<Type>>, Vec<Path>)>;
+
 #[derive(Debug)]
 pub struct Routine {
     pub implementation: Option<Name>,
@@ -117,7 +119,7 @@ pub struct Routine {
     /// `f`，或者类型上的函数 `T.f`。
     pub name: Path,
     pub generics: Vec<Name>,
-    pub const_generics: Vec<(Name, Type)>,
+    pub const_generics: Vec<(Name, std::sync::Arc<Type>)>,
     pub bounds: Vec<(Name, Path)>,
     pub params: Vec<Param>,
     pub result: Option<Type>,

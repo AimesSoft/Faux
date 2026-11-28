@@ -342,6 +342,15 @@ fn instantiate_nodes(linked: &Linked, nodes: &mut [c::Node], types: &Names<c::Ty
     for node in nodes {
         subst(&mut node.ty)?;
         match &mut node.op {
+            c::Op::ConstParam { name } => {
+                let Some(c::Ty::Const { ty, v }) = types.get(name) else {
+                    return Err(format!("找不到常量形参 `{name}` 的实参"));
+                };
+                if node.ty != **ty || !node.edges.is_empty() {
+                    return Err(format!("常量形参 `{name}` 的读取节点无效"));
+                }
+                node.op = c::Op::Lit { v: v.clone() };
+            }
             c::Op::Apply { plan }
             | c::Op::Arguments { plan }
             | c::Op::Start { plan }
@@ -426,10 +435,14 @@ fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names
     for (generic, actual) in decl.generics.iter().zip(types) {
         let valid = match (generic, actual) {
             (c::Generic::Declared { kind: c::GenericKind::Const { ty }, .. }, c::Ty::Const { ty: actual_ty, v }) => {
-                ty == &**actual_ty && match ty {
-                    c::Ty::Prim { name } if name == "i32" => v.as_i64().is_some_and(|value| i32::try_from(value).is_ok()),
-                    _ => false,
-                }
+                ty == &**actual_ty && matches!(ty, c::Ty::Prim { .. }) && number(ty).is_some_and(|number| {
+                    let Some(value) = number.from_literal(v) else { return false; };
+                    match number {
+                        Number::F32 => f32::from_bits(value.as_u64().unwrap() as u32).is_finite(),
+                        Number::F64 => f64::from_bits(value.as_u64().unwrap()).is_finite(),
+                        _ => true,
+                    }
+                })
             }
             (c::Generic::Declared { kind: c::GenericKind::Const { .. }, .. }, _) | (_, c::Ty::Const { .. }) => false,
             _ => true,
@@ -439,7 +452,7 @@ fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names
         }
         if let c::Generic::Declared { kind: c::GenericKind::Type { bounds }, .. } = generic {
             for iface in bounds {
-                if !linked.decls.values().any(|decl| decl.implementation.as_ref().is_some_and(|implementation| &implementation.iface == iface && &implementation.for_type == actual)) {
+                if !faux::instances::satisfies(iface, actual, &[], &linked.rules) {
                     return Err(format!("{}：泛型形参 `{}` 的实参不满足接口约束 `{}`", key(&decl.id), generic.name(), key(iface)));
                 }
             }
@@ -1013,7 +1026,7 @@ impl Builder<'_> {
                 if let Some((plan, window)) = call {
                     let result = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
                     let dst = self.temp(Ty::Value(result));
-                    let target = self.linked.target(&plan.target)?;
+                    let (target, actuals) = self.linked.call_target(&plan)?;
                     if target.body.is_none()
                         && !self.linked.patches.iter().any(|patch| {
                             patch.target.decl == target.id && patch.target.key == "$entry"
@@ -1033,7 +1046,7 @@ impl Builder<'_> {
                             id,
                             Op::Call(
                                 dst.clone(),
-                                region_key(&target.id, &plan.types),
+                                region_key(&target.id, &actuals),
                                 window.clone(),
                             ),
                         );
@@ -1139,6 +1152,7 @@ impl Builder<'_> {
             return Err("未支持消耗或探测边".into());
         }
         match &n.op {
+            C::ConstParam { name } => return Err(format!("常量形参 `{name}` 尚未实例化")),
             C::Lit { v } => {
                 if v.is_null() && ty.as_deref() == Ok("unit") {
                     self.unit(id)
@@ -1815,8 +1829,8 @@ impl Builder<'_> {
                 Ok(dst)
             }
             C::Arguments { plan } => {
-                let target = self.linked.target(&plan.target)?;
-                let types = substitution(self.linked, target, &plan.types)?;
+                let (target, actuals) = self.linked.call_target(plan)?;
+                let types = substitution(self.linked, target, &actuals)?;
                 let mut values = vec![];
                 for edge in &n.edges {
                     let value = self.expr(nodes, &edge.child, env)?;
@@ -1898,18 +1912,15 @@ impl Builder<'_> {
                 let pack = self.expr(nodes, get(usize::from(delay.is_some()))?, env)?;
                 let index = pack.strip_prefix("$args:").and_then(|key| key.parse::<usize>().ok()).ok_or("施用缺少实参包")?;
                 let window = self.windows[index].clone();
-                let target = self.linked.target(&plan.target)?;
-                let types = substitution(self.linked, target, &plan.types)?;
-                let called = region_key(&target.id, &plan.types);
+                let (target, actuals) = self.linked.call_target(plan)?;
+                let called = region_key(&target.id, &actuals);
                 let layered =
                     self.linked.patches.iter().any(|patch| {
                         patch.target.decl == target.id && patch.target.key == "$entry"
                     });
-                if !types.is_empty() && (target.body.is_some() || layered)
-                    || target.body.is_none() && layered
-                {
+                if target.body.is_some() || layered {
                     self.instances
-                        .insert(called.clone(), (target.id.clone(), plan.types.clone()));
+                        .insert(called.clone(), (target.id.clone(), actuals));
                 }
                 if matches!(n.op, C::Start { .. }) {
                     self.emit(id, Op::Start(called, window));
@@ -1991,7 +2002,7 @@ impl Builder<'_> {
                         }
                     }
                     let exclusive = if let Some((plan, args)) = &downstream.call {
-                        Some(self.linked.target(&plan.target)?.api.params.iter()
+                        Some(self.linked.call_target(plan)?.0.api.params.iter()
                             .filter(|slot| slot.mode == c::Mode::Inout)
                             .map(|slot| args[&slot.key].clone()).collect::<Vec<_>>())
                     } else { None };
@@ -3148,12 +3159,13 @@ pub fn lower(
             validate_tree(&b.nodes)?
         }
     }
+    let methods: BTreeSet<_> = linked.rules.iter().flat_map(|rule| rule.1.methods.values().map(key)).collect();
     let mut instances = linked
         .decls
         .values()
         .filter(|decl| {
             decl.generics.is_empty()
-                && decl.body.is_some()
+                && decl.body.is_some() && !methods.contains(&key(&decl.id))
                 && matches!(
                     decl.kind,
                     c::Kind::System | c::Kind::Function | c::Kind::Task | c::Kind::Action

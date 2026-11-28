@@ -162,6 +162,7 @@ struct Ctx {
     scopes: Vec<Vec<(Name, LocalId)>>,
     generics: Vec<Name>,
     const_generics: Vec<Name>,
+    length_generics: HashSet<Name>,
     associated: Option<(SymId, Vec<Name>)>,
     bounds: Vec<(Name, SymId)>,
     implementation: Option<SymId>,
@@ -174,7 +175,7 @@ struct Ctx {
 
 impl Ctx {
     fn new(file: usize) -> Ctx {
-        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new() }
+        Ctx { file, scopes: vec![vec![]], generics: vec![], const_generics: vec![], length_generics: HashSet::new(), associated: None, bounds: vec![], implementation: None, has_self: false, patch: None, anchors: HashSet::new() }
     }
 
     fn visible(&self) -> Vec<(Name, LocalId)> {
@@ -382,6 +383,9 @@ impl<'a> Resolver<'a> {
         if let Some((_, id)) = local {
             return Some(Target::Local(*id));
         }
+        if ctx.const_generics.iter().any(|param| param == name) {
+            return Some(Target::ConstGeneric);
+        }
         if name == "next" && ctx.patch == Some(true) {
             return Some(Target::Next);
         }
@@ -481,7 +485,11 @@ impl<'a> Resolver<'a> {
                             if let Some(ty) = &method.result { self.type_(ctx, ty); }
                         }
                     }
-                    DeclKind::Impl { iface, for_type, assoc, methods, .. } => {
+                    DeclKind::Impl { generics, iface, for_type, assoc, methods, .. } => {
+                        let names = generics.iter().map(|(name, _, _)| name.clone()).collect::<Vec<_>>();
+                        let constants = generics.iter().filter_map(|(name, ty, _)| Some((name.clone(), ty.clone()?))).collect::<Vec<_>>();
+                        let bounds = generics.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect::<Vec<_>>();
+                        self.generic_params(ctx, &names, &constants, &bounds, pos);
                         self.type_(ctx, for_type);
                         let mut names = vec![];
                         for (name, ty) in assoc {
@@ -618,27 +626,7 @@ impl<'a> Resolver<'a> {
 
     fn routine(&mut self, ctx: &mut Ctx, routine: &Routine, pos: Pos) {
         ctx.implementation = routine.implementation.as_ref().map(|name| self.modules[&self.module_name(ctx.file)][name]);
-        ctx.const_generics = routine.const_generics.iter().map(|(name, _)| name.clone()).collect();
-        ctx.generics = routine.generics.iter().filter(|name| !ctx.const_generics.contains(name)).cloned().collect();
-        let mut names = HashSet::new();
-        for name in &routine.generics {
-            if !names.insert(name) {
-                self.error(ctx.file, pos, format!("泛型形参 `{name}` 重复"));
-            }
-        }
-        for (_, ty) in &routine.const_generics { self.type_(ctx, ty); }
-        for (name, bound) in &routine.bounds {
-            if let Some(Target::Sym(iface)) = self.lookup_path(ctx, bound) && self.kind(iface) == SymKind::Interface {
-                if ctx.bounds.contains(&(name.clone(), iface)) {
-                    self.error(ctx.file, pos, format!("泛型形参 `{name}` 的接口约束 `{}` 重复", bound.join(".")));
-                    continue;
-                }
-                self.out.bounds.entry((ctx.file, routine.name_pos)).or_default().push((name.clone(), iface));
-                ctx.bounds.push((name.clone(), iface));
-            } else {
-                self.error(ctx.file, pos, format!("找不到约束指定的接口 `{}`", bound.join(".")));
-            }
-        }
+        self.generic_params(ctx, &routine.generics, &routine.const_generics, &routine.bounds, routine.name_pos);
         ctx.has_self = routine.name.len() > 1;
         if let Some(phase) = &routine.phase {
             self.expect(ctx, &vec![phase.clone()], SymKind::Phase, "阶段", pos);
@@ -662,13 +650,44 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn generic_params(&mut self, ctx: &mut Ctx, generics: &[Name], constants: &[(Name, std::sync::Arc<Type>)], bounds: &[(Name, Path)], pos: Pos) {
+        ctx.const_generics = constants.iter().map(|(name, _)| name.clone()).collect();
+        ctx.length_generics = constants.iter().filter_map(|(name, ty)| {
+            matches!(&**ty, Type::Named { path, args, .. } if path.as_slice() == ["i32"] && args.is_empty()).then(|| name.clone())
+        }).collect();
+        ctx.generics = generics.iter().filter(|name| !ctx.const_generics.contains(name)).cloned().collect();
+        let mut names = HashSet::new();
+        for name in generics {
+            if !names.insert(name) {
+                self.error(ctx.file, pos, format!("泛型形参 `{name}` 重复"));
+            }
+        }
+        for (_, ty) in constants { self.type_(ctx, ty); }
+        for (name, bound) in bounds {
+            if let Some(Target::Sym(iface)) = self.lookup_path(ctx, bound) && self.kind(iface) == SymKind::Interface {
+                if ctx.bounds.contains(&(name.clone(), iface)) {
+                    self.error(ctx.file, pos, format!("泛型形参 `{name}` 的接口约束 `{}` 重复", bound.join(".")));
+                    continue;
+                }
+                self.out.bounds.entry((ctx.file, pos)).or_default().push((name.clone(), iface));
+                ctx.bounds.push((name.clone(), iface));
+            } else {
+                self.error(ctx.file, pos, format!("找不到约束指定的接口 `{}`", bound.join(".")));
+            }
+        }
+    }
+
     fn type_(&mut self, ctx: &Ctx, ty: &Type) {
         match ty {
             Type::Array(element) | Type::Optional(element) => self.type_(ctx, element),
             Type::FixedArray(element, length) => {
                 self.type_(ctx, element);
                 if let ExprKind::Name(name) = &length.kind && ctx.const_generics.contains(name) {
-                    self.out.refs.insert((ctx.file, length.id), Target::ConstGeneric);
+                    if ctx.length_generics.contains(name) {
+                        self.out.refs.insert((ctx.file, length.id), Target::ConstGeneric);
+                    } else {
+                        self.error(ctx.file, length.pos, "数组长度的常量形参必须是 `i32`");
+                    }
                 }
             }
             Type::Tuple(items) => items.iter().for_each(|item| self.type_(ctx, item)),

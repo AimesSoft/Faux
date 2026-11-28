@@ -21,7 +21,7 @@ pub struct Anchor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(remote = "Self", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ty {
     Prim { name: String },
     Var { name: String },
@@ -32,11 +32,38 @@ pub enum Ty {
     Args { slots: Vec<ArgSlot> },
 }
 
+impl Serialize for Ty {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Ty::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ty {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let mut ty = Ty::deserialize(input)?;
+        if let Ty::App { head, arg } = &mut ty
+            && matches!(&**head, Ty::App { head, .. } if matches!(&**head, Ty::Prim { name } if name == "fixedArray"))
+            && let Ty::Prim { name } = &**arg
+            && let Ok(size) = name.parse::<u64>()
+        {
+            **arg = Ty::array_length(size);
+        }
+        Ok(ty)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgSlot { pub key: String, pub ty: Ty, pub mode: Mode }
 
 impl Ty {
+    pub(crate) fn array_length(size: u64) -> Ty {
+        Ty::Const {
+            ty: Box::new(Ty::Prim { name: if size <= i32::MAX as u64 { "i32" } else { "u64" }.into() }),
+            v: Value::from(size),
+        }
+    }
+
     pub(crate) fn instance(&self, types: &[(String, Ty)]) -> Ty {
         match self {
             Ty::Var { name } => types.iter().find(|(key, _)| key == name).unwrap().1.clone(),
@@ -211,6 +238,7 @@ pub enum Condition { Test, Present { pattern: Pattern }, Probe { slot: Slot } }
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Op {
     Lit { v: Value },
+    ConstParam { name: String },
     Local { slot: String },
     LocalPos { slot: String },
     Field { name: String },

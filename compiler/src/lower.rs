@@ -30,6 +30,7 @@ pub fn lower(
         out: Code::default(),
         woven: HashMap::new(),
         defaults: HashMap::new(),
+        default_types: vec![],
         fallbacks: HashMap::new(),
         externs: Vec::new(),
         diagnostics: vec![],
@@ -38,10 +39,16 @@ pub fn lower(
         pos: Pos { line: 0, col: 0 },
     };
     l.prepare(mods);
-    l.out.implementations = sigs.implementations.values().map(|implementation| crate::emit::core_implementation(res, implementation)).collect();
+    l.out.implementations = sigs.instance_rules.iter().map(|(_, rule)| rule.clone()).collect();
     l.schedule();
     if !l.diagnostics.is_empty() { return Err(l.diagnostics); }
     l.declarations();
+    for implementation in sigs.implementations.values() {
+        for (_, method) in &implementation.methods {
+            let symbol = &res.symbols[method.0];
+            l.out.methods.insert((symbol.module.clone(), symbol.name.clone()), l.out.by_sym[method]);
+        }
+    }
     l.resource_initializers();
     l.extern_bodies();
     if l.diagnostics.is_empty() { Ok(l.out) } else { Err(l.diagnostics) }
@@ -128,6 +135,7 @@ struct Lower<'a> {
     woven: HashMap<(SymId, Option<NodeId>), Vec<&'a Binding>>,
     /// 字段的默认值写在哪里。
     defaults: HashMap<(SymId, Name), (usize, &'a Expr)>,
+    default_types: Vec<(String, crate::core::Ty)>,
     /// 每个被扩展过的枚举有一个函数，把新变体换成它的回退。
     fallbacks: HashMap<SymId, usize>,
     externs: Vec<(SymId, Ty, usize)>,
@@ -1273,6 +1281,12 @@ impl<'a> Lower<'a> {
                 dst
             }
             ExprKind::Name(name) => match self.target(expr) {
+                Some(Target::ConstGeneric) => {
+                    let dst = self.slot();
+                    let actual = self.in_default(crate::core::Ty::Var { name: name.clone() });
+                    self.emit(Instr::ConstParam(dst, actual));
+                    dst
+                }
                 Some(Target::Intrinsic) if name == "todo" => {
                     self.emit(Instr::Todo);
                     self.constant(Value::Unit)
@@ -1801,12 +1815,18 @@ impl<'a> Lower<'a> {
         if plan.method.is_some() { return Some((plan.target, slots.into_iter().map(Option::unwrap).collect())); }
         // 没写的参数用被调函数声明里的默认值。
         let (file, decl) = self.symbol_decl(plan.target);
+        let types = self.call_types(plan.target, &plan.types);
         let mut bound = Vec::new();
         let mut saved = Vec::new();
         for (index, slot) in slots.into_iter().enumerate() {
             let DeclKind::Routine(routine) = &decl.kind else { unreachable!() };
             let param = &routine.params[index];
-            let slot = slot.unwrap_or_else(|| self.within(file, |l| l.coerced(param.default.as_ref().unwrap(), &plan.slots[index].ty)));
+            let slot = slot.unwrap_or_else(|| {
+                let previous = std::mem::replace(&mut self.default_types, types.clone());
+                let value = self.within(file, |l| l.coerced(param.default.as_ref().unwrap(), &plan.slots[index].ty));
+                self.default_types = previous;
+                value
+            });
             let local = self.res.binders[&(file, param.binder.id)];
             saved.push((local, self.f.locals.insert(local, slot)));
             bound.push(slot);
@@ -1826,22 +1846,20 @@ impl<'a> Lower<'a> {
         let result = self.ty(call);
         let plan = &self.checked.calls[&(self.file, call.id)];
         let modes: Vec<Mode> = plan.slots.iter().map(|slot| slot.mode).collect();
-        let dispatch = if let Some((iface, method, receiver @ Ty::Param(_))) = &plan.method {
-            let receiver = crate::emit::core_type(self.res, receiver);
-            let choices: Vec<_> = self.sigs.implementations.values().filter(|implementation| implementation.iface == *iface)
-                .filter_map(|implementation| implementation.methods.iter().find(|(name, _)| name == method)
-                    .map(|(_, target)| (crate::emit::core_type(self.res, &implementation.for_type), self.out.by_sym[target]))).collect();
-            Some((receiver, choices))
-        } else { None };
+        let dispatch = plan.method.as_ref().map(|(iface, method, receiver)| {
+            let receiver = self.in_default(crate::emit::core_type(self.res, receiver));
+            let symbol = &self.res.symbols[iface.0];
+            (receiver, crate::core::Id { pkg: symbol.module.clone(), name: symbol.name.clone() }, method.clone())
+        });
         let types: Vec<_> = if dispatch.is_some() { vec![] } else {
-            self.sigs.routines[&target].generics.iter().cloned().zip(plan.types.iter().map(|ty| crate::emit::core_type(self.res, ty))).collect()
+            self.call_types(target, &plan.types)
         };
         self.disjoint(&slots, &modes);
         let mut invoke = |l: &mut Self, slots: &[Slot]| {
             let dst = l.slot();
             l.pos = pos;
-            if let Some((receiver, choices)) = &dispatch {
-                l.emit(Instr::CallMethod { receiver: receiver.clone(), choices: choices.clone(), args: slots.to_vec(), dst });
+            if let Some((receiver, iface, method)) = &dispatch {
+                l.emit(Instr::CallMethod { receiver: receiver.clone(), iface: iface.clone(), method: method.clone(), args: slots.to_vec(), dst });
             } else if let Some(&func) = l.out.by_sym.get(&target) {
                 l.emit(Instr::Call { func, args: slots.to_vec(), types: types.clone(), dst });
             } else if l.woven.contains_key(&(target, None)) {
@@ -1856,6 +1874,16 @@ impl<'a> Lower<'a> {
             Some(host) => self.weave(host, Some(call.id), Some(false), false, slots, None, &mut invoke),
             None => invoke(self, &slots),
         }
+    }
+
+    fn call_types(&self, target: SymId, actuals: &[Ty]) -> Vec<(String, crate::core::Ty)> {
+        self.sigs.routines[&target].generics.iter().cloned().zip(actuals.iter().map(|ty| {
+            self.in_default(crate::emit::core_type(self.res, ty))
+        })).collect()
+    }
+
+    fn in_default(&self, ty: crate::core::Ty) -> crate::core::Ty {
+        if self.default_types.is_empty() { ty } else { ty.instance(&self.default_types) }
     }
 
     fn emit_extern(&mut self, target: SymId, ty: &Ty, args: &[Slot], dst: Slot) {

@@ -405,7 +405,7 @@ impl<'src> Analysis<'src> {
     }
 
     fn call_targets(&self, plan: &CallPlan) -> Vec<SymId> {
-        if let Some((iface, method, Ty::Param(_))) = &plan.method {
+        if let Some((iface, method, receiver)) = &plan.method && has_type_parameter(receiver) {
             self.res.impls.values().filter(|(implemented, _)| implemented == iface)
                 .filter_map(|(_, methods)| methods.iter().find(|(name, _)| name == method).map(|(_, target)| *target))
                 .collect()
@@ -489,6 +489,17 @@ impl<'src> Analysis<'src> {
             }
             _ => {}
         }
+    }
+}
+
+fn has_type_parameter(ty: &Ty) -> bool {
+    match ty {
+        Ty::Param(_) => true,
+        Ty::Array(inner) | Ty::Optional(inner) | Ty::Set(inner) | Ty::Wrap(inner) | Ty::Sat(inner)
+        | Ty::Range(inner) | Ty::Associated(inner, ..) => has_type_parameter(inner),
+        Ty::Map(left, right) | Ty::OrderedMap(left, right) | Ty::FixedArray(left, right) => has_type_parameter(left) || has_type_parameter(right),
+        Ty::Tuple(items) => items.iter().any(has_type_parameter),
+        _ => false,
     }
 }
 

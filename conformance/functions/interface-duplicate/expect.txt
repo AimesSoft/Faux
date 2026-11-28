@@ -1,1 +1,1 @@
-{"reject": ["mod_1.fx", 3, "duplicate-impl"]}
+{"frame": 1, "fields": {"resources.out.value": 3}}
