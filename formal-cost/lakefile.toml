@@ -1,0 +1,6 @@
+name = "regionCost"
+version = "0.1.0"
+defaultTargets = ["Cost"]
+
+[[lean_lib]]
+name = "Cost"
