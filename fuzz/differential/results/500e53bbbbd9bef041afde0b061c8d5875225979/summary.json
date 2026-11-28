@@ -1,0 +1,114 @@
+{
+  "revision": "500e53bbbbd9bef041afde0b061c8d5875225979",
+  "typed": 200000,
+  "typed_range": [
+    200400,
+    400400
+  ],
+  "extended": 882,
+  "mutations": 288,
+  "mutation_runs": 209,
+  "sampler_front": 256,
+  "pairs": {
+    "reference:pipeline": {
+      "completed": 201007,
+      "equal": 200952,
+      "different": 55
+    },
+    "reference:vm": {
+      "completed": 200952,
+      "equal": 200952,
+      "different": 0
+    },
+    "reference:native": {
+      "completed": 200952,
+      "equal": 200952,
+      "different": 0
+    },
+    "reference:lean": {
+      "completed": 201007,
+      "equal": 184257,
+      "different": 16750
+    },
+    "pipeline:vm": {
+      "completed": 200952,
+      "equal": 200952,
+      "different": 0
+    },
+    "pipeline:native": {
+      "completed": 200952,
+      "equal": 200952,
+      "different": 0
+    },
+    "pipeline:lean": {
+      "completed": 201007,
+      "equal": 184235,
+      "different": 16772
+    },
+    "vm:native": {
+      "completed": 200952,
+      "equal": 200952,
+      "different": 0
+    },
+    "vm:lean": {
+      "completed": 200952,
+      "equal": 184235,
+      "different": 16717
+    },
+    "native:lean": {
+      "completed": 200952,
+      "equal": 184235,
+      "different": 16717
+    }
+  },
+  "frontend": {
+    "0:0": 201112,
+    "1:1": 310,
+    "0:3": 4
+  },
+  "confirmed": [
+    "001",
+    "003",
+    "006",
+    "007"
+  ],
+  "new": [
+    "006",
+    "007"
+  ],
+  "not_reproduced": [
+    "002"
+  ],
+  "unsupported": [
+    "004",
+    "005"
+  ],
+  "native_sources": {
+    "x86_clang_21_O2": {
+      "typed": [
+        200400,
+        201650
+      ],
+      "extended": [
+        0,
+        882
+      ]
+    },
+    "arm64_llvm_21_mcjit": {
+      "typed": [
+        201650,
+        400400
+      ]
+    },
+    "arm64_and_x86_clang_O3": {
+      "mutations": 209
+    }
+  },
+  "five_way": {
+    "completed": 200952,
+    "equal": 184235,
+    "different": 16717
+  },
+  "native_mixed_typed": 16667,
+  "scope": "参考、安全与 Lean 对照完整快照和故障四元组；VM 与原生直接对安全机的共同状态及故障，其他对经安全机投影。Lean 装载拒绝计分歧；公共降级失败不计作 VM 或原生已执行。"
+}

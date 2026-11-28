@@ -1,0 +1,35 @@
+{"trial": 0, "system": "all", "ns": 305683200, "thread_ns": 312500000, "tsc": 644662622, "priority": 32}
+{"trial": 0, "system": "e", "ns": 538663800, "thread_ns": 546875000, "tsc": 1136781178, "priority": 32}
+{"trial": 0, "system": "p0", "ns": 276842600, "thread_ns": 265625000, "tsc": 584022719, "priority": 32}
+{"trial": 0, "system": "wsl", "ns": 300440494, "thread_ns": 300906585, "tsc": 635549859}
+{"trial": 0, "system": "p", "ns": 269489900, "thread_ns": 265625000, "tsc": 568350796, "priority": 32}
+{"trial": 1, "system": "e", "ns": 541355700, "thread_ns": 546875000, "tsc": 1142488211, "priority": 32}
+{"trial": 1, "system": "all", "ns": 271818000, "thread_ns": 265625000, "tsc": 573244204, "priority": 32}
+{"trial": 1, "system": "p", "ns": 270911800, "thread_ns": 250000000, "tsc": 571564189, "priority": 32}
+{"trial": 1, "system": "wsl", "ns": 270223016, "thread_ns": 270251772, "tsc": 570813507}
+{"trial": 1, "system": "p0", "ns": 272246200, "thread_ns": 265625000, "tsc": 574469223, "priority": 32}
+{"trial": 2, "system": "wsl", "ns": 304099426, "thread_ns": 304144906, "tsc": 642376806}
+{"trial": 2, "system": "all", "ns": 284599900, "thread_ns": 281250000, "tsc": 600332513, "priority": 32}
+{"trial": 2, "system": "p", "ns": 267127300, "thread_ns": 265625000, "tsc": 563446262, "priority": 32}
+{"trial": 2, "system": "e", "ns": 539780500, "thread_ns": 531250000, "tsc": 1139237120, "priority": 32}
+{"trial": 2, "system": "p0", "ns": 269370700, "thread_ns": 265625000, "tsc": 567911675, "priority": 32}
+{"trial": 3, "system": "p", "ns": 269984100, "thread_ns": 265625000, "tsc": 569433335, "priority": 32}
+{"trial": 3, "system": "all", "ns": 269912900, "thread_ns": 250000000, "tsc": 569187672, "priority": 32}
+{"trial": 3, "system": "e", "ns": 544140900, "thread_ns": 546875000, "tsc": 1148370326, "priority": 32}
+{"trial": 3, "system": "p0", "ns": 269282200, "thread_ns": 265625000, "tsc": 568113433, "priority": 32}
+{"trial": 3, "system": "wsl", "ns": 269821526, "thread_ns": 269889030, "tsc": 570048509}
+{"trial": 4, "system": "wsl", "ns": 277845883, "thread_ns": 277922669, "tsc": 587007138}
+{"trial": 4, "system": "all", "ns": 289848900, "thread_ns": 281250000, "tsc": 611387140, "priority": 32}
+{"trial": 4, "system": "p0", "ns": 270783500, "thread_ns": 281250000, "tsc": 565621404, "priority": 32}
+{"trial": 4, "system": "p", "ns": 267771500, "thread_ns": 250000000, "tsc": 564759699, "priority": 32}
+{"trial": 4, "system": "e", "ns": 540648200, "thread_ns": 531250000, "tsc": 1141134573, "priority": 32}
+{"trial": 5, "system": "e", "ns": 541770200, "thread_ns": 531250000, "tsc": 1143454596, "priority": 32}
+{"trial": 5, "system": "all", "ns": 311597300, "thread_ns": 312500000, "tsc": 657309097, "priority": 32}
+{"trial": 5, "system": "wsl", "ns": 307207736, "thread_ns": 306658783, "tsc": 647688927}
+{"trial": 5, "system": "p", "ns": 268159200, "thread_ns": 265625000, "tsc": 565689898, "priority": 32}
+{"trial": 5, "system": "p0", "ns": 276146800, "thread_ns": 265625000, "tsc": 575318290, "priority": 32}
+{"trial": 6, "system": "wsl", "ns": 273276154, "thread_ns": 272782219, "tsc": 576155100}
+{"trial": 6, "system": "all", "ns": 281795100, "thread_ns": 281250000, "tsc": 594334817, "priority": 32}
+{"trial": 6, "system": "p", "ns": 272320600, "thread_ns": 265625000, "tsc": 574504982, "priority": 32}
+{"trial": 6, "system": "p0", "ns": 277364300, "thread_ns": 265625000, "tsc": 585134935, "priority": 32}
+{"trial": 6, "system": "e", "ns": 542830900, "thread_ns": 546875000, "tsc": 1145706171, "priority": 32}

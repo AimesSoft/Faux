@@ -61,10 +61,12 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ('snapshot','target','corpus','report'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--workers', type=int, default=3)
+    parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args(); build(args.snapshot,args.target)
     compiler = args.target/'fauxc'
     def invoke(command, **options):
-        return subprocess.run(command,capture_output=True,text=True,timeout=240,**options)
+        return subprocess.run(command,capture_output=True,text=True,timeout=args.timeout,**options)
     def run(script):
         case=script.parent; files=[case/'host.fx',*sorted(case.glob('mod_*.fx'))]; row={'case':str(case.relative_to(args.corpus))}
         flags=[files[0],*(item for mod in files[1:] for item in ('--mod',mod))]; libs=[args.snapshot/'std/core.fx',args.snapshot/'std/shell.fx']
@@ -87,7 +89,7 @@ def main():
                 else:
                     data=json.loads(result.stdout);row[key]={field:data[field] for field in ('attempts','snapshots','fault')}
         return row
-    with args.report.open('w') as report, ThreadPoolExecutor(max_workers=3) as workers:
+    with args.report.open('w') as report, ThreadPoolExecutor(max_workers=args.workers) as workers:
         for row in workers.map(run,sorted(args.corpus.glob('*/*/*/run.txt'))):print(json.dumps(row,ensure_ascii=False),file=report,flush=True)
 
 

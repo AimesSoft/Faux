@@ -1,0 +1,2 @@
+{"attempts":3,"committed":3,"fault":null,"interpreted_segments":0,"native_frame_ns":34896,"native_ns":34896,"native_regions":1,"oracle_frame_ns":122149,"oracle_ns":122149,"snapshots":4,"timed_frames":3,"warmup_frames":0}
+status=0

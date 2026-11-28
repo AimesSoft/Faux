@@ -1,0 +1,162 @@
+{"width": 1, "offset": 0, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 0, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 1, "offset": 0, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 1, "offset": 0, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 1, "offset": 0, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 1, "offset": 0, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 1, "offset": 1, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 1, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 1, "offset": 1, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 1, "offset": 1, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 1, "offset": 1, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[0, 9]]}
+{"width": 1, "offset": 1, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 1, "offset": 2, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 2, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 1, "offset": 2, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 1, "offset": 2, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 1, "offset": 2, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[1, 9], [0, 8]]}
+{"width": 1, "offset": 2, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 1, "offset": 3, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 3, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 1, "offset": 3, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 1, "offset": 3, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 1, "offset": 3, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[2, 9], [1, 8], [0, 7]]}
+{"width": 1, "offset": 3, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 1, "offset": 4, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 4, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 1, "offset": 4, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 1, "offset": 4, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 1, "offset": 4, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[3, 9], [2, 8], [1, 7], [0, 6]]}
+{"width": 1, "offset": 4, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 1, "offset": 5, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 5, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 1, "offset": 5, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 1, "offset": 5, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 1, "offset": 5, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[4, 9], [3, 8], [2, 7], [1, 6], [0, 5]]}
+{"width": 1, "offset": 5, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 1, "offset": 6, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 6, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 1, "offset": 6, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 1, "offset": 6, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 1, "offset": 6, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[5, 9], [4, 8], [3, 7], [2, 6], [1, 5], [0, 4]]}
+{"width": 1, "offset": 6, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 1, "offset": 7, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 7, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 1, "offset": 7, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 1, "offset": 7, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 1, "offset": 7, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[6, 9], [5, 8], [4, 7], [3, 6], [2, 5], [1, 4], [0, 3]]}
+{"width": 1, "offset": 7, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 1, "offset": 8, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 1, "offset": 8, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 1, "offset": 8, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 1, "offset": 8, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}
+{"width": 1, "offset": 8, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[7, 9], [6, 8], [5, 7], [4, 6], [3, 5], [2, 4], [1, 3], [0, 2]]}
+{"width": 1, "offset": 8, "case": "故障竞争", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}
+{"width": 4, "offset": 0, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 0, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 4, "offset": 0, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 4, "offset": 0, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 4, "offset": 0, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 4, "offset": 0, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 4, "offset": 1, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 1, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 4, "offset": 1, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 4, "offset": 1, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 4, "offset": 1, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[0, 9]]}
+{"width": 4, "offset": 1, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 4, "offset": 2, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 2, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 4, "offset": 2, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 4, "offset": 2, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 4, "offset": 2, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[1, 9], [0, 8]]}
+{"width": 4, "offset": 2, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 4, "offset": 3, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 3, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 4, "offset": 3, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 4, "offset": 3, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 4, "offset": 3, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[2, 9], [1, 8], [0, 7]]}
+{"width": 4, "offset": 3, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 4, "offset": 4, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 4, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 4, "offset": 4, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 4, "offset": 4, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 4, "offset": 4, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[3, 9], [2, 8], [1, 7], [0, 6]]}
+{"width": 4, "offset": 4, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 4, "offset": 5, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 5, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 4, "offset": 5, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 4, "offset": 5, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 4, "offset": 5, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[4, 9], [3, 8], [2, 7], [1, 6], [0, 5]]}
+{"width": 4, "offset": 5, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 4, "offset": 6, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 6, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 4, "offset": 6, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 4, "offset": 6, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 4, "offset": 6, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[5, 9], [4, 8], [3, 7], [2, 6], [1, 5], [0, 4]]}
+{"width": 4, "offset": 6, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 4, "offset": 7, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 7, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 4, "offset": 7, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 4, "offset": 7, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 4, "offset": 7, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[6, 9], [5, 8], [4, 7], [3, 6], [2, 5], [1, 4], [0, 3]]}
+{"width": 4, "offset": 7, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 4, "offset": 8, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 4, "offset": 8, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 4, "offset": 8, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 4, "offset": 8, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}
+{"width": 4, "offset": 8, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[7, 9], [6, 8], [5, 7], [4, 6], [3, 5], [2, 4], [1, 3], [0, 2]]}
+{"width": 4, "offset": 8, "case": "故障竞争", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}
+{"width": 16, "offset": 0, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 0, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 16, "offset": 0, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 16, "offset": 0, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 16, "offset": 0, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 16, "offset": 0, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": []}
+{"width": 16, "offset": 1, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 1, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 16, "offset": 1, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9]]}
+{"width": 16, "offset": 1, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 16, "offset": 1, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[0, 9]]}
+{"width": 16, "offset": 1, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 0]]}
+{"width": 16, "offset": 2, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 2, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 16, "offset": 2, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8]]}
+{"width": 16, "offset": 2, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 16, "offset": 2, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[1, 9], [0, 8]]}
+{"width": 16, "offset": 2, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 1], [8, 0]]}
+{"width": 16, "offset": 3, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 3, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 16, "offset": 3, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7]]}
+{"width": 16, "offset": 3, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 16, "offset": 3, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[2, 9], [1, 8], [0, 7]]}
+{"width": 16, "offset": 3, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 2], [8, 1], [7, 0]]}
+{"width": 16, "offset": 4, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 4, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 16, "offset": 4, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6]]}
+{"width": 16, "offset": 4, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 16, "offset": 4, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[3, 9], [2, 8], [1, 7], [0, 6]]}
+{"width": 16, "offset": 4, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 3], [8, 2], [7, 1], [6, 0]]}
+{"width": 16, "offset": 5, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 5, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 16, "offset": 5, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5]]}
+{"width": 16, "offset": 5, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 16, "offset": 5, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[4, 9], [3, 8], [2, 7], [1, 6], [0, 5]]}
+{"width": 16, "offset": 5, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 4], [8, 3], [7, 2], [6, 1], [5, 0]]}
+{"width": 16, "offset": 6, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 6, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 16, "offset": 6, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4]]}
+{"width": 16, "offset": 6, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 16, "offset": 6, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[5, 9], [4, 8], [3, 7], [2, 6], [1, 5], [0, 4]]}
+{"width": 16, "offset": 6, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 5], [8, 4], [7, 3], [6, 2], [5, 1], [4, 0]]}
+{"width": 16, "offset": 7, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 7, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 16, "offset": 7, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3]]}
+{"width": 16, "offset": 7, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 16, "offset": 7, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[6, 9], [5, 8], [4, 7], [3, 6], [2, 5], [1, 4], [0, 3]]}
+{"width": 16, "offset": 7, "case": "故障竞争", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 6], [8, 5], [7, 4], [6, 3], [5, 2], [4, 1], [3, 0]]}
+{"width": 16, "offset": 8, "case": "正常", "fault": null, "restarts": 0, "output": [1, 0, 1, 1, 0, 1, 1, 0, 1], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2], [1, 1]]}
+{"width": 16, "offset": 8, "case": "溢出", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 16, "offset": 8, "case": "除零", "fault": ["DivideZero", 1, 0, "divide:0"], "restarts": 1, "output": [], "charges": [[9, 9], [8, 8], [7, 7], [6, 6], [5, 5], [4, 4], [3, 3], [2, 2]]}
+{"width": 16, "offset": 8, "case": "燃料", "fault": ["FuelExhausted", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}
+{"width": 16, "offset": 8, "case": "预算", "fault": ["Abandoned", 1, 0, "again:0"], "restarts": 1, "output": [], "charges": [[7, 9], [6, 8], [5, 7], [4, 6], [3, 5], [2, 4], [1, 3], [0, 2]]}
+{"width": 16, "offset": 8, "case": "故障竞争", "fault": ["Overflow", 1, 0, "[\"trial::calc\",\"sum\",[{\"layer\":0,\"patch\":{\"pkg\":\"trial\",\"name\":\"arith\"}}]]:0"], "restarts": 1, "output": [], "charges": [[9, 7], [8, 6], [7, 5], [6, 4], [5, 3], [4, 2], [3, 1], [2, 0]]}

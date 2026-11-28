@@ -1,0 +1,5 @@
+   Compiling faux-properties v0.1.0 (/private/tmp/f5-500/fuzz)
+    Finished `release` profile [optimized] target(s) in 2.39s
+起点 400400，输入 1000，通过编译 741，按预期拒绝 259，成功帧 57259，回滚及重试 58
+51
+[3, 3, 3, 3, 2, 2, 2, 3, 1, 0]

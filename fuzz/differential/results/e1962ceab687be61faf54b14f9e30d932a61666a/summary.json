@@ -1,0 +1,133 @@
+{
+  "revision": "e1962ceab687be61faf54b14f9e30d932a61666a",
+  "typed_range": [
+    400400,
+    600400
+  ],
+  "extended_range": [
+    882,
+    1764
+  ],
+  "generated": 200882,
+  "extended_status": {
+    "equal": 743,
+    "load:\"数值字面量超出布局\"": 55,
+    "reject": 84
+  },
+  "pairs": {
+    "reference:pipeline": {
+      "completed": 200798,
+      "equal": 200743,
+      "different": 55
+    },
+    "reference:vm": {
+      "completed": 200743,
+      "equal": 200743,
+      "different": 0
+    },
+    "reference:native": {
+      "completed": 200743,
+      "equal": 200743,
+      "different": 0
+    },
+    "reference:lean": {
+      "completed": 200798,
+      "equal": 184046,
+      "different": 16752
+    },
+    "pipeline:vm": {
+      "completed": 200743,
+      "equal": 200743,
+      "different": 0
+    },
+    "pipeline:native": {
+      "completed": 200743,
+      "equal": 200743,
+      "different": 0
+    },
+    "pipeline:lean": {
+      "completed": 200798,
+      "equal": 184024,
+      "different": 16774
+    },
+    "vm:native": {
+      "completed": 200743,
+      "equal": 200743,
+      "different": 0
+    },
+    "vm:lean": {
+      "completed": 200743,
+      "equal": 184024,
+      "different": 16719
+    },
+    "native:lean": {
+      "completed": 200743,
+      "equal": 184024,
+      "different": 16719
+    }
+  },
+  "frontend": {
+    "0:0": 201105,
+    "1:1": 317,
+    "0:3": 4
+  },
+  "five_way": {
+    "completed": 200743,
+    "equal": 184024,
+    "different": 16719
+  },
+  "confirmed": [
+    "001",
+    "003",
+    "006",
+    "007"
+  ],
+  "new": [],
+  "native_ranges": {
+    "arm64-replay-typed": [
+      [
+        400400,
+        400720
+      ],
+      [
+        400720,
+        401040
+      ],
+      [
+        401040,
+        401360
+      ],
+      [
+        401360,
+        401680
+      ],
+      [
+        401680,
+        402000
+      ]
+    ],
+    "arm64-typed": [
+      [
+        402000,
+        451600
+      ],
+      [
+        451600,
+        501200
+      ],
+      [
+        501200,
+        550800
+      ],
+      [
+        550800,
+        600400
+      ]
+    ]
+  },
+  "native_extended_files": [
+    "arm64-replay-extended.jsonl"
+  ],
+  "native_mixed": 16666,
+  "scope": "参考、安全及 Lean 核对完整快照；VM、原生逐帧对安全机的共同可观测状态与故障四元组，其他配对经安全机。Lean 装载拒绝计分歧；共同降级失败不计 VM 或原生执行。"
+}

@@ -1,6 +1,6 @@
 use faux::{SourceFile, build, core, emit, run::Session};
 use faux_pipeline::{Script, load_modules};
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "aot"))]
 mod jit;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -50,6 +50,9 @@ impl Random {
 }
 
 fn generate(seed: u64) -> Vec<SourceFile> {
+    if env::var_os("FAUX_EXTENDED").is_some() {
+        return extended(seed);
+    }
     let mut random = Random(seed);
     let family = seed % 12;
     let ty = match family {
@@ -113,6 +116,78 @@ fn generate(seed: u64) -> Vec<SourceFile> {
     };
     modules.insert(0, file("sample", format!("module sample : sim\nphase p\nresource out {{ n:{ty}, stamp:i32 }}\n{decl}\nsystem step in p {{\nworld.out.stamp = {seed}\n{body}\n}}"), false));
     modules
+}
+
+fn extended(seed: u64) -> Vec<SourceFile> {
+    let variant = seed / 3;
+    let mut random = Random(variant);
+    let mut mods = vec![];
+    let (ty, decl, body) = match seed % 3 {
+        0 => {
+            let mut body = String::new();
+            for index in 0..variant % 8 {
+                let value = random.pick(31);
+                body += &format!("let entity{index} = spawn(Cell {{ n:{value} }})\n");
+            }
+            let delta = random.pick(17);
+            body += &format!(
+                "var total = 0\nfor (_,cell) in query(&Cell) {{ cell.n += {delta}; total += cell.n }}\nworld.out.n = total"
+            );
+            ("i32", "component Cell { n:i32 }", body)
+        }
+        1 => {
+            let unit = "0.00000000023283064365386962890625";
+            let edge = if variant % 2 != 0 {
+                "(-2147483647.0 - 1.0)".to_owned()
+            } else if (variant / 140) % 2 == 0 {
+                "2147483647.99999999976716935634613037109375".to_owned()
+            } else {
+                format!("(2147483647.0 + (1.0 - {unit}))")
+            };
+            let expr = match (variant / 2) % 7 {
+                0 => format!("value + {unit}"),
+                1 => format!("value - {unit}"),
+                2 => "value * -1.0".into(),
+                3 => format!("value * {unit}"),
+                4 => "value * 1.00000000023283064365386962890625".into(),
+                5 => format!("value << {}", variant % 65),
+                _ => format!("value >> {}", variant % 65),
+            };
+            (
+                "fix",
+                "",
+                format!("let value:fix = {edge}; world.out.n = {expr}"),
+            )
+        }
+        _ => {
+            let group = variant / 6;
+            let layers = [
+                ("alpha", format!("v + {}", group % 17 + 1)),
+                ("beta", "v * 3".into()),
+                ("gamma", "1 - v".into()),
+            ];
+            let order = [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ][(variant % 6) as usize];
+            for index in order {
+                let (name, expr) = &layers[index];
+                mods.push(file(name, format!("module {name} : sim\nuse sample.*\npatch change on score at #amount {{ map(v) {{ {expr} }} }}"), true));
+            }
+            (
+                "i32",
+                "fn score(x:i32) -> i32 { #amount (x + 1) }",
+                format!("world.out.n = score({})", group % 997),
+            )
+        }
+    };
+    let stamp = if seed % 3 == 2 { variant / 6 } else { seed };
+    mods.insert(0, file("sample", format!("module sample : sim\nphase p\nresource out {{ n:{ty}, stamp:i32 }}\n{decl}\nsystem step in p {{ world.out.stamp = {stamp}\n{body}\n}}"), false));
+    mods
 }
 
 fn fast_check(program: &faux_exec::ir::Program, frames: u64) -> Result<(), String> {
@@ -358,7 +433,7 @@ fn main() {
     }
     let start: u64 = args[1].parse().unwrap();
     let end = args[2].parse().unwrap();
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "aot"))]
     if env::var_os("FAUX_NATIVE_BATCH").is_some() {
         jit::batch(dir, start, end);
         return;

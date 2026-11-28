@@ -1,0 +1,73 @@
+样本 44286
+—— 自身耗时 ——
+ 42.4%  alloc::collections::btree::map::ExtractIfInner$LT$K$C$V$C$R$GT$::next
+ 14.8%  <deduplicated_symbol>
+  6.2%  _$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone::clone
+  4.2%  _$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$::drop
+  2.7%  _xzm_free_tc
+  2.4%  _xzm_malloc_tc
+  2.0%  _$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..cmp..PartialEq$GT$::eq
+  1.6%  __xzm_xzone_free_to_freelist_chunk
+  1.4%  _platform_memmove
+  1.0%  _free
+  1.0%  _malloc_zone_malloc
+  0.9%  _platform_memcmp
+  0.7%  __open
+  0.5%  llvm::TargetRegisterInfo::getMinimalPhysRegClass(llvm::MCRegister, llvm::MVT) const
+  0.4%  DYLD-STUB$$free
+  0.4%  close
+  0.3%  _xzm_xzone_malloc_tiny
+  0.3%  llvm::TargetLoweringBase::findRepresentativeClass(llvm::TargetRegisterInfo const*, llvm::MVT) const
+  0.2%  llvm::MachineInstr::addOperand(llvm::MachineFunction&, llvm::MachineOperand const&)
+  0.2%  DYLD-STUB$$malloc
+  0.2%  _RNvCsiGVaDesi5rv_7___rustc11___rdl_alloc
+  0.2%  _RNvCsiGVaDesi5rv_7___rustc35___rust_no_alloc_shim_is_unstable_v2
+  0.2%  (anonymous namespace)::RegAllocFastImpl::runOnMachineFunction(llvm::MachineFunction&)
+  0.2%  write
+  0.2%  alloc::collections::btree::remove::_$LT$impl$u20$alloc..collections..btree..node..Handle$LT$alloc..collections
+—— 包含耗时 ——
+100.0%  start
+100.0%  faux_differential::jit::batch
+100.0%  std::rt::lang_start::_$u7b$$u7b$closure$u7d$$u7d$
+100.0%  main
+100.0%  std::sys::backtrace::__rust_begin_short_backtrace
+100.0%  faux_differential::main
+100.0%  std::rt::lang_start_internal
+ 79.7%  faux_native::program::lower_with_prefix
+ 77.8%  faux_native::ir::Module::finish
+ 77.7%  faux_native::ir::Fun::finish
+ 43.2%  alloc::collections::btree::map::ExtractIfInner$LT$K$C$V$C$R$GT$::next
+ 18.7%  <deduplicated_symbol>
+ 17.3%  _$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$::drop
+ 12.5%  faux_differential::jit::machine::Engine::new
+ 10.6%  std::thread::local::LocalKey$LT$T$GT$::with
+ 10.6%  LLVMGetFunctionAddress
+ 10.6%  llvm::MCJIT::getFunctionAddress(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<
+ 10.5%  llvm::MCJIT::getSymbolAddress(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<ch
+ 10.5%  llvm::MCJIT::findSymbol(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> c
+ 10.5%  llvm::MCJIT::generateCodeForModule(llvm::Module*)
+ 10.3%  llvm::MCJIT::emitObject(llvm::Module*)
+  9.5%  llvm::legacy::PassManagerImpl::run(llvm::Module&)
+  9.4%  _$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone::clone
+  9.2%  _$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone
+  9.1%  llvm::FPPassManager::runOnModule(llvm::Module&)
+  9.1%  llvm::FPPassManager::runOnFunction(llvm::Function&)
+  7.3%  llvm::MachineFunctionPass::runOnFunction(llvm::Function&)
+  4.7%  llvm::SelectionDAGISelLegacy::runOnMachineFunction(llvm::MachineFunction&)
+  4.6%  llvm::SelectionDAGISel::runOnMachineFunction(llvm::MachineFunction&)
+  4.5%  llvm::SelectionDAGISel::SelectAllBasicBlocks(llvm::Function const&)
+  3.1%  llvm::SelectionDAGISel::CodeGenAndEmitDAG()
+  2.7%  _xzm_free_tc
+  2.6%  faux_exec::check::_$LT$impl$u20$faux_exec..ir..Program$GT$::check
+  2.6%  faux::emit::write
+  2.4%  _xzm_malloc_tc
+  2.3%  faux_pipeline::load_modules
+  2.2%  faux_exec::check::_$LT$impl$u20$faux_exec..ir..Program$GT$::check_region
+  2.0%  _$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..cmp..PartialEq$GT$::eq
+  1.9%  faux_pipeline::lower::lower
+  1.7%  __xzm_xzone_free_to_freelist_chunk
+  1.7%  LLVMParseIRInContext
+  1.6%  llvm::parseIR(llvm::MemoryBufferRef, llvm::SMDiagnostic&, llvm::LLVMContext&, llvm::ParserCallbacks)
+  1.6%  llvm::parseAssembly(llvm::MemoryBufferRef, llvm::SMDiagnostic&, llvm::LLVMContext&, llvm::SlotMapping*, llvm::
+  1.6%  parseAssemblyInto(llvm::MemoryBufferRef, llvm::Module*, llvm::ModuleSummaryIndex*, llvm::SMDiagnostic&, llvm::
+  1.6%  llvm::LLParser::Run(bool, llvm::function_ref<std::__1::optional<std::__1::basic_string<char, std::__1::char_tr

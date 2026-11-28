@@ -1,0 +1,7 @@
+{
+  "arm64": {"h14_SuperFields": ["995341f4a25ac899197b6f7e6175fe011fe21a79c56a5536ab651f0e7120a2f6", "fields.inc", "fields-arm64.inc"]},
+  "x86_64": {
+    "h14_SuperFields": ["995341f4a25ac899197b6f7e6175fe011fe21a79c56a5536ab651f0e7120a2f6", "fields.inc", "fields-x86_64.inc"],
+    "h9_Exit": ["a5f1a4f3dcadd9a8602916eafae150f7f027c7e6af7e8e6b71527e3ce9d84b6d", "exit-x86_64.inc"]
+  }
+}

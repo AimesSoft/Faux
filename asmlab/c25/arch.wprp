@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="asmlab"><Profiles>
+  <SystemCollector Id="Collector" Name="C25Counters"><BufferSize Value="256"/><Buffers Value="256"/></SystemCollector>
+  <SystemProvider Id="Kernel"><Keywords><Keyword Value="ProcessThread"/><Keyword Value="CSwitch"/></Keywords></SystemProvider>
+  <HardwareCounter Id="PMU" Strict="true">
+    <Counters><Counter Value="BranchMispredictsRetired"/><Counter Value="UnhaltedCoreCyclesFixed"/><Counter Value="InstructionsRetiredFixed"/><Counter Value="UnhaltedReferenceCyclesFixed"/></Counters><Events><Event Value="CSwitch"/></Events>
+  </HardwareCounter>
+  <Profile Id="C25.Verbose.Memory" Name="C25" Description="C25 P-core PMC" LoggingMode="Memory" DetailLevel="Verbose"><Collectors><SystemCollectorId Value="Collector"><SystemProviderId Value="Kernel"/><HardwareCounterId Value="PMU"/></SystemCollectorId></Collectors></Profile>
+</Profiles></WindowsPerformanceRecorder>

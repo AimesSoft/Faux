@@ -1,0 +1,1 @@
+["434391", [["sample.fx", "module sample : sim\nphase p\nresource out { n:fix, stamp:i32 }\n\nsystem step in p {\nworld.out.stamp = 434391\nif (((6 * 21) + (13 - 22)) < ((26 + 14) + 17)) { world.out.n += (((25.5 * 18.5) * (0.5 * 22.5)) * ((10.5 * 19.5) * (19.5 * 15.5))) } else { world.out.n -= (((25.5 * 18.5) * (0.5 * 22.5)) * ((10.5 * 19.5) * (19.5 * 15.5))) }\n}"]]]

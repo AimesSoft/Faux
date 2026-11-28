@@ -1,0 +1,19 @@
+样本 124
+—— 自身耗时 ——
+ 50.8%  rows
+ 25.8%  columns
+ 16.1%  main
+  6.5%  native
+  0.8%  close
+—— 包含耗时 ——
+100.0%  start
+ 73.4%  main
+ 50.8%  rows
+ 25.8%  columns
+  6.5%  native
+  0.8%  dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const
+  0.8%  dyld4::ProcessConfig::ProcessConfig(dyld4::KernelArgs const*, dyld4::SyscallDelegate&, lsl::Allocator&)
+  0.8%  dyld4::ProcessConfig::DyldCache::DyldCache(dyld4::ProcessConfig::Process&, dyld4::ProcessConfig::Security cons
+  0.8%  dyld4::CacheFinder::~CacheFinder()
+  0.8%  jettison
+  0.8%  close

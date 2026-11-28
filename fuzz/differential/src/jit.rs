@@ -3,126 +3,138 @@ use faux_exec::{
     model::{Place, Root},
     reference::{FrameMeter, Session as Oracle},
 };
-use faux_native::program::{
-    lower,
-    run::{Bridge, Session as Native},
-};
-use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char, c_void};
-use std::ptr;
+use faux_native::program::{lower, run::Session as Native};
+#[cfg(not(feature = "aot"))]
+mod machine {
+    use super::*;
+    use faux_native::program::run::Bridge;
+    use std::cell::RefCell;
+    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ptr;
 
-type Handle = *mut c_void;
-type Entry = unsafe extern "C" fn(
-    Handle,
-    *mut u64,
-    *mut u64,
-    Bridge,
-    *mut u64,
-    *const u64,
-    *const u64,
-    u64,
-) -> u32;
-thread_local! { static ENTRIES: RefCell<BTreeMap<usize,Entry>> = RefCell::default(); }
-unsafe extern "C" fn dispatch(
-    index: usize,
-    ctx: Handle,
-    meter: *mut u64,
-    site: *mut u64,
-    bridge: Bridge,
-    result: *mut u64,
-    args: *const u64,
-    activation: *const u64,
-    metered: u64,
-) -> u32 {
-    let call = ENTRIES.with_borrow(|entries| entries[&index]);
-    unsafe { call(ctx, meter, site, bridge, result, args, activation, metered) }
-}
-unsafe extern "C" {
-    fn LLVMLinkInMCJIT();
-    fn LLVMContextCreate() -> Handle;
-    fn LLVMContextDispose(context: Handle);
-    fn LLVMCreateMemoryBufferWithMemoryRangeCopy(
-        text: *const c_char,
-        size: usize,
-        name: *const c_char,
-    ) -> Handle;
-    fn LLVMParseIRInContext(
+    type Handle = *mut c_void;
+    type Entry = unsafe extern "C" fn(
+        Handle,
+        *mut u64,
+        *mut u64,
+        Bridge,
+        *mut u64,
+        *const u64,
+        *const u64,
+        u64,
+    ) -> u32;
+    thread_local! { static ENTRIES: RefCell<BTreeMap<usize,Entry>> = RefCell::default(); }
+    pub(super) unsafe extern "C" fn dispatch(
+        index: usize,
+        ctx: Handle,
+        meter: *mut u64,
+        site: *mut u64,
+        bridge: Bridge,
+        result: *mut u64,
+        args: *const u64,
+        activation: *const u64,
+        metered: u64,
+    ) -> u32 {
+        let call = ENTRIES.with_borrow(|entries| entries[&index]);
+        unsafe { call(ctx, meter, site, bridge, result, args, activation, metered) }
+    }
+    unsafe extern "C" {
+        fn LLVMLinkInMCJIT();
+        fn LLVMContextCreate() -> Handle;
+        fn LLVMContextDispose(context: Handle);
+        fn LLVMCreateMemoryBufferWithMemoryRangeCopy(
+            text: *const c_char,
+            size: usize,
+            name: *const c_char,
+        ) -> Handle;
+        fn LLVMParseIRInContext(
+            context: Handle,
+            buffer: Handle,
+            module: *mut Handle,
+            error: *mut *mut c_char,
+        ) -> i32;
+        fn LLVMCreateJITCompilerForModule(
+            engine: *mut Handle,
+            module: Handle,
+            opt: u32,
+            error: *mut *mut c_char,
+        ) -> i32;
+        fn LLVMGetFunctionAddress(engine: Handle, name: *const c_char) -> u64;
+        fn LLVMDisposeExecutionEngine(engine: Handle);
+        #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86TargetInfo")]
+        #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64TargetInfo")]
+        fn init_info();
+        #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86Target")]
+        #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64Target")]
+        fn init_target();
+        #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86TargetMC")]
+        #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64TargetMC")]
+        fn init_mc();
+        #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86AsmPrinter")]
+        #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64AsmPrinter")]
+        fn init_printer();
+    }
+    pub(super) struct Engine {
         context: Handle,
-        buffer: Handle,
-        module: *mut Handle,
-        error: *mut *mut c_char,
-    ) -> i32;
-    fn LLVMCreateJITCompilerForModule(
-        engine: *mut Handle,
-        module: Handle,
-        opt: u32,
-        error: *mut *mut c_char,
-    ) -> i32;
-    fn LLVMGetFunctionAddress(engine: Handle, name: *const c_char) -> u64;
-    fn LLVMDisposeExecutionEngine(engine: Handle);
-    #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86TargetInfo")]
-    #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64TargetInfo")]
-    fn init_info();
-    #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86Target")]
-    #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64Target")]
-    fn init_target();
-    #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86TargetMC")]
-    #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64TargetMC")]
-    fn init_mc();
-    #[cfg_attr(target_arch = "x86_64", link_name = "LLVMInitializeX86AsmPrinter")]
-    #[cfg_attr(target_arch = "aarch64", link_name = "LLVMInitializeAArch64AsmPrinter")]
-    fn init_printer();
-}
-struct Engine {
-    context: Handle,
-    engine: Handle,
-}
-impl Engine {
-    fn new(image: &faux_native::program::Image) -> Self {
-        unsafe {
-            let context = LLVMContextCreate();
-            let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(
-                image.ll.as_ptr().cast(),
-                image.ll.len(),
-                c"program".as_ptr(),
-            );
-            let mut error = ptr::null_mut();
-            let mut module = ptr::null_mut();
-            let mut engine = ptr::null_mut();
-            assert_eq!(
-                LLVMParseIRInContext(context, buffer, &mut module, &mut error),
-                0,
-                "解析 LLVM 失败：{:?}",
-                CStr::from_ptr(error)
-            );
-            assert_eq!(
-                LLVMCreateJITCompilerForModule(&mut engine, module, 0, &mut error),
-                0,
-                "机器码生成失败：{:?}",
-                CStr::from_ptr(error)
-            );
-            ENTRIES.with_borrow_mut(|entries| {
-                entries.clear();
-                for index in image.symbols.values() {
-                    let name = CString::new(format!("region{index}")).unwrap();
-                    let address = LLVMGetFunctionAddress(engine, name.as_ptr());
-                    assert_ne!(address, 0, "原生入口缺失");
-                    entries.insert(
-                        *index,
-                        std::mem::transmute::<usize, Entry>(address as usize),
-                    );
-                }
-            });
-            Self { context, engine }
+        engine: Handle,
+    }
+    impl Engine {
+        pub(super) fn new(image: &faux_native::program::Image) -> Self {
+            unsafe {
+                let context = LLVMContextCreate();
+                let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(
+                    image.ll.as_ptr().cast(),
+                    image.ll.len(),
+                    c"program".as_ptr(),
+                );
+                let mut error = ptr::null_mut();
+                let mut module = ptr::null_mut();
+                let mut engine = ptr::null_mut();
+                assert_eq!(
+                    LLVMParseIRInContext(context, buffer, &mut module, &mut error),
+                    0,
+                    "解析 LLVM 失败：{:?}",
+                    CStr::from_ptr(error)
+                );
+                assert_eq!(
+                    LLVMCreateJITCompilerForModule(&mut engine, module, 0, &mut error),
+                    0,
+                    "机器码生成失败：{:?}",
+                    CStr::from_ptr(error)
+                );
+                ENTRIES.with_borrow_mut(|entries| {
+                    entries.clear();
+                    for index in image.symbols.values() {
+                        let name = CString::new(format!("region{index}")).unwrap();
+                        let address = LLVMGetFunctionAddress(engine, name.as_ptr());
+                        assert_ne!(address, 0, "原生入口缺失");
+                        entries.insert(
+                            *index,
+                            std::mem::transmute::<usize, Entry>(address as usize),
+                        );
+                    }
+                });
+                Self { context, engine }
+            }
         }
     }
-}
-impl Drop for Engine {
-    fn drop(&mut self) {
-        ENTRIES.with_borrow_mut(|entries| entries.clear());
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            ENTRIES.with_borrow_mut(|entries| entries.clear());
+            unsafe {
+                LLVMDisposeExecutionEngine(self.engine);
+                LLVMContextDispose(self.context);
+            }
+        }
+    }
+
+    pub(super) fn init() {
         unsafe {
-            LLVMDisposeExecutionEngine(self.engine);
-            LLVMContextDispose(self.context);
+            LLVMLinkInMCJIT();
+            init_info();
+            init_target();
+            init_mc();
+            init_printer();
         }
     }
 }
@@ -148,8 +160,27 @@ fn check(dir: &Path, seed: u64) -> Result<u64, String> {
     }
     let image = lower(program, &systems)?;
     assert!(!image.symbols.is_empty(), "没有原生入口");
-    let _engine = Engine::new(&image);
-    let mut native = unsafe { Native::linked(program, &image, dispatch)? };
+    #[cfg(not(feature = "aot"))]
+    let _engine = machine::Engine::new(&image);
+    #[cfg(not(feature = "aot"))]
+    let mut native = unsafe { Native::linked(program, &image, machine::dispatch)? };
+    #[cfg(feature = "aot")]
+    let library = {
+        let ir = dir.join("program.ll");
+        let shared = dir.join("program.so");
+        fs::write(&ir, &image.ll).map_err(|error| format!("写入原生输入失败：{error}"))?;
+        let status = Command::new("clang")
+            .args(["-shared", "-fPIC", "-O2", "-Wno-override-module"])
+            .arg(ir)
+            .arg("-o")
+            .arg(&shared)
+            .status()
+            .expect("无法启动 clang");
+        assert!(status.success(), "clang 编译失败");
+        unsafe { faux_native::program::run::Library::open(&shared)? }
+    };
+    #[cfg(feature = "aot")]
+    let mut native = unsafe { Native::new(program, &image, &library)? };
     let mut oracle = Oracle::new(program)?;
     for _ in 0..3 {
         let actual = native.step(&systems, vec![], script.budget, script.fuel);
@@ -197,13 +228,8 @@ fn check(dir: &Path, seed: u64) -> Result<u64, String> {
     Ok(native.interpreted_segments as u64)
 }
 pub fn batch(dir: &Path, start: u64, end: u64) {
-    unsafe {
-        LLVMLinkInMCJIT();
-        init_info();
-        init_target();
-        init_mc();
-        init_printer();
-    }
+    #[cfg(not(feature = "aot"))]
+    machine::init();
     let mut counts = BTreeMap::new();
     let mut mixed = 0;
     for seed in start..end {

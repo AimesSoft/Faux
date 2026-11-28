@@ -1,0 +1,4 @@
+{"device": "M5-GPU", "variant": "plain", "frames": 24, "sha256": "ee2fca9a70d32b4789766f84b269021044448cc993ab3b32661e42d8cc13f783"}
+{"device": "M5-GPU", "variant": "arithmetic", "frames": 24, "sha256": "042185d7cc3cdaecccbfc7d6b54df587afed831460cf880a8c02af706d55c05e"}
+{"device": "M5-GPU", "variant": "conditional", "frames": 24, "sha256": "042185d7cc3cdaecccbfc7d6b54df587afed831460cf880a8c02af706d55c05e"}
+{"device": "M5-GPU", "variant": "call", "frames": 24, "sha256": "38d1c62b672e7f5ad66fee2f9d62fcaa54a3c20a46ed395a0566f12114adc008"}

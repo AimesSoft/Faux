@@ -1,0 +1,7 @@
+归责：compiler 的核心形发射。源码合法，Lean 拒绝发射出的制品是正确行为。
+复现：nice -n 19 sh repro.sh 快照绝对路径 二进制目录绝对路径。
+依据：spec/06-表层语言.md 的补丁行，以及 spec/03-静态变换A-织入.md 的 W-4。at init y 选择整个初值表达式，不是已经完成求参的施用步骤。
+在 host.fx 中，g 必须至少有一个无默认值的参数才能观察到本次窗口拒绝。f 不需要被执行：在装载时即分歧。没有资源、系统、枚举、扩展、附加分支、host 捕获或并列补丁。
+证据：t.json 的 t.f/e10 是 apply(g)，相应窗口需要 x；m.json 的补丁却要求空窗口。compiler/src/emit.rs 的未标记表达式把 whole=false 与 whole=true 映到同一节点。formal/Faux/Core/Link.lean 的 anchorNodeApi 与 compatibleWindow 拒绝该组合。
+pipeline 的非入口锚点检查只要求目标节点存在，没有在这里拦截不一致；它和 fauxc 的快照相等不证明制品合规。本报告把同一生成源码的分歧计一次，不将此现象归责于 Lean。
+沿用上轮已自动缩小并人工确认的复现，重新生成本提交的制品和输出。

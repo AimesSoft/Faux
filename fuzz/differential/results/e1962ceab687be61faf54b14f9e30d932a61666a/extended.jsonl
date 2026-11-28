@@ -1,0 +1,882 @@
+{"seed": 882, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 883, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 884, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -131, "order_ok": true}
+{"seed": 885, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 886, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 887, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -133, "order_ok": true}
+{"seed": 888, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 889, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 890, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -99, "order_ok": true}
+{"seed": 891, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 892, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 893, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -195, "order_ok": true}
+{"seed": 894, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 895, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 896, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -165, "order_ok": true}
+{"seed": 897, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 898, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 899, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -197, "order_ok": true}
+{"seed": 900, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 901, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 902, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -133, "order_ok": true}
+{"seed": 903, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 904, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 905, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -135, "order_ok": true}
+{"seed": 906, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 907, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 908, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -99, "order_ok": true}
+{"seed": 909, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 910, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 911, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 912, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 913, "family": "fix", "status": "reject"}
+{"seed": 914, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -169, "order_ok": true}
+{"seed": 915, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 916, "family": "fix", "status": "reject"}
+{"seed": 917, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -203, "order_ok": true}
+{"seed": 918, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 919, "family": "fix", "status": "reject"}
+{"seed": 920, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -152, "order_ok": true}
+{"seed": 921, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 922, "family": "fix", "status": "reject"}
+{"seed": 923, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -154, "order_ok": true}
+{"seed": 924, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 925, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 926, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 927, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 928, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 929, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -156, "order_ok": true}
+{"seed": 930, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 931, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 932, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -156, "order_ok": true}
+{"seed": 933, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 934, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 935, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -158, "order_ok": true}
+{"seed": 936, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 937, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 938, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -154, "order_ok": true}
+{"seed": 939, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 940, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 941, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -156, "order_ok": true}
+{"seed": 942, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 943, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 944, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 945, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 946, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 947, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -162, "order_ok": true}
+{"seed": 948, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 949, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 950, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -160, "order_ok": true}
+{"seed": 951, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 952, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 953, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -164, "order_ok": true}
+{"seed": 954, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 955, "family": "fix", "status": "reject"}
+{"seed": 956, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -156, "order_ok": true}
+{"seed": 957, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 958, "family": "fix", "status": "reject"}
+{"seed": 959, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -158, "order_ok": true}
+{"seed": 960, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 961, "family": "fix", "status": "reject"}
+{"seed": 962, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 963, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 964, "family": "fix", "status": "reject"}
+{"seed": 965, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -168, "order_ok": true}
+{"seed": 966, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 967, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 968, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -164, "order_ok": true}
+{"seed": 969, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 970, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 971, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -170, "order_ok": true}
+{"seed": 972, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 973, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 974, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -158, "order_ok": true}
+{"seed": 975, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 976, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 977, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -160, "order_ok": true}
+{"seed": 978, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 979, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 980, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 981, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 982, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 983, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -174, "order_ok": true}
+{"seed": 984, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 985, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 986, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -168, "order_ok": true}
+{"seed": 987, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 988, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 989, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -176, "order_ok": true}
+{"seed": 990, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 991, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 992, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -160, "order_ok": true}
+{"seed": 993, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 994, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 995, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -162, "order_ok": true}
+{"seed": 996, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 997, "family": "fix", "status": "reject"}
+{"seed": 998, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 999, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1000, "family": "fix", "status": "reject"}
+{"seed": 1001, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -180, "order_ok": true}
+{"seed": 1002, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1003, "family": "fix", "status": "reject"}
+{"seed": 1004, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -172, "order_ok": true}
+{"seed": 1005, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1006, "family": "fix", "status": "reject"}
+{"seed": 1007, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -182, "order_ok": true}
+{"seed": 1008, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1009, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1010, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -162, "order_ok": true}
+{"seed": 1011, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1012, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1013, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -164, "order_ok": true}
+{"seed": 1014, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1015, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1016, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1017, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1018, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1019, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -186, "order_ok": true}
+{"seed": 1020, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1021, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1022, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -176, "order_ok": true}
+{"seed": 1023, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1024, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1025, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -188, "order_ok": true}
+{"seed": 1026, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1027, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1028, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -164, "order_ok": true}
+{"seed": 1029, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1030, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1031, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -166, "order_ok": true}
+{"seed": 1032, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1033, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1034, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1035, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1036, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1037, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -192, "order_ok": true}
+{"seed": 1038, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1039, "family": "fix", "status": "reject"}
+{"seed": 1040, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -180, "order_ok": true}
+{"seed": 1041, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1042, "family": "fix", "status": "reject"}
+{"seed": 1043, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -194, "order_ok": true}
+{"seed": 1044, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1045, "family": "fix", "status": "reject"}
+{"seed": 1046, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -166, "order_ok": true}
+{"seed": 1047, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1048, "family": "fix", "status": "reject"}
+{"seed": 1049, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -168, "order_ok": true}
+{"seed": 1050, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1051, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1052, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1053, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1054, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1055, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -198, "order_ok": true}
+{"seed": 1056, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1057, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1058, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -184, "order_ok": true}
+{"seed": 1059, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1060, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1061, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -200, "order_ok": true}
+{"seed": 1062, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1063, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1064, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -168, "order_ok": true}
+{"seed": 1065, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1066, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1067, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -170, "order_ok": true}
+{"seed": 1068, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1069, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1070, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1071, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1072, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1073, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -204, "order_ok": true}
+{"seed": 1074, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1075, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1076, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -188, "order_ok": true}
+{"seed": 1077, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1078, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1079, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -206, "order_ok": true}
+{"seed": 1080, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1081, "family": "fix", "status": "reject"}
+{"seed": 1082, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -170, "order_ok": true}
+{"seed": 1083, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1084, "family": "fix", "status": "reject"}
+{"seed": 1085, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -172, "order_ok": true}
+{"seed": 1086, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1087, "family": "fix", "status": "reject"}
+{"seed": 1088, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1089, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1090, "family": "fix", "status": "reject"}
+{"seed": 1091, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -210, "order_ok": true}
+{"seed": 1092, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1093, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1094, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -192, "order_ok": true}
+{"seed": 1095, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1096, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1097, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -212, "order_ok": true}
+{"seed": 1098, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1099, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1100, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -172, "order_ok": true}
+{"seed": 1101, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1102, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1103, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -174, "order_ok": true}
+{"seed": 1104, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1105, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1106, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1107, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1108, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1109, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -216, "order_ok": true}
+{"seed": 1110, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1111, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1112, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -196, "order_ok": true}
+{"seed": 1113, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1114, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1115, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -218, "order_ok": true}
+{"seed": 1116, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1117, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1118, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -174, "order_ok": true}
+{"seed": 1119, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1120, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1121, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -176, "order_ok": true}
+{"seed": 1122, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1123, "family": "fix", "status": "reject"}
+{"seed": 1124, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1125, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1126, "family": "fix", "status": "reject"}
+{"seed": 1127, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -222, "order_ok": true}
+{"seed": 1128, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1129, "family": "fix", "status": "reject"}
+{"seed": 1130, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -200, "order_ok": true}
+{"seed": 1131, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1132, "family": "fix", "status": "reject"}
+{"seed": 1133, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -224, "order_ok": true}
+{"seed": 1134, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1135, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1136, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -176, "order_ok": true}
+{"seed": 1137, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1138, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1139, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -178, "order_ok": true}
+{"seed": 1140, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1141, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1142, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1143, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1144, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1145, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -228, "order_ok": true}
+{"seed": 1146, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1147, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1148, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -204, "order_ok": true}
+{"seed": 1149, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1150, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1151, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -230, "order_ok": true}
+{"seed": 1152, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1153, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1154, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -178, "order_ok": true}
+{"seed": 1155, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1156, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1157, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -180, "order_ok": true}
+{"seed": 1158, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1159, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1160, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1161, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1162, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1163, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -234, "order_ok": true}
+{"seed": 1164, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1165, "family": "fix", "status": "reject"}
+{"seed": 1166, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -208, "order_ok": true}
+{"seed": 1167, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1168, "family": "fix", "status": "reject"}
+{"seed": 1169, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -236, "order_ok": true}
+{"seed": 1170, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1171, "family": "fix", "status": "reject"}
+{"seed": 1172, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -180, "order_ok": true}
+{"seed": 1173, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1174, "family": "fix", "status": "reject"}
+{"seed": 1175, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -182, "order_ok": true}
+{"seed": 1176, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1177, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1178, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1179, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1180, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1181, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -240, "order_ok": true}
+{"seed": 1182, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1183, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1184, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -212, "order_ok": true}
+{"seed": 1185, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1186, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1187, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -242, "order_ok": true}
+{"seed": 1188, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1189, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1190, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -182, "order_ok": true}
+{"seed": 1191, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1192, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1193, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -184, "order_ok": true}
+{"seed": 1194, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1195, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1196, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1197, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1198, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1199, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -246, "order_ok": true}
+{"seed": 1200, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1201, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1202, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -216, "order_ok": true}
+{"seed": 1203, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1204, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1205, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -248, "order_ok": true}
+{"seed": 1206, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1207, "family": "fix", "status": "reject"}
+{"seed": 1208, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -184, "order_ok": true}
+{"seed": 1209, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1210, "family": "fix", "status": "reject"}
+{"seed": 1211, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -186, "order_ok": true}
+{"seed": 1212, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1213, "family": "fix", "status": "reject"}
+{"seed": 1214, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -150, "order_ok": true}
+{"seed": 1215, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1216, "family": "fix", "status": "reject"}
+{"seed": 1217, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1218, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1219, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1220, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -220, "order_ok": true}
+{"seed": 1221, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1222, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1223, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -254, "order_ok": true}
+{"seed": 1224, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1225, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1226, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -203, "order_ok": true}
+{"seed": 1227, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1228, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1229, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -205, "order_ok": true}
+{"seed": 1230, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1231, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1232, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1233, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1234, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1235, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -207, "order_ok": true}
+{"seed": 1236, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1237, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1238, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -207, "order_ok": true}
+{"seed": 1239, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1240, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1241, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -209, "order_ok": true}
+{"seed": 1242, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1243, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1244, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -205, "order_ok": true}
+{"seed": 1245, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1246, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1247, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -207, "order_ok": true}
+{"seed": 1248, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1249, "family": "fix", "status": "reject"}
+{"seed": 1250, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1251, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1252, "family": "fix", "status": "reject"}
+{"seed": 1253, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -213, "order_ok": true}
+{"seed": 1254, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1255, "family": "fix", "status": "reject"}
+{"seed": 1256, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -211, "order_ok": true}
+{"seed": 1257, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1258, "family": "fix", "status": "reject"}
+{"seed": 1259, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -215, "order_ok": true}
+{"seed": 1260, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1261, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1262, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -207, "order_ok": true}
+{"seed": 1263, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1264, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1265, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -209, "order_ok": true}
+{"seed": 1266, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1267, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1268, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1269, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1270, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1271, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -219, "order_ok": true}
+{"seed": 1272, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1273, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1274, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -215, "order_ok": true}
+{"seed": 1275, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1276, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1277, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -221, "order_ok": true}
+{"seed": 1278, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1279, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1280, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -209, "order_ok": true}
+{"seed": 1281, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1282, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1283, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -211, "order_ok": true}
+{"seed": 1284, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1285, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1286, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1287, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1288, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1289, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -225, "order_ok": true}
+{"seed": 1290, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1291, "family": "fix", "status": "reject"}
+{"seed": 1292, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -219, "order_ok": true}
+{"seed": 1293, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1294, "family": "fix", "status": "reject"}
+{"seed": 1295, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -227, "order_ok": true}
+{"seed": 1296, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1297, "family": "fix", "status": "reject"}
+{"seed": 1298, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -211, "order_ok": true}
+{"seed": 1299, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1300, "family": "fix", "status": "reject"}
+{"seed": 1301, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -213, "order_ok": true}
+{"seed": 1302, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1303, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1304, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1305, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1306, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1307, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -231, "order_ok": true}
+{"seed": 1308, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1309, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1310, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -223, "order_ok": true}
+{"seed": 1311, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1312, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1313, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -233, "order_ok": true}
+{"seed": 1314, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1315, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1316, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -213, "order_ok": true}
+{"seed": 1317, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1318, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1319, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -215, "order_ok": true}
+{"seed": 1320, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1321, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1322, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1323, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1324, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1325, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -237, "order_ok": true}
+{"seed": 1326, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1327, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1328, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -227, "order_ok": true}
+{"seed": 1329, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1330, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1331, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -239, "order_ok": true}
+{"seed": 1332, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1333, "family": "fix", "status": "reject"}
+{"seed": 1334, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -215, "order_ok": true}
+{"seed": 1335, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1336, "family": "fix", "status": "reject"}
+{"seed": 1337, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -217, "order_ok": true}
+{"seed": 1338, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1339, "family": "fix", "status": "reject"}
+{"seed": 1340, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1341, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1342, "family": "fix", "status": "reject"}
+{"seed": 1343, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -243, "order_ok": true}
+{"seed": 1344, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1345, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1346, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -231, "order_ok": true}
+{"seed": 1347, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1348, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1349, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -245, "order_ok": true}
+{"seed": 1350, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1351, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1352, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -217, "order_ok": true}
+{"seed": 1353, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1354, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1355, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -219, "order_ok": true}
+{"seed": 1356, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1357, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1358, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1359, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1360, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1361, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -249, "order_ok": true}
+{"seed": 1362, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1363, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1364, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -235, "order_ok": true}
+{"seed": 1365, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1366, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1367, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -251, "order_ok": true}
+{"seed": 1368, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1369, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1370, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -219, "order_ok": true}
+{"seed": 1371, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1372, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1373, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -221, "order_ok": true}
+{"seed": 1374, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1375, "family": "fix", "status": "reject"}
+{"seed": 1376, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1377, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1378, "family": "fix", "status": "reject"}
+{"seed": 1379, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -255, "order_ok": true}
+{"seed": 1380, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1381, "family": "fix", "status": "reject"}
+{"seed": 1382, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -239, "order_ok": true}
+{"seed": 1383, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1384, "family": "fix", "status": "reject"}
+{"seed": 1385, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -257, "order_ok": true}
+{"seed": 1386, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1387, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1388, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -221, "order_ok": true}
+{"seed": 1389, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1390, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1391, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -223, "order_ok": true}
+{"seed": 1392, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1393, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1394, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1395, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1396, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1397, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -261, "order_ok": true}
+{"seed": 1398, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1399, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1400, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -243, "order_ok": true}
+{"seed": 1401, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1402, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1403, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -263, "order_ok": true}
+{"seed": 1404, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1405, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1406, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -223, "order_ok": true}
+{"seed": 1407, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1408, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1409, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -225, "order_ok": true}
+{"seed": 1410, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1411, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1412, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1413, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1414, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1415, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -267, "order_ok": true}
+{"seed": 1416, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1417, "family": "fix", "status": "reject"}
+{"seed": 1418, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -247, "order_ok": true}
+{"seed": 1419, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1420, "family": "fix", "status": "reject"}
+{"seed": 1421, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -269, "order_ok": true}
+{"seed": 1422, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1423, "family": "fix", "status": "reject"}
+{"seed": 1424, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -225, "order_ok": true}
+{"seed": 1425, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1426, "family": "fix", "status": "reject"}
+{"seed": 1427, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -227, "order_ok": true}
+{"seed": 1428, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1429, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1430, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1431, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1432, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1433, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -273, "order_ok": true}
+{"seed": 1434, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1435, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1436, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -251, "order_ok": true}
+{"seed": 1437, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1438, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1439, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -275, "order_ok": true}
+{"seed": 1440, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1441, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1442, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -227, "order_ok": true}
+{"seed": 1443, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1444, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1445, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -229, "order_ok": true}
+{"seed": 1446, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1447, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1448, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1449, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1450, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1451, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -279, "order_ok": true}
+{"seed": 1452, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1453, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1454, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -255, "order_ok": true}
+{"seed": 1455, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1456, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1457, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -281, "order_ok": true}
+{"seed": 1458, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1459, "family": "fix", "status": "reject"}
+{"seed": 1460, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -229, "order_ok": true}
+{"seed": 1461, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1462, "family": "fix", "status": "reject"}
+{"seed": 1463, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -231, "order_ok": true}
+{"seed": 1464, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1465, "family": "fix", "status": "reject"}
+{"seed": 1466, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1467, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1468, "family": "fix", "status": "reject"}
+{"seed": 1469, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -285, "order_ok": true}
+{"seed": 1470, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1471, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1472, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -259, "order_ok": true}
+{"seed": 1473, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1474, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1475, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -287, "order_ok": true}
+{"seed": 1476, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1477, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1478, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -231, "order_ok": true}
+{"seed": 1479, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1480, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1481, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -233, "order_ok": true}
+{"seed": 1482, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1483, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1484, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1485, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1486, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1487, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -291, "order_ok": true}
+{"seed": 1488, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1489, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1490, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -263, "order_ok": true}
+{"seed": 1491, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1492, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1493, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -293, "order_ok": true}
+{"seed": 1494, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1495, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1496, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -233, "order_ok": true}
+{"seed": 1497, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1498, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1499, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -235, "order_ok": true}
+{"seed": 1500, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1501, "family": "fix", "status": "reject"}
+{"seed": 1502, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1503, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1504, "family": "fix", "status": "reject"}
+{"seed": 1505, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -297, "order_ok": true}
+{"seed": 1506, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1507, "family": "fix", "status": "reject"}
+{"seed": 1508, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -267, "order_ok": true}
+{"seed": 1509, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1510, "family": "fix", "status": "reject"}
+{"seed": 1511, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -299, "order_ok": true}
+{"seed": 1512, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1513, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1514, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -235, "order_ok": true}
+{"seed": 1515, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1516, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1517, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -237, "order_ok": true}
+{"seed": 1518, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1519, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1520, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -201, "order_ok": true}
+{"seed": 1521, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1522, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1523, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -303, "order_ok": true}
+{"seed": 1524, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1525, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1526, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -271, "order_ok": true}
+{"seed": 1527, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1528, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1529, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -305, "order_ok": true}
+{"seed": 1530, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1531, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1532, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -254, "order_ok": true}
+{"seed": 1533, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1534, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1535, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -256, "order_ok": true}
+{"seed": 1536, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1537, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1538, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1539, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1540, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1541, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -258, "order_ok": true}
+{"seed": 1542, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1543, "family": "fix", "status": "reject"}
+{"seed": 1544, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -258, "order_ok": true}
+{"seed": 1545, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1546, "family": "fix", "status": "reject"}
+{"seed": 1547, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -260, "order_ok": true}
+{"seed": 1548, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1549, "family": "fix", "status": "reject"}
+{"seed": 1550, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -256, "order_ok": true}
+{"seed": 1551, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1552, "family": "fix", "status": "reject"}
+{"seed": 1553, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -258, "order_ok": true}
+{"seed": 1554, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1555, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1556, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1557, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1558, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1559, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -264, "order_ok": true}
+{"seed": 1560, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1561, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1562, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -262, "order_ok": true}
+{"seed": 1563, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1564, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1565, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -266, "order_ok": true}
+{"seed": 1566, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1567, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1568, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -258, "order_ok": true}
+{"seed": 1569, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1570, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1571, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -260, "order_ok": true}
+{"seed": 1572, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1573, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1574, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1575, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1576, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1577, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -270, "order_ok": true}
+{"seed": 1578, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1579, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1580, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -266, "order_ok": true}
+{"seed": 1581, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1582, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1583, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -272, "order_ok": true}
+{"seed": 1584, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1585, "family": "fix", "status": "reject"}
+{"seed": 1586, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -260, "order_ok": true}
+{"seed": 1587, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1588, "family": "fix", "status": "reject"}
+{"seed": 1589, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -262, "order_ok": true}
+{"seed": 1590, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1591, "family": "fix", "status": "reject"}
+{"seed": 1592, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1593, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1594, "family": "fix", "status": "reject"}
+{"seed": 1595, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -276, "order_ok": true}
+{"seed": 1596, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1597, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1598, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -270, "order_ok": true}
+{"seed": 1599, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1600, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1601, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -278, "order_ok": true}
+{"seed": 1602, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1603, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1604, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -262, "order_ok": true}
+{"seed": 1605, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1606, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1607, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -264, "order_ok": true}
+{"seed": 1608, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1609, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1610, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1611, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1612, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1613, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -282, "order_ok": true}
+{"seed": 1614, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1615, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1616, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -274, "order_ok": true}
+{"seed": 1617, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1618, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1619, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -284, "order_ok": true}
+{"seed": 1620, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1621, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1622, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -264, "order_ok": true}
+{"seed": 1623, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1624, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1625, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -266, "order_ok": true}
+{"seed": 1626, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1627, "family": "fix", "status": "reject"}
+{"seed": 1628, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1629, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1630, "family": "fix", "status": "reject"}
+{"seed": 1631, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -288, "order_ok": true}
+{"seed": 1632, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1633, "family": "fix", "status": "reject"}
+{"seed": 1634, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -278, "order_ok": true}
+{"seed": 1635, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1636, "family": "fix", "status": "reject"}
+{"seed": 1637, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -290, "order_ok": true}
+{"seed": 1638, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1639, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1640, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -266, "order_ok": true}
+{"seed": 1641, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1642, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1643, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -268, "order_ok": true}
+{"seed": 1644, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1645, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1646, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1647, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1648, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1649, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -294, "order_ok": true}
+{"seed": 1650, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1651, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1652, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -282, "order_ok": true}
+{"seed": 1653, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1654, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1655, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -296, "order_ok": true}
+{"seed": 1656, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1657, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1658, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -268, "order_ok": true}
+{"seed": 1659, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1660, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1661, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -270, "order_ok": true}
+{"seed": 1662, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1663, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1664, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1665, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1666, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1667, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -300, "order_ok": true}
+{"seed": 1668, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1669, "family": "fix", "status": "reject"}
+{"seed": 1670, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -286, "order_ok": true}
+{"seed": 1671, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1672, "family": "fix", "status": "reject"}
+{"seed": 1673, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -302, "order_ok": true}
+{"seed": 1674, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1675, "family": "fix", "status": "reject"}
+{"seed": 1676, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -270, "order_ok": true}
+{"seed": 1677, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1678, "family": "fix", "status": "reject"}
+{"seed": 1679, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -272, "order_ok": true}
+{"seed": 1680, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1681, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1682, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1683, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1684, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1685, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -306, "order_ok": true}
+{"seed": 1686, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1687, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1688, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -290, "order_ok": true}
+{"seed": 1689, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1690, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1691, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -308, "order_ok": true}
+{"seed": 1692, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1693, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1694, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -272, "order_ok": true}
+{"seed": 1695, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1696, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1697, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -274, "order_ok": true}
+{"seed": 1698, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1699, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1700, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1701, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1702, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1703, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -312, "order_ok": true}
+{"seed": 1704, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1705, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1706, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -294, "order_ok": true}
+{"seed": 1707, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1708, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1709, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -314, "order_ok": true}
+{"seed": 1710, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1711, "family": "fix", "status": "reject"}
+{"seed": 1712, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -274, "order_ok": true}
+{"seed": 1713, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1714, "family": "fix", "status": "reject"}
+{"seed": 1715, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -276, "order_ok": true}
+{"seed": 1716, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1717, "family": "fix", "status": "reject"}
+{"seed": 1718, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1719, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1720, "family": "fix", "status": "reject"}
+{"seed": 1721, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -318, "order_ok": true}
+{"seed": 1722, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1723, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1724, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -298, "order_ok": true}
+{"seed": 1725, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1726, "family": "fix", "status": "equal", "reference_lean": false, "pipeline_lean": false, "vm_pipeline": true}
+{"seed": 1727, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -320, "order_ok": true}
+{"seed": 1728, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1729, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1730, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -276, "order_ok": true}
+{"seed": 1731, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1732, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1733, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -278, "order_ok": true}
+{"seed": 1734, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1735, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1736, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1737, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1738, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1739, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -324, "order_ok": true}
+{"seed": 1740, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1741, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": false}
+{"seed": 1742, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -302, "order_ok": true}
+{"seed": 1743, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1744, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1745, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -326, "order_ok": true}
+{"seed": 1746, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1747, "family": "fix", "status": "load:\"数值字面量超出布局\"", "reference_lean": true}
+{"seed": 1748, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -278, "order_ok": true}
+{"seed": 1749, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1750, "family": "fix", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true}
+{"seed": 1751, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -280, "order_ok": true}
+{"seed": 1752, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1753, "family": "fix", "status": "reject"}
+{"seed": 1754, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -252, "order_ok": true}
+{"seed": 1755, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1756, "family": "fix", "status": "reject"}
+{"seed": 1757, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -330, "order_ok": true}
+{"seed": 1758, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1759, "family": "fix", "status": "reject"}
+{"seed": 1760, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -306, "order_ok": true}
+{"seed": 1761, "family": "query", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "query_ok": true}
+{"seed": 1762, "family": "fix", "status": "reject"}
+{"seed": 1763, "family": "layers", "status": "equal", "reference_lean": true, "pipeline_lean": true, "vm_pipeline": true, "expected": -332, "order_ok": true}

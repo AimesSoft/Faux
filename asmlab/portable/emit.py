@@ -42,7 +42,7 @@ def loop(op,sequence,proof):
     finish='\n'.join(f'frame[{slot}]={reg(slot)};' for slot in slots if slot!=test)
     return init+'\n'+(f'if ({eligible}) {{\n{body(True)}\n}} else ' if proof and hits else '')+'{\n'+body(False)+'\n}\n'+finish+f'\nframe[{test}]=0;'
 
-def source(mode):
+def source(mode, replacements=None):
     _,images=encode('tuned'); handlers={}; immediates={}
     for unit,cache,pool,stream,sites in images.values():
         assert max(path.count('/') for _,path,_ in unit['labels'])<=8,'返回栈容量不够'
@@ -75,6 +75,13 @@ def source(mode):
             elif op=='Exit':body.append('STOP(0);')
             else:raise ValueError(op)
         if op!='Exit':body.append('JUMP('+('ahead' if early else 'table[*next]')+');')
-        bodies.append('static CC unsigned '+name+'(ARGS){\n'+'\n'.join(body)+'\n}')
+        generated='\n'.join(body)
+        if replacements and name in replacements:
+            from hashlib import sha256
+            digest, replacement=replacements[name]
+            if sha256(generated.encode()).hexdigest()!=digest:raise ValueError('处理段语义已变化：'+name)
+            generated=replacement.replace('GENERATED_BODY',generated)
+        bodies.append('static CC unsigned '+name+'(ARGS){\n'+generated+'\n}')
+    if replacements and set(replacements)-set(codebook):raise ValueError('替换表含未知处理段')
     template=Path(__file__).with_name('core.c.in').read_text()
     return template.replace('LAB_ENTRY','lab_'+mode).replace('DECLS','\n'.join('static Handler '+name+';' for name in codebook)).replace('ENTRIES',','.join(codebook)).replace('BODIES','\n'.join(bodies))

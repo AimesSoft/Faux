@@ -1,0 +1,7 @@
+{"case": "arithmetic", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "448aaf3b98f4bb1c11e524ef8933cad87de0cf160251484366945be076be5c4a"}
+{"case": "call", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "9d31efddf330961f97de98d33e13259ed84201dfca101bca3986fdcdfd8f10ec"}
+{"case": "calm", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "1c0da4b1cc93c2b2058f60df454540e1ee812063d5d8240d283ae24c058b5a4b"}
+{"case": "conditional", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "fc766986e5c0b7fab34ecee7292518cad513622161378984529daf2643307c64"}
+{"case": "motes", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "0f2864fb2a2a7f541b48a2715ecaf9fb6a1220cd73d5e5a3d2e5dc6146316120"}
+{"case": "plain", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "0ce1e6f889cfc53884904a2bbf14630c55f92dc6db7f8012b7f25b8dc7678155"}
+{"case": "shelter", "rows": 257, "device": "NVIDIA GeForce RTX 5060 Ti", "sha256": "bfdd4d4225b4fb9d21718283c25b333d92a5f8a1d4fdb915735aa8e09dc8b578"}
