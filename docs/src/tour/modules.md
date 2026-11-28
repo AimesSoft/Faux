@@ -40,7 +40,7 @@ use std.shell                       // 引入模块本身，后续通过 shell.s
 use game.combat.take_damage         // 引入单个声明，后续直接使用 take_damage
 ```
 
-基础库 `std.core`（见 [标准库](../reference/std.md)）会自动引入到所有模块，因此 `abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format` 以及数组的基础操作不需要手动 `use`。
+标准库只有 `std.core` 与 `std.shell`（见 [标准库](../reference/std.md)），绘制和输入接口由各自外壳提供。其中 `std.core` 会自动引入到所有模块，因此 `abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format`、`print` 以及 `Array`、`Map`、`OrderedMap`、`Set` 的基础方法不需要手动 `use`。
 
 ## 模块所在的域
 
@@ -48,7 +48,7 @@ use game.combat.take_damage         // 引入单个声明，后续直接使用 t
 
 | 域 | 用途 | 规则 |
 | :--- | :--- | :--- |
-| `sim` | 游戏核心玩法与状态模拟 | `world` 可读可写；严格确定性，状态全部是值；整数默认检查溢出，无依据小数字面量默认为 `fix`，浮点使用严格数值 |
+| `sim` | 核心玩法与状态模拟 | `world` 可读可写；严格确定性，状态全部是值；整数默认检查溢出，无依据小数字面量默认为 `fix`，浮点使用严格数值 |
 | `view` | 渲染、叠加层、界面面板与表现效果 | `world` 为上一帧已提交的只读快照，不能生成或销毁实体、增删组件、发事件、启动任务或安排动作；允许宽松浮点，无依据小数字面量默认为 `f32`；出错不影响模拟 |
 | `gpu` | 面向 GPU 着色器的批量计算或渲染 | 没有 `world`；无依据小数字面量必须显式写出类型；加载期转译为平台着色器 |
 | `any` | 供各域共用的基础函数（如 `std.core`） | 没有 `world`；无依据小数字面量必须显式写出类型；被哪个域调用就遵循该域的数值语义 |
@@ -74,6 +74,6 @@ fn scale_f32(x: f32) -> f32 {
 
 Faux 不设单独的 `pure` 域。一个函数不读写世界只是它的性质，可以用 `pure` 断言让编译器核验，而不是换一个域。
 
-关于 `sim` 与 `view` 在游戏工程里的协作方式，见 [模拟域与表现域](../game/sim-and-view.md)。
+关于 `sim` 与 `view` 的协作方式，见 [模拟域与表现域](../game/sim-and-view.md)。
 
 接下来读什么：[泛型](generics.md)。

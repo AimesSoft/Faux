@@ -1,6 +1,6 @@
 # 集合
 
-本页介绍 Faux 的内建集合类型：动态数组、定长数组、`Map` 与 `OrderedMap`，以及它们在值语义和确定性方面的约定。
+本页介绍 Faux 的内建集合类型：动态数组、定长数组、`Map`、`OrderedMap` 与 `Set`，以及它们在值语义和确定性方面的约定。
 
 ## 数组：`[T]` 与 `[T; N]`
 
@@ -30,51 +30,108 @@ fn clear_board() {
 }
 ```
 
-数组使用方括号下标访问，例如 `world.board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。基础操作 `len`、`first`（返回 `T?`）与 `push` 见 [标准库](../reference/std.md)。
+数组使用方括号下标访问，例如 `world.board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
+
+动态数组提供以下基础操作（完整签名见 [标准库](../reference/std.md)）：
+
+- `len()`：返回元素个数（`i32`）。
+- `first()`：返回第一个元素，空数组返回 `none`。
+- `push(item)`：在末尾追加元素。
+- `pop()`：取走并返回末尾元素，空数组返回 `none`。
+- `clear()`：清空数组。
+- `contains(item)`：检查数组是否包含该元素。
+
+```fx
+module demo.array_ops : sim
+
+fn demo() -> i32 {
+    var xs: [i32] = [10, 20, 30]
+    let has20 = xs.contains(20)
+    let tail = xs.pop() ?? 0
+    let count = xs.len()
+    xs.clear()
+    if has20 { tail + count + xs.len() } else { -1 }
+}
+```
+
+运行 `fauxc run std/core.fx array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
 
 ## `Map<K, V>` 与 `OrderedMap<K, V>`
 
 为了避免不同实现下哈希桶顺序造成遍历结果分叉，映射分成两种类型：
 
-- `Map<K, V>`：只能按键查找、写入与删除，不能直接用 `for` 遍历（编译器拒绝）；需要遍历时改用 `OrderedMap<K, V>`。
-- `OrderedMap<K, V>`：承诺确定的遍历顺序，可直接用 `for` 遍历。
+- `Map<K, V>`：只能按键查找、写入、查询和删除，不能直接用 `for` 遍历（编译器拒绝）；需要遍历时改用 `OrderedMap<K, V>`。
+- `OrderedMap<K, V>`：承诺确定的键序，可直接用 `for (k, v) in ...` 遍历。
 
-下面用 `Map<Text, i32>` 表示背包里的物品数量：
-
-```fx
-component Bag { items: Map<Text, i32> }
-
-fn add_item(items: inout Map<Text, i32>, name: Text, count: i32) {
-    items[name] = (items[name]? ?? 0) + count
-}
-
-fn take_item(items: inout Map<Text, i32>, name: Text, count: i32) -> bool {
-    guard let have = items[name]?, have >= count else { return false }
-    items[name] = have - count
-    true
-}
-```
-
-构造空 Map 写作 `Map()`。`Map` 的下标读写遵循三条规则：
+构造空映射分别写作 `Map()` 和 `OrderedMap()`。两者的下标读写遵循三条规则：
 
 - 赋值 `m[k] = v`：键不存在时自动插入新项，键已存在时覆盖旧值。
 - 读取 `m[k]`：键缺失时直接触发运行时故障；可能缺失的读取应写 `m[k]?`，返回 `V?`。
 - 取位置 `alias` 或 `&m[k]`：要求该键已经存在；可能缺失时应写 `if alias v = m[k]?` 或 `guard alias v = m[k]? else { ... }`。
 
-需要按确定顺序遍历全部键值对时，使用 `OrderedMap<K, V>`：
+`Map` 与 `OrderedMap` 都提供三个方法：
+
+- `has(key)`：查键是否存在，返回 `bool`。
+- `remove(key)`：删除该键并返回原值，未找到时返回 `none`。
+- `len()`：返回键值对数量（`i32`）。
 
 ```fx
-fn sum_scores() -> i32 {
+module demo.maps_ex : sim
+
+fn demo() -> i32 {
+    var stock: Map<Text, i32> = Map()
+    stock["apple"] = 3
+    stock["bread"] = 5
+    let had = stock.has("apple")
+    let took = stock.remove("apple") ?? 0
+
     var scores: OrderedMap<Text, i32> = OrderedMap()
-    scores["甲"] = 2
-    scores["乙"] = 5
-    var total = 0
-    for (_, score) in scores {
-        total += score
+    scores["beta"] = 20
+    scores["alpha"] = 10
+    var sum = 0
+    for (name, score) in scores {
+        print(name + "=" + format(score))
+        sum += score
     }
-    total
+    let removed = scores.remove("beta") ?? 0
+    if had { took + stock.len() + sum + removed + scores.len() } else { -1 }
 }
 ```
+
+运行 `fauxc run std/core.fx maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
+
+## 集合：`Set<T>`
+
+`Set<T>` 保存不重复的元素，构造空集合写作 `Set()`。它提供四个方法：
+
+- `insert(item)`：插入元素；插入新项时返回 `true`，该项已存在时返回 `false`。
+- `remove(item)`：删除元素；删掉已有项时返回 `true`，该项不存在时返回 `false`。
+- `has(item)`：查询是否包含该元素，返回 `bool`。
+- `len()`：返回元素数量（`i32`）。
+
+`Set<T>` 可以直接用 `for` 按元素顺序遍历，循环变量是只读的值：
+
+```fx
+module demo.set_ex : sim
+
+fn demo() -> i32 {
+    var tags: Set<Text> = Set()
+    let a = tags.insert("ice")
+    let b = tags.insert("fire")
+    let dup = tags.insert("fire")
+    for tag in tags {
+        print(tag)
+    }
+    let removed = tags.remove("fire")
+    if a and b and not dup and removed and tags.has("ice") {
+        tags.len()
+    } else {
+        -1
+    }
+}
+```
+
+运行 `fauxc run std/core.fx set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
 
 ## 值语义与传递方式
 

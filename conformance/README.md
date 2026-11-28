@@ -1,6 +1,6 @@
 # Faux 一致性测试集
 
-本目录包含 128 个独立的一致性测试用例，覆盖 11 个主题（`control`、`data`、`domains`、`frames`、`functions`、`numbers`、`patches`、`queries`、`shell`、`tasks`、`values`），用于检验不同编译器或执行引擎的可观察行为是否一致。
+本目录包含 138 个独立的一致性测试用例（104 个可运行、34 个应被拒绝），按主题分布在 `control`、`data`、`domains`、`frames`、`functions`、`game`、`numbers`、`patches`、`queries`、`shell`、`tasks`、`values` 目录下，用于检验不同编译器或执行引擎的可观察行为是否一致。
 
 ## 运行方式
 
@@ -13,6 +13,8 @@ python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path
 ```
 
 超时、崩溃、未匹配到任何用例或观察结果不符时返回非零退出码。脚本的进程超时属于测试失败，不等同于运行规范中的外壳放弃（`abandoned`）。
+
+除参考解释器外，本测试集也被 `pipeline/compare.py`（装载管线逐帧对照）、`formal/samples/emit_compare.py`（Lean 4 核心形参考实现对照）、`native/program_verify.py`（LLVM 原生后端对照）和 `formal-front/compare.py`（Lean 4 对照前端）复用。
 
 ## 用例目录与契约格式
 

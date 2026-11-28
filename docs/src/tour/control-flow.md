@@ -1,6 +1,6 @@
 # 控制流
 
-本页介绍 Faux 的分支、条件列表、`guard`、循环、分支类型合并与 `with` 块。
+本页介绍 Faux 的分支、条件列表、`guard`、循环、分支类型合并、`defer` 以及 `with` 块。
 
 ## `if` 与条件列表
 
@@ -44,7 +44,7 @@ fn spend(id: Entity, cost: i32) -> bool {
 
 ## 循环：`for`、`while`、`loop`
 
-- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、有序映射、注册表、查询结果与输入队列：
+- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、`OrderedMap`、`Set`、注册表、查询结果、输入队列（`inputs(T)`）与事件队列（`events(T)`）：
 
 ```fx
 fn sum_to(n: i32) -> i32 {
@@ -57,7 +57,7 @@ fn sum_to(n: i32) -> i32 {
 ```
 
 - `while` 接受与 `if` 相同的条件列表，条件不成立时退出循环。
-- `loop` 表示无限循环，通常配合 `break`、`return` 或协程中的 `yield` 使用。
+- `loop` 表示无限循环，通常配合 `break`、`return` 或任务中的 `yield` 使用。
 - `break` 跳出当前循环，`continue` 进入下一轮；两者只能出现在循环内部。
 
 ## 分支类型与提前退出
@@ -68,6 +68,61 @@ fn sum_to(n: i32) -> i32 {
 - 其余分支按统一类型合并，且与分支的先后顺序无关：只要一支是 `T`、另一支是 `T?`，整体就会合并为 `T?`。
 
 `guard` 语句的 `else` 块同样要求必须走不到末尾，即每条路径都必须以 `return`、`break`、`continue` 或无 `break` 的 `loop` 结束。
+
+## 离开块时清理：`defer`
+
+`defer { ... }` 在执行到该语句时登记清理块，离开所在块时按登记的逆序执行：
+
+```fx
+module demo.defer_ex : sim
+
+resource trace { steps: [Text] }
+
+fn run_step(early: bool) -> i32 {
+    world.trace.steps.push("进入")
+    defer { world.trace.steps.push("清理 A") }
+    defer { world.trace.steps.push("清理 B") }
+    if early {
+        world.trace.steps.push("提前返回")
+        return 1
+    }
+    defer { world.trace.steps.push("清理 C") }
+    world.trace.steps.push("正常结束")
+    2
+}
+
+fn demo() -> i32 {
+    let a = run_step(true)
+    let b = run_step(false)
+    for s in world.trace.steps {
+        print(s)
+    }
+    a + b
+}
+```
+
+运行 `fauxc run std/core.fx defer_ex.fx --call demo.defer_ex.demo --frames 0` 会依次打印：
+
+```text
+进入
+提前返回
+清理 B
+清理 A
+进入
+正常结束
+清理 C
+清理 B
+清理 A
+3
+```
+
+`defer` 遵循五条规则：
+
+- **按执行顺序登记、逆序执行**：`run_step(true)` 在 `defer { ... "清理 C" }` 之前返回，所以只执行已登记的 `清理 B` 和 `清理 A`。
+- **离开块的触发条件**：正常走出块、`return`、`break` 和 `continue` 都算离开所在块，都会触发已登记的 `defer`。
+- **`yield` 不算离开**：任务在块内执行 `yield` 挂起时不会运行 `defer`，待后续帧恢复并真正离开该块时才执行。
+- **故障时不执行**：触发运行时故障时，整帧直接回滚到帧首检查点，不执行已登记的 `defer`。
+- **禁止非局部跳转**：`defer` 块里不能写 `return`、`break`、`continue` 或 `yield`，编译器会直接拒绝。
 
 ## `with` 块
 

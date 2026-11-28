@@ -12,7 +12,7 @@
 python3 package.py
 ```
 
-代码片段前缀包括 `system`、`task`、`extend`、`extend-case`、`define`、`generate` 以及 `patch-` 系列（如 `patch-around`、`patch-before`、`patch-after`、`patch-map`、`patch-replace`、`patch-case`、`patch-init`、`patch-anchor`、`patch-add`、`patch-scale`、`patch-at_least`、`patch-at_most`）。
+代码片段前缀包括 `system`、`task`、`extend`、`extend-case`、`define`、`generate` 以及 `patch-` 系列（`patch-around`、`patch-before`、`patch-after`、`patch-map`、`patch-replace`、`patch-case`、`patch-init`、`patch-anchor`、`patch-add`、`patch-scale`、`patch-at_least`、`patch-at_most`）。
 
 ## 保存时检查整个项目
 
@@ -28,7 +28,7 @@ python3 package.py
 清单规则：
 
 - `base` 和 `mods` 两个数组都必须填写，没有模组时写 `[]`。
-- 需逐个列出所有参与编译的 `.fx` 文件（包括用到的标准库）；不展开通配符，路径相对清单所在目录解析，不能重复。
+- 需逐个列出所有参与编译的 `.fx` 文件（包括用到的标准库 `std/core.fx`、`std/shell.fx` 以及外壳接口文件）；不展开通配符，路径相对清单所在目录解析，不能重复。
 - 保存工作区内任意 `.fx` 文件或 `faux.json` 时，扩展按顺序传入 `base` 里的文件路径，再为 `mods` 里的每个路径附加 `--mod <路径>`，调用 `fauxc` 做只检查不运行的校验。检查读取磁盘文件，不包含未保存的缓冲区修改。
 - 没有 `faux.json` 时，扩展只启用语法高亮、缩进与代码片段。
 

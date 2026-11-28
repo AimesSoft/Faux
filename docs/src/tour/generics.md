@@ -13,7 +13,7 @@ extern fn max<T>(a: T, b: T) -> T
 extern fn clamp<T>(x: T, low: T, high: T) -> T
 extern fn format<T>(value: T, digits: i32 = 0) -> Text
 
-extern fn Array.len<T>(self: ref [T]) -> u64
+extern fn Array.len<T>(self: ref [T]) -> i32
 extern fn Array.first<T>(self: ref [T]) -> T?
 extern fn Array.push<T>(self: inout [T], item: T)
 ```
@@ -34,12 +34,10 @@ fn demo() -> i32 {
 }
 ```
 
-内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 `Map<Id<Items>, i32>`、`OrderedMap<Text, i32>`、`Wrap<u64>`、`Sat<i32>`。嵌套类型参数末尾的 `>>` 会正确拆分为两个右尖括号，不需要在中间加空格。
+内建集合、注册表编号与包装类型也使用尖括号传类型实参，例如 `Map<Id<Items>, i32>`、`OrderedMap<Text, i32>`、`Set<Text>`、`Wrap<u64>`、`Sat<i32>`。嵌套类型参数末尾的 `>>` 会正确拆分为两个右尖括号，不需要在中间加空格。
 
 ## 边界与派生方式
 
-Faux 的泛型体系刻意保持轻量，不包含高阶类型、重叠特化或宏。序列化、相等比较、哈希与检查器等派生能力通过读取只读类型结构描述的普通泛型函数实现，并在织入完成后特化，因此无论模组为结构体扩展了多少字段，这些派生逻辑都能自动覆盖新增字段且保持稳定的函数节点身份。
-
-接口声明与带约束的类型参数目前尚未提供。
+Faux 的泛型体系保持轻量，不包含高阶类型、重叠特化或宏。序列化、相等比较、哈希与检查器等派生能力通过读取只读类型结构描述的普通泛型函数实现，并在织入完成后特化，因此无论模组为结构体扩展了多少字段，这些派生逻辑都能覆盖新增字段且保持稳定的函数节点身份。
 
 接下来读什么：[故障与可选值](faults.md)。
