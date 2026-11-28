@@ -1,0 +1,3 @@
+归责：Lean 核心形链接器。完整的自有局部槽 copied 由 clone 初始化；随后 move copied 整体移交，不是从投影或借用位置移出。参考解释器与安全解释器都提交第一帧，Lean 在链接时拒绝。
+依据：lang/核心形.md 的 consume 边转移整个自有槽并使源失效。sample.json 中 load 的边消费 localPos；formal/Faux/Core/Link.lean 的 operand use 检查仅从调用形参推导 consume，在普通 load 上要求 forward。两个变异复现同一问题。
+复现：nice -n 19 sh repro.sh 快照绝对路径 二进制目录绝对路径；outputs.json 保留各入口原始输出和退出码。

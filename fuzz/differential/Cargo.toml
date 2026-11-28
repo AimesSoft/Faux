@@ -8,3 +8,9 @@ faux = { path = "../../compiler" }
 faux-pipeline = { path = "../../pipeline" }
 serde_json = "1"
 sha2 = "0.10"
+faux-vm = { path = "../../vm" }
+faux-exec = { path = "../../exec" }
+faux-native = { path = "../../native", optional = true }
+
+[features]
+jit = ["dep:faux-native"]

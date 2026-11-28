@@ -1,0 +1,14 @@
+[
+  {
+    "command": "/tmp/c26-new-target/release/fauxc host.fx",
+    "code": 0,
+    "stdout": "1 个模块，1 个声明，0 处名字已解析\n类型：6 个表达式\n补丁：\n签名：0 个结构，0 个枚举，1 个函数，0 个常量，0 个注册表\n指令：2 个函数，19 条；每帧 0 个系统\n",
+    "stderr": ""
+  },
+  {
+    "command": "/tmp/c26-new.MH6C/formal-front/.lake/build/bin/fauxfront check host.fx",
+    "code": 1,
+    "stdout": "",
+    "stderr": "host.fx:2:37: [scope] 找不到名字 `continue`\n"
+  }
+]

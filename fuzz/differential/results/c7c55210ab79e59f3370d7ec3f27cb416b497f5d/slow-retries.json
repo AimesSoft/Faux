@@ -1,0 +1,146 @@
+[
+  {
+    "first": {
+      "case": "changed/frames/abandon",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    },
+    "retry": {
+      "case": "changed/frames/abandon",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  },
+  {
+    "first": {
+      "case": "changed/frames/fuel-action",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "超时",
+        "fauxcore"
+      ]
+    },
+    "retry": {
+      "case": "changed/frames/fuel-action",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  },
+  {
+    "first": {
+      "case": "changed/frames/fuel-downstream",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "超时",
+        "fauxcore"
+      ]
+    },
+    "retry": {
+      "case": "changed/frames/fuel-downstream",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  },
+  {
+    "first": {
+      "case": "identity/frames/abandon",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    },
+    "retry": {
+      "case": "identity/frames/abandon",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  },
+  {
+    "first": {
+      "case": "identity/frames/fuel-action",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "超时",
+        "fauxcore"
+      ]
+    },
+    "retry": {
+      "case": "identity/frames/fuel-action",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  },
+  {
+    "first": {
+      "case": "identity/frames/fuel-downstream",
+      "管线": [
+        "超时",
+        "faux-pipeline"
+      ],
+      "Lean": [
+        "超时",
+        "fauxcore"
+      ]
+    },
+    "retry": {
+      "case": "identity/frames/fuel-downstream",
+      "管线": [
+        "一致",
+        ""
+      ],
+      "Lean": [
+        "一致",
+        ""
+      ]
+    }
+  }
+]

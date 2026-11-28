@@ -187,7 +187,8 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
         return ((lookup ds plan.target).toOption.bind fun d => ((plan.slots.find? (·.2 == origin)).bind fun item => (d.api.params.find? (·.key == item.1)).map Slot.mode))
       | .next _ => bindings[n.edges.idxOf e]?.map Slot.mode
       | _ => none
-    require (e.use == (if mode == some .own then .consume else if c.access == .value then .read else if n.op == .load && n.ty == optionTy c.ty then .probe else .forward)) "operand use"
+    let moving := n.op == .load && e.use == .consume && n.ty == c.ty && c.access != .value
+    require (e.use == (if mode == some .own || moving then .consume else if c.access == .value then .read else if n.op == .load && n.ty == optionTy c.ty then .probe else .forward)) "operand use"
   let ok ← match n.op with
   | .lit v => pure (kids.isEmpty && literalFits n.ty v)
   | .local _ | .localPos _ => pure (kids.isEmpty && bindings.head?.any (·.ty == n.ty))
@@ -448,7 +449,7 @@ def checkLayerBody (declarations : List Decl) (domains : List (String × Domain)
       (← need (domains.lookup patch.id.pkg) "缺少补丁域")
   else
     require (match patch.advice with
-      | .add _ | .scale _ | .atLeast _ | .atMost _ => (intFormat patch.api.result).any (·.mode == .checked)
+      | .add raw | .scale raw | .atLeast raw | .atMost raw => adjustmentLiteral patch.api.result raw
       | _ => false) "missing patch body"
 
 def captureFits (visible used : Slot) := visible.key == used.key && visible.ty == used.ty && used.mode != .own &&
@@ -576,19 +577,20 @@ def weaveLayers (ds : List Decl) (anchor : Anchor) (sorted : List Patch) : Check
   (sorted.filter (·.target == anchor)).mapM fun layer => do
     return layer.wovenLayer (← anchorApi ds anchor)
 
+def regionEntries (decl : Decl) : Check (List (String × Option Node)) := do
+  let entries := decl.defaultNodes.map fun node => (node.key,some node)
+  if let some body := decl.body then
+    return ("$entry",some (← body.get body.root)) :: entries ++ body.nodes.map fun node => (node.key,some node)
+  return if decl.kind == .function || decl.kind == .constant then ("$entry",none) :: entries else entries
+
+def weaveRegion (ds : List Decl) (sorted : List Patch) (owner : Id) (entry : String × Option Node) : Check (Anchor × Woven) := do
+  let anchor := Anchor.mk owner entry.1
+  return (anchor,⟨entry.2,← weaveLayers ds anchor sorted⟩)
+
 def weaveRegions (ds : List Decl) (sorted : List Patch) (active : Id → Bool) : Check (List (Anchor × Woven)) := do
-  let mut regions := []
-  for d in ds.filter (fun d => active d.id) do
-    let mut entries := d.defaultNodes.map fun node => (node.key,some node)
-    if let some b := d.body then
-      let root ← b.get b.root
-      entries := ("$entry",some root) :: entries ++ b.nodes.map fun node => (node.key,some node)
-    else if d.kind == .function || d.kind == .constant then entries := ("$entry",none) :: entries
-    for (key,original) in entries do
-      let a := Anchor.mk d.id key
-      let layers ← weaveLayers ds a sorted
-      regions := (a,⟨original,layers⟩) :: regions
-  return regions
+  let groups ← (ds.filter (fun decl => active decl.id)).mapM fun decl => do
+    (← regionEntries decl).mapM (weaveRegion ds sorted decl.id)
+  return groups.flatten.reverse
 
 def weaveCode (shapes : Program) (ps : List Patch) (active : Id → Bool) : Check Program := do
   let sorted ← checkWeaveInputs shapes ps active

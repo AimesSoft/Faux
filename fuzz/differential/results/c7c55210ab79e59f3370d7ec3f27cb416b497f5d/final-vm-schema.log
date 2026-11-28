@@ -1,0 +1,12 @@
+   Compiling serde_json v1.0.154
+   Compiling faux-runtime v0.1.0 (/private/tmp/c26-new.MH6C/runtime)
+   Compiling faux-exec v0.1.0 (/private/tmp/c26-new.MH6C/exec)
+   Compiling faux-vm v0.1.0 (/private/tmp/c26-new.MH6C/vm)
+    Finished `release` profile [optimized] target(s) in 34.70s
+     Running unittests src/lib.rs (/tmp/c26-new-target/release/deps/faux_vm-6da8e10c37291a74)
+
+running 1 test
+test machine::tests::changed_resume_schema ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+

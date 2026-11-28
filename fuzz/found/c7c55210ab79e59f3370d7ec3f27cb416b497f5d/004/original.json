@@ -1,0 +1,1 @@
+[["host.fx", "module t : sim\nphase p\nresource out { n: i32 }\nfn f() -> i32 { let x = #site (if false { return 4 } else { 2 }); x + 10 }\nsystem s in p { world.out.n = f() }\n"], ["mod_1.fx", "module m : sim\nuse t.*\npatch a on f at expr #site { around() { next() + 100 } }\n"]]

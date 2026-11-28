@@ -1,4 +1,4 @@
-import Faux.Core.RuntimeValue
+import Faux.Core.Adjustment
 import Faux.WeaveSugar
 
 namespace Faux.Core
@@ -68,22 +68,12 @@ def loadInitial (ds : List Decl) (ty : Ty) (raw : Json) : Check Val := do
   let full ← initialValue ds (ds.length+raw.compress.length+100) ty raw
   decodeVal ds (full.compress.length+1) ty full
 
-def modifier (patch : Patch) : Option Faux.Sugar.Modifier := match patch.advice with
-  | .add x => some (.add x) | .scale x => some (.scale x)
-  | .atLeast x => some (.atLeast x) | .atMost x => some (.atMost x) | _ => none
-
-def adjustValue (modifiers : List Faux.Sugar.Modifier) (ty : Ty) (value : Val) : Check Val := do
-  if modifiers.isEmpty then return value
-  let number ← intOf value
-  let format ← need (intFormat ty) "调整需要整数类型"
-  return intVal (← need (Faux.Sugar.modify modifiers number format.lower format.upper) "overflow")
-
 private def adjustConstant (layers : List Patch) (ty : Ty) (value : Val) : Check Val := do
   let adjustments := layers.filterMap fun patch => (modifier patch).map (patch.id, ·)
   match adjustValue (adjustments.map Prod.snd) ty value with
   | .ok result => return result
   | .error message =>
-    let rec blame : List (Id × Faux.Sugar.Modifier) → String
+    let rec blame : List (Id × Adjustment) → String
       | [] => message
       | (id,_) :: earlier =>
         if (adjustValue (earlier.reverse.map Prod.snd) ty value).isOk then

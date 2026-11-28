@@ -1,0 +1,1200 @@
+{"seed": 0, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 2, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 3, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 4, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 5, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 6, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 7, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 8, "front": 0}
+{"seed": 9, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 10, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 11, "front": 0}
+{"seed": 12, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 13, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 14, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 15, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 16, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 17, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 18, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 19, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 20, "front": 0}
+{"seed": 21, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 22, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 23, "front": 0}
+{"seed": 24, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 25, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 26, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 27, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 28, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 29, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 30, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 31, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 32, "front": 0}
+{"seed": 33, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 34, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 35, "front": 0}
+{"seed": 36, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 37, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 38, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 39, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 40, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 41, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 42, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 43, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 44, "front": 0}
+{"seed": 45, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 46, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 47, "front": 0}
+{"seed": 48, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 49, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 50, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 51, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 52, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 53, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 54, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 55, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 56, "front": 0}
+{"seed": 57, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 58, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 59, "front": 0}
+{"seed": 60, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 61, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 62, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 63, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 64, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 65, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 66, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 67, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 68, "front": 0}
+{"seed": 69, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 70, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 71, "front": 0}
+{"seed": 72, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 73, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 74, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 75, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 76, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 77, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 78, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 79, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 80, "front": 0}
+{"seed": 81, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 82, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 83, "front": 0}
+{"seed": 84, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 85, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 86, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 87, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 88, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 89, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 90, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 91, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 92, "front": 0}
+{"seed": 93, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 94, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 95, "front": 0}
+{"seed": 96, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 97, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 98, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 99, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 100, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 101, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 102, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 103, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 104, "front": 0}
+{"seed": 105, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 106, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 107, "front": 0}
+{"seed": 108, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 109, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 110, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 111, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 112, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 113, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 114, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 115, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 116, "front": 0}
+{"seed": 117, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 118, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 119, "front": 0}
+{"seed": 120, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 121, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 122, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 123, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 124, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 125, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 126, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 127, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 128, "front": 0}
+{"seed": 129, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 130, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 131, "front": 0}
+{"seed": 132, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 133, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 134, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 135, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 136, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 137, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 138, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 139, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 140, "front": 0}
+{"seed": 141, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 142, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 143, "front": 0}
+{"seed": 144, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 145, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 146, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 147, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 148, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 149, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 150, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 151, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 152, "front": 0}
+{"seed": 153, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 154, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 155, "front": 0}
+{"seed": 156, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 157, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 158, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 159, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 160, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 161, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 162, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 163, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 164, "front": 0}
+{"seed": 165, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 166, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 167, "front": 0}
+{"seed": 168, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 169, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 170, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 171, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 172, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 173, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 174, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 175, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 176, "front": 0}
+{"seed": 177, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 178, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 179, "front": 0}
+{"seed": 180, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 181, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 182, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 183, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 184, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 185, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 186, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 187, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 188, "front": 0}
+{"seed": 189, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 190, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 191, "front": 0}
+{"seed": 192, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 193, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 194, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 195, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 196, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 197, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 198, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 199, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 200, "front": 0}
+{"seed": 201, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 202, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 203, "front": 0}
+{"seed": 204, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 205, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 206, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 207, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 208, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 209, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 210, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 211, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 212, "front": 0}
+{"seed": 213, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 214, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 215, "front": 0}
+{"seed": 216, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 217, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 218, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 219, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 220, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 221, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 222, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 223, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 224, "front": 0}
+{"seed": 225, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 226, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 227, "front": 0}
+{"seed": 228, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 229, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 230, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 231, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 232, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 233, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 234, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 235, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 236, "front": 0}
+{"seed": 237, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 238, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 239, "front": 0}
+{"seed": 240, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 241, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 242, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 243, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 244, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 245, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 246, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 247, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 248, "front": 0}
+{"seed": 249, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 250, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 251, "front": 0}
+{"seed": 252, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 253, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 254, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 255, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 256, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 257, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 258, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 259, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 260, "front": 0}
+{"seed": 261, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 262, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 263, "front": 0}
+{"seed": 264, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 265, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 266, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 267, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 268, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 269, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 270, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 271, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 272, "front": 0}
+{"seed": 273, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 274, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 275, "front": 0}
+{"seed": 276, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 277, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 278, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 279, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 280, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 281, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e29\",[]]", "ordinal": 0}]}}
+{"seed": 282, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 283, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 284, "front": 0}
+{"seed": 285, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 286, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 287, "front": 0}
+{"seed": 288, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 289, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 290, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 291, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 292, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 293, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 294, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 295, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 296, "front": 0}
+{"seed": 297, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 298, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 299, "front": 0}
+{"seed": 300, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 301, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 302, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 303, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 304, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 305, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 306, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 307, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 308, "front": 0}
+{"seed": 309, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 310, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 311, "front": 0}
+{"seed": 312, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 313, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 314, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 315, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 316, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 317, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 318, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 319, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 320, "front": 0}
+{"seed": 321, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 322, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 323, "front": 0}
+{"seed": 324, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 325, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 326, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 327, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 328, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 329, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 330, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 331, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 332, "front": 0}
+{"seed": 333, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 334, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 335, "front": 0}
+{"seed": 336, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 337, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 338, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 339, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 340, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 341, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 342, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 343, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 344, "front": 0}
+{"seed": 345, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 346, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 347, "front": 0}
+{"seed": 348, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 349, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 350, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 351, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 352, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 353, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 354, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 355, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 356, "front": 0}
+{"seed": 357, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 358, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 359, "front": 0}
+{"seed": 360, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 361, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 362, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 363, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 364, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 365, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 366, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 367, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 368, "front": 0}
+{"seed": 369, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 370, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 371, "front": 0}
+{"seed": 372, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 373, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 374, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 375, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 376, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 377, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 378, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 379, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 380, "front": 0}
+{"seed": 381, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 382, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 383, "front": 0}
+{"seed": 384, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 385, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 386, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 387, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 388, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 389, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 390, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 391, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 392, "front": 0}
+{"seed": 393, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 394, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 395, "front": 0}
+{"seed": 396, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 397, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 398, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 399, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 400, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 401, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 402, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 403, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 404, "front": 0}
+{"seed": 405, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 406, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 407, "front": 0}
+{"seed": 408, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 409, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 410, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 411, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 412, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 413, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 414, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 415, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 416, "front": 0}
+{"seed": 417, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 418, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 419, "front": 0}
+{"seed": 420, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 421, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 422, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 423, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 424, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 425, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 426, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 427, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 428, "front": 0}
+{"seed": 429, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 430, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 431, "front": 0}
+{"seed": 432, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 433, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 434, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 435, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 436, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 437, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e29\",[]]", "ordinal": 0}]}}
+{"seed": 438, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 439, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 440, "front": 0}
+{"seed": 441, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 442, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 443, "front": 0}
+{"seed": 444, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 445, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 446, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 447, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 448, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 449, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 450, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 451, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 452, "front": 0}
+{"seed": 453, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 454, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 455, "front": 0}
+{"seed": 456, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 457, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 458, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 459, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 460, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 461, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 462, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 463, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 464, "front": 0}
+{"seed": 465, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 466, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 467, "front": 0}
+{"seed": 468, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 469, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 470, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 471, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 472, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 473, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 474, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 475, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 476, "front": 0}
+{"seed": 477, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 478, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 479, "front": 0}
+{"seed": 480, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 481, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 482, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 483, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 484, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 485, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 486, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 487, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 488, "front": 0}
+{"seed": 489, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 490, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 491, "front": 0}
+{"seed": 492, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 493, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 494, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 495, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 496, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 497, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 498, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 499, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 500, "front": 0}
+{"seed": 501, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 502, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 503, "front": 0}
+{"seed": 504, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 505, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 506, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 507, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 508, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 509, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 510, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 511, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 512, "front": 0}
+{"seed": 513, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 514, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 515, "front": 0}
+{"seed": 516, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 517, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 518, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 519, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 520, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 521, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 522, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 523, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 524, "front": 0}
+{"seed": 525, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 526, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 527, "front": 0}
+{"seed": 528, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 529, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 530, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 531, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 532, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 533, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 534, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 535, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 536, "front": 0}
+{"seed": 537, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 538, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 539, "front": 0}
+{"seed": 540, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 541, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 542, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 543, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 544, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 545, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 546, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 547, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 548, "front": 0}
+{"seed": 549, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 550, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 551, "front": 0}
+{"seed": 552, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 553, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 554, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 555, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 556, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 557, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e29\",[]]", "ordinal": 0}]}}
+{"seed": 558, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 559, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 560, "front": 0}
+{"seed": 561, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 562, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 563, "front": 0}
+{"seed": 564, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 565, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 566, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 567, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 568, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 569, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 570, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 571, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 572, "front": 0}
+{"seed": 573, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 574, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 575, "front": 0}
+{"seed": 576, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 577, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 578, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 579, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 580, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 581, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 582, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 583, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 584, "front": 0}
+{"seed": 585, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 586, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 587, "front": 0}
+{"seed": 588, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 589, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 590, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 591, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 592, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 593, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 594, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 595, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 596, "front": 0}
+{"seed": 597, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 598, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 599, "front": 0}
+{"seed": 600, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 601, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 602, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 603, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 604, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 605, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 606, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 607, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 608, "front": 0}
+{"seed": 609, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 610, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 611, "front": 0}
+{"seed": 612, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 613, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 614, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 615, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 616, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 617, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 618, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 619, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 620, "front": 0}
+{"seed": 621, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 622, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 623, "front": 0}
+{"seed": 624, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 625, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 626, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 627, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 628, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 629, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 630, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 631, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 632, "front": 0}
+{"seed": 633, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 634, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 635, "front": 0}
+{"seed": 636, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 637, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 638, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 639, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 640, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 641, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 642, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 643, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 644, "front": 0}
+{"seed": 645, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 646, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 647, "front": 0}
+{"seed": 648, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 649, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 650, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 651, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 652, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 653, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 654, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 655, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 656, "front": 0}
+{"seed": 657, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 658, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 659, "front": 0}
+{"seed": 660, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 661, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 662, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 663, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 664, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 665, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 666, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 667, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 668, "front": 0}
+{"seed": 669, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 670, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 671, "front": 0}
+{"seed": 672, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 673, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 674, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 675, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 676, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 677, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 678, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 679, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 680, "front": 0}
+{"seed": 681, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 682, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 683, "front": 0}
+{"seed": 684, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 685, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 686, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 687, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 688, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 689, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 690, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 691, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 692, "front": 0}
+{"seed": 693, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 694, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 695, "front": 0}
+{"seed": 696, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 697, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 698, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 699, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 700, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 701, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 702, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 703, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 704, "front": 0}
+{"seed": 705, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 706, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 707, "front": 0}
+{"seed": 708, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 709, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 710, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 711, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 712, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 713, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 714, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 715, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 716, "front": 0}
+{"seed": 717, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 718, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 719, "front": 0}
+{"seed": 720, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 721, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 722, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 723, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 724, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 725, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 726, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 727, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 728, "front": 0}
+{"seed": 729, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 730, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 731, "front": 0}
+{"seed": 732, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 733, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 734, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 735, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 736, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 737, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 738, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 739, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 740, "front": 0}
+{"seed": 741, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 742, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 743, "front": 0}
+{"seed": 744, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 745, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 746, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 747, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 748, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 749, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 750, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 751, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 752, "front": 0}
+{"seed": 753, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 754, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 755, "front": 0}
+{"seed": 756, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 757, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 758, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 759, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 760, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 761, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 762, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 763, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 764, "front": 0}
+{"seed": 765, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 766, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 767, "front": 0}
+{"seed": 768, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 769, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 770, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 771, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 772, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 773, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 774, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 775, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 776, "front": 0}
+{"seed": 777, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 778, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 779, "front": 0}
+{"seed": 780, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 781, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 782, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 783, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 784, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 785, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 786, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 787, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 788, "front": 0}
+{"seed": 789, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 790, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 791, "front": 0}
+{"seed": 792, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 793, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 794, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 795, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 796, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 797, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 798, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 799, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 800, "front": 0}
+{"seed": 801, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 802, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 803, "front": 0}
+{"seed": 804, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 805, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 806, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 807, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 808, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 809, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 810, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 811, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 812, "front": 0}
+{"seed": 813, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 814, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 815, "front": 0}
+{"seed": 816, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 817, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 818, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 819, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 820, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 821, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 822, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 823, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 824, "front": 0}
+{"seed": 825, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 826, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 827, "front": 0}
+{"seed": 828, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 829, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 830, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 831, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 832, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 833, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 834, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 835, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 836, "front": 0}
+{"seed": 837, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 838, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 839, "front": 0}
+{"seed": 840, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 841, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 842, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 843, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 844, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 845, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 846, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 847, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 848, "front": 0}
+{"seed": 849, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 850, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 851, "front": 0}
+{"seed": 852, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 853, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 854, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 855, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 856, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 857, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 858, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 859, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 860, "front": 0}
+{"seed": 861, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 862, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 863, "front": 0}
+{"seed": 864, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 865, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 866, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 867, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 868, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 869, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 870, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 871, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 872, "front": 0}
+{"seed": 873, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 874, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 875, "front": 0}
+{"seed": 876, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 877, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 878, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 879, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 880, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 881, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 882, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 883, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 884, "front": 0}
+{"seed": 885, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 886, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 887, "front": 0}
+{"seed": 888, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 889, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 890, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 891, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 892, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 893, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 894, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 895, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 896, "front": 0}
+{"seed": 897, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 898, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 899, "front": 0}
+{"seed": 900, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 901, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 902, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 903, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 904, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 905, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 906, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 907, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 908, "front": 0}
+{"seed": 909, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 910, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 911, "front": 0}
+{"seed": 912, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 913, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 914, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 915, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 916, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 917, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 918, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 919, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 920, "front": 0}
+{"seed": 921, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 922, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 923, "front": 0}
+{"seed": 924, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 925, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 926, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 927, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 928, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 929, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 930, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 931, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 932, "front": 0}
+{"seed": 933, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 934, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 935, "front": 0}
+{"seed": 936, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 937, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 938, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 939, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 940, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 941, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 942, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 943, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 944, "front": 0}
+{"seed": 945, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 946, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 947, "front": 0}
+{"seed": 948, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 949, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 950, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 951, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 952, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 953, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 954, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 955, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 956, "front": 0}
+{"seed": 957, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 958, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 959, "front": 0}
+{"seed": 960, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 961, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 962, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 963, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 964, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 965, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 966, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 967, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 968, "front": 0}
+{"seed": 969, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 970, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 971, "front": 0}
+{"seed": 972, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 973, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 974, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 975, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 976, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 977, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 978, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 979, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 980, "front": 0}
+{"seed": 981, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 982, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 983, "front": 0}
+{"seed": 984, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 985, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 986, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 987, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 988, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 989, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 990, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 991, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 992, "front": 0}
+{"seed": 993, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 994, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 995, "front": 0}
+{"seed": 996, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 997, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 998, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 999, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1000, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1001, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 1002, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1003, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1004, "front": 0}
+{"seed": 1005, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1006, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1007, "front": 0}
+{"seed": 1008, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1009, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1010, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1011, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1012, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1013, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 1014, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1015, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1016, "front": 0}
+{"seed": 1017, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1018, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1019, "front": 0}
+{"seed": 1020, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1021, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1022, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1023, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1024, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1025, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 1026, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1027, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1028, "front": 0}
+{"seed": 1029, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1030, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1031, "front": 0}
+{"seed": 1032, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1033, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1034, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1035, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1036, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1037, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 1038, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1039, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1040, "front": 0}
+{"seed": 1041, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1042, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1043, "front": 0}
+{"seed": 1044, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1045, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1046, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1047, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1048, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1049, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e31\",[]]", "ordinal": 0}]}}
+{"seed": 1050, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1051, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1052, "front": 0}
+{"seed": 1053, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1054, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1055, "front": 0}
+{"seed": 1056, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1057, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1058, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1059, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1060, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1061, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 1062, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1063, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1064, "front": 0}
+{"seed": 1065, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1066, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1067, "front": 0}
+{"seed": 1068, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1069, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1070, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1071, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1072, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1073, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 1074, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1075, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1076, "front": 0}
+{"seed": 1077, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1078, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1079, "front": 0}
+{"seed": 1080, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1081, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1082, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1083, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1084, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1085, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 1086, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1087, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1088, "front": 0}
+{"seed": 1089, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1090, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1091, "front": 0}
+{"seed": 1092, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1093, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1094, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1095, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1096, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1097, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e37\",[]]", "ordinal": 0}]}}
+{"seed": 1098, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1099, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1100, "front": 0}
+{"seed": 1101, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1102, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1103, "front": 0}
+{"seed": 1104, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1105, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1106, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1107, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1108, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1109, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e27\",[]]", "ordinal": 0}]}}
+{"seed": 1110, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1111, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1112, "front": 0}
+{"seed": 1113, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1114, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1115, "front": 0}
+{"seed": 1116, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1117, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1118, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1119, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1120, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1121, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 1122, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1123, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1124, "front": 0}
+{"seed": 1125, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1126, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1127, "front": 0}
+{"seed": 1128, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1129, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1130, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1131, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1132, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1133, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 1134, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1135, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1136, "front": 0}
+{"seed": 1137, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1138, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1139, "front": 0}
+{"seed": 1140, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1141, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1142, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1143, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1144, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1145, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 1146, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1147, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1148, "front": 0}
+{"seed": 1149, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1150, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1151, "front": 0}
+{"seed": 1152, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1153, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1154, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1155, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1156, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1157, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e35\",[]]", "ordinal": 0}]}}
+{"seed": 1158, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1159, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1160, "front": 0}
+{"seed": 1161, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1162, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1163, "front": 0}
+{"seed": 1164, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1165, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1166, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1167, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1168, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1169, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e33\",[]]", "ordinal": 0}]}}
+{"seed": 1170, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1171, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1172, "front": 0}
+{"seed": 1173, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1174, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1175, "front": 0}
+{"seed": 1176, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1177, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1178, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1179, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1180, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1181, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e39\",[]]", "ordinal": 0}]}}
+{"seed": 1182, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1183, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1184, "front": 0}
+{"seed": 1185, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1186, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1187, "front": 0}
+{"seed": 1188, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1189, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1190, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1191, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1192, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1193, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 1, "interpreted_segments": 0, "fault": ["InvalidLocation", 0, 0, {"node": "[\"sample::step\",\"e25\",[]]", "ordinal": 0}]}}
+{"seed": 1194, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 5, "fault": null}}
+{"seed": 1195, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 2, "interpreted_segments": 0, "fault": null}}
+{"seed": 1196, "front": 0}
+{"seed": 1197, "front": 0, "native": {"snapshots": 2, "attempts": 1, "native_regions": 2, "interpreted_segments": 0, "fault": ["DivideZero", 0, 0, {"node": "[\"sample::fail\",\"e12\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"seed": 1198, "front": 0, "native": {"snapshots": 4, "attempts": 3, "native_regions": 1, "interpreted_segments": 0, "fault": null}}
+{"seed": 1199, "front": 0}

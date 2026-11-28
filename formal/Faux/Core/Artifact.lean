@@ -250,8 +250,8 @@ structure Import where
   allowed : Effects
   deriving BEq, ToJson, FromJson, Inhabited
 inductive Advice where
-  | around | before | after | replace | map | add (n : Int) | scale (n : Int)
-  | atLeast (n : Int) | atMost (n : Int) | extraCase (pattern : Pattern)
+  | around | before | after | replace | map | add (n : Json) | scale (n : Json)
+  | atLeast (n : Json) | atMost (n : Json) | extraCase (pattern : Pattern)
   deriving BEq, ToJson, FromJson, Inhabited
 structure Patch where
   id : Id

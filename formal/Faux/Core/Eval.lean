@@ -239,10 +239,9 @@ def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eva
     return .val (boolVal true)
   | _,_ => abortAt caller node ("未提供外部函数：" ++ target.id.label) 2
 
-theorem adjustment_order {left right : List Patch} (perm : left.Perm right) (value : Int) :
-    Faux.Sugar.modify (left.filterMap modifier) value (-2147483648) 2147483647 =
-    Faux.Sugar.modify (right.filterMap modifier) value (-2147483648) 2147483647 :=
-  Faux.Sugar.modify_perm (perm.filterMap modifier) ..
+theorem adjustment_order {left right : List Patch} (perm : left.Perm right) (ty : Ty) (value : Val) :
+    adjustValue (left.filterMap modifier) ty value = adjustValue (right.filterMap modifier) ty value :=
+  adjustValue_perm (perm.filterMap modifier) ty value
 
 def layers (ev : Cursor → String → Eval Datum) (id : Id) (node : Node) (hostSlots : List (String × Loc)) (bottom : Down) : List Patch → Nat → Down
   | [], _, args, meter => bottom args meter
@@ -422,6 +421,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
           pure [.idx index.toNat]
     return .loc (← path.foldlM (fun loc step => positionAt c.owner n (.project loc step) "absent position") base)
   | .load => do
+    if n.edges.head?.any (·.use == .consume) then return ← transferValue c.owner n (← child 0)
     if n.edges.head?.any (·.use == .probe) then
       let loc ← try pure (some (← child 0)) catch
         | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity"].contains f.message then pure none else throw (.fault f)

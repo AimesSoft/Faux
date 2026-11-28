@@ -1,0 +1,288 @@
+{"case": "changed/control/break-outside", "source": "拒绝"}
+{"case": "changed/control/guard-fallthrough", "source": "拒绝"}
+{"case": "changed/control/guard-unpack", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/control/loop-guard", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/control/missing-arm", "source": "拒绝"}
+{"case": "changed/control/total-match", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/control/total-variant-payload", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/control/unreachable", "source": "拒绝"}
+{"case": "changed/data/define", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/data/generate", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/data/impure-constant", "source": "拒绝"}
+{"case": "changed/data/isolated", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/data/optional-absent", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/data/order-cycle", "source": "拒绝"}
+{"case": "changed/data/refutable-row", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/data/required-absent", "source": "拒绝"}
+{"case": "changed/data/resource-default", "vm": {"attempts": 0, "snapshots": 1, "fault": null}, "native": {"attempts": 0, "snapshots": 1, "fault": null}}
+{"case": "changed/data/visible", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/domains/any-decimal", "source": "拒绝"}
+{"case": "changed/domains/any-math", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/domains/any-world", "source": "拒绝"}
+{"case": "changed/domains/sim-world", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/domains/view-read", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/domains/view-spawn", "source": "拒绝"}
+{"case": "changed/domains/view-write", "source": "拒绝"}
+{"case": "changed/frames/abandon", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Abandoned", 0, 0, {"node": "[\"t::s\",\"s7\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Abandoned", 0, 0, {"node": "[\"t::s\",\"s7\",[]]", "ordinal": 0}]}}
+{"case": "changed/frames/event-same-segment", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/frames/event-successor", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/frames/fuel-action", "vm": {"attempts": 2, "snapshots": 3, "fault": ["FuelExhausted", 1, 0, {"node": "[\"t::work\",\"s2\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["FuelExhausted", 1, 0, {"node": "[\"t::work\",\"s2\",[]]", "ordinal": 0}]}}
+{"case": "changed/frames/fuel-downstream", "vm": {"attempts": 1, "snapshots": 2, "fault": ["FuelExhausted", 0, 0, {"node": "[\"t::f\",\"s2\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["FuelExhausted", 0, 0, {"node": "[\"t::f\",\"s2\",[]]", "ordinal": 0}]}}
+{"case": "changed/frames/input-length", "source": "拒绝"}
+{"case": "changed/frames/input-nested", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/frames/input-u64", "source": "拒绝"}
+{"case": "changed/frames/input-width", "source": "拒绝"}
+{"case": "changed/frames/load-atomic", "vm": {"attempts": 1, "snapshots": 3, "fault": null}, "native": {"attempts": 1, "snapshots": 3, "fault": null}}
+{"case": "changed/frames/ready-retry", "vm": {"attempts": 0, "snapshots": 2, "fault": null}, "native": {"attempts": 0, "snapshots": 2, "fault": null}}
+{"case": "changed/frames/retry-input", "vm": {"attempts": 2, "snapshots": 3, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e15\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e15\",[]]", "ordinal": 0}]}}
+{"case": "changed/frames/segment-rollback", "vm": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 1, {"node": "[\"t::worker\",\"e13\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 1, {"node": "[\"t::worker\",\"e13\",[]]", "ordinal": 0}]}}
+{"case": "changed/frames/setup-event", "vm": {"attempts": 0, "snapshots": 1, "fault": null}, "native": {"attempts": 0, "snapshots": 1, "fault": null}}
+{"case": "changed/frames/task-outbox", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/default-scope", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/disjoint", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/generic-fault-site", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/named-order", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/newline-list", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/own-exact", "source": "拒绝"}
+{"case": "changed/functions/pass-modes", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/functions/ref-exact", "source": "拒绝"}
+{"case": "changed/functions/runtime-overlap", "vm": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"t::s\",\"e36\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"t::s\",\"e36\",[]]", "ordinal": 0}]}}
+{"case": "changed/functions/static-overlap", "source": "拒绝"}
+{"case": "changed/game/query-whole-row", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/abs-min", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/f32-round", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/fix-exact", "source": "拒绝"}
+{"case": "changed/numbers/fix-literal", "source": "拒绝"}
+{"case": "changed/numbers/i16-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/i32-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/i64-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/i8-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/sat-arithmetic", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/sat-literal", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/u16-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/u32-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/u64-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/u8-literal", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/u8-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/wrap-arithmetic", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/numbers/wrap-literal", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/adjust-ab", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/adjust-ba", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/ambiguous-call", "source": "拒绝"}
+{"case": "changed/patches/anchor", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/before-return", "source": "拒绝"}
+{"case": "changed/patches/chain", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/constant-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/disabled-case", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/enabled-case", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/exact-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/extension-field", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/extern-boundary", "source": "拒绝"}
+{"case": "changed/patches/fallback", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/fallback-expression", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/patches/host-capture", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/host-return", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/init", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/injected-yield-1", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/injected-yield-2", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/patches/layer-order", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/loop-exits", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/missing-extension-default", "source": "拒绝"}
+{"case": "changed/patches/next-overlap", "vm": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"m::a\",\"e22\",[{\"layer\":0,\"patch\":{\"name\":\"a\",\"pkg\":\"m\"}}]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"m::a\",\"e22\",[{\"layer\":0,\"patch\":{\"name\":\"a\",\"pkg\":\"m\"}}]]", "ordinal": 0}]}}
+{"case": "changed/patches/nth-call", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/optional-next", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/order-missing", "source": "拒绝"}
+{"case": "changed/patches/ordered", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/return-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/when-false", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/patches/when-type", "source": "拒绝"}
+{"case": "changed/queries/destroy", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/exclude", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/pairs", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/readonly", "source": "拒绝"}
+{"case": "changed/queries/reinstall", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/remove", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/spawn-frozen", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/queries/stale-row", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}}
+{"case": "changed/shell/authorized", "source": "拒绝"}
+{"case": "changed/shell/double-use", "source": "拒绝"}
+{"case": "changed/shell/rollback", "vm": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e32\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e32\",[]]", "ordinal": 0}]}}
+{"case": "changed/shell/ticket-return", "source": "拒绝"}
+{"case": "changed/shell/ticket-scope", "source": "拒绝"}
+{"case": "changed/shell/wrong-slot", "source": "拒绝"}
+{"case": "changed/tasks/queued-action-ref", "source": "拒绝"}
+{"case": "changed/tasks/queued-inout", "source": "拒绝"}
+{"case": "changed/tasks/schedule", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/tasks/stale-install", "vm": {"attempts": 2, "snapshots": 3, "fault": ["InvalidLocation", 1, 1, {"node": "[\"t::watcher\",\"e14\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["InvalidLocation", 1, 1, {"node": "[\"t::watcher\",\"e14\",[]]", "ordinal": 0}]}}
+{"case": "changed/tasks/yield-1", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/tasks/yield-2", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "changed/values/absent-unwrap", "source": "拒绝"}
+{"case": "changed/values/address-expression", "source": "拒绝"}
+{"case": "changed/values/after-move", "source": "拒绝"}
+{"case": "changed/values/array-pop-aba", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/array-replaced", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s21\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s21\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/collection-clone", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/collection-loan", "source": "拒绝"}
+{"case": "changed/values/collection-moved", "source": "拒绝"}
+{"case": "changed/values/collection-var", "source": "拒绝"}
+{"case": "changed/values/conditional-alias", "source": "拒绝"}
+{"case": "changed/values/copy-and-alias", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/index-once", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/map-upsert", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e18\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e18\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/missing-map-alias", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/move", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/move-expression", "source": "拒绝"}
+{"case": "changed/values/nested-optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/optional-aba", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s23\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s23\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/optional-read", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/optional-same-arm", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/projection-before-use", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e12\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e12\",[]]", "ordinal": 0}]}}
+{"case": "changed/values/stale-forward", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/temporary-field", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/tuple-optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "changed/values/unique-copy", "source": "拒绝"}
+{"case": "identity/control/break-outside", "source": "拒绝"}
+{"case": "identity/control/guard-fallthrough", "source": "拒绝"}
+{"case": "identity/control/guard-unpack", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/control/loop-guard", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/control/missing-arm", "source": "拒绝"}
+{"case": "identity/control/total-match", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/control/total-variant-payload", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/control/unreachable", "source": "拒绝"}
+{"case": "identity/data/define", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/data/generate", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/data/impure-constant", "source": "拒绝"}
+{"case": "identity/data/isolated", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/data/optional-absent", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/data/order-cycle", "source": "拒绝"}
+{"case": "identity/data/refutable-row", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/data/required-absent", "source": "拒绝"}
+{"case": "identity/data/resource-default", "vm": {"attempts": 0, "snapshots": 1, "fault": null}, "native": {"attempts": 0, "snapshots": 1, "fault": null}}
+{"case": "identity/data/visible", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/domains/any-decimal", "source": "拒绝"}
+{"case": "identity/domains/any-math", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/domains/any-world", "source": "拒绝"}
+{"case": "identity/domains/sim-world", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/domains/view-read", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/domains/view-spawn", "source": "拒绝"}
+{"case": "identity/domains/view-write", "source": "拒绝"}
+{"case": "identity/frames/abandon", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Abandoned", 0, 0, {"node": "[\"t::s\",\"s7\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Abandoned", 0, 0, {"node": "[\"t::s\",\"s7\",[]]", "ordinal": 0}]}}
+{"case": "identity/frames/event-same-segment", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/event-successor", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/fuel-action", "vm": {"attempts": 2, "snapshots": 3, "fault": ["FuelExhausted", 1, 0, {"node": "[\"t::work\",\"s2\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["FuelExhausted", 1, 0, {"node": "[\"t::work\",\"s2\",[]]", "ordinal": 0}]}}
+{"case": "identity/frames/fuel-downstream", "vm": {"attempts": 1, "snapshots": 2, "fault": ["FuelExhausted", 0, 0, {"node": "[\"t::f\",\"s2\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["FuelExhausted", 0, 0, {"node": "[\"t::f\",\"s2\",[]]", "ordinal": 0}]}}
+{"case": "identity/frames/input-length", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/input-nested", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/frames/input-u64", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/input-width", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/load-atomic", "vm": {"attempts": 1, "snapshots": 3, "fault": null}, "native": {"attempts": 1, "snapshots": 3, "fault": null}}
+{"case": "identity/frames/ready-retry", "vm": {"attempts": 0, "snapshots": 2, "fault": null}, "native": {"attempts": 0, "snapshots": 2, "fault": null}}
+{"case": "identity/frames/retry-input", "vm": {"attempts": 2, "snapshots": 3, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e15\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e15\",[]]", "ordinal": 0}]}}
+{"case": "identity/frames/segment-rollback", "vm": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 1, {"node": "[\"t::worker\",\"e13\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 1, {"node": "[\"t::worker\",\"e13\",[]]", "ordinal": 0}]}}
+{"case": "identity/frames/setup-event", "vm": {"attempts": 0, "snapshots": 1, "fault": null}, "native": {"attempts": 0, "snapshots": 1, "fault": null}}
+{"case": "identity/frames/task-outbox", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/default-scope", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/disjoint", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/generic-fault-site", "vm": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::fail\",\"e10\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::fail\",\"e10\",[{\"types\":[{\"prim\":{\"name\":\"i32\"}}]}]]", "ordinal": 0}]}}
+{"case": "identity/functions/named-order", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/newline-list", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/own-exact", "source": "拒绝"}
+{"case": "identity/functions/pass-modes", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/functions/ref-exact", "source": "拒绝"}
+{"case": "identity/functions/runtime-overlap", "vm": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"t::s\",\"e36\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"t::s\",\"e36\",[]]", "ordinal": 0}]}}
+{"case": "identity/functions/static-overlap", "source": "拒绝"}
+{"case": "identity/game/query-whole-row", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/numbers/abs-min", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"e13\",[]]", "ordinal": 2}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"e13\",[]]", "ordinal": 2}]}}
+{"case": "identity/numbers/f32-round", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/numbers/fix-exact", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/numbers/fix-literal", "source": "拒绝"}
+{"case": "identity/numbers/i16-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/i32-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/i64-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/i8-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/sat-arithmetic", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/numbers/sat-literal", "source": "拒绝"}
+{"case": "identity/numbers/u16-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/u32-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/u64-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/u8-literal", "source": "拒绝"}
+{"case": "identity/numbers/u8-overflow", "vm": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["Overflow", 0, 0, {"node": "[\"t::s\",\"s6\",[]]", "ordinal": 0}]}}
+{"case": "identity/numbers/wrap-arithmetic", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/numbers/wrap-literal", "source": "拒绝"}
+{"case": "identity/patches/adjust-ab", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/adjust-ba", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/ambiguous-call", "source": "拒绝"}
+{"case": "identity/patches/anchor", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/before-return", "source": "拒绝"}
+{"case": "identity/patches/chain", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/constant-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/disabled-case", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/enabled-case", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/exact-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/extension-field", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/extern-boundary", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/fallback", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/fallback-expression", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/patches/host-capture", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/host-return", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/init", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/injected-yield-1", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/injected-yield-2", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/patches/layer-order", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/loop-exits", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/missing-extension-default", "source": "拒绝"}
+{"case": "identity/patches/next-overlap", "vm": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"m::a\",\"e22\",[{\"layer\":0,\"patch\":{\"name\":\"a\",\"pkg\":\"m\"}}]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["OverlappingInout", 0, 0, {"node": "[\"m::a\",\"e22\",[{\"layer\":0,\"patch\":{\"name\":\"a\",\"pkg\":\"m\"}}]]", "ordinal": 0}]}}
+{"case": "identity/patches/nth-call", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/optional-next", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/order-missing", "source": "拒绝"}
+{"case": "identity/patches/ordered", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/return-adjust", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/when-false", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/patches/when-type", "source": "拒绝"}
+{"case": "identity/queries/destroy", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/exclude", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/pairs", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/readonly", "source": "拒绝"}
+{"case": "identity/queries/reinstall", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/remove", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/spawn-frozen", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/queries/stale-row", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}}
+{"case": "identity/shell/authorized", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/shell/double-use", "source": "拒绝"}
+{"case": "identity/shell/rollback", "vm": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e32\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["DivideZero", 0, 0, {"node": "[\"t::s\",\"e32\",[]]", "ordinal": 0}]}}
+{"case": "identity/shell/ticket-return", "source": "拒绝"}
+{"case": "identity/shell/ticket-scope", "source": "拒绝"}
+{"case": "identity/shell/wrong-slot", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/tasks/queued-action-ref", "source": "拒绝"}
+{"case": "identity/tasks/queued-inout", "source": "拒绝"}
+{"case": "identity/tasks/schedule", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/tasks/stale-install", "vm": {"attempts": 2, "snapshots": 3, "fault": ["InvalidLocation", 1, 1, {"node": "[\"t::watcher\",\"e14\",[]]", "ordinal": 0}]}, "native": {"attempts": 2, "snapshots": 3, "fault": ["InvalidLocation", 1, 1, {"node": "[\"t::watcher\",\"e14\",[]]", "ordinal": 0}]}}
+{"case": "identity/tasks/yield-1", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/tasks/yield-2", "vm": {"attempts": 2, "snapshots": 3, "fault": null}, "native": {"attempts": 2, "snapshots": 3, "fault": null}}
+{"case": "identity/values/absent-unwrap", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/address-expression", "source": "拒绝"}
+{"case": "identity/values/after-move", "source": "拒绝"}
+{"case": "identity/values/array-pop-aba", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e31\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/array-replaced", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s21\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s21\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/collection-clone", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/collection-loan", "source": "拒绝"}
+{"case": "identity/values/collection-moved", "source": "拒绝"}
+{"case": "identity/values/collection-var", "source": "拒绝"}
+{"case": "identity/values/conditional-alias", "source": "拒绝"}
+{"case": "identity/values/copy-and-alias", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/index-once", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/map-upsert", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/missing-map-alias", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e10\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/move", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/move-expression", "source": "拒绝"}
+{"case": "identity/values/nested-optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/optional-aba", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s23\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"s23\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/optional-read", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/optional-same-arm", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/projection-before-use", "vm": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e12\",[]]", "ordinal": 0}]}, "native": {"attempts": 1, "snapshots": 2, "fault": ["InvalidLocation", 0, 0, {"node": "[\"t::s\",\"e12\",[]]", "ordinal": 0}]}}
+{"case": "identity/values/stale-forward", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/temporary-field", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/tuple-optional", "vm": {"attempts": 1, "snapshots": 2, "fault": null}, "native": {"attempts": 1, "snapshots": 2, "fault": null}}
+{"case": "identity/values/unique-copy", "source": "拒绝"}

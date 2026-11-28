@@ -103,12 +103,12 @@ def checkAdvice (p : Program) (ps : List Patch) : Check Unit := do
     let host ← lookup p.ds patch.target.decl
     let ops := ((patch.body.map Body.nodes).getD []).map Node.op
     if host.kind == .constant then
-      require (match patch.advice with | .add _ | .scale _ | .atLeast _ | .atMost _ => true | _ => false) "常量只支持整数调整"
+      require (match patch.advice with | .add _ | .scale _ | .atLeast _ | .atMost _ => true | _ => false) "常量只支持数值调整"
     if (← anchorApi p.ds patch.target).params.any (·.mode == .own) then
       let nexts := ops.filter (fun o => match o with | .next _ => true | _ => false)
       require (nexts.length <= 1 && (nexts.isEmpty || !ops.contains .loop)) "repeated next with ownership"
     match patch.advice with
-    | .add _ | .scale _ | .atLeast _ | .atMost _ => require (patch.body.isNone && (intFormat patch.api.result).any (·.mode == .checked)) "invalid adjustment"
+    | .add raw | .scale raw | .atLeast raw | .atMost raw => require (patch.body.isNone && adjustmentLiteral patch.api.result raw) "调整量与目标类型不符"
     | .extraCase pat =>
       require pat.validNames "模式绑定槽身份不合法"
       let b ← need host.body "分支补丁目标没有函数体"

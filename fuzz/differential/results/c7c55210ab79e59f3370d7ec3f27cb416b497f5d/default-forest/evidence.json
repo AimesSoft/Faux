@@ -1,0 +1,14 @@
+{
+  "roots": [
+    "e3",
+    "e8",
+    "e13"
+  ],
+  "nodes": 7,
+  "outputs": {
+    "reference": "1 个模块，4 个声明，9 处名字已解析\n类型：10 个表达式\n补丁：\n签名：1 个结构，0 个枚举，2 个函数，0 个常量，0 个注册表\n指令：2 个函数，12 条；每帧 1 个系统\n运行到第 1 帧\n{\"frame\":1,\"fault\":null,\"resources\":{\"out\":{\"n\":1}},\"entities\":[],\"registries\":{},\"events\":[],\"overlay\":[],\"viewErrors\":[],\"output\":[],\"log\":[],\"tasks\":0,\"mods\":[]}\n",
+    "pipeline": "{\"entities\":[],\"events\":[],\"fault\":null,\"frame\":1,\"log\":[],\"mods\":[],\"output\":[],\"overlay\":[],\"registries\":{},\"resources\":{\"out\":{\"n\":1}},\"tasks\":0,\"viewErrors\":[]}\n",
+    "lean": "{\"entities\":[],\"events\":[],\"fault\":null,\"frame\":1,\"log\":[],\"mods\":[],\"output\":[],\"overlay\":[],\"registries\":{},\"resources\":{\"out\":{\"n\":1}},\"tasks\":0,\"viewErrors\":[]}\n",
+    "front": "接受\n"
+  }
+}

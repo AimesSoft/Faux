@@ -1,0 +1,288 @@
+{"case": "changed/control/break-outside", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/break-outside/host.fx:5:1: 这里不在循环里"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/break-outside/host.fx:5:1: 这里不在循环里"]}
+{"case": "changed/control/guard-fallthrough", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/guard-fallthrough/host.fx:5:1: `guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/guard-fallthrough/host.fx:5:1: `guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束"]}
+{"case": "changed/control/guard-unpack", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/control/loop-guard", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/control/missing-arm", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/missing-arm/host.fx:5:15: 这个匹配没有覆盖 `bool` 的所有情况"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/missing-arm/host.fx:5:15: 这个匹配没有覆盖 `bool` 的所有情况"]}
+{"case": "changed/control/total-match", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/control/total-variant-payload", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/control/unreachable", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/unreachable/host.fx:5:46: 这个分支永远走不到：前面的分支已经覆盖了它"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/control/unreachable/host.fx:5:46: 这个分支永远走不到：前面的分支已经覆盖了它"]}
+{"case": "changed/data/define", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/generate", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/impure-constant", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/impure-constant/host.fx:5:19: 常量的初值不能读写世界"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/impure-constant/host.fx:5:19: 常量的初值不能读写世界"]}
+{"case": "changed/data/isolated", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/optional-absent", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/order-cycle", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/order-cycle/host.fx:5:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/order-cycle/host.fx:5:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/data/refutable-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/required-absent", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/required-absent/host.fx:6:1: 找不到模块 `absent`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/data/required-absent/host.fx:6:1: 找不到模块 `absent`"]}
+{"case": "changed/data/resource-default", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/data/visible", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/domains/any-decimal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/any-decimal/host.fx:2:18: 这里的类型定不下来，请写出类型"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/any-decimal/host.fx:2:18: 这里的类型定不下来，请写出类型"]}
+{"case": "changed/domains/any-math", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/domains/any-world", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/any-world/mod_1.fx:3:27: 这个域里没有世界"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/any-world/mod_1.fx:3:27: 这个域里没有世界"]}
+{"case": "changed/domains/sim-world", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/domains/view-read", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/domains/view-spawn", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/view-spawn/mod_1.fx:3:34: 生成实体只能在模拟域里做"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/view-spawn/mod_1.fx:3:34: 生成实体只能在模拟域里做"]}
+{"case": "changed/domains/view-write", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/view-write/mod_1.fx:3:21: 这里不能写：左边不是一个可写的位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/domains/view-write/mod_1.fx:3:21: 这里不能写：左边不是一个可写的位置"]}
+{"case": "changed/frames/abandon", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/event-same-segment", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/event-successor", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/fuel-action", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/fuel-downstream", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/input-length", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-length/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-length/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"]}
+{"case": "changed/frames/input-nested", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/input-u64", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-u64/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-u64/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"]}
+{"case": "changed/frames/input-width", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-width/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/frames/input-width/host.fx:7:18: 这里需要 `[i32; 2]`，实际是 `[i32; 0]`"]}
+{"case": "changed/frames/load-atomic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/ready-retry", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/retry-input", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/segment-rollback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/setup-event", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/frames/task-outbox", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/default-scope", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/disjoint", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/generic-fault-site", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/named-order", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/newline-list", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/own-exact", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/own-exact/host.fx:7:6: 这里需要 `i32?`，实际是 `i32`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/own-exact/host.fx:7:6: 这里需要 `i32?`，实际是 `i32`"]}
+{"case": "changed/functions/pass-modes", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/ref-exact", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/ref-exact/host.fx:6:6: 这里需要 `i32?`，实际是 `i32`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/ref-exact/host.fx:6:6: 这里需要 `i32?`，实际是 `i32`"]}
+{"case": "changed/functions/runtime-overlap", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/functions/static-overlap", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/static-overlap/host.fx:6:19: 这个位置和前面一个可写的实参重叠"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/functions/static-overlap/host.fx:6:19: 这个位置和前面一个可写的实参重叠"]}
+{"case": "changed/game/query-whole-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/abs-min", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/f32-round", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/fix-exact", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/numbers/fix-exact/host.fx:8:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/numbers/fix-exact/host.fx:8:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/numbers/fix-literal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/numbers/fix-literal/host.fx:4:31: 字面量 `2147483648.0` 超出 `fix` 的范围"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/numbers/fix-literal/host.fx:4:31: 字面量 `2147483648.0` 超出 `fix` 的范围"]}
+{"case": "changed/numbers/i16-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/i32-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/i64-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/i8-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/sat-arithmetic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/sat-literal", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/u16-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/u32-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/u64-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/u8-literal", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/u8-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/wrap-arithmetic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/numbers/wrap-literal", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/adjust-ab", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/adjust-ba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/ambiguous-call", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/ambiguous-call/mod_1.fx:3:1: 选择器应当恰好选中一处，实际选中 2 处"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/ambiguous-call/mod_1.fx:3:1: 选择器应当恰好选中一处，实际选中 2 处"]}
+{"case": "changed/patches/anchor", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/before-return", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/before-return/mod_1.fx:3:25: `before` 和 `after` 里不能 `return`：它们不交出节点的结果"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/before-return/mod_1.fx:3:25: `before` 和 `after` 里不能 `return`：它们不交出节点的结果"]}
+{"case": "changed/patches/chain", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/constant-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/disabled-case", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/enabled-case", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/exact-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/extension-field", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/extern-boundary", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/extern-boundary/host.fx:6:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/extern-boundary/host.fx:6:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/patches/fallback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/fallback-expression", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/host-capture", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/host-return", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/init", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/injected-yield-1", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/injected-yield-2", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/layer-order", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/loop-exits", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/missing-extension-default", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/missing-extension-default/mod_1.fx:3:1: 扩展加的字段 `more` 必须有默认值"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/missing-extension-default/mod_1.fx:3:1: 扩展加的字段 `more` 必须有默认值"]}
+{"case": "changed/patches/next-overlap", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/nth-call", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/optional-next", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/order-missing", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/order-missing/mod_1.fx:3:1: 先后约束里找不到 `absent.p`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/order-missing/mod_1.fx:3:1: 先后约束里找不到 `absent.p`"]}
+{"case": "changed/patches/ordered", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/return-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/when-false", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/patches/when-type", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/when-type/mod_1.fx:3:14: 这里需要 `bool`，实际是 `整数`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/patches/when-type/mod_1.fx:3:14: 这里需要 `bool`，实际是 `整数`"]}
+{"case": "changed/queries/destroy", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/exclude", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/pairs", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/readonly", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/queries/readonly/host.fx:6:25: 这里不能写：左边不是一个可写的位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/queries/readonly/host.fx:6:25: 这里不能写：左边不是一个可写的位置"]}
+{"case": "changed/queries/reinstall", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/remove", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/spawn-frozen", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/queries/stale-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/shell/authorized", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/authorized/host.fx:14:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/authorized/host.fx:14:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/shell/double-use", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/double-use/host.fx:10:23: `ticket` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/double-use/host.fx:10:23: `ticket` 已经用 `move` 交出去了"]}
+{"case": "changed/shell/rollback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/shell/ticket-return", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/ticket-return/host.fx:6:1: 票据等 `unique struct` 值不能由有函数体的函数返回"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/ticket-return/host.fx:6:1: 票据等 `unique struct` 值不能由有函数体的函数返回"]}
+{"case": "changed/shell/ticket-scope", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/ticket-scope/host.fx:6:24: 找不到名字 `ticket`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/ticket-scope/host.fx:6:24: 找不到名字 `ticket`"]}
+{"case": "changed/shell/wrong-slot", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/wrong-slot/host.fx:14:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/shell/wrong-slot/host.fx:14:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/tasks/queued-action-ref", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/tasks/queued-action-ref/host.fx:2:1: 任务和动作的参数必须是值，不能是位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/tasks/queued-action-ref/host.fx:2:1: 任务和动作的参数必须是值，不能是位置"]}
+{"case": "changed/tasks/queued-inout", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/tasks/queued-inout/host.fx:4:1: 任务和动作的参数必须是值，不能是位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/tasks/queued-inout/host.fx:4:1: 任务和动作的参数必须是值，不能是位置"]}
+{"case": "changed/tasks/schedule", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/tasks/stale-install", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/tasks/yield-1", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/tasks/yield-2", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/absent-unwrap", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/absent-unwrap/host.fx:8:34: 这里需要 `i32`，实际是 `bool`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/absent-unwrap/host.fx:8:34: 这里需要 `i32`，实际是 `bool`"]}
+{"case": "changed/values/address-expression", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/address-expression/host.fx:5:9: `&` 和 `move` 只能写在实参前面"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/address-expression/host.fx:5:9: `&` 和 `move` 只能写在实参前面"]}
+{"case": "changed/values/after-move", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/after-move/host.fx:9:15: `item` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/after-move/host.fx:9:15: `item` 已经用 `move` 交出去了"]}
+{"case": "changed/values/array-pop-aba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/array-replaced", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/collection-clone", "管线": ["一致", ""], "Lean": ["不一致", "Lean：uncaught exception: sample::tick/e27: operand use"]}
+{"case": "changed/values/collection-loan", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-loan/host.fx:4:18: 共享的集合来源在第 5 行被修改；请在读出处写 `.clone()`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-loan/host.fx:4:18: 共享的集合来源在第 5 行被修改；请在读出处写 `.clone()`"]}
+{"case": "changed/values/collection-moved", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-moved/host.fx:5:17: `items` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-moved/host.fx:5:17: `items` 已经用 `move` 交出去了"]}
+{"case": "changed/values/collection-var", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-var/host.fx:3:17: 这里要保存独立的集合；请在读出处写 `.clone()` 或移交来源"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/collection-var/host.fx:3:17: 这里要保存独立的集合；请在读出处写 `.clone()` 或移交来源"]}
+{"case": "changed/values/conditional-alias", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/conditional-alias/host.fx:5:1: 这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/conditional-alias/host.fx:5:1: 这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`"]}
+{"case": "changed/values/copy-and-alias", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/index-once", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/map-upsert", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/missing-map-alias", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/move", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/move-expression", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/move-expression/host.fx:6:9: `&` 和 `move` 只能写在实参前面"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/move-expression/host.fx:6:9: `&` 和 `move` 只能写在实参前面"]}
+{"case": "changed/values/nested-optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/optional-aba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/optional-read", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/optional-same-arm", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/projection-before-use", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/stale-forward", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/temporary-field", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/tuple-optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "changed/values/unique-copy", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/unique-copy/host.fx:8:12: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/changed/values/unique-copy/host.fx:8:12: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数"]}
+{"case": "identity/control/break-outside", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/break-outside/host.fx:5:1: 这里不在循环里"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/break-outside/host.fx:5:1: 这里不在循环里"]}
+{"case": "identity/control/guard-fallthrough", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/guard-fallthrough/host.fx:5:1: `guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/guard-fallthrough/host.fx:5:1: `guard` 的 `else` 块必须以 `return`、`break` 或 `continue` 结束"]}
+{"case": "identity/control/guard-unpack", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/control/loop-guard", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/control/missing-arm", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/missing-arm/host.fx:5:15: 这个匹配没有覆盖 `bool` 的所有情况"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/missing-arm/host.fx:5:15: 这个匹配没有覆盖 `bool` 的所有情况"]}
+{"case": "identity/control/total-match", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/control/total-variant-payload", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/control/unreachable", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/unreachable/host.fx:5:45: 这个分支永远走不到：前面的分支已经覆盖了它"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/control/unreachable/host.fx:5:45: 这个分支永远走不到：前面的分支已经覆盖了它"]}
+{"case": "identity/data/define", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/generate", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/impure-constant", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/impure-constant/host.fx:5:19: 常量的初值不能读写世界"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/impure-constant/host.fx:5:19: 常量的初值不能读写世界"]}
+{"case": "identity/data/isolated", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/optional-absent", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/order-cycle", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/order-cycle/host.fx:3:1: 先后约束成环：t.blocked"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/order-cycle/host.fx:3:1: 先后约束成环：t.blocked"]}
+{"case": "identity/data/refutable-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/required-absent", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/required-absent/host.fx:6:1: 找不到模块 `absent`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/data/required-absent/host.fx:6:1: 找不到模块 `absent`"]}
+{"case": "identity/data/resource-default", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/data/visible", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/domains/any-decimal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/any-decimal/host.fx:2:18: 这里的类型定不下来，请写出类型"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/any-decimal/host.fx:2:18: 这里的类型定不下来，请写出类型"]}
+{"case": "identity/domains/any-math", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/domains/any-world", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/any-world/mod_1.fx:3:27: 这个域里没有世界"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/any-world/mod_1.fx:3:27: 这个域里没有世界"]}
+{"case": "identity/domains/sim-world", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/domains/view-read", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/domains/view-spawn", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/view-spawn/mod_1.fx:3:34: 生成实体只能在模拟域里做"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/view-spawn/mod_1.fx:3:34: 生成实体只能在模拟域里做"]}
+{"case": "identity/domains/view-write", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/view-write/mod_1.fx:3:21: 这里不能写：左边不是一个可写的位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/domains/view-write/mod_1.fx:3:21: 这里不能写：左边不是一个可写的位置"]}
+{"case": "identity/frames/abandon", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/event-same-segment", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/event-successor", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/fuel-action", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/fuel-downstream", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/input-length", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/input-nested", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/input-u64", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/input-width", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/load-atomic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/ready-retry", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/retry-input", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/segment-rollback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/setup-event", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/frames/task-outbox", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/default-scope", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/disjoint", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/generic-fault-site", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/named-order", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/newline-list", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/own-exact", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/own-exact/host.fx:7:6: 这里需要 `i32?`，实际是 `i32`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/own-exact/host.fx:7:6: 这里需要 `i32?`，实际是 `i32`"]}
+{"case": "identity/functions/pass-modes", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/ref-exact", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/ref-exact/host.fx:6:6: 这里需要 `i32?`，实际是 `i32`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/ref-exact/host.fx:6:6: 这里需要 `i32?`，实际是 `i32`"]}
+{"case": "identity/functions/runtime-overlap", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/functions/static-overlap", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/static-overlap/host.fx:6:19: 这个位置和前面一个可写的实参重叠"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/functions/static-overlap/host.fx:6:19: 这个位置和前面一个可写的实参重叠"]}
+{"case": "identity/game/query-whole-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/abs-min", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/f32-round", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/fix-exact", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/fix-literal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/fix-literal/host.fx:4:31: 字面量 `2147483648.0` 超出 `fix` 的范围"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/fix-literal/host.fx:4:31: 字面量 `2147483648.0` 超出 `fix` 的范围"]}
+{"case": "identity/numbers/i16-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/i32-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/i64-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/i8-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/sat-arithmetic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/sat-literal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/sat-literal/host.fx:5:15: 字面量 `200` 超出 `Sat<i8>` 的范围"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/sat-literal/host.fx:5:15: 字面量 `200` 超出 `Sat<i8>` 的范围"]}
+{"case": "identity/numbers/u16-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/u32-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/u64-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/u8-literal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/u8-literal/host.fx:5:15: 字面量 `256` 超出 `u8` 的范围"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/u8-literal/host.fx:5:15: 字面量 `256` 超出 `u8` 的范围"]}
+{"case": "identity/numbers/u8-overflow", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/wrap-arithmetic", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/numbers/wrap-literal", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/wrap-literal/host.fx:5:15: 字面量 `200` 超出 `Wrap<i8>` 的范围"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/numbers/wrap-literal/host.fx:5:15: 字面量 `200` 超出 `Wrap<i8>` 的范围"]}
+{"case": "identity/patches/adjust-ab", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/adjust-ba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/ambiguous-call", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/ambiguous-call/mod_1.fx:3:1: 选择器应当恰好选中一处，实际选中 2 处"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/ambiguous-call/mod_1.fx:3:1: 选择器应当恰好选中一处，实际选中 2 处"]}
+{"case": "identity/patches/anchor", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/before-return", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/before-return/mod_1.fx:3:25: `before` 和 `after` 里不能 `return`：它们不交出节点的结果"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/before-return/mod_1.fx:3:25: `before` 和 `after` 里不能 `return`：它们不交出节点的结果"]}
+{"case": "identity/patches/chain", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/constant-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/disabled-case", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/enabled-case", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/exact-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/extension-field", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/extern-boundary", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/fallback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/fallback-expression", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/host-capture", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/host-return", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/init", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/injected-yield-1", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/injected-yield-2", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/layer-order", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/loop-exits", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/missing-extension-default", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/missing-extension-default/mod_1.fx:3:1: 扩展加的字段 `more` 必须有默认值"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/missing-extension-default/mod_1.fx:3:1: 扩展加的字段 `more` 必须有默认值"]}
+{"case": "identity/patches/next-overlap", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/nth-call", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/optional-next", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/order-missing", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/order-missing/mod_1.fx:3:1: 先后约束里找不到 `absent.p`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/order-missing/mod_1.fx:3:1: 先后约束里找不到 `absent.p`"]}
+{"case": "identity/patches/ordered", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/return-adjust", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/when-false", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/patches/when-type", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/when-type/mod_1.fx:3:14: 这里需要 `bool`，实际是 `整数`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/patches/when-type/mod_1.fx:3:14: 这里需要 `bool`，实际是 `整数`"]}
+{"case": "identity/queries/destroy", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/exclude", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/pairs", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/readonly", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/queries/readonly/host.fx:6:25: 这里不能写：左边不是一个可写的位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/queries/readonly/host.fx:6:25: 这里不能写：左边不是一个可写的位置"]}
+{"case": "identity/queries/reinstall", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/remove", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/spawn-frozen", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/queries/stale-row", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/shell/authorized", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/shell/double-use", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/double-use/host.fx:10:23: `ticket` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/double-use/host.fx:10:23: `ticket` 已经用 `move` 交出去了"]}
+{"case": "identity/shell/rollback", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/shell/ticket-return", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/ticket-return/host.fx:6:1: 票据等 `unique struct` 值不能由有函数体的函数返回"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/ticket-return/host.fx:6:1: 票据等 `unique struct` 值不能由有函数体的函数返回"]}
+{"case": "identity/shell/ticket-scope", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/ticket-scope/host.fx:6:24: 找不到名字 `ticket`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/shell/ticket-scope/host.fx:6:24: 找不到名字 `ticket`"]}
+{"case": "identity/shell/wrong-slot", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/tasks/queued-action-ref", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/tasks/queued-action-ref/host.fx:2:1: 任务和动作的参数必须是值，不能是位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/tasks/queued-action-ref/host.fx:2:1: 任务和动作的参数必须是值，不能是位置"]}
+{"case": "identity/tasks/queued-inout", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/tasks/queued-inout/host.fx:4:1: 任务和动作的参数必须是值，不能是位置"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/tasks/queued-inout/host.fx:4:1: 任务和动作的参数必须是值，不能是位置"]}
+{"case": "identity/tasks/schedule", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/tasks/stale-install", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/tasks/yield-1", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/tasks/yield-2", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/absent-unwrap", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/address-expression", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/address-expression/host.fx:5:9: `&` 和 `move` 只能写在实参前面"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/address-expression/host.fx:5:9: `&` 和 `move` 只能写在实参前面"]}
+{"case": "identity/values/after-move", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/after-move/host.fx:9:15: `item` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/after-move/host.fx:9:15: `item` 已经用 `move` 交出去了"]}
+{"case": "identity/values/array-pop-aba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/array-replaced", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/collection-clone", "管线": ["一致", ""], "Lean": ["不一致", "Lean：uncaught exception: sample::tick/e27: operand use"]}
+{"case": "identity/values/collection-loan", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-loan/host.fx:4:18: 共享的集合来源在第 5 行被修改；请在读出处写 `.clone()`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-loan/host.fx:4:18: 共享的集合来源在第 5 行被修改；请在读出处写 `.clone()`"]}
+{"case": "identity/values/collection-moved", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-moved/host.fx:5:17: `items` 已经用 `move` 交出去了"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-moved/host.fx:5:17: `items` 已经用 `move` 交出去了"]}
+{"case": "identity/values/collection-var", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-var/host.fx:3:17: 这里要保存独立的集合；请在读出处写 `.clone()` 或移交来源"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/collection-var/host.fx:3:17: 这里要保存独立的集合；请在读出处写 `.clone()` 或移交来源"]}
+{"case": "identity/values/conditional-alias", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/conditional-alias/host.fx:5:1: 这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/conditional-alias/host.fx:5:1: 这个位置可能不存在，请写成 `guard alias … else` 或 `if alias …`"]}
+{"case": "identity/values/copy-and-alias", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/index-once", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/map-upsert", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/missing-map-alias", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/move", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/move-expression", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/move-expression/host.fx:6:9: `&` 和 `move` 只能写在实参前面"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/move-expression/host.fx:6:9: `&` 和 `move` 只能写在实参前面"]}
+{"case": "identity/values/nested-optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/optional-aba", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/optional-read", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/optional-same-arm", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/projection-before-use", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/stale-forward", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/temporary-field", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/tuple-optional", "管线": ["一致", ""], "Lean": ["一致", ""]}
+{"case": "identity/values/unique-copy", "管线": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/unique-copy/host.fx:8:12: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数"], "Lean": ["前端拒绝", "/tmp/c26-new.MH6C/mutations/identity/values/unique-copy/host.fx:8:12: `unique struct` 值不能复制或存入容器；用 `with` 持有签发的值，用 `move` 把它交给 `own` 参数"]}

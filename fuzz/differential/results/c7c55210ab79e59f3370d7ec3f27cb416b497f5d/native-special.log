@@ -1,0 +1,9 @@
+   Compiling faux-native v0.1.0 (/private/tmp/c26-new.MH6C/native)
+    Finished `release` profile [optimized] target(s) in 1.51s
+     Running tests/mixed.rs (/tmp/c26-new-target/release/deps/mixed-5670fa39e6268b9a)
+
+running 1 test
+test native_child_interpreted_parent_rollback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+

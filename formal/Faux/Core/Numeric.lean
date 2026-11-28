@@ -61,6 +61,10 @@ def numericLiteral (ty : Ty) (value : Json) : Except String Json := do
 
 def comparison (op : String) := ["eq","ne","lt","le","gt","ge"].contains op
 
+def adjustmentLiteral (ty : Ty) (raw : Json) :=
+  ((intFormat ty).any (·.mode == .checked) || ty == .prim "fix" || (floatWidth ty).isSome) &&
+  (numericLiteral ty raw).isOk
+
 def numericSignature (op : String) (left right result : Ty) :=
   if left == .prim "entity" then left == right && result == .prim "bool" && ["eq","ne"].contains op
   else if op == "shl" || op == "shr" then (intFormat left).isSome && (intFormat right).isSome && left == result

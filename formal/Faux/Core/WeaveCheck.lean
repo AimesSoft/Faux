@@ -292,15 +292,7 @@ theorem link_verify_eq (shaped : linkShapes artifacts = .ok shapes) (woven : lin
 
 theorem adjustValue_layers_perm {left right : List Patch} (permuted : left.Perm right) (ty : Ty) (value : Faux.Val) :
     adjustValue (left.filterMap modifier) ty value = adjustValue (right.filterMap modifier) ty value := by
-  have mods := permuted.filterMap modifier
-  have empty : (left.filterMap modifier).isEmpty = (right.filterMap modifier).isEmpty := by
-    cases first : left.filterMap modifier <;> cases second : right.filterMap modifier <;>
-      simp_all [List.perm_nil, List.nil_perm]
-  unfold adjustValue
-  rw [empty]
-  split
-  · rfl
-  · simp only [Faux.Sugar.modify_perm mods]
+  exact adjustValue_perm (permuted.filterMap modifier) ty value
 
 private theorem forM_checked_member {items : List α} {check : α → Check Unit}
     (accepted : items.forM check = .ok ()) (member : item ∈ items) : check item = .ok () := by
@@ -488,5 +480,81 @@ theorem VariantFallback.bindPayload_keys (tree : VariantFallback) (target : Id) 
         have smaller : rest.length = tail.length := Nat.succ.inj count
         cases slot <;> simp [ih rest smaller]
   exact keys tree.payload parts arity
+
+private theorem mapM_origin {items : List α} {build : α → Check β}
+    (built : items.mapM build = .ok results) (member : result ∈ results) :
+    ∃ item ∈ items, build item = .ok result := by
+  induction items generalizing results with
+  | nil => cases built; simp at member
+  | cons first rest ih =>
+    cases headResult : build first with
+    | error msg => simp [List.mapM_cons, headResult, Bind.bind, Except.bind] at built
+    | ok head =>
+      cases tailResult : rest.mapM build with
+      | error msg => simp [List.mapM_cons, headResult, tailResult, Bind.bind, Except.bind] at built
+      | ok tail =>
+        simp [List.mapM_cons, headResult, tailResult, Bind.bind, Except.bind, pure, Except.pure] at built
+        subst results
+        rcases List.mem_cons.mp member with rfl | inside
+        · exact ⟨first,by simp,headResult⟩
+        · obtain ⟨item,prior,found⟩ := ih tailResult inside
+          exact ⟨item,List.mem_cons_of_mem _ prior,found⟩
+
+private theorem region_layers_built (built : weaveRegions ds sorted active = .ok regions)
+    (member : (anchor,region) ∈ regions) : weaveLayers ds anchor sorted = .ok region.layers := by
+  unfold weaveRegions at built
+  generalize groupsEq : List.mapM (m := Except String)
+    (fun decl => do (← regionEntries decl).mapM (weaveRegion ds sorted decl.id))
+    (ds.filter (fun decl => active decl.id)) = groups at built
+  cases groups with
+  | error msg => contradiction
+  | ok groups =>
+    cases built
+    obtain ⟨group,inGroups,inGroup⟩ := List.mem_flatten.mp (List.mem_reverse.mp member)
+    obtain ⟨decl,_,groupEq⟩ := mapM_origin groupsEq inGroups
+    cases entriesEq : regionEntries decl with
+    | error msg => simp [entriesEq, Bind.bind, Except.bind] at groupEq
+    | ok entries =>
+      simp only [entriesEq, Bind.bind, Except.bind] at groupEq
+      obtain ⟨entry,_,entryEq⟩ := mapM_origin groupEq inGroup
+      unfold weaveRegion at entryEq
+      cases layersEq : weaveLayers ds ⟨decl.id,entry.1⟩ sorted with
+      | error msg => simp [layersEq, Bind.bind, Except.bind] at entryEq
+      | ok layers =>
+        simp [layersEq, Bind.bind, Except.bind, pure, Except.pure] at entryEq
+        obtain ⟨rfl,rfl⟩ := entryEq
+        exact layersEq
+
+theorem checkedWeave_program_checked (accepted : checkedWeave artifacts = .ok program) :
+    (∀ decl ∈ program.ds, checkDeclBody program.ds program.domains decl = .ok ()) ∧
+    (∀ anchor region, (anchor,region) ∈ program.regions → ∀ layer ∈ region.layers,
+      checkLayerBody program.ds program.domains layer = .ok ()) := by
+  refine ⟨fun _ => checkedWeave_decl_checked accepted, ?_⟩
+  have linked := checkedWeave_linked accepted
+  unfold link at linked
+  cases shaped : linkShapes artifacts with
+  | error msg => simp [shaped, Bind.bind, Except.bind] at linked
+  | ok shapes =>
+    rw [shaped] at linked
+    change weaveCode shapes _ _ = .ok program at linked
+    unfold weaveCode at linked
+    generalize input : checkWeaveInputs _ _ _ = sorted at linked
+    cases sorted with
+    | error msg => contradiction
+    | ok sorted =>
+      simp only [Bind.bind, Except.bind] at linked
+      generalize built : weaveRegions _ _ _ = regions at linked
+      cases regions with
+      | error msg => contradiction
+      | ok regions =>
+        cases linked
+        intro anchor region inside layer member
+        have layers := region_layers_built built inside
+        cases target : anchorApi shapes.ds anchor with
+        | ok api => exact weaveLayers_checked input target layers layer member
+        | error msg =>
+          unfold weaveLayers at layers
+          obtain ⟨patch,_,found⟩ := mapM_origin layers member
+          simp [target, Bind.bind, Except.bind] at found
 
 end Faux.Core

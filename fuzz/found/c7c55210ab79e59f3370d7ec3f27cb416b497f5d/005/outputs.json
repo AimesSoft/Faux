@@ -1,0 +1,14 @@
+[
+  {
+    "command": "/tmp/c26-new-target/release/fauxc host.fx --mod mod_1.fx",
+    "code": 0,
+    "stdout": "2 个模块，2 个声明，2 处名字已解析\n类型：8 个表达式\n补丁：\n    m.a → t.f（节点 9）\n签名：0 个结构，0 个枚举，1 个函数，0 个常量，0 个注册表\n指令：2 个函数，20 条；每帧 0 个系统\n",
+    "stderr": ""
+  },
+  {
+    "command": "/tmp/c26-new.MH6C/formal-front/.lake/build/bin/fauxfront check host.fx --mod mod_1.fx",
+    "code": 3,
+    "stdout": "",
+    "stderr": "mod_1.fx:3:18: [unsupported] 尚未检查嵌套表达式选择器\n"
+  }
+]

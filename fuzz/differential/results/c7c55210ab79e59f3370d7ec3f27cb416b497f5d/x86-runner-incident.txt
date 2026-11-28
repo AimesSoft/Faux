@@ -1,0 +1,7 @@
+分类：工作站测试进程异常退出；归因待裁定，不是 Faux 四元组故障，不能据此判定某个引擎的语义错误。
+提交：c7c55210ab79e59f3370d7ec3f27cb416b497f5d。WSL2 x86-64，LLVM 21 MCJIT，20 个独立分片工作进程。
+进程：FAUX_NATIVE_BATCH=1 /tmp/c26-complete-target/release/faux-differential /tmp/c26-jit-x86/case-73750 73750 74000
+标准错误：munmap_chunk(): invalid pointer
+调度器：died with <Signals.SIGABRT: 6>。进程未发布区间完成记录，不能从该记录推出具体出错种子。
+统计：丢弃该次未完成区间。相同半开区间在 arm64 完整核对；这些种子只按成功的核对计一次，不能算作这个分片在两种架构都通过。
+后续独立对照：在同一工作站用 LLVM 21 clang -O3，经 mutation-native compare 对 [73750,74000) 的全部 250 份逐例编译、执行并与安全机核对。250/250 完成且一致，包含有序模组。逐种子观察在 x86-aot-control.jsonl。这补齐了该区间的 x86 原生语义对照，不计入唯一程序数；原 MCJIT 分片仍不是成功运行，异常退出原因仍未确认。

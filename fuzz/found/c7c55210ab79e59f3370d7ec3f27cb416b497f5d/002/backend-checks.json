@@ -1,0 +1,28 @@
+[
+  {
+    "engine": "mutation-vm",
+    "hosts": 3,
+    "modules": [
+      "std.core",
+      "std.shell",
+      "sample"
+    ],
+    "frames": 3,
+    "code": 0,
+    "stdout": "{\"attempts\":3,\"committed\":3,\"fault\":null,\"native_frame_ns\":19459,\"native_ns\":19459,\"oracle_frame_ns\":25749,\"oracle_ns\":25749,\"snapshots\":4,\"timed_frames\":3,\"warmup_frames\":0}\n",
+    "stderr": ""
+  },
+  {
+    "engine": "mutation-native",
+    "hosts": 3,
+    "modules": [
+      "std.core",
+      "std.shell",
+      "sample"
+    ],
+    "frames": 3,
+    "code": 0,
+    "stdout": "{\"attempts\":3,\"committed\":3,\"fault\":null,\"interpreted_segments\":0,\"native_frame_ns\":24791,\"native_ns\":24791,\"native_regions\":1,\"oracle_frame_ns\":25834,\"oracle_ns\":25834,\"snapshots\":4,\"timed_frames\":3,\"warmup_frames\":0}\n",
+    "stderr": ""
+  }
+]

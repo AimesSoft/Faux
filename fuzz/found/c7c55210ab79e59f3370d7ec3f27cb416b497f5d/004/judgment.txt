@@ -1,0 +1,1 @@
+归类：Lean 前端已明示的覆盖缺口，不算错误拒绝。分支内的 return 是语句，Rust 接受；Lean 给出 unsupported，退出码 3，而非源码无效。复现：nice -n 19 sh repro.sh 快照绝对路径 二进制目录绝对路径。

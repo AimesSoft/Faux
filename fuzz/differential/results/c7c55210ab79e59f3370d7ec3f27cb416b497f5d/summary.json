@@ -1,0 +1,96 @@
+{
+  "revision": "c7c55210ab79e59f3370d7ec3f27cb416b497f5d",
+  "typed": 200001,
+  "mutations": 288,
+  "sampler": 256,
+  "pairs": {
+    "reference:pipeline": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "直接"
+    },
+    "reference:lean": {
+      "completed": 200210,
+      "equal": 183542,
+      "different": 16668,
+      "method": "直接"
+    },
+    "pipeline:lean": {
+      "completed": 200210,
+      "equal": 183542,
+      "different": 16668,
+      "method": "类型程序直接；变异通过参考解释器"
+    },
+    "pipeline:vm": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "直接，共同状态"
+    },
+    "reference:vm": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "通过安全机，共同状态及装载"
+    },
+    "lean:vm": {
+      "completed": 200210,
+      "equal": 183542,
+      "different": 16668,
+      "method": "通过安全机，共同状态及装载"
+    },
+    "reference:native": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "通过安全机，共同状态及装载"
+    },
+    "pipeline:native": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "直接，共同状态"
+    },
+    "vm:native": {
+      "completed": 200210,
+      "equal": 200210,
+      "different": 0,
+      "method": "通过安全机，共同状态及装载"
+    },
+    "lean:native": {
+      "completed": 200210,
+      "equal": 183542,
+      "different": 16668,
+      "method": "通过安全机，共同状态及装载"
+    }
+  },
+  "frontend": {
+    "(1, 1)": 226,
+    "(0, 0)": 200315,
+    "(0, 3)": 4
+  },
+  "native_mixed": 16667,
+  "confirmed": [
+    "001",
+    "002",
+    "003"
+  ],
+  "unsupported": [
+    "004",
+    "005"
+  ],
+  "prior_cross_architecture": "previous-cross-architecture.json",
+  "excluded": "重复运行、缩小复现与定向契约探针不计入语料规模。前端拒绝不计入运行时对数。",
+  "native_machines": {
+    "arm64": 80750,
+    "x86_64": 119251
+  },
+  "native_codegen": "类型程序：LLVM 21 MCJIT；209 份变异：clang -O3；原先 1000 例 AOT 重叠切片不另计。",
+  "five_way": {
+    "attempted": 200210,
+    "equal": 183542,
+    "different": 16668
+  },
+  "runner_incident": "x86-runner-incident.txt"
+}

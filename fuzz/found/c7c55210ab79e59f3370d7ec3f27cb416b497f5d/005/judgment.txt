@@ -1,0 +1,1 @@
+归类：Lean 前端已明示的覆盖缺口，不算错误拒绝。补丁选择循环体内的 #site；Rust 接受，Lean 给出选择器 unsupported（退出码 3）。孤立例没有 continue，不依赖 003。复现：nice -n 19 sh repro.sh 快照绝对路径 二进制目录绝对路径。

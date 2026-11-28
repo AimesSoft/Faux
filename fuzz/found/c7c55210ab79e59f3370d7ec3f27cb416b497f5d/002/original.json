@@ -1,0 +1,1 @@
+[["host.fx", "module sample : sim\nphase p\nresource out { a: [i32], b: [i32] }\nsystem tick in p {\n    world.out.a = [0, 2]\n    var copied = world.out.a.clone()\n    copied.push(3)\n    world.out.b = move copied\n}\n"]]
