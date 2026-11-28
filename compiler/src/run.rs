@@ -613,6 +613,26 @@ pub fn shell(name: &str, args: &[Value], requests: &mut Vec<Request>) -> Option<
     Some(match (name, args) {
         ("std.shell.SaveSlot.custom", [Value::Text(path)]) => Value::Text(path.clone()),
         ("std.shell.save_ticket", [slot]) => Value::Tuple(vec![slot.clone()]),
+        ("std.gfx.Color.rgb", [r, g, b]) => Value::Tuple(vec![r.clone(), g.clone(), b.clone(), Value::Float(Float(1.0))]),
+        ("std.gfx.Color.rgba", [r, g, b, a]) => Value::Tuple(vec![r.clone(), g.clone(), b.clone(), a.clone()]),
+        ("std.gfx.Color.mix", [Value::Tuple(a), Value::Tuple(b), ratio]) => {
+            let ratio = float(ratio);
+            let mixed = a.iter().zip(b).map(|(a, b)| Value::Float(Float(float(a) + (float(b) - float(a)) * ratio)));
+            Value::Tuple(mixed.collect())
+        }
+        (
+            "std.gfx.clear"
+            | "std.gfx.camera"
+            | "std.gfx.light"
+            | "std.gfx.load_texture"
+            | "std.gfx.draw_box"
+            | "std.gfx.draw_rect_2d"
+            | "std.gfx.set_post_shader",
+            _,
+        ) => {
+            requests.push(Request { name: name.into(), args: args.to_vec() });
+            Value::Unit
+        }
         ("tidegarden.render.Color.rgb", [r, g, b]) => Value::Tuple(vec![r.clone(), g.clone(), b.clone()]),
         ("tidegarden.render.Color.mix", [Value::Tuple(a), Value::Tuple(b), ratio]) => {
             let ratio = float(ratio);
