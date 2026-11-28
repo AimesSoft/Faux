@@ -31,6 +31,91 @@ const ARRAY: &str = include_str!("../samples/array.exec");
 const DEFAULT: &str = include_str!("../samples/default.exec");
 
 #[test]
+fn structured_charge_fault() {
+    let program: Program = DEFAULT.parse().unwrap();
+    let mut state = program.start().unwrap();
+    let checkpoint = state.clone();
+    let mut meter = faux_exec::reference::FrameMeter { budget: 0, fuel: 0 };
+    let failure = state
+        .advance_metered(&program, &mut vec![], &mut meter, 7)
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.kind, Fault::Abandoned);
+    assert_eq!((failure.frame, failure.segment), (0, 7));
+    assert_eq!(failure.site.to_string(), "args.default:1");
+    assert_eq!(state, checkpoint);
+}
+
+#[test]
+fn moving_a_whole_slot_invalidates_its_saved_place() {
+    let program: Program = ADD.parse().unwrap();
+    let mut world = World::new(&program.config);
+    let place = world.local(7, "i32", &json!(9), &program.config);
+    assert_eq!(world.take_local(8, &place), Err(Fault::InvalidLocation));
+    assert_eq!(world.take_local(7, &place), Ok(json!(9)));
+    assert_eq!(world.read(&place), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn numeric_modes_and_conversions_keep_their_width() {
+    use faux_exec::number::{Number, NumericOp, Overflow};
+    let checked = Number::integer(64, false, Overflow::Check);
+    assert_eq!(
+        checked.binary(NumericOp::Add, &json!(u64::MAX), &json!(1)),
+        Err(Fault::Overflow)
+    );
+    assert_eq!(
+        Number::integer(8, true, Overflow::Wrap).binary(NumericOp::Add, &json!(120), &json!(10)),
+        Ok(json!(-126))
+    );
+    assert_eq!(
+        Number::integer(8, true, Overflow::Saturate).binary(
+            NumericOp::Add,
+            &json!(120),
+            &json!(10)
+        ),
+        Ok(json!(127))
+    );
+    let wide = Number::integer(32, true, Overflow::Check);
+    assert_eq!(
+        wide.convert(&json!(16777217), Number::F32),
+        wide.convert(&json!(16777216), Number::F32)
+    );
+}
+
+#[test]
+fn output_from_an_earlier_segment_rolls_back() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let program: Program = r#"{"session":"print","entry":"print","layouts":{"i32":"I32","bool":"Bool","text":"Text","unit":{"Record":{}}},"resources":{"line":["text","尚未提交"]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":4}
+region print {"signature":{"params":[],"result":"unit"},"slots":{"p":{"Inout":"text"},"line":{"Value":"text"},"unit":{"Value":"unit"}}}
+print:0 - Resource ["p","line"]
+print:1 ! Read ["line","p"]
+print:2 ! Builtin ["unit","Print",["line"],true]
+print:5 - Return "unit"
+region fail {"signature":{"params":[],"result":"i32"},"slots":{"zero":{"Value":"i32"},"result":{"Value":"i32"}}}
+fail:0 - Int ["zero",0]
+fail:1 ! Arithmetic32 ["result","Div","zero","zero"]
+fail:2 - Return "result""#.parse().unwrap();
+    let mut session = Session::new(&program).unwrap();
+    let meter = || FrameMeter { budget: 4, fuel: 4 };
+    let fault = session
+        .step(&["print".into(), "fail".into()], vec![], meter())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        (fault.kind, fault.frame, fault.segment),
+        (Fault::DivideZero, 0, 1)
+    );
+    assert!(session.output.is_empty());
+    assert_eq!(session.frame, 0);
+    session
+        .step(&["print".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.output, ["尚未提交"]);
+}
+
+#[test]
 fn next_checks_the_replaced_window_before_charging() {
     let text = r#"{"session":"alias","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"a":["i32",1],"b":["i32",2]},"components":{},"installed":[],"before_resume":null,"budget":1,"fuel":0}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"i32"},"b":{"Inout":"i32"},"v":{"Value":"i32"}}}

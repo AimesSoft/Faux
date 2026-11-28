@@ -3,6 +3,7 @@ use faux_exec::abi::{Change, Fact, Names};
 use std::collections::BTreeSet;
 
 pub type Check<T> = Result<T, String>;
+type NamesRef<'a> = std::collections::BTreeMap<&'a str, &'a Node>;
 pub fn key(id: &Id) -> String {
     format!("{}::{}", id.pkg, id.name)
 }
@@ -37,7 +38,17 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
 fn permits(cap: &Effects, actual: &Effects) -> bool {
     (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
 }
-pub fn link(mut artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
+pub fn link(artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
+    link_modules(artifacts, 1, ledger)
+}
+pub fn link_modules(
+    mut artifacts: Vec<Artifact>,
+    hosts: usize,
+    ledger: Option<&dyn IdentityLedger>,
+) -> Check<Linked> {
+    if hosts == 0 || hosts > artifacts.len() {
+        return Err("本体模块数量不合法".into());
+    }
     let base = artifacts.first().ok_or("缺本体制品")?.base.clone();
     for art in &mut artifacts {
         if art.base != base {
@@ -52,7 +63,11 @@ pub fn link(mut artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -
     if !unique(artifacts.iter().map(|a| a.pkg.clone())) {
         return Err("模块身份重复".into());
     }
-    let mods = artifacts.iter().skip(1).map(|a| a.pkg.clone()).collect();
+    let mods = artifacts
+        .iter()
+        .skip(hosts)
+        .map(|a| a.pkg.clone())
+        .collect();
     let domains = artifacts
         .iter()
         .map(|a| (a.pkg.clone(), a.domain.clone()))
@@ -105,12 +120,12 @@ pub fn link(mut artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -
                     return Err("扩展成员重名".into());
                 }
                 if decl.kind == Kind::Variant {
-                    if !decl
-                        .members
-                        .iter()
-                        .any(|m| Some(&m.name) == member.fallback.as_ref() && m.ty == member.ty)
-                    {
-                        return Err("回退变体不兼容".into());
+                    if !decl.members.iter().any(|m| {
+                        Some(&m.name) == member.fallback.as_ref()
+                            && (matches!(&m.ty, Ty::Prim { name } if name == "unit")
+                                || m.ty == member.ty)
+                    }) {
+                        return Err("未支持非空负载的扩展回退制品".into());
                     }
                 } else if member.initial.is_none() {
                     return Err("扩展字段缺默认值".into());
@@ -258,6 +273,46 @@ impl Linked {
                 if !unique(nodes.clone().map(|n| n.key.clone())) {
                     return Err("节点身份重复".into());
                 }
+                let positions = nodes
+                    .clone()
+                    .map(|node| (node.key.as_str(), node))
+                    .collect::<NamesRef<'_>>();
+                let bindings = nodes
+                    .clone()
+                    .filter_map(|node| match &node.op {
+                        Op::Bind { slot } | Op::Alias { slot } => Some((slot.key.as_str(), node)),
+                        _ => None,
+                    })
+                    .collect::<NamesRef<'_>>();
+                let local_edit = |node: &Node| {
+                    let mut current = node.edges.first().map(|edge| edge.child.as_str());
+                    let mut seen = BTreeSet::new();
+                    while let Some(id) = current {
+                        if !seen.insert(id) {
+                            return false;
+                        }
+                        let Some(node) = positions.get(id) else {
+                            return false;
+                        };
+                        current = match &node.op {
+                            Op::LocalPos { slot } => {
+                                match bindings.get(slot.as_str()).map(|node| &node.op) {
+                                    Some(Op::Bind { .. }) => return true,
+                                    Some(Op::Alias { .. }) => bindings[slot.as_str()]
+                                        .edges
+                                        .first()
+                                        .map(|edge| edge.child.as_str()),
+                                    _ => return false,
+                                }
+                            }
+                            Op::Field { .. } | Op::Index | Op::Inside => {
+                                node.edges.first().map(|edge| edge.child.as_str())
+                            }
+                            _ => return false,
+                        };
+                    }
+                    false
+                };
                 for node in nodes {
                     let tick = match node.op {
                         Op::Apply { .. } => Some(Tick::Call),
@@ -275,9 +330,8 @@ impl Linked {
                             edges.push(key(&plan.target))
                         }
                         Op::Yield => fx.suspend = true,
-                        Op::Store
-                        | Op::Insert
-                        | Op::Spawn
+                        Op::Store | Op::Insert => fx.write |= !local_edit(node),
+                        Op::Spawn
                         | Op::Destroy
                         | Op::Install { .. }
                         | Op::Remove { .. }
@@ -288,6 +342,9 @@ impl Linked {
                         | Op::Component { .. }
                         | Op::Events { .. }
                         | Op::Inputs
+                        | Op::OpenCursor {
+                            source: CursorSource::Rows { .. } | CursorSource::Inputs { .. },
+                        }
                         | Op::Query { .. }
                         | Op::Advance => fx.read = true,
                         _ => (),

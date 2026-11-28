@@ -29,10 +29,58 @@ impl std::str::FromStr for Site {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
     Int(Id, i32),
+    Adjust {
+        dst: Id,
+        src: Id,
+        delta: String,
+        scale: String,
+        floor: Option<String>,
+        cap: Option<String>,
+    },
     Add(Id, Id, Id),
+    Add64(Id, Id, Id),
+    Arithmetic32(Id, IntArithmetic, Id, Id),
+    Numeric(Id, crate::number::NumericOp, Id, Id),
+    Convert(Id, Id),
+    Builtin(Id, Builtin, Vec<Id>, bool),
+    Equal(Id, Id, Id, bool),
+    Mark,
+    ChargeNext,
+    Snapshot(Id),
+    Start(Id, Names<Id>),
+    Schedule(Id, Names<Id>, Id),
+    Emit(Id, Id),
+    Events(Id, Id),
+    ProbeIndex(Id, Id, Id),
+    ProbeComponent(Id, Id, Id),
+    ProbeComponentPlace(Id, Id, Id, bool, Id),
+    ProbePlace(Id, Id, PlaceProjection, Id),
+    Spawn(Id),
+    Destroy(Id),
+    Attach(Id, Id, Id),
+    DetachEntity(Id, Id),
+    EntityComponent(Id, Id, Id, bool),
+    OpenEntities(Id, Vec<Id>),
+    AdvanceEntity(Id, Id),
+    OpenQuery(Id, Vec<(Id, QueryAccess)>, bool),
+    AdvanceQuery(Id, Vec<Option<Id>>, Id),
+    OpenInputs(Id, Id),
+    AdvanceInput(Id, Option<Id>, Id),
+    OpenFrozen(Id, Id, Vec<Value>),
+    AdvanceFrozen(Id, Option<Id>, Id),
+    OpenArray(Id, Id, bool),
+    AdvanceArray(Id, Id, Id),
+    RegistryLookup(Id, Id, Names<Value>),
     Less(Id, Id, Id),
     Copy(Id, Id),
+    PackRecord(Id, Names<Id>),
+    PackSum(Id, Id, Id),
+    IsCase(Id, Id, Id),
     Local(Id, Id),
+    ReadOnlyLocal(Id, Id),
+    BorrowRead(Id, Id),
+    IntegerRepr(Id, Id),
+    TakeLocal(Id, Id),
     Resource(Id, Id),
     Component(Id, u64, Id),
     Field(Id, Id, Id),
@@ -66,8 +114,33 @@ impl Op {
             self,
             Self::Int(..)
                 | Self::Less(..)
+                | Self::Equal(..)
+                | Self::Mark
+                | Self::Snapshot(..)
+                | Self::Emit(..)
+                | Self::Events(..)
+                | Self::ProbeIndex(..)
+                | Self::ProbeComponent(..)
+                | Self::ProbeComponentPlace(..)
+                | Self::ProbePlace(..)
+                | Self::Destroy(..)
+                | Self::OpenEntities(..)
+                | Self::AdvanceEntity(..)
+                | Self::OpenQuery(..)
+                | Self::AdvanceQuery(..)
+                | Self::OpenInputs(..)
+                | Self::AdvanceInput(..)
+                | Self::OpenFrozen(..)
+                | Self::AdvanceFrozen(..)
+                | Self::BorrowRead(..)
+                | Self::IntegerRepr(..)
+                | Self::RegistryLookup(..)
                 | Self::Copy(..)
+                | Self::PackRecord(..)
+                | Self::PackSum(..)
+                | Self::IsCase(..)
                 | Self::Local(..)
+                | Self::ReadOnlyLocal(..)
                 | Self::Resource(..)
                 | Self::Open(..)
                 | Self::Row(..)
@@ -78,6 +151,52 @@ impl Op {
                 | Self::TryRead(..)
         )
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaceProjection {
+    Identity,
+    Field(Id),
+    Case(Id),
+    Index(Id),
+    Key(Id),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IntArithmetic {
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Builtin {
+    ArrayPush,
+    ArrayPop,
+    MapRemove,
+    Abs,
+    Floor,
+    Print,
+    SaveSlot,
+    IssueTicket,
+    WriteSave,
+    Min,
+    Max,
+    Clamp,
+    SinTurns,
+    CosTurns,
+    Format,
+    TextConcat,
+    ArrayLength,
+    ArrayFirst,
+    ArrayContains,
+    ArrayClear,
+    ColorRgb,
+    ColorMix,
+    FillCell,
+    PanelText,
+    EntryName,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,8 +249,10 @@ impl Op {
     pub fn phases(&self) -> &'static [Phase] {
         use Phase::*;
         match self {
-            Self::Call(..) | Self::Next(..) => &[Disjoint, Charge, Perform],
-            Self::Back(..) => &[Charge, Perform],
+            Self::Call(..) | Self::Next(..) | Self::ChargeNext | Self::Builtin(_, _, _, true) => {
+                &[Disjoint, Charge, Perform]
+            }
+            Self::Back(..) | Self::Start(..) | Self::Spawn(..) => &[Charge, Perform],
             _ => &[Perform],
         }
     }

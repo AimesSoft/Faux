@@ -65,6 +65,8 @@ pub(crate) enum Fixed {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Function {
+    pub result: String,
+    pub lower: Option<usize>,
     pub name: String,
     pub owner: Option<String>,
     pub params: usize,
@@ -75,7 +77,8 @@ pub(crate) struct Function {
     pub ops: Vec<Ins>,
     pub direct: Vec<Option<usize>>,
 }
-#[derive(Serialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Code {
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
@@ -391,7 +394,7 @@ fn compile_base(text: &str) -> Result<Code, String> {
     }
     Ok(code)
 }
-fn uses(op: &Ins, reg: Reg) -> bool {
+pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
     use Ins::*;
     match op {
         Literal(dst, _) => *dst == reg,
@@ -448,10 +451,12 @@ pub fn verify_text(source: &str, bytes: &[u8]) -> Result<Code, String> {
     verify_image(compile_text(source)?, bytes)
 }
 fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
-    if code.bytes() != bytes {
+    let image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
+    code.check_stream(&image)?;
+    if code != image {
         return Err("字节码与本会话执行形不符".into());
     }
-    Ok(code)
+    Ok(image)
 }
 pub fn compile(source: &Program) -> Result<Code, String> {
     source.check()?;
@@ -477,6 +482,8 @@ pub fn compile(source: &Program) -> Result<Code, String> {
             .zip(0..)
             .collect();
         let mut function = Function {
+            result: header.signature.result.clone(),
+            lower: header.lower.as_ref().map(|key| entries[key]),
             name: name.clone(),
             owner: header.owner.clone(),
             names: slots.iter().map(|(key, _)| (*key).clone()).collect(),
@@ -584,10 +591,10 @@ pub fn compile(source: &Program) -> Result<Code, String> {
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),
         funcs,
-        version: 1,
+        version: 2,
     })
 }
-fn plan_direct(func: &mut Function, cfg: &Config) {
+pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {
     use Ins::*;
     use faux_exec::abi::Layout;
     if func

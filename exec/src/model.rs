@@ -1,7 +1,7 @@
 use crate::{abi::*, ir::Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Root {
@@ -15,6 +15,7 @@ pub enum Projection {
     Case(Id),
     Index(i32),
     Key(i32),
+    RegistryKey(Id),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -33,6 +34,7 @@ pub enum Fault {
     InvalidLocation,
     OverlappingInout,
     Overflow,
+    DivideZero,
     AlreadyInstalled,
     FuelExhausted,
     Abandoned,
@@ -45,6 +47,7 @@ enum Body {
     Sum(Id, Box<Cell>),
     Array(Vec<Cell>),
     Map(BTreeMap<i32, Cell>),
+    RegistryMap(Names<Cell>),
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Cell {
@@ -56,14 +59,22 @@ impl Cell {
         *clock = clock.checked_add(1).expect("存在序号空间用尽");
         let stamp = *clock;
         let body = match &layouts[ty] {
-            Layout::I32 | Layout::Bool => Body::Scalar(value.clone()),
+            Layout::I32
+            | Layout::I64
+            | Layout::Bool
+            | Layout::Entity
+            | Layout::Number(_)
+            | Layout::Text
+            | Layout::RegistryId(_)
+            | Layout::SaveTicket
+            | Layout::Snapshot => Body::Scalar(value.clone()),
             Layout::Record(fields) => Body::Record(
                 fields
                     .iter()
                     .map(|(key, ty)| (key.clone(), Self::make(&value[key], ty, layouts, clock)))
                     .collect(),
             ),
-            Layout::Array(ty) => Body::Array(
+            Layout::Array(ty) | Layout::FixedArray(ty, _) => Body::Array(
                 value
                     .as_array()
                     .unwrap()
@@ -79,6 +90,14 @@ impl Cell {
                     .map(|(key, value)| {
                         (key.parse().unwrap(), Self::make(value, ty, layouts, clock))
                     })
+                    .collect(),
+            ),
+            Layout::RegistryMap(_, ty) => Body::RegistryMap(
+                value
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Self::make(value, ty, layouts, clock)))
                     .collect(),
             ),
             Layout::Sum(tags) => {
@@ -108,6 +127,12 @@ impl Cell {
                     .map(|(key, cell)| (key.to_string(), cell.value()))
                     .collect(),
             ),
+            Body::RegistryMap(items) => Value::Object(
+                items
+                    .iter()
+                    .map(|(key, cell)| (key.clone(), cell.value()))
+                    .collect(),
+            ),
         }
     }
     fn assign(&mut self, new: Cell) {
@@ -129,6 +154,7 @@ impl Cell {
                 items.get_mut(usize::try_from(*index).ok()?)
             }
             (Body::Map(items), Projection::Key(key)) => items.get_mut(key),
+            (Body::RegistryMap(items), Projection::RegistryKey(key)) => items.get_mut(key),
             _ => None,
         }
     }
@@ -137,6 +163,8 @@ impl Cell {
 pub struct World {
     roots: BTreeMap<Root, Cell>,
     clock: u64,
+    entities: BTreeSet<u64>,
+    born: u64,
 }
 impl World {
     pub fn new(config: &Config) -> Self {
@@ -145,9 +173,77 @@ impl World {
             world.create(Root::Resource(key.clone()), ty, value, config);
         }
         for (born, key, value) in &config.installed {
+            world.born = world.born.max(*born);
+            world.entities.insert(*born);
             world.install(*born, key, value, config).unwrap();
         }
         world
+    }
+    pub fn spawn(&mut self) -> Outcome<u64> {
+        self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
+        self.entities.insert(self.born);
+        Ok(self.born)
+    }
+    pub fn destroy(&mut self, entity: u64) {
+        self.entities.remove(&entity);
+        self.roots
+            .retain(|root, _| !matches!(root, Root::Component(id, _, _) if *id == entity));
+    }
+    pub fn attach(&mut self, entity: u64, key: &str, value: &Value, cfg: &Config) -> Outcome<()> {
+        if !self.entities.contains(&entity) {
+            return Err(Fault::InvalidLocation);
+        }
+        if let Ok(old) = self.component(entity, key) {
+            self.roots.remove(&old);
+        }
+        self.install(entity, key, value, cfg)
+    }
+    pub fn detach_entity(&mut self, entity: u64, key: &str) -> Outcome<()> {
+        if !self.entities.contains(&entity) {
+            return Err(Fault::InvalidLocation);
+        }
+        if let Ok(root) = self.component(entity, key) {
+            self.roots.remove(&root);
+        }
+        Ok(())
+    }
+    pub fn entity_candidates(&self, required: &[Id]) -> Vec<(u64, Vec<Root>)> {
+        self.entities
+            .iter()
+            .filter_map(|entity| {
+                let roots = required
+                    .iter()
+                    .map(|key| self.component(*entity, key))
+                    .collect::<Outcome<Vec<_>>>()
+                    .ok()?;
+                Some((*entity, roots))
+            })
+            .collect()
+    }
+    pub fn entity_snapshot(&self) -> BTreeMap<u64, Names<Value>> {
+        let mut result: BTreeMap<_, _> =
+            self.entities.iter().map(|id| (*id, Names::new())).collect();
+        for (root, cell) in &self.roots {
+            if let Root::Component(entity, key, _) = root
+                && let Some(components) = result.get_mut(entity)
+            {
+                components.insert(key.clone(), cell.value());
+            }
+        }
+        result
+    }
+    pub fn current_candidate(&self, entity: u64, roots: &[Root]) -> bool {
+        self.entities.contains(&entity) && roots.iter().all(|root| self.installed(root))
+    }
+    pub fn query_matches(&self, entity: u64, terms: &[(Id, QueryAccess)]) -> bool {
+        terms.iter().all(|(component, access)| {
+            let present = self.component(entity, component).is_ok();
+            match access {
+                QueryAccess::Read | QueryAccess::Write => present,
+                QueryAccess::Optional => true,
+                QueryAccess::Without => !present,
+            }
+        })
     }
     fn create(&mut self, root: Root, ty: &str, value: &Value, config: &Config) -> Place {
         let cell = Cell::make(value, ty, &config.layouts, &mut self.clock);
@@ -220,6 +316,26 @@ impl World {
     pub fn read(&mut self, place: &Place) -> Outcome<Value> {
         Ok(self.resolve(place)?.value())
     }
+    pub(crate) fn check_place(&mut self, place: &Place) -> Outcome<()> {
+        self.resolve(place).map(|_| ())
+    }
+    pub(crate) fn array_size(&mut self, place: &Place) -> Outcome<usize> {
+        let Body::Array(items) = &self.resolve(place)?.body else {
+            unreachable!()
+        };
+        Ok(items.len())
+    }
+    pub fn take_local(&mut self, activation: u64, place: &Place) -> Outcome<Value> {
+        if !matches!(place.root, Root::Local(owner, _) if owner == activation)
+            || !place.path.is_empty()
+        {
+            return Err(Fault::InvalidLocation);
+        }
+        self.roots
+            .remove(&place.root)
+            .map(|cell| cell.value())
+            .ok_or(Fault::InvalidLocation)
+    }
     pub fn write(
         &mut self,
         place: &Place,
@@ -254,10 +370,54 @@ impl World {
         Ok(())
     }
     pub fn remove(&mut self, place: &Place, key: i32) -> Outcome<()> {
+        self.take_key(place, key).map(|_| ())
+    }
+    pub fn take_key(&mut self, place: &Place, key: i32) -> Outcome<Option<Value>> {
         let Body::Map(items) = &mut self.resolve(place)?.body else {
             unreachable!()
         };
-        items.remove(&key);
+        Ok(items.remove(&key).map(|cell| cell.value()))
+    }
+    pub fn put_registry_key(
+        &mut self,
+        place: &Place,
+        key: Id,
+        ty: &str,
+        value: &Value,
+        config: &Config,
+    ) -> Outcome<()> {
+        self.resolve(place)?;
+        let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
+        let Body::RegistryMap(items) = &mut self.resolve(place)?.body else {
+            unreachable!()
+        };
+        match items.entry(key) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().assign(new),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(new);
+            }
+        }
+        Ok(())
+    }
+    pub fn take_registry_key(&mut self, place: &Place, key: &str) -> Outcome<Option<Value>> {
+        let Body::RegistryMap(items) = &mut self.resolve(place)?.body else {
+            unreachable!()
+        };
+        Ok(items.remove(key).map(|cell| cell.value()))
+    }
+    pub fn pop(&mut self, place: &Place) -> Outcome<Option<Value>> {
+        let Body::Array(items) = &mut self.resolve(place)?.body else {
+            unreachable!()
+        };
+        Ok(items.pop().map(|cell| cell.value()))
+    }
+    pub fn push(&mut self, place: &Place, ty: &str, value: &Value, config: &Config) -> Outcome<()> {
+        self.resolve(place)?;
+        let cell = Cell::make(value, ty, &config.layouts, &mut self.clock);
+        let Body::Array(items) = &mut self.resolve(place)?.body else {
+            unreachable!()
+        };
+        items.push(cell);
         Ok(())
     }
     pub fn resize(

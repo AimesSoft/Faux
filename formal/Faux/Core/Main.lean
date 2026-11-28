@@ -19,9 +19,10 @@ def main (args : List String) : IO Unit := do
   let shapes ← IO.ofExcept (linkShapes artifacts)
   let mut session ← IO.ofExcept (initial artifacts shapes script.depth script.budget)
   let prog ← IO.ofExcept (checkedWeave artifacts)
+  let executable ← IO.ofExcept (prepare prog (artifacts.flatMap Artifact.patches) (fun _ => true))
   let systems ← IO.ofExcept (systemOrder prog)
   let (view,sim) := systems.partition fun sys => artifacts.any fun a => a.pkg == sys.id.pkg && a.domain == .view
   for index in [0:script.frames] do
-    session := postCommit prog view script (frame prog sim script (script.inputs[index]?.getD []) session)
-    IO.println (snapshot prog session).compress
+    session := postCommit executable view script (frame executable sim script (← IO.ofExcept ((script.inputs[index]?.getD []).mapM fun raw => inputVal (raw.compress.length+1) raw)) session)
+    IO.println (← IO.ofExcept (snapshot prog session)).compress
     if session.fault.isSome then break

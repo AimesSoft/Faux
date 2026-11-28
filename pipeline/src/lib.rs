@@ -7,8 +7,8 @@ use faux::core::{Artifact, Domain, Kind};
 use faux_exec::{
     abi::{Change, Fact},
     ir::Program,
-    model::{Place, Root, World},
-    reference::Status,
+    model::{Place, Root},
+    reference::{Event, ExecutionFault, FrameMeter, Session},
 };
 use link::*;
 use serde::Deserialize;
@@ -20,6 +20,8 @@ use std::collections::BTreeSet;
 pub struct Script {
     pub frames: u64,
     #[serde(default)]
+    pub call: Option<String>,
+    #[serde(default)]
     pub inputs: Vec<Vec<Value>>,
     #[serde(default = "budget")]
     pub budget: u64,
@@ -27,6 +29,13 @@ pub struct Script {
     pub fuel: u64,
     #[serde(default = "depth")]
     pub depth: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Control {
+    Retry,
+    Snapshot,
+    BadLoad,
 }
 fn budget() -> u64 {
     10000000
@@ -41,14 +50,18 @@ pub struct Loaded {
     pub program: Program,
     pub changes: Vec<Change>,
     systems: Vec<String>,
+    views: Vec<String>,
     linked: Linked,
     tables: stage::Tables,
 }
 pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
-    let mut linked = link(artifacts.clone(), None)?;
+    load_modules(artifacts, 1, script)
+}
+pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> Check<Loaded> {
+    let mut linked = link_modules(artifacts.clone(), hosts, None)?;
     let tables = stage::freeze(&mut linked)?;
     linked.verify_effects(&artifacts)?;
-    let pool = lower::config(&linked, script.budget, script.fuel)?;
+    let pool = lower::config(&linked, &tables, script.budget, script.fuel)?;
     let program = lower::lower(&linked, &tables, pool)?;
     let stages = topo(&stage::graph(&linked, Kind::Stage), &BTreeSet::new())?;
     let mut systems = vec![];
@@ -65,12 +78,9 @@ pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
     if systems.len() != stage::graph(&linked, Kind::System).len() {
         return Err("系统阶段缺失".into());
     }
-    if systems
-        .iter()
-        .any(|id| linked.domains[&linked.decls[id].id.pkg] != Domain::Sim)
-    {
-        return Err("未支持提交后表现系统".into());
-    }
+    let (views, systems) = systems
+        .into_iter()
+        .partition(|id| linked.domains[&linked.decls[id].id.pkg] == Domain::View);
     let mut changes = linked.changes.clone();
     for id in &linked.order {
         let layers = linked
@@ -92,61 +102,132 @@ pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
         program,
         changes,
         systems,
+        views,
         linked,
         tables,
     })
 }
 impl Loaded {
-    pub fn run(&mut self, script: &Script, mut output: impl FnMut(Value)) -> Check<()> {
-        let mut world = World::new(&self.program.config);
-        let mut frame = 0;
+    fn fault(&self, failure: ExecutionFault) -> Check<Value> {
+        let ExecutionFault {
+            kind,
+            frame,
+            segment,
+            site,
+        } = failure;
+        let (owner, key, path): (String, String, Vec<Value>) =
+            serde_json::from_str(&site.node).map_err(|_| "源节点身份格式错误")?;
+        let (pkg, name) = owner.split_once("::").ok_or("源节点缺声明身份")?;
+        let label = if kind == faux_exec::model::Fault::OverlappingInout {
+            "Overlap".into()
+        } else {
+            format!("{kind:?}")
+        };
+        Ok(
+            json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":{"pkg":pkg,"name":name},"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)}),
+        )
+    }
+    pub fn run(&mut self, script: &Script, output: impl FnMut(Value)) -> Check<()> {
+        self.run_control(script, &[], output)
+    }
+    pub fn run_control(
+        &mut self,
+        script: &Script,
+        controls: &[Control],
+        mut output: impl FnMut(Value),
+    ) -> Check<()> {
+        let mut session = Session::new(&self.program)?;
+        let fresh_meter = || FrameMeter {
+            budget: script.budget,
+            fuel: script.fuel,
+        };
+        if let Some(call) = &script.call {
+            let (module, name) = call.rsplit_once('.').ok_or("开局函数缺模块名")?;
+            if let Err(failure) =
+                session.root(&format!("{module}::{name}"), 0, false, fresh_meter())?
+            {
+                return Err(format!("开局调用失败：{}", self.fault(failure)?));
+            }
+        }
+        let mut view_errors = vec![];
         let mut fault = Value::Null;
         let registries = self
             .tables
             .iter()
-            .map(|(id, rows)| (self.linked.decls[id].id.name.clone(), json!(rows)))
-            .collect::<serde_json::Map<_, _>>();
+            .map(|(id, rows)| {
+                let decl = &self.linked.decls[id];
+                let object = rows
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = lower::transform(
+                            &self.linked,
+                            &self.tables,
+                            &decl.api.result,
+                            value,
+                            false,
+                        )?;
+                        let value = lower::transform(
+                            &self.linked,
+                            &self.tables,
+                            &decl.api.result,
+                            &value,
+                            true,
+                        )?;
+                        Ok((name.clone(), value))
+                    })
+                    .collect::<Check<serde_json::Map<_, _>>>()?;
+                Ok((decl.id.name.clone(), Value::Object(object)))
+            })
+            .collect::<Check<serde_json::Map<_, _>>>()?;
+        let mut controls = controls.iter();
+        let mut initial = true;
+        let mut attempt = session.frame < script.frames;
         loop {
-            if frame < script.frames {
-                let mut pending = world.clone();
-                for (segment, id) in self.systems.iter().enumerate() {
-                    self.program.config.entry = id.clone();
-                    let mut state = self.program.start()?;
-                    state.world = pending;
-                    state.frame = frame;
-                    let mut trace = vec![];
-                    match state.advance(&self.program, &mut trace)? {
-                        Status::Done(_) => (),
-                        Status::Suspended => return Err("未支持挂起的系统任务".into()),
-                        Status::Failed(kind) => {
-                            let event = trace
-                                .iter()
-                                .rev()
-                                .find(|line| line.contains(" ! "))
-                                .ok_or("执行器未返回故障位点")?;
-                            let (_, tail) = event.split_once(' ').ok_or("故障轨迹缺段")?;
-                            let (site, _) = tail.split_once(' ').ok_or("故障轨迹缺位点")?;
-                            let site: faux_exec::ir::Site = site.parse()?;
-                            let (owner, key, path): (String, String, Vec<Value>) =
-                                serde_json::from_str(&site.node)
-                                    .map_err(|_| "源节点身份格式错误")?;
-                            let (pkg, name) = owner.split_once("::").ok_or("源节点缺声明身份")?;
-                            let label = if kind == faux_exec::model::Fault::OverlappingInout {
-                                "Overlap".into()
-                            } else {
-                                format!("{kind:?}")
-                            };
-                            fault = json!({"kind":label,"frame":frame,"segment":segment,"semanticSite":{"decl":{"pkg":pkg,"name":name},"key":key,"path":path,"operation":site.ordinal},"module":pkg,"function":name,"isMod":self.linked.mods.iter().any(|m|m==pkg)});
+            if attempt {
+                fault = Value::Null;
+                let inputs = script
+                    .inputs
+                    .get(session.frame as usize)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| {
+                        let name = item.get("type")?.as_str()?;
+                        let data = item.get("data")?;
+                        let (layout, decl) = self
+                            .linked
+                            .decls
+                            .iter()
+                            .find(|(id, decl)| id.as_str() == name || decl.id.name == name)?;
+                        let value = lower::transform(
+                            &self.linked,
+                            &self.tables,
+                            &decl.api.result,
+                            data,
+                            false,
+                        )
+                        .ok()?;
+                        Some(Event {
+                            layout: layout.clone(),
+                            value,
+                        })
+                    })
+                    .collect();
+                match session.step(&self.systems, inputs, fresh_meter())? {
+                    Err(failure) => fault = self.fault(failure)?,
+                    Ok(segments) => {
+                        view_errors.clear();
+                        let mut view = session.clone();
+                        view.frame -= 1;
+                        for (index, id) in self.views.iter().enumerate() {
+                            if let Err(error) =
+                                view.root(id, segments + index as u64, true, fresh_meter())?
+                            {
+                                view_errors.push(self.fault(error)?);
+                            }
                         }
+                        session.output = view.output;
+                        session.overlay = view.overlay;
                     }
-                    pending = state.world;
-                    if !fault.is_null() {
-                        break;
-                    }
-                }
-                if fault.is_null() {
-                    world = pending;
-                    frame += 1
                 }
             }
             let mut resources = serde_json::Map::new();
@@ -156,8 +237,10 @@ impl Loaded {
                         d.id.name.clone(),
                         lower::transform(
                             &self.linked,
+                            &self.tables,
                             &d.api.result,
-                            &world
+                            &session
+                                .world
                                 .read(&Place {
                                     root: Root::Resource(id.clone()),
                                     path: vec![],
@@ -168,13 +251,57 @@ impl Loaded {
                     );
                 }
             }
+            let events = session.events.iter().map(|event| {
+                let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
+                Ok(json!({"type":decl.id.name,"data":lower::transform(&self.linked,&self.tables,&decl.api.result,&event.value,true)?}))
+            }).collect::<Check<Vec<_>>>()?;
+            let entities = session
+                .world
+                .entity_snapshot()
+                .into_iter()
+                .map(|(entity, components)| {
+                    let mut fields = serde_json::Map::from_iter([("id".into(), json!(entity))]);
+                    for (component, value) in components {
+                        let decl = &self.linked.decls[&component];
+                        fields.insert(
+                            decl.id.name.clone(),
+                            lower::transform(
+                                &self.linked,
+                                &self.tables,
+                                &decl.api.result,
+                                &value,
+                                true,
+                            )?,
+                        );
+                    }
+                    Ok(Value::Object(fields))
+                })
+                .collect::<Check<Vec<_>>>()?;
             output(
-                json!({"frame":frame,"fault":fault,"resources":resources,"registries":registries,"entities":[],"events":[],"overlay":[],"viewErrors":[],"output":[],"log":[],"tasks":0,"mods":self.linked.mods}),
+                json!({"frame":session.frame,"fault":fault,"resources":resources,"registries":registries,"entities":entities,"events":events,"overlay":session.overlay,"viewErrors":view_errors,"output":session.output,"log":session.log,"tasks":session.task_count(),"mods":self.linked.mods}),
             );
-            if frame == script.frames || !fault.is_null() {
-                break;
+            if initial && session.frame < script.frames && fault.is_null() {
+                continue;
+            }
+            initial = false;
+            loop {
+                match controls.next() {
+                    Some(Control::BadLoad) => {
+                        if load_modules(vec![], 1, script).is_ok() {
+                            return Err("无效的新程序未遭拒绝".into());
+                        }
+                    }
+                    Some(Control::Retry) => {
+                        attempt = !fault.is_null();
+                        break;
+                    }
+                    Some(Control::Snapshot) => {
+                        attempt = false;
+                        break;
+                    }
+                    None => return Ok(()),
+                }
             }
         }
-        Ok(())
     }
 }

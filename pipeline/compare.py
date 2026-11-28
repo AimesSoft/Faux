@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,14 +13,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = Path('/tmp/N4-target')
+TARGET = Path(os.environ.get('CARGO_TARGET_DIR', '/tmp/N10-target'))
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'conformance'))
 from run import equal
 
 
-def invoke(args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=60)
+def invoke(args, *, timeout):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
 def faults(snapshot):
@@ -34,12 +35,12 @@ def faults(snapshot):
     return dict(snapshot, fault=identity(snapshot['fault']), viewErrors=[identity(record) for record in snapshot['viewErrors']])
 
 
-def compare(case, tmp, lean, compiler):
-    pipeline = TARGET / 'debug/faux-pipeline'
+def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'debug/faux-pipeline', *, timeout=240):
+    run_command = partial(invoke, timeout=timeout)
     sources = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
     local = [sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
     full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', *local]
-    checked = invoke([compiler, *full])
+    checked = run_command([compiler, *full])
     if checked.returncode:
         return '前端拒绝', checked.stderr.strip().splitlines()[0]
     parser = argparse.ArgumentParser(add_help=False)
@@ -49,61 +50,67 @@ def compare(case, tmp, lean, compiler):
     parser.add_argument('--dump', action='store_true')
     options = parser.parse_args(shlex.split((case / 'run.txt').read_text()))
     args = [*(token for item in options.input for token in ('--input', item)), *(['--call', options.call] if options.call else [])]
-    run = lambda frames: invoke([compiler, 'run', *full, '--frames', str(frames), '--dump', *args])
+    run = lambda frames: run_command([compiler, 'run', *full, '--frames', str(frames), '--dump', *args])
     reference = run(options.frames)
-    files = local if not invoke([compiler, *local]).returncode else full
-    emitted = invoke([compiler, 'emit', *files, '-o', tmp])
+    files = local if not run_command([compiler, *local]).returncode else full
+    emitted = run_command([compiler, 'emit', *files, '-o', tmp])
     if emitted.returncode:
         return '未支持', '发射：' + emitted.stderr.strip()
-    if files == full:
+    if files == full and engine == 'Lean':
         return '未支持', '标准库依赖：Lean 入口无法区分额外本体模块与模组'
-    if options.call or (case / 'control.json').exists():
+    controls = case / 'control.json'
+    if engine == 'Lean' and (options.call or controls.exists()):
         return '未支持', '脚本缺开局调用或会话控制'
     inputs = [[] for _ in range(options.frames)]
     for item in options.input:
-        frame, _, data = item.split(':', 2)
+        frame, name, data = item.split(':', 2)
         if int(frame) < options.frames:
-            inputs[int(frame)].append(json.loads(data))
+            value = json.loads(data)
+            inputs[int(frame)].append(dict(type=name, data=value) if engine == '管线' else value)
     script = tmp / 'script.json'
-    script.write_text(json.dumps(dict(frames=options.frames, inputs=inputs, budget=200000000, fuel=5000000, depth=1024)))
+    script.write_text(json.dumps(dict(frames=options.frames, inputs=inputs, budget=200000000, fuel=5000000, depth=1024, **({'call': options.call} if options.call else {}))))
     modules = [re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] for path in sources]
-    actual = invoke([pipeline, tmp, script, *modules])
-    formal = invoke([lean, script, *(tmp / (mod + '.json') for mod in modules)])
+    hosts = ['std.core', 'std.shell'] if files == full else []
+    control_args = ['--control', controls] if controls.exists() else []
+    command = ([pipeline, tmp, script, *control_args, *hosts, modules[0], '--mods', *modules[1:]] if engine == '管线'
+               else [lean, script, *(tmp / (mod + '.json') for mod in modules)])
+    actual = run_command(command)
     if reference.returncode:
         return '未支持', '装载故障无逐帧快照：' + reference.stderr.strip()
     if actual.returncode:
         error = actual.stderr.strip()
         status = '未支持' if error.startswith('未支持') else '不一致'
-        return status, '管线：' + error
-    if formal.returncode:
-        return '不一致', 'Lean：' + formal.stderr.strip()
-    if not options.frames:
+        return status, engine + '：' + error
+    if not options.frames and engine == 'Lean':
         return '未支持', 'Lean 在零帧不输出初始快照'
-    outputs = [[json.loads(line) for line in result.stdout.splitlines()] for result in (formal, actual)]
+    states = [json.loads(line) for line in actual.stdout.splitlines()]
     observed = []
-    for tick in range(1, options.frames + 1):
+    for tick in range(min(1, options.frames), options.frames + 1):
         result = reference if tick == options.frames else run(tick)
         state = json.loads(result.stdout.splitlines()[-1])
         observed.append(state)
         if state['fault'] is not None:
             break
-    if any(len(states) != len(observed) for states in outputs):
-        return '不一致', f'快照数量：参考 {len(observed)}，Lean {len(outputs[0])}，管线 {len(outputs[1])}'
-    for tick, triple in enumerate(zip(observed, *outputs), 1):
-        for name, snapshot in zip(('Lean','管线'), triple[1:]):
-            for field in triple[0].keys() | snapshot.keys():
-                if field not in triple[0] or field not in snapshot:
-                    return '不一致', f'{name} 第 {tick} 帧字段集合不同：{field}'
-                if field not in ('fault', 'viewErrors') and not equal(triple[0][field], snapshot[field]):
-                    return '不一致', f'{name} 第 {tick} 帧 {field}：{triple[0][field]} ≠ {snapshot[field]}'
-            if bool(snapshot['fault']) != bool(triple[0]['fault']) or len(snapshot['viewErrors']) != len(triple[0]['viewErrors']):
-                return '不一致', f'{name} 第 {tick} 帧的故障数量或状态不同'
+    if controls.exists():
+        session_lib = compiler.with_name('libfaux_web.dylib' if sys.platform == 'darwin' else 'libfaux_web.so')
+        if not session_lib.is_file():
+            return '未支持', '缺 compiler 会话动态库'
+        replay = run_command([sys.executable, ROOT / 'conformance/session.py', session_lib, case])
+        if replay.returncode:
+            return '未支持', '参考会话回放失败：' + replay.stderr.strip()
+        observed.extend(json.loads(replay.stdout)[1:])
+    if len(states) != len(observed):
+        return '不一致', f'快照数量：参考 {len(observed)}，{engine} {len(states)}'
+    for tick, pair in enumerate(zip(observed, states), min(1, options.frames)):
         try:
-            expected, formal_state, actual_state = map(faults, triple)
+            expected, snapshot = map(faults, pair)
         except ValueError as error:
             return '未支持', str(error)
-        if not equal(expected, formal_state) or not equal(expected, actual_state):
-            return '不一致', f'第 {tick} 帧故障身份不同'
+        if expected.keys() != snapshot.keys():
+            return '不一致', f'第 {tick} 帧字段集合不同'
+        for field in expected:
+            if not equal(expected[field], snapshot[field]):
+                return '不一致', f'第 {tick} 帧 {field}：{expected[field]} ≠ {snapshot[field]}'
     return '一致', ''
 
 
@@ -112,27 +119,36 @@ def main():
     parser.add_argument('--lean', type=Path, default=ROOT/'formal/.lake/build/bin/fauxcore')
     parser.add_argument('--report', type=Path)
     parser.add_argument('--compiler', type=Path, default=TARGET/'debug/fauxc')
+    parser.add_argument('--pipeline', type=Path, default=TARGET/'debug/faux-pipeline')
     parser.add_argument('--no-build', action='store_true')
+    parser.add_argument('--timeout', type=int, default=240, help='单次子进程运行上限（秒）')
     args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout 必须大于零')
     for package in (() if args.no_build else ('compiler', 'pipeline')):
         subprocess.run(['cargo', 'build', '--locked', '--manifest-path', ROOT/package/'Cargo.toml', *(['--bin','fauxc'] if package=='compiler' else [])], env=dict(os.environ,CARGO_TARGET_DIR=str(TARGET)),check=True)
+    if not args.no_build:
+        subprocess.run(['cargo', 'build', '--locked', '--manifest-path', ROOT/'compiler/web/Cargo.toml'], env=dict(os.environ,CARGO_TARGET_DIR=str(TARGET)),check=True)
     report = {}
     def check(case):
-        with tempfile.TemporaryDirectory(prefix='N4-case-') as tmp:
-            try:
-                result = compare(case.parent, Path(tmp), args.lean, args.compiler)
-            except subprocess.TimeoutExpired:
-                result = '未支持', '实现运行超时'
+        result = {}
+        for engine in ('管线', 'Lean'):
+            with tempfile.TemporaryDirectory(prefix='N10-case-') as tmp:
+                try:
+                    result[engine] = compare(case.parent, Path(tmp), args.lean, args.compiler, engine, args.pipeline, timeout=args.timeout)
+                except subprocess.TimeoutExpired as error:
+                    result[engine] = '未支持', f'{Path(error.cmd[0]).name} 运行超时（{error.timeout} 秒）'
         name = str(case.parent.relative_to(ROOT/'conformance'))
         return name,result
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name,result in pool.map(check,sorted((ROOT/'conformance').glob('*/*/expect.txt'))):
             report[name] = result
-            print(name, *result, sep='\t', flush=True)
-    print(dict(Counter(result[0] for result in report.values())))
+            print(name, result, sep='\t', flush=True)
+    for engine in ('管线', 'Lean'):
+        print(engine, dict(Counter(result[engine][0] for result in report.values())))
     if args.report:
         args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
-    return int(any(status in ('未支持','不一致') for status,_ in report.values()))
+    return int(any(status in ('未支持','不一致') for result in report.values() for status,_ in result.values()))
 
 
 if __name__ == '__main__':

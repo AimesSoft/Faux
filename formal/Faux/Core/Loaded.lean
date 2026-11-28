@@ -1,0 +1,77 @@
+import Faux.Core.RuntimeValue
+
+namespace Faux.Core
+open Lean
+
+structure CaseTest where
+  slots : List Slot
+  test : Val → Option Env
+
+private def compileTest (ds : List Decl) : Nat → Pattern → Ty → Check (Val → Option Env)
+  | 0, _, _ => throw "模式嵌套过深"
+  | fuel+1, pat, ty => do
+    match pat with
+    | .any => return fun _ => some []
+    | .bind name => return fun value => some [(name,.val value)]
+    | .literal raw =>
+      let expected ← decodeVal ds (raw.compress.length+1) ty raw
+      return fun value => if value == expected then some [] else none
+    | .tuple pats =>
+      let types ← need (tupleFields ty) "元组模式类型不符"
+      let tests ← (pats.zip types).mapM fun (sub,t) => compileTest ds fuel sub t
+      return fun value => do
+        let items ← (itemsOf value).toOption
+        guard (items.length == tests.length)
+        return (← (tests.zip items).mapM fun (test,item) => test item).flatten
+    | .tag name pats =>
+      let .named id := ty | throw "变体模式类型不符"
+      let decl ← lookup ds id
+      let member ← need (decl.members.find? (·.name == name)) "找不到模式变体"
+      let test : Val → Option Env ← match pats with
+        | [] => pure (fun _ => some [])
+        | [sub] => compileTest ds fuel sub member.ty
+        | _ => throw "变体模式的分量数不符"
+      return fun value => do
+        guard ((← (tagOf value).toOption) == name)
+        test (view [.arm name] value)
+
+def prepareCase (ds : List Decl) (ty : Ty) (pat : Pattern) : Check CaseTest := do
+  let depth := (toJson pat).compress.length+1
+  return ⟨← patternSlots ds depth pat ty,← compileTest ds depth pat ty⟩
+
+structure Loaded extends Program where
+  literals : Table Anchor Val := []
+  defaults : Table (Id × String) Val := []
+  constants : Table Id Val := []
+  cases : Table Anchor (List CaseTest) := []
+  extra : Table Id CaseTest := []
+
+def loadInitial (ds : List Decl) (ty : Ty) (raw : Json) : Check Val := do
+  let full ← initialValue ds (ds.length+raw.compress.length+100) ty raw
+  decodeVal ds (full.compress.length+1) ty full
+
+def prepare (prog : Program) (patches : List Patch) (active : Id → Bool) : Check Loaded := do
+  let mut code : Loaded := {toProgram := prog}
+  for decl in prog.ds do
+    if decl.kind == .constant then
+      if let some init := decl.initial then
+        code := {code with constants := (decl.id,← loadInitial prog.ds decl.api.result init.value)::code.constants}
+    for m in decl.members do
+      if let some init := m.initial then
+        code := {code with defaults := ((decl.id,m.name),← loadInitial prog.ds m.ty init.value)::code.defaults}
+  for (owner,nodes) in bodies (prog.ds.filter (fun d => active d.id)) patches do
+    for node in nodes do
+      let anchor := Anchor.mk owner node.key
+      match node.op with
+      | .lit raw => code := {code with literals := (anchor,← scalarLiteral node.ty raw)::code.literals}
+      | .matchOn pats =>
+        let edge ← need node.edges.head? "匹配缺少对象"
+        let input ← need (nodes.find? (·.key == edge.child)) "找不到匹配对象"
+        code := {code with cases := (anchor,← pats.mapM (prepareCase prog.ds input.ty))::code.cases}
+        for patch in ((prog.regions.lookup anchor).map Woven.layers).getD [] do
+          if let .extraCase pat := patch.advice then
+            code := {code with extra := (patch.id,← prepareCase prog.ds input.ty pat)::code.extra}
+      | _ => pure ()
+  return code
+
+end Faux.Core

@@ -1,7 +1,15 @@
 use crate::code::*;
 use crate::runtime::World;
-use faux_exec::{abi::Ty, ir::Site, model::*, reference::Status};
+use faux_exec::{
+    abi::Ty,
+    ir::Site,
+    model::{Fault, Outcome},
+    reference::Status,
+};
+use faux_runtime::{Place, Root, Step as Projection};
 use serde_json::{Value, json};
+mod hot;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
@@ -10,7 +18,6 @@ pub struct Failure {
     pub segment: u64,
     pub site: Site,
 }
-#[derive(Debug, PartialEq)]
 pub struct Run {
     pub trace: Vec<String>,
     pub status: Status,
@@ -18,13 +25,13 @@ pub struct Run {
     pub world: World,
     pub dispatches: u64,
 }
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone)]
 enum Slot {
     Empty,
     Cell(u64),
     Object(Value),
     Location(Place),
-    Cursor(std::rc::Rc<[Root]>, usize),
+    Cursor(crate::runtime::Rows),
     Block(usize),
     Offset(usize, usize),
 }
@@ -64,6 +71,7 @@ impl Slot {
         place
     }
 }
+#[derive(Clone)]
 struct Frame {
     func: usize,
     pc: usize,
@@ -71,8 +79,8 @@ struct Frame {
     owner: Option<String>,
     result: Option<Reg>,
     layer: bool,
-    window: Vec<Slot>,
-    regs: Vec<Slot>,
+    window: Rc<Vec<Slot>>,
+    regs: Registers,
     blocks: Vec<Vec<u64>>,
 }
 impl Frame {
@@ -94,109 +102,113 @@ impl Frame {
             owner: code.funcs[func].owner.clone().or(owner),
             result,
             layer,
-            window,
-            regs,
+            window: Rc::new(window),
+            regs: Registers {
+                slots: Rc::new(regs),
+                copied: 0,
+            },
             blocks: vec![],
         }
     }
 }
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct SavedFrame {
-    region: String,
-    point: Site,
-    activation: u64,
-    owner: Option<String>,
-    result: Option<String>,
-    layer: bool,
-    window: std::collections::BTreeMap<String, Slot>,
-    locals: std::collections::BTreeMap<String, Slot>,
-}
 #[derive(Clone)]
 struct Saved {
-    schema: std::rc::Rc<[u8]>,
-    segments: Vec<SavedFrame>,
+    schema: Rc<[u8]>,
+    head: Option<Frozen>,
 }
-impl Code {
-    fn suspend(&self, frames: Vec<Frame>, schema: &std::rc::Rc<[u8]>) -> Saved {
-        let mut parent: Option<usize> = None;
-        let segments = frames
-            .into_iter()
-            .map(|frame| {
-                let func = &self.funcs[frame.func];
-                assert!(frame.blocks.is_empty());
-                let result = frame
-                    .result
-                    .map(|reg| self.funcs[parent.unwrap()].names[reg].clone());
-                parent = Some(frame.func);
-                SavedFrame {
-                    region: func.name.clone(),
-                    point: func.sites[frame.pc].clone(),
-                    activation: frame.activation,
-                    owner: frame.owner,
-                    result,
-                    layer: frame.layer,
-                    window: func.names.iter().cloned().zip(frame.window).collect(),
-                    locals: func
-                        .names
-                        .iter()
-                        .cloned()
-                        .zip(frame.regs)
-                        .filter(|(_, slot)| !matches!(slot, Slot::Empty))
-                        .collect(),
-                }
-            })
-            .collect();
-        Saved {
-            schema: schema.clone(),
-            segments,
+#[derive(Clone)]
+struct Frozen {
+    chunk: Rc<Chunk>,
+    len: usize,
+}
+struct Chunk {
+    parent: Option<Frozen>,
+    frames: Vec<Frame>,
+}
+#[derive(Default)]
+struct Stack {
+    head: Option<Frozen>,
+    frames: Vec<Frame>,
+}
+impl Stack {
+    fn one(frame: Frame) -> Self {
+        Self {
+            head: None,
+            frames: vec![frame],
         }
     }
-    fn resume(&self, saved: Saved, schema: &std::rc::Rc<[u8]>) -> Result<Vec<Frame>, String> {
-        if !std::rc::Rc::ptr_eq(schema, &saved.schema) && **schema != *saved.schema {
+    fn last_mut(&mut self) -> Option<&mut Frame> {
+        if self.frames.is_empty() {
+            let top = self.head.as_mut()?;
+            top.len -= 1;
+            self.frames.push(top.chunk.frames[top.len].clone());
+            if top.len == 0 {
+                self.head = top.chunk.parent.clone()
+            }
+        }
+        self.frames.last_mut()
+    }
+    fn chain(&self, code: &Code) -> String {
+        let mut segments = vec![self.frames.as_slice()];
+        let mut head = self.head.as_ref();
+        while let Some(frozen) = head {
+            segments.push(&frozen.chunk.frames[..frozen.len]);
+            head = frozen.chunk.parent.as_ref()
+        }
+        segments
+            .into_iter()
+            .rev()
+            .flatten()
+            .map(|frame| code.funcs[frame.func].name.as_str())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+}
+#[derive(Clone)]
+struct Registers {
+    slots: Rc<Vec<Slot>>,
+    copied: u64,
+}
+impl std::ops::Deref for Registers {
+    type Target = Vec<Slot>;
+    fn deref(&self) -> &Self::Target {
+        &self.slots
+    }
+}
+impl std::ops::DerefMut for Registers {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if Rc::strong_count(&self.slots) > 1 {
+            self.copied += self.slots.iter().map(Slot::bytes).sum::<u64>()
+        }
+        Rc::make_mut(&mut self.slots)
+    }
+}
+impl Code {
+    fn suspend(&self, stack: Stack, schema: &Rc<[u8]>) -> Saved {
+        let len = stack.frames.len();
+        Saved {
+            schema: schema.clone(),
+            head: Some(Frozen {
+                chunk: Rc::new(Chunk {
+                    parent: stack.head,
+                    frames: stack.frames,
+                }),
+                len,
+            }),
+        }
+    }
+    fn resume(&self, saved: Saved, schema: &Rc<[u8]>) -> Result<Stack, String> {
+        if !Rc::ptr_eq(schema, &saved.schema) && **schema != *saved.schema {
             return Err("续体与会话内容或降级版本不符".into());
         }
-        let mut parent: Option<usize> = None;
-        Ok(saved
-            .segments
-            .into_iter()
-            .map(|mut part| {
-                let index = self
-                    .funcs
-                    .iter()
-                    .position(|func| func.name == part.region)
-                    .unwrap();
-                let func = &self.funcs[index];
-                let result = part.result.map(|key| {
-                    self.funcs[parent.unwrap()]
-                        .names
-                        .iter()
-                        .position(|name| *name == key)
-                        .expect("保存的父返回槽必须存在")
-                });
-                parent = Some(index);
-                Frame {
-                    func: index,
-                    pc: func.sites.iter().position(|s| s == &part.point).unwrap(),
-                    activation: part.activation,
-                    owner: part.owner,
-                    result,
-                    layer: part.layer,
-                    window: func.names[..func.params]
-                        .iter()
-                        .map(|key| part.window.remove(key).unwrap())
-                        .collect(),
-                    regs: func
-                        .names
-                        .iter()
-                        .map(|key| part.locals.remove(key).unwrap_or(Slot::Empty))
-                        .collect(),
-                    blocks: vec![],
-                }
-            })
-            .collect())
+        Ok(Stack {
+            head: saved.head,
+            frames: vec![],
+        })
     }
 }
 struct Driver<'a> {
+    hot: hot::Engine,
     code: &'a Code,
     world: World,
     trace: Vec<String>,
@@ -209,7 +221,7 @@ struct Driver<'a> {
     places: u64,
     copied: u64,
     schema: std::rc::Rc<[u8]>,
-    started: Vec<Vec<Frame>>,
+    started: Vec<Stack>,
 }
 impl Driver<'_> {
     fn unit<const TRACE: bool, const FAST: bool>(&mut self) -> Result<Status, Failure> {
@@ -241,7 +253,7 @@ impl Driver<'_> {
                 self.code.before
             } {
                 self.serial += 1;
-                ready.push_back(vec![Frame::new(
+                ready.push_back(Stack::one(Frame::new(
                     self.code,
                     func,
                     self.serial,
@@ -249,15 +261,9 @@ impl Driver<'_> {
                     None,
                     false,
                     vec![],
-                )]);
+                )));
             }
             for saved in waiting.iter() {
-                self.copied += saved
-                    .segments
-                    .iter()
-                    .flat_map(|part| part.locals.values().chain(part.window.values()))
-                    .map(Slot::bytes)
-                    .sum::<u64>();
                 ready.push_back(self.code.resume(saved.clone(), &self.schema).unwrap());
             }
             while let Some(mut task) = ready.pop_front() {
@@ -295,12 +301,87 @@ impl Driver<'_> {
     }
     fn execute<const TRACE: bool, const FAST: bool>(
         &mut self,
-        stack: &mut Vec<Frame>,
+        stack: &mut Stack,
     ) -> Result<Status, Failure> {
         loop {
             let frame = stack.last_mut().unwrap();
             let func = &self.code.funcs[frame.func];
             let pc = frame.pc;
+            if FAST
+                && !TRACE
+                && self.world.column_order()
+                && let Some(plan) = &self.hot.columns[frame.func][pc]
+            {
+                let mut total = frame.regs[plan.total].integer();
+                let mut last = None;
+                let mut fault = None;
+                let metered = frame.owner.is_some();
+                self.world
+                    .visit_pair(&plan.key, &plan.left, &plan.right, |left, right| {
+                        if fault.is_some() {
+                            return left;
+                        }
+                        let Some(value) = (left as i32).checked_add(right as i32) else {
+                            fault = Some((Fault::Overflow, 6));
+                            return left;
+                        };
+                        let Some(sum) = total.checked_add(value) else {
+                            fault = Some((Fault::Overflow, 10));
+                            return value as u64;
+                        };
+                        total = sum;
+                        last = Some((value, right));
+                        if self.budget == 0 {
+                            fault = Some((Fault::Abandoned, 11))
+                        } else {
+                            self.budget -= 1;
+                            if metered {
+                                if self.fuel == 0 {
+                                    fault = Some((Fault::FuelExhausted, 11))
+                                } else {
+                                    self.fuel -= 1
+                                }
+                            }
+                        }
+                        value as u64
+                    });
+                self.count += 1;
+                if let Some((kind, offset)) = fault {
+                    return Err(Failure {
+                        kind,
+                        frame: self.frame,
+                        segment: self.segment,
+                        site: func.sites[pc + offset].clone(),
+                    });
+                }
+                if let Some((left, right)) = last {
+                    frame.regs[plan.lhs] = Slot::Cell(left as u64);
+                    frame.regs[plan.rhs] = Slot::Cell(right);
+                    frame.regs[plan.total] = Slot::Cell(total as u64)
+                }
+                frame.pc = plan.end;
+                continue;
+            }
+            if FAST && !TRACE && self.hot.active(frame.func, pc) {
+                self.hot
+                    .run(
+                        self.code,
+                        frame,
+                        &mut self.world,
+                        &mut self.budget,
+                        &mut self.fuel,
+                        &mut self.serial,
+                        &mut self.count,
+                        &mut self.copied,
+                    )
+                    .map_err(|(kind, site)| Failure {
+                        kind,
+                        site,
+                        frame: self.frame,
+                        segment: self.segment,
+                    })?;
+                continue;
+            }
             frame.pc += 1;
             let op = &func.ops[pc];
             let site = &func.sites[pc];
@@ -418,7 +499,7 @@ impl Driver<'_> {
                             window[*arg] = regs[*src].clone();
                         }
                         self.serial += 1;
-                        self.started.push(vec![Frame::new(
+                        self.started.push(Stack::one(Frame::new(
                             self.code,
                             *target,
                             self.serial,
@@ -426,7 +507,7 @@ impl Driver<'_> {
                             None,
                             false,
                             window,
-                        )]);
+                        )));
                         regs[*dst] = Slot::Cell(0);
                     }
                     Local(dst, src) if FAST && func.direct[pc].is_some() => {
@@ -492,13 +573,7 @@ impl Driver<'_> {
                     }
                     DestroyRow(src) => {
                         let place = place!(src);
-                        let Root::Component(born, key, _) = &place.root else {
-                            return Err(Fault::InvalidLocation);
-                        };
-                        if !place.path.is_empty() || !self.world.installed(&place.root) {
-                            return Err(Fault::InvalidLocation);
-                        }
-                        self.world.detach(*born, key)?;
+                        self.world.destroy_row(place)?;
                     }
                     MulImm(dst, src, imm) => store!(
                         dst,
@@ -535,7 +610,7 @@ impl Driver<'_> {
                     Resource(dst, key) => store!(
                         dst,
                         Slot::Location(Place {
-                            root: Root::Resource(key.clone()),
+                            root: Root::Resource(self.world.id(key)),
                             path: vec![]
                         })
                     ),
@@ -548,32 +623,32 @@ impl Driver<'_> {
                     ),
                     Field(dst, src, key) | Case(dst, src, key) => {
                         let step = if matches!(op, Field(..)) {
-                            Projection::Field(key.clone())
+                            Projection::Field(self.world.id(key))
                         } else {
-                            Projection::Case(key.clone())
+                            Projection::Case(self.world.id(key))
                         };
-                        store!(
-                            dst,
-                            Slot::Location(self.world.project(place!(src).clone(), step)?)
-                        );
+                        store!(dst, Slot::Location(self.world.project(place!(src), step)?));
                     }
                     Index(dst, src, key) | Key(dst, src, key) => {
                         let step = if matches!(op, Index(..)) {
                             Projection::Index(int!(key))
                         } else {
-                            Projection::Key(int!(key))
+                            Projection::Key(int!(key).into())
                         };
-                        store!(
-                            dst,
-                            Slot::Location(self.world.project(place!(src).clone(), step)?)
-                        );
+                        store!(dst, Slot::Location(self.world.project(place!(src), step)?));
                     }
                     Read(dst, src) => store!(
                         dst,
-                        Slot::data(self.world.read(place!(src))?, &func.types[*dst])
+                        Slot::data(
+                            self.world.read(place!(src), cfg, layout(*dst))?,
+                            &func.types[*dst]
+                        )
                     ),
                     TryRead(dst, src) => {
-                        let value = match self.world.read(place!(src)) {
+                        let Ty::Maybe(ty) = &func.types[*dst] else {
+                            unreachable!()
+                        };
+                        let value = match self.world.read(place!(src), cfg, ty) {
                             Ok(value) => json!({"some":value}),
                             Err(Fault::InvalidLocation) => Value::Null,
                             Err(fault) => return Err(fault),
@@ -602,18 +677,13 @@ impl Driver<'_> {
                     }
                     Install(born, key, src) => self.world.install(*born, key, &val!(src), cfg)?,
                     Detach(born, key) => self.world.detach(*born, key)?,
-                    Open(dst, key) => store!(dst, Slot::Cursor(self.world.candidates(key), 0)),
+                    Open(dst, key) => store!(dst, Slot::Cursor(self.world.open(key))),
                     Row(dst, cur, end) => {
-                        let Slot::Cursor(rows, index) = &mut regs[*cur] else {
+                        let Slot::Cursor(rows) = &mut regs[*cur] else {
                             unreachable!()
                         };
-                        let found = rows[*index..].iter().find(|root| {
-                            *index += 1;
-                            self.world.installed(root)
-                        });
-                        if let Some(root) = found {
-                            let root = root.clone();
-                            store!(dst, Slot::Location(Place { root, path: vec![] }))
+                        if let Some(place) = self.world.row(rows) {
+                            store!(dst, Slot::Location(place))
                         } else {
                             frame.pc = *end;
                             suffix!(" end");
@@ -631,7 +701,7 @@ impl Driver<'_> {
                             let callee = &self.code.funcs[*target];
                             let mut window = if *layer {
                                 self.copied += frame.window.iter().map(Slot::bytes).sum::<u64>();
-                                frame.window.clone()
+                                (*frame.window).clone()
                             } else {
                                 vec![Slot::Empty; callee.params]
                             };
@@ -710,11 +780,7 @@ impl Driver<'_> {
             if let Err(kind) = result {
                 if TRACE {
                     let owner = frame.owner.as_deref().unwrap_or("base").to_owned();
-                    let chain = stack
-                        .iter()
-                        .map(|part| self.code.funcs[part.func].name.as_str())
-                        .collect::<Vec<_>>()
-                        .join("/");
+                    let chain = stack.chain(self.code);
                     suffix!(" ! {kind:?} owner={owner} chain={chain}");
                     emit!();
                 }
@@ -730,7 +796,8 @@ impl Driver<'_> {
             }
             emit!();
             if let Some((src, value)) = returned {
-                let exited = stack.pop().unwrap();
+                let exited = stack.frames.pop().unwrap();
+                self.copied += exited.regs.copied;
                 if !exited.layer {
                     self.world.leave(exited.activation);
                 }
@@ -740,7 +807,7 @@ impl Driver<'_> {
                     return Ok(Status::Done(value.value(&func.types[src])));
                 }
             } else if let Some(child) = enter {
-                stack.push(child)
+                stack.frames.push(child)
             } else if yielded {
                 return Ok(Status::Suspended);
             } else if FAST
@@ -798,8 +865,9 @@ impl Code {
     }
     fn driver(&self) -> Driver<'_> {
         Driver {
+            hot: hot::Engine::new(self),
             code: self,
-            world: World::new(&self.cfg),
+            world: World::new(self),
             trace: vec![],
             frame: 0,
             segment: 0,

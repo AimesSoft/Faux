@@ -7,11 +7,20 @@ pub type Names<T> = BTreeMap<Id, T>;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
     I32,
+    I64,
+    Entity,
     Bool,
     Record(Names<Id>),
     Array(Id),
     Map(Id),
     Sum(Names<Id>),
+    Number(crate::number::Number),
+    FixedArray(Id, usize),
+    Text,
+    SaveTicket,
+    Snapshot,
+    RegistryId(Vec<Id>),
+    RegistryMap(Id, Id),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +50,19 @@ pub enum Ty {
     Inout(Id),
     ReadOnly(Id),
     Cursor(Id),
+    EntityCursor(Vec<Id>),
+    QueryCursor(Vec<(Id, QueryAccess)>, bool),
+    InputCursor(Id),
+    FrozenCursor(Id),
+    ArrayCursor(Id, bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueryAccess {
+    Read,
+    Write,
+    Optional,
+    Without,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

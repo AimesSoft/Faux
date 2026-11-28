@@ -1,0 +1,363 @@
+use crate::{
+    abi::Layout,
+    model::{Fault, Outcome},
+};
+use num_bigint::BigInt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Overflow {
+    Check,
+    Saturate,
+    Wrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Number {
+    Integer {
+        bits: u8,
+        signed: bool,
+        overflow: Overflow,
+    },
+    Fix,
+    F32,
+    F64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NumericOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl NumericOp {
+    pub fn comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+        )
+    }
+    pub fn shift(self) -> bool {
+        matches!(self, Self::Shl | Self::Shr)
+    }
+}
+
+const SCALE: i128 = 1 << 32;
+
+impl Number {
+    pub fn integer(bits: u8, signed: bool, overflow: Overflow) -> Self {
+        Self::Integer {
+            bits,
+            signed,
+            overflow,
+        }
+    }
+    pub fn of(layout: &Layout) -> Option<Self> {
+        match layout {
+            Layout::I32 => Some(Self::integer(32, true, Overflow::Check)),
+            Layout::I64 => Some(Self::integer(64, true, Overflow::Check)),
+            Layout::Number(number) => Some(*number),
+            _ => None,
+        }
+    }
+    pub fn valid(self) -> bool {
+        !matches!(self, Self::Integer { bits, .. } if !matches!(bits, 8 | 16 | 32 | 64))
+    }
+    pub(crate) fn adjust_integer(
+        self,
+        value: &Value,
+        delta: &BigInt,
+        scale: &BigInt,
+        floor: Option<BigInt>,
+        cap: Option<BigInt>,
+    ) -> Outcome<Value> {
+        let Self::Integer {
+            bits,
+            signed,
+            overflow,
+        } = self
+        else {
+            unreachable!("调整布局不是整数");
+        };
+        let mut result = (delta + integer(value).unwrap()) * scale;
+        if let Some(floor) = floor {
+            result = result.max(floor);
+        }
+        if let Some(cap) = cap {
+            result = result.min(cap);
+        }
+        let (min, max) = bounds(bits, signed);
+        match overflow {
+            Overflow::Check => fit(result.try_into().ok(), 0, bits, signed, overflow),
+            Overflow::Saturate => fit(
+                Some(result.clamp(min.into(), max.into()).try_into().unwrap()),
+                0,
+                bits,
+                signed,
+                overflow,
+            ),
+            Overflow::Wrap => {
+                let low = result & BigInt::from((1i128 << bits) - 1);
+                fit(None, low.try_into().unwrap(), bits, signed, overflow)
+            }
+        }
+    }
+    pub fn fits(self, value: &Value) -> bool {
+        match self {
+            Self::Integer { bits, signed, .. } => integer(value).is_some_and(|value| {
+                let (min, max) = bounds(bits, signed);
+                (min..=max).contains(&value)
+            }),
+            Self::Fix => value.as_i64().is_some(),
+            Self::F32 => value
+                .as_u64()
+                .is_some_and(|bits| u32::try_from(bits).is_ok()),
+            Self::F64 => value.as_u64().is_some(),
+        }
+    }
+    pub fn from_literal(self, value: &Value) -> Option<Value> {
+        match self {
+            Self::Fix => {
+                let scaled = (value.as_f64()? * SCALE as f64).round();
+                ((i64::MIN as f64..-(i64::MIN as f64)).contains(&scaled))
+                    .then(|| json!(scaled as i64))
+            }
+            Self::F32 | Self::F64 => Some(self.float(value.as_f64()?)),
+            _ => self.fits(value).then(|| value.clone()),
+        }
+    }
+    pub fn to_dump(self, value: &Value) -> Value {
+        match self {
+            Self::Fix => json!(value.as_i64().unwrap() as f64 / SCALE as f64),
+            Self::F32 | Self::F64 => {
+                let value = self.read_float(value);
+                json!(if value.is_finite() { value } else { 0.0 })
+            }
+            _ => value.clone(),
+        }
+    }
+    pub(crate) fn float(self, value: f64) -> Value {
+        if self == Self::F32 {
+            json!((value as f32).to_bits())
+        } else {
+            json!(value.to_bits())
+        }
+    }
+    pub(crate) fn read_float(self, value: &Value) -> f64 {
+        let bits = value.as_u64().unwrap();
+        if self == Self::F32 {
+            f32::from_bits(bits as u32) as f64
+        } else {
+            f64::from_bits(bits)
+        }
+    }
+    pub(crate) fn order(self, left: &Value, right: &Value) -> std::cmp::Ordering {
+        match self {
+            Self::F32 | Self::F64 => self.read_float(left).total_cmp(&self.read_float(right)),
+            _ => integer(left).unwrap().cmp(&integer(right).unwrap()),
+        }
+    }
+    pub(crate) fn format(self, value: &Value, digits: usize) -> String {
+        match self {
+            Self::Integer { .. } => integer(value).unwrap().to_string(),
+            Self::Fix => format!(
+                "{:.*}",
+                digits,
+                value.as_i64().unwrap() as f64 / SCALE as f64
+            ),
+            Self::F32 | Self::F64 => format!("{:.*}", digits, self.read_float(value)),
+        }
+    }
+    pub(crate) fn sin_turns(turns: i64) -> i64 {
+        let fraction = (turns as u64) & 0xffff_ffff;
+        let quadrant = fraction >> 30;
+        let within = i128::from(fraction & 0x3fff_ffff);
+        let within = if quadrant % 2 == 1 {
+            (1 << 30) - within
+        } else {
+            within
+        };
+        let angle = (within * 6_746_518_852) >> 30;
+        let square = (angle * angle) >> 32;
+        let (mut term, mut sum) = (angle, angle);
+        for divisor in [6, 20, 42, 72, 110] {
+            term = -((term * square) >> 32) / divisor;
+            sum += term;
+        }
+        (if quadrant >= 2 { -sum } else { sum }) as i64
+    }
+    pub fn convert(self, value: &Value, target: Self) -> Outcome<Value> {
+        let whole = || match self {
+            Self::Integer { .. } => integer(value).unwrap(),
+            Self::Fix => i128::from(value.as_i64().unwrap()) / SCALE,
+            _ => self.read_float(value).trunc() as i128,
+        };
+        match target {
+            Self::Integer {
+                bits,
+                signed,
+                overflow,
+            } => {
+                let whole = whole();
+                fit(Some(whole), whole, bits, signed, overflow)
+            }
+            Self::Fix => Ok(match self {
+                Self::Integer { .. } => {
+                    json!(i64::try_from(whole() * SCALE).map_err(|_| Fault::Overflow)?)
+                }
+                Self::Fix => value.clone(),
+                _ => json!((self.read_float(value) * SCALE as f64).round() as i64),
+            }),
+            Self::F32 | Self::F64 => Ok(match self {
+                Self::Integer { .. } if target == Self::F32 => json!((whole() as f32).to_bits()),
+                Self::Integer { .. } => target.float(whole() as f64),
+                Self::Fix => target.float(value.as_i64().unwrap() as f64 / SCALE as f64),
+                _ => target.float(self.read_float(value)),
+            }),
+        }
+    }
+    pub fn abs(self, value: &Value) -> Outcome<Value> {
+        match self {
+            Self::Integer {
+                bits,
+                signed,
+                overflow,
+            } => {
+                let abs = integer(value).unwrap().abs();
+                fit(Some(abs), abs, bits, signed, overflow)
+            }
+            Self::Fix => Ok(json!(
+                value
+                    .as_i64()
+                    .unwrap()
+                    .checked_abs()
+                    .ok_or(Fault::Overflow)?
+            )),
+            _ => Ok(self.float(self.read_float(value).abs())),
+        }
+    }
+    pub fn binary(self, op: NumericOp, left: &Value, right: &Value) -> Outcome<Value> {
+        use NumericOp::*;
+        if op.comparison() {
+            fn compare<T: PartialOrd>(op: NumericOp, left: T, right: T) -> Value {
+                json!(match op {
+                    Eq => left == right,
+                    Ne => left != right,
+                    Lt => left < right,
+                    Le => left <= right,
+                    Gt => left > right,
+                    Ge => left >= right,
+                    _ => unreachable!(),
+                })
+            }
+            return Ok(match self {
+                Self::F32 | Self::F64 => compare(op, self.read_float(left), self.read_float(right)),
+                _ => compare(op, integer(left).unwrap(), integer(right).unwrap()),
+            });
+        }
+        if matches!(self, Self::F32 | Self::F64) {
+            let (left, right) = (self.read_float(left), self.read_float(right));
+            return Ok(self.float(match op {
+                Add => left + right,
+                Sub => left - right,
+                Mul => left * right,
+                Div => left / right,
+                Rem => left % right,
+                _ => unreachable!(),
+            }));
+        }
+        let (left, right) = (integer(left).unwrap(), integer(right).unwrap());
+        if matches!(op, Div | Rem) && right == 0 {
+            return Err(Fault::DivideZero);
+        }
+        if let Self::Integer {
+            bits,
+            signed,
+            overflow,
+        } = self
+        {
+            let (exact, wrapped) = match op {
+                Add => (left.checked_add(right), left.wrapping_add(right)),
+                Sub => (left.checked_sub(right), left.wrapping_sub(right)),
+                Mul => (left.checked_mul(right), left.wrapping_mul(right)),
+                Div => (left.checked_div(right), left.wrapping_div(right)),
+                Rem => (left.checked_rem(right), left.wrapping_rem(right)),
+                Shl => (
+                    u32::try_from(right)
+                        .ok()
+                        .and_then(|count| left.checked_shl(count).filter(|v| v >> count == left)),
+                    left.wrapping_shl(right as u32),
+                ),
+                Shr => {
+                    let value = left >> right.clamp(0, 127);
+                    (Some(value), value)
+                }
+                _ => unreachable!(),
+            };
+            fit(exact, wrapped, bits, signed, overflow)
+        } else {
+            let exact = match op {
+                Add => left + right,
+                Sub => left - right,
+                Mul => (left * right) >> 32,
+                Div => (left << 32) / right,
+                Rem => left % right,
+                _ => unreachable!(),
+            };
+            Ok(json!(i64::try_from(exact).map_err(|_| Fault::Overflow)?))
+        }
+    }
+}
+
+fn integer(value: &Value) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}
+fn bounds(bits: u8, signed: bool) -> (i128, i128) {
+    if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    }
+}
+fn fit(
+    exact: Option<i128>,
+    wrapped: i128,
+    bits: u8,
+    signed: bool,
+    overflow: Overflow,
+) -> Outcome<Value> {
+    let (min, max) = bounds(bits, signed);
+    let result = match (exact, overflow) {
+        (Some(exact), _) if (min..=max).contains(&exact) => exact,
+        (_, Overflow::Check) => return Err(Fault::Overflow),
+        (exact, Overflow::Saturate) => exact.map_or(max, |value| value.clamp(min, max)),
+        (_, Overflow::Wrap) => {
+            let low = wrapped & ((1i128 << bits) - 1);
+            if signed && low > max {
+                low - (1i128 << bits)
+            } else {
+                low
+            }
+        }
+    };
+    Ok(if signed {
+        json!(result as i64)
+    } else {
+        json!(result as u64)
+    })
+}

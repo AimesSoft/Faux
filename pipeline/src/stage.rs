@@ -4,7 +4,27 @@ use faux_exec::abi::{Change, Fact, Names};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-pub type Tables = Names<Names<Value>>;
+pub type Tables = Names<Rows>;
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Rows(Vec<(String, Value)>);
+impl Rows {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter().map(|(name, value)| (name, value))
+    }
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value)
+    }
+    fn insert(&mut self, name: String, value: Value) -> Option<Value> {
+        if let Some((_, previous)) = self.0.iter_mut().find(|(key, _)| *key == name) {
+            return Some(std::mem::replace(previous, value));
+        }
+        self.0.push((name, value));
+        None
+    }
+}
 pub fn graph(linked: &Linked, kind: Kind) -> Vec<(String, Vec<String>)> {
     linked
         .order
@@ -33,6 +53,40 @@ pub fn node<'a>(nodes: &'a [Node], id: &str) -> Check<&'a Node> {
         .find(|n| n.key == id)
         .ok_or_else(|| format!("节点不存在：{id}"))
 }
+#[derive(Clone)]
+enum Slot {
+    Data(usize),
+    Cursor(Vec<(String, Value)>),
+}
+#[derive(Default)]
+struct Locals {
+    slots: Names<Slot>,
+    values: Vec<Value>,
+    continuing: bool,
+}
+impl Locals {
+    fn data(&mut self, value: Value) -> Slot {
+        let index = self.values.len();
+        self.values.push(value);
+        Slot::Data(index)
+    }
+    fn position(&self, nodes: &[Node], id: &str) -> Check<(usize, Vec<String>)> {
+        let node = node(nodes, id)?;
+        match &node.op {
+            Op::LocalPos { slot } => match self.slots.get(slot) {
+                Some(Slot::Data(index)) => Ok((*index, vec![])),
+                _ => Err("阶段局部位置不存在".into()),
+            },
+            Op::Field { name } => {
+                let (index, mut path) =
+                    self.position(nodes, &node.edges.first().ok_or("阶段字段缺位置")?.child)?;
+                path.push(name.clone());
+                Ok((index, path))
+            }
+            _ => Err("未支持阶段位置投影".into()),
+        }
+    }
+}
 fn evaluate(
     linked: &Linked,
     decl: &Decl,
@@ -41,26 +95,179 @@ fn evaluate(
     tables: &Tables,
     rows: &mut Tables,
     path: &mut BTreeSet<String>,
+    locals: &mut Locals,
 ) -> Check<Value> {
     if !path.insert(id.into()) {
         return Err("阶段节点树有环".into());
     }
+    let result = evaluate_node(linked, decl, body, id, tables, rows, path, locals);
+    path.remove(id);
+    result
+}
+fn evaluate_node(
+    linked: &Linked,
+    decl: &Decl,
+    body: &Body,
+    id: &str,
+    tables: &Tables,
+    rows: &mut Tables,
+    path: &mut BTreeSet<String>,
+    locals: &mut Locals,
+) -> Check<Value> {
     let n = node(&body.nodes, id)?;
+    let child = |index: usize| {
+        n.edges
+            .get(index)
+            .map(|edge| edge.child.as_str())
+            .ok_or("阶段节点缺子项")
+    };
+    let mut eval =
+        |id, locals: &mut Locals| evaluate(linked, decl, body, id, tables, rows, path, locals);
+    match &n.op {
+        Op::Bind { slot } | Op::Alias { slot } => {
+            let init = node(&body.nodes, child(0)?)?;
+            let val = if let Op::OpenCursor {
+                source: CursorSource::Registry { id },
+            } = &init.op
+            {
+                Slot::Cursor(
+                    tables
+                        .get(&key(id))
+                        .into_iter()
+                        .flat_map(|rows| rows.iter().map(|(id, value)| (id.clone(), value.clone())))
+                        .collect(),
+                )
+            } else if matches!(n.op, Op::Alias { .. }) {
+                let (index, fields) = locals.position(&body.nodes, &init.key)?;
+                if !fields.is_empty() {
+                    return Err("未支持阶段字段别名".into());
+                }
+                Slot::Data(index)
+            } else {
+                let value = eval(&init.key, locals)?;
+                locals.data(value)
+            };
+            let prior = locals.slots.insert(slot.key.clone(), val);
+            let result = eval(child(1)?, locals);
+            locals.slots.remove(&slot.key);
+            if let Some(prior) = prior {
+                locals.slots.insert(slot.key.clone(), prior);
+            }
+            return result;
+        }
+        Op::Loop => {
+            let advance = node(&body.nodes, child(0)?)?;
+            let Op::AdvanceRow { pattern, .. } = &advance.op else {
+                return Err("未支持阶段非注册表循环".into());
+            };
+            let [source, each, end] = advance.edges.as_slice() else {
+                return Err("阶段取行子项不符".into());
+            };
+            if !matches!(node(&body.nodes, &end.child)?.op, Op::Brk { depth: 0 }) {
+                return Err("未支持阶段取行结束分支".into());
+            }
+            let Op::Local { slot } = &node(&body.nodes, &source.child)?.op else {
+                return Err("阶段游标不是局部槽".into());
+            };
+            let Some(Slot::Cursor(entries)) = locals.slots.get(slot).cloned() else {
+                return Err("阶段游标不存在".into());
+            };
+            fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Check<()> {
+                match pattern {
+                    Pattern::Any => (),
+                    Pattern::Bind { slot } => {
+                        let value = locals.data(value);
+                        locals.slots.insert(slot.clone(), value);
+                    }
+                    Pattern::Tuple { items } => {
+                        let values = value
+                            .as_array()
+                            .filter(|values| values.len() == items.len())
+                            .ok_or("阶段行模式宽度不符")?;
+                        for (pattern, value) in items.iter().zip(values) {
+                            bind(pattern, value.clone(), locals)?;
+                        }
+                    }
+                    _ => return Err("未支持阶段可失败的行模式".into()),
+                }
+                Ok(())
+            }
+            for (entry, value) in entries {
+                let saved = locals.slots.clone();
+                let size = locals.values.len();
+                bind(pattern, json!([entry, value]), locals)?;
+                eval(&each.child, locals)?;
+                locals.slots = saved;
+                locals.values.truncate(size);
+                locals.continuing = false;
+            }
+            return Ok(Value::Null);
+        }
+        Op::Branch => {
+            let test = eval(child(0)?, locals)?
+                .as_bool()
+                .ok_or("阶段条件不是布尔值")?;
+            return eval(child(if test { 1 } else { 2 })?, locals);
+        }
+        Op::Cont { depth: 0 } => {
+            locals.continuing = true;
+            return Ok(Value::Null);
+        }
+        Op::Store => {
+            let (index, fields) = locals.position(&body.nodes, child(0)?)?;
+            let value = eval(child(1)?, locals)?;
+            let mut target = &mut locals.values[index];
+            for key in fields {
+                target = target.get_mut(key).ok_or("阶段字段不存在")?;
+            }
+            *target = value;
+            return Ok(Value::Null);
+        }
+        Op::Load => {
+            let (index, fields) = locals.position(&body.nodes, child(0)?)?;
+            let mut value = &locals.values[index];
+            for key in fields {
+                value = value.get(key).ok_or("阶段字段不存在")?;
+            }
+            return Ok(value.clone());
+        }
+        Op::Local { slot } => {
+            let Some(Slot::Data(index)) = locals.slots.get(slot) else {
+                return Err("阶段值槽不存在".into());
+            };
+            return Ok(locals.values[*index].clone());
+        }
+        _ => (),
+    }
     let mut values = vec![];
     for edge in &n.edges {
-        values.push(evaluate(
-            linked,
-            decl,
-            body,
-            &edge.child,
-            tables,
-            rows,
-            path,
-        )?)
+        values.push(eval(&edge.child, locals)?);
+        if locals.continuing {
+            return Ok(Value::Null);
+        }
     }
-    path.remove(id);
     match (&n.op, values.as_slice()) {
         (Op::Lit { v }, []) => Ok(v.clone()),
+        (Op::EntryId { key, .. }, []) => Ok(json!(key)),
+        (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
+        (Op::Binary { name }, [Value::String(left), Value::String(right)]) if name == "add" => {
+            Ok(json!(format!("{left}{right}")))
+        }
+        (Op::Binary { name }, [left, right]) if name == "eq" => Ok(json!(left == right)),
+        (Op::Binary { name }, [left, right]) if matches!(name.as_str(), "add" | "mul" | "le") => {
+            let int = |value: &Value| {
+                value
+                    .as_i64()
+                    .and_then(|val| i32::try_from(val).ok())
+                    .ok_or("阶段加法需要 i32")
+            };
+            let (left, right) = (int(left)?, int(right)?);
+            Ok(match name.as_str() {
+                "add" => json!(left.checked_add(right).ok_or("阶段加法溢出")?),
+                "mul" => json!(left.checked_mul(right).ok_or("阶段乘法溢出")?),
+                _ => json!(left <= right),
+            })
+        }
         (Op::Constant { id }, []) => Ok(linked
             .decls
             .get(&key(id))
@@ -84,18 +291,26 @@ fn evaluate(
             }
             Ok(Value::Object(object))
         }
+        (Op::Construct { form, names }, args) if form == "variant" && names.len() == 1 => {
+            Ok(json!({"tag": names[0], "args":args}))
+        }
+        (Op::Construct { form, .. }, args) if matches!(form.as_str(), "tuple" | "array") => {
+            Ok(json!(args))
+        }
+        (Op::Construct { form, .. }, []) if form == "none" => Ok(Value::Null),
+        (Op::Lift, [value]) => Ok(json!({"some":value})),
         (Op::RegistryGet { id }, [Value::String(k)]) => tables
             .get(&key(id))
             .and_then(|t| t.get(k))
             .cloned()
             .ok_or_else(|| format!("阶段不可见条目：{k}")),
-        (
-            Op::Register {
-                registry,
-                key: entry,
-            },
-            [v],
-        ) => {
+        (Op::Register { registry, .. }, [_])
+        | (Op::RegisterValue { registry }, [Value::String(_), _]) => {
+            let (entry, value, result) = match (&n.op, values.as_slice()) {
+                (Op::Register { key, .. }, [value]) => (key, value, Value::Null),
+                (_, [Value::String(entry), value]) => (entry, value, json!(entry)),
+                _ => unreachable!(),
+            };
             let reg = key(registry);
             if linked
                 .decls
@@ -104,16 +319,16 @@ fn evaluate(
             {
                 return Err("登记目标不是注册表".into());
             }
-            if tables.get(&reg).is_some_and(|t| t.contains_key(entry))
+            if tables.get(&reg).is_some_and(|t| t.get(entry).is_some())
                 || rows
                     .entry(reg)
                     .or_default()
-                    .insert(entry.clone(), v.clone())
+                    .insert(entry.clone(), value.clone())
                     .is_some()
             {
                 return Err(format!("重复登记：{entry}"));
             }
-            Ok(Value::Null)
+            Ok(result)
         }
         (Op::Block, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
         _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
@@ -124,7 +339,7 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
     let mut frozen = Tables::new();
     for d in linked.decls.values() {
         if d.kind == Kind::Registry {
-            frozen.insert(key(&d.id), Names::new());
+            frozen.insert(key(&d.id), Rows::default());
         }
         if matches!(d.kind, Kind::Entry | Kind::Generator)
             && !stages
@@ -158,10 +373,10 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
             {
                 let _: &String = source;
                 for (reg, items) in rows as &Tables {
-                    visible
-                        .entry(reg.clone())
-                        .or_default()
-                        .extend(items.clone());
+                    let target = visible.entry(reg.clone()).or_default();
+                    for (name, value) in items.iter() {
+                        target.insert(name.clone(), value.clone());
+                    }
                 }
             }
             let d = &linked.decls[&id];
@@ -194,6 +409,7 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
                     &visible,
                     &mut rows,
                     &mut BTreeSet::new(),
+                    &mut Locals::default(),
                 )?;
             }
             batch.push((id, rows));
@@ -201,7 +417,7 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
         let mut next = frozen.clone();
         for (_, rows) in &batch {
             for (reg, items) in rows {
-                for (k, v) in items {
+                for (k, v) in items.iter() {
                     if next
                         .get_mut(reg)
                         .ok_or("未知注册表")?

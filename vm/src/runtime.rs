@@ -1,360 +1,456 @@
-use faux_exec::{abi::*, ir::Config, model::*};
+use crate::code::{Code, Ins};
+use faux_exec::{
+    abi::{Layout, Names},
+    ir::Config,
+    model::{Fault, Outcome},
+};
+use faux_runtime as rt;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-#[derive(Clone, Debug, PartialEq)]
-enum Body {
-    Scalar(Value),
-    Record(Names<Cell>),
-    Sum(Id, Box<Cell>),
-    Array(Vec<Cell>),
-    Map(BTreeMap<i32, Cell>),
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+pub(crate) fn payload(value: &Value) -> u64 {
+    match value {
+        Value::Array(items) => items.iter().map(payload).sum(),
+        Value::Object(items) => items.values().map(payload).sum(),
+        Value::Null => 0,
+        _ => 8,
+    }
 }
-#[derive(Clone, Debug, PartialEq)]
-struct Cell {
-    stamp: u64,
-    body: Body,
+fn fault(error: rt::Fault) -> Fault {
+    match error {
+        rt::Fault::InvalidLocation => Fault::InvalidLocation,
+        rt::Fault::AlreadyInstalled => Fault::AlreadyInstalled,
+        rt::Fault::ResumeMismatch => unreachable!(),
+    }
 }
-impl Cell {
-    fn make(value: &Value, ty: &str, layouts: &Names<Layout>, clock: &mut u64) -> Self {
-        *clock = clock.checked_add(1).expect("存在序号空间用尽");
-        let stamp = *clock;
-        let body = match &layouts[ty] {
-            Layout::I32 | Layout::Bool => Body::Scalar(value.clone()),
-            Layout::Record(fields) => Body::Record(
-                fields
+struct Symbols(Names<u32>);
+impl Symbols {
+    fn id(&self, key: &str) -> u32 {
+        self.0[key]
+    }
+    fn shape(&self, cfg: &Config, ty: &str) -> rt::Layout {
+        use rt::Layout as R;
+        match &cfg.layouts[ty] {
+            Layout::I32 => R::Scalar(rt::Scalar::I32),
+            Layout::Bool => R::Scalar(rt::Scalar::Bool),
+            Layout::Array(item) => R::Array(Box::new(self.shape(cfg, item))),
+            Layout::Map(item) => R::Map(Box::new(self.shape(cfg, item))),
+            Layout::Record(fields) | Layout::Sum(fields) => {
+                let parts = fields
                     .iter()
-                    .map(|(key, ty)| (key.clone(), Self::make(&value[key], ty, layouts, clock)))
-                    .collect(),
-            ),
-            Layout::Array(ty) => Body::Array(
+                    .map(|(key, item)| (self.id(key), self.shape(cfg, item)))
+                    .collect();
+                if matches!(cfg.layouts[ty], Layout::Record(_)) {
+                    R::Record(parts)
+                } else {
+                    R::Sum(parts)
+                }
+            }
+        }
+    }
+    fn pack(&self, value: &Value, cfg: &Config, ty: &str) -> rt::Value {
+        use rt::Value as R;
+        match &cfg.layouts[ty] {
+            Layout::I32 => R::Word(value.as_i64().unwrap() as u64),
+            Layout::Bool => R::Word(value.as_bool().unwrap() as u64),
+            Layout::Array(item) => R::Array(
                 value
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|value| Self::make(value, ty, layouts, clock))
+                    .map(|value| self.pack(value, cfg, item))
                     .collect(),
             ),
-            Layout::Map(ty) => Body::Map(
+            Layout::Map(item) => R::Map(
                 value
                     .as_object()
                     .unwrap()
                     .iter()
                     .map(|(key, value)| {
-                        (key.parse().unwrap(), Self::make(value, ty, layouts, clock))
+                        (
+                            rt::Key::Int(key.parse().unwrap()),
+                            self.pack(value, cfg, item),
+                        )
                     })
                     .collect(),
             ),
-            Layout::Sum(tags) => {
-                let (tag, data) = value.as_object().unwrap().iter().next().unwrap();
-                Body::Sum(
-                    tag.clone(),
-                    Box::new(Self::make(data, &tags[tag], layouts, clock)),
-                )
-            }
-        };
-        Self { stamp, body }
-    }
-    fn value(&self) -> Value {
-        match &self.body {
-            Body::Scalar(value) => value.clone(),
-            Body::Record(fields) => Value::Object(
+            Layout::Record(fields) => R::Record(
                 fields
                     .iter()
-                    .map(|(key, cell)| (key.clone(), cell.value()))
+                    .map(|(key, item)| (self.id(key), self.pack(&value[key], cfg, item)))
                     .collect(),
             ),
-            Body::Sum(tag, cell) => json!({tag:cell.value()}),
-            Body::Array(items) => Value::Array(items.iter().map(Self::value).collect()),
-            Body::Map(items) => Value::Object(
-                items
+            Layout::Sum(fields) => {
+                let (key, value) = value.as_object().unwrap().iter().next().unwrap();
+                R::Case(self.id(key), Box::new(self.pack(value, cfg, &fields[key])))
+            }
+        }
+    }
+    fn unpack(&self, value: &rt::Value, cfg: &Config, ty: &str) -> Value {
+        use rt::Value as R;
+        match (&cfg.layouts[ty], value) {
+            (Layout::I32, R::Word(num)) => json!(*num as i32),
+            (Layout::Bool, R::Word(num)) => json!(*num != 0),
+            (Layout::Array(item), R::Array(values)) => Value::Array(
+                values
                     .iter()
-                    .map(|(key, cell)| (key.to_string(), cell.value()))
+                    .map(|val| self.unpack(val, cfg, item))
                     .collect(),
             ),
-        }
-    }
-    fn assign(&mut self, new: Cell) {
-        match (&mut self.body, new.body) {
-            (Body::Record(fields), Body::Record(rhs)) => {
-                for (key, value) in rhs {
-                    fields.get_mut(&key).unwrap().assign(value)
-                }
+            (Layout::Map(item), R::Map(values)) => Value::Object(
+                values
+                    .iter()
+                    .map(|(key, val)| {
+                        let rt::Key::Int(num) = key else {
+                            unreachable!()
+                        };
+                        (num.to_string(), self.unpack(val, cfg, item))
+                    })
+                    .collect(),
+            ),
+            (Layout::Record(fields), R::Record(values)) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, item)| {
+                        (key.clone(), self.unpack(&values[&self.id(key)], cfg, item))
+                    })
+                    .collect(),
+            ),
+            (Layout::Sum(fields), R::Case(tag, val)) => {
+                let (key, item) = fields.iter().find(|(key, _)| self.id(key) == *tag).unwrap();
+                json!({key:self.unpack(val,cfg,item)})
             }
-            (Body::Sum(tag, cell), Body::Sum(other, value)) if *tag == other => cell.assign(*value),
-            (body, new) => *body = new,
-        }
-    }
-    fn child(&mut self, step: &Projection) -> Option<&mut Cell> {
-        match (&mut self.body, step) {
-            (Body::Record(fields), Projection::Field(key)) => fields.get_mut(key),
-            (Body::Sum(tag, cell), Projection::Case(key)) if tag == key => Some(cell),
-            (Body::Array(items), Projection::Index(index)) => {
-                items.get_mut(usize::try_from(*index).ok()?)
-            }
-            (Body::Map(items), Projection::Key(key)) => items.get_mut(key),
-            _ => None,
+            _ => unreachable!(),
         }
     }
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone)]
+pub(crate) enum Rows {
+    Native(rt::Cursor, u32),
+    Ordered(Rc<[rt::Root]>, usize),
+}
+type LocalOwners = Rc<Vec<(u64, u64)>>;
 pub struct World {
-    roots: BTreeMap<Root, Cell>,
-    clock: u64,
-    undo: BTreeMap<Root, Option<Cell>>,
-    checkpoint: Option<u64>,
-    pub(crate) witnesses: u64,
-    candidates: BTreeMap<String, std::rc::Rc<[Root]>>,
+    data: rt::Fast,
+    symbols: Symbols,
+    fixed: BTreeMap<u64, u64>,
+    names: BTreeMap<u64, u64>,
+    ordered: bool,
+    locals: LocalOwners,
+    serial: u64,
+    checkpoint: Option<(u64, LocalOwners)>,
+    inserted: Vec<u64>,
     pub(crate) copied: u64,
-}
-pub(crate) fn payload(value: &Value) -> u64 {
-    match value {
-        Value::Array(items) => items.iter().map(payload).sum(),
-        Value::Object(fields) => fields.values().map(payload).sum(),
-        Value::Null => 0,
-        _ => 8,
-    }
-}
-impl Cell {
-    fn payload(&self) -> u64 {
-        match &self.body {
-            Body::Scalar(value) => payload(value),
-            Body::Record(items) => items.values().map(Cell::payload).sum(),
-            Body::Map(items) => items.values().map(Cell::payload).sum(),
-            Body::Array(items) => items.iter().map(Cell::payload).sum(),
-            Body::Sum(_, cell) => cell.payload(),
-        }
-    }
+    pub(crate) witnesses: u64,
 }
 impl World {
-    pub(crate) fn begin(&mut self) {
-        self.checkpoint = Some(self.clock);
+    pub(crate) fn column_order(&self) -> bool {
+        !self.ordered
     }
-    pub(crate) fn commit(&mut self) {
-        self.checkpoint = None;
-        self.undo.clear();
+    pub(crate) fn visit_pair(
+        &mut self,
+        component: &str,
+        left: &str,
+        right: &str,
+        mut update: impl FnMut(u64, u64) -> u64,
+    ) {
+        let id = self.id(component);
+        let kind = rt::Kind::Component(id);
+        let (_, left, _) = self.data.field_access(kind, self.id(left));
+        let (_, right, _) = self.data.field_access(kind, self.id(right));
+        self.data.update_column_word(
+            &rt::Query {
+                required: vec![id],
+                ..Default::default()
+            },
+            0,
+            None,
+            left,
+            |_, record| update(record.word(left), record.word(right)),
+        )
     }
-    pub(crate) fn rollback(&mut self) {
-        self.candidates.clear();
-        self.clock = self.checkpoint.take().unwrap();
-        for (key, old) in std::mem::take(&mut self.undo) {
-            if let Some(cell) = old {
-                self.roots.insert(key, cell);
-            } else {
-                self.roots.remove(&key);
+    pub(crate) fn map_snapshot(&self, place: &rt::Place) -> Outcome<rt::Packed> {
+        self.data.snapshot(place).map_err(fault)
+    }
+    pub(crate) fn put_word(&mut self, place: &rt::Place, key: i32, value: u64) -> Outcome<()> {
+        self.copied += 8;
+        self.edit(place, rt::Edit::Put(key.into(), rt::Value::Word(value)))
+    }
+    pub(crate) fn new(code: &Code) -> Self {
+        let cfg = &code.cfg;
+        let mut keys: BTreeSet<_> = cfg
+            .layouts
+            .keys()
+            .chain(cfg.components.keys())
+            .chain(cfg.resources.keys())
+            .cloned()
+            .collect();
+        for layout in cfg.layouts.values() {
+            if let Layout::Record(fields) | Layout::Sum(fields) = layout {
+                keys.extend(fields.keys().cloned())
             }
         }
-    }
-    fn touch(&mut self, root: &Root) {
-        if self.checkpoint.is_some() && !self.undo.contains_key(root) {
-            self.copied += self.roots.get(root).map_or(0, Cell::payload);
-            self.undo
-                .insert(root.clone(), self.roots.get(root).cloned());
+        let symbols = Symbols(keys.into_iter().zip(0..).collect());
+        let mut data = rt::Fast::default();
+        for (kind, ty) in cfg
+            .layouts
+            .keys()
+            .map(|key| (rt::Kind::Local(symbols.id(key)), key))
+            .chain(
+                cfg.components
+                    .iter()
+                    .map(|(key, ty)| (rt::Kind::Component(symbols.id(key)), ty)),
+            )
+            .chain(
+                cfg.resources
+                    .iter()
+                    .map(|(key, (ty, _))| (rt::Kind::Resource(symbols.id(key)), ty)),
+            )
+        {
+            data.declare(
+                kind,
+                &rt::Declaration {
+                    base: symbols.shape(cfg, ty),
+                    extensions: vec![],
+                },
+            )
+        }
+        let mut ids: BTreeSet<_> = cfg.installed.iter().map(|(born, ..)| *born).collect();
+        for func in &code.funcs {
+            for op in &func.ops {
+                if let Ins::Install(born, ..) | Ins::Component(_, born, _) | Ins::Detach(born, _) =
+                    op
+                {
+                    ids.insert(*born);
+                }
+            }
+        }
+        let ordered = ids.last().is_some_and(|max| {
+            *max > cfg
+                .installed
+                .iter()
+                .map(|(born, ..)| *born)
+                .max()
+                .unwrap_or(1)
+                .max(1)
+        });
+        let fixed: BTreeMap<_, _> = ids.into_iter().map(|born| (born, data.spawn())).collect();
+        let names = fixed.iter().map(|(born, id)| (*id, *born)).collect();
+        for (key, (ty, value)) in &cfg.resources {
+            data.resource(symbols.id(key), &symbols.pack(value, cfg, ty));
+        }
+        for (born, key, value) in &cfg.installed {
+            data.install(
+                fixed[born],
+                symbols.id(key),
+                &symbols.pack(value, cfg, &cfg.components[key]),
+            )
+            .unwrap();
+        }
+        Self {
+            data,
+            symbols,
+            fixed,
+            names,
+            ordered,
+            locals: Rc::default(),
+            serial: 0,
+            checkpoint: None,
+            inserted: vec![],
+            copied: 0,
+            witnesses: 0,
         }
     }
-    pub fn new(config: &Config) -> Self {
-        let mut world = Self::default();
-        for (key, (ty, value)) in &config.resources {
-            world.create(Root::Resource(key.clone()), ty, value, config);
-        }
-        for (born, key, value) in &config.installed {
-            world.install(*born, key, value, config).unwrap();
-        }
-        world
+    pub fn id(&self, key: &str) -> u32 {
+        self.symbols.id(key)
     }
-    fn create(&mut self, root: Root, ty: &str, value: &Value, config: &Config) -> Place {
-        if self.checkpoint.is_some() {
-            self.copied += payload(value);
-        }
-        self.touch(&root);
-        let cell = Cell::make(value, ty, &config.layouts, &mut self.clock);
-        self.roots.insert(root.clone(), cell);
-        Place { root, path: vec![] }
+    pub fn begin(&mut self) {
+        self.data.begin();
+        self.checkpoint = Some((self.serial, self.locals.clone()))
     }
-    pub fn local(&mut self, activation: u64, ty: &str, value: &Value, config: &Config) -> Place {
-        self.create(Root::Local(activation, self.clock), ty, value, config)
+    pub fn commit(&mut self) {
+        self.data.finish(false);
+        self.checkpoint.take();
+        self.inserted.clear()
+    }
+    pub fn rollback(&mut self) {
+        self.data.finish(true);
+        (self.serial, self.locals) = self.checkpoint.take().unwrap();
+        for id in self.inserted.drain(..) {
+            self.names.remove(&id);
+        }
+    }
+    pub fn local(&mut self, activation: u64, ty: &str, value: &Value, cfg: &Config) -> rt::Place {
+        self.serial += 1;
+        Rc::make_mut(&mut self.locals).push((activation, self.serial));
+        self.copied += payload(value);
+        self.data
+            .local(self.serial, self.id(ty), &self.symbols.pack(value, cfg, ty))
     }
     pub fn leave(&mut self, activation: u64) {
-        let removed: Vec<_> = self
-            .roots
-            .keys()
-            .filter(|root| {
-                matches!(root,Root::Local(id,_) if *id==activation)
-                    && !self.undo.contains_key(*root)
+        if self.locals.iter().any(|(owner, _)| *owner == activation) {
+            Rc::make_mut(&mut self.locals).retain(|(owner, id)| {
+                if *owner == activation {
+                    self.data.leave(*id);
+                    false
+                } else {
+                    true
+                }
             })
-            .cloned()
-            .collect();
-        for root in removed {
-            self.touch(&root);
         }
-        self.roots
-            .retain(|root, _| !matches!(root,Root::Local(id,_) if *id==activation))
     }
-    pub fn candidates(&mut self, key: &str) -> std::rc::Rc<[Root]> {
-        if let Some(rows) = self.candidates.get(key) {
-            return rows.clone();
-        }
-        let rows: std::rc::Rc<[Root]> = self
-            .roots
-            .keys()
-            .filter(|root| matches!(root,Root::Component(_,kind,_) if kind==key))
-            .cloned()
-            .collect();
-        self.candidates.insert(key.to_owned(), rows.clone());
-        rows
+    pub fn component(&self, born: u64, key: &str) -> Outcome<rt::Root> {
+        self.data
+            .component(self.fixed[&born], self.id(key))
+            .map_err(fault)
     }
-    pub fn component(&self, born: u64, key: &str) -> Outcome<Root> {
-        self.roots
-            .keys()
-            .find(|root| matches!(root,Root::Component(id,kind,_) if *id==born&&kind==key))
-            .cloned()
-            .ok_or(Fault::InvalidLocation)
-    }
-    pub fn installed(&mut self, root: &Root) -> bool {
-        self.witnesses += 1;
-        self.roots.contains_key(root)
-    }
-    pub fn install(&mut self, born: u64, key: &str, value: &Value, config: &Config) -> Outcome<()> {
-        if self.component(born, key).is_ok() {
-            return Err(Fault::AlreadyInstalled);
-        }
-        self.candidates.remove(key);
-        self.create(
-            Root::Component(born, key.into(), self.clock),
-            &config.components[key],
-            value,
-            config,
-        );
+    pub fn install(&mut self, born: u64, key: &str, value: &Value, cfg: &Config) -> Outcome<()> {
+        let id = if let Some(id) = self.fixed.get(&born) {
+            *id
+        } else {
+            let id = self.data.spawn();
+            if self.ordered {
+                self.names.insert(id, born);
+                self.inserted.push(id)
+            }
+            id
+        };
+        self.data
+            .install(
+                id,
+                self.id(key),
+                &self.symbols.pack(value, cfg, &cfg.components[key]),
+            )
+            .map_err(fault)?;
+        self.copied += payload(value);
         Ok(())
     }
     pub fn detach(&mut self, born: u64, key: &str) -> Outcome<()> {
-        let root = self.component(born, key)?;
-        self.candidates.remove(key);
-        self.touch(&root);
-        self.roots.remove(&root);
-        Ok(())
+        self.data
+            .detach(self.fixed[&born], self.id(key))
+            .map_err(fault)
     }
-    fn resolve(&mut self, place: &Place) -> Outcome<&mut Cell> {
-        self.witnesses += matches!(place.root, Root::Component(..)) as u64;
-        let mut cell = self
-            .roots
-            .get_mut(&place.root)
-            .ok_or(Fault::InvalidLocation)?;
-        for (step, stamp) in &place.path {
-            self.witnesses += 1;
-            cell = cell
-                .child(step)
-                .filter(|cell| cell.stamp == *stamp)
-                .ok_or(Fault::InvalidLocation)?;
+    pub fn destroy_row(&mut self, place: &rt::Place) -> Outcome<()> {
+        let rt::Root::Component(born, id, _) = place.root else {
+            return Err(Fault::InvalidLocation);
+        };
+        if !place.path.is_empty() || !self.installed(place.root) {
+            return Err(Fault::InvalidLocation);
         }
-        Ok(cell)
+        if self.names.contains_key(&born) {
+            self.data.detach(born, id)
+        } else {
+            self.data.destroy(born)
+        }
+        .map_err(fault)
     }
-    pub fn project(&mut self, mut parent: Place, step: Projection) -> Outcome<Place> {
-        let stamp = self
-            .resolve(&parent)?
-            .child(&step)
-            .ok_or(Fault::InvalidLocation)?
-            .stamp;
-        parent.path.push((step, stamp));
-        Ok(parent)
+    fn installed(&mut self, root: rt::Root) -> bool {
+        let rt::Root::Component(born, id, _) = root else {
+            unreachable!()
+        };
+        self.witnesses += 1;
+        self.data.component(born, id) == Ok(root)
     }
-    pub fn read(&mut self, place: &Place) -> Outcome<Value> {
-        let value = self.resolve(place)?.value();
-        self.copied += payload(&value);
-        Ok(value)
+    pub(crate) fn open(&mut self, key: &str) -> Rows {
+        let id = self.id(key);
+        let mut cursor = self.data.open(&rt::Query {
+            required: vec![id],
+            ..Default::default()
+        });
+        if self.ordered {
+            let mut entries = vec![];
+            while let Some(born) = self.data.next_born(&mut cursor) {
+                entries.push((self.names[&born], self.data.component(born, id).unwrap()))
+            }
+            entries.sort_unstable();
+            Rows::Ordered(entries.into_iter().map(|(_, root)| root).collect(), 0)
+        } else {
+            Rows::Native(cursor, id)
+        }
     }
-    pub fn write(
-        &mut self,
-        place: &Place,
-        ty: &str,
-        value: &Value,
-        config: &Config,
-    ) -> Outcome<()> {
-        self.resolve(place)?;
-        self.touch(&place.root);
-        self.copied += payload(value);
-        let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
-        self.resolve(place)?.assign(new);
-        Ok(())
+    pub(crate) fn row(&mut self, rows: &mut Rows) -> Option<rt::Place> {
+        let root = match rows {
+            Rows::Native(cursor, id) => {
+                let born = self.data.next_born(cursor)?;
+                self.data.component(born, *id).unwrap()
+            }
+            Rows::Ordered(items, index) => loop {
+                let root = *items.get(*index)?;
+                *index += 1;
+                if self.installed(root) {
+                    break root;
+                }
+            },
+        };
+        Some(rt::Place { root, path: vec![] })
+    }
+    fn check(&mut self, place: &rt::Place) {
+        self.witnesses +=
+            place.path.len() as u64 + u64::from(matches!(place.root, rt::Root::Component(..)))
+    }
+    pub fn project(&mut self, place: &rt::Place, step: rt::Step) -> Outcome<rt::Place> {
+        self.check(place);
+        self.data.project(place, step).map_err(fault)
+    }
+    pub fn read(&mut self, place: &rt::Place, cfg: &Config, ty: &str) -> Outcome<Value> {
+        self.check(place);
+        let val = self
+            .symbols
+            .unpack(&self.data.read(place).map_err(fault)?, cfg, ty);
+        self.copied += payload(&val);
+        Ok(val)
+    }
+    fn edit(&mut self, place: &rt::Place, edit: rt::Edit) -> Outcome<()> {
+        self.check(place);
+        self.data.edit(place, &edit).map(|_| ()).map_err(fault)
+    }
+    pub fn write(&mut self, place: &rt::Place, ty: &str, val: &Value, cfg: &Config) -> Outcome<()> {
+        self.copied += payload(val);
+        self.edit(place, rt::Edit::Write(self.symbols.pack(val, cfg, ty)))
     }
     pub fn put(
         &mut self,
-        place: &Place,
+        place: &rt::Place,
         key: i32,
         ty: &str,
-        value: &Value,
-        config: &Config,
+        val: &Value,
+        cfg: &Config,
     ) -> Outcome<()> {
-        self.resolve(place)?;
-        self.touch(&place.root);
-        self.copied += payload(value);
-        let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
-        let Body::Map(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
-        match items.entry(key) {
-            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().assign(new),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(new);
-            }
-        }
-        Ok(())
+        self.copied += payload(val);
+        self.edit(
+            place,
+            rt::Edit::Put(key.into(), self.symbols.pack(val, cfg, ty)),
+        )
     }
-    pub fn remove(&mut self, place: &Place, key: i32) -> Outcome<()> {
-        self.touch(&place.root);
-        let Body::Map(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
-        items.remove(&key);
-        Ok(())
+    pub fn remove(&mut self, place: &rt::Place, key: i32) -> Outcome<()> {
+        self.edit(place, rt::Edit::Remove(key.into()))
     }
     pub fn resize(
         &mut self,
-        place: &Place,
+        place: &rt::Place,
         index: i32,
         new: Option<(&str, &Value)>,
-        config: &Config,
+        cfg: &Config,
     ) -> Outcome<()> {
-        let index = usize::try_from(index).map_err(|_| Fault::InvalidLocation)?;
-        self.touch(&place.root);
-        let Body::Array(items) = &self.resolve(place)?.body else {
-            unreachable!()
-        };
-        if index > items.len() || (new.is_none() && index == items.len()) {
-            return Err(Fault::InvalidLocation);
-        }
-        let mut clock = self.clock;
-        let added = new.map(|(ty, value)| Cell::make(value, ty, &config.layouts, &mut clock));
-        let Body::Array(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
-        if let Some(cell) = added {
-            items.insert(index, cell);
+        let edit = if let Some((ty, val)) = new {
+            self.copied += payload(val);
+            rt::Edit::Insert(index, self.symbols.pack(val, cfg, ty))
         } else {
-            items.remove(index);
-        }
-        for cell in &mut items[index..] {
-            clock = clock.checked_add(1).expect("存在序号空间用尽");
-            cell.stamp = clock;
-        }
-        self.clock = clock;
-        Ok(())
+            rt::Edit::Erase(index)
+        };
+        self.edit(place, edit)
     }
-    pub fn reorder(&mut self, place: &Place, clear: bool) -> Outcome<()> {
-        self.touch(&place.root);
-        let mut clock = self.clock;
-        let Body::Array(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
-        if clear {
-            items.clear()
-        } else {
-            items.sort_by_key(|cell| cell.value().as_i64().unwrap());
-            for cell in items {
-                clock = clock.checked_add(1).expect("存在序号空间用尽");
-                cell.stamp = clock;
-            }
-        }
-        self.clock = clock;
-        Ok(())
+    pub fn reorder(&mut self, place: &rt::Place, clear: bool) -> Outcome<()> {
+        self.edit(
+            place,
+            if clear {
+                rt::Edit::Clear
+            } else {
+                rt::Edit::Sort
+            },
+        )
     }
 }

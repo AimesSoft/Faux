@@ -65,7 +65,7 @@ def writeBinaryFloat (width : FloatWidth) (value : Float) : Json := Id.run do
   if shift >= 0 then return toJson (mantissa * 2^shift.toNat)
   return .num ⟨mantissa * 5^(-shift).toNat,(-shift).toNat⟩
 
-private def floatRemainder (left right : Float) : Float := Id.run do
+def floatRemainder (left right : Float) : Float := Id.run do
   if left.isNaN || right.isNaN || left.isInf || right == 0 then return 0 / 0
   if right.isInf || left == 0 then return left
   let (lhs,leftShift) := dyadic left
@@ -73,17 +73,5 @@ private def floatRemainder (left right : Float) : Float := Id.run do
   let shift := min leftShift rightShift
   let rest := (lhs.natAbs * 2^(leftShift-shift).toNat) % (rhs.natAbs * 2^(rightShift-shift).toNat)
   return FloatWidth.double.fromBits (rationalBits .double (lhs < 0) (rest * 2^shift.toNat) (2^(-shift).toNat))
-
-def floatBinary (width : FloatWidth) (op : String) (left right : Json) : Except String Json := do
-  let lhs ← readBinaryFloat width left
-  let rhs ← readBinaryFloat width right
-  match op with
-  | "eq" => return toJson (lhs == rhs) | "ne" => return toJson (!(lhs == rhs))
-  | "lt" => return toJson (decide (lhs < rhs)) | "le" => return toJson (decide (lhs ≤ rhs))
-  | "gt" => return toJson (decide (rhs < lhs)) | "ge" => return toJson (decide (rhs ≤ lhs))
-  | "add" => return writeBinaryFloat width (lhs + rhs) | "sub" => return writeBinaryFloat width (lhs - rhs)
-  | "mul" => return writeBinaryFloat width (lhs * rhs) | "div" => return writeBinaryFloat width (lhs / rhs)
-  | "rem" => return writeBinaryFloat width (floatRemainder lhs rhs)
-  | _ => throw "浮点数不支持这种运算"
 
 end Faux.Core

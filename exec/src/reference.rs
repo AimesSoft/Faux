@@ -6,7 +6,27 @@ use serde_json::{Value, json};
 pub enum Operand {
     Data(Value),
     Place(Place),
-    Cursor { candidates: Vec<Root>, index: usize },
+    Cursor {
+        candidates: Vec<Root>,
+        index: usize,
+    },
+    EntityCursor {
+        candidates: Vec<(u64, Vec<Root>)>,
+        index: usize,
+    },
+    QueryCursor {
+        candidates: Vec<(u64, Vec<Root>)>,
+        first: usize,
+        second: usize,
+    },
+    InputCursor {
+        items: Vec<Value>,
+        index: usize,
+    },
+    ArrayCursor {
+        place: Place,
+        index: usize,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
@@ -40,10 +60,273 @@ pub struct State {
 }
 struct Driver<'a> {
     program: &'a Program,
-    trace: &'a mut Vec<String>,
+    trace: Option<&'a mut Vec<String>>,
     budget: u64,
     fuel: u64,
     segment: u64,
+    visible: &'a [Event],
+    inputs: &'a [Event],
+    outbox: Outbox,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub layout: Id,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Launch {
+    target: Id,
+    args: Names<Operand>,
+    owner: Option<Id>,
+}
+
+#[derive(Default)]
+struct Outbox {
+    events: Vec<Event>,
+    started: Vec<Launch>,
+    timers: Vec<(u64, Launch)>,
+    output: Vec<String>,
+    saves: Vec<(String, String)>,
+    overlay: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionFault {
+    pub kind: Fault,
+    pub frame: u64,
+    pub segment: u64,
+    pub site: Site,
+}
+
+pub struct FrameMeter {
+    pub budget: u64,
+    pub fuel: u64,
+}
+
+#[derive(Clone)]
+pub struct Session<'a> {
+    program: &'a Program,
+    pub world: World,
+    pub frame: u64,
+    pub events: Vec<Event>,
+    pub output: Vec<String>,
+    pub log: Vec<String>,
+    pub overlay: Vec<Value>,
+    queue: Vec<Task>,
+    timers: Vec<(u64, Launch)>,
+    published: Vec<(u64, Event)>,
+    serial: u64,
+    inputs: Vec<Event>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(program: &'a Program) -> Result<Self, String> {
+        program.check()?;
+        Ok(Self {
+            program,
+            world: World::new(&program.config),
+            frame: 0,
+            events: vec![],
+            output: vec![],
+            log: vec![],
+            overlay: vec![],
+            queue: vec![],
+            timers: vec![],
+            published: vec![],
+            serial: 0,
+            inputs: vec![],
+        })
+    }
+
+    pub fn task_count(&self) -> usize {
+        self.queue.len()
+    }
+
+    fn commit_saves(&mut self, saves: Vec<(String, String)>) {
+        let frame = self.frame;
+        for (issued, slot) in saves {
+            self.log.push(if issued == slot {
+                format!("第 {frame} 帧：已存档到「{slot}」")
+            } else {
+                format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
+            });
+        }
+    }
+
+    fn launch(&mut self, program: &Program, launch: Launch) -> Task {
+        self.serial += 1;
+        Task {
+            session: program.config.session.clone(),
+            schema: "exec.1".into(),
+            segments: vec![program.segment(
+                &launch.target,
+                self.serial,
+                launch.args,
+                launch.owner,
+                None,
+                false,
+            )],
+        }
+    }
+
+    fn run_segment(
+        &mut self,
+        program: &Program,
+        task: Task,
+        position: u64,
+        meter: &mut FrameMeter,
+        visible: &[Event],
+    ) -> Result<(Option<Task>, Outbox), ExecutionFault> {
+        let mut state = State {
+            world: std::mem::take(&mut self.world),
+            task,
+            frame: self.frame + 1,
+            serial: self.serial,
+        };
+        let mut driver = Driver {
+            program,
+            trace: None,
+            budget: meter.budget,
+            fuel: meter.fuel,
+            segment: position,
+            visible,
+            inputs: &self.inputs,
+            outbox: Outbox::default(),
+        };
+        let status = driver.execute(&mut state);
+        self.world = state.world;
+        self.serial = state.serial;
+        *meter = FrameMeter {
+            budget: driver.budget,
+            fuel: driver.fuel,
+        };
+        status.map(|status| {
+            (
+                (status == Status::Suspended).then_some(state.task),
+                driver.outbox,
+            )
+        })
+    }
+
+    pub fn root(
+        &mut self,
+        target: &str,
+        position: u64,
+        view: bool,
+        mut meter: FrameMeter,
+    ) -> Result<Result<(), ExecutionFault>, String> {
+        let program = self.program;
+        if !program
+            .regions
+            .get(target)
+            .is_some_and(|region| region.header.signature.params.is_empty())
+        {
+            return Err("根入口不存在或需要参数".into());
+        }
+        let mut pending = self.clone();
+        let task = pending.launch(
+            program,
+            Launch {
+                target: target.into(),
+                args: Names::new(),
+                owner: None,
+            },
+        );
+        let visible = if view { pending.events.clone() } else { vec![] };
+        match pending.run_segment(program, task, position, &mut meter, &visible) {
+            Ok((sleeping, outbox)) => {
+                pending.events.extend(outbox.events);
+                pending.output.extend(outbox.output);
+                if view {
+                    pending.overlay.extend(outbox.overlay);
+                }
+                pending.commit_saves(outbox.saves);
+                pending.timers.extend(outbox.timers);
+                for launch in outbox.started {
+                    let task = pending.launch(program, launch);
+                    pending.queue.push(task);
+                }
+                pending.queue.extend(sleeping);
+                *self = pending;
+                Ok(Ok(()))
+            }
+            Err(fault) => Ok(Err(fault)),
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        systems: &[Id],
+        inputs: Vec<Event>,
+        mut meter: FrameMeter,
+    ) -> Result<Result<u64, ExecutionFault>, String> {
+        let program = self.program;
+        if !systems.iter().all(|id| {
+            program
+                .regions
+                .get(id)
+                .is_some_and(|region| region.header.signature.params.is_empty())
+        }) {
+            return Err("系统入口不存在或需要参数".into());
+        }
+        if !inputs.iter().all(|input| {
+            program.config.layouts.contains_key(&input.layout)
+                && crate::check::fits(&input.value, &input.layout, &program.config.layouts)
+        }) {
+            return Err("外壳输入不合布局".into());
+        }
+        let mut pending = self.clone();
+        pending.inputs = inputs;
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.timers)
+            .into_iter()
+            .partition(|(due, _)| *due <= pending.frame);
+        pending.timers = waiting;
+        let mut roots = std::collections::VecDeque::new();
+        roots.extend(due.into_iter().map(|(_, launch)| launch));
+        roots.extend(systems.iter().map(|target| Launch {
+            target: target.clone(),
+            args: Names::new(),
+            owner: None,
+        }));
+        let mut queue = std::collections::VecDeque::from(std::mem::take(&mut pending.queue));
+        let mut published = Vec::new();
+        let mut position = 0;
+        while let Some(task) = roots
+            .pop_front()
+            .map(|launch| pending.launch(program, launch))
+            .or_else(|| queue.pop_front())
+        {
+            let visible = self
+                .published
+                .iter()
+                .filter(|(index, _)| *index >= position)
+                .chain(&published)
+                .map(|(_, event): &(u64, Event)| event.clone())
+                .collect::<Vec<_>>();
+            let (sleeping, outbox) =
+                match pending.run_segment(program, task, position, &mut meter, &visible) {
+                    Ok(result) => result,
+                    Err(failure) => return Ok(Err(failure)),
+                };
+            pending.queue.extend(sleeping);
+            pending.timers.extend(outbox.timers);
+            pending.output.extend(outbox.output);
+            pending.commit_saves(outbox.saves);
+            published.extend(outbox.events.into_iter().map(|event| (position, event)));
+            for launch in outbox.started {
+                queue.push_back(pending.launch(program, launch));
+            }
+            position += 1;
+        }
+        pending.events = published.iter().map(|(_, event)| event.clone()).collect();
+        pending.overlay.clear();
+        pending.published = published;
+        pending.frame += 1;
+        *self = pending;
+        Ok(Ok(position))
+    }
 }
 
 impl Program {
@@ -106,6 +389,22 @@ impl State {
         program: &Program,
         trace: &mut Vec<String>,
     ) -> Result<Status, String> {
+        let mut meter = FrameMeter {
+            budget: program.config.budget,
+            fuel: program.config.fuel,
+        };
+        Ok(self
+            .advance_metered(program, trace, &mut meter, 0)?
+            .unwrap_or_else(|fault| Status::Failed(fault.kind)))
+    }
+
+    pub fn advance_metered(
+        &mut self,
+        program: &Program,
+        trace: &mut Vec<String>,
+        meter: &mut FrameMeter,
+        segment: u64,
+    ) -> Result<Result<Status, ExecutionFault>, String> {
         if self.task.session != program.config.session || self.task.schema != "exec.1" {
             return Err("续体的会话或格式不符".into());
         }
@@ -116,12 +415,15 @@ impl State {
         self.frame += 1;
         let mut driver = Driver {
             program,
-            trace,
-            budget: program.config.budget,
-            fuel: program.config.fuel,
-            segment: 0,
+            trace: Some(trace),
+            budget: meter.budget,
+            fuel: meter.fuel,
+            segment,
+            visible: &[],
+            inputs: &[],
+            outbox: Outbox::default(),
         };
-        let status = (|| -> Outcome<Status> {
+        let status = (|| -> Result<Status, ExecutionFault> {
             if self.frame > 1
                 && let Some(id) = &program.config.before_resume
             {
@@ -148,62 +450,685 @@ impl State {
                     let bytes = serde_json::to_vec(&self.task).unwrap();
                     self.task = serde_json::from_slice(&bytes).unwrap();
                 }
-                driver.trace.push(format!("commit {}", self.frame));
-                Ok(status)
+                driver.trace.unwrap().push(format!("commit {}", self.frame));
+                meter.budget = driver.budget;
+                meter.fuel = driver.fuel;
+                Ok(Ok(status))
             }
             Err(fault) => {
-                driver.trace.push(format!("rollback {}", self.frame));
+                driver
+                    .trace
+                    .unwrap()
+                    .push(format!("rollback {}", self.frame));
                 *self = checkpoint;
-                Ok(Status::Failed(fault))
+                Ok(Err(fault))
             }
         }
     }
 }
 impl Driver<'_> {
-    fn execute(&mut self, state: &mut State) -> Outcome<Status> {
+    fn charge(&mut self, metered: bool) -> Outcome<()> {
+        if self.budget == 0 {
+            return Err(Fault::Abandoned);
+        }
+        self.budget -= 1;
+        if metered {
+            if self.fuel == 0 {
+                return Err(Fault::FuelExhausted);
+            }
+            self.fuel -= 1;
+        }
+        Ok(())
+    }
+    fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
         use Op::*;
+        let mut addresses = Names::<std::collections::BTreeMap<&Site, usize>>::new();
         loop {
-            let frame = state.task.segments.last().unwrap().clone();
+            let frame = state.task.segments.last_mut().unwrap();
             let region = &self.program.regions[&frame.region];
-            let pc = region.target(&frame.point.to_string()).unwrap();
+            let pc = addresses.entry(frame.region.clone()).or_insert_with(|| {
+                region
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| (&step.site, index))
+                    .collect()
+            })[&frame.point];
             let step = &region.steps[pc];
-            let types = region.types();
+            let ty = |id: &Id| {
+                region
+                    .header
+                    .slots
+                    .get(id)
+                    .or_else(|| {
+                        region
+                            .header
+                            .signature
+                            .params
+                            .iter()
+                            .find(|(param, _)| param == id)
+                            .map(|(_, ty)| ty)
+                    })
+                    .unwrap()
+            };
             let cfg = &self.program.config;
-            let mut sites = step.micro_ops().map(|micro| micro.unwrap().0.ordinal);
+            let mut sites =
+                step.site.ordinal..=step.site.ordinal + (step.op.phases().len() - 1) as u32;
             let mut ordinal = sites.next().unwrap();
-            let prefix = |ordinal| {
-                format!(
-                    "{}.{} {}:{}",
-                    state.frame, self.segment, step.site.node, ordinal
-                )
-            };
-            let emit = |trace: &mut Vec<String>, ordinal, event: &str| {
-                trace.push(format!("{} {event}", prefix(ordinal)))
-            };
-            let slots = &frame.slots;
-            let val = |id: &Id| match &slots[id] {
-                Operand::Data(v) => v.clone(),
-                _ => unreachable!(),
-            };
-            let int = |id: &Id| val(id).as_i64().unwrap() as i32;
-            let place = |id: &Id| match &slots[id] {
-                Operand::Place(p) => p.clone(),
-                _ => unreachable!(),
+            let segment = self.segment;
+            let prefix =
+                |ordinal| format!("{}.{} {}:{}", state.frame, segment, step.site.node, ordinal);
+            let emit = |trace: &mut Option<&mut Vec<String>>, ordinal, event: &str| {
+                if let Some(trace) = trace {
+                    trace.push(format!("{} {event}", prefix(ordinal)));
+                }
             };
             let mut next = region.steps.get(pc + 1).map(|s| s.site.clone());
             let mut write = None;
             let mut child = None;
             let mut done = None;
             let mut suspend = false;
-            let mut event = serde_json::to_value(&step.op).unwrap();
-            let mut label = match &mut event {
-                Value::Object(map) => map.keys().next().unwrap().clone(),
-                Value::String(s) => s.clone(),
-                _ => unreachable!(),
+            let mut label = if self.trace.is_some() {
+                match serde_json::to_value(&step.op).unwrap() {
+                    Value::Object(map) => map.into_iter().next().unwrap().0,
+                    Value::String(name) => name,
+                    _ => unreachable!(),
+                }
+            } else {
+                String::new()
             };
+            let owner = frame.owner.as_deref();
             let result = (|| -> Outcome<()> {
+                let slots = &frame.slots;
+                let val = |id: &Id| match &slots[id] {
+                    Operand::Data(v) => v.clone(),
+                    _ => unreachable!(),
+                };
+                let int = |id: &Id| val(id).as_i64().unwrap() as i32;
+                let array_index = |id: &Id| {
+                    val(id)
+                        .as_i64()
+                        .and_then(|index| i32::try_from(index).ok())
+                        .ok_or(Fault::InvalidLocation)
+                };
+                let registry_key = |id: &Id| val(id).as_str().unwrap().to_owned();
+                let is_registry_map =
+                    |id: &Id| matches!(cfg.layouts[data(ty(id))], Layout::RegistryMap(..));
+                let key_projection = |map: &Id, key: &Id| {
+                    if is_registry_map(map) {
+                        Projection::RegistryKey(registry_key(key))
+                    } else {
+                        Projection::Key(int(key))
+                    }
+                };
+                let place = |id: &Id| match &slots[id] {
+                    Operand::Place(p) => p.clone(),
+                    _ => unreachable!(),
+                };
+                let queued = |target: &Id, args: &Names<Id>| Launch {
+                    target: target.clone(),
+                    args: args
+                        .iter()
+                        .map(|(param, src)| (param.clone(), slots[src].clone()))
+                        .collect(),
+                    owner: frame.owner.clone(),
+                };
                 match &step.op {
+                    PackRecord(dst, fields) => {
+                        write = Some((
+                            dst,
+                            Operand::Data(Value::Object(
+                                fields
+                                    .iter()
+                                    .map(|(key, src)| (key.clone(), val(src)))
+                                    .collect(),
+                            )),
+                        ))
+                    }
+                    IsCase(dst, src, tag) => {
+                        write = Some((dst, Operand::Data(json!(val(src).get(tag).is_some()))));
+                    }
+                    PackSum(dst, tag, src) => {
+                        write = Some((dst, Operand::Data(json!({tag: val(src)}))))
+                    }
                     Int(dst, n) => write = Some((dst, Operand::Data(json!(n)))),
+                    Mark => (),
+                    Snapshot(dst) => write = Some((dst, Operand::Data(json!(state.frame - 1)))),
+                    ChargeNext => {
+                        emit(&mut self.trace, ordinal, "Disjoint");
+                        ordinal = sites.next().unwrap();
+                        self.charge(true)?;
+                        emit(&mut self.trace, ordinal, "Charge");
+                        ordinal = sites.next().unwrap();
+                    }
+                    Numeric(dst, op, left, right) => {
+                        let number =
+                            crate::number::Number::of(&cfg.layouts[data(ty(left))]).unwrap();
+                        write = Some((
+                            dst,
+                            Operand::Data(number.binary(*op, &val(left), &val(right))?),
+                        ));
+                    }
+                    Convert(dst, src) => {
+                        let from = crate::number::Number::of(&cfg.layouts[data(ty(src))]).unwrap();
+                        let to = crate::number::Number::of(&cfg.layouts[data(ty(dst))]).unwrap();
+                        write = Some((dst, Operand::Data(from.convert(&val(src), to)?)));
+                    }
+                    Builtin(dst, builtin, args, charge) => {
+                        use crate::ir::Builtin::*;
+                        if *charge {
+                            emit(&mut self.trace, ordinal, "Disjoint");
+                            ordinal = sites.next().unwrap();
+                            self.charge(owner.is_some())?;
+                            emit(&mut self.trace, ordinal, "Charge");
+                            ordinal = sites.next().unwrap();
+                        }
+                        let optional = |value| match value {
+                            Some(value) => json!({"some":value}),
+                            None => json!({"none":{}}),
+                        };
+                        let result = match (builtin, args.as_slice()) {
+                            (ColorRgb, [red, green, blue]) => {
+                                let narrow = crate::number::Number::F32;
+                                let wide = crate::number::Number::F64;
+                                json!({"0":wide.float(narrow.read_float(&val(red))),"1":wide.float(narrow.read_float(&val(green))),"2":wide.float(narrow.read_float(&val(blue)))})
+                            }
+                            (ColorMix, [first, second, ratio]) => {
+                                let (first, second) = (val(first), val(second));
+                                let ratio = crate::number::Number::F32.read_float(&val(ratio));
+                                let lane = |field: &str| {
+                                    let wide = crate::number::Number::F64;
+                                    let start = wide.read_float(&first[field]);
+                                    let end = wide.read_float(&second[field]);
+                                    wide.float(start + (end - start) * ratio)
+                                };
+                                json!({"0":lane("0"),"1":lane("1"),"2":lane("2")})
+                            }
+                            (FillCell, [layer, index, color]) => {
+                                let color = val(color);
+                                let fields = ["0", "1", "2"]
+                                    .map(|field| crate::number::Number::F64.to_dump(&color[field]));
+                                self.outbox.overlay.push(json!({"call":"tidegarden.render.fill_cell","args":[val(layer),val(index),json!(fields)]}));
+                                json!({})
+                            }
+                            (PanelText, [panel, text]) => {
+                                self.outbox.overlay.push(json!({"call":"tidegarden.render.panel_text","args":[val(panel),val(text)]}));
+                                json!({})
+                            }
+                            (Abs, [src]) => crate::number::Number::of(&cfg.layouts[data(ty(src))])
+                                .unwrap()
+                                .abs(&val(src))?,
+                            (Floor, [src]) => json!(val(src).as_i64().unwrap() & !0xffff_ffff),
+                            (SinTurns | CosTurns, [src]) => {
+                                let turns = val(src).as_i64().unwrap();
+                                let turns = if *builtin == CosTurns {
+                                    turns.wrapping_add(1 << 30)
+                                } else {
+                                    turns
+                                };
+                                json!(crate::number::Number::sin_turns(turns))
+                            }
+                            (Min | Max, [left, right]) | (Clamp, [left, right, _]) => {
+                                let number =
+                                    crate::number::Number::of(&cfg.layouts[data(ty(left))])
+                                        .unwrap();
+                                let (left, right) = (val(left), val(right));
+                                match builtin {
+                                    Min => {
+                                        if number.order(&left, &right).is_gt() {
+                                            right
+                                        } else {
+                                            left
+                                        }
+                                    }
+                                    Max => {
+                                        if number.order(&left, &right).is_gt() {
+                                            left
+                                        } else {
+                                            right
+                                        }
+                                    }
+                                    Clamp => {
+                                        let high = val(&args[2]);
+                                        let lower = if number.order(&left, &right).is_gt() {
+                                            left
+                                        } else {
+                                            right
+                                        };
+                                        if number.order(&lower, &high).is_gt() {
+                                            high
+                                        } else {
+                                            lower
+                                        }
+                                    }
+                                    _ => unreachable!(),
+                                }
+                            }
+                            (Format, [src, digits]) => {
+                                let raw = val(src);
+                                let layout = &cfg.layouts[data(ty(src))];
+                                if let Some(number) = crate::number::Number::of(layout) {
+                                    let digits = if matches!(
+                                        number,
+                                        crate::number::Number::Integer { .. }
+                                    ) {
+                                        0
+                                    } else {
+                                        let digits = usize::try_from(int(digits))
+                                            .map_err(|_| Fault::Overflow)?;
+                                        if digits as u64 > self.budget {
+                                            return Err(Fault::Abandoned);
+                                        }
+                                        digits
+                                    };
+                                    json!(number.format(&raw, digits))
+                                } else if *layout == Layout::Text {
+                                    raw
+                                } else {
+                                    json!(raw.as_bool().unwrap().to_string())
+                                }
+                            }
+                            (TextConcat, [left, right]) => {
+                                let (left, right) = (val(left), val(right));
+                                json!(left.as_str().unwrap().to_owned() + right.as_str().unwrap())
+                            }
+                            (EntryName, [src]) => val(src),
+                            (ArrayLength | ArrayFirst | ArrayContains, [array, ..]) => {
+                                let items = state.world.read(&place(array))?;
+                                let items = items.as_array().unwrap();
+                                match builtin {
+                                    ArrayLength => json!(
+                                        i32::try_from(items.len()).map_err(|_| Fault::Overflow)?
+                                    ),
+                                    ArrayFirst => optional(items.first().cloned()),
+                                    ArrayContains => json!(items.contains(&val(&args[1]))),
+                                    _ => unreachable!(),
+                                }
+                            }
+                            (ArrayClear, [array]) => {
+                                state.world.reorder(&place(array), true)?;
+                                json!({})
+                            }
+                            (ArrayPush, [array, src]) => {
+                                state
+                                    .world
+                                    .push(&place(array), data(ty(src)), &val(src), cfg)?;
+                                json!({})
+                            }
+                            (ArrayPop, [array]) => optional(state.world.pop(&place(array))?),
+                            (MapRemove, [map, key]) => optional(if is_registry_map(map) {
+                                state
+                                    .world
+                                    .take_registry_key(&place(map), &registry_key(key))?
+                            } else {
+                                state.world.take_key(&place(map), int(key))?
+                            }),
+                            (Print, [src]) => {
+                                self.outbox
+                                    .output
+                                    .push(val(src).as_str().unwrap().to_owned());
+                                json!({})
+                            }
+                            (SaveSlot | IssueTicket, [src]) => val(src),
+                            (WriteSave, [ticket, slot, _]) => {
+                                let issued = val(ticket).as_str().unwrap().to_owned();
+                                let slot = val(slot).as_str().unwrap().to_owned();
+                                frame.slots.remove(ticket);
+                                self.outbox.saves.push((issued, slot));
+                                json!({})
+                            }
+                            _ => unreachable!(),
+                        };
+                        write = Some((dst, Operand::Data(result)));
+                    }
+                    Spawn(dst) => {
+                        self.charge(owner.is_some())?;
+                        emit(&mut self.trace, ordinal, "Charge");
+                        ordinal = sites.next().unwrap();
+                        write = Some((dst, Operand::Data(json!(state.world.spawn()?))));
+                    }
+                    Destroy(entity) => state.world.destroy(val(entity).as_u64().unwrap()),
+                    Attach(entity, key, src) => {
+                        state
+                            .world
+                            .attach(val(entity).as_u64().unwrap(), key, &val(src), cfg)?
+                    }
+                    DetachEntity(entity, key) => state
+                        .world
+                        .detach_entity(val(entity).as_u64().unwrap(), key)?,
+                    EntityComponent(dst, entity, key, _) => {
+                        write = Some((
+                            dst,
+                            Operand::Place(Place {
+                                root: state.world.component(val(entity).as_u64().unwrap(), key)?,
+                                path: vec![],
+                            }),
+                        ))
+                    }
+                    ProbeComponent(dst, entity, key) => {
+                        let value = match state.world.component(val(entity).as_u64().unwrap(), key)
+                        {
+                            Ok(root) => Some(state.world.read(&Place { root, path: vec![] })?),
+                            Err(Fault::InvalidLocation) => None,
+                            Err(error) => return Err(error),
+                        };
+                        write = Some((
+                            dst,
+                            Operand::Data(match value {
+                                Some(value) => json!({"some":value}),
+                                None => json!({"none":{}}),
+                            }),
+                        ));
+                    }
+                    ProbeComponentPlace(dst, entity, key, _, end) => {
+                        match state.world.component(val(entity).as_u64().unwrap(), key) {
+                            Ok(root) => {
+                                write = Some((dst, Operand::Place(Place { root, path: vec![] })))
+                            }
+                            Err(Fault::InvalidLocation) => next = Some(end.parse().unwrap()),
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    ProbePlace(dst, base, projection, end) => {
+                        let base_place = place(base);
+                        let result = match projection {
+                            PlaceProjection::Identity => state.world.check_place(&base_place).map(|()| base_place),
+                            other => {
+                                let step = match other {
+                                    PlaceProjection::Field(name) => Ok(Projection::Field(name.clone())),
+                                    PlaceProjection::Case(name) => Ok(Projection::Case(name.clone())),
+                                    PlaceProjection::Index(index) => array_index(index).map(Projection::Index),
+                                    PlaceProjection::Key(key) => Ok(key_projection(base, key)),
+                                    PlaceProjection::Identity => unreachable!(),
+                                };
+                                step.and_then(|step| state.world.project(base_place, step))
+                            }
+                        };
+                        match result {
+                            Ok(position) => write = Some((dst, Operand::Place(position))),
+                            Err(Fault::InvalidLocation) => next = Some(end.parse().unwrap()),
+                            Err(fault) => return Err(fault),
+                        }
+                    }
+                    OpenEntities(dst, keys) => {
+                        write = Some((
+                            dst,
+                            Operand::EntityCursor {
+                                candidates: state.world.entity_candidates(keys),
+                                index: 0,
+                            },
+                        ))
+                    }
+                    OpenQuery(dst, terms, _) => {
+                        let keys = terms
+                            .iter()
+                            .filter(|(_, access)| {
+                                matches!(access, QueryAccess::Read | QueryAccess::Write)
+                            })
+                            .map(|(key, _)| key.clone())
+                            .collect::<Vec<_>>();
+                        let mut candidates = state.world.entity_candidates(&keys);
+                        candidates.retain(|(entity, _)| state.world.query_matches(*entity, terms));
+                        write = Some((
+                            dst,
+                            Operand::QueryCursor {
+                                candidates,
+                                first: 0,
+                                second: 1,
+                            },
+                        ));
+                    }
+                    OpenInputs(dst, layout) => {
+                        let items = self
+                            .inputs
+                            .iter()
+                            .filter(|input| &input.layout == layout)
+                            .map(|input| input.value.clone())
+                            .collect();
+                        write = Some((dst, Operand::InputCursor { items, index: 0 }));
+                    }
+                    OpenFrozen(dst, _, items) => {
+                        write = Some((
+                            dst,
+                            Operand::InputCursor {
+                                items: items.clone(),
+                                index: 0,
+                            },
+                        ));
+                    }
+                    OpenArray(dst, src, _) => {
+                        let place = place(src);
+                        state.world.array_size(&place)?;
+                        write = Some((dst, Operand::ArrayCursor { place, index: 0 }));
+                    }
+                    AdvanceArray(cursor, dst, end) => {
+                        let Operand::ArrayCursor { place, index } =
+                            frame.slots.get_mut(cursor).unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        if *index < state.world.array_size(place)? {
+                            let item = state.world.project(
+                                place.clone(),
+                                Projection::Index(
+                                    i32::try_from(*index).map_err(|_| Fault::Overflow)?,
+                                ),
+                            )?;
+                            *index += 1;
+                            write = Some((dst, Operand::Place(item)));
+                        } else {
+                            next = Some(end.parse().unwrap());
+                        }
+                    }
+                    BorrowRead(dst, src) | IntegerRepr(dst, src) => {
+                        write = Some((dst, Operand::Place(place(src))))
+                    }
+                    RegistryLookup(dst, key, rows) => {
+                        write = Some((dst, Operand::Data(rows[&registry_key(key)].clone())));
+                    }
+                    AdvanceInput(cursor, dst, end) | AdvanceFrozen(cursor, dst, end) => {
+                        let Operand::InputCursor { items, index } =
+                            frame.slots.get_mut(cursor).unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        if let Some(item) = items.get(*index) {
+                            *index += 1;
+                            if let Some(dst) = dst {
+                                write = Some((dst, Operand::Data(item.clone())));
+                            }
+                        } else {
+                            next = Some(end.parse().unwrap());
+                        }
+                    }
+                    AdvanceQuery(cursor, bindings, end) => {
+                        let Ty::QueryCursor(terms, pairs) = ty(cursor) else {
+                            unreachable!()
+                        };
+                        let Operand::QueryCursor {
+                            candidates,
+                            first,
+                            second,
+                        } = frame.slots.get_mut(cursor).unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        let mut row = |(entity, roots): &(u64, Vec<Root>)| {
+                            if !state.world.current_candidate(*entity, roots)
+                                || !state.world.query_matches(*entity, terms)
+                            {
+                                return None;
+                            }
+                            let mut values = vec![Operand::Data(json!(entity))];
+                            let mut roots = roots.iter();
+                            for (key, access) in terms {
+                                values.push(match access {
+                                    QueryAccess::Read | QueryAccess::Write => Operand::Place(Place { root: roots.next().unwrap().clone(), path: vec![] }),
+                                    QueryAccess::Optional => Operand::Data(match state.world.component(*entity, key) {
+                                        Ok(root) => json!({"some":state.world.read(&Place { root, path: vec![] }).unwrap()}),
+                                        Err(Fault::InvalidLocation) => json!({"none":{}}),
+                                        Err(_) => unreachable!(),
+                                    }),
+                                    QueryAccess::Without => continue,
+                                });
+                            }
+                            Some(values)
+                        };
+                        let values = loop {
+                            if *pairs && *second >= candidates.len() {
+                                *first += 1;
+                                *second = *first + 1;
+                            }
+                            let Some(left) = candidates.get(*first) else {
+                                break None;
+                            };
+                            if *pairs {
+                                let Some(right) = candidates.get(*second) else {
+                                    break None;
+                                };
+                                *second += 1;
+                                if let (Some(mut left), Some(right)) = (row(left), row(right)) {
+                                    left.extend(right);
+                                    break Some(left);
+                                }
+                            } else {
+                                *first += 1;
+                                if let Some(row) = row(left) {
+                                    break Some(row);
+                                }
+                            }
+                        };
+                        if let Some(values) = values {
+                            for (binding, value) in bindings.iter().zip(values) {
+                                if let Some(binding) = binding {
+                                    frame.slots.insert(binding.clone(), value);
+                                }
+                            }
+                        } else {
+                            next = Some(end.parse().unwrap());
+                        }
+                    }
+                    AdvanceEntity(dst, cursor) => {
+                        let Operand::EntityCursor {
+                            candidates,
+                            mut index,
+                        } = slots[cursor].clone()
+                        else {
+                            unreachable!()
+                        };
+                        let mut value = json!({"none":{}});
+                        while let Some((entity, roots)) = candidates.get(index) {
+                            index += 1;
+                            if state.world.current_candidate(*entity, roots) {
+                                value = json!({"some":entity});
+                                break;
+                            }
+                        }
+                        frame
+                            .slots
+                            .insert(cursor.clone(), Operand::EntityCursor { candidates, index });
+                        write = Some((dst, Operand::Data(value)));
+                    }
+                    ProbeIndex(dst, base, index) => {
+                        let projection = match cfg.layouts[data(ty(base))] {
+                            Layout::Array(_) | Layout::FixedArray(..) => {
+                                array_index(index).map(Projection::Index)
+                            }
+                            Layout::Map(_) | Layout::RegistryMap(..) => {
+                                Ok(key_projection(base, index))
+                            }
+                            _ => unreachable!(),
+                        };
+                        let value = match projection
+                            .and_then(|projection| state.world.project(place(base), projection))
+                            .and_then(|position| state.world.read(&position))
+                        {
+                            Ok(value) => json!({"some":value}),
+                            Err(Fault::InvalidLocation) => json!({"none":{}}),
+                            Err(fault) => return Err(fault),
+                        };
+                        write = Some((dst, Operand::Data(value)));
+                    }
+                    Start(target, args) => {
+                        self.charge(owner.is_some())?;
+                        emit(&mut self.trace, ordinal, "Charge");
+                        ordinal = sites.next().unwrap();
+                        self.outbox.started.push(queued(target, args));
+                    }
+                    Schedule(target, args, delay) => {
+                        let due = (state.frame - 1)
+                            .checked_add(int(delay).max(1) as u64)
+                            .ok_or(Fault::Overflow)?;
+                        self.outbox.timers.push((due, queued(target, args)));
+                    }
+                    Emit(layout, src) => self.outbox.events.push(Event {
+                        layout: layout.clone(),
+                        value: val(src),
+                    }),
+                    Events(dst, layout) => {
+                        write = Some((
+                            dst,
+                            Operand::Data(Value::Array(
+                                self.visible
+                                    .iter()
+                                    .filter(|event| event.layout == *layout)
+                                    .map(|event| event.value.clone())
+                                    .collect(),
+                            )),
+                        ))
+                    }
+                    Arithmetic32(dst, operation, left, right) => {
+                        let (left, right) = (int(left), int(right));
+                        if right == 0
+                            && matches!(operation, IntArithmetic::Div | IntArithmetic::Rem)
+                        {
+                            return Err(Fault::DivideZero);
+                        }
+                        let number = match operation {
+                            IntArithmetic::Sub => left.checked_sub(right),
+                            IntArithmetic::Mul => left.checked_mul(right),
+                            IntArithmetic::Div => {
+                                i32::try_from(i64::from(left) / i64::from(right)).ok()
+                            }
+                            IntArithmetic::Rem => Some(left.wrapping_rem(right)),
+                        }
+                        .ok_or(Fault::Overflow)?;
+                        write = Some((dst, Operand::Data(json!(number))));
+                    }
+                    Equal(dst, left, right, negate) => {
+                        write = Some((
+                            dst,
+                            Operand::Data(json!((val(left) == val(right)) != *negate)),
+                        ))
+                    }
+                    Add64(dst, left, right) => {
+                        let sum = val(left)
+                            .as_i64()
+                            .unwrap()
+                            .checked_add(val(right).as_i64().unwrap())
+                            .ok_or(Fault::Overflow)?;
+                        write = Some((dst, Operand::Data(json!(sum))));
+                    }
+                    Adjust {
+                        dst,
+                        src,
+                        delta,
+                        scale,
+                        floor,
+                        cap,
+                    } => {
+                        let exact = |text: &String| text.parse::<num_bigint::BigInt>().unwrap();
+                        let number =
+                            crate::number::Number::of(&cfg.layouts[data(ty(src))]).unwrap();
+                        let value = number.adjust_integer(
+                            &val(src),
+                            &exact(delta),
+                            &exact(scale),
+                            floor.as_ref().map(exact),
+                            cap.as_ref().map(exact),
+                        )?;
+                        write = Some((dst, Operand::Data(value)));
+                    }
                     Less(dst, a, b) => write = Some((dst, Operand::Data(json!(int(a) < int(b))))),
                     Add(dst, a, b) => {
                         write = Some((
@@ -214,13 +1139,17 @@ impl Driver<'_> {
                         ))
                     }
                     Copy(dst, src) => write = Some((dst, slots[src].clone())),
-                    Local(dst, src) => {
+                    Local(dst, src) | ReadOnlyLocal(dst, src) => {
+                        let value = val(src);
+                        if cfg.layouts[data(ty(src))] == Layout::SaveTicket {
+                            frame.slots.remove(src);
+                        }
                         write = Some((
                             dst,
                             Operand::Place(state.world.local(
                                 frame.activation,
-                                data(&types[src]),
-                                &val(src),
+                                data(ty(src)),
+                                &value,
                                 cfg,
                             )),
                         ))
@@ -250,8 +1179,8 @@ impl Driver<'_> {
                         let projection = match &step.op {
                             Field(..) => Projection::Field(arg.clone()),
                             Case(..) => Projection::Case(arg.clone()),
-                            Index(..) => Projection::Index(int(arg)),
-                            Key(..) => Projection::Key(int(arg)),
+                            Index(..) => Projection::Index(array_index(arg)?),
+                            Key(..) => key_projection(src, arg),
                             _ => unreachable!(),
                         };
                         write = Some((
@@ -261,6 +1190,12 @@ impl Driver<'_> {
                     }
                     Read(dst, src) => {
                         write = Some((dst, Operand::Data(state.world.read(&place(src))?)))
+                    }
+                    TakeLocal(dst, src) => {
+                        write = Some((
+                            dst,
+                            Operand::Data(state.world.take_local(frame.activation, &place(src))?),
+                        ))
                     }
                     TryRead(dst, src) => {
                         write = Some((
@@ -275,19 +1210,39 @@ impl Driver<'_> {
                     Write(dst, src) => {
                         state
                             .world
-                            .write(&place(dst), data(&types[src]), &val(src), cfg)?;
-                        label += &format!(" {}", val(src))
+                            .write(&place(dst), data(ty(src)), &val(src), cfg)?;
+                        if self.trace.is_some() {
+                            label += &format!(" {}", val(src));
+                        }
                     }
                     Put(dst, key, src) => {
-                        state
-                            .world
-                            .put(&place(dst), int(key), data(&types[src]), &val(src), cfg)?
+                        if is_registry_map(dst) {
+                            state.world.put_registry_key(
+                                &place(dst),
+                                registry_key(key),
+                                data(ty(src)),
+                                &val(src),
+                                cfg,
+                            )?
+                        } else {
+                            state
+                                .world
+                                .put(&place(dst), int(key), data(ty(src)), &val(src), cfg)?
+                        }
                     }
-                    Remove(dst, key) => state.world.remove(&place(dst), int(key))?,
+                    Remove(dst, key) => {
+                        if is_registry_map(dst) {
+                            state
+                                .world
+                                .take_registry_key(&place(dst), &registry_key(key))?;
+                        } else {
+                            state.world.remove(&place(dst), int(key))?;
+                        }
+                    }
                     Insert(dst, key, src) => state.world.resize(
                         &place(dst),
                         int(key),
-                        Some((data(&types[src]), &val(src))),
+                        Some((data(ty(src)), &val(src))),
                         cfg,
                     )?,
                     Erase(dst, key) => state.world.resize(&place(dst), int(key), None, cfg)?,
@@ -306,14 +1261,8 @@ impl Driver<'_> {
                         ))
                     }
                     Row(dst, cursor, end) => {
-                        let Operand::Cursor { candidates, index } = &mut state
-                            .task
-                            .segments
-                            .last_mut()
-                            .unwrap()
-                            .slots
-                            .get_mut(cursor)
-                            .unwrap()
+                        let Operand::Cursor { candidates, index } =
+                            &mut frame.slots.get_mut(cursor).unwrap()
                         else {
                             unreachable!()
                         };
@@ -364,27 +1313,32 @@ impl Driver<'_> {
                                         exclusive.push(p.clone());
                                     }
                                 }
-                                emit(self.trace, ordinal, &label);
+                                emit(&mut self.trace, ordinal, &label);
                                 ordinal = sites.next().unwrap();
                                 Some((dst, target, layer, window))
                             }
                             _ => None,
                         };
                         label = format!("Charge {}", frame.owner.as_deref().unwrap_or("base"));
-                        if self.budget == 0 {
-                            return Err(Fault::Abandoned);
+                        self.charge(owner.is_some())?;
+                        if self.trace.is_some() {
+                            label += &format!(" {}/{}", self.budget, self.fuel);
                         }
-                        self.budget -= 1;
-                        if frame.owner.is_some() {
-                            if self.fuel == 0 {
-                                return Err(Fault::FuelExhausted);
-                            }
-                            self.fuel -= 1;
-                        }
-                        label += &format!(" {}/{}", self.budget, self.fuel);
-                        emit(self.trace, ordinal, &label);
+                        emit(&mut self.trace, ordinal, &label);
                         ordinal = sites.next().unwrap();
                         if let Some((dst, target, layer, window)) = transition {
+                            let args = match &step.op {
+                                Call(_, _, args) | Next(_, args) => args,
+                                _ => unreachable!(),
+                            };
+                            for (param, kind) in
+                                &self.program.regions[target].header.signature.params
+                            {
+                                if matches!(kind, Ty::Value(layout) if cfg.layouts[layout] == Layout::SaveTicket)
+                                {
+                                    frame.slots.remove(&args[param]);
+                                }
+                            }
                             label = format!("{} {target}", if layer { "Next" } else { "Call" });
                             let activation = if layer {
                                 frame.activation
@@ -401,26 +1355,34 @@ impl Driver<'_> {
                                 layer,
                             ))
                         } else if let Back(key) = &step.op {
-                            label = "Back".into();
+                            if self.trace.is_some() {
+                                label = "Back".into();
+                            }
                             next = Some(key.parse().unwrap());
                         }
                     }
                     Branch(test, yes, no) => {
                         let target = if val(test) == json!(true) { yes } else { no };
                         next = Some(target.parse().unwrap());
-                        label += &format!(" {target}")
+                        if self.trace.is_some() {
+                            label += &format!(" {target}");
+                        }
                     }
                     Jump(key) => next = Some(key.parse().unwrap()),
                     Yield => suspend = true,
                     Return(src) => {
                         let result = val(src);
-                        label += &format!(" {result}");
+                        if self.trace.is_some() {
+                            label += &format!(" {result}");
+                        }
                         done = Some(result)
                     }
                 }
                 Ok(())
             })();
             if let Err(fault) = result {
+                let owner = frame.owner.as_deref().unwrap_or("base");
+                let owner = owner.to_owned();
                 let chain = state
                     .task
                     .segments
@@ -428,41 +1390,44 @@ impl Driver<'_> {
                     .map(|segment| segment.region.as_str())
                     .collect::<Vec<_>>()
                     .join("/");
-                let owner = frame.owner.as_deref().unwrap_or("base");
                 emit(
-                    self.trace,
+                    &mut self.trace,
                     ordinal,
                     &format!("{label} ! {fault:?} owner={owner} chain={chain}"),
                 );
-                return Err(fault);
+                return Err(ExecutionFault {
+                    kind: fault,
+                    frame: state.frame - 1,
+                    segment: self.segment,
+                    site: Site {
+                        node: step.site.node.clone(),
+                        ordinal,
+                    },
+                });
             }
             if let Some((id, operand)) = write {
-                if let Operand::Data(v) = &operand {
+                if let Operand::Data(v) = &operand
+                    && self.trace.is_some()
+                {
                     label += &format!(" {v}");
                 }
-                state
-                    .task
-                    .segments
-                    .last_mut()
-                    .unwrap()
-                    .slots
-                    .insert(id.clone(), operand);
+                frame.slots.insert(id.clone(), operand);
             }
-            emit(self.trace, ordinal, &label);
+            emit(&mut self.trace, ordinal, &label);
             if let Some(result) = done {
-                state.task.segments.pop();
-                if !frame.layer {
-                    state.world.leave(frame.activation)
+                let finished = state.task.segments.pop().unwrap();
+                if !finished.layer {
+                    state.world.leave(finished.activation)
                 }
                 if let Some(parent) = state.task.segments.last_mut() {
                     parent
                         .slots
-                        .insert(frame.result.unwrap(), Operand::Data(result));
+                        .insert(finished.result.unwrap(), Operand::Data(result));
                 } else {
                     return Ok(Status::Done(result));
                 }
             } else {
-                state.task.segments.last_mut().unwrap().point = next.unwrap();
+                frame.point = next.unwrap();
                 if let Some(child) = child {
                     state.task.segments.push(child)
                 }

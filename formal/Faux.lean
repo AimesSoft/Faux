@@ -15,3 +15,5 @@ import Faux.YieldClosure
 import Faux.CallLayers
 import Faux.WeaveSugar
 import Faux.Stage
+import Faux.Core.PositionExamples
+import Faux.Core.Eval
