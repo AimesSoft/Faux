@@ -174,6 +174,7 @@ struct WindowedApp {
     dragging: bool,
     scale_factor: f64,
     cursor_locked: bool,
+    game_wants_lock: Option<bool>,
 }
 
 impl WindowedApp {
@@ -326,6 +327,10 @@ impl ApplicationHandler for WindowedApp {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let down = event.state == ElementState::Pressed;
                     if code == KeyCode::Escape && down {
+                        if self.game_wants_lock == Some(false) {
+                            self.push_event(r#"{"Key":["Escape",true]}"#.into());
+                            return;
+                        }
                         if self.cli.fps_cursor && self.cursor_locked {
                             self.unlock_cursor();
                             return;
@@ -338,7 +343,7 @@ impl ApplicationHandler for WindowedApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let down = state == ElementState::Pressed;
-                if self.cli.fps_cursor && !self.cursor_locked && down {
+                if self.cli.fps_cursor && !self.cursor_locked && down && self.game_wants_lock != Some(false) {
                     self.lock_cursor();
                     return;
                 }
@@ -388,6 +393,19 @@ impl ApplicationHandler for WindowedApp {
                 }
                 let _ = self.session.step(decoded);
                 let frame_cmds = collect_frame(&self.session.overlay);
+                if self.cli.fps_cursor
+                    && let Some(want) = frame_cmds.cursor_locked
+                {
+                    let prev = self.game_wants_lock;
+                    self.game_wants_lock = Some(want);
+                    if !want {
+                        if self.cursor_locked {
+                            self.unlock_cursor();
+                        }
+                    } else if prev == Some(false) && !self.cursor_locked {
+                        self.lock_cursor();
+                    }
+                }
 
                 if let (Some(surface), Some(cfg), Some(gpu)) =
                     (&self.surface, &self.surface_config, &mut self.gpu)
@@ -455,6 +473,7 @@ fn main() -> ExitCode {
         dragging: false,
         scale_factor: 1.0,
         cursor_locked: false,
+        game_wants_lock: None,
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("窗口事件循环异常: {err}");

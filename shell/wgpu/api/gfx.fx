@@ -27,6 +27,7 @@ extern fn load_texture(slot: i32, path: Text)
 
 /// 绘制一个 3D 立方体/长方体（中心位于 (x, y, z)，尺寸 (sx, sy, sz)）。
 /// tex_* 为 -1 时使用纯色；否则使用对应槽位的贴图乘以 color。
+/// face_mask 按位控制 6 个面的绘制（bit 0=+Y, 1=-Y, 2=+Z, 3=-Z, 4=+X, 5=-X；默认 63 全绘制）。
 extern fn draw_box(
     x: f32,
     y: f32,
@@ -38,7 +39,11 @@ extern fn draw_box(
     tex_top: i32 = -1,
     tex_side: i32 = -1,
     tex_bottom: i32 = -1,
+    face_mask: i32 = 63,
 )
+
+/// 控制原生窗口是否锁定鼠标光标（例如 FPS 游玩时为 true，打开物品栏/菜单时为 false 释放光标）。
+extern fn set_cursor_locked(locked: bool)
 
 /// 绘制屏幕像素坐标的 2D 矩形或精灵（原点在左上角）。
 extern fn draw_rect_2d(
