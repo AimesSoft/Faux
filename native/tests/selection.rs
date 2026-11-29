@@ -288,7 +288,7 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     let mut current = load(vec![artifact("base.json"), artifact("addon.json")], &script).unwrap();
     let roots = ["base::run".to_owned(), "base::construct".to_owned()];
     let mut image = lower_patchable(&baseline.program, &roots).unwrap();
-    let table = lower_session_tables(&baseline, &current, &roots, &image).unwrap();
+    let table = lower_session_tables(&baseline, &roots, &image).unwrap();
     let report = audit_session_tables(
         &baseline,
         &mut current,
@@ -305,9 +305,10 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
             .iter()
             .any(|entry| entry.region == "base::construct")
     );
+    // 构造被 extend 加宽的记录，读表形状变了；读表版只从本体 AOT 编出，装载时不重编，交给快速 VM。
     assert!(
         report
-            .table_due_to_data
+            .interpreted_due_to_data
             .iter()
             .any(|entry| entry.region == "base::construct")
     );
@@ -320,10 +321,10 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
                 && matches!(binding, Binding::CheckedCode(_)))
     );
     image.symbols.clear();
-    for root in &roots {
+    for entry in &report.table {
         image
             .symbols
-            .insert(root.clone(), table.image.symbols[root]);
+            .insert(entry.region.clone(), table.image.symbols[&entry.region]);
     }
     image.append_table(table.image);
     let source = dir.join("program.ll");
@@ -356,5 +357,55 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     );
     drop(session);
     drop(dylib);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
+    use faux_native::program::{
+        lower_shared_hosted,
+        publication::{audit_session_tables_with_regions, lower_session_tables},
+    };
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("N6-shared-regions-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let host = faux::SourceFile {
+        path: "base.fx".into(), is_mod: false,
+        text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nresource out { pair: Pair, n: i32 }\nfn bump() { world.out.n = world.out.n + 1 }\nfn keep() {\n    let p = world.out.pair\n    world.out.pair = p\n}".into(),
+    };
+    let addon = faux::SourceFile {
+        path: "addon.fx".into(), is_mod: true,
+        text: "module addon : sim\nuse base.*\nextend Pair { c: i64 = 5 }".into(),
+    };
+    faux::emit::write(&[host, addon], &dir).unwrap();
+    let artifact = |name| faux::core::decode(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let baseline = load(vec![artifact("base.json")], &script).unwrap();
+    let roots = ["base::bump".to_owned(), "base::keep".to_owned()];
+    // 区域代码只依赖本体程序：同一本体构建两次，C 源码逐字相同。
+    let image = lower_shared_hosted(&baseline.program, &roots, true).unwrap();
+    let source = image.hosted_source().unwrap().1;
+    assert_eq!(lower_shared_hosted(&baseline.program, &roots, true).unwrap().hosted_source().unwrap().1, source);
+    for (modules, keep) in [(vec!["base.json"], true), (vec!["base.json", "addon.json"], false)] {
+        let mut image = lower_shared_hosted(&baseline.program, &roots, true).unwrap();
+        let mut current = load(modules.into_iter().map(artifact).collect(), &script).unwrap();
+        let table = lower_session_tables(&baseline, &roots, &image).unwrap();
+        let audit = audit_session_tables_with_regions(
+            &baseline, &mut current, &image, &table, &Names::new(), &BTreeMap::new(), true,
+        ).unwrap();
+        let sealed = image.symbols.clone();
+        let rejected = image.select_shared_hosted(&current.program, &audit.plan, &sealed, &table.image.symbols);
+        // 会话只挑入口，不改代码。
+        assert_eq!(image.hosted_source().unwrap().1, source);
+        let hosted = image.hosted_entries();
+        assert!(hosted.contains(&"base::bump"));
+        assert_eq!(hosted.contains(&"base::keep"), keep);
+        if !keep {
+            // 整值读写 Pair 的代码按本体字宽编成；模组加宽 Pair 后这份代码不能用，留给旧路径。
+            let reason = &rejected.iter().find(|(name, _)| name == "base::keep").unwrap().1;
+            assert!(reason.contains("base::Pair"), "{reason}");
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }

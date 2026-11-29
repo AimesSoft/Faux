@@ -419,6 +419,97 @@ remove:2 - Return "x"
 }
 
 #[test]
+fn native_region_structure_shares_the_entity_directory() {
+    let code = compile_text(r#"
+{"session":"mixed_region_world","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}}},"resources":{},"components":{"count":"i32"},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"out":{"Value":"i32"},"query":{"QueryCursor":[[["count","Read"]],false]},"row":{"ReadOnly":"i32"}},"owner":null,"lower":null}
+entry:0 ! Call ["out","create",{}]
+open:0 - OpenQuery ["query",[["count","Read"]],false]
+row:0 - AdvanceQuery ["query",[null,"row"],"end:0"]
+read:0 ! Read ["out","row"]
+end:0 - Return "out"
+region create {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"}},"owner":null,"lower":null}
+create:0 - Int ["x",0]
+create:1 - Return "x"
+"#.trim()).unwrap();
+    let plan = SessionPlan { session: "mixed_region_world".into(), entries: vec![(key("create", Meter::Base), Binding::Bridge("create_native".into()))] };
+    let created = Rc::new(std::cell::Cell::new(0));
+    let entity = created.clone();
+    let create: MixedNative = Rc::new(move |ctx, _| {
+        assert!(ctx.direct_entities());
+        // 区域借走世界数据期间，结构修改经目录视图并作用在同一份世界上。
+        ctx.with_native_region(|fast, entities, _, _| {
+            let first = entities.spawn(fast).unwrap();
+            let second = entities.spawn(fast).unwrap();
+            entities.attach(fast, first, "count", &json!(21)).unwrap();
+            entities.attach(fast, first, "count", &json!(42)).unwrap();
+            entities.attach(fast, second, "count", &json!(7)).unwrap();
+            entities.destroy(fast, second);
+            assert_eq!(entities.attach(fast, second, "count", &json!(1)), Err(Fault::InvalidLocation));
+            assert!(entities.direct());
+            entity.set(first);
+        });
+        Ok(MixedNativeOutcome::Returned(json!(0)))
+    });
+    let mut session = code.mixed_session_with_backend(&plan, |_| Some(create.clone())).unwrap();
+    let main = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 16, fuel: 16 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let MixedOutcome::Returned(value) = frame.enter(&main, vec![], None).unwrap().unwrap() else { panic!("解释入口应返回") };
+    assert_eq!(value, json!(42));
+    let id = created.get();
+    assert!(frame.world().component(id, "count").is_ok());
+    assert!(frame.world().component(id + 1, "count").is_err());
+    frame.rollback();
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    assert!(frame.world().component(id, "count").is_err());
+    assert_eq!(frame.world().spawn(), Ok(id));
+}
+
+#[test]
+fn mod_identities_numbered_after_the_base_segment() {
+    // 模组新增的 added、aura、bonus、calm 按名字都排在本体身份之前，分段编号下却接在本体段之后。
+    let mut code = compile_text(r#"
+{"session":"layered","entry":"main","layouts":{"i32":"I32","bool":"Bool","Cell":{"Record":{"bonus":"i32","x":"i32"}},"Mood":{"Sum":{"calm":"i32","idle":"i32"}}},"resources":{"added":["i32",5],"mood":["Mood",{"calm":6}],"total":["Cell",{"bonus":4,"x":3}]},"components":{"aura":"i32","cell":"Cell"},"installed":[[1,"aura",7],[1,"cell",{"bonus":2,"x":1}]],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"total":{"Inout":"Cell"},"x":{"Inout":"i32"},"bonus":{"Inout":"i32"},"added":{"Inout":"i32"},"a":{"Value":"i32"},"b":{"Value":"i32"},"c":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Resource ["total","total"]
+main:1 ! Field ["x","total","x"]
+main:2 ! Field ["bonus","total","bonus"]
+main:3 - Resource ["added","added"]
+main:4 ! Read ["a","x"]
+main:5 ! Read ["b","bonus"]
+main:6 ! Read ["c","added"]
+main:7 ! Add ["a","a","b"]
+main:8 ! Add ["a","a","c"]
+main:9 ! Write ["x","a"]
+main:10 - Return "a"
+"#.trim()).unwrap();
+    let names = |items: &[&str]| items.iter().map(|item| item.to_string()).collect();
+    code.set_base_ids(faux_runtime::RuntimeIds {
+        components: names(&["cell"]), resources: names(&["mood", "total"]), fields: names(&["x"]),
+        variants: names(&["idle"]), entries: names(&[]),
+    });
+    let mut session = code.mixed_session();
+    let ids = session.runtime_ids();
+    assert_eq!((ids.resources.resolve("total"), ids.resources.resolve("added")), (Some(1), Some(2)));
+    assert_eq!((ids.components.resolve("cell"), ids.components.resolve("aura")), (Some(0), Some(1)));
+    assert_eq!((ids.fields.resolve("x"), ids.fields.resolve("bonus")), (Some(0), Some(1)));
+    assert_eq!((ids.variants.resolve("idle"), ids.variants.resolve("calm")), (Some(0), Some(1)));
+    let main = session.link("main").unwrap();
+    let mut meter = FrameMeter { budget: 20, fuel: 20 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let MixedOutcome::Returned(value) = frame.enter(&main, vec![], None).unwrap().unwrap() else { panic!("解释入口应返回") };
+    assert_eq!(value, json!(12));
+    frame.commit().unwrap();
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.resources["total"], json!({"bonus": 4, "x": 12}));
+    assert_eq!(snapshot.resources["added"], json!(5));
+    assert_eq!(snapshot.resources["mood"], json!({"calm": 6}));
+    assert_eq!(snapshot.entities[&1]["cell"], json!({"bonus": 2, "x": 1}));
+    assert_eq!(snapshot.entities[&1]["aura"], json!(7));
+}
+
+#[test]
 fn shared_world_and_ledgers_survive_a_layer_yield() {
     let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
     let mut session = code.mixed_session();

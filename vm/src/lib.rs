@@ -5,7 +5,7 @@ mod runtime;
 mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
 pub use machine::{
-    BatchPayload, Failure, MixedArgument, MixedCall, MixedContinuation, MixedEffect, MixedEntry, MixedFrame,
+    BatchPayload, Failure, MixedArgument, MixedEntities, MixedCall, MixedContinuation, MixedEffect, MixedEntry, MixedFrame,
     MixedLaunch, MixedNative, MixedNativeContext, MixedNativeOutcome, MixedNativeResult,
     MixedNativeResume, MixedOutcome, MixedQuery, MixedSession, MixedVmContinuation, MixedVmOutcome, MixedWorld,
     Run, Session, Simulation,

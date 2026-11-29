@@ -279,84 +279,14 @@ fn body_facts(region: &Region, name: &str) -> [Fact; 3] {
     ]
 }
 
-fn expands_record(baseline: &Program, current: &Program, region: &Region) -> bool {
-    region.steps.iter().any(|step| {
-        let Op::PackRecord(dst, fields) = &step.op else {
-            return false;
-        };
-        let Ty::Value(layout) = &region.header.slots[dst] else {
-            return false;
-        };
-        let (Layout::Record(old), Some(Layout::Record(new))) = (
-            &baseline.config.layouts[layout],
-            current.config.layouts.get(layout),
-        ) else {
-            return false;
-        };
-        new.len() > old.len()
-            && fields.keys().eq(old.keys())
-            && old.iter().all(|(field, ty)| new.get(field) == Some(ty))
-    })
-}
-
 pub struct TableCandidates {
     pub image: Image,
-    expanded: BTreeMap<String, String>,
 }
 
-pub fn lower_session_tables(
-    baseline: &Loaded,
-    current: &Loaded,
-    roots: &[String],
-    sealed: &Image,
-) -> Result<TableCandidates, String> {
-    let mut image = super::lower_table(&baseline.program, roots, sealed)?;
-    let baseline_sleep = super::sleepers(&baseline.program);
-    let current_sleep = super::sleepers(&current.program);
-    let expanded: Vec<_> = image
-        .symbols
-        .keys()
-        .filter(|name| {
-            let region = &baseline.program.regions[*name];
-            current.program.regions.contains_key(*name)
-                && !current_sleep.contains(*name)
-                && expands_record(&baseline.program, &current.program, region)
-                && !current.changes.iter().any(|change| {
-                    change.before != change.after && body_facts(region, name).contains(&change.key)
-                })
-                && table_shape(&baseline.program, name, &baseline_sleep)
-                    != table_shape(&current.program, name, &current_sleep)
-        })
-        .cloned()
-        .collect();
-    let mut selected = BTreeMap::new();
-    if !expanded.is_empty() {
-        let refreshed = super::lower_image(
-            &current.program,
-            &expanded,
-            "region",
-            false,
-            true,
-            Some((
-                2 * baseline.program.regions.len(),
-                sealed.sites.len() + image.sites.len(),
-            )),
-            None,
-        )?;
-        for name in expanded {
-            if let Some(&symbol) = refreshed.symbols.get(&name) {
-                let shape = table_shape(&current.program, &name, &current_sleep);
-                image.symbols.insert(name.clone(), symbol);
-                selected.insert(name, shape);
-            }
-        }
-        image.sites.extend(refreshed.sites);
-        image.ll.push_str(&refreshed.ll);
-    }
-    Ok(TableCandidates {
-        image,
-        expanded: selected,
-    })
+/// 读表版只从本体程序 AOT 降级，和全速版同属一份镜像；装载时不按会话程序重新降级。
+/// 记录被模组扩展、读表形状因而变了的函数，读表版的形状事实不成立，由快速 VM 执行。
+pub fn lower_session_tables(baseline: &Loaded, roots: &[String], sealed: &Image) -> Result<TableCandidates, String> {
+    Ok(TableCandidates { image: super::lower_table(&baseline.program, roots, sealed)? })
 }
 
 pub fn audit_session_tables(
@@ -384,7 +314,6 @@ pub fn audit_session_tables_with_regions(
         current,
         image,
         Some(&table.image),
-        &table.expanded,
         domains,
         folded_constants,
         shared_regions,
@@ -404,7 +333,6 @@ pub fn audit_versions(
         current,
         image,
         table_image,
-        &BTreeMap::new(),
         domains,
         folded_constants,
         false,
@@ -416,7 +344,6 @@ fn audit_candidates(
     current: &mut Loaded,
     image: &Image,
     table_image: Option<&Image>,
-    expanded: &BTreeMap<String, String>,
     domains: &Names<Domain>,
     folded_constants: &BTreeMap<(String, String), (String, String)>,
     shared_regions: bool,
@@ -532,10 +459,7 @@ fn audit_candidates(
         {
             let key = format!("{name}/读表执行形与字表示");
             let after = table_shape(&current.program, name, &current_sleep);
-            let before = expanded
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| table_shape(&baseline.program, name, &baseline_sleep));
+            let before = table_shape(&baseline.program, name, &baseline_sleep);
             expected.insert(name.clone(), before);
             handlers.insert(key, after);
         }

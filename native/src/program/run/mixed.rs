@@ -211,8 +211,10 @@ struct Linked {
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
     step_sites: Vec<Site>,
-    /// 本函数自己的冻结入口；原生调用者经 `_hosted` 桩直接调本函数时沿它进入。
+    /// 本函数自己的冻结入口；原生调用者经 `_hosted` 桩直接调本函数时，回退沿它进入。
     itself: OnceCell<MixedEntry>,
+    /// 本函数的区域入口（本会话挑中时才有）。
+    hosted: OnceCell<Option<Rc<SharedHosted>>>,
     _library: Rc<Library>,
 }
 
@@ -394,6 +396,10 @@ impl MixedTable<'_> {
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
         let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
         let layouts = Rc::new(self.program.config.layouts.clone());
+        let shared = self.image.shared.as_ref();
+        // 区域代码按本体编号编成；会话编号表的本体段不一致时整份回退原生桥，不重新生成代码。
+        let mut keeps = None;
+        let mut hosted = BTreeMap::<String, Rc<SharedHosted>>::new();
         let mut link_error = None;
         let session = code
             .mixed_session_with_ids(plan, |binding, ids| {
@@ -421,12 +427,35 @@ impl MixedTable<'_> {
                     }
                 };
                 let dispatch = dispatch.clone();
-                let callback: MixedNative = Rc::new(move |context, args| {
-                    linked.invoke(context, Window::Fresh(args), &dispatch)
-                });
+                // 挑中的函数走区域入口；实体编号与世界出生号不一致的那次调用回退原生桥。
+                let usable = shared.filter(|shared| *keeps.get_or_insert_with(|| {
+                    let keeps = ids.keeps(&shared.base);
+                    if !keeps && !shared.enabled.is_empty() {
+                        eprintln!("会话编号表的本体段与镜像记录的不一致，区域入口整份回退原生桥");
+                    }
+                    keeps
+                }));
+                let region = usable
+                    .and_then(|shared| names.get(symbol).and_then(|(name, _)| shared.enabled.get(name.as_str())))
+                    .map(|&index| {
+                        hosted.entry(symbol.clone()).or_insert_with(|| Rc::new(SharedHosted {
+                            lowering: Rc::new(self.image.hosted[index].clone()),
+                            layouts: layouts.clone(),
+                            library: self.library.clone(),
+                            entry: OnceCell::new(),
+                            ids: OnceCell::new(),
+                        })).clone()
+                    });
+                let callback: MixedNative = match region {
+                    Some(region) => Rc::new(move |context, args| region.invoke(context, args, &linked, &dispatch)),
+                    None => Rc::new(move |context, args| linked.invoke(context, Window::Fresh(args), &dispatch)),
+                };
                 Some(callback)
             })
             .map_err(|error| link_error.unwrap_or(error))?;
+        for region in hosted.values() {
+            region.link(&session, self.program)?;
+        }
         if entries.is_empty() {
             return Ok(session);
         }
@@ -434,6 +463,7 @@ impl MixedTable<'_> {
         for (symbol, entry) in &entries {
             assert!(entry.fields.set(fields.clone()).is_ok());
             assert!(entry.itself.set(session.link(names[symbol].0)?).is_ok());
+            assert!(entry.hosted.set(hosted.get(symbol).cloned()).is_ok());
             let callees = entry
                 .steps
                 .iter()
@@ -694,6 +724,7 @@ impl MixedTable<'_> {
             sites: self.sites.clone(),
             step_sites: region.steps.iter().map(|step| step.site.clone()).collect(),
             itself: OnceCell::new(),
+            hosted: OnceCell::new(),
             _library: self.library.clone(),
         })
     }
@@ -927,6 +958,98 @@ impl Call<'_, '_, '_> {
     }
 }
 
+/// 共享世界里的区域入口：代码是构建时编好的，装载后链接到会话世界并按会话程序填字表，
+/// 参数与返回值按会话编号平铺。
+struct SharedHosted {
+    lowering: Rc<super::super::hosted::Lowering>,
+    layouts: Rc<Names<Layout>>,
+    library: Rc<Library>,
+    entry: OnceCell<std::cell::RefCell<HostedEntry>>,
+    ids: OnceCell<rt::RuntimeIds>,
+}
+
+impl SharedHosted {
+    fn link(&self, session: &MixedSession<'_>, program: &Program) -> Result<(), String> {
+        let entry = HostedEntry::link(session.native_world(), self.lowering.clone(), &self.library, program, session.runtime_ids())?;
+        assert!(self.entry.set(std::cell::RefCell::new(entry)).is_ok() && self.ids.set(session.runtime_ids().clone()).is_ok());
+        Ok(())
+    }
+
+    /// 冻结入口表进入：实参与返回值按执行形布局。实体号与世界出生号不一致的那次调用回退原生桥。
+    fn invoke(&self, context: &mut MixedNativeContext<'_, '_>, args: Vec<MixedArgument>, linked: &Rc<Linked>,
+        dispatch: &DispatchTable) -> MixedNativeResult
+    {
+        if !context.direct_entities() {
+            return linked.invoke(context, Window::Fresh(args), dispatch);
+        }
+        let value = self.run(context, |codec, params| {
+            for (layout, arg) in self.lowering.params.iter().zip(args) {
+                let MixedArgument::Value(value) = arg else { unreachable!("区域调用入口的实参须为值") };
+                codec.flatten(layout, &codec.to_value(layout, &value), params);
+            }
+        })?;
+        let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
+        Ok(MixedNativeOutcome::Returned(codec.decode(&self.lowering.result, &value)))
+    }
+
+    /// 在共享世界上跑一次区域入口；`params` 按会话布局填实参字。
+    fn run(&self, context: &mut MixedNativeContext<'_, '_>,
+        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &mut Vec<u64>)) -> Result<rt::Value, Failure>
+    {
+        let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
+        let mut entry = self.entry.get().unwrap().borrow_mut();
+        let entry = &mut *entry;
+        entry.params.clear();
+        params(&codec, &mut entry.params);
+        let metered = context.metered();
+        let outcome = context.with_native_region(|world, entities, budget, fuel| {
+            let mut meter = [*budget, *fuel];
+            let outcome = entry.invoke(world, &mut SharedStructure { entities, codec: &codec }, &mut meter, metered);
+            [*budget, *fuel] = meter;
+            outcome
+        });
+        match outcome {
+            Ok(()) => Ok(codec.unflatten(&self.lowering.result, &mut entry.result.iter().copied())),
+            Err((kind, site)) => Err(context.failure(kind, site)),
+        }
+    }
+}
+
+/// 共享世界里区域回调的结构修改，交给 VM 的实体目录；实体号与世界出生号一致。
+struct SharedStructure<'a, 'b, 'c> {
+    entities: &'a mut faux_vm::MixedEntities<'b>,
+    codec: &'a Codec<'c, &'c rt::RuntimeIds>,
+}
+
+fn exec_status(fault: Fault) -> u32 {
+    match fault {
+        Fault::InvalidLocation => 1,
+        Fault::AlreadyInstalled => 2,
+        Fault::Overflow => 16,
+        _ => unreachable!("共享世界结构修改返回了非结构故障：{fault:?}"),
+    }
+}
+
+impl Structure for SharedStructure<'_, '_, '_> {
+    fn births(&self) -> &[u64] { &[] }
+    fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
+        let entity = self.entities.spawn(world).map_err(exec_status)?;
+        assert!(self.entities.direct(), "区域内出生的实体号与世界出生号失去对应");
+        Ok(entity)
+    }
+    fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32> {
+        self.entities.destroy(world, entity);
+        Ok(())
+    }
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, _: u32, name: &str, layout: &str, words: *const u64)
+        -> Result<(), u32>
+    {
+        let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
+        let value = self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied()));
+        self.entities.attach(world, entity, name, &value).map_err(exec_status)
+    }
+}
+
 unsafe extern "C" fn bridge(
     context: *mut c_void,
     region: u64,
@@ -1021,22 +1144,46 @@ unsafe extern "C" fn bridge(
             };
         }
         HOSTED_CALL => {
-            // 本体原生调用者直接调了本函数的 `_hosted` 桩：调用费已扣，沿本函数的冻结入口进入（与读表调用同）。
+            // 本体原生调用者直接调了本函数的 `_hosted` 桩：调用费已扣。本会话挑中了区域入口就直接用调用者的字进区域，
+            // 否则沿本函数的冻结入口进入（与读表调用同）。`linked` 是被调者自己。
             let [meter, window] = unsafe { extra.cast::<[usize; 2]>().read() };
             let meter = unsafe { &mut *(meter as *mut [u64; 2]) };
             let window = unsafe { std::slice::from_raw_parts(window as *const u64, linked.params.len()) };
-            let args = linked.params.iter().zip(window).map(|(ty, word)| ty.decode(*word, call)).collect();
             let (budget, fuel) = call.context.meter();
             [*budget, *fuel] = *meter;
-            let outcome = call.context.enter(linked.itself.get().unwrap(), args).expect("已链接的混合入口参数不符");
+            let outcome = match linked.hosted.get().unwrap() {
+                Some(hosted) if call.context.direct_entities() => {
+                    let values = &call.values;
+                    let outcome = hosted.run(call.context, |codec, params| {
+                        for ((ty, word), layout) in linked.params.iter().zip(window).zip(&hosted.lowering.params) {
+                            match ty {
+                                Operand::Word(_) => params.push(*word),
+                                Operand::Composite(_) => codec.flatten(layout, &values[*word as usize], params),
+                                Operand::Place => unreachable!("区域调用入口的实参须为值"),
+                            }
+                        }
+                    });
+                    outcome.map(|value| match (&linked.result, value) {
+                        (Operand::Word(_), rt::Value::Word(word)) => word,
+                        (_, value) => call.value(value),
+                    })
+                }
+                _ => {
+                    let args = linked.params.iter().zip(window).map(|(ty, word)| ty.decode(*word, call)).collect();
+                    match call.context.enter(linked.itself.get().unwrap(), args).expect("已链接的混合入口参数不符") {
+                        Ok(MixedVmOutcome::Returned(value)) => Ok(call.encode(&linked.result, &value)),
+                        Ok(MixedVmOutcome::Suspended(_)) => unreachable!("同步调用入口不可让出"),
+                        Err(failure) => Err(failure),
+                    }
+                }
+            };
             let (budget, fuel) = call.context.meter();
             *meter = [*budget, *fuel];
             return match outcome {
-                Ok(MixedVmOutcome::Returned(value)) => {
-                    unsafe { out.write(call.encode(&linked.result, &value)) };
+                Ok(word) => {
+                    unsafe { out.write(word) };
                     0
                 }
-                Ok(MixedVmOutcome::Suspended(_)) => unreachable!("同步调用入口不可让出"),
                 Err(failure) => {
                     call.failure = Some(failure);
                     11

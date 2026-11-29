@@ -226,6 +226,26 @@ impl MixedWorld<'_> {
     }
 }
 
+/// 原生区域借走世界数据期间的实体目录。结构修改与 VM 共用实体编号、拓扑版本和回滚检查点；
+/// `fast` 必须是区域回调这次交来的世界。
+pub struct MixedEntities<'a> {
+    directory: crate::runtime::EntityDirectory<'a>,
+    cfg: &'a faux_exec::ir::Config,
+}
+
+impl MixedEntities<'_> {
+    pub fn spawn(&mut self, fast: &mut faux_runtime::Fast) -> Outcome<u64> { self.directory.spawn(fast) }
+    pub fn destroy(&mut self, fast: &mut faux_runtime::Fast, entity: u64) { self.directory.destroy(fast, entity) }
+    /// 逻辑实体号是否仍与世界数据的出生号一致。
+    pub fn direct(&self) -> bool { self.directory.direct() }
+    /// 安装或整体替换组件，值按执行形布局。
+    pub fn attach(&mut self, fast: &mut faux_runtime::Fast, entity: u64, component: &str, value: &Value) -> Outcome<()> {
+        let layout = self.cfg.components.get(component).ok_or(Fault::InvalidLocation)?;
+        if !crate::verify::fits(value, layout, &self.cfg.layouts) { return Err(Fault::InvalidLocation); }
+        self.directory.attach(fast, entity, component, value, self.cfg)
+    }
+}
+
 /// 只借用当前帧的世界和账本；返回、故障和挂起由 VM 外层统一处理。
 pub struct MixedNativeContext<'frame, 'code> {
     pub(super) driver: &'frame mut Driver<'code>,
@@ -290,6 +310,18 @@ impl MixedNativeContext<'_, '_> {
     ) -> faux_runtime::Result<u32> {
         let driver = &mut self.driver;
         driver.world.native_data().with_region(fields, &mut driver.budget, &mut driver.fuel, entry, data)
+    }
+    /// 逻辑实体号是否与世界数据的出生号一致；原生区域只在一致时进入。
+    pub fn direct_entities(&self) -> bool { self.driver.world.direct_entities() }
+    /// 同步借出世界数据、实体目录和两本账给原生区域；区域只能用回调交来的世界，
+    /// 结构修改经 `MixedEntities`，不得保存地址、重入 VM 或跨出这次调用。
+    pub fn with_native_region<T>(&mut self,
+        run: impl FnOnce(&mut faux_runtime::Fast, &mut MixedEntities<'_>, &mut u64, &mut u64) -> T) -> T
+    {
+        let driver = &mut *self.driver;
+        let (fast, directory) = driver.world.split_native();
+        let mut entities = MixedEntities { directory, cfg: &driver.code.cfg };
+        run(fast, &mut entities, &mut driver.budget, &mut driver.fuel)
     }
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }
@@ -578,6 +610,9 @@ impl<'code> MixedSession<'code> {
         self.driver.world.native_read().link_field_span(component, fields)
     }
     /// 在装载时解析入口和位置参数布局；热调用不按入口名查找。
+    /// 装载时链接原生区域计划用的只读世界；不在帧内使用。
+    pub fn native_world(&self) -> &faux_runtime::Fast { self.driver.world.native_read() }
+
     pub fn link(&self, region: &str) -> Result<MixedEntry, String> {
         let target = self.target(region)?;
         let function = &self.driver.code.funcs[target];

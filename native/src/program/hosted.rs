@@ -79,6 +79,19 @@ pub(super) struct Lowering {
     pub param_words: usize,
     pub result: String,
     pub result_words: usize,
+    /// 代码依赖的布局形状（含成员布局）。本体 AOT 编出的入口只能用在这些布局形状都没被模组改过的会话；
+    /// 组件和资源字段的偏移不在其中，装载时按名字链接。
+    pub layouts: BTreeMap<String, Layout>,
+}
+
+impl Lowering {
+    /// 会话程序里这些布局的形状是否与编译时一致；不一致时给出第一个变了的布局。
+    pub(super) fn layouts_hold(&self, program: &Program) -> Result<(), String> {
+        match self.layouts.iter().find(|(id, layout)| program.config.layouts.get(*id).map(shape).as_ref() != Some(layout)) {
+            Some((id, _)) => Err(format!("布局 {id} 被模组改过")),
+            None => Ok(()),
+        }
+    }
 }
 
 struct Emitter<'a> {
@@ -91,9 +104,37 @@ struct Emitter<'a> {
     site: String,
     cased: BTreeSet<String>,
     written: BTreeSet<String>,
+    /// 生成代码时查过的布局；字宽、字段偏移和分支形状都按它们烘进代码。
+    consulted: std::cell::RefCell<BTreeSet<String>>,
 }
 
 type Lowered<T> = Result<T, String>;
+
+/// 区域代码依赖的布局形状：注册表编号只占一字，条目清单的变化由字表承担，不算形状变化。
+fn shape(layout: &Layout) -> Layout {
+    match layout {
+        Layout::RegistryId(_) => Layout::RegistryId(vec![]),
+        layout => layout.clone(),
+    }
+}
+
+/// `consulted` 连同它们的成员布局，按 `program` 的形状。
+fn shapes(program: &Program, consulted: BTreeSet<String>) -> BTreeMap<String, Layout> {
+    let mut pending = consulted.into_iter().collect::<Vec<_>>();
+    let mut shapes = BTreeMap::new();
+    while let Some(id) = pending.pop() {
+        if shapes.contains_key(&id) { continue; }
+        let layout = &program.config.layouts[&id];
+        match layout {
+            Layout::Record(members) | Layout::Sum(members) => pending.extend(members.values().cloned()),
+            Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => pending.push(item.clone()),
+            Layout::RegistryMap(key, item) => pending.extend([key.clone(), item.clone()]),
+            _ => {}
+        }
+        shapes.insert(id, shape(layout));
+    }
+    shapes
+}
 
 pub(super) fn prelude() -> &'static str {
     include_str!("hosted.c")
@@ -105,11 +146,13 @@ impl Lowering {
         let symbol = format!("n6_hosted_{index}");
         let mut emitter = Emitter {
             program, ids, serial: 0, stack: vec![], site: String::new(), cased: BTreeSet::new(), written: BTreeSet::new(),
+            consulted: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], installs: vec![], buffers: vec![],
                 inlined: BTreeSet::new(), tabled, data: vec![], sites: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
+                layouts: BTreeMap::new(),
             },
         };
         let mut slots = BTreeMap::new();
@@ -126,6 +169,15 @@ impl Lowering {
             return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into());
         }
         emitter.image.source = format!("\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    N6Entry *entry = data;\n    size_t active = SIZE_MAX;\n{body}return N3_OK;\n}}\n");
+        let mut consulted = emitter.consulted.take();
+        let image = &emitter.image;
+        consulted.extend(image.params.iter().chain([&image.result]).cloned());
+        consulted.extend(image.installs.iter().map(|(_, _, layout)| layout.clone()));
+        consulted.extend(image.data.iter().filter_map(|datum| match datum {
+            Datum::Constant { layout, .. } | Datum::Rows { layout, .. } | Datum::Array { layout, .. } => Some(layout.clone()),
+            Datum::Count { .. } => None,
+        }));
+        emitter.image.layouts = shapes(program, consulted);
         Ok(emitter.image)
     }
 
@@ -249,7 +301,7 @@ fn order_type(number: Number) -> Lowered<String> {
     })
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     fn optional_tags(&mut self) -> Lowered<[u32; 2]> {
         let tags = [self.ids.variants.resolve("some").ok_or("可选值缺 some")?,
             self.ids.variants.resolve("none").ok_or("可选值缺 none")?];
@@ -262,11 +314,18 @@ impl Emitter<'_> {
         format!("{prefix}{}", self.serial)
     }
 
+    fn layout(&self, id: &str) -> &'a Layout {
+        self.consulted.borrow_mut().insert(id.to_owned());
+        &self.program.config.layouts[id]
+    }
+
     fn width(&self, layout: &str) -> Lowered<usize> {
+        self.consulted.borrow_mut().insert(layout.to_owned());
         width(self.program, layout)
     }
 
     fn words(&self, layout: &str, value: &serde_json::Value) -> Lowered<Vec<u64>> {
+        self.consulted.borrow_mut().insert(layout.to_owned());
         words(self.program, self.ids, layout, value)
     }
 
@@ -291,7 +350,7 @@ impl Emitter<'_> {
     }
 
     fn flat(&self, layout: &str) -> bool {
-        match &self.program.config.layouts[layout] {
+        match self.layout(layout) {
             Layout::Sum(_) => false,
             Layout::Record(fields) => fields.values().all(|ty| self.flat(ty)),
             _ => self.width(layout).is_ok(),
@@ -315,7 +374,7 @@ impl Emitter<'_> {
             writeln!(body, "}}").unwrap();
             return Ok(());
         }
-        match self.program.config.layouts[layout].clone() {
+        match self.layout(layout).clone() {
             Layout::Sum(arms) => {
                 if !arms.values().all(|ty| self.flat(ty)) { return Err("区域和型载荷必须平铺".into()); }
                 let width = self.width(layout)?;
@@ -483,7 +542,7 @@ impl Emitter<'_> {
                 ProbeComponent(dst, src, name) => {
                     let id = self.ids.components.resolve(name).ok_or("组件未编号")?;
                     let kind = Kind::Component(id);
-                    let Layout::Sum(arms) = &self.program.config.layouts[layout(dst)] else { return Err("组件探测结果不是可选值".into()); };
+                    let Layout::Sum(arms) = self.layout(layout(dst)) else { return Err("组件探测结果不是可选值".into()); };
                     let some = arms.get("some").ok_or("组件探测结果缺 some")?.clone();
                     let [some_tag, none_tag] = self.optional_tags()?;
                     let entity = self.fresh("born");
@@ -500,7 +559,7 @@ impl Emitter<'_> {
                 Field(dst, base, name) => {
                     let place = match get(&slots, base)? {
                         Slot::World(mut place) => {
-                            let array = matches!(self.program.config.layouts[layout(dst)], Layout::FixedArray(..) | Layout::Array(_));
+                            let array = matches!(self.layout(layout(dst)), Layout::FixedArray(..) | Layout::Array(_));
                             let root_level = place.path.is_empty();
                             if root_level {
                                 if let Kind::Component(_) = place.kind {
@@ -584,7 +643,7 @@ impl Emitter<'_> {
                     writeln!(body, "{}[0] = {}[0] == {tag};", val(&slots, dst)?, val(&slots, src)?).unwrap();
                 }
                 Read(dst, src) => {
-                    let array = matches!(self.program.config.layouts[layout(src)], Layout::Array(_));
+                    let array = matches!(self.layout(layout(src)), Layout::Array(_));
                     match get(&slots, src)? {
                         Slot::Buffer(source) => {
                             let target = self.buffer(layout(src))?;
@@ -594,7 +653,7 @@ impl Emitter<'_> {
                         }
                         Slot::Literal(value) if array => {
                             let target = self.buffer(layout(src))?;
-                            let Layout::Array(element) = &self.program.config.layouts[layout(src)] else { unreachable!() };
+                            let Layout::Array(element) = self.layout(layout(src)) else { unreachable!() };
                             let items = value.as_array().ok_or("数组字面量不是数组")?;
                             writeln!(body, "N6_RESERVE({target}, {}, {site}, {ordinal});", items.len()).unwrap();
                             let width = self.image.buffers[target];
@@ -607,7 +666,7 @@ impl Emitter<'_> {
                         }
                         Slot::LiteralRef(function, pc) if array => {
                             let target = self.buffer(layout(src))?;
-                            let Layout::Array(element) = &self.program.config.layouts[layout(src)] else { unreachable!() };
+                            let Layout::Array(element) = self.layout(layout(src)) else { unreachable!() };
                             let table = self.datum(Datum::Array { function, pc, layout: element.clone() });
                             let width = self.image.buffers[target];
                             writeln!(body, "N6_RESERVE({target}, entry->tables[{table}][0], {site}, {ordinal});").unwrap();
@@ -814,8 +873,8 @@ impl Emitter<'_> {
                 Destroy(src) => writeln!(body, "N6_HOST(3, 0, {}[0], 0, 0, 0, NULL, {site}, {ordinal});", val(&slots, src)?).unwrap(),
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
-                    let Layout::RegistryMap(_, item) = &self.program.config.layouts[layout(base)] else { return Err("仅支持注册表键的动态表".into()); };
-                    if !matches!(self.program.config.layouts[item], Layout::I32) { return Err("仅支持 i32 动态表项".into()); }
+                    let Layout::RegistryMap(_, item) = self.layout(layout(base)) else { return Err("仅支持注册表键的动态表".into()); };
+                    if !matches!(self.layout(item), Layout::I32) { return Err("仅支持 i32 动态表项".into()); }
                     let path = intern(&mut self.image.paths, (place.kind, place.path));
                     let key = val(&slots, key)?;
                     let value = val(&slots, dst)?;
@@ -915,7 +974,7 @@ impl Emitter<'_> {
 
     /// 新的帧内动态数组缓冲，元素须为定长值。
     fn buffer(&mut self, layout: &str) -> Lowered<usize> {
-        let Layout::Array(item) = &self.program.config.layouts[layout] else { return Err("帧内缓冲只承载动态数组".into()); };
+        let Layout::Array(item) = self.layout(layout) else { return Err("帧内缓冲只承载动态数组".into()); };
         let width = self.width(item)?;
         self.image.buffers.push(width);
         Ok(self.image.buffers.len() - 1)
@@ -923,19 +982,19 @@ impl Emitter<'_> {
 
     /// 资源记录数组的装载计划：元素须为平铺定长记录。
     fn array(&mut self, resource: u32, path: &[u32], layout: &str) -> Lowered<usize> {
-        let (Layout::FixedArray(item, _) | Layout::Array(item)) = &self.program.config.layouts[layout] else { return Err("区域下标的父位置不是数组".into()); };
-        if !self.flat(item) || !matches!(self.program.config.layouts[item], Layout::Record(_)) { return Err("区域数组元素须为平铺记录".into()); }
+        let (Layout::FixedArray(item, _) | Layout::Array(item)) = self.layout(layout) else { return Err("区域下标的父位置不是数组".into()); };
+        if !self.flat(item) || !matches!(self.layout(item), Layout::Record(_)) { return Err("区域数组元素须为平铺记录".into()); }
         let width = self.width(item)?;
         Ok(intern(&mut self.image.arrays, (resource, path.to_vec(), width)))
     }
 
     fn offset(&self, layout: &str, field: &str) -> Lowered<usize> {
-        let Layout::Record(fields) = &self.program.config.layouts[layout] else { return Err("字段父级不是记录".into()); };
+        let Layout::Record(fields) = self.layout(layout) else { return Err("字段父级不是记录".into()); };
         fields.range(..field.to_string()).try_fold(0, |sum, (_, ty)| Ok(sum + self.width(ty)?))
     }
 
     fn equals(&self, layout: &str, left: &str, right: &str) -> Lowered<String> {
-        Ok(match &self.program.config.layouts[layout] {
+        Ok(match self.layout(layout) {
             Layout::Record(fields) => {
                 let mut terms = vec!["1".to_string()];
                 let mut offset = 0;
@@ -961,7 +1020,7 @@ impl Emitter<'_> {
     }
 
     fn number(&self, layout: &str) -> Lowered<Number> {
-        Number::of(&self.program.config.layouts[layout]).ok_or_else(|| format!("需要数字布局 {layout}"))
+        Number::of(self.layout(layout)).ok_or_else(|| format!("需要数字布局 {layout}"))
     }
 
     /// 把精确值收进目标整数：检查越界报溢出、回绕取低位、饱和取端点。结果是按位宽截断的字。

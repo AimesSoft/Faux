@@ -287,6 +287,7 @@ pub unsafe fn play_linked(
         region_fields: false,
         sealed_pairs: false,
         hosted: Vec::new(),
+        shared: None,
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
     let mut session = unsafe { Session::linked_with_ids(&program, &image, dispatch, &ids)? };

@@ -438,6 +438,8 @@ fn run() -> Result<(), String> {
     }
     let linked = link_modules(artifacts.clone(), hosts, None)?;
     let mut loaded = load_modules(artifacts, hosts, &script)?;
+    // 共享世界镜像导出全速版和读表版的全部入口，动态库与会话选了哪些无关。
+    let mut exports = BTreeSet::new();
     let mixed_image = if let Some(baseline_dir) = baseline_dir {
         let base = modules[..hosts]
             .iter()
@@ -474,9 +476,13 @@ fn run() -> Result<(), String> {
                 Some((pkg, domain))
             })
             .collect();
-        // 共享世界里的区域入口要等 VM 的拆借用接口合入（见 runtime_requests.md），现在只走原生桥与 VM。
-        let mut image = lower_shared(&baseline.program, &roots, hosts != modules.len())?;
-        let table = lower_session_tables(&baseline, &loaded, &roots, &image)?;
+        // 镜像只从本体程序构建，区域入口代码也在这里一次编好；N6_HOSTED_ENTRY=none 时不带区域入口。
+        let mut image = if std::env::var("N6_HOSTED_ENTRY").as_deref() == Ok("none") {
+            lower_shared(&baseline.program, &roots, hosts != modules.len())?
+        } else {
+            faux_native::program::lower_shared_hosted(&baseline.program, &roots, hosts != modules.len())?
+        };
+        let table = lower_session_tables(&baseline, &roots, &image)?;
         let mut folded_constants = BTreeMap::new();
         for (name, decl) in &base_link.decls {
             let nodes = decl
@@ -532,6 +538,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         use faux_exec::abi::Binding;
+        let sealed_symbols = image.symbols.clone();
         image.symbols = audit
             .plan
             .entries
@@ -543,7 +550,15 @@ fn run() -> Result<(), String> {
                 _ => None,
             })
             .collect();
+        let table_symbols = table.image.symbols.clone();
+        exports.extend(sealed_symbols.values().chain(table_symbols.values()).copied());
         image.append_table(table.image);
+        // 只按发布结果挑构建时编好的区域入口，不生成代码。
+        let rejected = image.select_shared_hosted(&loaded.program, &audit.plan, &sealed_symbols, &table_symbols);
+        if std::env::var("N6_HOSTED_ENTRY").as_deref() != Ok("none") {
+            eprintln!("{}", json!({"hosted": image.hosted_entries(),
+                "not_hosted": rejected.iter().map(|(name, reason)| format!("{name}：{reason}")).collect::<Vec<_>>()}));
+        }
         // 模拟域入口按函数计：区域路径、旧原生桥（全速或读表）、快速 VM。
         let hosted = image.hosted_entries().into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
         let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
@@ -711,7 +726,10 @@ fn run() -> Result<(), String> {
         clang.arg("-shared");
     }
     if cfg!(windows) {
-        for index in image.symbols.values() {
+        if !shared {
+            exports.extend(image.symbols.values().copied());
+        }
+        for index in &exports {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
         if shared {
@@ -755,7 +773,11 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if shared {
-        let code = faux_vm::compile(program)?;
+        let mut code = faux_vm::compile(program)?;
+        // 会话编号本体段在前：本体身份沿用镜像构建时的编号，模组新增的接在后面。
+        if let Some(base) = image.base_ids() {
+            code.set_base_ids(base.clone());
+        }
         let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
         let table = MixedTable { program, image: &image, library: Rc::new(library), sites: image.sites.clone().into() };
         if mode == "bench-shared" {

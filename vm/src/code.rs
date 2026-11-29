@@ -190,6 +190,9 @@ pub struct Code {
     #[cfg(feature = "portable")]
     #[serde(skip)]
     pub(crate) whole: Vec<Option<crate::machine::whole::Linked>>,
+    /// 本体程序的身份编号；有值时会话编号表先放本体段、再放模组新增段。
+    #[serde(skip)]
+    pub(crate) base_ids: Option<faux_runtime::RuntimeIds>,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) root: usize,
@@ -200,11 +203,16 @@ impl PartialEq for Code {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(feature = "portable")]
         if self.portable_enabled != other.portable_enabled { return false; }
-        self.leaf_cache == other.leaf_cache && self.cfg == other.cfg && self.funcs == other.funcs
+        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.cfg == other.cfg && self.funcs == other.funcs
             && self.root == other.root && self.before == other.before && self.version == other.version
     }
 }
 impl Code {
+    /// 给装了模组的会话指定本体编号：本体身份在各编号表里占前段、编号与模组无关，
+    /// 原生本体镜像把它们当常量；模组新增的身份排在后段。只影响随后创建的世界。
+    pub fn set_base_ids(&mut self, base: faux_runtime::RuntimeIds) {
+        self.base_ids = Some(base);
+    }
     /// 关闭生成式标量引擎，让同一份执行形走 Rust 快路径。
     #[cfg(feature = "portable")]
     pub fn disable_portable(&mut self) {
@@ -938,6 +946,7 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         portable_enabled: true,
         #[cfg(feature = "portable")]
         whole: if _canonical { crate::machine::whole::link(source) } else { vec![] },
+        base_ids: None,
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),

@@ -47,8 +47,17 @@ impl Decoder {
             Layout::SaveTicket => Self::Ticket,
             Layout::Array(item) | Layout::FixedArray(item, _) => Self::Array(symbols.id(item)),
             Layout::Map(item) | Layout::RegistryMap(_, item) => Self::Map(symbols.id(item), matches!(layout, Layout::RegistryMap(..))),
-            Layout::Record(fields) => Self::Record(fields.iter().map(|(name, item)| (name.clone(), symbols.id(item))).collect()),
-            Layout::Sum(cases) => Self::Sum(cases.iter().map(|(name, item)| (symbols.1.variants.resolve(name).unwrap(), name.clone(), symbols.id(item))).collect()),
+            // 运行时记录值按字段编号排序；分段编号下编号序不一定是名字序，这里按编号排好再与值对齐。
+            Layout::Record(fields) => {
+                let mut fields: Vec<_> = fields.iter().map(|(name, item)| (name.clone(), symbols.id(item))).collect();
+                fields.sort_by_key(|(name, _)| symbols.1.fields.resolve(name).unwrap());
+                Self::Record(fields)
+            }
+            Layout::Sum(cases) => {
+                let mut cases: Vec<_> = cases.iter().map(|(name, item)| (symbols.1.variants.resolve(name).unwrap(), name.clone(), symbols.id(item))).collect();
+                cases.sort_by_key(|case| case.0);
+                Self::Sum(cases)
+            }
         }
     }
     fn decode(table: &[Option<Self>], ids: &rt::RuntimeIds, layout: u32, value: rt::Value) -> Value {
@@ -225,6 +234,53 @@ pub(crate) struct Rows {
 }
 type EntityIds = Rc<BTreeMap<u64, u64>>;
 type WorldCheckpoint = (u64, u64, EntityIds, bool);
+
+/// 实体目录：逻辑实体号到世界数据出生号的对照、出生计数和查询拓扑版本。
+/// `World` 的结构修改都经它做；原生区域借走 `data` 时，用 `World::split_native` 拿到它，
+/// 把区域回调交来的同一个世界作为 `fast` 传进来。
+pub(crate) struct EntityDirectory<'a> {
+    born: &'a mut u64,
+    entities: &'a mut EntityIds,
+    direct_entities: &'a mut bool,
+    topology: &'a mut u64,
+    symbols: &'a Symbols,
+    copied: &'a mut u64,
+}
+
+impl EntityDirectory<'_> {
+    pub(crate) fn invalidate(&mut self) {
+        *self.topology = self.topology.checked_add(1).expect("查询拓扑版本耗尽");
+    }
+    /// 逻辑实体号是否仍与世界数据的出生号一一相同。
+    pub(crate) fn direct(&self) -> bool { *self.direct_entities }
+    pub(crate) fn spawn(&mut self, fast: &mut rt::Fast) -> Outcome<u64> {
+        *self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
+        self.invalidate();
+        let id = fast.spawn();
+        *self.direct_entities &= *self.born == id;
+        Rc::make_mut(self.entities).insert(*self.born, id);
+        Ok(*self.born)
+    }
+    pub(crate) fn destroy(&mut self, fast: &mut rt::Fast, entity: u64) {
+        if let Some(id) = self.entities.get(&entity).copied() {
+            self.invalidate();
+            fast.destroy(id).unwrap();
+            Rc::make_mut(self.entities).remove(&entity);
+        }
+    }
+    /// 安装或整体替换组件；替换后先前的安装见证失效。
+    pub(crate) fn attach(&mut self, fast: &mut rt::Fast, entity: u64, key: &str, value: &Value, cfg: &Config) -> Outcome<()> {
+        let entity = self.entities.get(&entity).copied().ok_or(Fault::InvalidLocation)?;
+        self.invalidate();
+        let id = self.symbols.1.components.resolve(key).unwrap();
+        if fast.component(entity, id).is_ok() {
+            fast.detach(entity, id).map_err(fault)?;
+        }
+        fast.install(entity, id, &self.symbols.pack(value, cfg, &cfg.components[key])).map_err(fault)?;
+        *self.copied += payload(value);
+        Ok(())
+    }
+}
 #[derive(Default)]
 struct Candidates {
     rows: Vec<(u64, u64, usize)>,
@@ -238,13 +294,15 @@ struct ScalarPaths<T> {
 impl<T> ScalarPaths<T> {
     fn link(cfg: &Config, symbols: &Symbols, ty: &str, mut link: impl FnMut(&[u32]) -> Option<T>) -> Self {
         match &cfg.layouts[ty] {
-            Layout::Record(fields) => Self {
-                root: None,
-                fields: fields.keys().filter_map(|key| {
+            Layout::Record(fields) => {
+                // `get` 按字段编号二分查找；分段编号下编号序不一定是名字序。
+                let mut fields: Vec<_> = fields.keys().filter_map(|key| {
                     let field = symbols.1.fields.resolve(key).unwrap();
                     Some((field, link(&[field])?))
-                }).collect(),
-            },
+                }).collect();
+                fields.sort_by_key(|(field, _)| *field);
+                Self { root: None, fields }
+            }
             _ => Self { root: link(&[]), fields: vec![] },
         }
     }
@@ -415,8 +473,14 @@ pub struct World {
 }
 impl World {
     pub(crate) fn native_read(&self) -> &rt::Fast { &self.data }
-    #[cfg(feature = "portable")]
     pub(crate) fn direct_entities(&self) -> bool { self.direct_entities }
+    /// 原生区域借走 `data` 时用：另一半是只含实体目录相关字段的视图。
+    pub(crate) fn split_native(&mut self) -> (&mut rt::Fast, EntityDirectory<'_>) {
+        (&mut self.data, EntityDirectory {
+            born: &mut self.born, entities: &mut self.entities, direct_entities: &mut self.direct_entities,
+            topology: &mut self.topology, symbols: &self.symbols, copied: &mut self.copied,
+        })
+    }
     pub(crate) fn native_data(&mut self) -> &mut rt::Fast { &mut self.data }
 
     pub(crate) fn native_shape(&self, cfg: &Config, layout: &str) -> Rc<rt::AbiShape> {
@@ -479,6 +543,10 @@ impl World {
                 _ => None,
             }).flatten().collect(),
         };
+        let ids = match &code.base_ids {
+            Some(base) => ids.layered(base),
+            None => ids,
+        };
         let symbols = Symbols(cfg.layouts.keys().cloned().zip(0..).collect(), ids);
         let decoders = symbols.0.keys().map(|key| cfg.layouts.get(key).map(|layout| Decoder::new(layout, &symbols))).collect();
         let mut data = rt::Fast::default();
@@ -539,20 +607,20 @@ impl World {
             )
             .unwrap();
         }
-        let component_access = cfg.components.iter().map(|(key, ty)| {
-            let id = symbols.1.components.resolve(key).unwrap();
+        // 下面三张表按编号下标取；分段编号下编号序不一定是名字序，所以按编号排列。
+        let mut components: Vec<_> = cfg.components.iter().map(|(key, ty)| (symbols.1.components.resolve(key).unwrap(), ty)).collect();
+        components.sort_by_key(|(id, _)| *id);
+        let mut resources: Vec<_> = cfg.resources.iter().map(|(key, (ty, _))| (symbols.1.resources.resolve(key).unwrap(), ty)).collect();
+        resources.sort_by_key(|(id, _)| *id);
+        let component_access = components.iter().map(|&(id, ty)| {
             ComponentAccess {
                 column: data.link_component_column(id).unwrap(),
                 scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_component_word(id, path).ok()),
                 fields: data.link_root_fields(rt::Kind::Component(id)),
             }
         }).collect();
-        let resource_fields = cfg.resources.keys().map(|key| {
-            let id = symbols.1.resources.resolve(key).unwrap();
-            data.link_root_fields(rt::Kind::Resource(id))
-        }).collect();
-        let resource_access = cfg.resources.iter().map(|(key, (ty, _))| {
-            let id = symbols.1.resources.resolve(key).unwrap();
+        let resource_fields = resources.iter().map(|&(id, _)| data.link_root_fields(rt::Kind::Resource(id))).collect();
+        let resource_access = resources.iter().map(|&(id, ty)| {
             ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok())
         }).collect();
         Self {
@@ -726,19 +794,12 @@ impl World {
             .map_err(fault)
     }
     pub(crate) fn spawn_entity(&mut self) -> Outcome<u64> {
-        self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
-        self.invalidate_entities();
-        let id = self.data.spawn();
-        self.direct_entities &= self.born == id;
-        Rc::make_mut(&mut self.entities).insert(self.born, id);
-        Ok(self.born)
+        let (fast, mut directory) = self.split_native();
+        directory.spawn(fast)
     }
     pub(crate) fn destroy_entity(&mut self, entity: u64) {
-        if let Some(id) = self.entities.get(&entity).copied() {
-            self.invalidate_entities();
-            self.data.destroy(id).unwrap();
-            Rc::make_mut(&mut self.entities).remove(&entity);
-        }
+        let (fast, mut directory) = self.split_native();
+        directory.destroy(fast, entity)
     }
     fn entity_id(&self, entity: u64) -> Outcome<u64> {
         self.entities
@@ -764,21 +825,8 @@ impl World {
         value: &Value,
         cfg: &Config,
     ) -> Outcome<()> {
-        let entity = self.entity_id(entity)?;
-        self.invalidate_entities();
-        let id = self.component_id(key);
-        if self.data.component(entity, id).is_ok() {
-            self.data.detach(entity, id).map_err(fault)?;
-        }
-        self.data
-            .install(
-                entity,
-                id,
-                &self.symbols.pack(value, cfg, &cfg.components[key]),
-            )
-            .map_err(fault)?;
-        self.copied += payload(value);
-        Ok(())
+        let (fast, mut directory) = self.split_native();
+        directory.attach(fast, entity, key, value, cfg)
     }
     pub(crate) fn detach_entity(&mut self, entity: u64, key: &str) -> Outcome<()> {
         let entity = self.entity_id(entity)?;
@@ -841,7 +889,7 @@ impl World {
         }
     }
     fn invalidate_entities(&mut self) {
-        self.topology = self.topology.checked_add(1).expect("查询拓扑版本耗尽");
+        self.split_native().1.invalidate();
     }
     pub(crate) fn entity_snapshot(&self, cfg: &Config) -> BTreeMap<u64, Names<Value>> {
         self.entities

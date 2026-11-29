@@ -320,6 +320,20 @@ pub struct Image {
     region_fields: bool,
     sealed_pairs: bool,
     hosted: Vec<hosted::Lowering>,
+    shared: Option<SharedRegions>,
+}
+
+/// 共享世界镜像的区域入口。区域代码全部在构建时从本体程序编出，本体编号烘成常量，
+/// 和给 iOS 出的目标文件同一来源；会话装载时只核对编号、按发布结果挑入口，不生成机器码。
+struct SharedRegions {
+    /// 构建时用的本体编号；会话编号表的本体段须与它逐项一致。
+    base: faux_runtime::RuntimeIds,
+    /// 每个能降级的函数：`[全速版, 读表版]` 在 `Image::hosted` 里的序号。
+    versions: BTreeMap<String, [Option<usize>; 2]>,
+    /// 构建时不能降级的函数及第一处拒绝。
+    unlowered: BTreeMap<String, String>,
+    /// 本会话挑中的入口：函数 → `Image::hosted` 序号。
+    enabled: BTreeMap<String, usize>,
 }
 
 impl Image {
@@ -328,20 +342,29 @@ impl Image {
             self.hosted.iter().fold(hosted::prelude().to_owned(), |source, entry| source + &entry.source)))
     }
 
-    /// 走区域路径的函数名，按入口序号。
+    /// 走区域路径的函数名：封闭镜像按入口序号列全部入口，共享世界镜像列本会话挑中的。
     pub fn hosted_entries(&self) -> Vec<&str> {
-        self.hosted.iter().map(|entry| entry.target.as_str()).collect()
+        match &self.shared {
+            Some(shared) => shared.enabled.keys().map(String::as_str).collect(),
+            None => self.hosted.iter().map(|entry| entry.target.as_str()).collect(),
+        }
     }
 
-    /// 共享世界会话：给仍绑定本体原生版的模拟函数加区域入口。入口自己和它展开的每个被调者，
-    /// 其全部模拟入口都必须绑定在同一个原生符号上：`sealed` 里的全速版，或发布时选的读表版；
-    /// 否则不加，照旧走原生桥或 VM。有读表版参与时整段按读表版降级，常量、字面量和冻结表
-    /// 在装载时从会话程序填表，代码本身与数据无关。`program` 是本会话装载后的程序，
-    /// 这些函数的执行形形状已由发布审计证明未变，编号用会话的。返回未加入口的函数及原因。
-    pub fn add_shared_hosted(&mut self, program: &Program, plan: &faux_exec::abi::SessionPlan,
-        sealed: &BTreeMap<String, usize>) -> Vec<(String, String)>
+    /// 共享世界镜像构建时用的本体编号；会话须按它分段编号（本体段在前）。
+    pub fn base_ids(&self) -> Option<&faux_runtime::RuntimeIds> {
+        self.shared.as_ref().map(|shared| &shared.base)
+    }
+
+    /// 共享世界会话按发布结果从构建时编好的区域入口里挑选，不生成代码。入口自己和它展开的每个被调者，
+    /// 其全部模拟入口都必须绑定在同一个本体原生符号上：`sealed` 里的全速版，或 `table` 里的读表版；
+    /// 有读表版参与时用该函数的读表版入口，常量、字面量和冻结表在装载时从会话程序填表。
+    /// 入口代码依赖的布局形状须在会话程序里未变。`program` 是本会话装载后的程序。
+    /// 返回未挑中的函数及原因。
+    pub fn select_shared_hosted(&mut self, program: &Program, plan: &faux_exec::abi::SessionPlan,
+        sealed: &BTreeMap<String, usize>, table: &BTreeMap<String, usize>) -> Vec<(String, String)>
     {
         use faux_exec::abi::{Binding, Domain, EntryKind};
+        let Some(shared) = &mut self.shared else { return vec![] };
         // Some(false) 全速版，Some(true) 读表版，None 其余（VM、桥接或各入口不一致）。
         let version = |name: &str| -> Option<bool> {
             let mut symbols = plan.entries.iter().filter(|(key, _)| key.region == name && key.domain == Domain::Sim)
@@ -349,43 +372,33 @@ impl Image {
             let first = symbols.next()??;
             if !symbols.all(|symbol| symbol == Some(first)) { return None; }
             let at = |index: Option<&usize>| index.is_some_and(|index| first == format!("region{index}"));
-            if at(sealed.get(name)) { Some(false) } else if at(self.symbols.get(name)) { Some(true) } else { None }
+            if at(sealed.get(name)) { Some(false) } else if at(table.get(name)) { Some(true) } else { None }
         };
-        let ids = runtime_ids(program);
         let sleeping = sleepers(program);
         let candidates = plan.entries.iter()
             .filter(|(key, _)| key.domain == Domain::Sim && matches!(key.kind, EntryKind::Root | EntryKind::Call))
             .map(|(key, _)| key.region.clone()).collect::<BTreeSet<_>>();
+        shared.enabled.clear();
         let mut rejected = Vec::new();
         for name in candidates {
-            let reason = match (sleeping.contains(&name), version(&name)) {
-                (true, _) => "可让出".to_owned(),
-                (_, None) => "未绑定本体原生版".to_owned(),
-                (_, Some(tabled)) => {
-                    let compile = |tabled| hosted::Lowering::compile(program, &ids, &name, self.hosted.len(), false, tabled);
-                    match compile(tabled) {
-                        Ok(entry) => {
-                            let callees = entry.inlined.iter().map(|callee| version(callee).ok_or(callee)).collect::<Result<Vec<_>, _>>();
-                            match callees {
-                                Ok(callees) if !tabled && callees.contains(&true) => match compile(true) {
-                                    Ok(entry) => {
-                                        self.hosted.push(entry);
-                                        continue;
-                                    }
-                                    Err(error) => error,
-                                },
-                                Ok(_) => {
-                                    self.hosted.push(entry);
-                                    continue;
-                                }
-                                Err(callee) => format!("展开的被调者 {callee} 未绑定本体原生版"),
-                            }
-                        }
-                        Err(error) => error,
-                    }
+            let pick = || -> Result<usize, String> {
+                if sleeping.contains(&name) { return Err("可让出".into()); }
+                let tabled = version(&name).ok_or("未绑定本体原生版")?;
+                let versions = shared.versions.get(&name)
+                    .ok_or_else(|| shared.unlowered.get(&name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
+                let any = versions[usize::from(tabled)].or(versions[1]).ok_or("没有可用的区域版")?;
+                let mut tabled = tabled;
+                for callee in &self.hosted[any].inlined {
+                    tabled |= version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
                 }
+                let index = versions[usize::from(tabled)].ok_or("读表版不能降级")?;
+                self.hosted[index].layouts_hold(program)?;
+                Ok(index)
             };
-            rejected.push((name, reason));
+            match pick() {
+                Ok(index) => { shared.enabled.insert(name, index); }
+                Err(reason) => rejected.push((name, reason)),
+            }
         }
         rejected
     }
@@ -646,20 +659,52 @@ pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Ima
     Ok((lower_all_native_hosted(program, roots, &targets)?, selection))
 }
 
-/// 共享世界镜像：能整体降级成区域调用入口的同步函数另发 `_hosted` 桩，本体原生调用者直接调桩，
-/// 由会话按发布结果进区域入口，或经冻结入口表回退；原函数体照常生成。
+/// 共享世界镜像，只从本体程序构建：每个能整体降级的非让出函数都编出区域入口的全速版和读表版，
+/// 编号用本体的；能降级的同步函数另发 `_hosted` 桩，本体原生调用者直接调桩，由会话按发布结果
+/// 进区域入口，或经冻结入口表回退；原函数体照常生成。会话装载时只挑选，不再生成代码。
 pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let ids = runtime_ids(program);
     let sleeping = sleepers(program);
-    let calls = program.regions.keys()
-        .filter(|name| !roots.contains(name) && !sleeping.contains(*name)
-            && hosted::Lowering::compile(program, &ids, name, 0, false, false).is_ok())
+    let mut hosted = Vec::new();
+    let mut versions = BTreeMap::new();
+    let mut unlowered = BTreeMap::new();
+    for name in program.regions.keys() {
+        if sleeping.contains(name) {
+            unlowered.insert(name.clone(), "可让出".to_owned());
+            continue;
+        }
+        let mut pair = [None, None];
+        for tabled in [false, true] {
+            match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled) {
+                Ok(entry) => {
+                    pair[usize::from(tabled)] = Some(hosted.len());
+                    hosted.push(entry);
+                }
+                Err(error) => {
+                    unlowered.entry(name.clone()).or_insert(error);
+                }
+            }
+        }
+        if pair != [None, None] {
+            unlowered.remove(name);
+            versions.insert(name.clone(), pair);
+        }
+    }
+    let calls = versions.keys().filter(|name| !roots.contains(name))
         .enumerate().map(|(index, name)| (name.clone(), index)).collect();
-    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls)
+    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls)?;
+    image.hosted = hosted;
+    image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new() });
+    Ok(image)
 }
 
+/// 不带区域入口的共享世界镜像；仍记下本体编号，会话照样按本体段在前编号。
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
-    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new())
+    let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new())?;
+    image.shared = Some(SharedRegions {
+        base: runtime_ids(program), versions: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(),
+    });
+    Ok(image)
 }
 
 pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
@@ -1704,6 +1749,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         region_fields: false,
         sealed_pairs,
         hosted: Vec::new(),
+        shared: None,
     })
 }
 
