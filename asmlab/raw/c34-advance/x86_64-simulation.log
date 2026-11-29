@@ -1,0 +1,15 @@
+   Compiling serde_json v1.0.154
+   Compiling serde_derive v1.0.229
+   Compiling num-integer v0.1.47
+   Compiling faux-vm v0.1.0 (E:\faux-work\c34-advance-verified-1795930348\vm)
+   Compiling num-bigint v0.4.8
+   Compiling serde v1.0.229
+   Compiling faux-exec v0.1.0 (E:\faux-work\c34-advance-verified-1795930348\exec)
+   Compiling faux-runtime v0.1.0 (E:\faux-work\c34-advance-verified-1795930348\runtime)
+   Compiling faux-portable v0.1.0 (E:\faux-work\c34-advance-verified-1795930348\asmlab\portable)
+    Finished `release` profile [optimized] target(s) in 35.02s
+开局：快版 5.042 ms，exec 29.365 ms
+一致：80/80；稳态中位数：快版 Some(5.4279) ms，参考 Some(221.9837) ms
+生成段（进入次数、操作数）(221932, 500938)
+整函数入口 19272
+稳态 20 帧；快版均值 5.510430 ms，exec 均值 225.186805 ms

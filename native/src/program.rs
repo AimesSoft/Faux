@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod publication;
 pub mod region;
+mod hosted;
 pub mod run;
 mod stack;
 
@@ -82,6 +83,7 @@ const ARRAY_WORDS: i128 = -4;
 const RESUME: i128 = -5;
 const TABLE_CALL: i128 = -6;
 const TABLE_READ_PAIR: i128 = -7;
+const HOSTED_CALL: i128 = -8;
 const TABLE_DISTANCE_DONE: i32 = 16;
 const STACK_INDEX_BOUNDS: u32 = 17;
 
@@ -317,9 +319,15 @@ pub struct Image {
     direct_ids: Option<faux_runtime::RuntimeIds>,
     region_fields: bool,
     sealed_pairs: bool,
+    hosted: Vec<hosted::Lowering>,
 }
 
 impl Image {
+    pub fn hosted_source(&self) -> Option<(&'static str, String)> {
+        (!self.hosted.is_empty()).then(|| (include_str!("../../runtime/include/n3.h"),
+            self.hosted.iter().fold(hosted::prelude().to_owned(), |source, entry| source + &entry.source)))
+    }
+
     pub fn sealed_region_source(&self) -> Option<(&'static str, &'static str)> {
         self.sealed_pairs.then_some((
             include_str!("../../runtime/include/n3.h"),
@@ -493,11 +501,35 @@ pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
 }
 
 pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true)
+    lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &BTreeMap::new())
+}
+
+/// 封闭全原生镜像，`targets` 走区域路径：段根直接进入；其余是同步调用入口，
+/// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
+pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {
+    let ids = runtime_ids(program);
+    let sleeping = sleepers(program);
+    let mut calls = BTreeMap::new();
+    let mut lowered = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        if sleeping.contains(target) {
+            return Err(format!("区域入口不能让出：{target}"));
+        }
+        let root = roots.contains(target);
+        let entry = hosted::Lowering::compile(program, &ids, target, index, root)
+            .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?;
+        if !root {
+            calls.insert(target.clone(), index);
+        }
+        lowered.push(entry);
+    }
+    let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
+    image.hosted = lowered;
+    Ok(image)
 }
 
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
-    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false)
+    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new())
 }
 
 pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
@@ -515,6 +547,7 @@ pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Resul
         None,
         interpreted_tasks(program).into_iter().filter(|name| !sealed.symbols.contains_key(name)).collect(),
         false,
+        &BTreeMap::new(),
     )?;
     image.ll.push_str(&region::field_image());
     image.region_fields = true;
@@ -559,12 +592,13 @@ fn lower_image(
     table: Option<(usize, usize)>,
     ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
-    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program), false)
+    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program), false, &BTreeMap::new())
 }
 
+/// `hosted_calls` 里的函数只发一个桥接桩：旧路径调用者照原 ABI 调它，桩经宿主桥进入同名区域入口。
 fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, patchable: bool,
     table: Option<(usize, usize)>, ids: Option<&faux_runtime::RuntimeIds>, interpreted: BTreeSet<String>,
-    sealed: bool,
+    sealed: bool, hosted_calls: &BTreeMap<String, usize>,
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
@@ -608,6 +642,24 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             continue;
         }
         if !emitted.insert(name.clone()) {
+            continue;
+        }
+        if let Some(&entry) = hosted_calls.get(&name) {
+            // 桩不计费、不改两本账；调用费已由调用者在原 Call 位点扣过。
+            let mut fun = Fun::new(&format!("{prefix}{}", symbols[&name]), abi());
+            let packet = fun.words(2);
+            for (index, arg) in [1, 5].into_iter().enumerate() {
+                let cell = fun.offset(&packet, &word(index));
+                let pointer = fun.arg(arg);
+                let address = fun.cast("ptrtoint", &pointer, WORD);
+                fun.store(&cell, &address);
+            }
+            let args = [fun.arg(0), word(symbols[&name]), int(64, HOSTED_CALL), word(entry), fun.arg(7), fun.arg(4), packet];
+            let args = args.iter().collect::<Vec<_>>();
+            let bridge = fun.arg(3);
+            let status = if direct { fun.call("n6_world", &bridge_abi(), &args) } else { fun.indirect(&bridge, &bridge_abi(), &args) };
+            fun.ret(&status);
+            module.add(fun);
             continue;
         }
         let region = program
@@ -1520,6 +1572,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         direct_ids: ids.cloned(),
         region_fields: false,
         sealed_pairs,
+        hosted: Vec::new(),
     })
 }
 

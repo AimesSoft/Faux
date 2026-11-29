@@ -4,6 +4,7 @@ use std::{ffi::c_void, ptr};
 
 const ROWS: usize = crate::record_page::ROWS;
 const NO_COLUMN: usize = usize::MAX;
+const READ_ONLY: u32 = 0x8000_0000;
 /// 带原位点的故障出口，交由宿主按帧规则处理。
 pub const REGION_V2_FAULT: u32 = 7;
 
@@ -16,6 +17,43 @@ pub struct RegionFieldV2 {
     pub offset: usize,
     pub width: usize,
     pub kind: u32,
+}
+
+/// 只读和型区间；首字是会话变体编号，活动载荷从第二字开始。
+/// 区间宽度含最大载荷，不得读非活动部分，也不能拿来签发可写字段句柄。
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct RegionSumV2(RegionFieldV2);
+
+/// 装载期签发的资源记录数组计划，页宽按会话布局确定，不进入续体。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RegionArrayV2 {
+    pub index: usize,
+    pub root_column: usize,
+    pub column: usize,
+    pub width: usize,
+}
+
+#[repr(C)]
+struct ArrayPageView {
+    stamps: *const Serial,
+    words: *mut u64,
+    values: *const u64,
+}
+
+#[repr(C)]
+struct ArrayView {
+    pages: *const ArrayPageView,
+    len: usize,
+    epoch: Serial,
+}
+
+struct ArrayLink {
+    column: usize,
+    offset: usize,
+    element: Rc<AbiShape>,
+    pages: Vec<ArrayPageView>,
 }
 
 /// 区域返回的逻辑故障引用，由调用方翻译为原语义位点；不计呈现字段。
@@ -61,6 +99,7 @@ struct RegionState<'a> {
 struct RegionCallbacksV2 {
     backup: unsafe extern "C" fn(*const RegionContextV2, usize, usize) -> u32,
     host: Option<unsafe extern "C" fn(*const RegionContextV2, u32, *mut c_void) -> u32>,
+    array_backup: unsafe extern "C" fn(*const RegionContextV2, usize, usize) -> u32,
 }
 
 /// 仅在同步入口内有效；直接借用两本账，不在运行时补扣或重扣。
@@ -87,16 +126,31 @@ pub struct RegionContextV2 {
     optional_count: usize,
     recheck: u32,
     callbacks: &'static RegionCallbacksV2,
+    arrays: *const ArrayView,
 }
 
-static PAGE_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: None };
-static HOST_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: Some(call_host) };
+static PAGE_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: None, array_backup: backup_array };
+static HOST_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: Some(call_host), array_backup: backup_array };
+
+#[cold]
+unsafe extern "C" fn backup_array(context: *const RegionContextV2, array: usize, number: usize) -> u32 {
+    // 只接受本入口已核对的数组见证和页号；入口未跨回调保存任何借出地址。
+    unsafe {
+        let state = &mut *(*context).callback_data.cast::<RegionState<'_>>();
+        let world = &mut *state.world;
+        let link = &(*state.plan).arrays.as_slice()[array];
+        let Page::Rows(rows) = world.pages.edit_existing(PageKey::Column(link.column, 0)) else { unreachable!() };
+        rows[0].as_mut().unwrap().data.separate_record_array_page(link.offset, number);
+        state.refresh_arrays(context.cast_mut(), Some(link.column));
+    }
+    0
+}
 
 #[cold]
 unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize, number: usize) -> u32 {
     // 入口已丢弃派生地址。只重借目标页、撤销账及目标描述符，不重借其他载荷。
     unsafe {
-        let state = &*(*context).callback_data.cast::<RegionState<'_>>();
+        let state = &mut *(*context).callback_data.cast::<RegionState<'_>>();
         let pages = &mut (*state.world).pages;
         let cache = pages.now.region.as_mut().unwrap();
         let Some(directory) = cache.directories.get_mut(column) else { return 1; };
@@ -107,6 +161,9 @@ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize,
             let resident = pages.now.components[column][number].as_deref_mut().unwrap();
             Pages::save(&mut pages.undo, &mut pages.copies, PageKey::Column(column, number as u64), resident);
             directory.publish(number, Some(resident));
+            if (*state.plan).arrays.iter().any(|link| link.column == column) {
+                state.refresh_arrays(context.cast_mut(), Some(column));
+            }
         }
         0
     }
@@ -142,6 +199,8 @@ pub struct RegionPlanV2 {
     required: Vec<usize>,
     without: Vec<usize>,
     optional: Vec<usize>,
+    arrays: Vec<ArrayLink>,
+    array_views: Vec<ArrayView>,
 }
 
 /// 世界独占；目录中的地址不跨回调交给生成代码保存。
@@ -184,7 +243,8 @@ impl Fast {
     /// 新建区域列计划。只在本会话的装载和同步区域入口使用。
     pub fn region_plan_v2(&self) -> RegionPlanV2 {
         RegionPlanV2 { world: self.query_world.clone(), linked: BTreeMap::new(), linked_pending: false,
-            query: None, query_recheck: false, query_columns: 0, required: Vec::new(), without: Vec::new(), optional: Vec::new() }
+            query: None, query_recheck: false, query_columns: 0, required: Vec::new(), without: Vec::new(), optional: Vec::new(),
+            arrays: Vec::new(), array_views: Vec::new() }
     }
 
     /// 链接组件根的安装号列；即使组件没有可内联的定长字段，也可在区域内探测。
@@ -197,12 +257,28 @@ impl Fast {
     }
 
     /// 装载期解析静态字段，包括有动态兄弟字段的记录以及扩展列。
-    /// 末端必须是不含堆和动态见证的定长积或标量；整根若有扩展列不能链接为一个区间。
+    /// 定长积或标量可读写；定长和型只读。整根若有扩展列不能链接为一个区间。
     pub fn link_region_field_v2(&self, plan: &mut RegionPlanV2, kind: Kind, fields: &[Id]) -> Result<RegionFieldV2> {
+        self.link_region_extent_v2(plan, kind, fields, |shape| shape.is_flat() || Self::region_sum(shape))
+    }
+
+    fn region_sum(shape: &AbiShape) -> bool {
+        matches!(&shape.plan, Plan::Arms(arms) if arms.values().all(|arm| arm.is_flat()))
+    }
+
+    /// 链接末端和型的只读区间，要求所有分支载荷是定长积或标量（含空）。
+    /// 在原读取位点校验安装见证；不能代替更早的父根检查或分支投影的独立见证。
+    /// 任何回调后重取地址。写和型须经普通宿主编辑，不能绕过分支见证更新。
+    pub fn link_region_sum_v2(&self, plan: &mut RegionPlanV2, kind: Kind, fields: &[Id]) -> Result<RegionSumV2> {
+        self.link_region_extent_v2(plan, kind, fields, Self::region_sum).map(RegionSumV2)
+    }
+
+    fn link_region_extent_v2(&self, plan: &mut RegionPlanV2, kind: Kind, fields: &[Id],
+        allowed: impl FnOnce(&AbiShape) -> bool) -> Result<RegionFieldV2> {
         if !Rc::ptr_eq(&plan.world, &self.query_world) { return Err(InvalidLocation); }
         let kind_tag = match kind { Kind::Resource(_) => 1, Kind::Component(_) => 2, Kind::Local(_) => return Err(InvalidLocation) };
         let (path, shape) = self.link_fixed_path(kind, fields)?;
-        if !shape.is_flat() || (fields.is_empty() && !self.columns[&kind].sides.is_empty()) {
+        if !allowed(shape) || (fields.is_empty() && !self.columns[&kind].sides.is_empty()) {
             return Err(InvalidLocation);
         }
         let column = path.column.unwrap();
@@ -210,7 +286,45 @@ impl Fast {
         plan.linked.entry(root_column).or_insert(ColumnAccess::Stamps);
         plan.linked.insert(column, ColumnAccess::Words);
         plan.linked_pending = true;
-        Ok(RegionFieldV2 { column, root_column, offset: path.offset, width: shape.cells, kind: kind_tag })
+        let kind = if Self::region_sum(shape) { kind_tag | READ_ONLY } else { kind_tag };
+        Ok(RegionFieldV2 { column, root_column, offset: path.offset, width: shape.cells, kind })
+    }
+
+    /// 链接资源的静态数组路径，元素须为定长平铺记录；长度在原下标位点检查。
+    /// 不改变下标见证，也不提前备份。当前区域计划不接受组件数组。
+    pub fn link_region_array_v2(&self, plan: &mut RegionPlanV2, resource: Id, fields: &[Id]) -> Result<RegionArrayV2> {
+        if !Rc::ptr_eq(&plan.world, &self.query_world) { return Err(InvalidLocation); }
+        let kind = Kind::Resource(resource);
+        let (path, shape) = self.link_fixed_path(kind, fields)?;
+        let Plan::Array(element) = &shape.plan else { return Err(InvalidLocation) };
+        if !matches!(element.plan, Plan::Fields(_)) || !element.is_flat() { return Err(InvalidLocation); }
+        let column = path.column.unwrap();
+        let root_column = self.pages.column_ids[&(kind, None)];
+        plan.linked.entry(root_column).or_insert(ColumnAccess::Stamps);
+        plan.linked.entry(column).or_insert(ColumnAccess::Stamps);
+        plan.linked_pending = true;
+        let index = plan.arrays.iter().position(|link| link.column == column && link.offset == path.offset)
+            .unwrap_or_else(|| {
+                plan.arrays.push(ArrayLink { column, offset: path.offset, element: element.clone(), pages: Vec::new() });
+                plan.arrays.len() - 1
+            });
+        Ok(RegionArrayV2 { index, root_column, column, width: element.cells })
+    }
+
+    /// 装载时按会话字段编号查询已链接元素的字偏移、宽度；不能按编号大小猜物理顺序。
+    pub fn region_array_element_extent_v2(&self, plan: &RegionPlanV2, array: RegionArrayV2,
+        fields: &[Id]) -> Result<(usize, usize)> {
+        if !Rc::ptr_eq(&plan.world, &self.query_world) { return Err(InvalidLocation); }
+        let element = &plan.arrays.get(array.index).ok_or(InvalidLocation)?.element;
+        let mut shape = element;
+        let mut offset = 0;
+        for field in fields {
+            let Plan::Fields(children) = &shape.plan else { return Err(InvalidLocation); };
+            let (delta, child) = children.get(field).ok_or(InvalidLocation)?;
+            shape = child;
+            offset += delta;
+        }
+        Ok((offset, shape.cells))
     }
 
     /// 同步借用所有已链接列及可选查询游标。不提前校验字段安装见证。
@@ -253,7 +367,7 @@ impl Fast {
         let mut context = RegionContextV2 { columns: ptr::null(), owners: ptr::null(), slots: 0, rows: ptr::null(), births: 0,
             budget, fuel, callback_data: ptr::from_mut(&mut state).cast(), fault, candidates: ptr::null(),
             candidate_words: 0, next: ptr::null_mut(), required: ptr::null(), without: ptr::null(), optional: ptr::null(),
-            required_count: 0, without_count: 0, optional_count: 0, recheck: 0, callbacks };
+            required_count: 0, without_count: 0, optional_count: 0, recheck: 0, callbacks, arrays: ptr::null() };
         let context = &raw mut context;
         // 同步调用期间只发布裸指针；入口返回前，原始世界、计划和帧槽不会被外部再借用。
         unsafe { (&mut *(*context).callback_data.cast::<RegionState<'_>>()).refresh(context, cursor, true); }
@@ -365,6 +479,32 @@ impl RegionCache {
 }
 
 impl RegionState<'_> {
+    // 运行时独占世界。共享堆或共享记录页只发布见证；先备份并分离才能发布写指针。
+    // 重借父行可能使内联字槽的旧裸指针失效，发布数组后同步重发这些父页。
+    unsafe fn refresh_arrays(&mut self, context: *mut RegionContextV2, column: Option<usize>) {
+        let (world, plan, context) = unsafe { (&mut *self.world, &mut *self.plan, &mut *context) };
+        if plan.arrays.is_empty() { return; }
+        let active = world.pages.active;
+        let now = &mut world.pages.now;
+        plan.array_views.resize_with(plan.arrays.len(), || ArrayView { pages: ptr::null(), len: 0, epoch: 0 });
+        for (link, view) in plan.arrays.iter_mut().zip(&mut plan.array_views) {
+            if column.is_some_and(|column| column != link.column) { continue; }
+            link.pages.clear();
+            let (epoch, len) = match now.component_mut(link.column, 0) {
+                Some(ResidentPage { rows: Page::Rows(rows), dirty, .. }) => {
+                    rows[0].as_mut().unwrap().data.describe_record_array(link.offset, !active || *dirty,
+                        |stamps, words, values| link.pages.push(ArrayPageView { stamps, words, values }))
+                }
+                None => (0, 0),
+                Some(_) => unreachable!(),
+            };
+            *view = ArrayView { pages: link.pages.as_ptr(), len, epoch };
+        }
+        let cache = now.region.as_mut().unwrap();
+        cache.publish_pending(&mut now.components);
+        context.arrays = plan.array_views.as_ptr();
+    }
+
     // 页和实体表的载荷在独立分配里；重借/移动载荷之前登记页号或槽表代数。
     // 只在入口和桥的可变借用结束后发布裸指针。子区使用同一目录，父区桥返回后
     // 必须重新取目录基址；旧地址不跨回调。游标和两本账仍只借到本次入口返回。
@@ -441,6 +581,7 @@ impl RegionState<'_> {
             context.candidate_words = 0;
             context.next = ptr::null_mut();
         }
+        unsafe { self.refresh_arrays(ptr::from_mut(context), None); }
     }
 }
 
@@ -448,6 +589,122 @@ impl RegionState<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sum_read_keeps_install_and_branch_witnesses() {
+        let mut world = Fast::default();
+        let kind = Kind::Component(0);
+        let arms = Layout::Sum(vec![(7, Layout::Word), (9, Layout::Unit)]);
+        world.declare(kind, &Declaration { base: Layout::Record(vec![(1, arms)]), extensions: vec![] });
+        let some = Value::Case(7, Box::new(Value::Word(41)));
+        let none = Value::Case(9, Box::new(Value::Unit));
+        let born = world.spawn();
+        let root = world.install(born, 0, &Value::Record([(1, some.clone())].into())).unwrap();
+        let field = world.project(&Place { root, path: vec![] }, Step::Field(1)).unwrap();
+        let branch = world.project(&field, Step::Case(7)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let sum = world.link_region_sum_v2(&mut plan, kind, &[1]).unwrap().0;
+        assert_eq!(sum.width, 2);
+        assert_eq!(world.link_region_field_v2(&mut plan, kind, &[1]).unwrap().kind, 2 | READ_ONLY);
+        let check = |world: &mut Fast, plan: &mut RegionPlanV2, tag, payload| {
+            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
+                // 只读取已安装行的活动载荷；地址不离开本次同步入口。
+                unsafe {
+                    let column = &*(*ctx).columns.add(sum.column);
+                    let page = &*column.pages;
+                    let Root::Component(_, _, install) = root else { unreachable!() };
+                    assert_eq!(*page.stamps.add(1), install);
+                    let row = (*page.rows.add(1)).add(sum.offset);
+                    assert_eq!(*row, tag);
+                    if let Some(word) = payload { assert_eq!(*row.add(1), word); }
+                }
+                0
+            }).unwrap();
+        };
+        check(&mut world, &mut plan, 7, Some(41));
+        world.begin();
+        world.edit(&field, &Edit::Write(none)).unwrap();
+        assert_eq!(world.read(&branch), Err(InvalidLocation));
+        check(&mut world, &mut plan, 9, None);
+        world.edit(&field, &Edit::Write(some)).unwrap();
+        assert_eq!(world.read(&branch), Err(InvalidLocation));
+        world.finish(true);
+        assert_eq!(world.read(&branch), Ok(Value::Word(41)));
+        check(&mut world, &mut plan, 7, Some(41));
+    }
+
+    #[test]
+    fn array_region_preserves_snapshots_and_frame_undo() {
+        fn record(word: u64) -> Value {
+            Value::Record([(4, Value::Word(word)), (5, Value::Word(word + 1))].into())
+        }
+        let mut world = Fast::default();
+        let kind = Kind::Resource(0);
+        world.declare(kind, &Declaration {
+            base: Layout::Record(vec![
+                (1, Layout::Array(Box::new(Layout::Record(vec![(4, Layout::Word), (5, Layout::Word)])))),
+                (2, Layout::Word),
+                (3, Layout::Array(Box::new(Layout::Record(vec![(4, Layout::Word), (5, Layout::Word)])))),
+            ]), extensions: vec![],
+        });
+        let root = world.resource(0, &Value::Record([
+            (1, Value::Array((0..=64).map(record).collect())),
+            (2, Value::Word(7)),
+            (3, Value::Array(vec![record(12)])),
+        ].into()));
+        let place = world.project(&root, Step::Field(1)).unwrap();
+        let element = world.project(&place, Step::Index(64)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[1]).unwrap();
+        let sibling = world.link_region_array_v2(&mut plan, 0, &[3]).unwrap();
+        let word = world.link_region_field_v2(&mut plan, kind, &[2]).unwrap();
+        let (mut budget, mut fuel) = (11, 13);
+        let mut fault = RegionFaultV2::default();
+
+        world.begin();
+        let snapshot = world.snapshot(&place).unwrap();
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            // 只借当前描述符；回调之后重新读取数组页和同父页普通字段。
+            unsafe {
+                let view = (*ctx).arrays.add(array.index);
+                assert_eq!((*view).len, 65);
+                assert_eq!(((*view).epoch, *(*(*view).pages.add(1)).stamps), element.path[1].1);
+                assert!((*(*view).pages.add(1)).words.is_null());
+                // 共享页没有写指针，只读字仍可读到当前值。
+                assert_eq!(*(*(*view).pages.add(1)).values.add(1), 65);
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, array.index, 1), 0);
+                let page = (*(*ctx).arrays.add(array.index)).pages.add(1);
+                assert_eq!(*(*page).words, 64);
+                assert_eq!((*page).values, (*page).words.cast_const());
+                (*page).words.write(80);
+                (*page).words.add(1).write(81);
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, sibling.index, 0), 0);
+                let other = (*(*ctx).arrays.add(sibling.index)).pages;
+                (*other).words.write(120);
+                let parent = (*(*ctx).columns.add(word.column)).pages;
+                (*(*parent).rows).add(word.offset).write(70);
+                let page = (*(*ctx).arrays.add(array.index)).pages.add(1);
+                assert_eq!(*(*page).words, 80);
+            }
+            0
+        }).unwrap();
+        assert_eq!(world.read(&element), Ok(record(80)));
+        assert_eq!(snapshot.read(&[]).unwrap(), Value::Array((0..=64).map(record).collect()));
+        world.edit(&place, &Edit::Insert(64, record(100))).unwrap();
+        assert_eq!(world.read(&element), Err(InvalidLocation));
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            // 新下标在独立的物理页，原见证不能指到插入的元素。
+            unsafe {
+                let view = &*(*ctx).arrays.add(array.index);
+                assert_eq!(view.len, 66);
+                assert_ne!((view.epoch, *(*view.pages.add(1)).stamps), element.path[1].1);
+            }
+            0
+        }).unwrap();
+        world.finish(true);
+        assert_eq!(world.read(&element), Ok(record(64)));
+        assert_eq!(world.read(&world.project(&root, Step::Field(2)).unwrap()), Ok(Value::Word(7)));
+        assert_eq!((budget, fuel), (11, 13));
+    }
     #[test]
     fn region_and_generic_edits_share_the_checkpoint() {
         let mut world = Fast::default();
@@ -603,6 +860,47 @@ mod tests {
         assert_eq!(with_page(&mut world, &mut second, 19, 1, None), 6);
         world.finish(true);
         assert_eq!(with_page(&mut world, &mut first, 6, 0, None), 7);
+    }
+
+    #[test]
+    fn region_entry_reloads_removed_pages_and_reused_slots() {
+        let mut world = Fast::default();
+        let kind = Kind::Component(0);
+        world.declare(kind, &Declaration { base: Layout::Word, extensions: vec![] });
+        let born = (0..ROWS).map(|_| world.spawn()).last().unwrap();
+        let root = world.install(born, 0, &Value::Word(3)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let field = world.link_region_field_v2(&mut plan, kind, &[]).unwrap();
+        let observe = |world: &mut Fast, plan: &mut RegionPlanV2, inspect: &dyn Fn(&RegionContextV2, &RegionColumnV2)| {
+            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |context| {
+                // 只读取本次入口发布的实体表及目标列描述符。
+                unsafe { inspect(&*context, &*(*context).columns.add(field.column)); }
+                0
+            }).unwrap();
+        };
+        observe(&mut world, &mut plan, &|context, column| unsafe {
+            assert_eq!(*context.owners.add(ROWS - 1), born);
+            assert_eq!(column.count, 2);
+            assert_eq!(*(*column.pages.add(1)).words, 3);
+        });
+        world.begin();
+        world.destroy(born).unwrap();
+        world.finish(false);
+        observe(&mut world, &mut plan, &|context, column| unsafe {
+            assert_eq!(*context.owners.add(ROWS - 1), 0);
+            assert_eq!(*context.rows.add(ROWS - 1), 0);
+            assert_eq!(column.count, 0);
+        });
+        let next = world.spawn();
+        let next_root = world.install(next, 0, &Value::Word(9)).unwrap();
+        assert_ne!(root, next_root);
+        observe(&mut world, &mut plan, &|context, column| unsafe {
+            assert_eq!(*context.owners.add(ROWS - 1), next);
+            assert_eq!(*context.rows.add(ROWS), ROWS as u32);
+            assert_eq!(column.count, 2);
+            assert!((*column.pages).stamps.is_null());
+            assert_eq!(*(*column.pages.add(1)).words, 9);
+        });
     }
 
     #[test]

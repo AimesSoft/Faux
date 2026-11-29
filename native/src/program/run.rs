@@ -286,6 +286,7 @@ pub unsafe fn play_linked(
         direct_ids: Some(ids.clone()),
         region_fields: false,
         sealed_pairs: false,
+        hosted: Vec::new(),
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
     let mut session = unsafe { Session::linked_with_ids(&program, &image, dispatch, &ids)? };
@@ -554,6 +555,48 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             _ => unreachable!("布局必须在建立会话前检查"),
         }
     }
+    /// 区域字槽宽度：记录按字段名顺序相接，和型是分支编号加最宽载荷，其余一字。
+    fn words(&self, id: &str) -> usize {
+        match &self.layouts[id] {
+            Layout::Record(fields) => fields.values().map(|ty| self.words(ty)).sum(),
+            Layout::Sum(cases) => 1 + cases.values().map(|ty| self.words(ty)).max().unwrap_or(0),
+            _ => 1,
+        }
+    }
+    fn flatten(&self, id: &str, value: &rt::Value, out: &mut Vec<u64>) {
+        match (&self.layouts[id], value) {
+            (Layout::Record(fields), rt::Value::Record(items)) => {
+                for (key, ty) in fields {
+                    self.flatten(ty, &items[&self.field(key)], out);
+                }
+            }
+            (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
+                let end = out.len() + self.words(id);
+                out.push((*tag).into());
+                self.flatten(&cases[self.ids.borrow().variants.identity(*tag).unwrap()], item, out);
+                out.resize(end, 0);
+            }
+            (_, rt::Value::Word(word)) => out.push(*word),
+            _ => unreachable!("区域入口值与布局不符"),
+        }
+    }
+    fn unflatten(&self, id: &str, words: &mut impl Iterator<Item = u64>) -> rt::Value {
+        match &self.layouts[id] {
+            Layout::Record(fields) => rt::Value::Record(
+                fields.iter().map(|(key, ty)| (self.field(key), self.unflatten(ty, words))).collect(),
+            ),
+            Layout::Sum(cases) => {
+                let tag = words.next().unwrap() as u32;
+                let arm = &cases[self.ids.borrow().variants.identity(tag).unwrap()];
+                let item = self.unflatten(arm, words);
+                for _ in 1 + self.words(arm)..self.words(id) {
+                    words.next();
+                }
+                rt::Value::Case(tag, Box::new(item))
+            }
+            _ => rt::Value::Word(words.next().unwrap()),
+        }
+    }
     fn decode(&self, id: &str, value: &rt::Value) -> Value {
         match (&self.layouts[id], value) {
             (Layout::Record(fields), rt::Value::Record(values)) => Value::Object(
@@ -774,6 +817,7 @@ impl OperandPlan {
 
 struct Context<'a> {
     sealed_pairs: Option<super::region::SealedPairs>,
+    hosted: Vec<HostedEntry<'a>>,
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
@@ -813,6 +857,155 @@ struct Context<'a> {
 }
 
 struct Births(Vec<u64>);
+
+struct HostedEntry<'a> {
+    lowering: &'a super::hosted::Lowering,
+    plan: rt::RegionPlanV2,
+    fields: Vec<rt::RegionFieldV2>,
+    sums: Vec<rt::RegionSumV2>,
+    arrays: Vec<rt::RegionArrayV2>,
+    components: Vec<usize>,
+    entry: rt::RegionEntryV2,
+    params: Vec<u64>,
+    result: Vec<u64>,
+}
+
+impl<'a> HostedEntry<'a> {
+    /// 装载时把入口用到的组件、字段、和型与数组链接进本入口自己的计划。
+    fn link(world: &rt::Fast, lowering: &'a super::hosted::Lowering, library: &Library) -> Result<Self, String> {
+        let target = &lowering.target;
+        let mut plan = world.region_plan_v2();
+        let mut fields = Vec::new();
+        for (kind, path, width) in &lowering.fields {
+            let field = world.link_region_field_v2(&mut plan, *kind, path)
+                .map_err(|error| format!("区域入口 {target} 的字段 {kind:?}/{path:?} 无法链接：{error:?}"))?;
+            if field.width != *width { return Err(format!("区域入口 {target} 的字段宽度不符")); }
+            fields.push(field);
+        }
+        let components = lowering.components.iter().map(|&component| world.link_region_component_v2(&mut plan, component)
+            .map_err(|error| format!("区域入口 {target} 的组件 {component} 无法链接：{error:?}"))).collect::<Result<_, _>>()?;
+        let sums = lowering.sums.iter().map(|(kind, path)| world.link_region_sum_v2(&mut plan, *kind, path)
+            .map_err(|error| format!("区域入口 {target} 的和型字段 {kind:?}/{path:?} 无法链接：{error:?}"))).collect::<Result<_, _>>()?;
+        let mut arrays = Vec::new();
+        for (resource, path, width) in &lowering.arrays {
+            let array = world.link_region_array_v2(&mut plan, *resource, path)
+                .map_err(|error| format!("区域入口 {target} 的数组 {resource}/{path:?} 无法链接：{error:?}"))?;
+            if array.width != *width { return Err(format!("区域入口 {target} 的数组元素宽度不符")); }
+            arrays.push(array);
+        }
+        let entry = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
+        Ok(Self { lowering, plan, fields, sums, arrays, components, entry,
+            params: Vec::with_capacity(lowering.param_words), result: vec![0; lowering.result_words] })
+    }
+
+    /// 参数取自 `self.params`，返回值写入 `self.result`。
+    fn invoke(&mut self, world: &mut rt::Fast, births: &Births, entities: &mut BTreeMap<u64, BTreeSet<String>>,
+        [budget, fuel]: &mut [u64; 2], metered: bool,
+    ) -> Result<(), (Fault, Site)> {
+        use super::hosted::{Entry, Operands};
+        let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
+            arrays: self.arrays.as_ptr(), births: births.0.as_ptr(), births_len: births.0.len(),
+            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), metered: metered.into() };
+        let mut saved = vec![None; self.lowering.queries.len()];
+        // 成对查询在宿主侧推进：外层游标，以及当前左行（出生号、左行前的检查点、右游标）。
+        let mut pairs = vec![None::<(rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>)>; self.lowering.queries.len()];
+        let mut active = None::<usize>;
+        let mut cursor = None;
+        let mut fault = rt::RegionFaultV2::default();
+        let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, _: &mut u64, _: &mut u64,
+            _: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            let args = unsafe { &mut *data.cast::<Operands>() };
+            let mut execute = || -> rt::Result<()> {
+                match operation {
+                    1 | 2 => {
+                        if let Some(old) = active.replace(args.index) { saved[old] = cursor.take(); }
+                        *cursor = Some(if operation == 1 { world.open(&self.lowering.queries[args.index]) }
+                            else { saved[args.index].take().expect("未打开区域查询") });
+                    }
+                    3 => {
+                        if entities.remove(&args.born).is_some() {
+                            world.destroy(births.row(args.born).map_err(|_| rt::Fault::InvalidLocation)?)?;
+                        }
+                    }
+                    6 => pairs[args.index] = Some((world.open(&self.lowering.queries[args.index]), None)),
+                    7 => {
+                        // 与旧路径的成对推进同序：左行在每一对到达时重验可见，右行由右游标复核。
+                        let (next, pair) = pairs[args.index].as_mut().expect("未打开成对查询");
+                        let output = unsafe { std::slice::from_raw_parts_mut(args.output, 3) };
+                        loop {
+                            if let Some((born, checkpoint, right)) = pair {
+                                let mut left = checkpoint.clone();
+                                let visible = std::iter::from_fn(|| world.next_born(&mut left)).find(|candidate| candidate >= born);
+                                if visible == Some(*born) && let Some(partner) = world.next_born(right) {
+                                    output.copy_from_slice(&[1, *born, partner]);
+                                    break;
+                                }
+                            }
+                            let checkpoint = next.clone();
+                            let Some(born) = world.next_born(next) else {
+                                output[0] = 0;
+                                break;
+                            };
+                            *pair = Some((born, checkpoint, next.clone()));
+                        }
+                    }
+                    4 | 5 => {
+                        let (kind, path) = &self.lowering.paths[args.index];
+                        let root = match *kind {
+                            rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
+                            rt::Kind::Resource(id) => rt::Root::Resource(id),
+                            rt::Kind::Local(_) => unreachable!("区域动态表不能位于局部槽"),
+                        };
+                        let field = path.iter().try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)));
+                        let key = rt::Key::registry(args.key as u32);
+                        if operation == 5 {
+                            world.edit(&field?, &rt::Edit::Put(key, rt::Value::Word(args.value)))?;
+                        } else {
+                            let [some, none] = self.lowering.optional_tags.expect("区域可选字槽缺分支编号");
+                            let output = unsafe { std::slice::from_raw_parts_mut(args.output, 2) };
+                            output.copy_from_slice(&[none.into(), 0]);
+                            match field.and_then(|field| world.project(&field, rt::Step::Key(key))) {
+                                Ok(place) => {
+                                    let rt::Value::Word(word) = world.read(&place)? else { unreachable!("区域动态表项不是字") };
+                                    output.copy_from_slice(&[some.into(), word]);
+                                }
+                                Err(rt::Fault::InvalidLocation) => (),
+                                Err(error) => return Err(error),
+                            }
+                        }
+                    }
+                    _ => unreachable!("未知区域宿主操作"),
+                }
+                Ok(())
+            };
+            match execute() {
+                Ok(()) => 0,
+                Err(rt::Fault::InvalidLocation) => 1,
+                Err(rt::Fault::AlreadyInstalled) => 2,
+                Err(rt::Fault::ResumeMismatch) => unreachable!("同步区域不恢复续体"),
+            }
+        };
+        let status = unsafe { world.with_region_v2_host(&mut self.plan, &mut cursor, budget, fuel, &mut fault,
+            self.entry, ptr::from_mut(&mut args).cast(), callback) }.expect("托管区域计划不属于当前世界");
+        if status == 0 { return Ok(()); }
+        assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
+        let kind = match fault.kind {
+            1 => Fault::InvalidLocation,
+            2 => Fault::AlreadyInstalled,
+            16 => Fault::Overflow,
+            17 => Fault::DivideZero,
+            18 => Fault::Abandoned,
+            19 => Fault::FuelExhausted,
+            20 => Fault::OutOfBounds,
+            21 => Fault::OverlappingInout,
+            _ => unreachable!("未知托管区域故障种类"),
+        };
+        let site = self.lowering.sites[fault.site as usize].clone();
+        assert_eq!(site.ordinal, fault.operation, "托管区域操作序号不符");
+        Err((kind, site))
+    }
+}
+
 impl Births {
     fn logical(&self, row: u64) -> Result<u64, u32> {
         let Some(&last) = self.0.last() else {
@@ -838,6 +1031,39 @@ impl Births {
     }
 }
 impl Context<'_> {
+    /// 旧路径调用者经桩进入区域调用入口：参数按会话布局平铺成字槽，返回值按布局装回旧表示。
+    /// 调用费已由调用者扣过；故障经 `table_fault` 原样交给外壳。
+    fn hosted_call(&mut self, index: usize, metered: bool, meter: &mut [u64; 2], window: *const u64, out: *mut u64) -> u32 {
+        let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, .. } = self;
+        let entry = &mut hosted[index];
+        let lowering = entry.lowering;
+        entry.params.clear();
+        for (offset, layout) in lowering.params.iter().enumerate() {
+            let word = unsafe { *window.add(offset) };
+            if scalar(&codec.layouts[layout]) {
+                entry.params.push(word);
+            } else {
+                codec.flatten(layout, &values[word as usize], &mut entry.params);
+            }
+        }
+        match entry.invoke(world.fast_mut(), births, entities, meter, metered) {
+            Ok(()) => {
+                let word = match codec.unflatten(&lowering.result, &mut entry.result.iter().copied()) {
+                    rt::Value::Word(word) => word,
+                    value => {
+                        values.push(value);
+                        values.len() as u64 - 1
+                    }
+                };
+                unsafe { out.write(word) };
+                0
+            }
+            Err((kind, site)) => {
+                *table_fault = Some(ExecutionFault { kind, frame: *frame, segment: *segment, site });
+                11
+            }
+        }
+    }
     fn capture_interpreted(
         &mut self,
         index: usize,
@@ -1925,6 +2151,10 @@ fn world_dispatch(
     out: *mut u64,
     extra: *const u64,
 ) -> u32 {
+    if pc as i64 as i128 == HOSTED_CALL {
+        let [meter, window] = unsafe { extra.cast::<[usize; 2]>().read() };
+        return context.hosted_call(left as usize, right != 0, unsafe { &mut *(meter as *mut [u64; 2]) }, window as *const u64, out);
+    }
     if pc as i64 as i128 == TABLE_READ_PAIR {
         use super::region::read_pair_ordered;
         let [start, meter, _] = unsafe { extra.cast::<[usize; 3]>().read() };
@@ -2102,6 +2332,10 @@ impl<'a> Session<'a> {
             session.context.sealed_pairs = Some(super::region::SealedPairs::link(program,
                 &session.context.codec.ids, session.context.world.fast(), entry));
         }
+        for lowering in &image.hosted {
+            let entry = HostedEntry::link(session.context.world.fast(), lowering, library)?;
+            session.context.hosted.push(entry);
+        }
         Ok(session)
     }
 }
@@ -2195,6 +2429,7 @@ impl<'a, E: Entries> Session<'a, E> {
         }
         let context = Context {
             sealed_pairs: None,
+            hosted: Vec::new(),
             world,
             stack_layouts: config.layouts.iter().filter_map(|(ty, layout)| {
                 if scalar(layout) { return None; }
@@ -2341,6 +2576,12 @@ impl<'a, E: Entries> Session<'a, E> {
         meter: &mut [u64; 2],
     ) -> Result<(), ExecutionFault> {
         self.context.segment = segment;
+        if let Some(hosted) = self.context.hosted.iter_mut().find(|entry| entry.lowering.root && entry.lowering.target == launch.target) {
+            assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
+            return hosted.invoke(self.context.world.fast_mut(), &self.context.births, &mut self.context.entities,
+                meter, launch.metered)
+                .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site });
+        }
         let mut parents = std::mem::take(&mut launch.parents);
         loop {
             let layer_token = 0u64;

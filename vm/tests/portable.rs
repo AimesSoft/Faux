@@ -117,8 +117,9 @@ test:6 - Return "value"
         assert_eq!(actual.err().map(|err| err.kind), fault);
         assert_eq!(generated.resources()["state"], json!({"word": if fault.is_some() { 19 } else { 153 }}));
         assert_eq!(generated.whole_entries(), 1);
+        // 单区域入口在区内回调里服务资源绑定，整个根调用不退出区域。
         #[cfg(feature = "portable-region-v2")]
-        assert_eq!(generated.whole_exit_stats().map(|(_, count, _)| count).sum::<u64>(), 1);
+        assert_eq!(generated.whole_exit_stats().map(|(_, count, _)| count).sum::<u64>(), 0);
     }
 }
 

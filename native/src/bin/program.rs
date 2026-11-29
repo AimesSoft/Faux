@@ -631,7 +631,12 @@ fn run() -> Result<(), String> {
     let image = if let Some(image) = mixed_image {
         image
     } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
-        lower_all_native(program, &roots)?
+        if let Some(entries) = std::env::var_os("N6_HOSTED_ENTRY") {
+            let entries = entries.to_str().ok_or("区域入口名不是 UTF-8")?.split(',').map(str::to_owned).collect::<Vec<_>>();
+            faux_native::program::lower_all_native_hosted(program, &roots, &entries)?
+        } else {
+            lower_all_native(program, &roots)?
+        }
     } else if mode == "emit-alt" {
         lower_alternate(program, &roots)?
     } else if mode.starts_with("emit-static") {
@@ -671,6 +676,12 @@ fn run() -> Result<(), String> {
         if cfg!(windows) {
             clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]);
         }
+    }
+    if let Some((header, source)) = image.hosted_source() {
+        let helper = output.join("hosted.c");
+        fs::write(output.join("n3.h"), header).and_then(|()| fs::write(&helper, source))
+            .map_err(|error| format!("无法写入托管区域入口：{error}"))?;
+        clang.arg(helper);
     }
     if cfg!(target_vendor = "apple") {
         clang.arg("-dynamiclib");

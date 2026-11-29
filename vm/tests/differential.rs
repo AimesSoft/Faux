@@ -248,3 +248,37 @@ test:7 - Return "value"
     assert_eq!(fast.resources()["root"], 0);
     assert_eq!(fast.resources()["other"], 77);
 }
+
+#[test]
+fn fused_resource_add_preserves_live_slots_and_fault_site() {
+    let text = r#"
+{"session":"resource-add","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"root":["i32",3]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"i32"},"old":{"Value":"i32"},"new":{"Value":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+locate:0 - Resource ["place","root"]
+read:0 ! Read ["old","place"]
+double:0 ! Add ["new","old","old"]
+write:0 ! Write ["place","new"]
+sum:0 ! Add ["result","old","new"]
+end:0 - Return "result"
+"#;
+    for (initial, expected) in [(3, Some(6)), (i32::MAX, None)] {
+        let source = text.replace("[\"i32\",3]", &format!("[\"i32\",{initial}]"));
+        let code = compile_text(&source).unwrap();
+        #[cfg(feature = "portable")]
+        let code = { let mut code = code; code.disable_portable(); code };
+        let meter = || faux_exec::reference::FrameMeter { budget: 8, fuel: 8 };
+        let mut fast = code.simulation();
+        let mut safe = code.simulation();
+        let actual = fast.root::<true>("main", meter()).unwrap();
+        assert_eq!(actual, safe.root::<false>("main", meter()).unwrap());
+        assert_eq!(fast.resources(), safe.resources());
+        assert_eq!(fast.resources()["root"], expected.unwrap_or(initial));
+        if expected.is_none() {
+            let failure = actual.unwrap_err();
+            assert_eq!(failure.kind, Fault::Overflow);
+            assert_eq!(failure.site.node, "double");
+        } else {
+            assert_eq!(code.batch::<true>(1).unwrap().1, 9);
+        }
+    }
+}

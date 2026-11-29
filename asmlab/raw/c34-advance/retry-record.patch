@@ -1,0 +1,50 @@
+--- a/asmlab/portable/src/lib.rs
++++ b/asmlab/portable/src/lib.rs
+@@ -281,6 +281,9 @@
+ pub struct Activation<'image> {
+     image: &'image Image, frame: Vec<u64>, places: Vec<Option<Place>>,
+     cursors: BTreeMap<usize, QueryCursor>,
++    record_write: faux_runtime::Edit,
++    record_fields: Vec<faux_runtime::Id>,
++    record_bound: Vec<faux_runtime::Id>,
+     links: Vec<Link>, offset: u32, depth: u32, pc: u32, state: State,
+     #[cfg(feature = "region-v2")]
+     region_identity: Option<std::rc::Rc<()>>,
+@@ -366,6 +369,8 @@
+         let size = self.stride as usize * self.depth as usize;
+         Activation { image: self, frame: vec![0; size], places: vec![None; size],
+             cursors: BTreeMap::new(),
++            record_write: faux_runtime::Edit::Write(faux_runtime::Value::Record(BTreeMap::new())),
++            record_fields: Vec::new(), record_bound: Vec::new(),
+             links: vec![Link::default(); self.depth as usize], offset: 0, depth: 0,
+             pc: 0, state: State::Finished,
+             #[cfg(feature = "region-v2")]
+@@ -990,9 +995,16 @@
+             }
+             Host::WriteRecord { dst, src, fields } => {
+                 let base = self.absolute(*src);
+-                let mut record = BTreeMap::new();
+-                for (offset, (field, shape)) in fields.iter().enumerate() {
+-                    let field = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
++                self.record_fields.clear();
++                for (field, _) in fields {
++                    self.record_fields.push(*bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?);
++                }
++                let faux_runtime::Edit::Write(faux_runtime::Value::Record(record)) = &mut self.record_write else { unreachable!() };
++                if self.record_bound != self.record_fields {
++                    record.clear();
++                    self.record_bound.clone_from(&self.record_fields);
++                }
++                for (offset, (&field, (_, shape))) in self.record_fields.iter().zip(fields).enumerate() {
+                     let Shape::Word(layout) = shape else { unreachable!() };
+                     let word = self.frame[base + offset];
+                     let word = match Number::of(layout) {
+@@ -1004,7 +1016,7 @@
+                     };
+                     record.insert(field, faux_runtime::Value::Word(word));
+                 }
+-                world.edit(place(*dst), &faux_runtime::Edit::Write(faux_runtime::Value::Record(record))).map(|_| ())
++                world.edit(place(*dst), &self.record_write).map(|_| ())
+             }
+             Host::OpenQuery { dst, required, optional, without, pairs } => {
+                 let resolve = |keys: &[String]| keys.iter().map(|key|

@@ -714,6 +714,42 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
                 const N3RegionFieldV2 field=region->fields[ins->imm];
                 const N3RegionEntityV2 entity={0};
             ''' + body
+        ops.append('LibraryRegionReadUnit')
+        linked['LibraryRegionReadUnit'] = linked['LibraryRegionRead'].replace('frame[ins->dst]=*word;', '')
+        array = '''const ResourceRegionView *region=ctx->region;
+            if(!region || !region->arrays[ins->imm].width) EXIT(HOST,ins->site);
+        '''
+        array_access = array + '''if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
+            const N3RegionArrayV2 array=region->arrays[ins->imm];
+        '''
+        for name, statement in {
+            'Bind': array,
+            'Project': array_access + '''if(n3_region_v2_check_array_root(region->context,array)!=N3_OK) EXIT(INVALID,ins->site);''',
+            'Index': array_access + '''
+                const u32 shift=64-ins->bits;
+                const u64 word=frame[ins->right]<<shift;
+                const i64 index=ins->sign ? (i64)word>>shift : (i64)(word>>shift);
+                if(index<(-2147483647LL-1) || index>2147483647LL || (!ins->sign && index<0)) EXIT(OUT_OF_BOUNDS,ins->site);
+                N3RegionElementV2 element;
+                if(n3_region_v2_array_index(region->context,array,(int32_t)index,&element)!=N3_OK) {
+                    if(n3_region_v2_stamp(region->context,array.column,0)==1) EXIT(OUT_OF_BOUNDS,ins->site);
+                    EXIT(INVALID,ins->site);
+                }
+                frame[ins->dst]=element.index;
+                frame[ins->dst+1]=element.epoch;
+                frame[ins->dst+2]=element.stamp;''',
+            'Write': array_access + '''
+                const N3RegionElementV2 element={frame[ins->dst],frame[ins->dst+1],frame[ins->dst+2]};
+                u64 *words;
+                if(n3_region_v2_array_write(region->context,array,element,&words)!=N3_OK) EXIT(INVALID,ins->site);
+                for(u32 index=0; index<array.width; ++index) {
+                    const u64 word=frame[ins->left+index];
+                    words[index]=(ins->sign>>index)&1 ? (u64)(i64)(int32_t)word : word;
+                }''',
+        }.items():
+            handler = f'LibraryRegionArray{name}'
+            ops.append(handler)
+            linked[handler] = statement
         component = '''const ResourceRegionView *region=ctx->region;
             if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
             if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
@@ -804,7 +840,7 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
         core = root + '\n' + core + entry
     if region_v2:
         core = '''#include "n3.h"
-typedef struct { const N3RegionContextV2 *context; const N3RegionFieldV2 *fields; u64 cursor; } ResourceRegionView;
+typedef struct { const N3RegionContextV2 *context; const N3RegionFieldV2 *fields; const N3RegionArrayV2 *arrays; u64 cursor; } ResourceRegionView;
 enum { REGION_ENTER=23 };
 static inline unsigned region_next(const N3RegionContextV2 *context, N3RegionRowV2 *row) {
     uint64_t page;

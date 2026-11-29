@@ -11,6 +11,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('before', 'after', 'program', 'systems'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--rust-after', action='store_true', help='从候选二进制运行纯 Rust 对照')
     args = parser.parse_args()
     if args.before.read_bytes() == args.after.read_bytes():
         parser.error('前后两个二进制相同')
@@ -20,7 +21,7 @@ def main():
         modes = ['before', 'after', 'rust']
         rng.shuffle(modes)
         for mode in modes:
-            binary = args.after if mode == 'after' else args.before
+            binary = args.after if mode == 'after' or (mode == 'rust' and args.rust_after) else args.before
             command = [binary.resolve(), args.program.resolve(), 'tidegarden.setup::new_game', '660', *systems]
             if mode == 'rust':
                 command.append('--rust')

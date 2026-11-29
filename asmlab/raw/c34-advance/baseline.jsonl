@@ -1,0 +1,15 @@
+{"trial": 0, "mode": "after", "frames": 600, "median_ms": 6.403104, "p10_ms": 3.989875, "p90_ms": 15.229166, "mean_ms": 10.134861, "advance_ns": 728075513, "entries": 510823}
+{"trial": 0, "mode": "rust", "frames": 600, "median_ms": 9.025312, "p10_ms": 5.655625, "p90_ms": 22.36275, "mean_ms": 12.740302, "advance_ns": 1004403571, "entries": 0}
+{"trial": 0, "mode": "before", "frames": 600, "median_ms": 7.701958, "p10_ms": 4.480291, "p90_ms": 28.16725, "mean_ms": 12.7431, "advance_ns": 982519493, "entries": 510823}
+{"trial": 1, "mode": "after", "frames": 600, "median_ms": 7.256771, "p10_ms": 4.394833, "p90_ms": 19.392, "mean_ms": 10.220041, "advance_ns": 702310539, "entries": 510823}
+{"trial": 1, "mode": "rust", "frames": 600, "median_ms": 11.364854, "p10_ms": 6.22525, "p90_ms": 24.292916, "mean_ms": 13.779791, "advance_ns": 1114337024, "entries": 0}
+{"trial": 1, "mode": "before", "frames": 600, "median_ms": 8.075375, "p10_ms": 4.774, "p90_ms": 22.244791, "mean_ms": 11.355984, "advance_ns": 930043829, "entries": 510823}
+{"trial": 2, "mode": "before", "frames": 600, "median_ms": 6.933855, "p10_ms": 4.664667, "p90_ms": 9.476333, "mean_ms": 7.120224, "advance_ns": 581079508, "entries": 510823}
+{"trial": 2, "mode": "rust", "frames": 600, "median_ms": 8.372958, "p10_ms": 5.327666, "p90_ms": 13.050208, "mean_ms": 9.174737, "advance_ns": 765554982, "entries": 0}
+{"trial": 2, "mode": "after", "frames": 600, "median_ms": 5.781938, "p10_ms": 4.107125, "p90_ms": 9.663125, "mean_ms": 6.575985, "advance_ns": 531098638, "entries": 510823}
+{"trial": 3, "mode": "rust", "frames": 600, "median_ms": 7.283812, "p10_ms": 5.139625, "p90_ms": 10.869584, "mean_ms": 7.68191, "advance_ns": 602199754, "entries": 0}
+{"trial": 3, "mode": "before", "frames": 600, "median_ms": 5.851521, "p10_ms": 3.94925, "p90_ms": 8.7515, "mean_ms": 6.054893, "advance_ns": 467209938, "entries": 510823}
+{"trial": 3, "mode": "after", "frames": 600, "median_ms": 6.231312, "p10_ms": 4.165042, "p90_ms": 8.683416, "mean_ms": 6.971403, "advance_ns": 560497375, "entries": 510823}
+{"trial": 4, "mode": "after", "frames": 600, "median_ms": 6.355916, "p10_ms": 4.192625, "p90_ms": 11.789541, "mean_ms": 7.576349, "advance_ns": 531125495, "entries": 510823}
+{"trial": 4, "mode": "before", "frames": 600, "median_ms": 7.358771, "p10_ms": 4.805042, "p90_ms": 11.269292, "mean_ms": 8.595797, "advance_ns": 631256371, "entries": 510823}
+{"trial": 4, "mode": "rust", "frames": 600, "median_ms": 7.129666, "p10_ms": 5.260959, "p90_ms": 10.668667, "mean_ms": 7.592826, "advance_ns": 598205272, "entries": 0}

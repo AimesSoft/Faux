@@ -12,7 +12,7 @@ mod slots;
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
-pub use region_v2::{REGION_V2_FAULT, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2};
+pub use region_v2::{REGION_V2_FAULT, RegionArrayV2, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2, RegionSumV2};
 mod windows;
 pub use windows::{FramePlace, FrameSchema, FrameWindows};
 pub use oracle::Oracle;

@@ -1,0 +1,192 @@
+--- a/asmlab/portable/src/lib.rs
++++ b/asmlab/portable/src/lib.rs
+@@ -7,6 +7,8 @@
+ mod lower;
+ #[cfg(feature = "region-v2")]
+ mod region;
++#[cfg(feature = "region-v2")]
++pub use region::hosted_probe;
+ #[cfg(feature = "region-v2")]
+ pub use region::ResourceRegion;
+ include!(concat!(env!("OUT_DIR"), "/opcodes.rs"));
+--- a/asmlab/portable/src/region.rs
++++ b/asmlab/portable/src/region.rs
+@@ -5,6 +5,34 @@
+ const REGION_ENTER: u32 = 23;
+ const FLOAT_BITS: u32 = 21;
+ 
++pub mod hosted_probe {
++    use std::{cell::{Cell, RefCell}, collections::BTreeMap, time::Instant};
++    thread_local! {
++        static ENABLED: Cell<bool> = const { Cell::new(false) };
++        static ROWS: RefCell<BTreeMap<String, (u64, u64)>> = RefCell::new(BTreeMap::new());
++        static TIMERS: RefCell<[Option<Instant>; 4]> = const { RefCell::new([None; 4]) };
++    }
++    pub fn enable(value: bool) { ENABLED.set(value); }
++    pub fn start() -> Option<Instant> { ENABLED.get().then(Instant::now) }
++    pub fn finish(name: &str, start: Option<Instant>) {
++        if let Some(start) = start { record(name, start.elapsed().as_nanos() as u64); }
++    }
++    fn record(name: &str, ns: u64) {
++        ROWS.with_borrow_mut(|rows| {
++            if let Some((count, total)) = rows.get_mut(name) { *count += 1; *total += ns; }
++            else { rows.insert(name.into(), (1, ns)); }
++        });
++    }
++    #[unsafe(no_mangle)]
++    extern "C" fn faux_hosted_probe(kind: usize, begin: bool) {
++        if !ENABLED.get() { return; }
++        let name = ["entry", "page_backup", "array_backup", "host_refresh_inclusive"][kind];
++        if begin { TIMERS.with_borrow_mut(|timers| timers[kind] = start()); }
++        else { finish(name, TIMERS.with_borrow_mut(|timers| timers[kind].take())); }
++    }
++    pub fn dump() { ROWS.with_borrow(|rows| for (name, (count, ns)) in rows { println!("probe {name} {count} {ns}"); }); }
++}
++
+ #[repr(C)]
+ struct Run {
+     context: *mut Context,
+@@ -93,16 +121,19 @@
+         let mut cursor = None;
+         let mut fault = RegionFaultV2::default();
+         let mut stopped = None;
++        let started = hosted_probe::start();
+         let result = unsafe { world.with_region_v2_host(&mut region.plan, &mut cursor,
+             &mut meter.budget, &mut meter.fuel, &mut fault, faux_portable_region_hosted,
+             (&raw mut run).cast(), |world, active, _, _, _, operation, operands| {
+                 let run = &mut *operands.cast::<Run>();
+                 let context = &mut *run.context;
+                 if operation == REGION_ENTER {
++                    let started = hosted_probe::start();
+                     self.restore_region_cursor(run.cursor, active);
+                     run.cursor = context.result;
+                     let QueryCursor::Single(next) = self.cursors.remove(&((run.cursor - 1) as usize)).unwrap() else { unreachable!() };
+                     *active = Some(next);
++                    hosted_probe::finish("callback_cursor", started);
+                     return 0;
+                 }
+                 if operation == FLOAT_BITS {
+@@ -117,6 +148,15 @@
+                     return 0;
+                 }
+                 let host = self.image.hosts[context.pc as usize].as_ref().unwrap();
++                let started = hosted_probe::start();
++                let kind = match host {
++                    Host::Resource { .. } => "callback_resource",
++                    Host::Field { .. } => "callback_field",
++                    Host::Index { .. } => "callback_index",
++                    Host::OpenQuery { .. } => "callback_open_query",
++                    Host::AdvanceEntity { .. } | Host::AdvanceQuery { .. } => "callback_advance_query",
++                    _ => "callback_other",
++                };
+                 if matches!(host, Host::Builtin { .. } | Host::Float(_) | Host::Destroy(_)) { return 1; }
+                 if matches!(host, Host::OpenQuery { .. } | Host::AdvanceEntity { .. } | Host::AdvanceQuery { .. }) {
+                     self.restore_region_cursor(run.cursor, active);
+@@ -126,7 +166,7 @@
+                 self.offset = context.offset;
+                 self.depth = context.depth;
+                 self.state = State::Host;
+-                match self.service_world(world, bindings, coordinates) {
++                let status = match self.service_world(world, bindings, coordinates) {
+                     Ok(Ok(())) => {
+                         context.pc = self.pc;
+                         run.frame = self.frame.as_mut_ptr();
+@@ -134,8 +174,11 @@
+                     }
+                     Ok(Err(fault)) => { stopped = Some(Ok(Exit::Fault(fault))); 1 }
+                     Err(error) => { stopped = Some(Err(error)); 1 }
+-                }
++                };
++                hosted_probe::finish(kind, started);
++                status
+             }) };
++        hosted_probe::finish("region_inclusive", started);
+         self.restore_region_cursor(run.cursor, &mut cursor);
+         if let Some(exit) = stopped {
+             self.state = State::Finished;
+--- a/asmlab/portable/resource_region.c.in
++++ b/asmlab/portable/resource_region.c.in
+@@ -30,7 +30,9 @@
+     return N3_OK;
+ }
+ 
++extern void faux_hosted_probe(size_t kind, _Bool begin);
+ u32 faux_portable_region_hosted(const N3RegionContextV2 *context, void *data) {
++    faux_hosted_probe(0,1);
+     ResourceRegionRun *run=data;
+     Context *core=run->core;
+     ResourceRegionView region={context,run->fields,run->arrays,run->cursor};
+@@ -51,5 +53,6 @@
+     core->region=0;
+     *context->budget=core->budget;
+     *context->fuel=core->fuel;
++    faux_hosted_probe(0,0);
+     return N3_OK;
+ }
+--- a/runtime/src/world/region_v2.rs
++++ b/runtime/src/world/region_v2.rs
+@@ -130,9 +130,19 @@
+ 
+ static PAGE_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: None, array_backup: backup_array };
+ static HOST_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: Some(call_host), array_backup: backup_array };
++
++unsafe extern "C" { fn faux_hosted_probe(kind: usize, begin: bool); }
++struct CallbackTimer(usize);
++impl CallbackTimer {
++    fn new(kind: usize) -> Self { unsafe { faux_hosted_probe(kind, true) }; Self(kind) }
++}
++impl Drop for CallbackTimer {
++    fn drop(&mut self) { unsafe { faux_hosted_probe(self.0, false) }; }
++}
+ 
+ #[cold]
+ unsafe extern "C" fn backup_array(context: *const RegionContextV2, array: usize, number: usize) -> u32 {
++    let _timer = CallbackTimer::new(2);
+     // 只接受本入口已核对的数组见证和页号；入口未跨回调保存任何借出地址。
+     unsafe {
+         let state = &mut *(*context).callback_data.cast::<RegionState<'_>>();
+@@ -147,6 +157,7 @@
+ 
+ #[cold]
+ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize, number: usize) -> u32 {
++    let _timer = CallbackTimer::new(1);
+     // 入口已丢弃派生地址。只重借目标页、撤销账及目标描述符，不重借其他载荷。
+     unsafe {
+         let state = &mut *(*context).callback_data.cast::<RegionState<'_>>();
+@@ -170,6 +181,7 @@
+ 
+ #[cold]
+ unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, operands: *mut c_void) -> u32 {
++    let _timer = CallbackTimer::new(3);
+     // context 来自同步入口的可写栈对象。入口已丢弃所有借出的地址；仅在这里重借世界、
+     // 游标和两本账。桥不得重入、保存借用、换世界或跳出；重新发布前桥的借用已结束。
+     unsafe {
+--- a/vm/src/machine.rs
++++ b/vm/src/machine.rs
+@@ -828,11 +828,15 @@
+             struct AdvanceTimer(std::time::Instant);
+             impl Drop for AdvanceTimer {
+                 fn drop(&mut self) {
++                    faux_portable::hosted_probe::enable(false);
+                     crate::ADVANCE_NS.fetch_add(self.0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                 }
+             }
+             let _advance = (FAST && !TRACE && self.frame > 60 && func.name == "tidegarden.currents::advance_tide")
+-                .then(|| AdvanceTimer(std::time::Instant::now()));
++                .then(|| {
++                    faux_portable::hosted_probe::enable(true);
++                    AdvanceTimer(std::time::Instant::now())
++                });
+             #[cfg(feature = "portable")]
+             if FAST && !TRACE && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
+                 && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world, self.publish_events)
+--- a/vm/examples/profile.rs
++++ b/vm/examples/profile.rs
+@@ -71,6 +71,7 @@
+     println!("生成段（进入次数、操作数）{:?}", vm.portable_stats());
+     println!("整函数入口 {}", vm.whole_entries());
+     println!("advance_ns {}", faux_vm::ADVANCE_NS.load(std::sync::atomic::Ordering::Relaxed));
++    faux_portable::hosted_probe::dump();
+     Ok(())
+ }
+ 

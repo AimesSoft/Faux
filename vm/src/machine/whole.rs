@@ -347,7 +347,7 @@ impl<'a> Host<'a> {
             Self::resume(activation, |activation, world, meter, coordinates| {
                 #[cfg(feature = "portable-region-v2")]
                 if let Some(region) = region {
-                    return activation.run_words_in_region(world.native_data(), region, meter, coordinates);
+                    return activation.run_words_in_hosted_region(world.native_data(), region, &self.bindings, meter, coordinates);
                 }
                 let _ = world;
                 activation.run_words_compact(meter, coordinates)

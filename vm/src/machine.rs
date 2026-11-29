@@ -1007,6 +1007,27 @@ impl Driver<'_> {
                 frame.pc = plan.end;
                 continue;
             }
+            if entry == hot::Entry::ResourceAdd {
+                let add = self.hot.resource_adds[frame.func][pc].as_ref().unwrap();
+                let pc = pc + add.prefix;
+                let (plan, witnesses) = self.hot.resource_words[frame.func][pc].as_ref().unwrap();
+                let fail = |kind, offset: usize| Failure {
+                    kind, frame: self.frame - 1, segment: self.segment,
+                    site: func.sites[pc + offset].clone(),
+                };
+                self.count += 1;
+                let bits = self.world.native_read().load_resource_word(plan)
+                    .map_err(|_| fail(Fault::InvalidLocation, 0))?;
+                self.world.copied += 8;
+                self.world.witnesses += witnesses;
+                let other = if add.other == add.loaded { bits as i32 } else { frame.regs.integer(add.other) };
+                let result = (bits as i32).checked_add(other).ok_or_else(|| fail(Fault::Overflow, 1))? as u64;
+                self.world.store_resource_word(plan, *witnesses, result).map_err(|kind| fail(kind, 2))?;
+                if add.save_loaded { frame.regs.set_word(add.loaded, bits); }
+                if add.save_result { frame.regs.set_word(add.result, result); }
+                frame.pc = pc + 3;
+                continue;
+            }
             if entry == hot::Entry::Words {
                 self.hot
                     .run(

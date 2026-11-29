@@ -32,6 +32,40 @@ pub unsafe extern "C" fn n3_v2_region_link_field(world: &Fast, plan: &mut Region
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn n3_v2_region_link_sum(world: &Fast, plan: &mut RegionPlanV2,
+    kind: u32, id: Id, path: *const Id, len: usize, out: &mut MaybeUninit<RegionSumV2>) -> u32 {
+    let kind = match kind { 1 => Kind::Resource(id), 2 => Kind::Component(id), _ => return 1 };
+    // 路径遵守与定长字段链接相同的借用约定。
+    let path = if len == 0 { &[] } else { unsafe { slice::from_raw_parts(path, len) } };
+    match world.link_region_sum_v2(plan, kind, path) {
+        Ok(sum) => { out.write(sum); 0 }
+        Err(err) => status(err),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n3_v2_region_link_array(world: &Fast, plan: &mut RegionPlanV2,
+    resource: Id, path: *const Id, len: usize, out: &mut MaybeUninit<RegionArrayV2>) -> u32 {
+    // 非空路径由调用方在整个调用中保持可读；空路径可传空指针。
+    let path = if len == 0 { &[] } else { unsafe { slice::from_raw_parts(path, len) } };
+    match world.link_region_array_v2(plan, resource, path) {
+        Ok(array) => { out.write(array); 0 }
+        Err(err) => status(err),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n3_v2_region_array_element_extent(world: &Fast, plan: &RegionPlanV2,
+    array: RegionArrayV2, path: *const Id, len: usize, offset: &mut MaybeUninit<usize>, width: &mut MaybeUninit<usize>) -> u32 {
+    // 路径遵守数组链接的借用协议；两个输出分别由调用方独占。
+    let path = if len == 0 { &[] } else { unsafe { slice::from_raw_parts(path, len) } };
+    match world.region_array_element_extent_v2(plan, array, path) {
+        Ok((at, cells)) => { offset.write(at); width.write(cells); 0 }
+        Err(err) => status(err),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn n3_v2_with_region(world: &mut Fast, plan: &mut RegionPlanV2, cursor: Option<&mut Cursor>,
     budget: &mut u64, fuel: &mut u64, fault: &mut MaybeUninit<RegionFaultV2>, entry: RegionEntryV2, data: *mut c_void) -> u32 {
     let mut detail = RegionFaultV2::default();

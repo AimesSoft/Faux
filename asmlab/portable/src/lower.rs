@@ -46,7 +46,13 @@ struct Slots {
     place_slots: BTreeSet<String>, width: u32,
     #[cfg(feature = "region-v2")]
     component_places: Names<ComponentPlace>,
+    #[cfg(feature = "region-v2")]
+    array_places: Names<ArrayPlace>,
 }
+
+#[cfg(feature = "region-v2")]
+#[derive(Clone)]
+struct ArrayPlace { shape: region::ArrayShape, words: u32, sign: u32 }
 
 #[cfg(feature = "region-v2")]
 struct ComponentPlace {
@@ -105,6 +111,8 @@ impl Slots {
             kinds: Names::new(), place_slots: BTreeSet::new(), width: 0,
             #[cfg(feature = "region-v2")]
             component_places: Names::new(),
+            #[cfg(feature = "region-v2")]
+            array_places: Names::new(),
         };
         for (id, ty) in region.header.signature.params.iter().map(|(id, ty)| (id, ty)).chain(region.header.slots.iter()) {
             let unused = || !region.header.signature.params.iter().any(|(param, _)| param == id)
@@ -207,7 +215,50 @@ impl Slots {
         }
         #[cfg(feature = "region-v2")]
         slots.link_component_places(region)?;
+        #[cfg(feature = "region-v2")]
+        slots.link_array_places(program, region)?;
         Ok(slots)
+    }
+
+    #[cfg(feature = "region-v2")]
+    fn link_array_places(&mut self, program: &Program, region: &Region) -> Result<(), LinkError> {
+        let operands: Vec<_> = region.steps.iter().map(|step| serde_json::to_value(&step.op).unwrap()).collect();
+        let one_user = |slot: &str, def: usize| {
+            if region.header.signature.params.iter().any(|(param, _)| param == slot) { return None; }
+            let mut users = operands.iter().enumerate().filter(|(index, op)| *index != def && mentions(op, slot));
+            users.next().filter(|_| users.next().is_none()).map(|(index, _)| index)
+        };
+        for (bind, step) in region.steps.iter().enumerate() {
+            let Op::Resource(root, resource) = &step.op else { continue };
+            let Some(project) = one_user(root, bind) else { continue };
+            let Op::Field(array, source, field) = &region.steps[project].op else { continue };
+            if source != root || array == root { continue; }
+            let Some(index) = one_user(array, project) else { continue };
+            let Op::Index(element, source, subscript) = &region.steps[index].op else { continue };
+            if source != array || element == array || element == root { continue; }
+            let Some(write) = one_user(element, index) else { continue };
+            let Op::Write(dst, value) = &region.steps[write].op else { continue };
+            if dst != element || value == element { continue; }
+            let Some(Number::Integer { .. }) = Number::of(self.layout(subscript)?) else { continue };
+            let Some(Ty::Inout(layout) | Ty::ReadOnly(layout)) = region.header.slots.get(array) else { continue };
+            if !matches!(program.config.layouts[layout], Layout::FixedArray(..)) { continue; }
+            let Shape::Record(fields) = &self.offsets[value].1 else { continue };
+            if fields.is_empty() || fields.len() > 32 { continue; }
+            let mut sign = 0;
+            let Some(fields) = fields.iter().enumerate().map(|(index, (name, shape))| {
+                let scalar = match shape {
+                    Shape::Word(Layout::I32) => { sign |= 1 << index; faux_runtime::Scalar::I32 }
+                    Shape::Word(Layout::I64) => faux_runtime::Scalar::I64,
+                    Shape::Word(Layout::Number(Number::Fix)) => faux_runtime::Scalar::Fix,
+                    _ => return None,
+                };
+                Some((name.clone(), scalar))
+            }).collect::<Option<Vec<_>>>() else { continue; };
+            let words = self.reserve(3)?;
+            let linked = ArrayPlace { shape: region::ArrayShape { resource: resource.clone(), field: field.clone(), fields }, words, sign };
+            for slot in [root, array, element] { self.array_places.insert(slot.clone(), linked.clone()); }
+        }
+        Ok(())
     }
 
     #[cfg(feature = "region-v2")]
@@ -285,7 +336,8 @@ fn resource_fields(region: &Region, slots: &Slots) -> Names<(String, Option<Stri
         {
             roots.insert(dst, resource);
         }
-        if !parameter(dst) && matches!(slots.offsets[dst].1, Shape::Word(_))
+        if !parameter(dst) && (matches!(slots.offsets[dst].1, Shape::Word(_))
+            || matches!(&slots.offsets[dst].1, Shape::Record(fields) if fields.is_empty()))
             && region.steps.iter().zip(&operands).enumerate().all(|(other, (step, encoded))|
                 other == index || !mentions(encoded, dst) || matches!(&step.op, Op::Read(out, place) if place == dst && out != dst))
         {
@@ -344,6 +396,8 @@ pub(super) fn link(program: &Program, root: &str, places: bool) -> Result<Image,
         stride, depth, params, result, result_words, place_params, registry, variants, frozen: Vec::new(), texts: Vec::new(),
         #[cfg(feature = "region-v2")]
         region_fields: Vec::new(),
+        #[cfg(feature = "region-v2")]
+        region_arrays: Vec::new(),
         #[cfg(feature = "region-v2")]
         region_queries: false,
     }, entries: BTreeMap::new(), transfers: vec![] };
@@ -567,7 +621,13 @@ impl Linker {
                     if !layout.is_empty() { continue; }
                     "Mark".into()
                 }
-                Op::Resource(dst, id) => { host = Some(Host::Resource { dst: loc(dst), id: id.clone() }); "LibraryHost".into() }
+                Op::Resource(dst, id) => {
+                    let check_unit = region.steps.get(index + 1).is_some_and(|read| !leaders.contains(&read.site)
+                        && matches!(&read.op, Op::Read(out, src) if src == dst
+                            && matches!(shape(out), Shape::Record(fields) if fields.is_empty())));
+                    host = Some(Host::Resource { dst: loc(dst), id: id.clone(), check_unit });
+                    "LibraryHost".into()
+                }
                 Op::Component(dst, _, id) | Op::EntityComponent(dst, _, id, _) => {
                     let born = match &step.op {
                         Op::Component(_, born, _) => EntitySource::Literal(*born),
@@ -967,7 +1027,7 @@ impl Linker {
                     Op::Resource(dst, _) if resource_region.get(dst).is_some_and(|(_, field)| field.is_none()) =>
                         Some((dst, "LibraryRegionBind")),
                     Op::Field(dst, _, _) => Some((dst, "LibraryRegionProject")),
-                    Op::Read(_, src) => Some((src, "LibraryRegionRead")),
+                    Op::Read(dst, src) => Some((src, if shape(dst).width() == 0 { "LibraryRegionReadUnit" } else { "LibraryRegionRead" })),
                     Op::Write(dst, _) => Some((dst, "LibraryRegionWrite")),
                     _ => None,
                 };
@@ -996,12 +1056,32 @@ impl Linker {
                     }),
                     _ => None,
                 };
-                if let Some((place, operation)) = component {
-                    let field = (place.component.clone(), Some(place.field.clone()), true);
+                let array = match &step.op {
+                    Op::Resource(dst, _) => slots.array_places.get(dst).map(|place| (place, "LibraryRegionArrayBind")),
+                    Op::Field(dst, ..) => slots.array_places.get(dst).map(|place| (place, "LibraryRegionArrayProject")),
+                    Op::Index(dst, ..) => slots.array_places.get(dst).map(|place| {
+                        let Some(Host::Index { bits, signed, .. }) = &host else { unreachable!() };
+                        ins.bits = *bits; ins.sign = u32::from(*signed); ins.dst = place.words;
+                        (place, "LibraryRegionArrayIndex")
+                    }),
+                    Op::Write(dst, _) => slots.array_places.get(dst).map(|place| {
+                        ins.dst = place.words; ins.sign = place.sign;
+                        (place, "LibraryRegionArrayWrite")
+                    }),
+                    _ => None,
+                };
+                if let Some((place, operation)) = array {
+                    let index = self.image.region_arrays.iter().position(|shape| shape == &place.shape).unwrap_or_else(|| {
+                        self.image.region_arrays.push(place.shape.clone()); self.image.region_arrays.len() - 1
+                    });
+                    ins.imm = index as u64;
+                    operation.into()
+                } else if let Some((place, operation)) = component {
+                    let field = (place.component.clone(), Some(place.field.clone()), true, 1);
                     ins.imm = self.region_field(field);
                     operation.into()
                 } else if let Some((place, operation)) = access && let Some((resource, field)) = resource_region.get(place) {
-                    ins.imm = self.region_field((resource.clone(), field.clone(), false));
+                    ins.imm = self.region_field((resource.clone(), field.clone(), false, shape(place).width() as usize));
                     operation.into()
                 } else { handler }
             } else { handler };
@@ -1045,7 +1125,7 @@ impl Linker {
     }
 
     #[cfg(feature = "region-v2")]
-    fn region_field(&mut self, field: (String, Option<String>, bool)) -> u64 {
+    fn region_field(&mut self, field: (String, Option<String>, bool, usize)) -> u64 {
         let index = self.image.region_fields.iter().position(|other| *other == field).unwrap_or_else(|| {
             let index = self.image.region_fields.len();
             self.image.region_fields.push(field);

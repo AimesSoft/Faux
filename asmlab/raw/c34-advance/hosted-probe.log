@@ -1,0 +1,18 @@
+开局 2.570208 ms
+稳态 600 帧，中位数 3.489479 ms/帧；P10 2.346458；P90 5.778542
+稳态均值 3.824107 ms/帧
+实体 601
+叶缓存（探测、命中、桶字节）(0, 0, 0)
+生成段（进入次数、操作数）(5458577, 12086425)
+整函数入口 510823
+advance_ns 28546161
+probe array_backup 9600 1154835
+probe callback_cursor 600 18580
+probe callback_field 2400 128012
+probe callback_open_query 600 12511041
+probe callback_other 6600 567369
+probe callback_resource 3000 121990
+probe entry 600 28315062
+probe host_refresh_inclusive 13200 14316169
+probe page_backup 600 23066
+probe region_inclusive 600 28447132

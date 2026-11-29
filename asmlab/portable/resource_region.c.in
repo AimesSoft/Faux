@@ -3,12 +3,13 @@ typedef struct {
     Context *core;
     u64 *frame;
     const N3RegionFieldV2 *fields;
+    const N3RegionArrayV2 *arrays;
     u64 cursor;
     u32 status;
 } ResourceRegionRun;
 
-u32 faux_portable_region_probe(Context *core, u64 *frame, const N3RegionFieldV2 *fields) {
-    const ResourceRegionView view={0,fields,0};
+u32 faux_portable_region_probe(Context *core, u64 *frame, const N3RegionFieldV2 *fields, const N3RegionArrayV2 *arrays) {
+    const ResourceRegionView view={0,fields,arrays,0};
     core->region=&view;
     const u32 status=faux_portable_enter(core,frame);
     core->region=0;
@@ -18,11 +19,35 @@ u32 faux_portable_region_probe(Context *core, u64 *frame, const N3RegionFieldV2 
 u32 faux_portable_region_enter(const N3RegionContextV2 *context, void *data) {
     ResourceRegionRun *run=data;
     Context *core=run->core;
-    const ResourceRegionView region={context,run->fields,run->cursor};
+    const ResourceRegionView region={context,run->fields,run->arrays,run->cursor};
     core->region=&region;
     core->budget=*context->budget;
     core->fuel=*context->fuel;
     run->status=faux_portable_enter(core,run->frame);
+    core->region=0;
+    *context->budget=core->budget;
+    *context->fuel=core->fuel;
+    return N3_OK;
+}
+
+u32 faux_portable_region_hosted(const N3RegionContextV2 *context, void *data) {
+    ResourceRegionRun *run=data;
+    Context *core=run->core;
+    ResourceRegionView region={context,run->fields,run->arrays,run->cursor};
+    core->region=&region;
+    core->budget=*context->budget;
+    core->fuel=*context->fuel;
+    for (;;) {
+        const u32 status=faux_portable_enter(core,run->frame);
+        run->status=status;
+        if(status!=HOST && status!=REGION_ENTER && status!=FLOAT_BITS) break;
+        *context->budget=core->budget;
+        *context->fuel=core->fuel;
+        if(n3_region_v2_host(context,status,run)!=N3_OK) break;
+        core->budget=*context->budget;
+        core->fuel=*context->fuel;
+        region.cursor=run->cursor;
+    }
     core->region=0;
     *context->budget=core->budget;
     *context->fuel=core->fuel;

@@ -89,7 +89,7 @@ impl Shape {
 #[derive(Clone)]
 enum Host {
     PlaceWindow(Vec<(u32, u32, bool)>),
-    Resource { dst: u32, id: String },
+    Resource { dst: u32, id: String, check_unit: bool },
     Component { dst: u32, born: EntitySource, id: String },
     Destroy(u32),
     ProbeComponentPlace { dst: u32, born: u32, id: String },
@@ -137,7 +137,9 @@ pub struct Image {
     place_params: Vec<bool>, result_words: Option<Shape>,
     stride: u32, depth: u32, registry: DenseIds, variants: DenseIds, frozen: Vec<u64>, texts: Vec<String>,
     #[cfg(feature = "region-v2")]
-    region_fields: Vec<(String, Option<String>, bool)>,
+    region_fields: Vec<(String, Option<String>, bool, usize)>,
+    #[cfg(feature = "region-v2")]
+    region_arrays: Vec<region::ArrayShape>,
     #[cfg(feature = "region-v2")]
     region_queries: bool,
 }
@@ -234,6 +236,19 @@ fn write_world_word(world: &mut Fast, place: &Place, word: u64) -> faux_runtime:
     } else {
         world.store_place_word(place, word)
     }
+}
+
+fn project_into_slot(world: &Fast, places: &mut [Option<Place>], dst: usize, src: usize, step: Step)
+    -> faux_runtime::Result<()>
+{
+    let mut target = if dst == src { None } else { places[dst].take() };
+    let source = places[src].as_ref().unwrap();
+    let result = match &mut target {
+        Some(target) => world.project_into(source, step, target),
+        None => world.project(source, step).map(|place| target = Some(place)),
+    };
+    if dst != src || result.is_ok() { places[dst] = target; }
+    result
 }
 
 #[cfg(test)]
@@ -775,11 +790,14 @@ impl Activation<'_> {
                 }
                 Ok(())
             }
-            Host::Resource { dst, id } => {
+            Host::Resource { dst, id, check_unit } => {
                 let location = bindings.resources.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
                 let index = self.absolute(*dst);
                 self.places[index] = Some(location.clone());
-                Ok(())
+                if *check_unit {
+                    self.pc += 1;
+                    world.check_place(location)
+                } else { Ok(()) }
             }
             Host::Component { dst, born, id } => {
                 let id = *bindings.components.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
@@ -856,8 +874,8 @@ impl Activation<'_> {
             }
             Host::Field { dst, src, field } => {
                 let id = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
-                let index = self.absolute(*dst);
-                world.project(place(*src), Step::Field(id)).map(|out| self.places[index] = Some(out))
+                let (dst, src) = (self.absolute(*dst), self.absolute(*src));
+                project_into_slot(world, &mut self.places, dst, src, Step::Field(id))
             }
             Host::Index { dst, src, index, bits, signed } => {
                 let word = self.frame[self.absolute(*index)];
@@ -870,12 +888,11 @@ impl Activation<'_> {
                 let Some(subscript) = subscript else {
                     return Ok(Err(self.fault(Fault::OutOfBounds, coordinates)));
                 };
-                let dst = self.absolute(*dst);
-                let source = place(*src);
-                match world.project(source, Step::Index(subscript)) {
-                    Ok(out) => { self.places[dst] = Some(out); Ok(()) }
+                let (dst, src) = (self.absolute(*dst), self.absolute(*src));
+                match project_into_slot(world, &mut self.places, dst, src, Step::Index(subscript)) {
+                    Ok(()) => Ok(()),
                     Err(error) => {
-                        if world.collection_len(source).is_ok_and(|length| subscript < 0 || subscript >= length) {
+                        if world.collection_len(self.places[src].as_ref().unwrap()).is_ok_and(|length| subscript < 0 || subscript >= length) {
                             return Ok(Err(self.fault(Fault::OutOfBounds, coordinates)));
                         }
                         Err(error)

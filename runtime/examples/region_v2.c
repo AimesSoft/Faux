@@ -206,9 +206,142 @@ static uint32_t readback(const N3RegionContextV2 *ctx, void *data) {
     return N3_OK;
 }
 
+typedef struct { N3RegionSumV2 field; N3RegionFieldV2 generic; N3RegionEntityV2 entity; uint64_t install; } SumRead;
+
+static uint32_t read_sum(const N3RegionContextV2 *ctx, void *data) {
+    const SumRead *sum = data;
+    const uint64_t *words = NULL;
+    assert(n3_region_v2_check_sum_root(ctx, sum->field, sum->entity, sum->install) == N3_OK);
+    assert(n3_region_v2_read_sum(ctx, sum->field, sum->entity, sum->install + 1, &words) == N3_INVALID_LOCATION);
+    assert(words == NULL);
+    assert(n3_region_v2_read_sum(ctx, sum->field, sum->entity, sum->install, &words) == N3_OK);
+    assert(words[0] == 7 && words[1] == 41);
+    assert(n3_region_v2_read(ctx, sum->generic, sum->entity, sum->install, &words) == N3_OK);
+    assert(words[0] == 7 && words[1] == 41);
+    uint64_t *target = NULL;
+    assert(n3_region_v2_write(ctx, sum->generic, sum->entity, sum->install, &target) == N3_INVALID_LOCATION);
+    assert(target == NULL);
+    return N3_OK;
+}
+
+static void check_sum(void) {
+    N3World *world = n3_v1_new();
+    command(world, "{\"Declare\":[{\"Component\":0},{\"base\":{\"Record\":[[1,{\"Sum\":[[7,\"Word\"],[9,\"Unit\"]]}]]},\"extensions\":[]}]}");
+    const uint64_t born = n3_v2_spawn(world);
+    command(world, "{\"Install\":[1,0,{\"Record\":{\"1\":{\"Case\":[7,{\"Word\":41}]}}}]}");
+    N3RegionPlanV2 *plan = n3_v2_region_plan_new(world);
+    SumRead sum = {.entity = {.born = born}};
+    assert(n3_v1_entity_slot(world, born, &sum.entity.slot) == N3_OK);
+    const uint32_t path[] = {1};
+    assert(n3_v2_region_link_field(world, plan, N3_COMPONENT, 0, path, 1, &sum.generic) == N3_OK);
+    assert(n3_v2_region_link_sum(world, plan, N3_COMPONENT, 0, path, 1, &sum.field) == N3_OK);
+    N3Root root;
+    assert(n3_v1_component(world, born, 0, &root) == N3_OK);
+    sum.install = root.install;
+    uint64_t budget = 9, fuel = 7;
+    N3RegionFaultV2 fault;
+    assert(n3_v2_with_region(world, plan, NULL, &budget, &fuel, &fault, read_sum, &sum) == N3_OK);
+    assert(budget == 9 && fuel == 7);
+    n3_v2_region_plan_free(plan);
+    n3_v1_free(world);
+}
+
+typedef struct { N3RegionArrayV2 array; N3RegionFieldV2 literal; uint64_t expected, replacement; } ArrayWrite;
+
+uint32_t n3_fixture_array(const N3RegionContextV2 *ctx, N3RegionArrayV2 array, int32_t index, const uint64_t *words) {
+    uint32_t status = n3_region_v2_check_array_root(ctx, array);
+    if (status) return n3_region_v2_fault(ctx, status, 910, 0);
+    N3RegionElementV2 element;
+    status = n3_region_v2_array_index(ctx, array, index, &element);
+    if (status) return n3_region_v2_fault(ctx, status, 910, 1);
+    uint64_t *target;
+    status = n3_region_v2_array_write(ctx, array, element, &target);
+    if (status) return n3_region_v2_fault(ctx, status, 910, 2);
+    for (size_t word = 0; word < array.width; ++word) target[word] = words[word];
+    return N3_OK;
+}
+
+static uint32_t array_entry(const N3RegionContextV2 *ctx, void *data) {
+    const ArrayWrite *args = data;
+    const uint64_t replacement[] = {args->replacement, 45};
+    const uint64_t *words;
+    const N3RegionEntityV2 unused = {0};
+    /* Resource 只留下静态根，安装检查在 Read 点。 */
+    assert(n3_region_v2_read(ctx, args->literal, unused, 0, &words) == N3_OK && *words == args->expected);
+    N3RegionElementV2 element;
+    assert(n3_region_v2_array_index(ctx, args->array, -1, &element) == N3_INVALID_LOCATION);
+    assert(n3_region_v2_array_index(ctx, args->array, 1, &element) == N3_INVALID_LOCATION);
+    /* 读不备份：事务内父页未脏时数组页没有写指针，只读字仍给出当前值。 */
+    assert(n3_region_v2_array_index(ctx, args->array, 0, &element) == N3_OK);
+    const uint64_t *values;
+    assert(n3_region_v2_array_read(ctx, args->array, element, &values) == N3_OK);
+    assert(args->expected == 34 ? values[0] == 34 && values[1] == 45 : values[0] == 2 && values[1] == 1);
+    N3RegionElementV2 stale = element;
+    stale.epoch += 1;
+    assert(n3_region_v2_check_array_element(ctx, args->array, stale) == N3_INVALID_LOCATION);
+    assert(n3_region_v2_array_read(ctx, args->array, stale, &values) == N3_INVALID_LOCATION);
+    stale = element;
+    stale.stamp += 1;
+    assert(n3_region_v2_array_read(ctx, args->array, stale, &values) == N3_INVALID_LOCATION);
+    assert(n3_fixture_array(ctx, args->array, 0, replacement) == N3_OK);
+    /* 写不换见证，旧元素见证在写后仍可读到新值；写可能经过备份回调，所以重取地址。 */
+    assert(n3_region_v2_check_array_element(ctx, args->array, element) == N3_OK);
+    assert(n3_region_v2_array_read(ctx, args->array, element, &values) == N3_OK);
+    assert(values[0] == args->replacement && values[1] == 45);
+    assert(n3_region_v2_array_index(ctx, args->array, 0, &element) == N3_OK);
+    uint64_t *target;
+    assert(n3_region_v2_array_write(ctx, args->array, element, &target) == N3_OK);
+    assert(target[0] == args->replacement && target[1] == 45);
+    uint64_t *literal;
+    assert(n3_region_v2_write(ctx, args->literal, unused, 0, &literal) == N3_OK);
+    *literal = args->replacement;
+    return N3_OK;
+}
+
+static uint32_t missing_literal(const N3RegionContextV2 *ctx, void *data) {
+    const N3RegionFieldV2 *field = data;
+    const uint64_t *words = NULL;
+    const uint32_t status = n3_region_v2_read(ctx, *field, (N3RegionEntityV2){0}, 0, &words);
+    return status ? n3_region_v2_fault(ctx, status, 911, 1) : N3_OK;
+}
+
+static void check_array(void) {
+    N3World *world = n3_v1_new();
+    command(world, "{\"Declare\":[{\"Resource\":0},{\"base\":{\"Record\":[[1,{\"Array\":{\"Record\":[[3,\"Word\"],[2,\"Word\"]]}}]]},\"extensions\":[]}]}");
+    command(world, "{\"Declare\":[{\"Resource\":1},{\"base\":\"Word\",\"extensions\":[]}]}");
+    command(world, "{\"Resource\":[0,{\"Record\":{\"1\":{\"Array\":[{\"Record\":{\"2\":{\"Word\":1},\"3\":{\"Word\":2}}}]}}}]}");
+    N3RegionPlanV2 *plan = n3_v2_region_plan_new(world);
+    const uint32_t path[] = {1};
+    ArrayWrite args = {.expected = 11, .replacement = 34};
+    assert(n3_v2_region_link_array(world, plan, 0, path, 1, &args.array) == N3_OK && args.array.width == 2);
+    size_t offset, width;
+    const uint32_t element_field[] = {2};
+    assert(n3_v2_region_array_element_extent(world, plan, args.array, element_field, 1, &offset, &width) == N3_OK);
+    assert(offset == 1 && width == 1);
+    assert(n3_v2_region_link_field(world, plan, N3_RESOURCE, 1, NULL, 0, &args.literal) == N3_OK);
+    N3RegionFaultV2 fault;
+    uint64_t budget = 9, fuel = 7;
+    assert(n3_v2_with_region(world, plan, NULL, &budget, &fuel, &fault, missing_literal, &args.literal) == N3_REGION_FAULT);
+    assert(fault.kind == N3_INVALID_LOCATION && fault.site == 911 && fault.operation == 1);
+    command(world, "{\"Resource\":[1,{\"Word\":11}]}");
+    n3_v1_begin(world);
+    assert(n3_v2_with_region(world, plan, NULL, &budget, &fuel, &fault, array_entry, &args) == N3_OK);
+    n3_v1_finish(world, 1);
+    n3_v1_begin(world);
+    assert(n3_v2_with_region(world, plan, NULL, &budget, &fuel, &fault, array_entry, &args) == N3_OK);
+    n3_v1_finish(world, 0);
+    args.expected = 34;
+    assert(n3_v2_with_region(world, plan, NULL, &budget, &fuel, &fault, array_entry, &args) == N3_OK);
+    assert(budget == 9 && fuel == 7);
+    n3_v2_region_plan_free(plan);
+    n3_v1_free(world);
+}
+
 int main(void) {
     check_relocated_write();
     check_hosted();
+    check_sum();
+    check_array();
     N3World *world = n3_v1_new();
     command(world, "{\"Declare\":[{\"Component\":0},{\"base\":{\"Record\":[[0,\"Word\"],[1,\"Word\"]]},\"extensions\":[]}]}");
     command(world, "{\"Declare\":[{\"Component\":1},{\"base\":{\"Record\":[[0,\"Word\"],[1,{\"Array\":\"Word\"}]]},\"extensions\":[]}]}");

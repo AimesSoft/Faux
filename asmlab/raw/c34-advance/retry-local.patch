@@ -1,0 +1,37 @@
+--- a/asmlab/portable/src/region.rs
++++ b/asmlab/portable/src/region.rs
+@@ -24,6 +24,7 @@
+     plan: RegionPlanV2,
+     fields: Vec<RegionFieldV2>,
+     identity: Rc<()>,
++    bindings: Bindings,
+ }
+ 
+ impl Image {
+@@ -46,7 +47,10 @@
+             linked().unwrap_or(RegionFieldV2 { column: 0, root_column: 0, offset: 0, width: 0, kind: 0 })
+         }).collect();
+         (self.region_queries || fields.iter().any(|field| field.kind != 0))
+-            .then(|| ResourceRegion { image: self, plan, fields, identity: Rc::new(()) })
++            .then(|| ResourceRegion { image: self, plan, fields, identity: Rc::new(()), bindings: Bindings {
++                resources: bindings.resources.clone(), fields: bindings.fields.clone(),
++                ..Bindings::default()
++            } })
+     }
+ }
+ 
+@@ -86,6 +90,14 @@
+                 status = run.status;
+             }
+             if let Some(exit) = self.finish_enter(context, status, meter, coordinates, |_, pc| HostPc(pc)) {
++                if matches!(exit, Exit::Host { .. }) && matches!(self.image.hosts[self.pc as usize],
++                    Some(Host::Resource { .. } | Host::Field { .. } | Host::Index { .. } | Host::WriteRecord { .. }))
++                {
++                    if let Err(fault) = self.service_world(world, &region.bindings, coordinates)? {
++                        return Ok(Exit::Fault(fault));
++                    }
++                    continue;
++                }
+                 return Ok(exit);
+             }
+         }

@@ -1,0 +1,89 @@
+--- a/asmlab/portable/src/lib.rs
++++ b/asmlab/portable/src/lib.rs
+@@ -89,7 +89,7 @@
+ #[derive(Clone)]
+ enum Host {
+     PlaceWindow(Vec<(u32, u32, bool)>),
+-    Resource { dst: u32, id: String, check_unit: bool },
++    Resource { dst: u32, id: String, check_unit: bool, follow: bool },
+     Component { dst: u32, born: EntitySource, id: String },
+     Destroy(u32),
+     ProbeComponentPlace { dst: u32, born: u32, id: String },
+@@ -788,15 +788,7 @@
+                 }
+                 Ok(())
+             }
+-            Host::Resource { dst, id, check_unit } => {
+-                let location = bindings.resources.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
+-                let index = self.absolute(*dst);
+-                self.places[index] = Some(location.clone());
+-                if *check_unit {
+-                    self.pc += 1;
+-                    world.check_place(location)
+-                } else { Ok(()) }
+-            }
++            Host::Resource { .. } => self.service_resource(world, bindings)?,
+             Host::Component { dst, born, id } => {
+                 let id = *bindings.components.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
+                 let born = match *born { EntitySource::Literal(born) => born, EntitySource::Slot(src) => self.frame[self.absolute(src)] };
+@@ -1049,5 +1041,31 @@
+             Err(faux_runtime::Fault::InvalidLocation) => Err(self.fault(Fault::InvalidLocation, coordinates)),
+             Err(_) => unreachable!("世界位置操作返回无法映射的故障"),
+         })
++    }
++
++    fn service_resource(&mut self, world: &Fast, bindings: &Bindings)
++        -> Result<faux_runtime::Result<()>, HostError>
++    {
++        loop {
++            match self.image.hosts[self.pc as usize].as_ref().unwrap() {
++                Host::Resource { dst, id, check_unit, follow } => {
++                    let location = bindings.resources.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
++                    let index = self.absolute(*dst);
++                    self.places[index] = Some(location.clone());
++                    if *check_unit {
++                        self.pc += 1;
++                        if let Err(fault) = world.check_place(location) { return Ok(Err(fault)); }
++                    }
++                    if !follow { return Ok(Ok(())); }
++                    self.pc += 1;
++                }
++                Host::Field { dst, src, field } => {
++                    let id = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
++                    let (dst, src) = (self.absolute(*dst), self.absolute(*src));
++                    return Ok(project_into_slot(world, &mut self.places, dst, src, Step::Field(id)));
++                }
++                _ => unreachable!(),
++            }
++        }
+     }
+ }
+--- a/asmlab/portable/src/lower.rs
++++ b/asmlab/portable/src/lower.rs
+@@ -571,7 +571,7 @@
+                     let check_unit = region.steps.get(index + 1).is_some_and(|read| !leaders.contains(&read.site)
+                         && matches!(&read.op, Op::Read(out, src) if src == dst
+                             && matches!(shape(out), Shape::Record(fields) if fields.is_empty())));
+-                    host = Some(Host::Resource { dst: loc(dst), id: id.clone(), check_unit });
++                    host = Some(Host::Resource { dst: loc(dst), id: id.clone(), check_unit, follow: false });
+                     "LibraryHost".into()
+                 }
+                 Op::Component(dst, _, id) | Op::EntityComponent(dst, _, id, _) => {
+@@ -1013,6 +1013,17 @@
+             } else { handler };
+             self.emit(&handler, &body, ins, host)?;
+         }
++        let host_opcode = opcode("LibraryHost").unwrap();
++        for pc in start..self.image.code.len() {
++            let Some(Host::Resource { check_unit, .. }) = self.image.hosts[pc] else { continue };
++            let next = pc + 1 + usize::from(check_unit);
++            if self.image.code.get(next).is_some_and(|ins| ins.opcode == host_opcode)
++                && matches!(self.image.hosts[next], Some(Host::Resource { .. } | Host::Field { .. }))
++            {
++                let Some(Host::Resource { follow, .. }) = &mut self.image.hosts[pc] else { unreachable!() };
++                *follow = true;
++            }
++        }
+         for (pc, yes, no) in &branches {
+             let entry = &mut self.image.code[*pc as usize];
+             entry.imm = targets[yes].into();

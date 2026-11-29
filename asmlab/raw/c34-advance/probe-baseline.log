@@ -1,0 +1,53 @@
+开局 4.317625 ms
+稳态 600 帧，中位数 5.213104 ms/帧；P10 4.148416；P90 7.677083
+稳态均值 5.626048 ms/帧
+实体 601
+叶缓存（探测、命中、桶字节）(0, 0, 0)
+生成段（进入次数、操作数）(5458577, 12086425)
+整函数入口 510823
+advance_ns 882223000
+bucket Component 2400 210794
+bucket Field 618000 32420454
+bucket Index 615600 29475129
+bucket OpenQuery 600 13291872
+bucket ReadAggregate 4200 606776
+bucket ReadUnit 2466002 60464692
+bucket Resource 3084602 91941595
+bucket WriteRecord 615600 84179599
+bucket backup_callback 600 33042
+bucket outside_generated 7407604 127902972
+bucket region_framework 619201 27085247
+bucket region_generated_inclusive 619201 12331215
+handler Int 1
+handler Mark 1848000
+handler Copy 1849800
+handler Call 1200
+handler Return 2400
+handler Jump 615601
+handler Back 617400
+handler Branch 617400
+handler Add_u32_Check 615600
+handler Mul_u32_Check 1200
+handler Add_i32_Check 1
+handler Add_fix 1800
+handler Sub_fix 1
+handler Mul_fix 2400
+handler Convert_i32_fix 600
+handler Lt_u32 615000
+handler Ge_fix 600
+handler Convert_i16_u32_Check 3600
+handler LibraryCallWord 600
+handler LibraryHost 7407004
+handler LibraryRead 2400
+handler LibraryReadRecord 614400
+handler LibraryReadOptionalEntity 1800
+handler LibraryEqualOptionalEntity 1800
+handler LibraryOptionalEntityCase 2400
+handler Pair_Copy_Copy 1234800
+handler LibrarySinTurns_fix 1200
+handler LibraryCosTurns_fix 600
+handler LibraryRegionEntity 3600
+handler LibraryRegionBind 619801
+handler LibraryRegionProject 6003
+handler LibraryRegionRead 1238403
+handler LibraryRegionWrite 602

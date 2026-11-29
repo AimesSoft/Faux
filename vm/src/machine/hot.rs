@@ -210,6 +210,7 @@ pub(super) struct Engine {
     pub(super) field_reads: Vec<Vec<Option<(Reg, Option<(u32, faux_runtime::FieldSpan)>)>>>,
     pub(super) field_stores: Vec<Vec<Option<(Reg, u32, faux_runtime::FieldSpan)>>>,
     pub(super) resource_words: Vec<Vec<Option<(faux_runtime::ResourceWordPlan, u64)>>>,
+    pub(super) resource_adds: Vec<Vec<Option<ResourceAdd>>>,
     pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
     pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
     pub(super) probes: u64,
@@ -236,9 +237,18 @@ pub(super) struct Engine {
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Entry {
-    Ordinary, Spawn, Column, Words,
+    Ordinary, Spawn, Column, Words, ResourceAdd,
     #[cfg(feature = "portable")]
     Portable,
+}
+#[derive(Clone, Copy)]
+pub(super) struct ResourceAdd {
+    pub prefix: usize,
+    pub loaded: Reg,
+    pub result: Reg,
+    pub other: Reg,
+    pub save_loaded: bool,
+    pub save_result: bool,
 }
 pub(super) struct FieldLocation {
     pub component: u32,
@@ -926,6 +936,7 @@ impl Engine {
                 if !matches!(func.registers.entries[value], Register::Word(..)) { return None; }
                 resource_word(func, place, world)
             }).collect()).collect(),
+            resource_adds: vec![],
             flat_leaves:vec![],
             leaf_words:[0;128],
             entity_loops: vec![],
@@ -1098,10 +1109,41 @@ impl Engine {
                 });
             pure.then(|| vec![None;1024])
         }).collect(); }
+        engine.resource_adds = code.funcs.iter().enumerate().map(|(index, func)| {
+            (0..func.ops.len()).map(|pc| {
+                let [Ins::Read(loaded, place), Ins::Add(result, left, right), Ins::Write(target, value), ..] = &func.ops[pc..] else { return None };
+                if place != target || result != value
+                    || engine.resource_words[index][pc].is_none()
+                    || engine.resource_words[index][pc + 2].is_none()
+                    || func.ops.iter().any(|op| op.branches_to(pc + 1) || op.branches_to(pc + 2))
+                { return None }
+                let other = if left == loaded { *right } else if right == loaded { *left } else { return None };
+                if ![loaded, result, &other].into_iter().all(|reg| matches!(func.registers.entries[*reg], Register::Word(..))) {
+                    return None
+                }
+                Some(ResourceAdd { prefix: 0, loaded: *loaded, result: *result, other,
+                    save_loaded: loaded != result && !unused(func, pc + 3, *loaded),
+                    save_result: !unused(func, pc + 3, *result),
+                })
+            }).collect()
+        }).collect();
+        for (index, func) in code.funcs.iter().enumerate() {
+            for (pc, op) in func.ops.iter().enumerate() {
+                let Ins::Resource(place, _) = op else { continue };
+                let Some(Some(add)) = engine.resource_adds[index].get(pc + 1) else { continue };
+                let Ins::Read(_, source) = func.ops[pc + 1] else { unreachable!() };
+                if source != *place || func.ops.iter().enumerate().any(|(at, op)| {
+                    at != pc && uses(op, *place) && !(engine.resource_words[index][at].is_some()
+                        && matches!(op, Ins::Read(_, source) | Ins::Write(source, _) if source == place))
+                }) { continue }
+                engine.resource_adds[index][pc] = Some(ResourceAdd { prefix: 1, ..*add });
+            }
+        }
         engine.entries = code.funcs.iter().enumerate().map(|(index, func)| {
             (0..func.ops.len()).map(|pc| {
                 if engine.spawns[index][pc].is_some() { Entry::Spawn }
                 else if world.column_order() && engine.columns[index][pc].is_some() { Entry::Column }
+                else if engine.resource_adds[index][pc].is_some() { Entry::ResourceAdd }
                 else if engine.active(index, pc) { Entry::Words }
                 else { Entry::Ordinary }
             }).collect()

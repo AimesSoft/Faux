@@ -134,6 +134,39 @@ impl Records {
     }
 }
 
+impl Packed {
+    /// 逐页给出（见证、可写字、只读字）。可写字只在本页可就地写时非空；只读字对共享页也有效。
+    pub(crate) fn describe_record_array(&mut self, offset: usize, protected: bool,
+        mut page: impl FnMut(*const Serial, *mut u64, *const u64)) -> (Serial, usize) {
+        let epoch = self.grid.epochs[&offset];
+        let heap = self.grid.heaps.get_mut(&offset).unwrap();
+        if protected && let Some(Heap::Records(items)) = Rc::get_mut(heap) {
+            for entry in &mut items.pages {
+                if let Some(record) = Rc::get_mut(entry) {
+                    let (stamps, words) = record.array_parts_mut(ROWS);
+                    let words = words.as_mut_ptr();
+                    page(stamps.as_ptr(), words, words.cast_const());
+                } else {
+                    let (stamps, values) = entry.array_parts(ROWS);
+                    page(stamps.as_ptr(), std::ptr::null_mut(), values.as_ptr());
+                }
+            }
+            return (epoch, items.len);
+        }
+        let Heap::Records(items) = &**heap else { unreachable!() };
+        for entry in &items.pages {
+            let (stamps, values) = entry.array_parts(ROWS);
+            page(stamps.as_ptr(), std::ptr::null_mut(), values.as_ptr());
+        }
+        (epoch, items.len)
+    }
+
+    pub(crate) fn separate_record_array_page(&mut self, offset: usize, number: usize) {
+        let Heap::Records(items) = self.grid.unique(offset) else { unreachable!() };
+        Rc::make_mut(&mut items.pages[number]);
+    }
+}
+
 impl Grid {
     pub(super) fn array_window<'a>(&'a self, at: usize, shape: &'a AbiShape, path: &[(Step, Witness)],
         page: usize, backup: ArrayBackup) -> Result<ArrayPage<'a, &'a [u64]>>

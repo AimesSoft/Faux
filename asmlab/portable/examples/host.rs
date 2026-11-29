@@ -38,24 +38,24 @@ fn execute(activation: &mut Activation<'_>, world: &mut Fast, bindings: &Binding
     meter: &mut Meter, coordinates: Coordinates) -> Result<Value, FaultAt>
 {
     activation.start(&[], false).unwrap();
-    drive(activation, world, bindings, meter, coordinates, Activation::run)
+    drive(activation, world, bindings, meter, coordinates, |activation, _, meter, at| activation.run(meter, at))
 }
 
 fn execute_words(activation: &mut Activation<'_>, world: &mut Fast, bindings: &Bindings,
     meter: &mut Meter, coordinates: Coordinates) -> Result<u64, FaultAt>
 {
     unsafe { activation.start_words(&[], false) }.unwrap();
-    drive(activation, world, bindings, meter, coordinates, Activation::run_words_compact)
+    drive(activation, world, bindings, meter, coordinates, |activation, _, meter, at| activation.run_words_compact(meter, at))
 }
 
 fn drive<'image, T, H>(activation: &mut Activation<'image>, world: &mut Fast, bindings: &Bindings,
     meter: &mut Meter, coordinates: Coordinates,
-    run: impl Fn(&mut Activation<'image>, &mut Meter, Coordinates) -> Result<Exit<T, H>, faux_portable::HostError>,
+    mut run: impl FnMut(&mut Activation<'image>, &mut Fast, &mut Meter, Coordinates) -> Result<Exit<T, H>, faux_portable::HostError>,
 ) -> Result<T, FaultAt>
 {
     world.begin();
     let outcome = loop {
-        match run(activation, meter, coordinates).unwrap() {
+        match run(activation, world, meter, coordinates).unwrap() {
             Exit::Returned(value) => break Ok(value),
             Exit::Fault(fault) => break Err(fault),
             Exit::Host { .. } => {
@@ -157,10 +157,19 @@ fn main() {
     if count == 0 { check(&program, &image); return; }
     let (mut world, bindings) = world(&program);
     let mut activation = image.activation();
+    #[cfg(feature = "region-v2")]
+    let mut region = image.bind_resource_region(&world, &bindings);
     let start = Instant::now();
     let mut result = 0;
     for frame in 0..count {
         let mut meter = Meter { budget: program.config.budget, fuel: program.config.fuel };
+        #[cfg(feature = "region-v2")]
+        if let Some(region) = &mut region {
+            unsafe { activation.start_words(&[], false) }.unwrap();
+            result = drive(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame, segment: 0 },
+                |activation, world, meter, at| activation.run_words_in_hosted_region(world, region, &bindings, meter, at)).unwrap() as i32;
+            continue;
+        }
         result = execute_words(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame, segment: 0 }).unwrap() as i32;
     }
     let ns = start.elapsed().as_nanos();
@@ -172,6 +181,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_unit_pair_checks_original_read_point() {
+        let program: Program = r#"{"session":"unit","entry":"main","layouts":{"unit":{"Record":{}},"i32":"I32","bool":"Bool"},"resources":{"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":5,"fuel":7}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"unit"},"empty":{"Value":"unit"},"out":{"Value":"i32"}},"owner":null,"lower":null}
+bind:0 - Resource ["place","unit"]
+read:0 ! Read ["empty","place"]
+value:0 - Int ["out",1]
+done:0 - Return "out""#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        let mut activation = image.activation();
+        let mut world = Fast::default();
+        let root = faux_runtime::Root::Resource(0);
+        let bindings = Bindings { resources: BTreeMap::from([("unit".into(), faux_runtime::Place { root, path: vec![] })]),
+            ..Default::default() };
+        world.declare(Kind::Resource(0), &Declaration { base: RuntimeLayout::Unit, extensions: vec![] });
+        let coordinates = Coordinates { frame: 9, segment: 2 };
+        let mut meter = Meter { budget: 5, fuel: 7 };
+        let fault = execute_words(&mut activation, &mut world, &bindings, &mut meter, coordinates).unwrap_err();
+        assert_eq!((fault.kind, fault.coordinates.frame, fault.coordinates.segment, fault.site),
+            (faux_exec::model::Fault::InvalidLocation, 9, 2, "read:0".parse().unwrap()));
+        assert_eq!((meter.budget, meter.fuel), (5, 7));
+
+        world.resource(0, &RuntimeValue::Unit);
+        let mut reference = program.start().unwrap();
+        let mut expected = FrameMeter { budget: 5, fuel: 7 };
+        let value = reference.advance_metered(&program, &mut vec![], &mut expected, 2).unwrap().unwrap();
+        let actual = execute_words(&mut activation, &mut world, &bindings, &mut meter, coordinates).unwrap();
+        assert_eq!(value, Status::Done(json!(actual)));
+        assert_eq!((meter.budget, meter.fuel), (expected.budget, expected.fuel));
+    }
     use faux_exec::model::Fault;
 
     #[test]
@@ -208,7 +248,8 @@ done:0 - Return "out""#.parse().unwrap();
             let expected = reference.advance_metered(&program, &mut vec![], &mut books, coordinates.segment).unwrap();
             let mut meter = Meter { budget, fuel };
             unsafe { activation.start_words(&[0, left as u64, right as u64], false) }.unwrap();
-            let actual = drive(&mut activation, &mut world, &bindings, &mut meter, coordinates, Activation::run_words);
+            let actual = drive(&mut activation, &mut world, &bindings, &mut meter, coordinates,
+                |activation, _, meter, at| activation.run_words(meter, at));
             match (actual, expected) {
                 (Ok(word), Ok(Status::Done(expected))) => {
                     assert_eq!(json!(word as i32), expected);
@@ -1465,6 +1506,76 @@ done:0 - Return "result""#;
                 fuel: fuel.saturating_sub(u64::from(budget != 0)) });
             let expected = reference.world.read(&Place { root: Root::Resource("rows".into()), path: vec![] }).unwrap();
             assert_eq!(world.read(&root).unwrap(), runtime_rows(&expected));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "region-v2")]
+    fn hosted_region_array_preserves_order_fault_and_rollback() {
+        let source = r#"{"session":"region-array","entry":"main","layouts":{"i32":"I32","bool":"Bool","row":{"Record":{"x":"i32","y":"i32"}},"rows":{"FixedArray":["row",65]},"container":{"Record":{"items":"rows"}}},"resources":{"container":["container",{"items":ROWS}]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"root":{"Inout":"container"},"target":{"Inout":"rows"},"at":{"Inout":"row"},"row":{"Value":"row"},"index":{"Value":"i32"},"other":{"Inout":"row"},"items2":{"Inout":"rows"},"root2":{"Inout":"container"},"x":{"Value":"i32"},"y":{"Value":"i32"}},"owner":null,"lower":null}
+bind:0 - Resource ["root","container"]
+field:0 ! Field ["target","root","items"]
+index:0 - Int ["index",INDEX]
+index:1 ! Index ["at","target","index"]
+value:0 - Int ["x",-12]
+value:1 - Int ["y",42]
+value:2 - PackRecord ["row",{"x":"x","y":"y"}]
+pay:0 ! Charge {"node":"pay","ordinal":0}
+write:0 ! Write ["at","row"]
+bind:1 - Resource ["root2","container"]
+field:1 ! Field ["items2","root2","items"]
+index:2 - Int ["index",AFTER]
+index:3 ! Index ["other","items2","index"]
+done:0 - Return "y""#;
+        let original = RuntimeValue::Record(BTreeMap::from([(9, RuntimeValue::Array(vec![
+            RuntimeValue::Record(BTreeMap::from([(27, RuntimeValue::Word(0)), (1, RuntimeValue::Word(0))])); 65
+        ]))]));
+        let rows = json!(vec![json!({"x":0,"y":0}); 65]);
+        for (index, after, budget, fuel) in [(63, 64, 4, 3), (64, 63, 4, 3), (64, 65, 4, 3),
+            (-1, 0, 4, 3), (65, 0, 4, 3), (64, 0, 0, 3), (64, 0, 4, 0)]
+        {
+            let program: Program = source.replace("ROWS", &rows.to_string()).replace("INDEX", &index.to_string())
+                .replace("AFTER", &after.to_string()).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let mut world = Fast::default();
+            world.declare(Kind::Resource(0), &Declaration { base: RuntimeLayout::Record(vec![(9,
+                RuntimeLayout::Array(Box::new(RuntimeLayout::Record(vec![(27, RuntimeLayout::Word), (1, RuntimeLayout::Word)]))))]),
+                extensions: vec![] });
+            let root = world.resource(0, &original);
+            let bindings = Bindings { resources: BTreeMap::from([("container".into(), root.clone())]),
+                fields: BTreeMap::from([("items".into(), 9), ("x".into(), 27), ("y".into(), 1)]), ..Default::default() };
+            let mut region = image.bind_resource_region(&world, &bindings).unwrap();
+            let mut activation = image.activation();
+            unsafe { activation.start_words(&[], false) }.unwrap();
+            world.begin();
+            let mut meter = Meter { budget, fuel };
+            let mut books = FrameMeter { budget, fuel };
+            let mut reference = program.start().unwrap();
+            let actual = activation.run_words_in_hosted_region(&mut world, &mut region, &bindings, &mut meter,
+                Coordinates { frame: 0, segment: 7 }).unwrap();
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+            match (actual, expected) {
+                (Exit::Returned(word), Ok(Status::Done(value))) => {
+                    assert_eq!(json!(word), value);
+                    let items = world.project(&root, faux_runtime::Step::Field(9)).unwrap();
+                    let position = world.project(&items, faux_runtime::Step::Index(index)).unwrap();
+                    assert_eq!(world.read(&position).unwrap(), RuntimeValue::Record(BTreeMap::from([
+                        (27, RuntimeValue::Word(-12i64 as u64)), (1, RuntimeValue::Word(42))])));
+                    world.finish(false);
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                }
+                (Exit::Fault(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    world.finish(true);
+                    assert_eq!(world.read(&root).unwrap(), original);
+                    let reached_charge = (0..65).contains(&index);
+                    assert_eq!((meter.budget, meter.fuel), (budget.saturating_sub(u64::from(reached_charge)),
+                        fuel.saturating_sub(u64::from(reached_charge && budget != 0))));
+                }
+                pair => panic!("区域数组与裁判不同：{pair:?}"),
+            }
         }
     }
 

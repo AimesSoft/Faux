@@ -200,13 +200,24 @@ typedef struct N3RegionPlanV2 N3RegionPlanV2;
 typedef struct N3RegionCursorSlotV2 N3RegionCursorSlotV2;
 typedef struct N3InstallPlan N3InstallPlan;
 typedef struct { size_t column, root_column, offset, width; uint32_t kind; } N3RegionFieldV2;
+/* kind 的低位是根种类；高位表示只读定长和型。首字是会话变体编号，
+   后接仅活动分支的载荷；不产生分支位置见证。和型写入仍走宿主编辑。 */
+#define N3_REGION_READ_ONLY UINT32_C(0x80000000)
+/* 和型只读句柄，extent 是辅助函数所用的私有表示，不能传给字段写入入口。 */
+typedef struct { N3RegionFieldV2 extent; } N3RegionSumV2;
 typedef struct { uint64_t site; uint32_t operation, kind; } N3RegionFaultV2;
 typedef struct { const uint64_t *stamps; uint64_t *words; uint64_t *const *rows; uint32_t dirty; } N3RegionPageV2;
 typedef struct { const N3RegionPageV2 *pages; size_t count, stride; } N3RegionColumnV2;
+typedef struct { size_t index, root_column, column, width; } N3RegionArrayV2;
+/* words 只在本页可就地写时非空；values 对共享页也有效，只能读。两者同指一页时地址相同。 */
+typedef struct { const uint64_t *stamps; uint64_t *words; const uint64_t *values; } N3RegionArrayPageV2;
+typedef struct { const N3RegionArrayPageV2 *pages; size_t len; uint64_t epoch; } N3RegionArrayViewV2;
+typedef struct { size_t index; uint64_t epoch, stamp; } N3RegionElementV2;
 typedef struct N3RegionContextV2 N3RegionContextV2;
 typedef struct {
     uint32_t (*backup)(const N3RegionContextV2 *, size_t column, size_t number);
     uint32_t (*host)(const N3RegionContextV2 *, uint32_t operation, void *operands);
+    uint32_t (*array_backup)(const N3RegionContextV2 *, size_t array, size_t number);
 } N3RegionCallbacksV2;
 struct N3RegionContextV2 {
     const N3RegionColumnV2 *columns;
@@ -223,6 +234,7 @@ struct N3RegionContextV2 {
     size_t required_count, without_count, optional_count;
     uint32_t recheck;
     const N3RegionCallbacksV2 *callbacks;
+    const N3RegionArrayViewV2 *arrays;
 };
 typedef uint32_t (*N3RegionEntryV2)(const N3RegionContextV2 *, void *);
 typedef uint32_t (*N3RegionHostV2)(N3World *, N3RegionCursorSlotV2 *, uint64_t *budget, uint64_t *fuel,
@@ -235,6 +247,15 @@ void n3_v2_region_plan_free(N3RegionPlanV2 *);
 uint32_t n3_v2_region_link_component(const N3World *, N3RegionPlanV2 *, uint32_t component, size_t *);
 uint32_t n3_v2_region_link_field(const N3World *, N3RegionPlanV2 *, uint32_t kind, uint32_t id,
     const uint32_t *path, size_t len, N3RegionFieldV2 *);
+/* 末端须为和型，各分支载荷须为定长积或标量（含空）。路径只穿过静态字段。 */
+uint32_t n3_v2_region_link_sum(const N3World *, N3RegionPlanV2 *, uint32_t kind, uint32_t id,
+    const uint32_t *path, size_t len, N3RegionSumV2 *);
+/* 资源静态路径；仅接受元素为平铺定长记录的数组。长度在原 Index 位点检查。 */
+uint32_t n3_v2_region_link_array(const N3World *, N3RegionPlanV2 *, uint32_t resource,
+    const uint32_t *path, size_t len, N3RegionArrayV2 *);
+/* 装载时按同一会话字段编号读取元素内的字偏移与宽度；两个输出不重叠。 */
+uint32_t n3_v2_region_array_element_extent(const N3World *, const N3RegionPlanV2 *, N3RegionArrayV2,
+    const uint32_t *path, size_t len, size_t *offset, size_t *width);
 /* 可传空游标。计划是每会话可复用的描述符工作区，不能并发或递归借用。
    故障输出只在 N3_REGION_FAULT 时有值。 */
 uint32_t n3_v2_with_region(N3World *, N3RegionPlanV2 *, N3Cursor *, uint64_t *budget, uint64_t *fuel,
@@ -276,13 +297,13 @@ static inline uint64_t n3_region_v2_component(const N3RegionContextV2 *ctx, size
 }
 static inline uint32_t n3_region_v2_check_root(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
     N3RegionEntityV2 entity, uint64_t install) {
-    if (field.kind == N3_RESOURCE)
+    if ((field.kind & ~N3_REGION_READ_ONLY) == N3_RESOURCE)
         return n3_region_v2_stamp(ctx, field.root_column, 0) ? N3_OK : N3_INVALID_LOCATION;
     return install && n3_region_v2_component(ctx, field.root_column, entity) == install ? N3_OK : N3_INVALID_LOCATION;
 }
 static inline const N3RegionPageV2 *n3_region_v2_checked(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
     N3RegionEntityV2 entity, uint64_t install, uint32_t *slot) {
-    if (field.kind == N3_RESOURCE) { *slot = 0; install = 1; }
+    if ((field.kind & ~N3_REGION_READ_ONLY) == N3_RESOURCE) { *slot = 0; install = 1; }
     else {
         if (!install || !n3_region_v2_live(ctx, entity)) return NULL;
         *slot = entity.slot;
@@ -304,6 +325,73 @@ static inline uint32_t n3_region_v2_read(const N3RegionContextV2 *ctx, N3RegionF
     *out = n3_region_v2_address(ctx, field, page, slot % 64);
     return N3_OK;
 }
+/* 字面量也用普通资源契约：链接空路径。若 Resource 只构造逻辑根，则仅在
+   原 Read 点调用上面的 n3_region_v2_read（零宽也查安装），不提前报错。
+   若位置能逃逸，仍须按普通规则物化位置；否则只保存链接句柄，不分配 N3Place。
+   名称不是只读证明，不得把链接时的值烘进镜像。 */
+/* 第一层 Field 检查基列；如果路径穿过扩展侧列，后续 Field 检查侧列。 */
+static inline uint32_t n3_region_v2_check_array_root(const N3RegionContextV2 *ctx, N3RegionArrayV2 array) {
+    return n3_region_v2_stamp(ctx, array.root_column, 0) == 1 ? N3_OK : N3_INVALID_LOCATION;
+}
+static inline uint32_t n3_region_v2_check_array_parent(const N3RegionContextV2 *ctx, N3RegionArrayV2 array) {
+    return n3_region_v2_stamp(ctx, array.column, 0) == 1 ? N3_OK : N3_INVALID_LOCATION;
+}
+static inline uint32_t n3_region_v2_array_index(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
+    int32_t index, N3RegionElementV2 *out) {
+    const size_t at = (size_t)index;
+    const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || at >= view->len) return N3_INVALID_LOCATION;
+    *out = (N3RegionElementV2){at, view->epoch, view->pages[at / 64].stamps[at % 64]};
+    return N3_OK;
+}
+/* 复验父数组安装（array.column 行 0）、数组代数、长度与元素见证，不访问载荷、不调用回调。
+   用在元素之后的静态 Field 原位点：平铺元素内的静态字段没有自己的见证，
+   该位点只需复验元素本身；Index 之后若没有任何回调，这次复验必然成功，可以省去。 */
+static inline uint32_t n3_region_v2_check_array_element(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
+    N3RegionElementV2 element) {
+    const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || element.epoch != view->epoch || element.index >= view->len)
+        return N3_INVALID_LOCATION;
+    return view->pages[element.index / 64].stamps[element.index % 64] == element.stamp ? N3_OK : N3_INVALID_LOCATION;
+}
+/* 原 Read 点：复验同上，成功给出该元素 width 个字的只读地址（会话布局，实体字是逻辑出生号）。
+   共享页同样可读，不备份、不分离、不调用回调。字段读按 n3_v2_region_array_element_extent
+   的偏移取字。地址用完即弃，任何回调后重取。 */
+static inline uint32_t n3_region_v2_array_read(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
+    N3RegionElementV2 element, const uint64_t **out) {
+    if (n3_region_v2_check_array_element(ctx, array, element)) return N3_INVALID_LOCATION;
+    *out = ctx->arrays[array.index].pages[element.index / 64].values + element.index % 64 * array.width;
+    return N3_OK;
+}
+/* 原 Write 点复验当前安装与元素见证。成功后只写 width 个字，不改见证。
+   冷屏障备份父记录页并分离目标数组页；不得跨它或任何其他回调缓存地址。
+   下标见证是逻辑位置，必须与签发它的同一个数组路径配对使用。 */
+static inline uint32_t n3_region_v2_array_write(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
+    N3RegionElementV2 element, uint64_t **out) {
+    const size_t number = element.index / 64, row = element.index % 64;
+    if (n3_region_v2_check_array_element(ctx, array, element)) return N3_INVALID_LOCATION;
+    const N3RegionArrayPageV2 *page = &ctx->arrays[array.index].pages[number];
+    if (!array.width) { *out = NULL; return N3_OK; }
+    if (!page->words) {
+        const uint32_t status = ctx->callbacks->array_backup(ctx, array.index, number);
+        if (status) return status;
+        page = &ctx->arrays[array.index].pages[number];
+    }
+    *out = page->words + row * array.width;
+    return N3_OK;
+}
+/* 在原父根检查位点使用，不代替后续读或分支投影的见证校验。 */
+static inline uint32_t n3_region_v2_check_sum_root(const N3RegionContextV2 *ctx, N3RegionSumV2 sum,
+    N3RegionEntityV2 entity, uint64_t install) {
+    return n3_region_v2_check_root(ctx, sum.extent, entity, install);
+}
+/* 原读取位点校验目标列安装号。out[0] 是会话变体编号，活动载荷从 out[1] 开始，
+   长度与字段顺序由该变体的装载布局决定。不要读非活动格；用完即弃，回调后重取。
+   这是值读取，不产生分支位置见证。写和型仍走宿主编辑以维护分支见证。 */
+static inline uint32_t n3_region_v2_read_sum(const N3RegionContextV2 *ctx, N3RegionSumV2 sum,
+    N3RegionEntityV2 entity, uint64_t install, const uint64_t **out) {
+    return n3_region_v2_read(ctx, sum.extent, entity, install, out);
+}
 /* 仅对已校验的目标页调用。返回 N3_OK 或故障种类，不填故障位点。 */
 static inline uint32_t n3_region_v2_backup(const N3RegionContextV2 *ctx, size_t column, size_t number) {
     return ctx->callbacks->backup(ctx, column, number);
@@ -316,6 +404,7 @@ static inline uint32_t n3_region_v2_host(const N3RegionContextV2 *ctx, uint32_t 
 /* 成功时仅可访问 field.width 个字，用完即弃；空范围返回空指针。 */
 static inline uint32_t n3_region_v2_write(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
     N3RegionEntityV2 entity, uint64_t install, uint64_t **out) {
+    if (field.kind & N3_REGION_READ_ONLY) return N3_INVALID_LOCATION;
     uint32_t slot;
     const N3RegionPageV2 *page = n3_region_v2_checked(ctx, field, entity, install, &slot);
     if (!page) return N3_INVALID_LOCATION;
