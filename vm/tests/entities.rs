@@ -77,6 +77,91 @@ fn frozen_installations_and_query_rows() {
     );
 }
 
+#[cfg(feature = "portable")]
+#[test]
+fn whole_component_probes_preserve_missing_branch_and_value() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let source = r#"
+{"session":"whole-probe","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"optional<entity>":{"Sum":{"some":"entity","none":"unit"}},"optional<i32>":{"Sum":{"some":"i32","none":"unit"}}},"resources":{"result":["i32",0]},"components":{"anchor":"i32","data":"i32"},"installed":[[1,"anchor",1]EXTRA],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"QueryCursor":[[["anchor","Read"]],false]},"entity":{"Value":"entity"},"probe":{"Value":"optional<i32>"},"found":{"Value":"bool"},"place":{"ReadOnly":"i32"},"out":{"Inout":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+start:0 - Int ["result",10]
+start:1 - Resource ["out","result"]
+start:2 - OpenQuery ["cursor",[["anchor","Read"]],false]
+start:3 - AdvanceQuery ["cursor",["entity",null],"done:0"]
+start:4 - ProbeComponent ["probe","entity","data"]
+start:5 - IsCase ["found","probe","some"]
+start:6 - Branch ["found","probe:0","missing:0"]
+missing:0 - Int ["result",20]
+probe:0 - ProbeComponentPlace ["place","entity","data",false,"done:0"]
+probe:1 ! Read ["result","place"]
+done:0 ! Write ["out","result"]
+done:1 - Return "result"
+"#;
+    for (extra, expected) in [("", 20), (",[1,\"data\",37]", 37)] {
+        let program: Program = source.replace("EXTRA", extra).parse().unwrap();
+        let code = faux_vm::compile(&program).unwrap();
+        let mut fast = code.simulation();
+        let mut reference = Session::new(&program).unwrap();
+        let meter = || FrameMeter { budget: 20, fuel: 20 };
+        fast.root::<true>("main", meter()).unwrap().unwrap();
+        reference.root("main", 0, false, meter()).unwrap().unwrap();
+        let reference_value = reference.world.read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource("result".into()), path: vec![],
+        }).unwrap();
+        assert_eq!(fast.resources()["result"], reference_value);
+        assert_eq!(fast.resources()["result"], expected);
+        assert_eq!(fast.whole_entries(), 1);
+    }
+}
+
+#[test]
+fn query_field_reinstall_keeps_the_original_fault_site() {
+    use faux_exec::{model::Fault, reference::{FrameMeter, Session}};
+    let text = r#"
+{"session":"query-field","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","Data":{"Record":{"n":"i32"}}},"resources":{},"components":{"data":"Data"},"installed":[[1,"data",{"n":3}]],"before_resume":null,"budget":20,"fuel":10}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"QueryCursor":[[["data","Write"]],false]},"row":{"Inout":"Data"},"entity":{"Value":"entity"},"field":{"Inout":"i32"},"record":{"Value":"Data"},"value":{"Value":"i32"}},"owner":null,"lower":null}
+init:0 - Int ["value",7]
+init:1 - PackRecord ["record",{"n":"value"}]
+init:2 - OpenQuery ["cursor",[["data","Write"]],false]
+row:0 - AdvanceQuery ["cursor",["entity","row"],"done:0"]
+REINSTALL_FIRST
+field:0 ! Field ["field","row","n"]
+REINSTALL_SECOND
+write:0 ! Write ["field","value"]
+read:0 ! Read ["value","field"]
+done:0 - Return "value"
+"#;
+    let reinstall = r#"reinstall:0 ! Attach ["entity","data","record"]"#;
+    for (before, after, read, site) in [
+        ("", "", true, None), (reinstall, "", true, Some("field:0")), ("", reinstall, true, Some("write:0")),
+        ("", "", false, None), (reinstall, "", false, Some("field:0")),
+    ] {
+        let text = text.replace("REINSTALL_FIRST", before).replace("REINSTALL_SECOND", after);
+        let text = if read { text } else { text.replace("read:0 ! Read [\"value\",\"field\"]\n", "") };
+        let program: Program = text.parse().unwrap();
+        let code = faux_vm::compile(&program).unwrap();
+        #[cfg(feature = "portable")]
+        let code = { let mut code = code; code.disable_portable(); code };
+        let mut fast = code.simulation();
+        let mut reference = Session::new(&program).unwrap();
+        let meter = || FrameMeter { budget: 20, fuel: 10 };
+        let actual = fast.root::<true>("main", meter()).unwrap();
+        let expected = reference.root("main", 0, false, meter()).unwrap();
+        if let Some(site) = site {
+            let actual = actual.unwrap_err();
+            let expected = expected.unwrap_err();
+            assert_eq!(actual.kind, Fault::InvalidLocation);
+            assert_eq!(actual.site.to_string(), site);
+            assert_eq!((actual.kind, actual.frame, actual.segment, actual.site),
+                (expected.kind, expected.frame, expected.segment, expected.site));
+        } else {
+            actual.unwrap();
+            expected.unwrap();
+        }
+        assert_eq!(fast.entities()[&1]["data"]["n"], if site.is_some() { 3 } else { 7 });
+    }
+}
+
 #[test]
 fn detach_invalidates_cached_candidates() {
     let text = SOURCE.replace(

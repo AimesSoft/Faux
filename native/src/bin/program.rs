@@ -663,6 +663,15 @@ fn run() -> Result<(), String> {
     let dylib = output.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
     let mut clang = Command::new("clang");
     clang.args(["-O3", "-Wno-override-module"]);
+    if let Some((header, source)) = image.sealed_region_source() {
+        let helper = output.join("paired_region.c");
+        fs::write(output.join("n3.h"), header).and_then(|()| fs::write(&helper, source))
+            .map_err(|error| format!("无法写入区域入口：{error}"))?;
+        clang.arg(helper);
+        if cfg!(windows) {
+            clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]);
+        }
+    }
     if cfg!(target_vendor = "apple") {
         clang.arg("-dynamiclib");
     } else {

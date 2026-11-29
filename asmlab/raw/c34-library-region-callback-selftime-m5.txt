@@ -1,0 +1,73 @@
+样本 3428
+—— 自身耗时 ——
+ 12.7%  faux_vm::machine::Driver::execute::_$u7b$$u7b$closure$u7d$$u7d$
+ 11.1%  faux_vm::machine::Driver::execute
+  6.2%  faux_runtime::world::region_v2::RegionState::refresh
+  5.1%  faux_vm::machine::Registers::set
+  4.8%  _platform_memmove
+  4.1%  <deduplicated_symbol>
+  3.5%  faux_vm::machine::Registers::get
+  3.4%  _platform_memcmp
+  3.1%  _xzm_malloc_tc
+  3.0%  _xzm_free_tc
+  2.5%  core::ptr::drop_in_place$LT$faux_vm..machine..Slot$GT$
+  2.5%  faux_vm::runtime::World::entity_place
+  1.9%  alloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$
+  1.7%  faux_portable::Activation::service_world
+  1.5%  faux_vm::machine::flat_leaf::Leaf::run
+  1.5%  _malloc_zone_malloc
+  1.4%  faux_portable::region::_$LT$impl$u20$faux_portable..Activation$GT$::run_words_in_region
+  1.4%  _$LT$u64$u20$as$u20$itoa..Unsigned$GT$::fmt
+  1.1%  _free
+  1.0%  serde_json::number::Number::as_i64
+  0.9%  faux_vm::runtime::World::advance_entity_rows
+  0.8%  DYLD-STUB$$memcmp
+  0.7%  faux_vm::machine::whole::Host::run
+  0.7%  faux_vm::runtime::World::linked_words
+  0.7%  _xzm_xzone_malloc_tiny
+—— 包含耗时 ——
+100.0%  start
+100.0%  std::sys::backtrace::__rust_begin_short_backtrace
+100.0%  main
+100.0%  profile::main
+100.0%  std::rt::lang_start::_$u7b$$u7b$closure$u7d$$u7d$
+100.0%  std::rt::lang_start_internal
+ 92.6%  faux_vm::machine::simulation::Simulation::step
+ 92.6%  profile::measure
+ 92.6%  faux_vm::machine::simulation::Simulation::segment
+ 91.4%  faux_vm::machine::Driver::execute
+ 54.6%  faux_vm::machine::Driver::execute::_$u7b$$u7b$closure$u7d$$u7d$
+ 22.0%  faux_vm::machine::whole::Host::run
+ 11.8%  faux_portable::region::_$LT$impl$u20$faux_portable..Activation$GT$::run_words_in_region
+ 10.9%  faux_vm::machine::Registers::set
+  8.9%  faux_runtime::world::region_v2::_$LT$impl$u20$faux_runtime..world..World$LT$faux_runtime..packed..Packed$GT$$G
+  8.7%  faux_portable::Activation::service_world
+  7.4%  faux_runtime::world::region_v2::RegionState::refresh
+  7.2%  faux_vm::code::compile_inner
+  7.0%  faux_exec::check::_$LT$impl$u20$faux_exec..ir..Program$GT$::check
+  6.8%  _$LT$alloc..vec..Vec$LT$T$GT$$u20$as$u20$alloc..vec..spec_from_iter_nested..SpecFromIterNested$LT$T$C$I$GT$$GT
+  6.8%  faux_vm::machine::whole::link
+  6.8%  _$LT$core..iter..adapters..map..Map$LT$I$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next
+  6.8%  faux_portable::Image::link
+  6.1%  faux_exec::check::_$LT$impl$u20$faux_exec..ir..Program$GT$::check_region
+  4.8%  _platform_memmove
+  4.6%  faux_vm::machine::Registers::get
+  4.4%  <deduplicated_symbol>
+  3.4%  _platform_memcmp
+  3.1%  _xzm_malloc_tc
+  3.0%  _xzm_free_tc
+  2.6%  faux_vm::runtime::World::entity_place
+  2.5%  core::ptr::drop_in_place$LT$faux_vm..machine..Slot$GT$
+  2.5%  faux_vm::machine::_$LT$impl$u20$faux_vm..code..WordLayout$GT$::encode
+  2.4%  serde_json::value::from::_$LT$impl$u20$core..convert..From$LT$u64$GT$$u20$for$u20$serde_json..value..Value$GT$
+  2.3%  faux_vm::runtime::World::write_word
+  2.2%  faux_runtime::world::World$LT$S$GT$::update
+  2.1%  _$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..clone..Clone$GT$::clone::clone
+  1.9%  faux_runtime::world::World$LT$S$GT$::checked_cell
+  1.9%  alloc::collections::btree::search::_$LT$impl$u20$alloc..collections..btree..node..NodeRef$LT$BorrowType$C$K$C$
+  1.8%  faux_vm::machine::flat_leaf::Leaf::run
+  1.8%  alloc::collections::btree::map::BTreeMap$LT$K$C$V$C$A$GT$::get
+  1.7%  faux_vm::runtime::World::read_typed
+  1.6%  serde_json::value::from::_$LT$impl$u20$core..convert..From$LT$i64$GT$$u20$for$u20$serde_json..value..Value$GT$
+  1.5%  _malloc_zone_malloc
+  1.4%  _$LT$u64$u20$as$u20$itoa..Unsigned$GT$::fmt

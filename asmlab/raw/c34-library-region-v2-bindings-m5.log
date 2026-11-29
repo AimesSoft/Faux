@@ -1,0 +1,10 @@
+区域字段 tidegarden.model::economy.nutrients
+区域字段 tidegarden.model::tide.phase
+区域字段 tidegarden.model::tide.cycle
+区域字段 tidegarden.model::storm.level
+区域字段 tidegarden.model::storm.level
+区域字段 tidegarden.model::tide.phase
+区域字段 tidegarden.model::storm.remaining
+区域字段 tidegarden.model::storm.level
+区域字段 tidegarden.model::tide.cycle
+区域字段 tidegarden.model::storm.count

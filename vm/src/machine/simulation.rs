@@ -39,6 +39,15 @@ impl Code {
 impl Simulation<'_> {
     /// 返回整函数生成式核心的累计进入次数（不含镜像内的调用）。
     pub fn whole_entries(&self) -> u64 { self.driver.whole_entries }
+    /// 开启或重置宿主出口计量。默认关闭；开启后不宜用于端到端计时。
+    #[cfg(feature = "portable")]
+    pub fn profile_whole_exits(&mut self) { self.driver.whole.exit_stats = Some(Default::default()); }
+
+    /// 返回计量之初以来各出口的次数与宿主服务纳秒数（不含生成代码）。
+    #[cfg(feature = "portable")]
+    pub fn whole_exit_stats(&self) -> impl Iterator<Item = (&'static str, u64, u128)> + '_ {
+        self.driver.whole.exit_stats.iter().flatten().map(|(&kind, &(count, ns))| (kind, count, ns))
+    }
     /// 返回生成式核心的累计进入次数和所执行的操作数。
     pub fn portable_stats(&self) -> (u64, u64) {
         (self.driver.portable_entries, self.driver.portable_steps)

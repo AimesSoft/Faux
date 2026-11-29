@@ -3,8 +3,10 @@
 #include <stdio.h>
 
 typedef struct { N3Root left, right; int32_t distance; uint32_t fault_op; } Distance;
+typedef struct { Distance *result; N3RegionFieldV2 x, y; } DistanceV2;
 
 uint32_t tidegarden_distance(const N3RegionContext *, void *);
+uint32_t tidegarden_distance_v2(const N3RegionContextV2 *, void *);
 #ifndef N3_DISTANCE_DRIVER_ONLY
 /* tidegarden.model::distance；把 production::share 的礁石坐标投影并进同步段。 */
 uint32_t tidegarden_distance(const N3RegionContext *context, void *data) {
@@ -17,6 +19,26 @@ uint32_t tidegarden_distance(const N3RegionContext *context, void *data) {
     const int32_t dx = (int32_t)(int16_t)left_x - (int32_t)(int16_t)right_x;
     const int32_t dy = (int32_t)(int16_t)left_y - (int32_t)(int16_t)right_y;
     args->distance = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    return N3_OK;
+}
+
+uint32_t tidegarden_distance_v2(const N3RegionContextV2 *context, void *data) {
+    DistanceV2 *args = data;
+    const N3Root left = args->result->left, right = args->result->right;
+    const N3RegionEntityV2 left_slot = n3_region_v2_entity(context, left.born);
+    const N3RegionEntityV2 right_slot = n3_region_v2_entity(context, right.born);
+    const uint64_t *left_x, *left_y, *right_x, *right_y;
+    if (n3_region_v2_read(context, args->x, left_slot, left.install, &left_x))
+        return n3_region_v2_fault(context, N3_INVALID_LOCATION, 1, 0);
+    if (n3_region_v2_read(context, args->y, left_slot, left.install, &left_y))
+        return n3_region_v2_fault(context, N3_INVALID_LOCATION, 1, 1);
+    if (n3_region_v2_read(context, args->x, right_slot, right.install, &right_x))
+        return n3_region_v2_fault(context, N3_INVALID_LOCATION, 1, 2);
+    if (n3_region_v2_read(context, args->y, right_slot, right.install, &right_y))
+        return n3_region_v2_fault(context, N3_INVALID_LOCATION, 1, 3);
+    const int32_t dx = (int32_t)(int16_t)*left_x - (int32_t)(int16_t)*right_x;
+    const int32_t dy = (int32_t)(int16_t)*left_y - (int32_t)(int16_t)*right_y;
+    args->result->distance = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
     return N3_OK;
 }
 #endif
@@ -43,6 +65,11 @@ int main(void) {
     assert(n3_v1_link_field(world, 0, x_path, 2, &x) == N3_OK);
     assert(n3_v1_link_field(world, 0, y_path, 2, &y) == N3_OK);
     N3RegionPlan *plan = n3_v1_region_plan_new();
+    N3RegionPlanV2 *plan_v2 = n3_v2_region_plan_new(world);
+    DistanceV2 distance_v2 = { .result = &distance };
+    assert(n3_v2_region_link_field(world, plan_v2, N3_COMPONENT, 0, x_path, 2, &distance_v2.x) == N3_OK);
+    assert(n3_v2_region_link_field(world, plan_v2, N3_COMPONENT, 0, y_path, 2, &distance_v2.y) == N3_OK);
+    N3RegionFaultV2 fault;
     const uint64_t births[] = {1, 64};
     for (size_t index = 0; index < 2; ++index) {
         uint32_t slot;
@@ -56,16 +83,24 @@ int main(void) {
     n3_v1_begin(world);
     assert(n3_v1_with_region(world, plan, &budget, &fuel, tidegarden_distance, &distance) == N3_OK);
     assert(distance.distance == 1 && budget == 100 && fuel == 100);
-    puts("潮庭 distance((9,9), (10,9)) = 1");
+    distance.distance = -1;
+    assert(n3_v2_with_region(world, plan_v2, NULL, &budget, &fuel, &fault, tidegarden_distance_v2, &distance_v2) == N3_OK);
+    assert(distance.distance == 1 && budget == 100 && fuel == 100);
+    puts("潮庭 distance((9,9), (10,9))：v1 / v2 = 1");
     ++distance.right.install;
     distance.distance = -1;
     assert(n3_v1_with_region(world, plan, &budget, &fuel, tidegarden_distance, &distance) == N3_INVALID_LOCATION);
     assert(distance.distance == -1 && distance.fault_op == 2);
+    assert(n3_v2_with_region(world, plan_v2, NULL, &budget, &fuel, &fault, tidegarden_distance_v2, &distance_v2) == N3_REGION_FAULT);
+    assert(distance.distance == -1 && fault.kind == N3_INVALID_LOCATION && fault.site == 1 && fault.operation == distance.fault_op);
     ++distance.left.install;
     assert(n3_v1_with_region(world, plan, &budget, &fuel, tidegarden_distance, &distance) == N3_INVALID_LOCATION);
     assert(distance.distance == -1 && distance.fault_op == 0);
+    assert(n3_v2_with_region(world, plan_v2, NULL, &budget, &fuel, &fault, tidegarden_distance_v2, &distance_v2) == N3_REGION_FAULT);
+    assert(distance.distance == -1 && fault.kind == N3_INVALID_LOCATION && fault.site == 1 && fault.operation == distance.fault_op);
     assert(budget == 100 && fuel == 100);
     n3_v1_finish(world, 1);
+    n3_v2_region_plan_free(plan_v2);
     n3_v1_region_plan_free(plan);
     n3_v1_field_free(y);
     n3_v1_field_free(x);

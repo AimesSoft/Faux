@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod publication;
 pub mod region;
 pub mod run;
+mod stack;
 
 fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
     let sleeping = sleepers(program);
@@ -82,6 +83,7 @@ const RESUME: i128 = -5;
 const TABLE_CALL: i128 = -6;
 const TABLE_READ_PAIR: i128 = -7;
 const TABLE_DISTANCE_DONE: i32 = 16;
+const STACK_INDEX_BOUNDS: u32 = 17;
 
 fn sleeping(region: &Region) -> bool {
     region.steps.iter().any(|step| matches!(step.op, Op::Yield))
@@ -314,9 +316,17 @@ pub struct Image {
     pub sites: Vec<Site>,
     direct_ids: Option<faux_runtime::RuntimeIds>,
     region_fields: bool,
+    sealed_pairs: bool,
 }
 
 impl Image {
+    pub fn sealed_region_source(&self) -> Option<(&'static str, &'static str)> {
+        self.sealed_pairs.then_some((
+            include_str!("../../runtime/include/n3.h"),
+            include_str!("program/paired_region.c"),
+        ))
+    }
+
     pub fn direct_ids(&self) -> Option<&faux_runtime::RuntimeIds> {
         self.direct_ids.as_ref()
     }
@@ -483,11 +493,11 @@ pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
 }
 
 pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_shared(program, roots, false)
+    lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true)
 }
 
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
-    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new())
+    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false)
 }
 
 pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
@@ -504,6 +514,7 @@ pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Resul
         Some((program.regions.len(), sealed.sites.len())),
         None,
         interpreted_tasks(program).into_iter().filter(|name| !sealed.symbols.contains_key(name)).collect(),
+        false,
     )?;
     image.ll.push_str(&region::field_image());
     image.region_fields = true;
@@ -548,11 +559,12 @@ fn lower_image(
     table: Option<(usize, usize)>,
     ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
-    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program))
+    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program), false)
 }
 
 fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, patchable: bool,
     table: Option<(usize, usize)>, ids: Option<&faux_runtime::RuntimeIds>, interpreted: BTreeSet<String>,
+    sealed: bool,
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
@@ -563,6 +575,8 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         .map(|(index, key)| (key.clone(), index + table.map_or(0, |(base, _)| base)))
         .collect();
     let mut module = Module::default();
+    let resource_ids = if sealed { Some(runtime_ids(program)) } else { None };
+    let resource_slots = ids.or(resource_ids.as_ref()).map(|ids| &ids.resources);
     let has_layers = patchable
         || program
             .regions
@@ -578,6 +592,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         module.declare("n6_hot", hot_abi());
     }
     let mut faults = vec![];
+    let mut sealed_pairs = false;
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
     pending.sort_unstable();
@@ -618,7 +633,15 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 predecessors[next].push(pc);
             }
         }
+        let stack = if sealed && !has_layers && !sleepers.contains(&name) {
+            stack::Plan::build(program, region, &predecessors)
+        } else {
+            stack::Plan::default()
+        };
         let mut fun = Fun::new(&format!("{prefix}{}", symbols[&name]), abi());
+        let stack_data = stack.roots.iter().chain(&stack.values)
+            .map(|(&id, &size)| (id, fun.words(size.max(1))))
+            .collect::<BTreeMap<_, _>>();
         let slots = region
             .header
             .slots
@@ -659,14 +682,15 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         };
         let mut pairs = BTreeMap::new();
         let mut distances = BTreeMap::new();
-        if table.is_some() && !sleepers.contains(&name) {
+        if (table.is_some() || sealed) && !sleepers.contains(&name) {
             let uses = slot_uses(region);
             let (private, private_fields) = private_slots(region);
             let mut next = 0;
             for &pc in &reachable {
                 if pc >= next && let Some(pair) = record_pair(program, region, pc, &predecessors, &uses)
-                    && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root)) {
-                    if name == SHARE && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
+                    && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root) && !stack.places.contains(root))
+                    && pair.1.iter().all(|output| !stack.values.contains_key(output)) {
+                    if table.is_some() && name == SHARE && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
                         && pair.1.iter().all(|output| uses[*output] == 2)
                         && let Some(dst) = distance_call(region, pc + 4, pair.1)
                         && pc + 5 < region.steps.len()
@@ -674,6 +698,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                         distances.insert(pc, dst);
                     }
                     pairs.insert(pc, pair);
+                    sealed_pairs |= sealed;
                     next = pc + 4;
                 }
             }
@@ -791,8 +816,12 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             };
             fault(&mut body, &mut faults, 0);
             let next = successors(&step.op, pc, &sites);
+            if body.stack_step(&stack, &stack_data, pc, &step.op) {
+                body.fun.jump(blocks[&next[0]]);
+                continue;
+            }
             if let Some((roots, outputs)) = pairs.get(&pc) {
-                let base = faults.len() - 1 + table.unwrap().1;
+                let base = faults.len() - 1 + table.map_or(0, |(_, base)| base);
                 faults.extend(region.steps[pc + 1..pc + 4].iter().map(|step| step.site.clone()));
                 let (packet, pair) = pair_storage.as_ref().unwrap();
                 let cell = body.fun.offset(&packet, &word(0));
@@ -977,7 +1006,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     } else if region
                         .steps
                         .iter()
-                        .any(|step| matches!(&step.op, Local(dst,_) | ReadOnlyLocal(dst,_) if !private.contains(dst)))
+                        .any(|step| matches!(&step.op, Local(dst,_) | ReadOnlyLocal(dst,_) if !private.contains(dst) && !stack.roots.contains_key(dst.as_str())))
                     {
                         body.bridge(LEAVE, &word(0), &word(0), None);
                     }
@@ -1256,9 +1285,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     body.propagate(status, None);
                     pending.push(target.clone());
                 }
-                Resource(dst, name) if direct => body.put(
+                Resource(dst, name) if resource_slots.is_some() => body.put(
                     dst,
-                    &word(ids.as_ref().unwrap().resources.resolve(name).unwrap() as usize),
+                    &word(resource_slots.unwrap().resolve(name).unwrap() as usize),
                 ),
                 Resource(dst, _)
                 | Component(dst, ..)
@@ -1490,6 +1519,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         sites: faults,
         direct_ids: ids.cloned(),
         region_fields: false,
+        sealed_pairs,
     })
 }
 
@@ -1539,6 +1569,125 @@ struct Body<'a> {
     metered: Option<Val>,
 }
 impl Body<'_> {
+    fn stack_step(&mut self, plan: &stack::Plan<'_>, data: &BTreeMap<&str, Val>, pc: usize, op: &Op) -> bool {
+        let layouts = &self.program.config.layouts;
+        match op {
+            Op::Local(dst, src) | Op::ReadOnlyLocal(dst, src) if plan.roots.contains_key(dst.as_str()) => {
+                let target = &data[dst.as_str()];
+                let source = &data[src.as_str()];
+                for index in 0..plan.roots[dst.as_str()] {
+                    let cell = self.fun.offset(source, &word(index));
+                    let value = self.fun.read(&cell);
+                    let cell = self.fun.offset(target, &word(index));
+                    self.fun.store(&cell, &value);
+                }
+                let address = self.fun.cast("ptrtoint", target, WORD);
+                self.put(dst, &address);
+            }
+            Op::PackRecord(dst, fields) if plan.values.contains_key(dst.as_str()) => {
+                for (index, src) in fields.values().enumerate() {
+                    let value = self.get(src);
+                    let cell = self.fun.offset(&data[dst.as_str()], &word(index));
+                    self.fun.store(&cell, &value);
+                }
+            }
+            Op::PackSum(dst, tag, src) if plan.values.contains_key(dst.as_str()) => {
+                let Layout::Sum(tags) = self.layout(dst) else { unreachable!() };
+                let tag = tags.keys().position(|name| name == tag).unwrap();
+                let base = &data[dst.as_str()];
+                let cell = self.fun.offset(base, &word(0));
+                self.fun.store(&cell, &word(tag));
+                let entry = self.get(src);
+                let cell = self.fun.offset(base, &word(1));
+                self.fun.store(&cell, &entry);
+                for index in 2..plan.values[dst.as_str()] {
+                    let cell = self.fun.offset(base, &word(index));
+                    self.fun.store(&cell, &word(0));
+                }
+            }
+            Op::Field(dst, src, field) | Op::Case(dst, src, field) | Op::Index(dst, src, field)
+                if plan.places.contains(dst.as_str()) => {
+                let base = self.stack_address(src);
+                let offset = match self.layout(src) {
+                    Layout::Record(fields) => word(fields.range(..field.clone()).map(|(_, ty)| stack::width(layouts, ty).unwrap()).sum::<usize>()),
+                    Layout::Sum(tags) => {
+                        let tag = tags.keys().position(|name| name == field).unwrap();
+                        let cell = self.fun.offset(&base, &word(0));
+                        let actual = self.fun.read(&cell);
+                        let matches = self.fun.cmp("eq", &actual, &word(tag));
+                        self.stack_check(&matches, 5);
+                        word(1)
+                    }
+                    Layout::FixedArray(item, len) => {
+                        let width = stack::width(layouts, item).unwrap();
+                        let limit = (*len).min(i32::MAX as usize + 1);
+                        let index = self.get(field);
+                        let index = self.fun.cast("trunc", &index, ir::Ty::I(32));
+                        let index = self.fun.cast("zext", &index, WORD);
+                        let valid = self.fun.cmp("ult", &index, &word(limit));
+                        self.stack_check(&valid, STACK_INDEX_BOUNDS as i32);
+                        self.fun.bin("mul", &index, &word(width))
+                    }
+                    _ => unreachable!(),
+                };
+                let cell = self.fun.offset(&base, &offset);
+                let address = self.fun.cast("ptrtoint", cell.address(), WORD);
+                self.put(dst, &address);
+            }
+            Op::Read(dst, src) if plan.places.contains(src.as_str()) => {
+                let base = self.stack_address(src);
+                if let Some(&size) = plan.values.get(dst.as_str()) {
+                    for index in 0..size {
+                        let cell = self.fun.offset(&base, &word(index));
+                        let value = self.fun.read(&cell);
+                        let output = self.fun.offset(&data[dst.as_str()], &word(index));
+                        self.fun.store(&output, &value);
+                    }
+                } else {
+                    let cell = self.fun.offset(&base, &word(0));
+                    let value = self.fun.read(&cell);
+                    self.put(dst, &value);
+                }
+            }
+            Op::Read(dst, src) | Op::AdvanceEntity(dst, src) if plan.values.contains_key(dst.as_str()) => {
+                let source = self.get(src);
+                let out = self.fun.offset(&data[dst.as_str()], &word(0));
+                self.bridge(pc as i128, &source, &word(1), Some(&out));
+            }
+            Op::Equal(dst, left, right, negate) if plan.comparisons.contains(&pc) => {
+                let mut same = Vec::new();
+                for index in 0..2 {
+                    let left = self.fun.offset(&data[left.as_str()], &word(index));
+                    let right = self.fun.offset(&data[right.as_str()], &word(index));
+                    let left = self.fun.read(&left);
+                    let right = self.fun.read(&right);
+                    same.push(self.fun.cmp(if *negate { "ne" } else { "eq" }, &left, &right));
+                }
+                let result = self.fun.bin(if *negate { "or" } else { "and" }, &same[0], &same[1]);
+                self.put_small(dst, result);
+            }
+            Op::Write(dst, src) if plan.places.contains(dst.as_str()) => {
+                let base = self.stack_address(dst);
+                let value = self.get(src);
+                let cell = self.fun.offset(&base, &word(0));
+                self.fun.store(&cell, &value);
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn stack_address(&mut self, slot: &str) -> Val {
+        let address = self.get(slot);
+        self.fun.cast("inttoptr", &address, PTR)
+    }
+    fn stack_check(&mut self, valid: &Val, status: i32) {
+        let success = self.fun.block();
+        let failure = self.fun.block();
+        self.fun.branch(valid, success, failure);
+        self.fun.enter(failure);
+        self.fun.fail(status);
+        self.fun.enter(success);
+    }
     fn suspend(&mut self, pc: usize) {
         let keys = saved_slots(self.region);
         let params = self.region.header.signature.params.len();

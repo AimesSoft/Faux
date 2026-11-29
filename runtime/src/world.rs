@@ -12,7 +12,7 @@ mod slots;
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
-pub use region_v2::{REGION_V2_BACKUP, REGION_V2_FAULT, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2};
+pub use region_v2::{REGION_V2_FAULT, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2};
 mod windows;
 pub use windows::{FramePlace, FrameSchema, FrameWindows};
 pub use oracle::Oracle;
@@ -210,6 +210,7 @@ struct PageDirectory<S> {
     scalar_resources: Vec<bool>,
     idle: Vec<IdlePages<S>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
+    region: Option<region_v2::RegionCache>,
 }
 impl<S> PageDirectory<S> {
     fn get(&self, key: PageKey) -> Option<&ResidentPage<S>> {
@@ -226,7 +227,9 @@ impl<S> PageDirectory<S> {
     #[inline]
     fn component_mut(&mut self, column: usize, number: u64) -> Option<&mut ResidentPage<S>> {
         let number = usize::try_from(number).ok()?;
-        self.components.get_mut(column)?.get_mut(number)?.as_deref_mut()
+        let page = self.components.get_mut(column)?.get_mut(number)?.as_deref_mut()?;
+        if let Some(region) = &mut self.region { region.mark(column, number); }
+        Some(page)
     }
     #[inline]
     fn get_mut(&mut self, key: PageKey) -> Option<&mut ResidentPage<S>> {
@@ -240,6 +243,7 @@ impl<S> PageDirectory<S> {
         match key {
             PageKey::Column(column, number) => {
                 let number = usize::try_from(number).expect("列页号超出地址空间");
+                if let Some(region) = &mut self.region { region.mark(column, number); }
                 let pages = &mut self.components[column];
                 if pages.len() <= number {
                     pages.resize_with(number + 1, || None);
@@ -263,6 +267,7 @@ impl<S> PageDirectory<S> {
         match key {
             PageKey::Column(column, number) => {
                 let number = usize::try_from(number).unwrap();
+                if let Some(region) = &mut self.region { region.mark(column, number); }
                 let pages = &mut self.components[column];
                 let mut page = pages[number].take().unwrap();
                 let idle = &mut self.idle[column];
@@ -745,6 +750,11 @@ pub struct RootFieldPlan {
     world: Rc<()>,
 }
 
+/// 已链接的一级组件字段投影，只用于签发它的会话和静态 `Field` 位点。
+/// 不持有位置、页地址或见证；不作为后续读写计划或续体内容。
+#[derive(Clone)]
+pub struct BoundFieldCheck(ComponentColumn);
+
 /// 装载时解析的标量映射计划。可用于同一世界中该声明的不同安装或激活，
 /// 当前活性仍在借用时检查。只含固定字段路径，不带容器内见证或物理地址。
 #[derive(Clone)]
@@ -817,7 +827,7 @@ impl<S: Storage> Default for World<S> {
             windows: FrameWindows::default(),
             pages: Pages {
                 now: PageDirectory { components: Vec::new(), flat: Vec::new(), scalar_resources: Vec::new(),
-                    idle: Vec::new(), other: BTreeMap::new() },
+                    idle: Vec::new(), other: BTreeMap::new(), region: None },
                 column_ids: BTreeMap::new(),
                 undo: PageUndo { pages: Vec::new(), words: Vec::new(), rows: Vec::new() },
                 active: false, copies: 0,
@@ -902,6 +912,7 @@ impl<S: Storage> World<S> {
         self.pages.finish(rollback);
         self.alive.finish(rollback);
         self.slots.finish(rollback);
+        if rollback && let Some(region) = &mut self.pages.now.region { region.slots_changed(); }
         self.locals.finish(rollback);
         self.mail.finish(rollback);
         if rollback {
@@ -939,6 +950,7 @@ impl<S: Storage> World<S> {
     }
     pub fn spawn(&mut self) -> u64 {
         let born = fresh(&mut self.numbers.born);
+        if let Some(region) = &mut self.pages.now.region { region.slots_changed(); }
         self.slots.spawn(born, self.start.is_some());
         self.alive.set(born, true);
         if self.start.is_some() {
@@ -1162,6 +1174,7 @@ impl<S: Storage> World<S> {
         Ok(())
     }
     fn destroy_at(&mut self, born: u64, row: u64, checked: Option<(Id, PageKey)>) {
+        if let Some(region) = &mut self.pages.now.region { region.slots_changed(); }
         let was_live = self.alive.set(born, false);
         debug_assert!(was_live);
         if self.start.is_some() {
@@ -1607,6 +1620,22 @@ impl Fast {
         })
     }
 
+    /// 在装载时验证一级字段属于组件布局，包括扩展侧列；只链接父根基列。
+    pub fn link_bound_field_check(&self, component: Id, field: Id) -> Option<BoundFieldCheck> {
+        let columns = self.columns.get(&Kind::Component(component))?;
+        let Plan::Fields(fields) = &columns.merged.plan else { return None };
+        if !fields.contains_key(&field) { return None; }
+        self.link_component_column(component).ok().map(BoundFieldCheck)
+    }
+
+    /// 在原 `Field` 位点验证实体代数和父根安装号，不构造逻辑路径。
+    /// 不验证侧列或动态容器见证；后续读写仍在自己的位点检查目标。
+    /// 只有调用方能证明位置不逃逸、后续仅由对应静态计划消费时，才能省去路径实体化。
+    #[inline]
+    pub fn check_bound_field(&self, bound: BoundComponent, plan: &BoundFieldCheck) -> Result<()> {
+        self.check_bound_component(bound, &plan.0)
+    }
+
     /// 在 `Field` 的原位点校验父根的基列安装号，再形成一级字段位置，复用输出路径容量。
     /// 即使字段在侧列，也只校验父根；后续访问在自己的位点校验实际路径。失败不修改输出。
     #[inline]
@@ -1616,6 +1645,22 @@ impl Fast {
             return Err(InvalidLocation);
         }
         let row = self.physical(kind, row).ok_or(InvalidLocation)?;
+        self.project_root_field_at(root, row, stamp, plan, field, result)
+    }
+
+    /// 以查询捕获的实体槽投影一级字段，不重复定位出生号。校验代数和父根安装号；
+    /// 后续读写仍在各自位点校验目标列。输出仍是逻辑位置，失败不修改输出。
+    #[inline]
+    pub fn project_bound_field_into(&self, bound: BoundComponent, plan: &RootFieldPlan, field: Id, result: &mut Place) -> Result<()> {
+        if plan.kind != Kind::Component(bound.component) || !Rc::ptr_eq(&self.query_world, &plan.world)
+            || !self.slots.contains(bound.entity) {
+            return Err(InvalidLocation);
+        }
+        self.project_root_field_at(bound.root(), u64::from(bound.entity.slot), bound.install, plan, field, result)
+    }
+
+    #[inline]
+    fn project_root_field_at(&self, root: Root, row: u64, stamp: Serial, plan: &RootFieldPlan, field: Id, result: &mut Place) -> Result<()> {
         let page = self.pages.now.component(plan.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
         if page.rows.install((row % Packed::PAGE_ROWS) as usize) != Some(stamp)
             || plan.fields.binary_search(&field).is_err() {

@@ -266,6 +266,9 @@ struct ComponentAccess {
     fields: Option<rt::RootFieldPlan>,
 }
 
+/// 在装载时解析的组件标量访问计划；仅供同一会话的原读写操作使用。
+pub struct BoundWordPlan(rt::FieldSpan);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +303,62 @@ mod tests {
         assert_eq!(world.read_word(&pos).unwrap() as i64, -7);
         assert!(world.advance_entity_rows(&mut query, false).is_some());
     }
+
+    #[test]
+    fn query_bound_word_checks_each_operation_and_shares_undo() {
+        let code = crate::compile_text(include_str!("../loads/query.exec")).unwrap();
+        let mut world = World::new(&code);
+        let component = world.component_id("Motion");
+        let field = world.field_id("pos");
+        let plan = world.link_bound_word(component, &[field]).unwrap();
+        let check = world.link_bound_field_check(component, field).unwrap();
+        assert!(world.link_bound_field_check(component, u32::MAX).is_none());
+        assert!(world.link_bound_word(component, &[]).is_none());
+        let entity = world.spawn_entity().unwrap();
+        let motion = json!({"pos": -7, "speed": 3});
+        world.attach(entity, "Motion", &motion, &code.cfg).unwrap();
+        let mut query = world.entities(&[component], &[]);
+        let [Some(row), None] = world.advance_entity_rows(&mut query, false).unwrap() else { unreachable!() };
+        let bound = query.bound(row, 0);
+        let positions = world.data.counts().2;
+        let witnesses = world.witnesses;
+        assert_eq!(world.check_bound_field(bound, &check), Ok(()));
+        assert_eq!(world.data.counts().2, positions);
+        assert_eq!(world.witnesses, witnesses + 1);
+        let mut place = rt::Place { root: bound.root(), path: vec![] };
+        world.project_bound_field_into(bound, field, &mut place).unwrap();
+        assert_eq!(world.read_bound_word(bound, &plan), world.read_word(&place));
+
+        world.begin();
+        world.write_bound_word(bound, &plan, 42).unwrap();
+        world.write_word(&place, 43).unwrap();
+        assert_eq!(world.read_bound_word(bound, &plan), Ok(43));
+        world.attach(entity, "Motion", &motion, &code.cfg).unwrap();
+        assert_eq!(world.check_bound_field(bound, &check), Err(Fault::InvalidLocation));
+        assert_eq!(world.project_bound_field_into(bound, field, &mut place), Err(Fault::InvalidLocation));
+        assert_eq!(place.root, bound.root());
+        assert_eq!(place.path, [(rt::Step::Field(field), (0, 0))]);
+        assert_eq!(world.read_bound_word(bound, &plan), Err(Fault::InvalidLocation));
+        assert_eq!(world.write_bound_word(bound, &plan, 44), Err(Fault::InvalidLocation));
+        world.rollback();
+        assert_eq!(world.check_bound_field(bound, &check), Ok(()));
+        assert_eq!(world.read_bound_word(bound, &plan), Ok((-7_i64) as u64));
+
+        let slot = world.data.entity_slot(world.entity_id(entity).unwrap()).unwrap();
+        world.begin();
+        world.destroy_entity(entity);
+        let replacement = world.spawn_entity().unwrap();
+        let reused = world.data.entity_slot(world.entity_id(replacement).unwrap()).unwrap();
+        assert_eq!(reused.slot, slot.slot);
+        assert_ne!(reused.generation, slot.generation);
+        world.attach(replacement, "Motion", &motion, &code.cfg).unwrap();
+        assert_eq!(world.check_bound_field(bound, &check), Err(Fault::InvalidLocation));
+        assert_eq!(world.project_bound_field_into(bound, field, &mut place), Err(Fault::InvalidLocation));
+        assert_eq!(world.read_bound_word(bound, &plan), Err(Fault::InvalidLocation));
+        assert_eq!(world.write_bound_word(bound, &plan, 45), Err(Fault::InvalidLocation));
+        world.rollback();
+        assert_eq!(world.read_bound_word(bound, &plan), Ok((-7_i64) as u64));
+    }
 }
 #[derive(Clone)]
 pub(crate) struct LinkedQuery {
@@ -321,8 +380,13 @@ pub(crate) struct Entities {
 }
 impl Entities {
     pub(crate) fn root(&self, row: EntityRow, field: usize) -> rt::Root {
+        self.bound(row, field).root()
+    }
+
+    /// 取冻结候选的必需组件见证；不重新获取当前安装号，不写入续体。
+    pub(crate) fn bound(&self, row: EntityRow, field: usize) -> rt::BoundComponent {
         debug_assert!(field < self.candidates.width);
-        self.candidates.roots[row.offset + field].root()
+        self.candidates.roots[row.offset + field]
     }
 }
 pub struct World {
@@ -938,6 +1002,27 @@ impl World {
             result => result.map_err(fault),
         }
     }
+
+    /// 在原 `Field` 位点投影查询捕获的记录根；不替代后续目标读写的见证校验。
+    pub fn project_bound_field_into(&mut self, bound: rt::BoundComponent, field: u32, target: &mut rt::Place) -> Outcome<()> {
+        self.witnesses += 1;
+        let rt::Root::Component(_, id, _) = bound.root() else { unreachable!() };
+        let plan = self.component_access[id as usize].fields.as_ref().ok_or(Fault::InvalidLocation)?;
+        self.data.project_bound_field_into(bound, plan, field, target).map_err(fault)
+    }
+
+    /// 在执行形装载阶段解析不需要实体化的一级 `Field`。无计划时用原投影。
+    pub fn link_bound_field_check(&self, component: u32, field: u32) -> Option<rt::BoundFieldCheck> {
+        self.data.link_bound_field_check(component, field)
+    }
+
+    /// 在原 `Field` 位点只检查父根见证，后续定长读写仍独立验证。
+    /// 位置若要转发、传参或保存到续体，调用方仍须使用原逻辑位置。
+    #[inline]
+    pub fn check_bound_field(&mut self, bound: rt::BoundComponent, plan: &rt::BoundFieldCheck) -> Outcome<()> {
+        self.witnesses += 1;
+        self.data.check_bound_field(bound, plan).map_err(fault)
+    }
     #[inline]
     fn project_path_into(&self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> rt::Result<()> {
         if place.path.is_empty() && let rt::Step::Field(field) = step {
@@ -1048,6 +1133,27 @@ impl World {
     }
     pub(crate) fn link_field_span(&self, component: u32, field: u32) -> Option<rt::FieldSpan> {
         self.data.link_field_span(component, &[field]).ok()
+    }
+
+    /// 装载时链接静态标量路径，空路径表示标量根。动态路径和单字记录不生成计划。
+    pub fn link_bound_word(&self, component: u32, fields: &[u32]) -> Option<BoundWordPlan> {
+        self.data.link_component_word(component, fields).ok().map(BoundWordPlan)
+    }
+
+    /// 在原读位点校验槽代数和目标安装号；调用方须先完成所有独立投影操作。
+    pub fn read_bound_word(&mut self, bound: rt::BoundComponent, plan: &BoundWordPlan) -> Outcome<u64> {
+        self.witnesses += 1;
+        let word = self.data.bound_row_words(bound, &plan.0).map_err(fault)?[0];
+        self.copied += 8;
+        Ok(word)
+    }
+
+    /// 在原写位点校验槽代数和目标安装号，再走共享页屏障；不刷新旧见证。
+    pub fn write_bound_word(&mut self, bound: rt::BoundComponent, plan: &BoundWordPlan, word: u64) -> Outcome<()> {
+        self.copied += 8;
+        self.witnesses += 1;
+        self.data.bound_row_words_mut(bound, &plan.0).map_err(fault)?[0] = word;
+        Ok(())
     }
     pub(crate) fn read_linked_word(&mut self, root: rt::Root, span: &rt::FieldSpan) -> Outcome<u64> {
         self.witnesses += 1;

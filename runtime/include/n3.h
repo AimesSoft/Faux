@@ -170,40 +170,63 @@ void n3_v1_cursor_free(N3Cursor *);
    已初始化的资源行用 1 表示活性。平铺页按 stride 寻址，混合布局页按行指针寻址。
    字段可包含不带动态见证的定长积；不可跨数组、映射、和型或堆引用。
 
-   登记的字段及已冻结查询的列在同步入口内有效。不要自行构造列号、改描述符，
-   或从未链接列读写。不可保存指针、重入世界、切换归属、调用宿主或让出。
-   结构调用和动态操作在返回后执行。可保存的是逻辑根、游标、已求值的字与续点。
+   链接计划与世界的页目录可跨入口和帧复用；ctx、候选和两本账仍只在本次入口内有效。
+   世界只重发新登记列和已变更或重借的页；帧提交和撤销通过同一规则刷新脏位和载荷。
+   目录中可能包含同一世界的其他计划所登记的列，不授予当前计划访问这些列的权限。
+   登记的字段及已冻结查询在同步入口内有效。查询只通过 query_* 入口：
+   未改变结构时，必需安装号来自冻结候选，排除列无需借用；可选绑定仍读当前安装号。
+   只登记组件根或筛选项不借用载荷，不能用它们的列号构造字段。不要自行构造列号、改描述符，
+   或从未链接列读写。任何回调之前都必须结束所有直访；回调后从同一个 ctx 重新加载
+   目录、页、行地址及查询描述符，不得缓存这些指针跨回调。可保存逻辑根、安装号、
+   已求值的字和调用方游标；切换活动游标会使前一个查询的物理候选索引不可用。
    根探测、投影和读写各在原位点检查；不能靠后续读写替代独立的父位置检查。
 
-   写准备返回 N3_REGION_BACKUP 时，先在调用方帧保存此写入的续点与已求操作数，
-   再原样返回；运行时释放借用、执行普通页屏障、从同一入口重进。不能重扣账本、
-   重进查询下一行，或重放已完成的操作。N3_REGION_FAULT 不由运行时吞掉或提前回滚；
+   冷写屏障先验证目标，再测脏位；仅干净页调用
+   n3_region_v2_backup。事务内备份旧页，就地刷目标描述符并置脏；事务外不取检查点。
+   回调不改变拓扑、安装号、游标或两本账。成功后从
+   目录重新取地址再写。不退出区域、不建续点。失败在当前写操作原位点报告。
+   N3_REGION_FAULT 不由运行时吞掉或提前回滚；
    外壳结合当时帧号和段号，把句柄翻译成已实例化节点身份，并按整帧协议处理。
-   两个余额指针直接借用；按现有 Charge/归属规则更新，辅助函数不决定计量。 */
-enum { N3_REGION_BACKUP = 6, N3_REGION_FAULT = 7 };
+   n3_region_v2_host 在区内同步分发生命周期、动态容器、事件、宿主请求等原桥操作。
+   操作号和输入输出包由会话桥定义，包只能引用调用方的存储，不得借用世界或 ctx 内部。
+   仅启用宿主桥的入口可调用它。回调可改变拓扑；返回前运行时刷新受影响的描述符（包含失败返回），
+   不重冻老候选、不重置游标进度、不替桥计费。桥只可使用本次收到的世界和两本账，
+   不得从其他别名访问它们，不得替换世界、改变会话布局、重入当前区域、
+   开始或结束事务、让出或跨边界展开。
+   回调的故障在当前语义位点报告；只有实际挂起、步结束或终止故障才退出区域。
+   余额按现有 Charge/归属规则更新，辅助函数不决定计量。重新编译旧区域镜像。 */
+enum { N3_REGION_FAULT = 7 };
 typedef struct N3RegionPlanV2 N3RegionPlanV2;
+typedef struct N3RegionCursorSlotV2 N3RegionCursorSlotV2;
 typedef struct N3InstallPlan N3InstallPlan;
 typedef struct { size_t column, root_column, offset, width; uint32_t kind; } N3RegionFieldV2;
 typedef struct { uint64_t site; uint32_t operation, kind; } N3RegionFaultV2;
 typedef struct { const uint64_t *stamps; uint64_t *words; uint64_t *const *rows; uint32_t dirty; } N3RegionPageV2;
 typedef struct { const N3RegionPageV2 *pages; size_t count, stride; } N3RegionColumnV2;
-typedef struct { size_t column, number; } N3RegionBackupV2;
+typedef struct N3RegionContextV2 N3RegionContextV2;
 typedef struct {
+    uint32_t (*backup)(const N3RegionContextV2 *, size_t column, size_t number);
+    uint32_t (*host)(const N3RegionContextV2 *, uint32_t operation, void *operands);
+} N3RegionCallbacksV2;
+struct N3RegionContextV2 {
     const N3RegionColumnV2 *columns;
     const uint64_t *owners;
     size_t slots;
     const uint32_t *rows;
     size_t births;
     uint64_t *budget, *fuel;
-    N3RegionBackupV2 *backup;
+    void *callback_data;
     N3RegionFaultV2 *fault;
     const uint64_t *candidates;
     size_t candidate_words, *next;
     const size_t *required, *without, *optional;
     size_t required_count, without_count, optional_count;
     uint32_t recheck;
-} N3RegionContextV2;
+    const N3RegionCallbacksV2 *callbacks;
+};
 typedef uint32_t (*N3RegionEntryV2)(const N3RegionContextV2 *, void *);
+typedef uint32_t (*N3RegionHostV2)(N3World *, N3RegionCursorSlotV2 *, uint64_t *budget, uint64_t *fuel,
+    N3RegionFaultV2 *, uint32_t operation, void *operands, void *host_data);
 typedef struct { uint64_t born; uint32_t slot; } N3RegionEntityV2;
 typedef struct { N3RegionEntityV2 entity; size_t candidate; } N3RegionRowV2;
 
@@ -216,7 +239,13 @@ uint32_t n3_v2_region_link_field(const N3World *, N3RegionPlanV2 *, uint32_t kin
    故障输出只在 N3_REGION_FAULT 时有值。 */
 uint32_t n3_v2_with_region(N3World *, N3RegionPlanV2 *, N3Cursor *, uint64_t *budget, uint64_t *fuel,
     N3RegionFaultV2 *, N3RegionEntryV2, void *);
-/* 这些冷结构入口只在区域外调用；动态值安装沿原共享世界入口。 */
+/* 游标槽由调用方帧持有；set 在区域外或桥内打开查询，传空查询关闭。 */
+N3RegionCursorSlotV2 *n3_v2_region_cursor_new(void);
+void n3_v2_region_cursor_free(N3RegionCursorSlotV2 *);
+void n3_v2_region_cursor_set(N3World *, N3RegionCursorSlotV2 *, const N3Query *);
+uint32_t n3_v2_with_region_host(N3World *, N3RegionPlanV2 *, N3RegionCursorSlotV2 *, uint64_t *budget, uint64_t *fuel,
+    N3RegionFaultV2 *, N3RegionEntryV2, void *entry_data, N3RegionHostV2, void *host_data);
+/* 冷结构入口可在区域外或使用回调借到的世界调用；动态值安装沿原共享世界入口。 */
 N3InstallPlan *n3_v2_install_plan(const N3World *, uint32_t component);
 void n3_v2_install_plan_free(N3InstallPlan *);
 uint32_t n3_v2_install_words(N3World *, const N3InstallPlan *, uint64_t born, const uint64_t *words, size_t len, N3Root *);
@@ -275,15 +304,25 @@ static inline uint32_t n3_region_v2_read(const N3RegionContextV2 *ctx, N3RegionF
     *out = n3_region_v2_address(ctx, field, page, slot % 64);
     return N3_OK;
 }
+/* 仅对已校验的目标页调用。返回 N3_OK 或故障种类，不填故障位点。 */
+static inline uint32_t n3_region_v2_backup(const N3RegionContextV2 *ctx, size_t column, size_t number) {
+    return ctx->callbacks->backup(ctx, column, number);
+}
+/* 桥返回 N3_OK 或原操作故障种类；若同步子调用已定位故障，桥填故障并返回
+   N3_REGION_FAULT，入口直接传回该状态，不把位点改成外层调用。 */
+static inline uint32_t n3_region_v2_host(const N3RegionContextV2 *ctx, uint32_t operation, void *operands) {
+    return ctx->callbacks->host(ctx, operation, operands);
+}
+/* 成功时仅可访问 field.width 个字，用完即弃；空范围返回空指针。 */
 static inline uint32_t n3_region_v2_write(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
     N3RegionEntityV2 entity, uint64_t install, uint64_t **out) {
     uint32_t slot;
     const N3RegionPageV2 *page = n3_region_v2_checked(ctx, field, entity, install, &slot);
     if (!page) return N3_INVALID_LOCATION;
     if (!page->dirty) {
-        ctx->backup->column = field.column;
-        ctx->backup->number = slot / 64;
-        return N3_REGION_BACKUP;
+        uint32_t status = n3_region_v2_backup(ctx, field.column, slot / 64);
+        if (status) return status;
+        page = &ctx->columns[field.column].pages[slot / 64];
     }
     *out = n3_region_v2_address(ctx, field, page, slot % 64);
     return N3_OK;
@@ -331,6 +370,7 @@ static inline uint64_t n3_region_v2_query_required(const N3RegionContextV2 *ctx,
     return ctx->candidates[row.candidate + 1 + term];
 }
 static inline uint64_t n3_region_v2_query_optional(const N3RegionContextV2 *ctx, N3RegionRowV2 row, size_t term) {
+    if (ctx->recheck && !n3_region_v2_live(ctx, row.entity)) return 0;
     return n3_region_v2_stamp(ctx, ctx->optional[term], row.entity.slot);
 }
 #ifdef __cplusplus

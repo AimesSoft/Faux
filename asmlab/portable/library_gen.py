@@ -4,8 +4,9 @@ import sys
 
 from full import LIBRARY_LOOPS, LIBRARY_SEQUENCES, LIBRARY_WORD_LEAF, sequence_name, source
 
-ir, output = map(Path, sys.argv[1:])
-core, report = source(ir.read_text(encoding='utf-8'), library=True)
+ir, output = map(Path, sys.argv[1:3])
+region_v2 = sys.argv[3:] == ['--region-v2']
+core, report = source(ir.read_text(encoding='utf-8'), library=True, region_v2=region_v2)
 core = (core.replace('u64 imm; } Instruction;', 'u64 imm; void *handler; } Instruction;')
     .replace('handlers[next->opcode]', '((Handler *)next->handler)')
     .replace('handlers[ins->opcode]', '((Handler *)ins->handler)')
@@ -29,6 +30,8 @@ unsigned faux_portable_read_element(const u64 *words, const u64 *stamps, u64 cou
 }
 void faux_portable_write_element(u64 *words, u64 row, u64 word) { words[row]=word; }
 '''
+if region_v2:
+    core += (Path(__file__).parent / 'resource_region.c.in').read_text(encoding='utf-8')
 (output / 'portable.c').write_text(core, encoding='utf-8')
 arms = '\n'.join(f'    "{row["name"]}" => Some({row["opcode"]}),' for row in report)
 sequences = '\n'.join('    (&[' + ', '.join(str(indices[name]) for name in sequence) + '], '

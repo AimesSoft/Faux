@@ -48,6 +48,8 @@ fn main() {
             .unwrap();
     }
     let column = world.link_component_column(COMPONENT).unwrap();
+    let projection = world.link_root_fields(Kind::Component(COMPONENT)).unwrap();
+    let projection_check = world.link_bound_field_check(COMPONENT, FIELD).unwrap();
     let span = world.link_field_span(COMPONENT, &[FIELD]).unwrap();
     let resource_plan = world.link_resource_word(RESOURCE, &[FIELD]).unwrap();
     let query = Query {
@@ -79,7 +81,7 @@ fn main() {
     );
 
     println!(
-        "样本 组件绑定旧/新 查询安装复核旧/新 组件通用读旧/新 资源标量读旧/新 已备份定长写旧/新 组件定长读旧/新（ns/次）"
+        "样本 组件绑定旧/新 查询安装复核旧/新 组件通用读旧/新 资源标量读旧/新 已备份定长写旧/新 组件定长读旧/新 一级字段投影逻辑根/定位根 定位根构造路径/仅验见证（ns/次）"
     );
     for sample in 0..24 {
         let reverse = sample % 4 == 1 || sample % 4 == 2;
@@ -145,6 +147,38 @@ fn main() {
                 })
             },
         );
+        let project = pair(
+            reverse,
+            || {
+                let mut target = rows[0].2.clone();
+                measure(&rows, |(_, _, place)| {
+                    world.project_root_field_into(place.root, black_box(&projection), black_box(FIELD), &mut target).unwrap();
+                    black_box(&target);
+                })
+            },
+            || {
+                let mut target = rows[0].2.clone();
+                measure(&rows, |(_, bound, _)| {
+                    world.project_bound_field_into(*bound, black_box(&projection), black_box(FIELD), &mut target).unwrap();
+                    black_box(&target);
+                })
+            },
+        );
+        let project_check = pair(
+            reverse,
+            || {
+                let mut target = rows[0].2.clone();
+                measure(&rows, |(_, bound, _)| {
+                    world.project_bound_field_into(*bound, black_box(&projection), black_box(FIELD), &mut target).unwrap();
+                    black_box(&target);
+                })
+            },
+            || {
+                measure(&rows, |(_, bound, _)| {
+                    world.check_bound_field(*bound, black_box(&projection_check)).unwrap();
+                })
+            },
+        );
         let resource_read = pair(
             reverse,
             || {
@@ -184,7 +218,7 @@ fn main() {
         world.finish(true);
         println!(
             "{sample} {}",
-            [bind, installed, read, resource_read, write, fixed_read]
+            [bind, installed, read, resource_read, write, fixed_read, project, project_check]
                 .into_iter()
                 .map(|(old, new)| format!("{old:.3} {new:.3}"))
                 .collect::<Vec<_>>()

@@ -13,6 +13,140 @@ const WORD: Ty = Ty::I(64);
 const U32: Ty = Ty::I(32);
 const INVALID_LOCATION: i32 = 1;
 
+pub(super) struct SealedPairs {
+    entry: faux_runtime::RegionEntryV2,
+    fields: BTreeMap<(faux_runtime::Kind, u32), (faux_runtime::RegionPlanV2, faux_runtime::RegionFieldV2, [u32; 2])>,
+}
+
+#[repr(C)]
+struct PairedRead {
+    field: faux_runtime::RegionFieldV2,
+    born: [u64; 2],
+    install: [u64; 2],
+    start: u64,
+    operations: [u32; 4],
+    words: [[u64; 2]; 2],
+}
+
+impl SealedPairs {
+    pub(super) fn link(program: &Program, ids: &RuntimeIds, world: &faux_runtime::Fast,
+        entry: faux_runtime::RegionEntryV2) -> Self {
+        use faux_runtime::Kind;
+        let layouts = &program.config.layouts;
+        let declarations = program.config.components.iter()
+            .map(|(name, layout)| (Kind::Component(ids.components.resolve(name).unwrap()), layout))
+            .chain(program.config.resources.iter().map(|(name, (layout, _))|
+                (Kind::Resource(ids.resources.resolve(name).unwrap()), layout)));
+        let mut fields = BTreeMap::new();
+        for (kind, layout) in declarations {
+            let Layout::Record(members) = &layouts[layout] else { continue };
+            for (name, layout) in members {
+                let Layout::Record(words) = &layouts[layout] else { continue };
+                if words.len() != 2 || !words.values().all(|id| super::scalar(&layouts[id])) { continue; }
+                let id = ids.fields.resolve(name).unwrap();
+                let mut plan = world.region_plan_v2();
+                if let Ok(field) = world.link_region_field_v2(&mut plan, kind, &[id]) {
+                    let mut keys = words.keys().map(|key| ids.fields.resolve(key).unwrap());
+                    let mut keys = [keys.next().unwrap(), keys.next().unwrap()];
+                    keys.sort_unstable();
+                    assert_eq!(field.width, 2, "成对读取字段宽度不符");
+                    fields.insert((kind, id), (plan, field, keys));
+                }
+            }
+        }
+        Self { entry, fields }
+    }
+
+    pub(super) fn read(&mut self, world: &mut faux_runtime::Fast, roots: [&Place; 2],
+        id: u32, start: usize, steps: &[faux_exec::ir::Step], meter: &mut [u64; 2],
+    ) -> Option<Result<[Value; 2], u32>> {
+        use faux_runtime::Kind;
+        let identify = |place: &Place| match place.root {
+            Root::Resource(id) => (Kind::Resource(id), 0, 0),
+            Root::Component(born, id, install) => (Kind::Component(id), born, install),
+            Root::Local(..) => unreachable!("局部根不进入记录页区域"),
+        };
+        if roots.iter().any(|place| !place.path.is_empty() || matches!(place.root, Root::Local(..))) {
+            return None;
+        }
+        let [(kind, left, left_install), (other, right, right_install)] = roots.map(identify);
+        if kind != other { return None; }
+        let (plan, field, keys) = self.fields.get_mut(&(kind, id))?;
+        let mut args = PairedRead {
+            field: *field, born: [left, right], install: [left_install, right_install],
+            start: start as u64, operations: std::array::from_fn(|index| steps[start + index].site.ordinal),
+            words: [[0; 2]; 2],
+        };
+        let mut fault = faux_runtime::RegionFaultV2::default();
+        let [budget, fuel] = meter;
+        let result = world.with_region_v2(plan, None, budget, fuel, &mut fault, self.entry,
+            ptr::from_mut(&mut args).cast()).expect("成对读取计划不属于执行世界");
+        Some(match result {
+            0 => Ok(args.words.map(|words| Value::Record(keys.iter().copied().zip(words.map(Value::Word)).collect()))),
+            faux_runtime::REGION_V2_FAULT => Err((fault.site - args.start + 1) as u32),
+            _ => unreachable!("成对读取区域退出状态不符：{result}"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod sealed_tests {
+    use super::*;
+    use faux_runtime::{Declaration, Fast, Kind, Layout};
+    use std::{fs, process::Command};
+
+    #[test]
+    fn paired_reads_validate_old_install_in_order() {
+        let program: Program = r#"{"session":"pair","entry":"main","layouts":{"i32":"I32","bool":"Bool","cell":{"Record":{"x":"i32","y":"i32"}},"reef":{"Record":{"cell":"cell"}}},"resources":{"reef":["reef",{"cell":{"x":3,"y":5}}]},"components":{"reef":"reef"},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"result":{"Value":"i32"}},"lower":null,"owner":null}
+start:3 - Int ["result",1]
+next:0 - Int ["result",2]
+last:7 - Int ["result",3]
+end:0 - Return "result"
+"#.parse().unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = root.join("generated/test-region-v2");
+        fs::create_dir_all(&output).unwrap();
+        let library = output.join(format!("pair.{}", std::env::consts::DLL_EXTENSION));
+        let mut clang = Command::new("clang");
+        clang.arg(if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" });
+        if cfg!(windows) { clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]); }
+        assert!(clang.arg("-O3").arg("-I").arg(root.join("../runtime/include"))
+            .arg(root.join("src/program/paired_region.c")).arg("-o").arg(&library)
+            .status().unwrap().success());
+        let library = unsafe { super::super::run::Library::open(&library).unwrap() };
+        let entry = unsafe { std::mem::transmute::<*mut std::ffi::c_void, faux_runtime::RegionEntryV2>(
+            library.symbol("n6_paired_read_v2").unwrap()) };
+        let ids = super::super::runtime_ids(&program);
+        let field = ids.fields.resolve("cell").unwrap();
+        let x = ids.fields.resolve("x").unwrap();
+        let y = ids.fields.resolve("y").unwrap();
+        let declaration = Declaration { base: Layout::Record(vec![(field,
+            Layout::Record(vec![(x, Layout::Word), (y, Layout::Word)]))]), extensions: vec![] };
+        let value = Value::Record([(x, Value::Word(3)), (y, Value::Word(5))].into());
+        let record = Value::Record([(field, value.clone())].into());
+        let mut world = Fast::default();
+        world.declare(Kind::Component(0), &declaration);
+        world.declare(Kind::Resource(0), &declaration);
+        let resource = world.resource(0, &record);
+        let births = [world.spawn(), world.spawn()];
+        let [left, right] = births.map(|born| Place { root: world.install(born, 0, &record).unwrap(), path: vec![] });
+        let mut pairs = SealedPairs::link(&program, &ids, &world, entry);
+        let mut meter = [8, 5];
+        let steps = &program.regions["main"].steps;
+        for roots in [[&left, &right], [&resource, &resource]] {
+            assert_eq!(pairs.read(&mut world, roots, field, 0, steps, &mut meter),
+                Some(Ok([value.clone(), value.clone()])));
+        }
+        world.detach(births[1], 0).unwrap();
+        world.install(births[1], 0, &record).unwrap();
+        assert_eq!(pairs.read(&mut world, [&left, &right], field, 0, steps, &mut meter), Some(Err(3)));
+        world.destroy(births[0]).unwrap();
+        assert_eq!(pairs.read(&mut world, [&left, &right], field, 0, steps, &mut meter), Some(Err(1)));
+        assert_eq!(meter, [8, 5]);
+    }
+}
+
 pub(crate) struct PairFields {
     pairs: BTreeMap<(u32, u32), ([u32; 2], [FieldSpan; 2])>,
     entry: RegionEntry,

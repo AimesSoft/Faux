@@ -50,6 +50,34 @@ fn linked_field_projection_checks_parent_and_preserves_output_on_error() {
 }
 
 #[test]
+fn linked_field_check_does_not_materialize_or_validate_the_target() {
+    let mut primary = world();
+    let foreign = world();
+    let base = primary.link_bound_field_check(COMPONENT, 1).unwrap();
+    let side = primary.link_bound_field_check(COMPONENT, 2).unwrap();
+    let foreign_side = foreign.link_bound_field_check(COMPONENT, 2).unwrap();
+    assert!(primary.link_bound_field_check(COMPONENT, 3).is_none());
+    let born = primary.spawn();
+    let logical = primary.install(born, COMPONENT, &record(11)).unwrap();
+    let bound = primary.locate_component(logical).unwrap();
+    let side_span = primary.link_field_span(COMPONENT, &[2]).unwrap();
+    let places = primary.counts().2;
+    assert_eq!(primary.check_bound_field(bound, &base), Ok(()));
+    assert_eq!(primary.check_bound_field(bound, &side), Ok(()));
+    assert_eq!(primary.check_bound_field(bound, &foreign_side), Err(Fault::InvalidLocation));
+    assert_eq!(primary.counts().2, places);
+
+    primary.begin();
+    primary.detach(born, COMPONENT).unwrap();
+    primary.install(born, COMPONENT, &record(33)).unwrap();
+    assert_eq!(primary.bound_row_words(bound, &side_span), Err(Fault::InvalidLocation));
+    assert_eq!(primary.check_bound_field(bound, &side), Err(Fault::InvalidLocation));
+    primary.finish(true);
+    assert_eq!(primary.check_bound_field(bound, &side), Ok(()));
+    assert_eq!(primary.bound_row_words(bound, &side_span), Ok([20].as_slice()));
+}
+
+#[test]
 fn linked_query_roots_keep_generation_and_installation() {
     let mut world = world();
     let column = world.link_component_column(COMPONENT).unwrap();

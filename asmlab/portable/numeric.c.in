@@ -44,6 +44,18 @@ static double decode_float(u64 word, unsigned bits) {
     return ((union {u64 raw; double value;}){.raw = word}).value;
 }
 
+static u32 quiet_f32_word(u32 raw) {
+    return (raw&0x7fffffffU)>0x7f800000U ? raw|0x00400000U : raw;
+}
+
+static u64 float_order_key(u64 word, unsigned bits) {
+    if(bits==32) {
+        const u32 raw=quiet_f32_word((u32)word);
+        return raw>>31 ? ~raw : raw^0x80000000U;
+    }
+    return word>>63 ? ~word : word^0x8000000000000000ULL;
+}
+
 static unsigned finish_float(double value, unsigned bits, u64 *out) {
     if (__builtin_isnan(value)) return HOST;
     if (bits == 32) *out = ((union {float value; u32 raw;}){.value = (float)value}).raw;

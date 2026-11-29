@@ -24,6 +24,8 @@ impl RecordPage {
         (&self.witnesses, &mut self.storage)
     }
 
+    pub(crate) fn region_stamps(&self) -> &[Serial; ROWS] { &self.witnesses }
+
     pub(crate) fn new(width: usize) -> Self {
         Self::from_storage(width, vec![0; ROWS * width])
     }

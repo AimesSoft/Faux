@@ -1,0 +1,50 @@
+   Compiling faux-portable v0.1.0 (E:\faux-work\c34-shapes-1795928667\asmlab\portable)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.51s
+     Running unittests src\lib.rs (target\debug\deps\faux_portable-a819cc5e8b9cb0a4.exe)
+
+running 1 test
+test tests::array_tail_page_uses_real_witness_and_rollback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples\host.rs (target\debug\examples\host-eb25495d4558d7a5.exe)
+
+running 29 tests
+test tests::frozen_nested_text_matches_reference ... ok
+test tests::charged_inline_builtin_fault_matches_reference ... ok
+test tests::integer_repr_reads_same_local_after_branch_and_write ... ok
+test tests::entity_cursor_keeps_snapshot_and_case_faults ... ok
+test tests::live_activation_resumes_without_recharging ... ok
+test tests::component_fields_and_sent_events_match_reference ... ok
+test tests::linked_leaf_keeps_each_overflow_site ... ok
+test tests::frozen_registry_lookup_matches_reference ... ok
+test tests::internal_record_return_matches_reference ... ok
+test tests::frozen_rows_keep_order_and_metered_backedge ... ok
+test tests::loop_local_reuse_does_not_retarget_previous_projection ... ok
+test tests::resource_region_keeps_write_resume_and_first_fault ... ok
+test tests::optional_queries_read_current_values_and_keep_row_snapshots ... ok
+test tests::query_rows_match_reference_order_meter_and_rollback ... ok
+test tests::paired_query_preserves_order_and_revalidates_both_sides ... ok
+test tests::region_query_skips_reinstalled_candidate ... ok
+test tests::region_component_keeps_installation_and_fault_site ... ok
+test tests::registry_ids_in_paired_query_match_reference ... ok
+test tests::suspended_query_skips_reinstalled_candidate ... ok
+test tests::tagged_world_value_matches_reference ... ok
+test tests::world_record_read_passes_flat_value_and_checks_stale_position ... ok
+test tests::world_call_checks_overlap_before_both_ledgers ... ok
+test tests::world_array_page_boundary_and_first_fault_match_reference ... ok
+test tests::world_registry_map_matches_reference ... ok
+test tests::word_boundary_matches_reference_with_host_exit ... ok
+test tests::scalar_operations_match_reference_bits_and_meter ... ok
+test tests::world_optional_read_matches_reference ... ok
+test tests::world_record_write_matches_reference_across_page_and_rollback ... ok
+test tests::inline_numeric_builtins_match_reference ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running unittests examples\link_inventory.rs (target\debug\examples\link_inventory-77d6580c58563616.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

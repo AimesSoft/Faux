@@ -92,6 +92,37 @@ test:7 - Return "result"
 }
 
 #[test]
+fn generated_resource_field_restores_first_write_on_charge_failure() {
+    let source: Program = r#"
+{"session":"resource-field","entry":"main","layouts":{"i32":"I32","bool":"Bool","record":{"Record":{"word":"i32"}}},"resources":{"state":["record",{"word":19}]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"base":{"Inout":"record"},"field":{"Inout":"i32"},"value":{"Value":"i32"}},"owner":"mod","lower":null}
+test:0 - Resource ["base","state"]
+test:1 ! Field ["field","base","word"]
+test:2 - Int ["value",153]
+test:3 ! Write ["field","value"]
+test:4 ! Charge {"node":"test","ordinal":4}
+test:5 ! Read ["value","field"]
+test:6 - Return "value"
+"#.parse().unwrap();
+    let code = compile(&source).unwrap();
+    for (budget, fuel, fault) in [(20, 20, None), (20, 0, Some(Fault::FuelExhausted)), (0, 20, Some(Fault::Abandoned))] {
+        let meter = || FrameMeter { budget, fuel };
+        let mut generated = code.simulation();
+        generated.profile_whole_exits();
+        let actual = generated.root::<true>("main", meter()).unwrap();
+        let mut reference = Session::new(&source).unwrap();
+        let expected = reference.root("main", 0, true, meter()).unwrap();
+        assert_eq!(actual.as_ref().err().map(|err| (err.kind, err.frame, err.segment, &err.site)),
+            expected.as_ref().err().map(|err| (err.kind, err.frame, err.segment, &err.site)));
+        assert_eq!(actual.err().map(|err| err.kind), fault);
+        assert_eq!(generated.resources()["state"], json!({"word": if fault.is_some() { 19 } else { 153 }}));
+        assert_eq!(generated.whole_entries(), 1);
+        #[cfg(feature = "portable-region-v2")]
+        assert_eq!(generated.whole_exit_stats().map(|(_, count, _)| count).sum::<u64>(), 1);
+    }
+}
+
+#[test]
 fn generated_faults_and_success_match_exec() {
     for (text, budget, fuel, expected) in [
         (SOURCE.to_owned(), 20, 20, None),

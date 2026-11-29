@@ -208,7 +208,7 @@ impl Stack {
             self.frames.push(Frame {
                 func: frame.func, pc: frame.pc, activation: frame.activation, owner: frame.owner,
                 result: frame.result, layer: frame.layer, window: frame.window.clone(),
-                blocks: frame.blocks.clone(), regs: Registers { layout: frame.regs.layout.clone(), storage: RegisterStorage::Borrowed(source), copied: frame.regs.copied },
+                blocks: frame.blocks.clone(), regs: Registers { layout: frame.regs.layout.clone(), storage: RegisterStorage::Borrowed(source), copied: frame.regs.copied, query_places: vec![] },
                 native: frame.native.clone(),
             });
             if top.len == 0 {
@@ -269,15 +269,17 @@ struct Registers {
     layout: Rc<RegisterLayout>,
     storage: RegisterStorage,
     copied: u64,
+    query_places: Vec<(Reg, faux_runtime::BoundComponent, Option<Rc<hot::FieldLocation>>)>,
 }
 impl Registers {
     fn new(func: &Function, args: Vec<Slot>, banks: Banks) -> Self {
-        let mut regs = Self { layout: func.registers.clone(), storage: RegisterStorage::Active(banks), copied: 0 };
+        let mut regs = Self { layout: func.registers.clone(), storage: RegisterStorage::Active(banks), copied: 0, query_places: vec![] };
         regs.reset(func);
         for (reg, value) in args.into_iter().enumerate() { regs.set(reg, value); }
         regs
     }
     fn reset(&mut self, func: &Function) {
+        self.query_places.clear();
         if Rc::ptr_eq(&self.layout, &func.registers)
             && let RegisterStorage::Active(banks) = &mut self.storage
             && banks.words.len() == func.registers.words
@@ -296,6 +298,29 @@ impl Registers {
         banks.side.clear();
         banks.side.resize(func.registers.sides, Slot::Empty);
         self.copied = 0;
+    }
+    fn bind_query_place(&mut self, reg: Reg, bound: faux_runtime::BoundComponent, field: Option<Rc<hot::FieldLocation>>) {
+        if let Some(entry) = self.query_places.iter_mut().find(|(slot, ..)| *slot == reg) {
+            *entry = (reg, bound, field);
+        } else {
+            self.query_places.push((reg, bound, field));
+        }
+    }
+    fn query_place(&self, reg: Reg) -> Option<(faux_runtime::BoundComponent, Option<&hot::FieldLocation>)> {
+        let (_, bound, field) = self.query_places.iter().find(|(slot, ..)| *slot == reg)?;
+        if let Slot::FieldLocation(root, current) = self.side(reg)
+            && *root == bound.root()
+            && field.as_ref().is_some_and(|plan| Rc::ptr_eq(plan, current))
+        {
+            return Some((*bound, Some(current)));
+        }
+        let Slot::Location(place) = self.side(reg) else { return None };
+        if place.root != bound.root() { return None; }
+        match (field.as_deref(), place.path.as_slice()) {
+            (None, []) => Some((*bound, None)),
+            (Some(plan), [(Projection::Field(field), (0, 0))]) if *field == plan.field => Some((*bound, Some(plan))),
+            _ => None,
+        }
     }
     #[inline]
     fn banks(&self) -> &Banks {
@@ -433,7 +458,8 @@ impl Registers {
     }
 }
 impl Code {
-    fn suspend(&self, stack: Stack, schema: &Rc<[u8]>) -> Saved {
+    fn suspend(&self, mut stack: Stack, schema: &Rc<[u8]>) -> Saved {
+        for frame in &mut stack.frames { frame.regs.query_places.clear(); }
         let len = stack.frames.len();
         Saved {
             schema: schema.clone(),
@@ -601,7 +627,7 @@ impl DirectCall {
             *copied += value.bytes();
             target.side[dst] = value.clone();
         }
-        let child = Registers { layout: callee.registers.clone(), storage: RegisterStorage::Active(target), copied: 0 };
+        let child = Registers { layout: callee.registers.clone(), storage: RegisterStorage::Active(target), copied: 0, query_places: vec![] };
         Ok(Frame { func: self.target, pc: 0, activation: *serial,
             owner: callee.owner.as_ref().map(|_| self.target).or(owner), result: Some(dst),
             layer: false, window: None, regs: child, blocks: vec![], native: None })
@@ -1739,8 +1765,10 @@ impl Driver<'_> {
                                         }
                                         hot::QueryBinding::Required(dst, required) => {
                                             let Slot::Entities(rows) = regs.side(*src) else { unreachable!() };
-                                            let root = rows.root(row, *required);
+                                            let bound = rows.bound(row, *required);
+                                            let root = bound.root();
                                             regs.set(*dst, Slot::Location(Place { root, path: vec![] }));
+                                            if FAST && !TRACE { regs.bind_query_place(*dst, bound, None); }
                                             self.places += 1;
                                             self.batch_payload.query_bound_roots += 1;
                                         }
@@ -1839,6 +1867,33 @@ impl Driver<'_> {
                         regs.set(dst, Slot::data(value, &func.types[dst]));
                         frame.pc += 1;
                     }
+                    Field(dst, src, _) if FAST && !TRACE && self.hot.locations[frame.func][pc].is_some()
+                        && matches!(regs.query_place(*src), Some((_, None))) => {
+                        let (bound, _) = regs.query_place(*src).unwrap();
+                        let field = self.hot.symbols[frame.func][pc];
+                        let plan = self.hot.locations[frame.func][pc].as_ref().unwrap();
+                        if let Some(check) = &plan.bound_check
+                            && matches!(bound.root(), Root::Component(_, id, _) if id == plan.component)
+                        {
+                            self.world.check_bound_field(bound, check)?;
+                            regs.set(*dst, Slot::FieldLocation(bound.root(), plan.clone()));
+                            regs.bind_query_place(*dst, bound, Some(plan.clone()));
+                            self.places += 1;
+                            return Ok(());
+                        }
+                        if let Some((_, target)) = regs.projection_slots(*dst, *src) {
+                            self.world.project_bound_field_into(bound, field, target)?;
+                        } else {
+                            let mut target = Place { root: bound.root(), path: vec![] };
+                            self.world.project_bound_field_into(bound, field, &mut target)?;
+                            regs.set(*dst, Slot::Location(target));
+                        }
+                        if let Some(plan) = &self.hot.locations[frame.func][pc]
+                            && plan.bound.is_some() && matches!(bound.root(), Root::Component(_, id, _) if id == plan.component) {
+                            regs.bind_query_place(*dst, bound, Some(plan.clone()));
+                        }
+                        self.places += 1;
+                    }
                     Field(_, src, _) if FAST && !TRACE && self.hot.field_reads[frame.func][pc].is_some() => {
                         let (dst,span) = self.hot.field_reads[frame.func][pc].as_ref().unwrap();
                         let dst = *dst;
@@ -1911,6 +1966,11 @@ impl Driver<'_> {
                     Read(dst, src)
                         if FAST && !TRACE && matches!(*regs.get(*src), Slot::FieldLocation(..)) => {
                         let Slot::FieldLocation(root, plan) = &*regs.get(*src) else { unreachable!() };
+                        if plan.bound_check.is_some() && let Some((bound, Some(plan))) = regs.query_place(*src) {
+                            let bits = self.world.read_bound_word(bound, plan.bound.as_ref().unwrap())?;
+                            regs.set_word(*dst, bits);
+                            return Ok(());
+                        }
                         let words = self.world.linked_words(*root, &plan.span)?;
                         if regs.is_word(*dst) {
                             let bits = words[0];
@@ -1930,6 +1990,18 @@ impl Driver<'_> {
                         regs.set(*dst, value);
                     }
                     Read(dst, src) if FAST && !TRACE && regs.is_word(*dst) => {
+                        if let Some((plan, witnesses)) = &self.hot.resource_words[frame.func][pc] {
+                            let bits = self.world.native_read().load_resource_word(plan).map_err(|_| Fault::InvalidLocation)?;
+                            self.world.copied += 8;
+                            self.world.witnesses += witnesses;
+                            regs.set_word(*dst, bits);
+                            return Ok(());
+                        }
+                        if let Some((bound, Some(plan))) = regs.query_place(*src) {
+                            let bits = self.world.read_bound_word(bound, plan.bound.as_ref().unwrap())?;
+                            regs.set_word(*dst, bits);
+                            return Ok(());
+                        }
                         let place = place!(src);
                         #[cfg(feature = "portable")]
                         if self.code.portable_enabled
@@ -1981,12 +2053,16 @@ impl Driver<'_> {
                         store!(dst, Slot::Object(value))
                     }
                     Write(_, src) if FAST && !TRACE && regs.is_word(*src)
-                        && self.hot.resource_stores[frame.func][pc].is_some() => {
-                        let (plan, witnesses) = self.hot.resource_stores[frame.func][pc].as_ref().unwrap();
+                        && self.hot.resource_words[frame.func][pc].is_some() => {
+                        let (plan, witnesses) = self.hot.resource_words[frame.func][pc].as_ref().unwrap();
                         self.world.store_resource_word(plan, *witnesses, regs.word(*src))?;
                     }
                     Write(dst, src) if FAST && !TRACE && matches!(*regs.get(*dst), Slot::FieldLocation(..)) => {
                         let Slot::FieldLocation(root, plan) = &*regs.get(*dst) else { unreachable!() };
+                        if plan.bound_check.is_some() && let Some((bound, Some(plan))) = regs.query_place(*dst) {
+                            self.world.write_bound_word(bound, plan.bound.as_ref().unwrap(), regs.word(*src))?;
+                            return Ok(());
+                        }
                         match &*regs.get(*src) {
                             Slot::Cell(word) => self.world.store_linked_word(*root, &plan.span, *word)?,
                             Slot::Pair(bits, _) => self.world.store_linked_pair(*root, &plan.span, [*bits as i32 as u64, (*bits >> 32) as i32 as u64])?,
@@ -1999,6 +2075,10 @@ impl Driver<'_> {
                         }
                     }
                     Write(dst, src) if FAST && !TRACE && regs.is_word(*src) => {
+                        if let Some((bound, Some(plan))) = regs.query_place(*dst) {
+                            self.world.write_bound_word(bound, plan.bound.as_ref().unwrap(), regs.word(*src))?;
+                            return Ok(());
+                        }
                         let place = place!(dst);
                         let word = regs.word(*src);
                         #[cfg(feature = "portable")]

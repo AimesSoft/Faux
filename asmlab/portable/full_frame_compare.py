@@ -1,4 +1,4 @@
-"""在同一 VM 快照中交错比较潮庭宿主内建与生成段。"""
+"""在同一 VM 快照中交错比较潮庭生成核心的两种接线及纯 Rust。"""
 import argparse
 import json
 from pathlib import Path
@@ -27,7 +27,8 @@ def main():
             log = subprocess.check_output(command, encoding='utf-8')
             frames, median, low, high = re.search(r'稳态 (\d+) 帧，中位数 ([\d.]+) ms/帧；P10 ([\d.]+)；P90 ([\d.]+)', log).groups()
             mean = re.search(r'稳态均值 ([\d.]+) ms/帧', log)[1]
-            root_ns = int(re.search(r'advance_ns (\d+)', log)[1])
+            root = re.search(r'advance_ns (\d+)', log)
+            root_ns = int(root[1]) if root else None
             entries = int(re.search(r'整函数入口 (\d+)', log)[1])
             print(json.dumps(dict(trial=trial, mode=mode, frames=int(frames), median_ms=float(median),
                 p10_ms=float(low), p90_ms=float(high), mean_ms=float(mean), advance_ns=root_ns, entries=entries)), flush=True)

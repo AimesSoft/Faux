@@ -1,7 +1,7 @@
-use super::{Code, Failure, Frame, Function, Register, Registers, Root, Slot, Value, World};
-use faux_exec::{abi::{Layout, Ty}, ir::{Builtin, Op, Program, Region, Site}, number::Number};
-use faux_portable::{Activation, Bindings, Coordinates, Exit, Image, Meter};
-use std::collections::BTreeMap;
+use super::{Code, Failure, Fault, Frame, Function, Register, Registers, Root, Slot, Value, World};
+use faux_exec::{abi::{Layout, Ty}, ir::{Builtin, Op, Program, Region}, number::{Number, Overflow}};
+use faux_portable::{Activation, Bindings, Coordinates, Exit, HostError, HostPc, Image, Meter, WordRequest};
+use std::{collections::BTreeMap, time::Instant};
 
 fn slot<'a>(region: &'a Region, id: &str) -> Option<&'a Ty> {
     region.header.slots.get(id).or_else(|| region.header.signature.params.iter()
@@ -18,6 +18,7 @@ fn first_unsupported<'a>(program: &Program, region: &'a Region) -> Option<&'a fa
         | Op::Read(..) | Op::Write(..) => true,
         Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..)
         | Op::AdvanceQuery(..) | Op::OpenEntities(..) | Op::AdvanceEntity(..) | Op::Emit(..)
+        | Op::ProbeComponent(..) | Op::ProbeComponentPlace(..)
         | Op::PackSum(..) | Op::IsCase(..) | Op::Case(..) => true,
         Op::RegistryLookup(..) | Op::ProbeIndex(..) | Op::Put(..) => true,
         Op::OpenFrozen(..) | Op::AdvanceFrozen(..) | Op::IntegerRepr(..) => true,
@@ -45,8 +46,68 @@ pub(crate) struct Linked {
     entities: bool,
     emits: bool,
     words: Option<WordPlan>,
-    absolutes: BTreeMap<Site, Number>,
 }
+
+fn builtin_words(request: &WordRequest<'_>) -> (&'static str, Result<u64, Fault>) {
+    let Op::Builtin(_, builtin, _, _) = request.op else { unreachable!() };
+    let number = Number::of(request.result).unwrap();
+    let signed = |word: u64| match number {
+        Number::Integer { bits, signed: true, .. } => ((word << (64 - bits)) as i64) >> (64 - bits),
+        Number::Fix => word as i64,
+        _ => unreachable!(),
+    };
+    let mut args = request.args().map(|(_, word)| word);
+    let first = args.next().unwrap();
+    let result = match builtin {
+        Builtin::Abs => match number {
+            Number::Integer { signed: false, .. } => Ok(first),
+            Number::Integer { bits, signed: true, overflow } => {
+                let value = signed(first);
+                let magnitude = value.unsigned_abs();
+                let limit = 1u64 << (bits - 1);
+                if magnitude < limit { Ok(magnitude) } else { match overflow {
+                    Overflow::Check => Err(Fault::Overflow),
+                    Overflow::Saturate => Ok(limit - 1),
+                    Overflow::Wrap => Ok(value as u64),
+                } }
+            }
+            Number::Fix => signed(first).checked_abs().map(|value| value as u64).ok_or(Fault::Overflow),
+            _ => unreachable!(),
+        },
+        Builtin::Floor => Ok(first & !0xffff_ffff),
+        Builtin::SinTurns | Builtin::CosTurns => Ok(super::numeric::trig_turns(*builtin, first as i64) as u64),
+        Builtin::Min | Builtin::Max | Builtin::Clamp => {
+            let normalize = |word| match number {
+                Number::Integer { signed: true, .. } => signed(word) as u64,
+                _ => word,
+            };
+            let greater = |left: u64, right: u64| match number {
+                Number::Integer { signed: false, .. } => left > right,
+                _ => (left as i64) > (right as i64),
+            };
+            let (left, right) = (normalize(first), normalize(args.next().unwrap()));
+            Ok(match builtin {
+                Builtin::Min => if greater(left, right) { right } else { left },
+                Builtin::Max => if greater(left, right) { left } else { right },
+                Builtin::Clamp => {
+                    let lower = if greater(left, right) { left } else { right };
+                    let high = normalize(args.next().unwrap());
+                    if greater(lower, high) { high } else { lower }
+                }
+                _ => unreachable!(),
+            })
+        }
+        _ => unreachable!("内建未通过整函数宿主校验"),
+    };
+    let kind = match builtin {
+        Builtin::Abs => "Abs", Builtin::Floor => "Floor", Builtin::SinTurns => "SinTurns",
+        Builtin::CosTurns => "CosTurns", Builtin::Min => "Min", Builtin::Max => "Max",
+        Builtin::Clamp => "Clamp", _ => unreachable!(),
+    };
+    (kind, result)
+}
+
+pub(super) type ExitStats = BTreeMap<&'static str, (u64, u128)>;
 
 enum Argument {
     Scalar,
@@ -187,7 +248,6 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
         let mut visited = std::collections::BTreeSet::new();
         let mut arrays = std::collections::BTreeSet::new();
         let mut pending = vec![name];
-        let mut absolutes = BTreeMap::new();
         let (mut entities, mut emits) = (false, false);
         while let Some(region) = pending.pop() {
             if !visited.insert(region) { continue; }
@@ -196,14 +256,9 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
                 match &step.op {
                     Op::Call(_, target, _) => pending.push(target),
                     Op::Next(..) => pending.push(region.header.lower.as_ref().unwrap()),
-                    Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..) | Op::OpenEntities(..) => entities = true,
+                    Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..) | Op::OpenEntities(..)
+                    | Op::ProbeComponent(..) | Op::ProbeComponentPlace(..) => entities = true,
                     Op::Emit(..) => emits = true,
-                    Op::Builtin(dst, Builtin::Abs, _, charged) => {
-                        let Some(Ty::Value(layout)) = slot(region, dst) else { unreachable!() };
-                        let mut site = step.site.clone();
-                        site.ordinal += 2 * u32::from(*charged);
-                        absolutes.insert(site, Number::of(&program.config.layouts[layout]).unwrap());
-                    }
                     Op::Resource(_, key) if matches!(program.config.layouts[&program.config.resources[key].0], Layout::Array(_)) => {
                         arrays.insert(key.clone());
                     }
@@ -212,15 +267,18 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
             }
         }
         let words = WordPlan::new(program, &program.regions[name], &image);
-        Some(Linked { image, arrays: arrays.into_iter().collect(), entities, emits, words, absolutes })
+        Some(Linked { image, arrays: arrays.into_iter().collect(), entities, emits, words })
     }).collect()
 }
 
 pub(super) struct Host<'a> {
     activations: Vec<Option<(Activation<'a>, Vec<faux_runtime::Place>, &'a Linked)>>,
+    #[cfg(feature = "portable-region-v2")]
+    resource_regions: Vec<Option<faux_portable::ResourceRegion<'a>>>,
     bindings: Bindings,
     args: Vec<Value>,
     words: Vec<u64>,
+    pub(super) exit_stats: Option<ExitStats>,
     pub(super) empty: Slot,
 }
 
@@ -248,7 +306,15 @@ impl<'a> Host<'a> {
         }
         let max_words = code.whole.iter().flatten().filter_map(|linked| linked.words.as_ref())
             .map(|plan| plan.len).max().unwrap_or(0);
-        Self { activations, bindings, args: Vec::new(), words: Vec::with_capacity(max_words),
+        #[cfg(feature = "portable-region-v2")]
+        let resource_regions = activations.iter().map(|entry| {
+            let (_, _, linked) = entry.as_ref()?;
+            linked.words.as_ref()?;
+            linked.image.bind_resource_region(world.native_read(), &bindings)
+        }).collect();
+        Self { activations, bindings, args: Vec::new(), words: Vec::with_capacity(max_words), exit_stats: None,
+            #[cfg(feature = "portable-region-v2")]
+            resource_regions,
             empty: Slot::object(Value::Object(Default::default())) }
     }
 
@@ -276,13 +342,23 @@ impl<'a> Host<'a> {
             // 装载时按镜像校验槽宽与布局；只传数字、布尔、实体及其受支持的复合表示，不传注册表字、文本索引或位置。
             #[allow(unsafe_code)]
             unsafe { activation.start_words(&self.words, owned) }.expect("已链接的机器字实参不合布局");
-            Self::resume(activation, Activation::run_words, &mut meter, world, &self.bindings, &linked.absolutes, coordinates)
+            #[cfg(feature = "portable-region-v2")]
+            let region = &mut self.resource_regions[frame.func];
+            Self::resume(activation, |activation, world, meter, coordinates| {
+                #[cfg(feature = "portable-region-v2")]
+                if let Some(region) = region {
+                    return activation.run_words_in_region(world.native_data(), region, meter, coordinates);
+                }
+                let _ = world;
+                activation.run_words_compact(meter, coordinates)
+            }, &mut meter, world, &self.bindings, &mut self.exit_stats, coordinates)
                 .map(|word| plan.result.as_ref().map_or(Returned::Empty, |layout| Returned::Word(word, layout.clone())))
         } else {
             self.args.clear();
             self.args.extend((0..func.params).map(|reg| frame.regs.value(reg, &func.types[reg])));
             activation.start(&self.args, owned).expect("已链接的实参不合布局");
-            Self::resume(activation, Activation::run, &mut meter, world, &self.bindings, &linked.absolutes, coordinates).map(Returned::Value)
+            Self::resume(activation, |activation, _, meter, coordinates| activation.run_compact(meter, coordinates),
+                &mut meter, world, &self.bindings, &mut self.exit_stats, coordinates).map(Returned::Value)
         };
         *budget = meter.budget;
         *fuel = meter.fuel;
@@ -290,35 +366,33 @@ impl<'a> Host<'a> {
         outcome
     }
 
-    fn resume<T>(activation: &mut Activation<'a>, run: fn(&mut Activation<'a>, &mut Meter, Coordinates) -> Result<Exit<T>, faux_portable::HostError>,
-        meter: &mut Meter, world: &mut World, bindings: &Bindings, absolutes: &BTreeMap<Site, Number>, coordinates: Coordinates) -> Result<T, Failure>
+    fn resume<T>(activation: &mut Activation<'a>, mut run: impl FnMut(&mut Activation<'a>, &mut World, &mut Meter, Coordinates) -> Result<Exit<T, HostPc>, HostError>,
+        meter: &mut Meter, world: &mut World, bindings: &Bindings, stats: &mut Option<ExitStats>, coordinates: Coordinates) -> Result<T, Failure>
     {
         let outcome = loop {
-            match run(activation, meter, coordinates).expect("整函数激活状态错误") {
+            match run(activation, world, meter, coordinates).expect("整函数激活状态错误") {
                 Exit::Returned(value) => break Ok(value),
                 Exit::Fault(fault) => break Err(fault),
                 Exit::Host { .. } => {
-                    let fault = if let Ok(request) = activation.request() {
-                        let Op::Builtin(_, builtin, _, _) = request.op else { unreachable!() };
-                        let mut args = request.args.into_iter();
-                        let arg = args.next().unwrap();
-                        let result = match builtin {
-                            Builtin::Abs => absolutes[&request.at.site].abs(&arg),
-                            Builtin::Floor => Ok(Value::from(arg.as_i64().unwrap() & !0xffff_ffff)),
-                            Builtin::SinTurns | Builtin::CosTurns => Ok(Value::from(
-                                super::numeric::trig_turns(*builtin, arg.as_i64().unwrap()),
-                            )),
-                            Builtin::Min | Builtin::Max | Builtin::Clamp => Ok(super::numeric::bound(
-                                *builtin, arg, args.next().unwrap(), || args.next().unwrap(),
-                                super::numeric::integer_order,
-                            )),
-                            _ => unreachable!("内建未通过整函数宿主校验"),
-                        };
-                        activation.complete(result, coordinates).expect("整函数内建结果不合布局")
-                    } else {
-                        activation.service_world(world.native_data(), bindings, coordinates)
-                            .expect("整函数世界出口与装载契约不符").err()
+                    let start = stats.as_ref().map(|_| Instant::now());
+                    let (kind, fault) = match activation.request_words() {
+                        Ok(request) => {
+                            let (kind, result) = builtin_words(&request);
+                            // 许可表要求定点或同布局整数实参；builtin_words 规范扩展窄有符号结果。
+                            #[allow(unsafe_code)]
+                            let completed = unsafe { activation.complete_words(result, coordinates) };
+                            (kind, completed.expect("整函数内建结果不合布局"))
+                        }
+                        Err(HostError::State) => ("World", activation.service_world(world.native_data(), bindings, coordinates)
+                            .expect("整函数世界出口与装载契约不符").err()),
+                        Err(error) => unreachable!("内建未通过整函数字槽校验：{error:?}"),
                     };
+                    if let Some(start) = start {
+                        let ns = start.elapsed().as_nanos();
+                        let (count, total) = stats.as_mut().unwrap().entry(kind).or_default();
+                        *count += 1;
+                        *total += ns;
+                    }
                     if let Some(fault) = fault { break Err(fault); }
                 }
                 Exit::Yielded { .. } => unreachable!("可挂起的调用图未接入整函数核心"),

@@ -209,7 +209,7 @@ pub(super) struct Engine {
     pub(super) leaf_words: [i64;128],
     pub(super) field_reads: Vec<Vec<Option<(Reg, Option<(u32, faux_runtime::FieldSpan)>)>>>,
     pub(super) field_stores: Vec<Vec<Option<(Reg, u32, faux_runtime::FieldSpan)>>>,
-    pub(super) resource_stores: Vec<Vec<Option<(faux_runtime::ResourceWordPlan, u64)>>>,
+    pub(super) resource_words: Vec<Vec<Option<(faux_runtime::ResourceWordPlan, u64)>>>,
     pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
     pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
     pub(super) probes: u64,
@@ -244,6 +244,8 @@ pub(super) struct FieldLocation {
     pub component: u32,
     pub field: u32,
     pub span: faux_runtime::FieldSpan,
+    pub bound: Option<crate::runtime::BoundWordPlan>,
+    pub bound_check: Option<faux_runtime::BoundFieldCheck>,
 }
 pub(super) struct QueryStep {
     pub pairs: bool,
@@ -647,7 +649,7 @@ fn select(func: &Function, pc: usize) -> WordOp {
         _ => W::Exit,
     }
 }
-fn resource_store(func: &crate::code::Function, mut place: Reg, world: &World)
+fn resource_word(func: &crate::code::Function, mut place: Reg, world: &World)
     -> Option<(faux_runtime::ResourceWordPlan, u64)>
 {
     let mut fields = Vec::new();
@@ -894,19 +896,35 @@ impl Engine {
         let mut engine = Self {
             map_plans,
             entries: vec![],
-            locations: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
-                let Ins::Field(_, parent, name) = op else { return None };
+            locations: code.funcs.iter().map(|func| func.ops.iter().enumerate().map(|(pc, op)| {
+                let Ins::Field(dst, parent, name) = op else { return None };
                 let (Ty::Inout(layout) | Ty::ReadOnly(layout)) = &func.types[*parent] else { return None };
                 let (key, _) = code.cfg.components.iter().find(|(_, ty)| *ty == layout)?;
                 let component = world.component_id(key);
                 let field = world.field_id(name);
-                Some(Rc::new(FieldLocation { component, field, span: world.link_field_span(component, field)? }))
+                let bound = world.link_bound_word(component, &[field]);
+                let scalar_consumer = match func.ops.get(pc + 1) {
+                    Some(Ins::Read(value, place) | Ins::Write(place, value)) if place == dst =>
+                        matches!(func.registers.entries[*value], crate::code::Register::Word(..)),
+                    _ => false,
+                };
+                let bound_check = if bound.is_some() && scalar_consumer && dst != parent && *dst >= func.params
+                    && func.ops.iter().enumerate().all(|(other_pc, other)| {
+                        !other.branches_to(pc + 1) && (other_pc == pc || other_pc == pc + 1 || !uses(other, *dst))
+                    }) {
+                    world.link_bound_field_check(component, field)
+                } else { None };
+                Some(Rc::new(FieldLocation { component, field, span: world.link_field_span(component, field)?, bound, bound_check }))
             }).collect()).collect(),
             field_reads: vec![],
             field_stores: vec![],
-            resource_stores: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
-                let Ins::Write(dst, _) = op else { return None };
-                resource_store(func, *dst, world)
+            resource_words: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                let (place, value) = match op {
+                    Ins::Write(place, value) | Ins::Read(value, place) => (*place, *value),
+                    _ => return None,
+                };
+                if !matches!(func.registers.entries[value], Register::Word(..)) { return None; }
+                resource_word(func, place, world)
             }).collect()).collect(),
             flat_leaves:vec![],
             leaf_words:[0;128],

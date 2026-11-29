@@ -1,0 +1,11 @@
+tidegarden.production::absorb	已链接
+tidegarden.currents::drift	tidegarden.currents::drift:["tidegarden.currents::drift","86",[]]:0 未支持操作 Spawn("%81")
+tidegarden.currents::random_nutrient	非标量格 %3
+tidegarden.currents::inlet	已链接
+tidegarden.rays::choose_mood	已链接
+tidegarden.rays::choose_mood#layer1	已链接
+tidegarden.rays::swim	已链接
+tidegarden.rays::approach	已链接
+tidegarden.rays::nearest_mote	已链接
+tidegarden.model::cell_of	已链接
+tidegarden.commands::harvest	已链接

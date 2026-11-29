@@ -3,7 +3,7 @@ use faux_exec::{
     reference::{FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    lower,
+    lower, lower_all_native,
     run::{Library, Session},
 };
 use std::{fs, process::Command};
@@ -27,6 +27,49 @@ fn compile(image: &faux_native::program::Image, name: &str) -> Library {
             .success()
     );
     unsafe { Library::open(&object).unwrap() }
+}
+
+#[test]
+fn sealed_stack_places_keep_case_and_index_fault_sites() {
+    for (name, tag, index) in [("valid", "a", 1), ("tag", "b", 1), ("index", "a", -1)] {
+        let program: Program = format!(r#"
+{{"session":"stack","entry":"main","layouts":{{"bool":"Bool","i32":"I32","record":{{"Record":{{"x":"i32"}}}},"choice":{{"Sum":{{"a":"i32","b":"i32"}}}},"array":{{"FixedArray":["i32",2]}}}},"resources":{{"input":["array",[8,13]],"output":["i32",0]}},"components":{{}},"installed":[],"before_resume":null,"budget":8,"fuel":8}}
+region main {{"signature":{{"params":[],"result":"i32"}},"slots":{{"result":{{"Value":"i32"}},"index":{{"Value":"i32"}},"record":{{"Value":"record"}},"record_place":{{"Inout":"record"}},"field":{{"Inout":"i32"}},"choice":{{"Value":"choice"}},"choice_place":{{"Inout":"choice"}},"payload":{{"Inout":"i32"}},"array_source":{{"Inout":"array"}},"array":{{"Value":"array"}},"array_place":{{"Inout":"array"}},"element":{{"Inout":"i32"}},"out":{{"Inout":"i32"}}}},"owner":null,"lower":null}}
+literal:0 - Int ["result",7]
+record:0 - PackRecord ["record",{{"x":"result"}}]
+record_local:0 - Local ["record_place","record"]
+field:0 ! Field ["field","record_place","x"]
+read_field:0 ! Read ["result","field"]
+choice:0 - PackSum ["choice","{tag}","result"]
+choice_local:0 - Local ["choice_place","choice"]
+case:0 ! Case ["payload","choice_place","a"]
+read_case:0 ! Read ["result","payload"]
+array_source:0 - Resource ["array_source","input"]
+array_value:0 ! Read ["array","array_source"]
+array_local:0 - Local ["array_place","array"]
+index_value:0 - Int ["index",{index}]
+index:0 ! Index ["element","array_place","index"]
+before_change:0 ! Read ["index","element"]
+sum:0 ! Add ["result","result","index"]
+change:0 ! Write ["element","result"]
+read_index:0 ! Read ["result","element"]
+out:0 - Resource ["out","output"]
+store:0 ! Write ["out","result"]
+return:0 - Return "result"
+"#).trim().parse().unwrap();
+        let image = lower_all_native(&program, &["main".into()]).unwrap();
+        assert_eq!(image.ll.matches("call i32 %a3(").count(), 2);
+        let lib = compile(&image, &format!("stack-{name}"));
+        let mut native = unsafe { Session::new(&program, &image, &lib).unwrap() };
+        let mut oracle = Oracle::new(&program).unwrap();
+        let expected = oracle.root("main", 0, false, FrameMeter { budget: 8, fuel: 8 }).unwrap();
+        assert_eq!(native.root("main", 8, 8), expected);
+        if name == "valid" {
+            assert_eq!(native.resource("output"), 20);
+        } else {
+            assert!(expected.is_err());
+        }
+    }
 }
 
 fn compare(source: &str, name: &str, frames: usize) {
@@ -69,6 +112,39 @@ fn layered_parent_after_two_yields() {
 #[test]
 fn sparse_initial_births() {
     compare(include_str!("../../exec/samples/query.exec"), "query", 1);
+}
+
+#[test]
+fn sealed_entity_query_option_stays_on_stack() {
+    for (name, installed, comparison, tag) in [
+        ("zero", r#"[[0,"HP",4]]"#, r#"{"some":0}"#, "some"),
+        ("empty", "[]", r#"{"none":{}}"#, "none"),
+        ("different", r#"[[8,"HP",4]]"#, r#"{"some":0}"#, "some"),
+        ("bad-tag", r#"[[0,"HP",4]]"#, r#"{"some":0}"#, "none"),
+    ] {
+        let payload_ty = if tag == "some" { "entity" } else { "unit" };
+        let program: Program = format!(r#"
+{{"session":"query-stack","entry":"main","layouts":{{"i32":"I32","bool":"Bool","entity":"Entity","unit":{{"Record":{{}}}},"optional<entity>":{{"Sum":{{"none":"unit","some":"entity"}}}}}},"resources":{{"wanted":["optional<entity>",{comparison}]}},"components":{{"HP":"i32"}},"installed":{installed},"before_resume":null,"budget":8,"fuel":8}}
+region main {{"signature":{{"params":[],"result":"bool"}},"slots":{{"cursor":{{"EntityCursor":["HP"]}},"row":{{"Value":"optional<entity>"}},"local":{{"Inout":"optional<entity>"}},"copy":{{"Value":"optional<entity>"}},"wanted_place":{{"Inout":"optional<entity>"}},"wanted_value":{{"Value":"optional<entity>"}},"equal":{{"Value":"bool"}},"payload":{{"Inout":"{payload_ty}"}}}},"owner":null,"lower":null}}
+open:0 - OpenEntities ["cursor",["HP"]]
+advance:0 - AdvanceEntity ["row","cursor"]
+save:0 - Local ["local","row"]
+copy:0 ! Read ["copy","local"]
+wanted:0 - Resource ["wanted_place","wanted"]
+wanted:1 ! Read ["wanted_value","wanted_place"]
+equal:0 - Equal ["equal","copy","wanted_value",false]
+branch:0 - Branch ["equal","project:7","done:0"]
+project:7 ! Case ["payload","local","{tag}"]
+done:0 - Return "equal"
+"#).trim().parse().unwrap();
+        let image = lower_all_native(&program, &["main".into()]).unwrap();
+        assert_eq!(image.ll.matches("call i32 %a3(").count(), 3);
+        let library = compile(&image, &format!("stack-query-{name}"));
+        let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+        let mut oracle = Oracle::new(&program).unwrap();
+        let expected = oracle.root("main", 0, false, FrameMeter { budget: 8, fuel: 8 }).unwrap();
+        assert_eq!(native.root("main", 8, 8), expected);
+    }
 }
 
 #[test]

@@ -408,6 +408,19 @@ def library_builtins():
                 else:
                     body += f'\nif(value==(-{maximum}-1)) EXIT(OVERFLOW,ins->site);\nframe[ins->dst]=(u64)(value<0 ? -value : value);'
             handlers[f'LibraryAbs_{tag}' + (f'_{policy}' if policy else '')] = body
+    for tag, bits in [('f32', 32), ('f64', 64)]:
+        handlers[f'LibraryAbs_{tag}'] = ('const u32 magnitude=(u32)frame[ins->left]&0x7fffffffU;\n'
+            'if(magnitude>0x7f800000U && magnitude<0x7fc00000U) EXIT(FLOAT_BITS,ins->site);\n'
+            'frame[ins->dst]=magnitude;' if bits == 32 else 'frame[ins->dst]=frame[ins->left]&0x7fffffffffffffffULL;')
+        for name, pick in [('Min', 'greater ? right : left'), ('Max', 'greater ? left : right')]:
+            handlers[f'Library{name}_{tag}'] = f'''const u64 left=frame[ins->left], right=frame[ins->right];
+                const unsigned greater=float_order_key(left,{bits})>float_order_key(right,{bits});
+                frame[ins->dst]={pick};'''
+        handlers[f'LibraryClamp_{tag}'] = f'''const u64 left=frame[ins->left], right=frame[ins->right], high=frame[ins->bits];
+            const u64 left_key=float_order_key(left,{bits}), right_key=float_order_key(right,{bits});
+            const unsigned greater=left_key>right_key;
+            const u64 lower=greater ? left : right, lower_key=greater ? left_key : right_key;
+            frame[ins->dst]=lower_key>float_order_key(high,{bits}) ? high : lower;'''
     return handlers
 
 
@@ -442,6 +455,7 @@ LIBRARY = {
         frame[ins->dst]=(u64)(value<0 ? -result : result);''',
     'LibraryHost': 'EXIT(HOST,ins->site);',
     'LibraryReturnWords': '''const u64 *source=frame+ins->left;
+        if(!ctx->depth){ctx->result=ctx->offset+ins->left; EXIT(DONE,ins->site);}
         const Link link=ctx->links[--ctx->depth];
         frame-=ctx->offset-link.offset;
         ctx->offset=link.offset;
@@ -483,6 +497,11 @@ LIBRARY = {
         frame[ins->dst]=tag; frame[ins->dst+1]=payload;''',
     'LibraryEqualOptionalEntity': '''const u64 tag=frame[ins->left];
         frame[ins->dst]=((tag==frame[ins->right]) && (!tag || frame[ins->left+1]==frame[ins->right+1])) ^ ins->imm;''',
+    'LibraryEqualWords': '''u32 equal=1;
+        for(u32 index=0;index<ins->bits;++index) {
+            if(frame[ins->left+index]!=frame[ins->right+index]) { equal=0; break; }
+        }
+        frame[ins->dst]=equal ^ ins->imm;''',
     'LibraryIsOptionalEntityCase': 'frame[ins->dst]=frame[ins->left]==ins->imm;',
     'LibraryOptionalEntityCase': '''const u64 base=ins->flags ? ins->left : frame[ins->left];
         if(frame[base]!=ins->imm) EXIT(INVALID,ins->site);
@@ -615,7 +634,7 @@ def sequence_name(sequence):
     return ('Pair_' if len(sequence) == 2 else 'Sequence_') + '_'.join(sequence)
 
 
-def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, library=False):
+def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, library=False, region_v2=False):
     section = ir.split('pub enum Op {', 1)[1].split('\n}', 1)[0]
     declared = re.findall(r'^    ([A-Z]\w*)(?=\(|\s*[{,])', section, re.M)
     hosts = {name: route for names, route in HOST.items() for name in names.split()}
@@ -658,6 +677,66 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
     if region:
         ops += list(REGION_PAGE)
         linked |= REGION_PAGE
+    if region_v2:
+        query = '''const ResourceRegionView *region=ctx->region;
+            if(!region) EXIT(HOST,ins->site);
+            const u64 cursor=(u64)ctx->offset+ins->left+1;
+            if(!region->context || region->cursor!=cursor) {
+                ctx->result=cursor;
+                EXIT(REGION_ENTER,ins->site);
+            }
+            N3RegionRowV2 row;
+            const unsigned found=region_next(region->context,&row);
+        '''
+        linked['LibraryRegionEntity'] = query + '''frame[ins->dst]=found;
+            frame[ins->dst+1]=found ? row.entity.born : 0;'''
+        linked['LibraryRegionQuery'] = query + '''if(!found) next=ctx->code+ins->imm;
+            else if(ins->flags) frame[ins->dst]=row.entity.born;'''
+        linked['LibraryRegionBind'] = '''const ResourceRegionView *region=ctx->region;
+            if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);'''
+        ops += ['LibraryRegionEntity', 'LibraryRegionQuery', 'LibraryRegionBind']
+        access = {
+            'Project': '''if(n3_region_v2_check_root(region->context,field,entity,0)!=N3_OK) EXIT(INVALID,ins->site);''',
+            'Read': '''const uint64_t *word;
+                if(n3_region_v2_read(region->context,field,entity,0,&word)!=N3_OK) EXIT(INVALID,ins->site);
+                frame[ins->dst]=*word;''',
+            'Write': '''uint64_t *word;
+                const u32 status=n3_region_v2_write(region->context,field,entity,0,&word);
+                if(status!=N3_OK) EXIT(INVALID,ins->site);
+                *word=frame[ins->left];''',
+        }
+        for name, body in access.items():
+            handler = f'LibraryRegion{name}'
+            ops.append(handler)
+            linked[handler] = '''const ResourceRegionView *region=ctx->region;
+                if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
+                if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
+                const N3RegionFieldV2 field=region->fields[ins->imm];
+                const N3RegionEntityV2 entity={0};
+            ''' + body
+        component = '''const ResourceRegionView *region=ctx->region;
+            if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
+            if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
+            const N3RegionFieldV2 field=region->fields[ins->imm];
+        '''
+        linked['LibraryRegionComponentBind'] = component + '''
+            const u64 born=ins->flags ? frame[ins->left] : ((u64)ins->sign<<32)|ins->bits;
+            const N3RegionEntityV2 entity=n3_region_v2_entity(region->context,born);
+            const u64 install=n3_region_v2_component(region->context,field.root_column,entity);
+            if(!install) EXIT(INVALID,ins->site);
+            frame[ins->dst]=born;
+            frame[ins->dst+1]=install;'''
+        ops.append('LibraryRegionComponentBind')
+        for name, body in access.items():
+            handler = f'LibraryRegionComponent{name}'
+            ops.append(handler)
+            linked[handler] = component + '''
+                const u64 born=frame[ins->right];
+                const u64 install=frame[ins->right+1];
+                const N3RegionEntityV2 entity=n3_region_v2_entity(region->context,born);
+            ''' + body.replace('field,entity,0', 'field,entity,install')
+            if name == 'Project':
+                linked[handler] += 'frame[ins->dst]=born; frame[ins->dst+1]=install;'
     bodies, report = [], []
     for opcode, name in enumerate(ops):
         route = hosts.get(name, 'inline')
@@ -723,6 +802,17 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
         bridge = (HERE/'full_region.c.in').read_text()
         root, entry = bridge.split('\n/* ENTRY */\n')
         core = root + '\n' + core + entry
+    if region_v2:
+        core = '''#include "n3.h"
+typedef struct { const N3RegionContextV2 *context; const N3RegionFieldV2 *fields; u64 cursor; } ResourceRegionView;
+enum { REGION_ENTER=23 };
+static inline unsigned region_next(const N3RegionContextV2 *context, N3RegionRowV2 *row) {
+    uint64_t page;
+    while(n3_region_v2_query_page(context,&page)==N3_OK)
+        if(n3_region_v2_query_row(context,page,row)==N3_OK) return 1;
+    return 0;
+}
+''' + core
     return numeric_source()+core, report
 
 

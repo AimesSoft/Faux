@@ -285,6 +285,7 @@ pub unsafe fn play_linked(
         sites: spec.sites,
         direct_ids: Some(ids.clone()),
         region_fields: false,
+        sealed_pairs: false,
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
     let mut session = unsafe { Session::linked_with_ids(&program, &image, dispatch, &ids)? };
@@ -690,6 +691,58 @@ struct OperandPlan {
     fields: Box<[(u32, bool)]>,
 }
 
+enum UnpackStack {
+    Word,
+    Record(Vec<(u32, usize, Self)>),
+    Case(Vec<(u32, Self)>),
+    Array(usize, usize, Box<Self>),
+}
+
+impl UnpackStack {
+    fn link(codec: &Codec<'_>, ty: &str) -> Self {
+        let width = |ty| super::stack::width(codec.layouts, ty).unwrap();
+        match &codec.layouts[ty] {
+            Layout::Record(fields) => {
+                let mut offset = 0;
+                Self::Record(fields.iter().map(|(name, ty)| {
+                    let field = (codec.field(name), offset, Self::link(codec, ty));
+                    offset += width(ty);
+                    field
+                }).collect())
+            }
+            Layout::Sum(cases) => Self::Case(cases.iter().map(|(name, ty)| {
+                (codec.variant(name), Self::link(codec, ty))
+            }).collect()),
+            Layout::FixedArray(ty, count) => Self::Array(*count, width(ty), Box::new(Self::link(codec, ty))),
+            layout if scalar(layout) => Self::Word,
+            _ => unreachable!("不是定长栈布局"),
+        }
+    }
+
+    fn copy(&self, value: &rt::Value, words: &mut [u64]) {
+        match (self, value) {
+            (Self::Word, rt::Value::Word(value)) => words[0] = *value,
+            (Self::Record(fields), rt::Value::Record(values)) => {
+                for (id, offset, field) in fields {
+                    field.copy(&values[id], &mut words[*offset..]);
+                }
+            }
+            (Self::Case(cases), rt::Value::Case(tag, value)) => {
+                let (ordinal, (_, case)) = cases.iter().enumerate().find(|(_, (id, _))| id == tag).unwrap();
+                words[0] = ordinal as u64;
+                case.copy(value, &mut words[1..]);
+            }
+            (Self::Array(count, stride, item), rt::Value::Array(values)) => {
+                assert_eq!(*count, values.len(), "定长数组长度不符");
+                for (index, value) in values.iter().enumerate() {
+                    item.copy(value, &mut words[index * stride..]);
+                }
+            }
+            _ => unreachable!("栈槽值与布局不符"),
+        }
+    }
+}
+
 impl OperandPlan {
     fn build(region: &Region, op: &Op, codec: &Codec<'_>, locals: &rt::DenseIds) -> Self {
         let layout = |slot: &str| layout_id(slot_type(region, slot));
@@ -705,6 +758,7 @@ impl OperandPlan {
             Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
                 plan.id = codec.component(name);
             }
+            Op::Read(dst, _) => plan.word = scalar(&codec.layouts[layout(dst)]),
             Op::Write(_, src) => plan.word = scalar(&codec.layouts[layout(src)]),
             Op::PackRecord(_, fields) => {
                 plan.fields = fields
@@ -719,6 +773,7 @@ impl OperandPlan {
 }
 
 struct Context<'a> {
+    sealed_pairs: Option<super::region::SealedPairs>,
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
@@ -730,9 +785,11 @@ struct Context<'a> {
     table_fault: Option<ExecutionFault>,
     segment: u64,
     operands: Vec<Box<[OperandPlan]>>,
+    stack_layouts: BTreeMap<&'a str, (usize, UnpackStack)>,
     program: &'a Program,
     values: Vec<rt::Value>,
     places: Vec<rt::Place>,
+    place_paths: Vec<Vec<(rt::Step, rt::Witness)>>,
     locals: BTreeMap<usize, Vec<u64>>,
     local_serial: u64,
     schedules: Vec<(u64, Launch)>,
@@ -812,6 +869,12 @@ impl Context<'_> {
         self.places.push(place);
         index
     }
+    fn project(&mut self, handle: u64, step: rt::Step) -> Result<u64, u32> {
+        let source = &self.places[handle as usize];
+        let mut target = rt::Place { root: source.root, path: self.place_paths.pop().unwrap_or_default() };
+        self.world.fast().project_into(source, step, &mut target).map_err(world_fault)?;
+        Ok(self.place(target))
+    }
     fn value(&mut self, value: rt::Value) -> u64 {
         if let rt::Value::Word(value) = value {
             value
@@ -856,7 +919,12 @@ impl Context<'_> {
         self.value(value)
     }
     fn reset(&mut self) {
-        self.places.truncate(self.program.config.resources.len());
+        for mut place in self.places.drain(self.program.config.resources.len()..) {
+            if place.path.capacity() != 0 {
+                place.path.clear();
+                self.place_paths.push(place.path);
+            }
+        }
         self.values.clear();
         self.locals.clear();
         self.started.clear();
@@ -1071,12 +1139,7 @@ impl Context<'_> {
                     } else {
                         rt::Step::Case(plan().id)
                     };
-                    let value = self
-                        .world
-                        .fast()
-                        .project(&self.places[left as usize], step)
-                        .map_err(world_fault)?;
-                    Some(self.place(value))
+                    Some(self.project(left, step)?)
                 }
                 Op::Index(_, _, key) | Op::Key(_, _, key) => {
                     let step = if matches!(region.steps[pc as usize].op, Op::Index(..)) {
@@ -1084,12 +1147,7 @@ impl Context<'_> {
                     } else {
                         rt::Step::Key(self.key(ty(key), right))
                     };
-                    let value = self
-                        .world
-                        .fast()
-                        .project(&self.places[left as usize], step)
-                        .map_err(world_fault)?;
-                    Some(self.place(value))
+                    Some(self.project(left, step)?)
                 }
                 Op::ProbeIndex(dst, base, key) => {
                     let projection = match self.codec.layouts[ty(base)] {
@@ -1134,6 +1192,17 @@ impl Context<'_> {
                         ),
                     )
                 }
+                Op::Read(dst, _) if right == 1 => {
+                    let (width, layout) = &self.stack_layouts[ty(dst)];
+                    let value = self.world.fast().read(&self.places[left as usize]).map_err(world_fault)?;
+                    unsafe { out.write_bytes(0, *width) };
+                    let words = unsafe { std::slice::from_raw_parts_mut(out, *width) };
+                    layout.copy(&value, words);
+                    None
+                }
+                Op::Read(..) if plan().word => Some(
+                    self.world.fast().load_place_word(&self.places[left as usize]).map_err(world_fault)?,
+                ),
                 Op::Read(..) | Op::TakeLocal(..) => {
                     let source = &self.places[left as usize];
                     let value = self.world.fast().read(source).map_err(world_fault)?;
@@ -1185,8 +1254,12 @@ impl Context<'_> {
                         .map_err(|_| 1u32)?;
                     Some(self.value(self.codec.to_value(ty(dst), &value)))
                 }
+                Op::Write(..) if plan().word => {
+                    self.world.fast_mut().store_place_word(&self.places[left as usize], right).map_err(world_fault)?;
+                    None
+                }
                 Op::Write(..) => {
-                    let edit = rt::Edit::Write(self.operand(plan().word, right));
+                    let edit = rt::Edit::Write(self.values[right as usize].clone());
                     self.world
                         .fast_mut()
                         .edit(&self.places[left as usize], &edit)
@@ -1511,6 +1584,14 @@ impl Context<'_> {
                 }
                 Op::AdvanceEntity(dst, _) => {
                     let row = self.query_row(left as usize)?;
+                    if right == 1 {
+                        let entity = row.map(|row| self.births.logical(row.born)).transpose()?;
+                        unsafe {
+                            out.write(u64::from(entity.is_some()));
+                            out.add(1).write(entity.unwrap_or(0));
+                        }
+                        return Ok(None);
+                    }
                     let value = row
                         .map(|row| self.births.logical(row.born).map(rt::Value::Word))
                         .transpose()?;
@@ -1844,6 +1925,22 @@ fn world_dispatch(
     out: *mut u64,
     extra: *const u64,
 ) -> u32 {
+    if pc as i64 as i128 == TABLE_READ_PAIR {
+        use super::region::read_pair_ordered;
+        let [start, meter, _] = unsafe { extra.cast::<[usize; 3]>().read() };
+        let id = context.operands[region][start].id;
+        let roots = [&context.places[left as usize], &context.places[right as usize]];
+        let pairs = context.sealed_pairs.as_mut().expect("封闭镜像缺成对读取计划");
+        let value = pairs.read(context.world.fast_mut(), roots, id, start, &context.regions[region].steps,
+            unsafe { &mut *(meter as *mut [u64; 2]) }).unwrap_or_else(|| {
+                let world = context.world.fast();
+                read_pair_ordered(roots, id, |root, step| world.project(root, step), |place| world.read(place))
+            });
+        return match value {
+            Ok(values) => { unsafe { out.cast::<[u64; 2]>().write(values.map(|value| context.value(value))) }; 0 }
+            Err(status) => status,
+        };
+    }
     match context.dispatch(region, pc as i64, left, right, out, extra) {
         Ok(value) => {
             if let Some(value) = value {
@@ -1990,7 +2087,7 @@ impl<'a> Session<'a> {
             .iter()
             .map(|(name, index)| Ok((name.clone(), library.entry(*index)?)))
             .collect::<Result<_, String>>()?;
-        Self::with_entries(
+        let mut session = Self::with_entries(
             program,
             image,
             DynamicEntries {
@@ -1999,7 +2096,13 @@ impl<'a> Session<'a> {
                 _library: library,
             },
             &runtime_ids(program),
-        )
+        )?;
+        if image.sealed_pairs {
+            let entry = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol("n6_paired_read_v2")?) };
+            session.context.sealed_pairs = Some(super::region::SealedPairs::link(program,
+                &session.context.codec.ids, session.context.world.fast(), entry));
+        }
+        Ok(session)
     }
 }
 
@@ -2091,7 +2194,13 @@ impl<'a, E: Entries> Session<'a, E> {
             world.effect(json!({"Install":[births.row(*born).unwrap(),codec.component(name),codec.to_value(shape,value)]})).unwrap();
         }
         let context = Context {
+            sealed_pairs: None,
             world,
+            stack_layouts: config.layouts.iter().filter_map(|(ty, layout)| {
+                if scalar(layout) { return None; }
+                let size = super::stack::width(&config.layouts, ty)?;
+                Some((ty.as_str(), (size, UnpackStack::link(&codec, ty))))
+            }).collect(),
             operands: program
                 .regions
                 .values()
@@ -2122,6 +2231,7 @@ impl<'a, E: Entries> Session<'a, E> {
             table_fault: None,
             segment: 0,
             values: vec![],
+            place_paths: vec![],
             locals: BTreeMap::new(),
             local_serial: 0,
             schedules: vec![],
@@ -2393,6 +2503,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 6 => Fault::AlreadyInstalled,
                 7 => Fault::OverlappingInout,
                 9 => Fault::Todo,
+                super::STACK_INDEX_BOUNDS => Fault::OutOfBounds,
                 _ => unreachable!("原生退出状态未知"),
             };
             return Err(ExecutionFault {

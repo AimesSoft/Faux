@@ -220,6 +220,7 @@ test:3 ! Field ["word","child","word"]
 test:4 - Int ["value",77]
 test:5 ! Write ["scalar","value"]
 test:6 ! Write ["word","value"]
+read:0 ! Read ["value","word"]
 test:7 - Return "value"
 "#;
     for (ending, rollback) in [("- Return \"value\"", false), ("! Todo", true)] {

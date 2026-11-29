@@ -40,6 +40,42 @@ pub extern "C" fn n3_v2_with_region(world: &mut Fast, plan: &mut RegionPlanV2, c
     result
 }
 
+#[repr(transparent)]
+#[derive(Default)]
+pub struct RegionCursorSlotV2(Option<Cursor>);
+
+type RegionHostV2 = extern "C" fn(&mut Fast, &mut RegionCursorSlotV2, &mut u64, &mut u64, &mut RegionFaultV2, u32,
+    *mut c_void, *mut c_void) -> u32;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v2_region_cursor_new() -> Box<RegionCursorSlotV2> {
+    Box::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v2_region_cursor_free(_slot: Option<Box<RegionCursorSlotV2>>) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn n3_v2_region_cursor_set(world: &mut Fast, slot: &mut RegionCursorSlotV2, query: Option<&Query>) {
+    slot.0 = query.map(|query| world.open(query));
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn n3_v2_with_region_host(world: &mut Fast, plan: &mut RegionPlanV2,
+    slot: &mut RegionCursorSlotV2, budget: &mut u64, fuel: &mut u64, fault: &mut MaybeUninit<RegionFaultV2>,
+    entry: RegionEntryV2, data: *mut c_void, host: RegionHostV2, host_data: *mut c_void) -> u32 {
+    let mut detail = RegionFaultV2::default();
+    // C 调用方遵守头文件的同步借用协议；游标槽透明包装同一个 Option，不搬游标。
+    let result = unsafe {
+        world.with_region_v2_host(plan, &mut slot.0, budget, fuel, &mut detail, entry, data,
+            |world, cursor, budget, fuel, fault, op, operands| {
+                host(world, &mut *ptr::from_mut(cursor).cast::<RegionCursorSlotV2>(), budget, fuel, fault, op, operands, host_data)
+            })
+    }.unwrap_or_else(status);
+    if result == REGION_V2_FAULT { fault.write(detail); }
+    result
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn n3_v2_install_plan(world: &Fast, component: Id) -> Option<Box<InstallPlan>> {
     world.link_install(component).ok().map(Box::new)

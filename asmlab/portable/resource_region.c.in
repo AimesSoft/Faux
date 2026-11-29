@@ -1,0 +1,30 @@
+
+typedef struct {
+    Context *core;
+    u64 *frame;
+    const N3RegionFieldV2 *fields;
+    u64 cursor;
+    u32 status;
+} ResourceRegionRun;
+
+u32 faux_portable_region_probe(Context *core, u64 *frame, const N3RegionFieldV2 *fields) {
+    const ResourceRegionView view={0,fields,0};
+    core->region=&view;
+    const u32 status=faux_portable_enter(core,frame);
+    core->region=0;
+    return status;
+}
+
+u32 faux_portable_region_enter(const N3RegionContextV2 *context, void *data) {
+    ResourceRegionRun *run=data;
+    Context *core=run->core;
+    const ResourceRegionView region={context,run->fields,run->cursor};
+    core->region=&region;
+    core->budget=*context->budget;
+    core->fuel=*context->fuel;
+    run->status=faux_portable_enter(core,run->frame);
+    core->region=0;
+    *context->budget=core->budget;
+    *context->fuel=core->fuel;
+    return N3_OK;
+}

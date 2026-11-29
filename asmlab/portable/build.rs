@@ -9,19 +9,23 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
     let ir = "../../exec/src/ir.rs";
-    for path in [ir, "library_gen.py", "full.py", "full.c.in", "numeric.c.in"] {
+    for path in [ir, "library_gen.py", "full.py", "full.c.in", "numeric.c.in", "resource_region.c.in", "../../runtime/include/n3.h"] {
         println!("cargo:rerun-if-changed={path}");
     }
     for key in ["PORTABLE_CLANG", "PORTABLE_AR", "PORTABLE_PYTHON", "SDKROOT"] {
         println!("cargo:rerun-if-env-changed={key}");
     }
     let tool = |key, default: &str| env::var_os(key).unwrap_or_else(|| default.into());
-    run(Command::new(tool("PORTABLE_PYTHON", "python3")).env("PYTHONDONTWRITEBYTECODE", "1")
-        .arg("library_gen.py").arg(ir).arg(&out));
+    let region = env::var_os("CARGO_FEATURE_REGION_V2").is_some();
+    let mut generate = Command::new(tool("PORTABLE_PYTHON", "python3"));
+    generate.env("PYTHONDONTWRITEBYTECODE", "1").arg("library_gen.py").arg(ir).arg(&out);
+    if region { generate.arg("--region-v2"); }
+    run(&mut generate);
     let obj = out.join("portable.o");
     let mut clang = Command::new(tool("PORTABLE_CLANG", "clang"));
     clang.args(["-target", &target, "-O3", "-Werror", "-fno-fast-math", "-ffp-contract=off", "-c"])
         .arg(out.join("portable.c")).arg("-o").arg(&obj);
+    if region { clang.args(["-I", "../../runtime/include"]); }
     if let Some(sdk) = env::var_os("SDKROOT") { clang.arg("-isysroot").arg(sdk); }
     run(&mut clang);
     let archive = out.join(if target.ends_with("msvc") { "faux_portable_core.lib" } else { "libfaux_portable_core.a" });

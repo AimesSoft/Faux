@@ -6,6 +6,7 @@ publish = false
 
 [features]
 portable = ["dep:faux-portable"]
+portable-region-v2 = ["portable", "faux-portable/region-v2"]
 
 [dependencies]
 faux-runtime = { path = "../runtime" }

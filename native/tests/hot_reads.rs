@@ -1,5 +1,21 @@
 use faux_exec::ir::Program;
-use faux_native::program::lower_static;
+use faux_native::program::{lower_all_native, lower_shared, lower_static};
+
+#[test]
+fn sealed_resource_roots_use_dense_slots() {
+    let program: Program = r#"{"session":"roots","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"unused":["i32",0],"used":["i32",7]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"base":{"Inout":"i32"},"result":{"Value":"i32"}},"lower":null,"owner":null}
+root:0 - Resource ["base","used"]
+read:0 ! Read ["result","base"]
+end:0 - Return "result"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let bridges = |image: faux_native::program::Image| image.ll.lines()
+        .filter(|line| line.contains("call i32 %a3("))
+        .count();
+    assert_eq!(bridges(lower_shared(&program, &roots, false).unwrap()),
+        bridges(lower_all_native(&program, &roots).unwrap()) + 1);
+}
 
 fn calls(middle: &str) -> usize {
     let source = format!(
