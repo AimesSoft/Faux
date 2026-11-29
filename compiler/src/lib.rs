@@ -6,6 +6,7 @@ pub mod emit;
 pub mod check;
 pub mod code;
 pub mod lexer;
+pub mod lineage;
 pub mod instances;
 pub mod lower;
 pub mod parser;
@@ -20,6 +21,7 @@ mod number;
 mod exact;
 mod effects;
 mod linear;
+mod downstream;
 mod monomorph;
 pub use monomorph::{closure_instances, validate_instances};
 

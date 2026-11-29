@@ -130,6 +130,7 @@ fn main() -> Result<(), String> {
         reference_samples.get(reference_samples.len() / 2)
     );
     println!("生成段（进入次数、操作数）{:?}", vm.portable_stats());
+    println!("整函数入口 {}", vm.whole_entries());
     if !samples.is_empty() {
         println!("稳态 {} 帧；快版均值 {:.6} ms，exec 均值 {:.6} ms", samples.len(),
             samples.iter().sum::<f64>() / samples.len() as f64,

@@ -125,6 +125,7 @@ fn fused_loop_and_pair_charge_sites() {
     for source in [
         include_str!("../loads/math.exec"),
         include_str!("../loads/calls.exec"),
+        include_str!("../loads/patch0.exec"),
     ] {
         let (header, body) = source.split_once('\n').unwrap();
         let mut config: Value = serde_json::from_str(header).unwrap();
@@ -136,6 +137,39 @@ fn fused_loop_and_pair_charge_sites() {
                 code.batch::<false>(1).unwrap_err()
             );
         }
+    }
+}
+
+#[test]
+fn fused_field_and_array_fault_sites() {
+    let fields = include_str!("../loads/fields.exec");
+    let array = include_str!("../loads/array.exec");
+    for source in [fields, array] {
+        let (header, body) = source.split_once('\n').unwrap();
+        let mut config: Value = serde_json::from_str(header).unwrap();
+        let metered = body.replacen("\"owner\": null, \"lower\": null}\ntick.0", "\"owner\": \"test\", \"lower\": null}\ntick.0", 1);
+        assert_ne!(metered, body);
+        for (budget, fuel) in [(4, 100_000), (100_000, 4), (70, 100_000), (100_000, 70)] {
+            config["budget"] = json!(budget);
+            config["fuel"] = json!(fuel);
+            let code = compile_text(&format!("{config}\n{metered}")).unwrap();
+            assert_eq!(code.batch::<true>(1).unwrap_err(), code.batch::<false>(1).unwrap_err());
+        }
+    }
+    let large_stride = fields.replace("\"one\", 1]\ntick.1", "\"one\", 2147483647]\ntick.1");
+    for (text, site) in [
+        (large_stride.clone(), "tick.14"),
+        (fields.replace("\"limiti\", 512]", "\"limiti\", 2147483647]")
+            .replace("\"i\", 0]", "\"i\", 2147483646]"), "tick.20"),
+        (large_stride.replace("\"right\": \"one\"", "\"right\": \"start\"")
+            .replace("\"i\", 0]", "\"i\", 1]"), "tick.23"),
+        (array.replace("\"limiti\", 64]\ntick.20", "\"limiti\", 65]\ntick.20"), "tick.22"),
+        (array.replace("\"a\", 3]", "\"a\", 2147483647]"), "tick.25"),
+    ] {
+        let code = compile_text(&text).unwrap();
+        let failure = code.batch::<true>(1).unwrap_err();
+        assert_eq!(failure.site.node, site);
+        assert_eq!(failure, code.batch::<false>(1).unwrap_err());
     }
 }
 

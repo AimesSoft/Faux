@@ -1,0 +1,1 @@
+{"frame":0,"fault":"divide-zero","fields":{"resources.out.n":0,"fault.semanticSite":{"decl":{"pkg":"t","name":"score"},"key":"division","path":[],"operation":0}}}

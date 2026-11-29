@@ -45,6 +45,7 @@ fn main() -> Result<(), String> {
     println!("实体 {}", vm.entities().len());
     println!("叶缓存（探测、命中、桶字节）{:?}", vm.leaf_cache_stats());
     println!("生成段（进入次数、操作数）{:?}", vm.portable_stats());
+    println!("整函数入口 {}", vm.whole_entries());
     Ok(())
 }
 

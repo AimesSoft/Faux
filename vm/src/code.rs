@@ -177,7 +177,7 @@ pub(crate) struct Function {
     pub ops: Vec<Ins>,
     pub direct: Vec<Option<usize>>,
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Code {
     #[serde(skip)]
@@ -185,11 +185,22 @@ pub struct Code {
     #[cfg(feature = "portable")]
     #[serde(skip)]
     pub(crate) portable_enabled: bool,
+    #[cfg(feature = "portable")]
+    #[serde(skip)]
+    pub(crate) whole: Vec<Option<crate::machine::whole::Linked>>,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
     pub(crate) root: usize,
     pub(crate) before: Option<usize>,
     pub(crate) version: u32,
+}
+impl PartialEq for Code {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "portable")]
+        if self.portable_enabled != other.portable_enabled { return false; }
+        self.leaf_cache == other.leaf_cache && self.cfg == other.cfg && self.funcs == other.funcs
+            && self.root == other.root && self.before == other.before && self.version == other.version
+    }
 }
 impl Code {
     /// 关闭生成式标量引擎，让同一份执行形走 Rust 快路径。
@@ -208,6 +219,9 @@ impl Code {
 
 /// 私有文本扩展：两种立即数算术的读写集合与整数加法相同，共用其控制流类型检查。
 pub fn compile_text(text: &str) -> Result<Code, String> {
+    if let Ok(source) = text.parse::<Program>() {
+        return compile(&source);
+    }
     let mut base = String::new();
     let mut declarations = String::new();
     let mut constructors = Names::new();
@@ -469,7 +483,7 @@ fn compile_base(text: &str) -> Result<Code, String> {
             core.push('\n');
         }
     }
-    let mut code = compile(&core.parse()?)?;
+    let mut code = compile_inner(&core.parse()?, false)?;
     for func in &mut code.funcs {
         for (pc, site) in func.sites.iter().enumerate() {
             let key = format!("{} {site}", func.name);
@@ -642,9 +656,14 @@ fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     if code != image {
         return Err("字节码与本会话执行形不符".into());
     }
+    #[cfg(feature = "portable")]
+    { image.whole = code.whole; }
     Ok(image)
 }
 pub fn compile(source: &Program) -> Result<Code, String> {
+    compile_inner(source, true)
+}
+fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
     source.check()?;
     let entries: Names<_> = source.regions.keys().cloned().zip(0..).collect();
     let mut funcs = Vec::new();
@@ -912,6 +931,8 @@ pub fn compile(source: &Program) -> Result<Code, String> {
         leaf_cache: false,
         #[cfg(feature = "portable")]
         portable_enabled: true,
+        #[cfg(feature = "portable")]
+        whole: if _canonical { crate::machine::whole::link(source) } else { vec![] },
         root: entries[&source.config.entry],
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),

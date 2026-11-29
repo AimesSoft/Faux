@@ -1,0 +1,3 @@
+{"phase":"initial_probe","cpu_percent":2,"jobs":[],"timing_samples":0}
+{"phase":"native_build","ssh_exit":255,"timing_samples":0}
+{"phase":"retry_probe","cpu_percent":27,"jobs":["program"],"gate":"rejected","timing_samples":0}

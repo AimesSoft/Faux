@@ -1,0 +1,2 @@
+{"arch":"x86_64-pc-windows-msvc","build":"passed","comparison":"proved+tuned+vm","timed_samples_retained":0,"status":"旧二进制不支持 tuned"}
+{"arch":"x86_64-pc-windows-msvc","comparison":"proved+vm","cpu_percent":21,"jobs":["program"],"timed_samples_retained":0,"status":"未过空闲门禁"}

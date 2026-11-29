@@ -9,7 +9,7 @@ mod record_page;
 mod simple;
 mod world;
 pub use layout::*;
-pub use packed::{ARRAY_PAGE_ROWS, ArrayBackup, ArrayPage, Packed};
+pub use packed::{ARRAY_PAGE_ROWS, ArrayBackup, ArrayPage, Packed, WordMap};
 use serde::{Deserialize, Serialize};
 pub use simple::Simple;
 use std::{

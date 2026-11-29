@@ -273,17 +273,18 @@ impl Parser {
                 routine.name.push(symbol.clone());
                 routine.implementation = Some(name.clone());
                 methods.push((method, symbol));
-                routines.push(Decl { pos: routine.name_pos, external: false, kind: DeclKind::Routine(routine) });
+                routines.push(Decl { pos: routine.name_pos, was: None, external: false, kind: DeclKind::Routine(routine) });
             }
             self.end_of_statement()?;
         }
-        decls.push(Decl { pos, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, methods } });
+        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, methods } });
         decls.extend(routines);
         Ok(())
     }
 
     fn decl(&mut self) -> Parse<Decl> {
         let pos = self.pos();
+        let was = if self.eat("was") { Some(self.path()?) } else { None };
         let external = self.eat("extern");
         let word = self.name()?;
         let kind = match word.as_str() {
@@ -354,7 +355,10 @@ impl Parser {
             "patch" => DeclKind::Patch(self.patch()?),
             other => return Err(Error { pos, message: format!("不认识的声明 `{other}`") }),
         };
-        Ok(Decl { pos, external, kind })
+        if was.is_some() && matches!(kind, DeclKind::Define(_) | DeclKind::Extend { .. } | DeclKind::Patch(_)) {
+            return Err(Error { pos, message: "这一项没有可迁移的声明身份".into() });
+        }
+        Ok(Decl { pos, was, external, kind })
     }
 
     fn record(&mut self, flavor: Record) -> Parse<DeclKind> {
@@ -363,10 +367,11 @@ impl Parser {
 
     fn field(&mut self) -> Parse<Field> {
         let name = self.name()?;
+        let was = if self.eat("was") { Some(self.path()?) } else { None };
         self.expect(":")?;
         let ty = self.type_()?;
         let default = if self.eat("=") { Some(self.expr()?) } else { None };
-        Ok(Field { name, ty, default })
+        Ok(Field { name, was, ty, default })
     }
 
     fn variant(&mut self) -> Parse<Variant> {

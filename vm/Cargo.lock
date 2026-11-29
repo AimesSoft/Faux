@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "faux-portable"
+version = "0.1.0"
+dependencies = [
+ "faux-exec",
+ "faux-runtime",
+ "serde_json",
+]
+
+[[package]]
 name = "faux-runtime"
 version = "0.1.0"
 dependencies = [
@@ -32,6 +41,7 @@ name = "faux-vm"
 version = "0.1.0"
 dependencies = [
  "faux-exec",
+ "faux-portable",
  "faux-runtime",
  "num-bigint",
  "serde",

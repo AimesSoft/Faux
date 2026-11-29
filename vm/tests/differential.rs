@@ -159,6 +159,17 @@ fn fused_map_fault_order() {
             Fault::Abandoned,
             "tick.29",
         ),
+        (
+            text.replace("\"budget\": 100000", "\"budget\": 1"),
+            Fault::Abandoned,
+            "tick.16",
+        ),
+        (
+            text.replace("\"fuel\": 100000", "\"fuel\": 2")
+                .replace("\"owner\": null, \"lower\": null}\ntick.0", "\"owner\": \"mod\", \"lower\": null}\ntick.0"),
+            Fault::FuelExhausted,
+            "tick.16",
+        ),
     ] {
         let code = compile_text(&source).unwrap();
         let fast = code.batch::<true>(1).unwrap_err();
@@ -166,5 +177,35 @@ fn fused_map_fault_order() {
         assert_eq!(fast, safe);
         assert_eq!(fast.kind, kind);
         assert_eq!(fast.site.node, node);
+    }
+}
+
+#[test]
+fn fixed_resource_word_commit_and_rollback() {
+    let text = r#"
+{"session":"resource-word","entry":"main","layouts":{"i32":"I32","bool":"Bool","array":{"Array":"i32"},"inner":{"Record":{"word":"i32"}},"record":{"Record":{"child":"inner","items":"array"}}},"resources":{"root":["i32",0],"record":["record",{"child":{"word":1},"items":[2,3]}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"scalar":{"Inout":"i32"},"record":{"Inout":"record"},"child":{"Inout":"inner"},"word":{"Inout":"i32"},"value":{"Value":"i32"}},"owner":null,"lower":null}
+test:0 - Resource ["scalar","root"]
+test:1 - Resource ["record","record"]
+test:2 ! Field ["child","record","child"]
+test:3 ! Field ["word","child","word"]
+test:4 - Int ["value",77]
+test:5 ! Write ["scalar","value"]
+test:6 ! Write ["word","value"]
+test:7 - Return "value"
+"#;
+    for (ending, rollback) in [("- Return \"value\"", false), ("! Todo", true)] {
+        let program = text.replace("- Return \"value\"", ending).parse().unwrap();
+        let mut code = compile(&program).unwrap();
+        code.disable_portable();
+        let meter = || faux_exec::reference::FrameMeter { budget: 8, fuel: 8 };
+        let mut fast = code.simulation();
+        let mut safe = code.simulation();
+        let actual = fast.root::<true>("main", meter()).unwrap();
+        assert_eq!(actual, safe.root::<false>("main", meter()).unwrap());
+        assert_eq!(actual.is_err(), rollback);
+        assert_eq!(fast.resources(), safe.resources());
+        assert_eq!(fast.resources()["root"], if rollback { 0 } else { 77 });
+        assert_eq!(fast.resources()["record"], json!({"child":{"word":if rollback { 1 } else { 77 }},"items":[2,3]}));
     }
 }

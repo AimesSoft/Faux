@@ -46,6 +46,7 @@ pub enum Imported {
 #[derive(Debug)]
 pub struct Decl {
     pub pos: Pos,
+    pub was: Option<Path>,
     /// 由外壳提供，这里只有声明。
     pub external: bool,
     pub kind: DeclKind,
@@ -82,6 +83,7 @@ pub enum Record {
 #[derive(Debug)]
 pub struct Field {
     pub name: Name,
+    pub was: Option<Path>,
     pub ty: Type,
     pub default: Option<Expr>,
 }

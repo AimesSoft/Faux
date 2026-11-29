@@ -70,7 +70,7 @@ impl From<Id> for WireId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub decl: Id,
@@ -401,6 +401,8 @@ pub struct Edge {
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     pub key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named: bool,
     pub op: Op,
     pub ty: Ty,
     pub access: Access,
@@ -427,6 +429,7 @@ pub struct Initial {
 #[serde(from = "WireMember", into = "WireMember")]
 pub struct Member {
     pub name: String,
+    pub was: Option<Vec<String>>,
     pub ty: Ty,
     pub initial: Option<Initial>,
     pub fallback: Option<String>,
@@ -440,6 +443,8 @@ enum WireMember {
     Method { name: String, api: Interface },
     Data {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<Vec<String>>,
         ty: Ty,
         #[serde(deserialize_with = "nullable")]
         initial: Option<Initial>,
@@ -454,19 +459,19 @@ impl From<WireMember> for Member {
     fn from(wire: WireMember) -> Self {
         match wire {
             WireMember::Method { name, api } => Self {
-                name, ty: Ty::Prim { name: "unit".into() }, initial: None, fallback: None, fallback_tree: None, api: Some(api),
+                name, was: None, ty: Ty::Prim { name: "unit".into() }, initial: None, fallback: None, fallback_tree: None, api: Some(api),
             },
-            WireMember::Data { name, ty, initial, fallback, fallback_tree } => Self { name, ty, initial, fallback, fallback_tree, api: None },
+            WireMember::Data { name, was, ty, initial, fallback, fallback_tree } => Self { name, was, ty, initial, fallback, fallback_tree, api: None },
         }
     }
 }
 
 impl From<Member> for WireMember {
     fn from(member: Member) -> Self {
-        let Member { name, ty, initial, fallback, fallback_tree, api } = member;
+        let Member { name, was, ty, initial, fallback, fallback_tree, api } = member;
         match api {
             Some(api) => Self::Method { name, api },
-            None => Self::Data { name, ty, initial, fallback, fallback_tree },
+            None => Self::Data { name, was, ty, initial, fallback, fallback_tree },
         }
     }
 }
@@ -482,6 +487,8 @@ pub struct VariantFallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub default_nodes: Vec<Node>,
     pub id: Id,
@@ -561,13 +568,36 @@ impl Generic {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Usage {
     Call,
-    Wrap { downstream_counts: Vec<u64> },
+    Wrap { #[serde(deserialize_with = "downstream_counts")] downstream_counts: DownstreamCounts },
     Fields,
     Construct,
     Copy,
     Compare,
     Cases,
     Wildcard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownstreamCounts {
+    pub min: u64,
+    pub max: Option<u64>,
+}
+
+impl DownstreamCounts {
+    pub(crate) fn exact(count: u64) -> Self { Self { min: count, max: Some(count) } }
+}
+
+fn downstream_counts<'de, D: Deserializer<'de>>(input: D) -> Result<DownstreamCounts, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire { Interval(DownstreamCounts), Legacy(Vec<u64>) }
+    Ok(match Wire::deserialize(input)? {
+        Wire::Interval(counts) => counts,
+        Wire::Legacy(counts) => DownstreamCounts {
+            min: counts.iter().copied().min().unwrap_or(0),
+            max: Some(counts.into_iter().max().unwrap_or(0)),
+        },
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

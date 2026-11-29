@@ -6,7 +6,9 @@ mod tidegarden;
 
 const USAGE: &str = "用法：
     fauxc <源文件>…                          检查
-    fauxc emit <源文件>… [--mod 文件] -o 目录  写出核心形
+    fauxc emit <源文件>… [--mod 文件] [--base 版本] [--prior 旧本体目录] -o 目录  写出核心形
+    fauxc api 制品.json --base 版本 [--prior 上一版.json] [--anchors 手工映射.json]
+    fauxc compat 旧本体.json 新本体.json [模组.json…]
     fauxc run [选项] <源文件>…               检查并运行
         --mod <文件>      这个文件属于模组（可以写多次）
         --call <函数>     开局先调用这个函数，如 tidegarden.setup.new_game
@@ -25,9 +27,25 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
+    if args[0] == "api" {
+        return match api(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => { eprintln!("{message}"); ExitCode::FAILURE }
+        };
+    }
+    if args[0] == "compat" {
+        let pipeline = std::env::current_exe().map(|exe| exe.with_file_name(format!("faux-pipeline{}", std::env::consts::EXE_SUFFIX)));
+        return match pipeline.and_then(|path| std::process::Command::new(path).args(&args).status()) {
+            Ok(status) if status.success() => ExitCode::SUCCESS,
+            Ok(_) => ExitCode::FAILURE,
+            Err(error) => { eprintln!("不能运行同目录的 faux-pipeline：{error}"); ExitCode::FAILURE }
+        };
+    }
     let running = args[0] == "run";
     let emitting = args[0] == "emit";
     let mut directory = None;
+    let mut prior = None;
+    let mut base = "1".to_owned();
     if running || emitting {
         args.remove(0);
     }
@@ -37,6 +55,14 @@ fn main() -> ExitCode {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" if emitting => directory = args.next(),
+            "--prior" if emitting => {
+                let Some(path) = args.next() else { eprintln!("--prior 需要旧本体目录"); return ExitCode::FAILURE; };
+                prior = Some(path);
+            }
+            "--base" if emitting => {
+                let Some(version) = args.next() else { eprintln!("--base 需要版本"); return ExitCode::FAILURE; };
+                base = version;
+            }
             "--mod" => paths.extend(args.next().map(|path| (path, true))),
             "--call" => call = args.next(),
             "--frames" => frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(frames),
@@ -58,7 +84,7 @@ fn main() -> ExitCode {
     }
     if emitting {
         let Some(dir) = directory else { eprintln!("emit 需要 -o 目录"); return ExitCode::FAILURE; };
-        return match faux::emit::write(&sources, dir.as_ref()) {
+        return match faux::emit::write_version_with_prior(&sources, dir.as_ref(), &base, prior.as_deref().map(std::path::Path::new)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => { eprintln!("{message}"); ExitCode::FAILURE }
         };
@@ -146,6 +172,31 @@ fn main() -> ExitCode {
         println!("{}", session.snapshot());
     }
     ExitCode::SUCCESS
+}
+
+fn api(args: &[String]) -> Result<(), String> {
+    let [path, flags @ ..] = args else { return Err(USAGE.into()); };
+    let mut prior = None;
+    let mut base = None;
+    let mut anchors = None;
+    let mut flags = flags.chunks_exact(2);
+    for pair in flags.by_ref() {
+        let target = match pair[0].as_str() {
+            "--base" => &mut base, "--prior" => &mut prior, "--anchors" => &mut anchors,
+            _ => return Err(USAGE.into()),
+        };
+        if target.replace(pair[1].as_str()).is_some() { return Err(format!("选项重复：{}", pair[0])); }
+    }
+    let Some(base) = base.filter(|base| !base.is_empty() && flags.remainder().is_empty()) else { return Err(USAGE.into()); };
+    let read = |path: &str| std::fs::read_to_string(path).map_err(|error| format!("不能读取 {path}：{error}"));
+    fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+        serde_json::from_str(text).map_err(|error| format!("身份账解码失败：{error}"))
+    }
+    let prior = prior.map(|path| parse(&read(path)?)).transpose()?;
+    let anchors = anchors.map(|path| parse(&read(path)?)).transpose()?.unwrap_or_default();
+    let publication = faux::lineage::publish(faux::core::decode(&read(path)?)?, base.into(), prior, anchors)?;
+    println!("{}", serde_json::to_string_pretty(&publication).map_err(|error| format!("不能编码身份账：{error}"))?);
+    Ok(())
 }
 
 fn report(built: &Built) {

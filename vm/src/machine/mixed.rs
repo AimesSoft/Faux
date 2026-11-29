@@ -252,36 +252,57 @@ impl MixedNativeContext<'_, '_> {
         if !Rc::ptr_eq(self.driver.mixed_identity.as_ref().unwrap(), &entry.session) {
             return Err("入口不属于此混合会话".into());
         }
-        let args = arguments(self.driver, entry, args, false)?.unwrap();
-        let (target, native) = self.driver.resolve_call(entry.target, self.owner);
-        let activation = if layer { self.activation } else {
-            self.driver.serial += 1;
-            self.driver.serial
-        };
-        let mut frame = Frame::new(self.driver.code, target, activation, self.owner, None, layer, args);
-        frame.native = native;
-        Ok(self.execute(Stack::one(frame)))
+        let stack = prepare_entry(self.driver, entry, args.into_iter(), self.owner, layer.then_some(self.activation))?;
+        Ok(self.execute(stack))
     }
 
     fn execute(&mut self, mut stack: Stack) -> Result<MixedVmOutcome, Failure> {
         match self.driver.execute::<false, true>(&mut stack)? {
-            Status::Done(value) => Ok(MixedVmOutcome::Returned(value)),
-            Status::Suspended => Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
+            status @ (SegmentExit::Returned(..) | SegmentExit::Native(_)) => {
+                if stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
+                Ok(MixedVmOutcome::Returned(status.value(self.driver.code)))
+            }
+            SegmentExit::Suspended => Ok(MixedVmOutcome::Suspended(MixedVmContinuation {
                 session: self.driver.mixed_identity.as_ref().unwrap().clone(),
                 committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
                 frame: self.driver.frame,
                 saved: self.driver.code.suspend(stack, &self.driver.schema),
             })),
-            Status::Failed(_) => unreachable!(),
         }
     }
 }
 
+fn prepare_entry(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, owner: Option<usize>, shared: Option<u64>) -> Result<Stack, String> {
+    let mut slots = std::mem::take(&mut driver.argument_slots);
+    if let Err(error) = arguments_into(driver, entry, args, false, &mut slots) {
+        slots.clear();
+        driver.argument_slots = slots;
+        return Err(error);
+    }
+    let (target, native) = driver.resolve_call(entry.target, owner);
+    let activation = shared.unwrap_or_else(|| {
+        driver.serial += 1;
+        driver.serial
+    });
+    let mut frame = driver.reuse_frame(target, activation, owner, shared.is_some());
+    if let Some(window) = &mut frame.window {
+        Rc::make_mut(window).clone_from(&slots);
+    }
+    for (reg, slot) in slots.drain(..).enumerate() { frame.regs.set(reg, slot); }
+    driver.argument_slots = slots;
+    frame.native = native;
+    Ok(driver.stack_with(frame))
+}
+
 fn arguments(driver: &Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, disjoint: bool) -> Result<Result<Vec<Slot>, ()>, String> {
+    let mut slots = Vec::with_capacity(args.len());
+    Ok(arguments_into(driver, entry, args.into_iter(), disjoint, &mut slots)?.map(|()| slots))
+}
+
+fn arguments_into(driver: &Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, disjoint: bool, slots: &mut Vec<Slot>) -> Result<Result<(), ()>, String> {
     let func = &driver.code.funcs[entry.target];
     if args.len() != func.params { return Err("区域实参数量不符".into()); }
-    let mut slots = Vec::with_capacity(args.len());
-    for (index, arg) in args.into_iter().enumerate() {
+    for (index, arg) in args.enumerate() {
         let ty = &func.types[index];
         let slot = match (ty, arg) {
             (Ty::Value(layout), MixedArgument::Value(value)) if crate::verify::fits(&value, layout, &driver.code.cfg.layouts) => Slot::data(value, ty),
@@ -298,7 +319,7 @@ fn arguments(driver: &Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, 
         };
         slots.push(slot);
     }
-    Ok(Ok(slots))
+    Ok(Ok(()))
 }
 
 fn native_local(driver: &mut Driver<'_>, activation: u64, layout: &str, value: &Value) -> Result<Place, String> {
@@ -531,7 +552,20 @@ impl MixedFrame<'_, '_> {
         -> Result<Result<MixedOutcome, Failure>, String>
     {
         let owner = self.owner(meter_owner)?;
-        Ok(self.arguments(entry, args, owner, None)?.and_then(|launch| self.launch(launch, true)))
+        self.check(&entry.session)?;
+        let stack = prepare_entry(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
+        Ok(self.execute(stack))
+    }
+
+    /// 与 `enter` 的计量及返回约定相同。值实参可从固定窗口传递，不必分配 `Vec`；
+    /// 复合值仍需要所有权，位置实参继续使用 `enter` 并携带见证。
+    pub fn enter_values(&mut self, entry: &MixedEntry, args: &[Value], meter_owner: Option<&MixedEntry>)
+        -> Result<Result<MixedOutcome, Failure>, String>
+    {
+        let owner = self.owner(meter_owner)?;
+        self.check(&entry.session)?;
+        let stack = prepare_entry(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
+        Ok(self.execute(stack))
     }
 
     /// 启动 VM 产生的任务；调度器负责按 `due` 和帧顺序取出。
@@ -639,13 +673,15 @@ impl MixedFrame<'_, '_> {
         self.meter.budget = driver.budget;
         self.meter.fuel = driver.fuel;
         match outcome {
-            Ok(Status::Done(value)) => Ok(MixedOutcome::Returned(value)),
-            Ok(Status::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
+            Ok(status @ (SegmentExit::Returned(..) | SegmentExit::Native(_))) => {
+                if stack.frames.capacity() != 0 { driver.task_stacks.push(stack.frames); }
+                Ok(MixedOutcome::Returned(status.value(driver.code)))
+            }
+            Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: driver.frame, session: self.session.identity.clone(), committed: self.committed.clone(),
                 saved: driver.code.suspend(stack, &driver.schema),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
-            Ok(Status::Failed(_)) => unreachable!(),
         }
     }
 }
@@ -657,7 +693,7 @@ impl Drop for MixedFrame<'_, '_> {
         driver.world.rollback();
         driver.serial = self.initial_serial;
         driver.event_pending = false;
-        driver.launches.clear();
+        driver.recycle_launches();
         driver.effects.clear();
     }
 }

@@ -1,0 +1,398 @@
+"""跨版本制品的端到端回归。"""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Lineage(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='faux-lineage-', dir='/tmp')
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+
+    def source(self, name, text):
+        path = self.directory / name
+        path.write_text(text)
+        return path
+
+    def command(self, command, *args, error=None):
+        proc = subprocess.run([command, *args], cwd=ROOT, text=True, capture_output=True, timeout=60)
+        if error is not None:
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(error, proc.stderr)
+        else:
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc
+
+    def emit(self, name, version, sources, *flags, error=None):
+        folder = self.directory / name
+        self.command(self.compiler, 'emit', *sources, *flags, '--base', version, '-o', folder, error=error)
+        return folder
+
+    def publish(self, raw, old, output, version, *flags, error=None):
+        proc = self.command(self.compiler, 'api', raw, '--prior', old, '--base', version, *flags, error=error)
+        if error is None:
+            output.write_text(proc.stdout)
+            return json.loads(proc.stdout)
+
+    def test_migration_and_isolation(self):
+        old = self.source('old.fx', '''module t : sim
+phase p
+resource out { n: i32 }
+enum Mood { Idle, Score(i32) }
+fn make() -> Mood { Mood.Score(1) }
+fn score(x: i32) -> i32 { x }
+fn gone() -> i32 { 1 }
+''')
+        good = self.source('good.fx', '''module good : sim
+use t.*
+patch wrap on score {
+    around(x) -> i32 { next(x: x + 1) }
+}
+system run in p {
+    world.out.n = score(3) + match make() { Mood.Idle => 0, Mood.Score(value) => value }
+}
+''')
+        bad = self.source('bad.fx', '''module bad : sim
+use t.*
+system dead in p { world.out.n = gone() }
+''')
+        new = self.source('new.fx', '''module t : sim
+phase p
+resource out { value was n: i32 }
+enum Mood { Idle, Score(i32), New(n: i32) else Mood.Score(n + 1) }
+fn make() -> Mood { Mood.New(7) }
+was score fn points(x: i32, y: i32 = x) -> i32 { x + y }
+''')
+        old_art = self.emit('old', '1', [old], '--mod', good, '--mod', bad)
+        new_art = self.emit('new', '2', [new], '--prior', old_art)
+        for module in ('good', 'bad'):
+            (new_art / f'{module}.json').write_bytes((old_art / f'{module}.json').read_bytes())
+        reports = json.loads(self.command(self.compiler, 'compat', old_art / 't.json', new_art / 't.json',
+                                          new_art / 'bad.json', new_art / 'good.json').stdout)
+        self.assertIn('删除', reports[0]['shape'][0]['message'])
+        self.assertEqual(reports[1]['composition'], {'Ok': None})
+        self.assertEqual(len(reports[1]['behavior']), 1)
+        script = self.source('script.json', '{"frames":1}')
+        proc = self.command(self.pipeline, new_art, script, 't', 'bad', 'good')
+        self.assertIn('模组 bad 未装载', proc.stderr)
+        snapshot = json.loads(proc.stdout.splitlines()[-1])
+        self.assertIsNone(snapshot['fault'])
+        self.assertEqual(snapshot['resources']['out']['value'], 15)
+        altered = json.loads((new_art / 't.json').read_text())
+        variant = next(decl for decl in altered['decls'] if decl['id']['name'] == 'Mood')['members'][-1]
+        variant['fallbackTree']['body']['nodes'][-1]['op']['construct']['names'] = ['New']
+        (new_art / 't.json').write_text(json.dumps(altered))
+        self.command(self.pipeline, new_art, script, 't', error='直接构造更早的变体')
+        invalid = self.source('invalid.fx', 'module t : sim\nenum Mood { Idle else Mood.New, New }\n')
+        self.emit('invalid', '2', [invalid], error='直接构造更早的变体')
+
+    def test_numbering_and_split(self):
+        old = self.source('old.fx', 'module t : sim\nfn score() -> i32 { 3 }\nfn change() -> i32 { 1 }\n')
+        new = self.source('new.fx', 'module t : sim\nfn change() -> i32 { 2 + 4 }\nfn score() -> i32 { 3 }\n')
+        old_art = self.emit('old', '1', [old]) / 't.json'
+        raw = self.emit('new', '2', [new]) / 't.json'
+        step = self.publish(raw, old_art, self.directory / 'publication.json', '2')['revisions'][0]
+        score = [move for move in step['anchors'] if move['from']['decl']['name'] == 'score']
+        self.assertGreater(len(score), 1)
+        self.assertTrue(all(move['to'] == [move['from']] for move in score))
+        before = next(decl for decl in json.loads(old_art.read_text())['decls'] if decl['id']['name'] == 'change')
+        after = next(decl for decl in json.loads(raw.read_text())['decls'] if decl['id']['name'] == 'change')
+        def anchor(decl, key):
+            return {'decl': decl['id'], 'key': key}
+        origin = anchor(before, before['body']['nodes'][0]['key'])
+        destinations = [anchor(after, node['key']) for node in after['body']['nodes'][:2]]
+        manual = self.source('manual.json', json.dumps([{'from': origin, 'to': destinations}]))
+        publication = self.publish(raw, old_art, self.directory / 'split.json', '2', '--anchors', manual)
+        found = next(move for move in publication['revisions'][0]['anchors'] if move['from'] == origin)
+        self.assertEqual(len(found['to']), 2)
+        self.assertTrue(all(target['key'].startswith('@') for target in found['to']))
+        mod = self.source('patch.fx', 'module addon : sim\nuse t.*\npatch edit on change at .. > lit 1 { add 1 }\n')
+        compiled = self.emit('compiled', '1', [old], '--mod', mod) / 'addon.json'
+        report = json.loads(self.command(self.compiler, 'compat', old_art, self.directory / 'split.json', compiled).stdout)[0]
+        self.assertTrue(any('分叉' in issue['message'] for issue in report['shape']))
+
+    def test_emit_uses_published_default_anchor(self):
+        old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1) -> i32 { x }\n')
+        new = self.source('new.fx', '''module t : sim
+phase p
+resource out { n: i32 }
+fn score(x: i32 = 3) -> i32 { x }
+system run in p { world.out.n = score() }
+''')
+        mod = self.source('patch.fx', '''module addon : sim
+use t.*
+patch edit on score at default > lit 3 { add 10 }
+''')
+        old_art = self.emit('old', '1', [old])
+        new_art = self.emit('new', '2', [new], '--prior', old_art, '--mod', mod)
+        patch = json.loads((new_art / 'addon.json').read_text())['patches'][0]
+        self.assertTrue(patch['target']['key'].startswith('@'))
+        proc = self.command(self.pipeline, new_art, self.source('script.json', '{"frames":1}'), 't', 'addon')
+        self.assertNotIn('未装载', proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.splitlines()[-1])['resources']['out']['n'], 13)
+
+    def test_default_roots_are_independent(self):
+        old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 2) -> i32 { x }\n')
+        new = self.source('new.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 3) -> i32 { x + y }\n')
+        first = self.emit('first', '1', [old])
+        second = self.emit('second', '2', [new], '--prior', first)
+        before, after = [json.loads((folder / 't.json').read_text())['decls'][0] for folder in (first, second)]
+        before_defaults, after_defaults = [[slot['defaultRoot'] for slot in decl['api']['params']] for decl in (before, after)]
+        self.assertEqual(before_defaults[0], after_defaults[0])
+        self.assertNotEqual(before_defaults[1], after_defaults[1])
+        self.assertEqual(before['body']['root'], after['body']['root'])
+
+    def test_unchanged_anchor_survives_other_edits(self):
+        prefix = '''module t : sim
+phase p
+resource out { n: i32 }
+fn g(x: i32) -> i32 { x }
+'''
+        suffix = '\nsystem run in p { world.out.n = score() }\n'
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at call g { map(x) { x + 10 } }\n')
+        cases = [
+            ('g(3) + 1', 'g(3) + 2', 15),
+            ('let v = 3; g(v) + 1', 'let extra = 2; let v = 3; g(v) + extra', 15),
+            ('if true { g(3) } else { 1 }', 'if true { let extra = 2; g(3) + extra } else { 9 }', 15),
+        ]
+        for index, (before, after, expected) in enumerate(cases):
+            with self.subTest(index=index):
+                old = self.source('old.fx', prefix + 'fn score() -> i32 { ' + before + ' }' + suffix)
+                new = self.source('new.fx', prefix + 'fn score() -> i32 { ' + after + ' }' + suffix)
+                first = self.emit(f'old-{index}', '1', [old], '--mod', addon)
+                second = self.emit(f'new-{index}', '2', [new], '--prior', first)
+                module = json.loads((first / 'addon.json').read_text())
+                target = module['patches'][0]['target']
+                revision = json.loads((second / 't.json').read_text())['revisions'][-1]
+                self.assertEqual(next(move['to'] for move in revision['anchors'] if move['from'] == target), [target])
+                (second / 'addon.json').write_text(json.dumps(module))
+                proc = self.command(self.pipeline, second, self.source('script.json', '{"frames":1}'), 't', 'addon')
+                self.assertNotIn('未装载', proc.stderr)
+                self.assertEqual(json.loads(proc.stdout.splitlines()[-1])['resources']['out']['n'], expected)
+
+    def test_duplicate_subtrees_do_not_steal_an_identity(self):
+        prefix = 'module t : sim\nfn g(x: i32) -> i32 { x }\n'
+        old = self.source('old.fx', prefix + 'fn score() -> i32 { g(1); g(1); 0 }\n')
+        new = self.source('new.fx', prefix + 'fn score() -> i32 { g(1); 0 }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at call g[2] { map(x) { x + 10 } }\n')
+        first = self.emit('old', '1', [old], '--mod', addon)
+        second = self.emit('new', '2', [new], '--prior', first)
+        target = json.loads((first / 'addon.json').read_text())['patches'][0]['target']
+        revision = json.loads((second / 't.json').read_text())['revisions'][-1]
+        self.assertEqual(next(move['to'] for move in revision['anchors'] if move['from'] == target), [])
+
+    def test_record_copy_reports_lost_capability(self):
+        old = self.source('old.fx', 'module t : sim\nstruct Item { n: i32 }\n')
+        new = self.source('new.fx', 'module t : sim\nunique struct Item { n: i32 }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn score(x: ref Item) -> i32 { let y = x; y.n }\n')
+        first = self.emit('old', '1', [old], '--mod', addon)
+        second = self.emit('new', '2', [new], '--prior', first)
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertIsNone(report['composition'])
+        self.assertTrue(any('当前类型不可复制' in issue['message'] for issue in report['shape']))
+
+    def test_downstream_count_intervals(self):
+        host = self.source('host.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        cases = [
+            ('if x > 0 { next(x) } else { next(x + 1) }', {'min': 1, 'max': 1}),
+            ('if x > 0 { next(x) + next(x + 1) } else { 0 }', {'min': 0, 'max': 2}),
+            ('var count = 0; loop { if count >= x { break }; next(x); count += 1 }; next(x)', {'min': 1, 'max': None}),
+            ('if false { next(x) } else { 0 }', {'min': 0, 'max': 0}),
+        ]
+        for index, (body, expected) in enumerate(cases):
+            with self.subTest(index=index):
+                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score { around(x) -> i32 { ' + body + ' } }\n')
+                folder = self.emit(f'case-{index}', '1', [host], '--mod', addon)
+                module = json.loads((folder / 'addon.json').read_text())
+                self.assertEqual(module['imports'][0]['uses'], [{'wrap': {'downstreamCounts': expected}}])
+
+    def test_old_name_and_cycle(self):
+        old = self.source('old.fx', 'module t : sim\nfn old() -> i32 { 1 }\n')
+        renamed = self.source('renamed.fx', 'module t : sim\nwas old fn new() -> i32 { 1 }\n')
+        old_art = self.emit('old', '1', [old])
+        new_art = self.emit('new', '2', [renamed], '--prior', old_art)
+        for name, text, error in (
+            ('occupied', 'fn new() -> i32 { 1 }\nfn old() -> i32 { 2 }', '旧名被占用'),
+            ('cycle', 'was new fn old() -> i32 { 1 }', '改名成环'),
+        ):
+            source = self.source(name + '.fx', 'module t : sim\n' + text)
+            self.emit(name, '3', [source], '--prior', new_art, error=error)
+
+    def test_revision_graph_errors(self):
+        host = self.source('host.fx', 'module t : sim\nfn score() -> i32 { 1 }\n')
+        mod = self.source('mod.fx', 'module addon : sim\nuse t.*\npatch edit on score at .. > lit 1 { add 1 }\n')
+        old_art = self.emit('old', '1', [host], '--mod', mod)
+        new_art = self.emit('new', '2', [host], '--prior', old_art) / 't.json'
+        original = json.loads(new_art.read_text())
+        for edges, error in (([('1', '2'), ('1', '3')], '版本分叉'), ([('1', '3'), ('3', '1')], '身份账成环')):
+            original['revisions'] = [dict(original['revisions'][0], prior=prior, later=later) for prior, later in edges]
+            new_art.write_text(json.dumps(original))
+            report = json.loads(self.command(self.compiler, 'compat', old_art / 't.json', new_art, old_art / 'addon.json').stdout)[0]
+            self.assertTrue(any(error in issue['message'] for issue in report['shape']))
+
+    def test_fallback_numbering(self):
+        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Rest else Mood.Idle }\n')
+        changed = self.source('changed.fx', 'module t : sim\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
+        moved = self.source('moved.fx', 'module t : sim\nfn helper() -> i32 { 1 }\nenum Mood { Idle, Rest else { Mood.Idle } }\n')
+        first = self.emit('first', '1', [old])
+        second = self.emit('second', '2', [changed], '--prior', first)
+        third = self.emit('third', '3', [moved], '--prior', second)
+
+        def fallback(publication):
+            return next(decl for decl in publication['decls'] if decl['id']['name'] == 'Mood')['members'][-1]['fallbackTree']
+
+        first_tree = fallback(json.loads((first / 't.json').read_text()))
+        second_tree = fallback(json.loads((second / 't.json').read_text()))
+        third_publication = json.loads((third / 't.json').read_text())
+        third_tree = fallback(third_publication)
+        self.assertNotEqual(first_tree['body']['root'], second_tree['body']['root'])
+        self.assertTrue(second_tree['body']['root'].startswith('@'))
+        self.assertEqual(second_tree['body']['root'], third_tree['body']['root'])
+        rewrites = [entry for entry in third_publication['revisions'][-1]['anchors']
+                    if entry['from']['decl'] == second_tree['decl']]
+        self.assertEqual(len(rewrites), len(second_tree['body']['nodes']))
+        self.assertTrue(all(entry['to'] == [entry['from']] for entry in rewrites))
+        self.command(self.pipeline, third, self.source('script.json', '{"frames":0}'), 't')
+
+    def test_cross_package_signature_migration(self):
+        old_types = self.source('old-types.fx', 'module data : sim\nstruct Item { n: i32 }\n')
+        new_types = self.source('new-types.fx', 'module data : sim\nwas Item struct Value { n: i32 }\n')
+        old_host = self.source('old-host.fx', '''module host : sim
+use data.*
+fn score(x: Item) -> i32 { x.n }
+''')
+        new_host = self.source('new-host.fx', '''module host : sim
+use data.*
+fn score(x: Value, bonus: i32 = 1) -> i32 { x.n + bonus }
+''')
+        addon = self.source('addon.fx', '''module addon : sim
+use data.*
+use host.*
+patch wrap on score { around(x) -> i32 { next(x: x) + host.x.n } }
+fn sample() -> i32 { score(Item { n: 3 }) }
+''')
+        old = self.emit('old', '1', [old_types, old_host], '--mod', addon)
+        new = self.emit('new', '2', [new_types, new_host], '--prior', old)
+        module = self.directory / 'addon.json'
+        (old / 'addon.json').rename(module)
+        for packages in (('host', 'data'), ('data', 'host')):
+            old_order = self.directory / ('old-' + packages[0])
+            new_order = self.directory / ('new-' + packages[0])
+            old_order.mkdir()
+            new_order.mkdir()
+            for index, package in enumerate(packages):
+                for source, destination in ((old, old_order), (new, new_order)):
+                    (destination / f'{index}.json').write_bytes((source / f'{package}.json').read_bytes())
+            report = json.loads(self.command(self.compiler, 'compat', old_order, new_order, module).stdout)[0]
+            self.assertEqual(report['shape'], [])
+            self.assertEqual(report['composition'], {'Ok': None})
+            self.assertEqual(len(report['behavior']), 1)
+
+    def test_shape_issues_survive_missing_identity(self):
+        old = self.source('old.fx', '''module t : sim
+fn gone() -> i32 { 1 }
+fn score(x: i32) -> i32 { x }
+''')
+        new = self.source('new.fx', 'module t : sim\nfn score(x: bool, y: i32) -> i32 { y }\n')
+        addon = self.source('addon.fx', '''module addon : sim
+use t.*
+fn sample() -> i32 { gone() + score(3) }
+''')
+        first = self.emit('old', '1', [old], '--mod', addon)
+        second = self.emit('new', '2', [new], '--prior', first)
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertIsNone(report['composition'])
+        messages = [issue['message'] for issue in report['shape']]
+        self.assertEqual(len(messages), 3)
+        for expected in ('删除', '参数 `x`', '新增参数 `y`'):
+            self.assertTrue(any(expected in message for message in messages), messages)
+
+    def test_named_call_anchor_checks_parameter_shape(self):
+        old = self.source('old.fx', '''module t : sim
+fn g(x: i32) -> i32 { x }
+fn f() -> i32 { #site g(1) }
+''')
+        new = self.source('new.fx', '''module t : sim
+fn g(x: bool) -> i32 { if x { 1 } else { 0 } }
+fn f() -> i32 { #site g(true) }
+''')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on f at #site { map(x) { x + 1 } }\n')
+        first = self.emit('first', '1', [old], '--mod', addon)
+        second = self.emit('second', '2', [new], '--prior', first)
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertIsNone(report['composition'])
+        self.assertEqual(len(report['shape']), 1)
+        self.assertIn('参数 `x`', report['shape'][0]['message'])
+
+    def test_added_own_parameter_fails_composition(self):
+        old = self.source('old.fx', 'module t : sim\nfn score() -> i32 { 1 }\n')
+        new = self.source('new.fx', 'module t : sim\nfn score(x: own i32 = 1) -> i32 { x }\n')
+        addon = self.source('addon.fx', '''module addon : sim
+use t.*
+patch wrap on score { around() -> i32 { next() + next() } }
+''')
+        first = self.emit('first', '1', [old], '--mod', addon)
+        second = self.emit('second', '2', [new], '--prior', first)
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertEqual(report['shape'], [])
+        self.assertIn('重复移交', report['composition']['Err'])
+        self.assertEqual(len(report['behavior']), 1)
+
+    def test_demo(self):
+        standard = sorted((ROOT / 'std').glob('*.fx'))
+        prior = sorted((ROOT / 'demo/src/game').glob('*.fx'))
+        later = []
+        for source in prior:
+            text = source.read_text().replace('.economy.nutrients', '.economy.reserves')
+            if source.stem == 'model':
+                text = text.replace('Flee, Home }', 'Flee, Home, Rest else Mood.Idle }')
+                text = text.replace('nutrients: i32', 'reserves was nutrients: i32')
+            if source.stem == 'weather':
+                text = text.replace('amount: i32)', 'amount: i32, offset: i32 = 0)')
+                text = text.replace('amount - shelter_at', 'amount + offset - shelter_at')
+            if source.stem == 'rays':
+                text = text.replace('Mood.Idle => wander(&ray)', 'Mood.Idle => wander(&ray)\n        Mood.Rest => wander(&ray)')
+            if source.stem == 'commands':
+                start = text.index('fn write_save(')
+                stop = text.index('fn request_save(', start)
+                text = text[:start] + text[stop:]
+                text = text.replace('        write_save(move ticket, slot)', '        shell.write_save(move ticket, slot, world.snapshot())')
+            later.append(self.source(source.name, text))
+        old_art = self.emit('demo-old', '1', standard + prior)
+        new_art = self.emit('demo-new', '2', standard + later, '--prior', old_art)
+        modules = []
+        for mod in sorted((ROOT / 'demo/src/mods').glob('*.fx')):
+            folder = self.emit('demo-' + mod.stem, '1', standard + prior, '--mod', mod)
+            modules.append(folder / (mod.stem + '.json'))
+        reports = json.loads(self.command(self.compiler, 'compat', old_art, new_art, *modules).stdout)
+        self.assertEqual(len(reports), 8)
+        print(json.dumps(reports, ensure_ascii=False, indent=2))
+        failures = {report['module'] for report in reports if report['composition'] != {'Ok': None}}
+        self.assertEqual(failures, {'overreach'})
+        symbiosis = next(report for report in reports if report['module'] == 'symbiosis')
+        self.assertEqual(symbiosis['shape'], [])
+        module_path = next(path for path in modules if path.stem == 'symbiosis')
+        patch = next(patch for patch in json.loads(module_path.read_text())['patches'] if patch['id']['name'] == 'tending')
+        target = patch['target']
+        revision = json.loads((new_art / 'tidegarden.rays.json').read_text())['revisions'][-1]
+        self.assertEqual(next(move['to'] for move in revision['anchors'] if move['from'] == target), [target])
+        self.assertTrue(any(report['module'] == 'ebbtide' and report['behavior'] for report in reports))
+        self.assertTrue(any(report['module'] == 'buggy' and report['behavior'] for report in reports))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('compiler', type=Path)
+    parser.add_argument('pipeline', type=Path)
+    args, rest = parser.parse_known_args()
+    Lineage.compiler = args.compiler.resolve()
+    Lineage.pipeline = args.pipeline.resolve()
+    unittest.main(argv=[__file__, *rest])

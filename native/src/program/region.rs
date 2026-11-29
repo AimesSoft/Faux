@@ -1,5 +1,8 @@
 use crate::ir::{Fun, Module, Sig, Ty, Val, int};
 use crate::number::guard;
+use faux_runtime::{FieldSpan, Place, RegionEntry, Root};
+use faux_vm::{MixedNativeContext, MixedSession};
+use std::ptr;
 
 const PTR: Ty = Ty::Ptr;
 const WORD: Ty = Ty::I(64);
@@ -14,6 +17,73 @@ pub struct FieldAccess {
     pub component: u32,
     pub kind: u32,
     pub value: u64,
+}
+
+pub struct LinkedFields {
+    component: u32,
+    spans: Vec<FieldSpan>,
+}
+
+impl LinkedFields {
+    pub fn link(
+        session: &MixedSession<'_>,
+        component: &str,
+        fields: &[&str],
+    ) -> faux_runtime::Result<Self> {
+        let ids = session.runtime_ids();
+        let component = ids
+            .components
+            .resolve(component)
+            .ok_or(faux_runtime::Fault::InvalidLocation)?;
+        let spans = fields
+            .iter()
+            .map(|field| {
+                let id = ids
+                    .fields
+                    .resolve(field)
+                    .ok_or(faux_runtime::Fault::InvalidLocation)?;
+                let span = session.link_field_span(component, &[id])?;
+                if span.width() != 1 {
+                    return Err(faux_runtime::Fault::InvalidLocation);
+                }
+                Ok(span)
+            })
+            .collect::<faux_runtime::Result<_>>()?;
+        Ok(Self { component, spans })
+    }
+
+    pub fn access(
+        &self,
+        ctx: &mut MixedNativeContext<'_, '_>,
+        root: &Place,
+        binding: usize,
+        entry: RegionEntry,
+        value: &mut u64,
+    ) -> faux_runtime::Result<u32> {
+        let Root::Component(born, component, install) = root.root else {
+            return Err(faux_runtime::Fault::InvalidLocation);
+        };
+        if component != self.component || !root.path.is_empty() {
+            return Err(faux_runtime::Fault::InvalidLocation);
+        }
+        let slot = ctx.world().entity_slot(born).map_err(|fault| match fault {
+            faux_exec::model::Fault::InvalidLocation => faux_runtime::Fault::InvalidLocation,
+            _ => unreachable!("实体槽解析返回非位置故障"),
+        })?;
+        let page = u64::from(slot.slot) / 64;
+        let fields: Vec<_> = self.spans.iter().map(|span| (span, page)).collect();
+        let mut data = FieldAccess {
+            binding,
+            born,
+            install,
+            component,
+            kind: 2,
+            value: *value,
+        };
+        let status = ctx.with_region(&fields, entry, ptr::from_mut(&mut data).cast())?;
+        *value = data.value;
+        Ok(status)
+    }
 }
 
 fn word(value: i128) -> Val {
@@ -51,7 +121,10 @@ pub fn field_image() -> String {
         invalid(&mut fun, "uge", &birth_index, &births);
         let fields = read(&mut fun, &context, 8, PTR);
         let field_offset = fun.bin("shl", &binding, &word(5));
-        let field = fun.byte_offset(&fields, &field_offset, WORD).address().clone();
+        let field = fun
+            .byte_offset(&fields, &field_offset, WORD)
+            .address()
+            .clone();
         let field_component = read(&mut fun, &field, 16, U32);
         let root_component = read(&mut fun, &data, 24, U32);
         invalid(&mut fun, "ne", &field_component, &root_component);
@@ -68,7 +141,10 @@ pub fn field_image() -> String {
         let pages = read(&mut fun, &context, 0, PTR);
         let page_index = read(&mut fun, &field, 0, WORD);
         let page_offset = fun.bin("shl", &page_index, &word(5));
-        let page = fun.byte_offset(&pages, &page_offset, WORD).address().clone();
+        let page = fun
+            .byte_offset(&pages, &page_offset, WORD)
+            .address()
+            .clone();
         let stamps = read(&mut fun, &page, 0, PTR);
         let stamp_cell = fun.offset(&stamps, &row);
         let stamp = fun.read(&stamp_cell);

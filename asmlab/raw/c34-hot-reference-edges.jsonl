@@ -1,0 +1,5 @@
+{"budget":0,"end_budget":0,"end_fuel":0,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":0}
+{"budget":0,"end_budget":0,"end_fuel":1,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":1}
+{"budget":1,"end_budget":0,"end_fuel":0,"fault":{"frame":0,"kind":"FuelExhausted","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":0}
+{"budget":1,"end_budget":0,"end_fuel":0,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e68\",[]]","ordinal":1}},"fuel":1}
+{"budget":2,"end_budget":0,"end_fuel":0,"fault":{"frame":0,"kind":"FuelExhausted","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e68\",[]]","ordinal":1}},"fuel":1}

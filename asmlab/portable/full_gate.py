@@ -14,16 +14,21 @@ def main():
     passed = True
     for case in 'math calls fields array patch0 patch1 patch3'.split():
         times = {}
-        for mode in ('full', 'old_proved', 'old_tuned'):
+        mad = {}
+        required = ('full', 'old_proved', 'old_tuned')
+        optional = tuple(mode for mode in ('vm', 'lua') if any(row['mode'] == mode for row in rows))
+        for mode in required + optional:
             samples = [row for row in rows if row['case'] == case and row['mode'] == mode]
             if len(samples) != len(trials) or {row['trial'] for row in samples} != trials:
                 parser.error(f'{case}/{mode} 缺少完整九轮样本')
             if any(row['count'] != 20400 or row['seed'] != 3407 for row in samples):
                 parser.error(f'{case}/{mode} 样本配置不一致')
-            times[mode] = median(row['ns'] / row['count'] / 1000 for row in samples)
+            values = [row['ns'] / row['count'] / 1000 for row in samples]
+            times[mode] = median(values)
+            mad[mode] = median(abs(value - times[mode]) for value in values)
         ratio = times['full'] / min(times['old_proved'], times['old_tuned'])
         passed &= ratio <= 1.10
-        print(json.dumps(dict(case=case, medians_us=times, ratio=ratio, passed=ratio <= 1.10)))
+        print(json.dumps(dict(case=case, medians_us=times, mad_us=mad, ratio=ratio, passed=ratio <= 1.10)))
     return 0 if passed else 1
 
 

@@ -49,24 +49,28 @@ impl Slots {
         entity.generation != 0
             && self.owners.get((entity.slot as usize).wrapping_sub(1)) == Some(&entity.generation)
     }
-    pub(super) fn install(&mut self, born: u64, id: Id, active: bool) {
-        let slot = self.rows[born as usize - 1];
+    pub(super) fn install_at(&mut self, row: u64, id: Id, active: bool) {
+        let slot = row as u32;
         self.components[slot as usize - 1].push(id);
         if active { self.undo.push(Change::Installed(slot)); }
     }
-    pub(super) fn detach(&mut self, born: u64, id: Id, active: bool) {
-        let slot = self.rows[born as usize - 1];
+    pub(super) fn detach_at(&mut self, row: u64, id: Id, active: bool) {
+        let slot = row as u32;
         let components = &mut self.components[slot as usize - 1];
         let index = components.iter().rposition(|&component| component == id).unwrap();
         components.remove(index);
         if active { self.undo.push(Change::Detached(slot, index, id)); }
     }
-    pub(super) fn last_component(&self, born: u64) -> Option<Id> {
-        let slot = self.rows[born as usize - 1];
-        self.components[slot as usize - 1].last().copied()
+    pub(super) fn pop_component(&mut self, row: u64, active: bool) -> Option<Id> {
+        let slot = row as u32;
+        let components = &mut self.components[slot as usize - 1];
+        let id = components.pop()?;
+        if active { self.undo.push(Change::Detached(slot, components.len(), id)); }
+        Some(id)
     }
-    pub(super) fn destroy(&mut self, born: u64, active: bool) {
-        let slot = std::mem::take(&mut self.rows[born as usize - 1]);
+    pub(super) fn destroy_at(&mut self, born: u64, row: u64, active: bool) {
+        let slot = row as u32;
+        self.rows[born as usize - 1] = 0;
         self.owners[slot as usize - 1] = 0;
         self.free.push(slot);
         if active { self.undo.push(Change::Died(EntitySlot { slot, generation: born })); }

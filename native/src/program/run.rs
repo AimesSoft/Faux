@@ -1,7 +1,7 @@
 use super::*;
 mod interpreted;
+mod mixed;
 mod value_vm;
-pub use value_vm::ValueVmCode;
 use faux_exec::{
     abi::{Names, QueryAccess},
     model::Fault,
@@ -16,6 +16,8 @@ use std::{
     path::Path,
     ptr,
 };
+pub use value_vm::ValueVmCode;
+pub use mixed::MixedTable;
 
 #[repr(C)]
 struct Bytes {
@@ -434,26 +436,25 @@ impl Entries for LinkedEntries {
     }
 }
 
-struct Codec<'a> {
+struct Codec<'a, I = rt::RuntimeIds> {
     layouts: &'a Names<Layout>,
-    locals: rt::DenseIds,
-    ids: rt::RuntimeIds,
+    ids: I,
 }
-impl Codec<'_> {
+impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
     fn component(&self, name: &str) -> u32 {
-        self.ids.components.resolve(name).unwrap()
+        self.ids.borrow().components.resolve(name).unwrap()
     }
     fn resource(&self, name: &str) -> u32 {
-        self.ids.resources.resolve(name).unwrap()
+        self.ids.borrow().resources.resolve(name).unwrap()
     }
     fn field(&self, name: &str) -> u32 {
-        self.ids.fields.resolve(name).unwrap()
+        self.ids.borrow().fields.resolve(name).unwrap()
     }
     fn variant(&self, name: &str) -> u32 {
-        self.ids.variants.resolve(name).unwrap()
+        self.ids.borrow().variants.resolve(name).unwrap()
     }
     fn entry(&self, name: &str) -> u32 {
-        self.ids.entries.resolve(name).unwrap()
+        self.ids.borrow().entries.resolve(name).unwrap()
     }
     fn shape(&self, id: &str) -> rt::Layout {
         match &self.layouts[id] {
@@ -491,7 +492,10 @@ impl Codec<'_> {
             ),
             Layout::Sum(cases) => {
                 let (tag, item) = value.as_object().unwrap().iter().next().unwrap();
-                rt::Value::Case(self.variant(tag), Box::new(self.to_value(&cases[tag], item)))
+                rt::Value::Case(
+                    self.variant(tag),
+                    Box::new(self.to_value(&cases[tag], item)),
+                )
             }
             Layout::Array(ty) | Layout::FixedArray(ty, _) => rt::Value::Array(
                 value
@@ -516,13 +520,13 @@ impl Codec<'_> {
                     .as_object()
                     .unwrap()
                     .iter()
-                    .map(|(key, item)| (rt::Key::registry(self.entry(key)), self.to_value(ty, item)))
+                    .map(|(key, item)| {
+                        (rt::Key::registry(self.entry(key)), self.to_value(ty, item))
+                    })
                     .collect(),
             ),
             Layout::RegistryId(_) => rt::Value::Word(self.entry(value.as_str().unwrap()).into()),
-            Layout::Text | Layout::SaveTicket => {
-                rt::Value::Text(value.as_str().unwrap().into())
-            }
+            Layout::Text | Layout::SaveTicket => rt::Value::Text(value.as_str().unwrap().into()),
             layout if scalar(layout) => rt::Value::Word(match layout {
                 Layout::Bool => value.as_bool().unwrap().into(),
                 _ => {
@@ -548,7 +552,7 @@ impl Codec<'_> {
                     .collect(),
             ),
             (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
-                let key = self.ids.variants.identity(*tag).unwrap();
+                let key = self.ids.borrow().variants.identity(*tag).unwrap();
                 json!({key:self.decode(&cases[key],item)})
             }
             (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(values)) => {
@@ -570,14 +574,19 @@ impl Codec<'_> {
                     .iter()
                     .map(|(key, value)| {
                         (
-                            self.ids.entries.identity(key.registry_id().unwrap()).unwrap().to_owned(),
+                            self.ids
+                                .borrow()
+                                .entries
+                                .identity(key.registry_id().unwrap())
+                                .unwrap()
+                                .to_owned(),
                             self.decode(ty, value),
                         )
                     })
                     .collect(),
             ),
             (Layout::RegistryId(_), rt::Value::Word(word)) => {
-                json!(self.ids.entries.identity(*word as u32).unwrap())
+                json!(self.ids.borrow().entries.identity(*word as u32).unwrap())
             }
             (Layout::Text | Layout::SaveTicket, rt::Value::Text(text)) => {
                 json!(text)
@@ -672,19 +681,18 @@ struct OperandPlan {
 }
 
 impl OperandPlan {
-    fn build(region: &Region, op: &Op, codec: &Codec<'_>) -> Self {
+    fn build(region: &Region, op: &Op, codec: &Codec<'_>, locals: &rt::DenseIds) -> Self {
         let layout = |slot: &str| layout_id(slot_type(region, slot));
         let mut plan = Self::default();
         match op {
             Op::Local(_, src) | Op::ReadOnlyLocal(_, src) => {
-                plan.id = codec.locals.resolve(layout(src)).unwrap();
+                plan.id = locals.resolve(layout(src)).unwrap();
                 plan.word = scalar(&codec.layouts[layout(src)]);
             }
             Op::Resource(_, name) => plan.id = codec.resource(name),
             Op::Field(_, _, name) => plan.id = codec.field(name),
             Op::Case(_, _, name) => plan.id = codec.variant(name),
-            Op::EntityComponent(_, _, name, _)
-            | Op::ProbeComponentPlace(_, _, name, ..) => {
+            Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
                 plan.id = codec.component(name);
             }
             Op::Write(_, src) => plan.word = scalar(&codec.layouts[layout(src)]),
@@ -1082,10 +1090,12 @@ impl Context<'_> {
                     };
                     let result = projection.and_then(|step| {
                         self.world
-                            .command::<rt::Place>(json!({"Project":[place(left),step]}))
+                            .fast()
+                            .project(&self.places[left as usize], step)
+                            .map_err(world_fault)
                     });
                     let value = match result {
-                        Ok(place) => Some(self.world.command(json!({"Read":place}))?),
+                        Ok(place) => Some(self.world.fast().read(&place).map_err(world_fault)?),
                         Err(5) => None,
                         Err(error) => return Err(error),
                     };
@@ -1104,15 +1114,13 @@ impl Context<'_> {
                         )),
                     };
                     let observed = if let Some(projection) = projection {
-                        self.world.command(json!({"Project":[source,projection]}))
+                        self.world.fast().project(&source, projection)
                     } else {
-                        self.world
-                            .command::<rt::Value>(json!({"Read":source}))
-                            .map(|_| source)
+                        self.world.fast().read(&source).map(|_| source)
                     };
                     Some(
                         self.place(
-                            observed.map_err(|status| if status == 5 { 8 } else { status })?,
+                            observed.map_err(|fault| if fault == rt::Fault::InvalidLocation { 8 } else { world_fault(fault) })?,
                         ),
                     )
                 }
@@ -1182,7 +1190,7 @@ impl Context<'_> {
                     } else {
                         rt::Edit::Insert(self.index(ty(key), right)?, value)
                     };
-                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                     None
                 }
                 Op::Remove(_, key) | Op::Erase(_, key) => {
@@ -1191,7 +1199,7 @@ impl Context<'_> {
                     } else {
                         rt::Edit::Erase(self.index(ty(key), right)?)
                     };
-                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                     None
                 }
                 Op::Sort(_) | Op::Clear(_) => {
@@ -1200,7 +1208,7 @@ impl Context<'_> {
                     } else {
                         rt::Edit::Clear
                     };
-                    self.world.effect(json!({"Edit":[place(left),edit]}))?;
+                    self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                     None
                 }
                 Op::Equal(_, src, _, negate) => {
@@ -1317,45 +1325,32 @@ impl Context<'_> {
                         }
                         MapRemove => {
                             let edit = rt::Edit::Remove(self.key(ty(&args[1]), right));
-                            let value = self.world.command(json!({"Edit":[place(left),edit]}))?;
+                            let value = self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                             self.optional(ty(dst), value)
                         }
                         ArrayClear => {
-                            self.world
-                                .effect(json!({"Edit":[place(left),rt::Edit::Clear]}))?;
+                            self.world.fast_mut().edit(&self.places[left as usize], &rt::Edit::Clear).map_err(world_fault)?;
                             self.value(rt::Value::Record(BTreeMap::new()))
                         }
                         ArrayLength | ArrayFirst | ArrayContains | ArrayPush | ArrayPop => {
-                            let target = place(left);
-                            let rt::Value::Array(mut values) =
-                                self.world.command(json!({"Read":target}))?
-                            else {
-                                unreachable!("数组操作布局不符")
-                            };
+                            let target = &self.places[left as usize];
                             match kind {
-                                ArrayLength => {
-                                    i32::try_from(values.len()).map_err(|_| 1u32)? as u64
+                                ArrayLength => self.world.fast().collection_len(target).map_err(world_fault)? as u64,
+                                ArrayFirst => {
+                                    let item = self.world.fast().array_first(target).map_err(world_fault)?;
+                                    self.optional(ty(dst), item)
                                 }
-                                ArrayFirst => self.optional(ty(dst), values.into_iter().next()),
                                 ArrayContains => {
-                                    values.contains(&self.raw(ty(&args[1]), right)).into()
+                                    let item = self.raw(ty(&args[1]), right);
+                                    self.world.fast().array_contains(target, &item).map_err(world_fault)?.into()
                                 }
                                 ArrayPush => {
                                     let item = self.raw(ty(&args[1]), right);
-                                    let end = i32::try_from(values.len()).map_err(|_| 1u32)?;
-                                    self.world.effect(
-                                        json!({"Edit":[target,rt::Edit::Insert(end,item)]}),
-                                    )?;
+                                    self.world.fast_mut().array_push(target, item).map_err(world_fault)?;
                                     self.value(rt::Value::Record(BTreeMap::new()))
                                 }
                                 ArrayPop => {
-                                    let item = values.pop();
-                                    if item.is_some() {
-                                        let end = i32::try_from(values.len()).map_err(|_| 1u32)?;
-                                        self.world.effect(
-                                            json!({"Edit":[target,rt::Edit::Erase(end)]}),
-                                        )?;
-                                    }
+                                    let item = self.world.fast_mut().array_pop(target).map_err(world_fault)?;
                                     self.optional(ty(dst), item)
                                 }
                                 _ => unreachable!(),
@@ -1376,9 +1371,10 @@ impl Context<'_> {
                         .collect();
                     Some(self.value(rt::Value::Record(values)))
                 }
-                Op::PackSum(_, tag, src) => {
-                    Some(self.value(rt::Value::Case(self.codec.variant(tag), Box::new(self.raw(ty(src), left)))))
-                }
+                Op::PackSum(_, tag, src) => Some(self.value(rt::Value::Case(
+                    self.codec.variant(tag),
+                    Box::new(self.raw(ty(src), left)),
+                ))),
                 Op::IsCase(_, src, tag) => Some(
                     matches!(self.raw(ty(src),left),rt::Value::Case(value,_) if value==self.codec.variant(tag))
                         .into(),
@@ -1569,7 +1565,7 @@ impl Context<'_> {
                         return Err(8);
                     }
                     let step = rt::Step::Index(i32::try_from(*index).map_err(|_| 1u32)?);
-                    let item = self.world.command(json!({"Project":[target,step]}))?;
+                    let item = self.world.fast().project(target, step).map_err(world_fault)?;
                     self.arrays[left as usize].1 += 1;
                     Some(self.place(item))
                 }
@@ -1984,9 +1980,9 @@ impl<'a, E: Entries> Session<'a, E> {
         let config = &program.config;
         let codec = Codec {
             layouts: &config.layouts,
-            locals: config.layouts.keys().cloned().collect(),
             ids: runtime_ids(program),
         };
+        let local_ids: rt::DenseIds = config.layouts.keys().cloned().collect();
         let world = World::new();
         let declare = |kind: rt::Kind, ty: &str| -> Result<(), String> {
             if !supported(&config.layouts, ty, &mut BTreeSet::new()) {
@@ -2026,7 +2022,7 @@ impl<'a, E: Entries> Session<'a, E> {
             }
         }
         for ty in locals {
-            declare(rt::Kind::Local(codec.locals.resolve(ty).unwrap()), ty)?;
+            declare(rt::Kind::Local(local_ids.resolve(ty).unwrap()), ty)?;
         }
         let mut entities: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
         for (born, name, _) in &config.installed {
@@ -2050,7 +2046,7 @@ impl<'a, E: Entries> Session<'a, E> {
                     region
                         .steps
                         .iter()
-                        .map(|step| OperandPlan::build(region, &step.op, &codec))
+                        .map(|step| OperandPlan::build(region, &step.op, &codec, &local_ids))
                         .collect()
                 })
                 .collect(),
@@ -2126,7 +2122,10 @@ impl<'a, E: Entries> Session<'a, E> {
         self.frame
     }
     pub fn interpreter_calls(&self) -> Option<(&BTreeMap<String, u64>, &BTreeMap<String, u64>)> {
-        self.context.value_vm.as_ref().map(|vm| (&vm.calls, &self.context.exec_calls))
+        self.context
+            .value_vm
+            .as_ref()
+            .map(|vm| (&vm.calls, &self.context.exec_calls))
     }
     pub fn resource(&self, name: &str) -> Value {
         let context = &self.context;

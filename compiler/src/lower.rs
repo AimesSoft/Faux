@@ -7,7 +7,7 @@
 
 use crate::ast::*;
 use crate::check::{Access, Binding, Checked, Source as From};
-use crate::code::{Func, Instr, Num, Program as Code, RecordInfo, Slot, Source, System, Tag, Term, Value};
+use crate::code::{DefaultSite, Func, Instr, InstructionSite, Num, Program as Code, RecordInfo, Slot, Source, System, Tag, Term, Value};
 use crate::lexer::Pos;
 use crate::number::num;
 use crate::resolve::{Diagnostic, LocalId, Program, Resolution, SymId, SymKind, Target};
@@ -95,7 +95,8 @@ struct Body<'a> {
     code: Vec<Instr>,
     key: String,
     path: Vec<serde_json::Value>,
-    sites: Vec<(String, Vec<serde_json::Value>)>,
+    default_site: Option<DefaultSite>,
+    sites: Vec<InstructionSite>,
     origin: Vec<(usize, Pos)>,
     slots: u32,
     /// 标号指向的指令；跳转指令里先放标号，函数生成完再换成地址。
@@ -349,7 +350,9 @@ impl<'a> Lower<'a> {
     fn emit(&mut self, instr: Instr) {
         self.f.code.push(instr);
         self.f.origin.push((self.file, self.pos));
-        self.f.sites.push((self.f.key.clone(), self.f.path.clone()));
+        self.f.sites.push(InstructionSite {
+            key: self.f.key.clone(), path: self.f.path.clone(), default: self.f.default_site.clone(),
+        });
     }
 
     fn slot(&mut self) -> Slot {
@@ -1777,9 +1780,9 @@ impl<'a> Lower<'a> {
                 self.mark(fail);
             }
         }
-        // 都没对上：只可能是模组加的变体。换成它的回退再比一遍。
+        // 都没对上：换成回退值再比一遍。
         match subject_ty {
-            Ty::Enum(id) if self.sigs.variants[&id].iter().any(|v| v.added_by.is_some()) => {
+            Ty::Enum(id) if self.sigs.variants[&id].iter().any(|v| v.has_fallback) => {
                 let func = self.fallback(id);
                 let replaced = self.slot();
                 self.emit(Instr::Call { func, args: vec![value], types: vec![], dst: replaced });
@@ -1792,7 +1795,7 @@ impl<'a> Lower<'a> {
         dst
     }
 
-    /// 把模组加的变体换成回退值的函数。
+    /// 把带回退的变体换成回退值的函数。
     fn fallback(&mut self, owner: SymId) -> usize {
         if let Some(func) = self.fallbacks.get(&owner) {
             return *func;
@@ -1804,10 +1807,11 @@ impl<'a> Lower<'a> {
         let outer = self.begin(file, 1, Ty::Enum(owner));
         for (at, (_, ast)) in program.files.iter().enumerate() {
             for (index, decl) in ast.decls.iter().enumerate() {
-                let DeclKind::Extend { variants, .. } = &decl.kind else { continue };
-                if self.res.extends.get(&(at, index)) != Some(&owner) {
-                    continue;
-                }
+                let variants = match &decl.kind {
+                    DeclKind::Enum { variants, .. } if self.res.decl_syms.get(&(at, index)) == Some(&owner) => variants,
+                    DeclKind::Extend { variants, .. } if self.res.extends.get(&(at, index)) == Some(&owner) => variants,
+                    _ => continue,
+                };
                 self.file = at;
                 for variant in variants {
                     let Some(fallback) = &variant.fallback else { continue };
@@ -1945,9 +1949,17 @@ impl<'a> Lower<'a> {
             let DeclKind::Routine(routine) = &decl.kind else { unreachable!() };
             let param = &routine.params[index];
             let slot = slot.unwrap_or_else(|| {
+                let symbol = &self.res.symbols[plan.target.0];
+                let site = self.f.default_site.replace(DefaultSite {
+                    owner: crate::core::Id::named(symbol.module.clone(), symbol.name.clone()),
+                    types: types.iter().map(|(_, ty)| ty.clone()).collect(),
+                });
+                let path = std::mem::take(&mut self.f.path);
                 let previous = std::mem::replace(&mut self.default_types, types.clone());
                 let value = self.within(file, |l| l.coerced(param.default.as_ref().unwrap(), &plan.slots[index].ty));
                 self.default_types = previous;
+                self.f.path = path;
+                self.f.default_site = site;
                 value
             });
             let local = self.res.binders[&(file, param.binder.id)];

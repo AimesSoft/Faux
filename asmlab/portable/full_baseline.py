@@ -50,7 +50,9 @@ def main():
     parser.add_argument('--lua', type=Path)
     parser.add_argument('--lock', type=Path)
     parser.add_argument('--full', type=Path)
+    parser.add_argument('--library', type=Path)
     parser.add_argument('--old', type=Path)
+    parser.add_argument('--old-mode', choices=('proved', 'tuned'), action='append')
     args = parser.parse_args()
     windows = os.name == 'nt'
     if windows and args.lock is None:
@@ -59,9 +61,13 @@ def main():
     rng = random.Random(3407)
     count = 20400
     cases = 'math calls fields array patch0 patch1 patch3'.split()
-    modes = ('full' if args.full else 'proved', 'vm') + (('lua',) if args.lua else ())
+    if args.full and args.library:
+        parser.error('--full 和 --library 只能选一个')
+    modes = ('full' if args.full or args.library else 'proved', 'vm') + (('lua',) if args.lua else ())
     if args.old:
-        modes += ('old_proved', 'old_tuned')
+        modes += tuple('old_' + mode for mode in dict.fromkeys(args.old_mode or ('proved', 'tuned')))
+    elif args.old_mode:
+        parser.error('--old-mode 需要 --old')
     if windows:
         windows_load()
     samples = []
@@ -75,12 +81,15 @@ def main():
                 if mode == 'lua':
                     cmd = ['luajit', '-joff', args.lua, case, str(count)]
                 elif mode == 'full':
-                    cmd = [args.full.resolve(), args.inputs / f'{case}.canon', args.inputs / f'{case}.c34.json', str(count)]
+                    if args.library:
+                        cmd = [args.library.resolve(), args.inputs / f'{case}.canon', str(count)]
+                    else:
+                        cmd = [args.full.resolve(), args.inputs / f'{case}.canon', args.inputs / f'{case}.c34.json', str(count)]
                 elif mode.startswith('old_'):
                     cmd = [args.old.resolve(), args.inputs / f'{case}.exec', str(count)]
                 else:
                     cmd = [args.binary.resolve(), args.inputs / f'{case}.exec', str(count)]
-                result = subprocess.check_output(cmd, env=dict(os.environ, ASM_MODE=mode.removeprefix('old_')), text=True, stderr=subprocess.PIPE)
+                result = subprocess.check_output(cmd, env=dict(os.environ, ASM_MODE=mode.removeprefix('old_')), encoding='utf-8', stderr=subprocess.PIPE)
                 if mode == 'lua':
                     ns, total = map(int, result.split())
                 else:

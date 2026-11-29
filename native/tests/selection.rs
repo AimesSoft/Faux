@@ -86,6 +86,12 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
     );
     loaded.changes.push(Change {
         key: fact.clone(),
+        before: "0".into(),
+        after: "1".into(),
+        patch: "host::$initial".into(),
+    });
+    loaded.changes.push(Change {
+        key: fact.clone(),
         before: "1".into(),
         after: "2".into(),
         patch: "mod::faster".into(),
@@ -122,6 +128,9 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
                 .any(|change| change.patch == "mod::faster")
     }));
     assert!(summarize(&rejected).contains("mod::faster"));
+    assert!(rejected.iter().all(|item| {
+        item.changes.iter().all(|change| change.patch != "host::$initial")
+    }));
 }
 
 #[test]

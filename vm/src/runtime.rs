@@ -224,6 +224,7 @@ pub(crate) enum Rows {
 }
 type EntityIds = Rc<BTreeMap<u64, u64>>;
 type WorldCheckpoint = (u64, u64, EntityIds);
+#[derive(Default)]
 struct Candidates {
     rows: Vec<(u64, u64, usize)>,
     roots: Vec<rt::Root>,
@@ -266,8 +267,8 @@ pub struct World {
     entities: EntityIds,
     topology: u64,
     queries: BTreeMap<Rc<rt::Query>, usize>,
-    candidates: Vec<Option<Rc<Candidates>>>,
-    cached_queries: Vec<usize>,
+    candidates: Vec<(Option<u64>, Rc<Candidates>)>,
+    query_entities: Vec<(u64, u64)>,
     inserted: Vec<u64>,
     pub(crate) copied: u64,
     pub(crate) witnesses: u64,
@@ -308,6 +309,15 @@ impl World {
     pub(crate) fn put_word(&mut self, place: &rt::Place, key: i32, value: u64) -> Outcome<()> {
         self.copied += 8;
         self.edit(place, rt::Edit::Put(key.into(), rt::Value::Word(value)))
+    }
+    pub(crate) fn with_word_map_mut<T>(
+        &mut self, place: &rt::Place, plan: &rt::WordMapPlan,
+        run: impl FnOnce(rt::WordMap<'_>, &mut u64) -> T,
+    ) -> Outcome<T> {
+        debug_assert!(place.path.is_empty());
+        self.check(place);
+        self.data.with_word_map_plan_mut(place.root, plan, |window| run(window, &mut self.copied))
+            .map_err(fault)
     }
     pub(crate) fn new(code: &Code) -> Self {
         let cfg = &code.cfg;
@@ -401,7 +411,7 @@ impl World {
             topology: 0,
             queries: BTreeMap::new(),
             candidates: vec![],
-            cached_queries: vec![],
+            query_entities: vec![],
             data,
             decoders,
             symbols,
@@ -625,25 +635,33 @@ impl World {
         let query = Rc::new(query);
         let index = self.candidates.len();
         self.queries.insert(query.clone(), index);
-        self.candidates.push(None);
+        self.candidates.push((None, Rc::new(Candidates::default())));
         LinkedQuery { index, query }
     }
     pub(crate) fn linked_entities(&mut self, linked: &LinkedQuery) -> Entities {
         let query = &linked.query;
-        let candidates = self.candidates[linked.index].get_or_insert_with(|| {
-            self.cached_queries.push(linked.index);
+        let (revision, candidates) = &mut self.candidates[linked.index];
+        if *revision != Some(self.topology) {
+            if Rc::get_mut(candidates).is_none() {
+                *candidates = Rc::new(Candidates::default());
+            }
+            let output = Rc::get_mut(candidates).unwrap();
+            output.rows.clear();
+            output.roots.clear();
+            output.width = query.required.len();
+            self.query_entities.clear();
+            self.query_entities.extend(self.entities.iter().map(|(&entity, &id)| (id, entity)));
+            self.query_entities.sort_unstable_by_key(|&(id, _)| id);
             let mut cursor = self.data.open(query);
-            let by_runtime: BTreeMap<_, _> = self.entities.iter().map(|(born, id)| (*id, *born)).collect();
-            let (mut rows, mut roots) = (vec![], vec![]);
             while let Some(id) = self.data.next_born(&mut cursor) {
-                if let Some(&entity) = by_runtime.get(&id) {
-                    rows.push((entity, id, roots.len()));
-                    roots.extend(query.required.iter().map(|key| self.data.component(id, *key).unwrap()));
+                if let Ok(index) = self.query_entities.binary_search_by_key(&id, |&(runtime, _)| runtime) {
+                    output.rows.push((self.query_entities[index].1, id, output.roots.len()));
+                    output.roots.extend(query.required.iter().map(|key| self.data.component(id, *key).unwrap()));
                 }
             }
-            rows.sort_unstable_by_key(|(entity, _, _)| *entity);
-            Rc::new(Candidates { rows, roots, width: query.required.len() })
-        });
+            output.rows.sort_unstable_by_key(|(entity, _, _)| *entity);
+            *revision = Some(self.topology);
+        }
         Entities {
             candidates: candidates.clone(),
             query: query.clone(),
@@ -654,9 +672,6 @@ impl World {
     }
     fn invalidate_entities(&mut self) {
         self.topology = self.topology.checked_add(1).expect("查询拓扑版本耗尽");
-        for index in self.cached_queries.drain(..) {
-            self.candidates[index] = None;
-        }
     }
     pub(crate) fn entity_snapshot(&self, cfg: &Config) -> BTreeMap<u64, Names<Value>> {
         self.entities
@@ -716,8 +731,19 @@ impl World {
         Ok(())
     }
     pub(crate) fn install_runtime(&mut self, born: u64, key: u32, value: &rt::Value) -> Outcome<()> {
+        let id = self.install_entity(born);
+        self.data.install(id, key, value).map(|_| ()).map_err(fault)
+    }
+    pub(crate) fn link_install(&self, key: u32) -> Option<rt::InstallPlan> {
+        self.data.link_install(key).ok()
+    }
+    pub(crate) fn install_words(&mut self, born: u64, plan: &rt::InstallPlan, words: &[u64]) -> Outcome<()> {
+        let id = self.install_entity(born);
+        self.data.install_words(id, plan, words).map(|_| ()).map_err(fault)
+    }
+    fn install_entity(&mut self, born: u64) -> u64 {
         self.invalidate_entities();
-        let id = if let Some(id) = self.fixed.get(&born) {
+        if let Some(id) = self.fixed.get(&born) {
             *id
         } else {
             let id = self.data.spawn();
@@ -726,8 +752,7 @@ impl World {
                 self.inserted.push(id)
             }
             id
-        };
-        self.data.install(id, key, value).map(|_| ()).map_err(fault)
+        }
     }
     pub fn detach(&mut self, born: u64, key: &str) -> Outcome<()> {
         self.invalidate_entities();
@@ -736,19 +761,21 @@ impl World {
             .map_err(fault)
     }
     pub fn destroy_row(&mut self, place: &rt::Place) -> Outcome<()> {
-        let rt::Root::Component(born, id, _) = place.root else {
+        let rt::Root::Component(born, _, _) = place.root else {
             return Err(Fault::InvalidLocation);
         };
-        if !place.path.is_empty() || !self.installed(place.root) {
+        if !place.path.is_empty() {
             return Err(Fault::InvalidLocation);
         }
-        self.invalidate_entities();
+        self.witnesses += 1;
         if self.names.contains_key(&born) {
-            self.data.detach(born, id)
+            self.data.detach_root(place.root)
         } else {
-            self.data.destroy(born)
+            self.data.destroy_root(place.root)
         }
-        .map_err(fault)
+        .map_err(fault)?;
+        self.invalidate_entities();
+        Ok(())
     }
     fn installed(&mut self, root: rt::Root) -> bool {
         let rt::Root::Component(born, id, _) = root else {
@@ -757,12 +784,9 @@ impl World {
         self.witnesses += 1;
         self.data.component(born, id) == Ok(root)
     }
-    pub(crate) fn open(&mut self, key: &str) -> Rows {
-        let id = self.component_id(key);
-        let mut cursor = self.data.open(&rt::Query {
-            required: vec![id],
-            ..Default::default()
-        });
+    pub(crate) fn open(&mut self, linked: &LinkedQuery) -> Rows {
+        let id = linked.query.required[0];
+        let mut cursor = self.data.open(&linked.query);
         if self.ordered {
             let mut entries = vec![];
             while let Some(born) = self.data.next_born(&mut cursor) {
@@ -921,9 +945,7 @@ impl World {
     }
     pub(crate) fn read_word(&mut self, place: &rt::Place) -> Outcome<u64> {
         self.check(place);
-        let rt::Value::Word(word) = self.data.read(place).map_err(fault)? else {
-            unreachable!()
-        };
+        let word = self.data.load_place_word(place).map_err(fault)?;
         self.copied += 8;
         Ok(word)
     }
@@ -938,6 +960,11 @@ impl World {
     pub(crate) fn write_word(&mut self, place: &rt::Place, word: u64) -> Outcome<()> {
         self.copied += 8;
         self.edit(place, rt::Edit::Write(rt::Value::Word(word)))
+    }
+    pub(crate) fn store_resource_word(&mut self, plan: &rt::ResourceWordPlan, witnesses: u64, word: u64) -> Outcome<()> {
+        self.copied += 8;
+        self.witnesses += witnesses;
+        self.data.store_resource_word(plan, word).map_err(fault)
     }
     pub(crate) fn store_signed_pair(&mut self, place: &rt::Place, words: [i64; 2]) -> Outcome<bool> {
         if !self.data.store_signed_pair(place, words).map_err(fault)? { return Ok(false) }

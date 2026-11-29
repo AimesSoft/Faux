@@ -6,7 +6,10 @@ pub struct Simulation<'a> {
     driver: Driver<'a>,
     frame: u64,
     sleeping: Vec<Saved>,
+    next_sleeping: Vec<Saved>,
     timers: Vec<(u64, Launch)>,
+    scheduled: Vec<(u64, Launch)>,
+    roots: VecDeque<Launch>,
     root_events: Option<Vec<Event>>,
     pub output: Vec<String>,
     pub log: Vec<String>,
@@ -21,7 +24,10 @@ impl Code {
             driver,
             frame: 0,
             sleeping: vec![],
+            next_sleeping: vec![],
             timers: vec![],
+            scheduled: vec![],
+            roots: VecDeque::new(),
             root_events: None,
             output: vec![],
             log: vec![],
@@ -31,6 +37,8 @@ impl Code {
 }
 
 impl Simulation<'_> {
+    /// 返回整函数生成式核心的累计进入次数（不含镜像内的调用）。
+    pub fn whole_entries(&self) -> u64 { self.driver.whole_entries }
     /// 返回生成式核心的累计进入次数和所执行的操作数。
     pub fn portable_stats(&self) -> (u64, u64) {
         (self.driver.portable_entries, self.driver.portable_steps)
@@ -67,7 +75,7 @@ impl Simulation<'_> {
         self.driver.world.rollback();
         self.driver.serial = serial;
         self.driver.event_pending = false;
-        self.driver.launches.clear();
+        self.driver.recycle_launches();
         self.driver.started.clear();
         self.driver.effects.clear();
     }
@@ -92,8 +100,12 @@ impl Simulation<'_> {
 
     fn segment<const FAST: bool>(&mut self, mut stack: Stack) -> Result<Option<Saved>, Failure> {
         let status = self.driver.execute::<false, FAST>(&mut stack)?;
-        Ok((status == Status::Suspended)
-            .then(|| self.driver.code.suspend(stack, &self.driver.schema)))
+        if matches!(status, SegmentExit::Suspended) {
+            Ok(Some(self.driver.code.suspend(stack, &self.driver.schema)))
+        } else {
+            if FAST && stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
+            Ok(None)
+        }
     }
 
     pub fn root<const FAST: bool>(
@@ -188,44 +200,55 @@ impl Simulation<'_> {
         inputs: Vec<Event>,
         meter: FrameMeter,
     ) -> Result<Result<u64, Failure>, String> {
-        let entries = systems
-            .iter()
-            .map(|entry| self.entry(entry))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut roots = std::mem::take(&mut self.roots);
+        for entry in systems {
+            match self.entry(entry) {
+                Ok(launch) => roots.push_back(launch),
+                Err(error) => {
+                    roots.clear();
+                    self.roots = roots;
+                    return Err(error);
+                }
+            }
+        }
         let layouts = &self.driver.code.cfg.layouts;
         if !inputs
             .iter()
             .all(|input| crate::verify::fits(&input.value, &input.layout, layouts))
         {
+            roots.clear();
+            self.roots = roots;
             return Err("外壳输入不合布局".into());
         }
         let serial = self.driver.serial;
         self.begin(&meter);
         self.driver.world.expire_events();
         self.driver.inputs = inputs;
-        let mut roots: VecDeque<_> = self
-            .timers
-            .iter()
-            .filter(|(due, _)| *due <= self.frame)
-            .map(|(_, launch)| launch.clone())
-            .chain(entries)
-            .collect();
-        let mut queue: VecDeque<_> = self
-            .sleeping
-            .iter()
-            .cloned()
-            .map(|saved| self.driver.code.resume(saved, &self.driver.schema).unwrap())
-            .collect();
-        let mut sleeping = vec![];
-        let mut scheduled = vec![];
-        while let Some(stack) = roots
+        let mut queue = std::mem::take(&mut self.driver.ready);
+        queue.extend(self.sleeping.iter().cloned().map(|saved| {
+            self.driver.code.resume(saved, &self.driver.schema).unwrap()
+        }));
+        let mut timers = std::mem::take(&mut self.timers);
+        let frame = self.frame;
+        let mut due = timers.iter().filter(|(due, _)| *due <= frame);
+        while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch))
+            .or_else(|| roots
             .pop_front()
-            .map(|launch| self.driver.launch(launch))
+            .map(|launch| self.driver.launch(launch)))
             .or_else(|| queue.pop_front())
         {
             match self.segment::<FAST>(stack) {
-                Ok(task) => sleeping.extend(task),
+                Ok(task) => self.next_sleeping.extend(task),
                 Err(failure) => {
+                    queue.clear();
+                    self.driver.ready = queue;
+                    self.next_sleeping.clear();
+                    for (_, launch) in self.scheduled.drain(..) {
+                        Driver::recycle_launch_window(&mut self.driver.launch_windows, launch.args);
+                    }
+                    roots.clear();
+                    self.roots = roots;
+                    self.timers = timers;
                     self.driver.inputs.clear();
                     self.rollback(serial);
                     return Ok(Err(failure));
@@ -238,7 +261,7 @@ impl Simulation<'_> {
             let mut launches = std::mem::take(&mut self.driver.launches);
             for (due, launch) in launches.drain(..) {
                 if let Some(due) = due {
-                    scheduled.push((due, launch));
+                    self.scheduled.push((due, launch));
                 } else {
                     queue.push_back(self.driver.launch(launch));
                 }
@@ -249,9 +272,17 @@ impl Simulation<'_> {
         self.driver.inputs.clear();
         self.driver.world.commit();
         self.root_events = None;
-        self.timers.retain(|(due, _)| *due > self.frame);
-        self.timers.extend(scheduled);
-        self.sleeping = sleeping;
+        timers.retain_mut(|(due, launch)| {
+            if *due > self.frame { return true; }
+            Driver::recycle_launch_window(&mut self.driver.launch_windows, std::mem::take(&mut launch.args));
+            false
+        });
+        timers.append(&mut self.scheduled);
+        self.timers = timers;
+        self.roots = roots;
+        self.driver.ready = queue;
+        std::mem::swap(&mut self.sleeping, &mut self.next_sleeping);
+        self.next_sleeping.clear();
         self.overlay.clear();
         self.commit_effects(false);
         self.frame += 1;

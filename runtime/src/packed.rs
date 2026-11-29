@@ -17,6 +17,16 @@ struct Grid {
     heaps: BTreeMap<usize, Rc<Heap>>,
     epochs: BTreeMap<usize, Serial>,
 }
+enum GridHop {
+    Large(usize),
+    Array(usize, usize),
+    Map(usize, usize),
+}
+#[derive(Default)]
+pub(crate) struct GridPath {
+    hops: SmallVec<[GridHop; 4]>,
+    at: usize,
+}
 #[derive(Clone)]
 struct Entry {
     serial: Serial,
@@ -53,8 +63,11 @@ impl IndexKey {
     }
 }
 impl Table {
+    fn slot(&self, key: &Key) -> Option<usize> {
+        self.index.get(&IndexKey::of(key)).copied()
+    }
     fn get(&self, key: &Key) -> Option<&Entry> {
-        self.slots[*self.index.get(&IndexKey::of(key))?].as_ref()
+        self.slots[self.slot(key)?].as_ref()
     }
     fn get_mut(&mut self, key: &Key) -> Option<&mut Entry> {
         self.slots[*self.index.get(&IndexKey::of(key))?].as_mut()
@@ -75,6 +88,63 @@ impl Table {
         self.slots[slot].take()
     }
 }
+/// 一个已检查路径、已做页屏障的标量映射短借用。仅当前回调有效，
+/// 不得跨宿主调用、让出、其他世界操作或帧边界。
+pub struct WordMap<'a> {
+    table: &'a mut Table,
+    item: &'a Rc<AbiShape>,
+    clock: &'a mut Serial,
+}
+impl WordMap<'_> {
+    /// 插入或覆盖一个键；插入分配新的元素见证，覆盖保留现有见证。
+    /// 键、字的编码须符合装载时验证的布局；调用方仍按原顺序逐操作计量。
+    pub fn put(&mut self, key: Key, word: u64) {
+        use std::collections::hash_map::Entry as IndexEntry;
+        match self.table.index.entry(IndexKey::of(&key)) {
+            IndexEntry::Occupied(entry) => {
+                self.table.slots[*entry.get()].as_mut().unwrap().item.grid.words[0] = word;
+            }
+            IndexEntry::Vacant(entry) => {
+                let value = Entry {
+                    serial: fresh(self.clock),
+                    item: Packed {
+                        shape: self.item.clone(),
+                        grid: Grid { words: smallvec![word], ..Grid::default() },
+                    },
+                };
+                let slot = if let Some(slot) = self.table.free.pop() {
+                    self.table.slots[slot] = Some(value);
+                    slot
+                } else {
+                    self.table.slots.push(Some(value));
+                    self.table.slots.len() - 1
+                };
+                entry.insert(slot);
+            }
+        }
+    }
+    /// 批量写入已求值的键和值，按输入顺序逐键插入或覆盖。空表先按批长预留容量；
+    /// 重复键仍只在首次插入时发号。无额外的计量或故障检查。
+    pub fn put_all(&mut self, entries: &[(Key, u64)]) {
+        if self.table.slots.is_empty() {
+            self.table.index.reserve(entries.len());
+            self.table.slots.reserve(entries.len());
+        }
+        for (key, word) in entries { self.put(key.clone(), *word); }
+    }
+
+    /// 在当前已校验的映射窗口内，按键借出一个既有字槽。缺键是位置故障，
+    /// 不插入也不发号；覆盖保留成员见证。这里只按当前键查找，不校验旧的元素位置；
+    /// 已持有元素位置时应改用 [`Fast::with_word_map_entry_mut`]。
+    pub fn with_entry_mut<T>(&mut self, key: &Key, run: impl FnOnce(&mut u64) -> T) -> Result<T> {
+        let entry = self.table.get_mut(key).ok_or(InvalidLocation)?;
+        Ok(run(&mut entry.item.grid.words[0]))
+    }
+    /// 删除一个键并返回原字；重插不会恢复旧元素见证。
+    pub fn remove(&mut self, key: &Key) -> Option<u64> {
+        self.table.remove(key).map(|entry| entry.item.grid.words[0])
+    }
+}
 #[derive(Clone)]
 enum Heap {
     Records(Records),
@@ -91,6 +161,27 @@ enum Change<'a> {
     SignedPair([i64; 2]),
 }
 impl Grid {
+    fn follow_mut(&mut self, path: &GridPath) -> &mut Grid {
+        let mut grid = self;
+        for hop in &path.hops {
+            grid = match *hop {
+                GridHop::Large(at) => {
+                    let Heap::Large(item) = grid.unique(at) else { unreachable!() };
+                    &mut item.grid
+                }
+                GridHop::Array(at, index) => match grid.unique(at) {
+                    Heap::Records(items) => items.grid_mut(index),
+                    Heap::Words(words, _) => words,
+                    _ => unreachable!(),
+                },
+                GridHop::Map(at, slot) => {
+                    let Heap::Map(table) = grid.unique(at) else { unreachable!() };
+                    &mut table.slots[slot].as_mut().unwrap().item.grid
+                }
+            };
+        }
+        grid
+    }
     fn copy_range(&self, at: usize, len: usize) -> Self {
         let range = at..at + len;
         Self {
@@ -294,34 +385,52 @@ impl Grid {
         shape: &'a AbiShape,
         path: &[(Step, Witness)],
     ) -> Result<(&'a Grid, usize, &'a AbiShape)> {
+        self.locate_with(at, shape, path, &mut |_| ())
+    }
+    fn locate_with<'a>(
+        &'a self,
+        at: usize,
+        shape: &'a AbiShape,
+        path: &[(Step, Witness)],
+        hop: &mut impl FnMut(GridHop),
+    ) -> Result<(&'a Grid, usize, &'a AbiShape)> {
         let Some(((step, stamp), tail)) = path.split_first() else {
             return Ok((self, at, shape));
         };
         match (&shape.plan, step) {
             (Plan::Fields(fields), Step::Field(id)) if *stamp == (0, 0) => {
                 let (offset, ty) = fields.get(id).ok_or(InvalidLocation)?;
-                self.locate(at + offset, ty, tail)
+                self.locate_with(at + offset, ty, tail, hop)
             }
             (Plan::Arms(tags), Step::Case(tag)) if self.words[at] == u64::from(*tag) && *stamp == (self.epochs[&at], 0) => {
-                self.locate(at + 1, &tags[tag], tail)
+                self.locate_with(at + 1, &tags[tag], tail, hop)
             }
             (Plan::Large(_), _) => {
                 let Heap::Large(item) = &*self.heaps[&at] else { unreachable!() };
-                item.grid.locate(0, &item.shape, path)
+                hop(GridHop::Large(at));
+                item.grid.locate_with(0, &item.shape, path, hop)
             }
             (Plan::Array(ty), Step::Index(index)) if self.epochs[&at] == stamp.0 => {
                 let index = *index as usize;
                 match &*self.heaps[&at] {
-                    Heap::Records(items) if items.stamp(index) == Some(stamp.1) =>
-                        items.grid(index).locate(Records::offset(index, ty), ty, tail),
-                    Heap::Words(grid, serials) if serials.get(index) == Some(&stamp.1) => grid.locate(index, ty, tail),
+                    Heap::Records(items) if items.stamp(index) == Some(stamp.1) => {
+                        hop(GridHop::Array(at, index));
+                        items.grid(index).locate_with(Records::offset(index, ty), ty, tail, hop)
+                    }
+                    Heap::Words(grid, serials) if serials.get(index) == Some(&stamp.1) => {
+                        hop(GridHop::Array(at, index));
+                        grid.locate_with(index, ty, tail, hop)
+                    }
                     _ => Err(InvalidLocation),
                 }
             }
             (Plan::Map(..), Step::Key(key)) if self.epochs[&at] == stamp.0 => {
                 let Heap::Map(table) = &*self.heaps[&at] else { unreachable!() };
-                let entry = table.get(key).filter(|entry| entry.serial == stamp.1).ok_or(InvalidLocation)?;
-                entry.item.grid.locate(0, &entry.item.shape, tail)
+                let slot = table.slot(key).ok_or(InvalidLocation)?;
+                let entry = table.slots[slot].as_ref().unwrap();
+                if entry.serial != stamp.1 { return Err(InvalidLocation); }
+                hop(GridHop::Map(at, slot));
+                entry.item.grid.locate_with(0, &entry.item.shape, tail, hop)
             }
             _ => Err(InvalidLocation),
         }
@@ -667,6 +776,40 @@ impl Packed {
             }
             _ => Err(InvalidLocation),
         }
+    }
+    fn resolve_path(&self, path: &[(Step, Witness)]) -> Result<(GridPath, &AbiShape)> {
+        let mut resolved = GridPath::default();
+        let (mut grid, mut at, mut shape) = self.grid.locate_with(0, &self.shape, path,
+            &mut |hop| resolved.hops.push(hop))?;
+        while matches!(shape.plan, Plan::Large(_)) {
+            let Heap::Large(item) = &*grid.heaps[&at] else { unreachable!() };
+            resolved.hops.push(GridHop::Large(at));
+            (grid, at, shape) = (&item.grid, 0, &item.shape);
+        }
+        resolved.at = at;
+        Ok((resolved, shape))
+    }
+    pub(crate) fn resolve_word(&self, path: &[(Step, Witness)]) -> Result<GridPath> {
+        let (resolved, shape) = self.resolve_path(path)?;
+        if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
+        Ok(resolved)
+    }
+    pub(crate) fn resolved_word_mut(&mut self, path: &GridPath) -> &mut u64 {
+        &mut self.grid.follow_mut(path).words[path.at]
+    }
+    pub(crate) fn resolve_word_map(&self, path: &[(Step, Witness)]) -> Result<(GridPath, Rc<AbiShape>)> {
+        let (resolved, shape) = self.resolve_path(path)?;
+        let Plan::Map(item, _) = &shape.plan else { return Err(InvalidLocation) };
+        if !matches!(item.plan, Plan::Word) { return Err(InvalidLocation); }
+        Ok((resolved, item.clone()))
+    }
+    pub(crate) fn word_map<'a>(&'a mut self, path: &GridPath, item: &'a Rc<AbiShape>, clock: &'a mut Serial) -> WordMap<'a> {
+        let Heap::Map(table) = self.grid.follow_mut(path).unique(path.at) else { unreachable!() };
+        WordMap { table, item, clock }
+    }
+    pub(crate) fn word_map_at<'a>(&'a mut self, offset: usize, item: &'a Rc<AbiShape>, clock: &'a mut Serial) -> WordMap<'a> {
+        let Heap::Map(table) = self.grid.unique(offset) else { unreachable!() };
+        WordMap { table, item, clock }
     }
     pub(crate) fn field_word(&self, path: &[(Step, Witness)], id: Id) -> Result<u64> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;

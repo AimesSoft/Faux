@@ -1,0 +1,31 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn run(command: &mut Command) {
+    let status = command.status().unwrap_or_else(|error| panic!("启动 {command:?}：{error}"));
+    assert!(status.success(), "生成核心失败：{command:?}");
+}
+
+fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let target = env::var("TARGET").unwrap();
+    let ir = "../../exec/src/ir.rs";
+    for path in [ir, "library_gen.py", "full.py", "full.c.in", "numeric.c.in"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    for key in ["PORTABLE_CLANG", "PORTABLE_AR", "PORTABLE_PYTHON", "SDKROOT"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let tool = |key, default: &str| env::var_os(key).unwrap_or_else(|| default.into());
+    run(Command::new(tool("PORTABLE_PYTHON", "python3")).env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("library_gen.py").arg(ir).arg(&out));
+    let obj = out.join("portable.o");
+    let mut clang = Command::new(tool("PORTABLE_CLANG", "clang"));
+    clang.args(["-target", &target, "-O3", "-Werror", "-fno-fast-math", "-ffp-contract=off", "-c"])
+        .arg(out.join("portable.c")).arg("-o").arg(&obj);
+    if let Some(sdk) = env::var_os("SDKROOT") { clang.arg("-isysroot").arg(sdk); }
+    run(&mut clang);
+    let archive = out.join(if target.ends_with("msvc") { "faux_portable_core.lib" } else { "libfaux_portable_core.a" });
+    run(Command::new(tool("PORTABLE_AR", "llvm-ar")).arg("rcs").arg(archive).arg(obj));
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=faux_portable_core");
+}

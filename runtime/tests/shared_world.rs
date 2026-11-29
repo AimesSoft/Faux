@@ -3,6 +3,294 @@ use faux_runtime::*;
 fn point(word: u64) -> Value { Value::Record([(1, Value::Word(word))].into()) }
 
 #[test]
+fn resource_word_plan_checks_layout_and_shares_page_undo() {
+    let declaration = Declaration {
+        base: Layout::Record(vec![(10, Layout::Array(Box::new(Layout::Word))),
+            (20, Layout::Word), (30, Layout::Record(vec![(1, Layout::Word)]))]),
+        extensions: vec![(40, Layout::Word, Value::Word(40))],
+    };
+    let initial = Value::Record([(10, Value::Array(vec![Value::Word(9)])),
+        (20, Value::Word(20)), (30, point(30))].into());
+    let mut world = Fast::default();
+    world.declare(Kind::Resource(7), &declaration);
+    let scalar = world.link_resource_word(7, &[20]).unwrap();
+    let nested = world.link_resource_word(7, &[30, 1]).unwrap();
+    let side = world.link_resource_word(7, &[40]).unwrap();
+    assert!(world.link_resource_word(7, &[10]).is_err());
+    assert!(world.link_resource_word(7, &[10, 1]).is_err());
+    assert_eq!(world.store_resource_word(&scalar, 0), Err(Fault::InvalidLocation));
+    let root = world.resource(7, &initial);
+    let scalar_place = world.project(&root, Step::Field(20)).unwrap();
+    let array = world.project(&root, Step::Field(10)).unwrap();
+    let element = world.project(&array, Step::Index(0)).unwrap();
+    let side_place = world.project(&root, Step::Field(40)).unwrap();
+    let mut other = Fast::default();
+    other.declare(Kind::Resource(7), &declaration);
+    other.resource(7, &initial);
+    other.begin();
+    assert_eq!(other.store_resource_word(&scalar, 90), Err(Fault::InvalidLocation));
+    assert_eq!(other.counts().0, 0);
+    other.finish(true);
+
+    world.begin();
+    world.edit(&scalar_place, &Edit::Write(Value::Word(21))).unwrap();
+    world.store_resource_word(&scalar, 22).unwrap();
+    world.store_resource_word(&nested, 31).unwrap();
+    assert_eq!(world.counts().0, 1);
+    world.store_resource_word(&side, 41).unwrap();
+    assert_eq!(world.counts().0, 2);
+    assert_eq!(world.load_place_word(&element), Ok(9));
+    assert_eq!(world.load_place_word(&scalar_place), Ok(22));
+    assert_eq!(world.load_place_word(&side_place), Ok(41));
+    world.finish(true);
+    assert_eq!(world.load_place_word(&scalar_place), Ok(20));
+    assert_eq!(world.load_place_word(&side_place), Ok(40));
+    assert_eq!(world.load_place_word(&element), Ok(9));
+    world.begin();
+    world.store_resource_word(&nested, 32).unwrap();
+    world.finish(false);
+    let record = world.project(&root, Step::Field(30)).unwrap();
+    assert_eq!(world.read(&record), Ok(point(32)));
+}
+
+#[test]
+fn linked_map_batch_preserves_witness_order_and_local_lifetime() {
+    let setup = || {
+        let mut world = Fast::default();
+        world.declare(Kind::Local(7), &Declaration {
+            base: Layout::Record(vec![(2, Layout::Word), (3, Layout::OrderedMap(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        let root = world.local(1, 7, &Value::Record([(2, Value::Word(999)),
+            (3, Value::Map([(1.into(), Value::Word(10))].into()))].into()));
+        let map = world.project(&root, Step::Field(3)).unwrap();
+        (world, map)
+    };
+    let (mut world, map) = setup();
+    let (mut reference, expected) = setup();
+    let plan = world.link_word_map(Kind::Local(7), &[3]).unwrap();
+    assert!(world.link_word_map(Kind::Local(7), &[2]).is_err());
+    let one = world.project(&map, Step::Key(1.into())).unwrap();
+    let input = [(2.into(), 20), (1.into(), 11), (2.into(), 21), (3.into(), 30)];
+    let copies = world.counts().0;
+    world.begin();
+    reference.begin();
+    assert_eq!(reference.put_map_words(expected.root, &plan, &input), Err(Fault::InvalidLocation));
+    assert_eq!(reference.counts().0, copies);
+    assert_eq!(world.put_map_words(Root::Local(2, 7), &plan, &input), Err(Fault::InvalidLocation));
+    assert_eq!(world.put_map_words(Root::Local(2, 7), &plan, &[]), Ok(()));
+    assert_eq!(world.counts().0, copies);
+    world.put_map_words(map.root, &plan, &input).unwrap();
+    for (key, word) in input {
+        reference.edit(&expected, &Edit::Put(key, Value::Word(word))).unwrap();
+    }
+    for key in 1..=3 {
+        assert_eq!(world.project(&map, Step::Key(key.into())), reference.project(&expected, Step::Key(key.into())));
+    }
+    assert_eq!(world.read(&map), reference.read(&expected));
+    assert_eq!(world.load_place_word(&one), Ok(11));
+    world.with_word_map_plan_mut(map.root, &plan, |mut window| {
+        assert_eq!(window.with_entry_mut(&4.into(), |_| ()), Err(Fault::InvalidLocation));
+        window.with_entry_mut(&1.into(), |word| *word += 1).unwrap();
+        assert_eq!(window.remove(&1.into()), Some(12));
+        window.put(1.into(), 13);
+    }).unwrap();
+    assert_eq!(world.with_word_map_entry_mut(&one, |_| ()), Err(Fault::InvalidLocation));
+    let current = world.project(&map, Step::Key(1.into())).unwrap();
+    world.with_word_map_entry_mut(&current, |word| *word += 1).unwrap();
+    assert_eq!(world.load_place_word(&current), Ok(14));
+    assert_eq!(world.counts().0, copies + 1);
+    world.finish(true);
+    assert_eq!(world.load_place_word(&one), Ok(10));
+    assert_eq!(world.load_place_word(&current), Err(Fault::InvalidLocation));
+    world.leave(1);
+    assert_eq!(world.put_map_words(map.root, &plan, &[(4.into(), 40)]), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn word_store_checks_container_witnesses_before_page_backup() {
+    let mut world = Fast::default();
+    world.declare(Kind::Resource(1), &Declaration {
+        base: Layout::Map(Box::new(Layout::Array(Box::new(Layout::Sum(vec![(1, Layout::Word)]))))),
+        extensions: vec![],
+    });
+    let map = world.resource(1, &Value::Map([(7.into(), Value::Array(vec![Value::Case(1, Box::new(Value::Word(10)))]))].into()));
+    let array = world.project(&map, Step::Key(7.into())).unwrap();
+    let element = world.project(&array, Step::Index(0)).unwrap();
+    let word = world.project(&element, Step::Case(1)).unwrap();
+    let mut stale = word.clone();
+    stale.path[1].1.1 += 1;
+
+    world.begin();
+    let copies = world.counts().0;
+    assert_eq!(world.store_place_word(&stale, 20), Err(Fault::InvalidLocation));
+    assert_eq!(world.store_place_word(&array, 20), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, copies);
+    world.store_place_word(&word, 20).unwrap();
+    world.store_place_word(&word, 30).unwrap();
+    assert_eq!(world.counts().0, copies + 1);
+    assert_eq!(world.load_place_word(&word), Ok(30));
+    world.finish(true);
+    assert_eq!(world.load_place_word(&word), Ok(10));
+}
+
+#[test]
+fn word_map_window_matches_ordered_edits_and_rollback() {
+    let setup = || {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(2), &Declaration {
+            base: Layout::Array(Box::new(Layout::OrderedMap(Box::new(Layout::Word)))),
+            extensions: vec![],
+        });
+        world.resource(2, &Value::Array(vec![Value::Map([(1.into(), Value::Word(10)), (2.into(), Value::Word(20))].into())]));
+        world
+    };
+    let (mut world, mut reference) = (setup(), setup());
+    let root = world.place(Root::Resource(2)).unwrap();
+    let map = world.project(&root, Step::Index(0)).unwrap();
+    let one = world.project(&map, Step::Key(1.into())).unwrap();
+    let two = world.project(&map, Step::Key(2.into())).unwrap();
+    let mut stale = map.clone();
+    stale.path[0].1.1 += 1;
+
+    world.begin();
+    reference.begin();
+    let copies = world.counts().0;
+    assert_eq!(world.with_word_map_mut(&stale, |_| panic!("失效映射进入回调")), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, copies);
+    let result = world.with_word_map_mut(&map, |mut window| {
+        window.put(2.into(), 200);
+        assert_eq!(window.remove(&1.into()), Some(10));
+        assert_eq!(window.remove(&1.into()), None);
+        window.put(1.into(), 100);
+        window.put(3.into(), 300);
+        Err::<(), _>(Fault::InvalidLocation)
+    });
+    assert_eq!(result, Ok(Err(Fault::InvalidLocation)));
+    for edit in [Edit::Put(2.into(), Value::Word(200)), Edit::Remove(1.into()),
+        Edit::Put(1.into(), Value::Word(100)), Edit::Put(3.into(), Value::Word(300))] {
+        reference.edit(&map, &edit).unwrap();
+    }
+    assert_eq!(world.counts().0, copies + 1);
+    assert_eq!(world.read(&map), reference.read(&map));
+    assert_eq!(world.load_place_word(&one), Err(Fault::InvalidLocation));
+    assert_eq!(world.load_place_word(&two), Ok(200));
+    for key in 1..=3 {
+        assert_eq!(world.project(&map, Step::Key(key.into())), reference.project(&map, Step::Key(key.into())));
+    }
+    let three = world.project(&map, Step::Key(3.into())).unwrap();
+    world.finish(true);
+    assert_eq!(world.load_place_word(&one), Ok(10));
+    assert_eq!(world.load_place_word(&two), Ok(20));
+    assert_eq!(world.load_place_word(&three), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn install_plan_resolves_offsets_and_preserves_install_serials() {
+    let declaration = Declaration {
+        base: Layout::Record(vec![(5, Layout::Word), (1, Layout::Record(vec![(9, Layout::Word)]))]),
+        extensions: vec![],
+    };
+    let mut world = Fast::default();
+    world.declare(Kind::Component(2), &declaration);
+    let plan = world.link_install(2).unwrap();
+    assert_eq!((plan.width(), plan.field_offset(&[5]), plan.field_offset(&[1, 9])), (2, Ok(0), Ok(1)));
+    assert_eq!(plan.field_offset(&[1]), Err(Fault::InvalidLocation));
+    let born = world.spawn();
+    let mut other = Fast::default();
+    other.declare(Kind::Component(2), &declaration);
+    let other_born = other.spawn();
+    assert_eq!(other.install_words(other_born, &plan, &[8, 2]), Err(Fault::InvalidLocation));
+    world.begin();
+    assert_eq!(world.install_words(born, &plan, &[8]), Err(Fault::InvalidLocation));
+    let root = world.install_words(born, &plan, &[8, 2]).unwrap();
+    assert_eq!(world.install_words(born, &plan, &[9, 3]), Err(Fault::AlreadyInstalled));
+    let span = world.link_field_span(2, &[1, 9]).unwrap();
+    assert_eq!(world.row_words(root, &span).unwrap(), &[2]);
+    world.finish(true);
+    assert_eq!(world.component(born, 2), Err(Fault::InvalidLocation));
+    assert_eq!(world.install_words(born, &plan, &[8, 2]), Ok(root));
+    world.destroy_root(root).unwrap();
+    assert_eq!(world.install_words(born, &plan, &[8, 2]), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn witnessed_destruction_restores_sides_and_other_components() {
+    let mut world = Fast::default();
+    world.declare(Kind::Component(0), &Declaration {
+        base: Layout::Record(vec![(1, Layout::Word)]),
+        extensions: vec![(2, Layout::Word, Value::Word(13))],
+    });
+    world.declare(Kind::Component(1), &Declaration { base: Layout::Word, extensions: vec![] });
+    assert!(world.link_install(0).is_err());
+    let born = world.spawn();
+    let stale = world.install(born, 0, &point(5)).unwrap();
+    world.detach_root(stale).unwrap();
+    let root = world.install(born, 0, &point(7)).unwrap();
+    let other = world.install(born, 1, &Value::Word(11)).unwrap();
+    let side = world.project(&world.place(root).unwrap(), Step::Field(2)).unwrap();
+    world.begin();
+    let copies = world.counts().0;
+    assert_eq!(world.destroy_root(stale), Err(Fault::InvalidLocation));
+    assert_eq!(world.detach_root(stale), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, copies);
+    world.destroy_root(root).unwrap();
+    assert!(world.entity_slot(born).is_err());
+    assert!(world.place(other).is_err());
+    assert_eq!(world.read(&side), Err(Fault::InvalidLocation));
+    world.finish(true);
+    assert_eq!(world.component(born, 0), Ok(root));
+    assert_eq!(world.component(born, 1), Ok(other));
+    assert_eq!(world.read(&side), Ok(Value::Word(13)));
+}
+
+#[test]
+fn element_page_checks_the_parent_and_element_before_backup() {
+    let mut world = Fast::default();
+    world.declare(Kind::Resource(0), &Declaration {
+        base: Layout::Array(Box::new(Layout::Array(Box::new(Layout::Word)))), extensions: vec![],
+    });
+    let values = Value::Array((0..66).map(Value::Word).collect());
+    let outer = world.resource(0, &Value::Array(vec![values.clone()]));
+    let array = world.project(&outer, Step::Index(0)).unwrap();
+    let element = world.project(&array, Step::Index(65)).unwrap();
+    let read = |world: &Fast| world.with_array_element_page(&element, |page, row| {
+        (page.first, row, page.backup, page.words[row * page.width])
+    });
+    assert_eq!(read(&world), Ok((64, 1, ArrayBackup::OutsideFrame, 65)));
+    world.begin();
+    let before = world.counts().0;
+    assert_eq!(read(&world), Ok((64, 1, ArrayBackup::Pending, 65)));
+    for (step, witness) in [
+        (Step::Index(-1), element.path[1].1),
+        (Step::Index(66), element.path[1].1),
+        (Step::Index(65), (0, element.path[1].1.1)),
+        (Step::Index(65), (element.path[1].1.0, 0)),
+    ] {
+        let mut invalid = element.clone();
+        invalid.path[1] = (step, witness);
+        assert_eq!(world.with_array_element_page(&invalid, |_, _| unreachable!()), Err::<(), _>(Fault::InvalidLocation));
+        assert_eq!(world.with_array_element_page_mut(&invalid, |_, _| unreachable!()), Err::<(), _>(Fault::InvalidLocation));
+    }
+    let mut invalid_parent = element.clone();
+    invalid_parent.path[0].1.1 = 0;
+    assert_eq!(world.with_array_element_page(&invalid_parent, |_, _| unreachable!()), Err::<(), _>(Fault::InvalidLocation));
+    assert_eq!(world.with_array_element_page_mut(&invalid_parent, |_, _| unreachable!()), Err::<(), _>(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, before);
+    world.with_array_element_page_mut(&element, |page, row| {
+        assert_eq!((page.first, row, page.backup), (64, 1, ArrayBackup::Protected));
+        assert_eq!(page.words[row * page.width], 65);
+        page.words[row * page.width] = 999;
+    }).unwrap();
+    assert_eq!(world.counts().0, before + 1);
+    assert_eq!(read(&world), Ok((64, 1, ArrayBackup::Protected, 999)));
+    assert_eq!(world.read(&element), Ok(Value::Word(999)));
+    world.finish(true);
+    assert_eq!(read(&world), Ok((64, 1, ArrayBackup::OutsideFrame, 65)));
+    assert_eq!(world.read(&element), Ok(Value::Word(65)));
+}
+
+#[test]
 fn array_page_writes_share_the_world_checkpoint() {
     let mut world = Fast::default();
     world.declare(Kind::Resource(0), &Declaration {
@@ -186,6 +474,42 @@ fn recycled_slots_keep_logical_order_and_rollback() {
     assert_eq!(world.entity_slot(born), Err(Fault::InvalidLocation));
     assert_eq!(world.row_words(roots[0].1, &field), Ok(&[0][..]));
     assert_eq!(world.row_words(root, &field), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn recycled_query_buffers_do_not_change_frozen_cursors() {
+    let mut world = Fast::default();
+    world.declare(Kind::Component(8), &Declaration { base: Layout::Word, extensions: vec![] });
+    let first = world.spawn();
+    let root = world.install(first, 8, &Value::Word(1)).unwrap();
+    let query = Query { required: vec![8], ..Default::default() };
+    let mut visited = Vec::new();
+    world.visit_query_roots(&query, |born, roots| visited.push((born, roots[0])));
+    assert_eq!(visited, [(first, root)]);
+    assert_eq!(world.counts().1, 0);
+    let mut original = world.open(&query);
+    world.begin();
+    world.detach_root(root).unwrap();
+    assert_eq!(world.flat_undo_bytes(), 2 * 64 * 8);
+    let second = world.spawn();
+    world.install(second, 8, &Value::Word(2)).unwrap();
+    let mut discarded = world.open(&query);
+    world.finish(true);
+    assert_eq!(world.flat_undo_bytes(), 0);
+    assert_eq!(world.next_born(&mut original), Some(first));
+    assert_eq!(world.next_born(&mut discarded), None);
+
+    world.begin();
+    let second = world.spawn();
+    world.install(second, 8, &Value::Word(3)).unwrap();
+    drop(world.open(&query));
+    world.finish(false);
+    world.begin();
+    world.destroy(first).unwrap();
+    let mut current = world.open(&query);
+    assert_eq!(world.next_born(&mut current), Some(second));
+    assert_eq!(world.next_born(&mut current), None);
+    world.finish(true);
 }
 
 #[test]

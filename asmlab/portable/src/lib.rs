@@ -1,0 +1,473 @@
+use faux_exec::{abi::Layout, ir::{Op, Program, Site}, model::Fault, number::Number};
+use faux_runtime::{ARRAY_PAGE_ROWS, Fast, Place, Step};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+
+mod lower;
+include!(concat!(env!("OUT_DIR"), "/opcodes.rs"));
+
+#[repr(C)]
+#[derive(Clone, Default)]
+struct Instruction {
+    opcode: u32, dst: u32, left: u32, right: u32, site: u32,
+    bits: u32, sign: u32, flags: u32, imm: u64, handler: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Default)]
+struct Link { offset: u32, resume: u32, dst: u32 }
+
+#[repr(C)]
+#[derive(Default)]
+struct Context {
+    code: *const Instruction, slots: *const c_void, pc: u32, site: u32,
+    budget: u64, fuel: u64, links: *mut Link, depth: u32, offset: u32,
+    result: u64, rows: *const c_void, places: *const c_void, windows: *const c_void,
+    pages: *const c_void, region: *const c_void,
+}
+
+unsafe extern "C" {
+    fn faux_portable_enter(context: &mut Context, frame: *mut u64) -> u32;
+    fn faux_portable_prepare(code: *mut Instruction, count: u32);
+    fn faux_portable_read_element(words: *const u64, stamps: *const u64, count: u64,
+        row: u64, epoch: u64, expected_epoch: u64, expected_stamp: u64, word: &mut u64) -> u32;
+    fn faux_portable_write_element(words: *mut u64, row: u64, word: u64);
+}
+
+const ARRAY_CAPACITY: u32 = 64;
+
+#[derive(Clone)]
+enum Shape {
+    Word(Layout),
+    Record(Vec<(String, Shape)>),
+    Array,
+}
+
+impl Shape {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Word(_) => 1,
+            Self::Record(fields) => fields.iter().map(|(_, field)| field.width()).sum(),
+            Self::Array => 1 + ARRAY_CAPACITY,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Host {
+    Resource { dst: u32, id: String },
+    Component { dst: u32, born: EntitySource, id: String },
+    Emit { src: u32, layout: String, fields: Vec<(String, Shape)> },
+    Field { dst: u32, src: u32, field: String },
+    Index { dst: u32, src: u32, index: u32 },
+    Read { dst: u32, src: u32, shape: Shape },
+    Write { dst: u32, src: u32 },
+    OpenQuery { dst: u32, required: Vec<String>, without: Vec<String> },
+    AdvanceQuery { cursor: u32, row: Vec<Option<u32>> },
+    Builtin { op: Op, args: Vec<(u32, Layout)>, dst: u32, result: Layout },
+    Float(FloatOp),
+}
+
+#[derive(Clone, Copy)]
+enum EntitySource { Literal(u64), Slot(u32) }
+
+#[derive(Clone, Copy)]
+enum FloatOp {
+    Binary(Number, faux_exec::number::NumericOp),
+    Convert(Number, Number),
+}
+
+/// 不能放入有界镜像的已校验函数不进入生成核心。
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinkError(pub String);
+
+pub struct Image {
+    code: Vec<Instruction>, sites: Vec<Site>, hosts: Vec<Option<Host>>,
+    entries: [u32; 2], params: Vec<(u32, Shape)>, result: Option<Layout>,
+    stride: u32, depth: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meter { pub budget: u64, pub fuel: u64 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coordinates { pub frame: u64, pub segment: u64 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaultAt { pub kind: Fault, pub coordinates: Coordinates, pub site: Site }
+
+/// 只用于诊断，同一语义操作可对应多个机器入口。不能把 PC 序列化。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Point { pub site: Site, pc: u32 }
+
+#[derive(Debug)]
+pub enum Exit {
+    Returned(Value),
+    Host { code: u32, at: Point },
+    Yielded { at: Point, next: Point },
+    Fault(FaultAt),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostError {
+    Arguments,
+    State,
+    Binding(String),
+    ArrayCapacity,
+    ValueLayout,
+}
+
+/// 由宿主解析符号；所有位置都保留 runtime 见证，不传页地址。
+#[derive(Default)]
+pub struct Bindings {
+    pub resources: BTreeMap<String, Place>,
+    pub fields: BTreeMap<String, faux_runtime::Id>,
+    pub components: BTreeMap<String, faux_runtime::Id>,
+    pub events: BTreeMap<String, faux_runtime::Id>,
+}
+
+pub struct Request<'a> { pub op: &'a Op, pub args: Vec<Value>, pub at: Point }
+
+enum State { Ready, Host, Yielded, Finished }
+
+fn read_world_word(world: &Fast, place: &Place) -> faux_runtime::Result<u64> {
+    let Some(((Step::Index(index), witness), parent)) = place.path.split_last() else {
+        return world.load_place_word(place);
+    };
+    let index = usize::try_from(*index).map_err(|_| faux_runtime::Fault::InvalidLocation)?;
+    let parent = Place { root: place.root, path: parent.to_vec() };
+    world.with_array_page(&parent, index / ARRAY_PAGE_ROWS, |page| {
+        assert_eq!(page.width, 1, "绑定的数组元素不是单字布局");
+        let mut word = 0;
+        let live = unsafe { faux_portable_read_element(page.words.as_ptr(), page.witnesses.as_ptr(),
+            page.witnesses.len() as u64, (index - page.first) as u64, page.epoch, witness.0, witness.1, &mut word) };
+        if live == 0 { Err(faux_runtime::Fault::InvalidLocation) } else { Ok(word) }
+    })?
+}
+
+fn write_world_word(world: &mut Fast, place: &Place, word: u64) -> faux_runtime::Result<()> {
+    if matches!(place.path.last(), Some((Step::Index(_), _))) {
+        world.with_array_element_page_mut(place, |page, row| {
+            assert_eq!(page.width, 1, "绑定的数组元素不是单字布局");
+            unsafe { faux_portable_write_element(page.words.as_mut_ptr(), row as u64, word) };
+        })
+    } else {
+        world.store_place_word(place, word)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faux_runtime::{Declaration, Edit, Kind, Layout, Value};
+
+    #[test]
+    fn array_tail_page_uses_real_witness_and_rollback() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration { base: Layout::Array(Box::new(Layout::Word)), extensions: vec![] });
+        let parent = world.resource(0, &Value::Array((0..69).map(Value::Word).collect()));
+        let last = world.project(&parent, Step::Index(68)).unwrap();
+        world.begin();
+        write_world_word(&mut world, &last, 90).unwrap();
+        assert_eq!(read_world_word(&world, &last), Ok(90));
+        world.finish(true);
+        assert_eq!(read_world_word(&world, &last), Ok(68));
+
+        world.begin();
+        world.edit(&parent, &Edit::Erase(68)).unwrap();
+        world.edit(&parent, &Edit::Insert(68, Value::Word(77))).unwrap();
+        let fault = Err(faux_runtime::Fault::InvalidLocation);
+        assert_eq!(read_world_word(&world, &last), fault);
+        assert_eq!(write_world_word(&mut world, &last, 91), Err(faux_runtime::Fault::InvalidLocation));
+        let installed = world.project(&parent, Step::Index(68)).unwrap();
+        assert_eq!(read_world_word(&world, &installed), Ok(77));
+        world.finish(false);
+    }
+}
+
+pub struct Activation<'image> {
+    image: &'image Image, frame: Vec<u64>, places: Vec<Option<Place>>,
+    cursors: BTreeMap<usize, faux_runtime::Cursor>,
+    links: Vec<Link>, offset: u32, depth: u32, pc: u32, state: State,
+}
+
+impl Image {
+    /// 复验程序，然后链接根区域及可内联的闭合调用图。
+    pub fn link(program: &Program, region: &str) -> Result<Self, LinkError> {
+        program.check().map_err(LinkError)?;
+        let mut image = lower::link(program, region)?;
+        let count = image.code.len().try_into().map_err(|_| LinkError("镜像太大".into()))?;
+        unsafe { faux_portable_prepare(image.code.as_mut_ptr(), count) };
+        Ok(image)
+    }
+
+    pub fn activation(&self) -> Activation<'_> {
+        let size = self.stride as usize * self.depth as usize;
+        Activation { image: self, frame: vec![0; size], places: vec![None; size],
+            cursors: BTreeMap::new(),
+            links: vec![Link::default(); self.depth as usize], offset: 0, depth: 0,
+            pc: 0, state: State::Finished }
+    }
+}
+
+fn encode(layout: &Layout, value: &Value) -> Option<u64> {
+    if layout == &Layout::Bool { return value.as_bool().map(u64::from); }
+    if layout == &Layout::Entity { return value.as_u64(); }
+    let number = Number::of(layout)?;
+    if !number.fits(value) { return None; }
+    value.as_i64().map(|word| word as u64).or_else(|| value.as_u64())
+}
+
+fn decode(layout: &Layout, word: u64) -> Value {
+    if layout == &Layout::Bool { return json!(word != 0); }
+    if layout == &Layout::Entity { return json!(word); }
+    match Number::of(layout).unwrap() {
+        Number::Integer { bits, signed: true, .. } => {
+            let shift = 64 - bits;
+            json!(((word << shift) as i64) >> shift)
+        }
+        Number::Fix => json!(word as i64),
+        _ => json!(word),
+    }
+}
+
+fn encode_param(shape: &Shape, value: &Value, frame: &mut [u64]) -> Option<()> {
+    match shape {
+        Shape::Word(layout) => { frame[0] = encode(layout, value)?; }
+        Shape::Record(fields) => {
+            let record = value.as_object()?;
+            if record.len() != fields.len() { return None; }
+            for (index, (name, shape)) in fields.iter().enumerate() {
+                encode_param(shape, record.get(name)?, &mut frame[index..])?;
+            }
+        }
+        Shape::Array => unreachable!(),
+    }
+    Some(())
+}
+
+impl Activation<'_> {
+    /// 初始化根实参。账本归属继承自调用者；根自身的层归属由镜像处理。
+    pub fn start(&mut self, args: &[Value], metered: bool) -> Result<(), HostError> {
+        if !matches!(self.state, State::Finished) { return Err(HostError::State); }
+        if args.len() != self.image.params.len() { return Err(HostError::Arguments); }
+        for ((offset, shape), value) in self.image.params.iter().zip(args) {
+            encode_param(shape, value, &mut self.frame[*offset as usize..]).ok_or(HostError::Arguments)?;
+        }
+        self.offset = 0;
+        if !self.cursors.is_empty() { self.cursors.clear(); }
+        self.depth = 0;
+        self.pc = self.image.entries[usize::from(metered)];
+        self.state = State::Ready;
+        Ok(())
+    }
+
+    fn point(&self, pc: u32) -> Point {
+        Point { pc, site: self.image.sites[self.image.code[pc as usize].site as usize].clone() }
+    }
+
+    pub fn run(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit, HostError> {
+        if !matches!(self.state, State::Ready) { return Err(HostError::State); }
+        loop {
+            if let Some(exit) = self.enter(meter, coordinates) { return Ok(exit); }
+        }
+    }
+
+    fn enter(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Option<Exit> {
+        let mut context = Context { code: self.image.code.as_ptr(), pc: self.pc,
+            budget: meter.budget, fuel: meter.fuel, links: self.links.as_mut_ptr(),
+            offset: self.offset, depth: self.depth, ..Default::default() };
+        let status = unsafe { faux_portable_enter(&mut context, self.frame.as_mut_ptr()) };
+        *meter = Meter { budget: context.budget, fuel: context.fuel };
+        self.pc = context.pc;
+        self.offset = context.offset;
+        self.depth = context.depth;
+        self.state = State::Finished;
+        Some(match status {
+            8 => Exit::Returned(self.image.result.as_ref().map_or_else(|| json!({}), |layout| decode(layout, context.result))),
+            3 => { self.state = State::Host; Exit::Host { code: status, at: self.point(self.pc) } }
+            11 => { self.state = State::Yielded; Exit::Yielded { at: self.point(self.pc), next: self.point(self.pc + 1) } }
+            21 => {
+                if let Err(fault) = self.float_bits() { return Some(Exit::Fault(self.fault(fault, coordinates))); }
+                return None;
+            }
+            status => Exit::Fault(FaultAt { kind: match status {
+                1 => Fault::Overflow, 2 => Fault::DivideZero, 4 => Fault::Abandoned,
+                5 => Fault::FuelExhausted, 6 => Fault::InvalidLocation,
+                10 => Fault::Todo, 20 => Fault::OutOfBounds,
+                _ => unreachable!("镜像产生未链接的出口：{status}"),
+            }, coordinates, site: self.image.sites[context.site as usize].clone() }),
+        })
+    }
+
+    #[cold]
+    fn float_bits(&mut self) -> Result<(), Fault> {
+        let pc = self.pc as usize;
+        let Some(Host::Float(operation)) = self.image.hosts[pc] else { unreachable!() };
+        let ins = &self.image.code[pc];
+        let dst = self.absolute(ins.dst);
+        let left = json!(self.frame[self.absolute(ins.left)]);
+        let value = match operation {
+            FloatOp::Binary(number, op) => number.binary(op, &left, &json!(self.frame[self.absolute(ins.right)])),
+            FloatOp::Convert(source, target) => source.convert(&left, target),
+        }?;
+        self.frame[dst] = value.as_u64().unwrap();
+        self.advance();
+        Ok(())
+    }
+
+    pub fn resume_yield(&mut self) -> Result<(), HostError> {
+        if !matches!(self.state, State::Yielded) { return Err(HostError::State); }
+        self.pc += 1;
+        self.state = State::Ready;
+        Ok(())
+    }
+
+    pub fn discard(&mut self) { self.state = State::Finished; }
+
+    fn host(&self) -> Result<&Host, HostError> {
+        if !matches!(self.state, State::Host) { return Err(HostError::State); }
+        self.image.hosts[self.pc as usize].as_ref().ok_or(HostError::State)
+    }
+
+    pub fn request(&self) -> Result<Request<'_>, HostError> {
+        let Host::Builtin { op, args, .. } = self.host()? else { return Err(HostError::State); };
+        let args = args.iter().map(|(offset, layout)| decode(layout, self.frame[self.absolute(*offset)])).collect();
+        Ok(Request { op, args, at: self.point(self.pc) })
+    }
+
+    pub fn complete(&mut self, result: Result<Value, Fault>, coordinates: Coordinates)
+        -> Result<Option<FaultAt>, HostError>
+    {
+        let Host::Builtin { dst, result: layout, .. } = self.host()? else { return Err(HostError::State); };
+        match result {
+            Ok(result) => {
+                let index = self.absolute(*dst);
+                self.frame[index] = encode(layout, &result).ok_or(HostError::ValueLayout)?;
+                self.advance();
+                Ok(None)
+            }
+            Err(kind) => Ok(Some(self.fault(kind, coordinates))),
+        }
+    }
+
+    fn advance(&mut self) { self.pc += 1; self.state = State::Ready; }
+    fn absolute(&self, word: u32) -> usize { (self.offset + word) as usize }
+    fn fault(&mut self, kind: Fault, coordinates: Coordinates) -> FaultAt {
+        self.state = State::Finished;
+        FaultAt { kind, coordinates, site: self.point(self.pc).site }
+    }
+
+    /// 对世界出口实施一次运行时操作。不保存借出的地址，不拥有事务。
+    /// `Ok(Err(...))` 是语言故障；外层错误表示绑定或专业化不适用，应回滚。
+    pub fn service_world(&mut self, world: &mut Fast, bindings: &Bindings, coordinates: Coordinates)
+        -> Result<Result<(), FaultAt>, HostError>
+    {
+        if !matches!(self.state, State::Host) { return Err(HostError::State); }
+        let host = self.image.hosts[self.pc as usize].as_ref().unwrap();
+        let offset = self.offset;
+        let place = |src| self.places[(offset + src) as usize].as_ref().unwrap();
+        let result = match host {
+            Host::Resource { dst, id } => {
+                let location = bindings.resources.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
+                let index = self.absolute(*dst);
+                self.places[index] = Some(location.clone());
+                Ok(())
+            }
+            Host::Component { dst, born, id } => {
+                let id = *bindings.components.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
+                let born = match *born { EntitySource::Literal(born) => born, EntitySource::Slot(src) => self.frame[self.absolute(src)] };
+                let index = self.absolute(*dst);
+                world.component(born, id).and_then(|root| world.place(root)).map(|place| self.places[index] = Some(place))
+            }
+            Host::Emit { src, layout, fields } => {
+                let id = *bindings.events.get(layout).ok_or_else(|| HostError::Binding(layout.clone()))?;
+                let base = self.absolute(*src);
+                let mut record = BTreeMap::new();
+                for (index, (field, shape)) in fields.iter().enumerate() {
+                    let field = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
+                    let Shape::Word(layout) = shape else { unreachable!() };
+                    let word = encode(layout, &decode(layout, self.frame[base + index])).unwrap();
+                    record.insert(field, faux_runtime::Value::Word(word));
+                }
+                world.enqueue(coordinates.segment, faux_runtime::Packet::Event(id, faux_runtime::Value::Record(record)));
+                Ok(())
+            }
+            Host::Field { dst, src, field } => {
+                let id = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
+                let index = self.absolute(*dst);
+                world.project(place(*src), Step::Field(id)).map(|out| self.places[index] = Some(out))
+            }
+            Host::Index { dst, src, index } => {
+                let subscript = self.frame[self.absolute(*index)] as i32;
+                let dst = self.absolute(*dst);
+                let source = place(*src);
+                match world.project(source, Step::Index(subscript)) {
+                    Ok(out) => { self.places[dst] = Some(out); Ok(()) }
+                    Err(error) => {
+                        if world.collection_len(source).is_ok_and(|length| subscript < 0 || subscript >= length) {
+                            return Ok(Err(self.fault(Fault::OutOfBounds, coordinates)));
+                        }
+                        Err(error)
+                    }
+                }
+            }
+            Host::Read { dst, src, shape: Shape::Word(_) } => {
+                let index = self.absolute(*dst);
+                read_world_word(world, place(*src)).map(|out| self.frame[index] = out)
+            }
+            Host::Read { dst, src, shape: Shape::Array } => {
+                let index = self.absolute(*dst);
+                let source = place(*src);
+                match world.collection_len(source) {
+                    Ok(length) if length > ARRAY_CAPACITY as i32 => return Err(HostError::ArrayCapacity),
+                    Ok(0) => { self.frame[index] = 0; Ok(()) }
+                    Ok(length) => match world.with_array_page(source, 0, |page| {
+                        let length = length as usize;
+                        if page.words.len() != length { return Err(HostError::ValueLayout); }
+                        self.frame[index] = length as u64;
+                        self.frame[index + 1..index + 1 + length].copy_from_slice(page.words);
+                        Ok(())
+                    }) { Ok(result) => { result?; Ok(()) }, Err(error) => Err(error) },
+                    Err(error) => Err(error),
+                }
+            }
+            Host::Read { .. } => unreachable!(),
+            Host::Write { dst, src } => write_world_word(world, place(*dst), self.frame[self.absolute(*src)]),
+            Host::OpenQuery { dst, required, without } => {
+                let resolve = |keys: &[String]| keys.iter().map(|key|
+                    bindings.components.get(key).copied().ok_or_else(|| HostError::Binding(key.clone())))
+                    .collect::<Result<Vec<_>, _>>();
+                let query = faux_runtime::Query { required: resolve(required)?, without: resolve(without)?, optional: vec![] };
+                self.cursors.insert(self.absolute(*dst), world.open(&query));
+                Ok(())
+            }
+            Host::AdvanceQuery { cursor, row } => {
+                let cursor = self.absolute(*cursor);
+                let Some(values) = world.row(self.cursors.get_mut(&cursor).unwrap()) else {
+                    self.pc = self.image.code[self.pc as usize].imm as u32;
+                    self.state = State::Ready;
+                    return Ok(Ok(()));
+                };
+                if let Some(dst) = row[0] {
+                    let index = self.absolute(dst);
+                    self.frame[index] = values.born;
+                }
+                for (dst, place) in row[1..].iter().zip(values.required) {
+                    if let Some(dst) = dst {
+                        let index = self.absolute(*dst);
+                        self.places[index] = Some(place);
+                    }
+                }
+                Ok(())
+            }
+            Host::Builtin { .. } | Host::Float(_) => return Err(HostError::State),
+        };
+        Ok(match result {
+            Ok(()) => { self.advance(); Ok(()) }
+            Err(faux_runtime::Fault::InvalidLocation) => Err(self.fault(Fault::InvalidLocation, coordinates)),
+            Err(_) => unreachable!("世界位置操作返回无法映射的故障"),
+        })
+    }
+}

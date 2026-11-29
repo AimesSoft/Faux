@@ -134,18 +134,33 @@ fn runtime_ids(program: &Program) -> faux_runtime::RuntimeIds {
     faux_runtime::RuntimeIds {
         components: config.components.keys().cloned().collect(),
         resources: config.resources.keys().cloned().collect(),
-        fields: config.layouts.values().filter_map(|layout| match layout {
-            Layout::Record(fields) => Some(fields.keys().cloned()),
-            _ => None,
-        }).flatten().collect(),
-        variants: config.layouts.values().filter_map(|layout| match layout {
-            Layout::Sum(cases) => Some(cases.keys().cloned()),
-            _ => None,
-        }).flatten().collect(),
-        entries: config.layouts.values().filter_map(|layout| match layout {
-            Layout::RegistryId(entries) => Some(entries.iter().cloned()),
-            _ => None,
-        }).flatten().collect(),
+        fields: config
+            .layouts
+            .values()
+            .filter_map(|layout| match layout {
+                Layout::Record(fields) => Some(fields.keys().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
+        variants: config
+            .layouts
+            .values()
+            .filter_map(|layout| match layout {
+                Layout::Sum(cases) => Some(cases.keys().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
+        entries: config
+            .layouts
+            .values()
+            .filter_map(|layout| match layout {
+                Layout::RegistryId(entries) => Some(entries.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
     }
 }
 
@@ -420,14 +435,16 @@ pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, Str
 }
 
 pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Result<Image, String> {
-    lower_image(
+    let mut image = lower_image(
         program,
         roots,
         "region",
         false,
         true,
         Some((program.regions.len(), sealed.sites.len())),
-    )
+    )?;
+    image.ll.push_str(&region::field_image());
+    Ok(image)
 }
 
 pub fn lower_alternate(program: &Program, roots: &[String]) -> Result<Image, String> {
@@ -485,14 +502,7 @@ fn lower_image(
         module.declare("n6_world", bridge_abi());
         module.declare("n6_hot", hot_abi());
     }
-    let ids = runtime_ids(program);
-    let resource_handles: BTreeMap<_, _> = program
-        .config
-        .resources
-        .keys()
-        .enumerate()
-        .map(|(index, name)| (name, index))
-        .collect();
+    let ids = direct.then(|| runtime_ids(program));
     let mut faults = vec![];
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
@@ -696,7 +706,12 @@ fn lower_image(
                     if let Some(word) = field_reads.get(&key) {
                         body.put(dst, word);
                     } else {
-                        body.hot(HOT_FIELD, &input, &word(ids.fields.resolve(field).unwrap() as usize), Some(&out));
+                        body.hot(
+                            HOT_FIELD,
+                            &input,
+                            &word(ids.as_ref().unwrap().fields.resolve(field).unwrap() as usize),
+                            Some(&out),
+                        );
                         if dst != src {
                             field_reads.insert(key, body.get(dst));
                         }
@@ -792,7 +807,7 @@ fn lower_image(
                     body.hot(
                         HOT_COMPONENT,
                         &born,
-                        &word(ids.components.resolve(component).unwrap() as usize),
+                        &word(ids.as_ref().unwrap().components.resolve(component).unwrap() as usize),
                         Some(&out),
                     );
                 }
@@ -1094,7 +1109,10 @@ fn lower_image(
                     body.propagate(status, None);
                     pending.push(target.clone());
                 }
-                Resource(dst, name) if direct => body.put(dst, &word(resource_handles[name])),
+                Resource(dst, name) if direct => body.put(
+                    dst,
+                    &word(ids.as_ref().unwrap().resources.resolve(name).unwrap() as usize),
+                ),
                 Resource(dst, _)
                 | Component(dst, ..)
                 | Spawn(dst)

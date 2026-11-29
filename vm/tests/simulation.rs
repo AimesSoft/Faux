@@ -39,3 +39,43 @@ fn root_events_and_view_effects() {
     assert_eq!(actual.events(), before);
     assert_eq!(actual.frame(), reference.frame);
 }
+
+#[test]
+fn queued_arguments_survive_yield_and_frame_retry() {
+    let source = SOURCE.to_owned() + r#"
+region queue {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"},"delay":{"Value":"i32"}},"owner":null,"lower":null}
+queue.n:0 - Int ["n",17]
+queue.delay:0 - Int ["delay",1]
+queue.schedule:0 ! Schedule ["worker",{"n":"n"},"delay"]
+queue.start:0 ! Start ["worker",{"n":"n"}]
+queue.return:0 - Return "n"
+region worker {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"ping":{"Value":"Ping"}},"owner":null,"lower":null}
+worker:0 - Yield
+worker:1 - PackRecord ["ping",{"n":"n"}]
+worker:2 - Emit ["Ping","ping"]
+worker:3 - Return "n"
+"#;
+    let program: Program = source.parse().unwrap();
+    let code = faux_vm::compile(&program).unwrap();
+    let mut actual = code.simulation();
+    let mut reference = Session::new(&program).unwrap();
+    let entries = ["queue".to_owned()];
+    for (run, budget) in [10, 0, 10, 10, 10].into_iter().enumerate() {
+        let meter = || FrameMeter { budget, fuel: 10 };
+        let before = actual.frame();
+        let expected = reference.step(&entries, vec![], meter()).unwrap();
+        let result = actual.step::<true>(&entries, vec![], meter()).unwrap();
+        match (result, expected) {
+            (Ok(actual), Ok(expected)) => assert_eq!(actual, expected),
+            (Err(actual_fault), Err(expected_fault)) => {
+                assert_eq!(run, 1);
+                assert_eq!(actual.frame(), before);
+                assert_eq!((actual_fault.kind, actual_fault.frame, actual_fault.segment, actual_fault.site),
+                    (expected_fault.kind, expected_fault.frame, expected_fault.segment, expected_fault.site));
+            }
+            result => panic!("两版执行结果不一致：{result:?}"),
+        }
+        assert_eq!(actual.events(), reference.events);
+        assert_eq!(actual.task_count(), reference.task_count());
+    }
+}

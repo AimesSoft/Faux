@@ -71,7 +71,10 @@ pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, S
             loader.visit(decl, vec![], vec![], None, None)?;
         }
     }
-    for tree in artifacts.iter().flat_map(|artifact| &artifact.extensions).flat_map(|extension| &extension.members)
+    for tree in artifacts.iter().flat_map(|artifact| {
+        artifact.decls.iter().flat_map(|decl| &decl.members)
+            .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
+    })
         .filter_map(|member| member.fallback_tree.as_ref()) {
         loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
     }

@@ -44,7 +44,7 @@ enum WordOp {
     MulRem(Reg, Reg, i32, Divisor),
     MapGet(Reg, Reg, Reg),
     MapFold(Reg, Reg, Reg, Reg, i32, Divisor, i32, Reg),
-    MapFill(Reg, Reg, Reg, i32, Reg, Reg, Reg),
+    MapFill(Reg, Reg, Reg, i32, Reg, Reg, Reg, usize),
     MapPut(Reg, Reg, Reg),
     Exit,
     Int(Reg, i32),
@@ -101,6 +101,16 @@ struct Link {
 }
 type LoopStep = (Reg, Reg, Reg, Reg, Reg, Reg, usize);
 
+fn leaf_loop(ops: &[WordOp], pc: usize, dst: Reg, src: Reg) -> Option<LoopStep> {
+    let step @ (out, old, stride, test, index, limit, _) = loop_step(ops, pc, 1)?;
+    if dst != src || out != index || old != index || [dst, test, stride, limit].contains(&index)
+        || [stride, limit, test].contains(&dst) || [stride, limit].contains(&test)
+    {
+        return None;
+    }
+    Some(step)
+}
+
 fn loop_step(ops: &[WordOp], body: usize, width: usize) -> Option<LoopStep> {
     let WordOp::Step(out, left, right, target) = ops[body + width] else {
         return None;
@@ -128,7 +138,9 @@ fn field_loop(ops: &[WordOp], pc: usize) -> Option<FieldLoop> {
     let WordOp::FieldUpdate {root, left, right, div: first, save: writes} = ops[pc] else { return None };
     let Some(&WordOp::FieldAdd {root: other, left: second_left, right: second_right,
         rhs, div: second, save}) = ops.get(pc + 8) else { return None };
-    if ops.get(pc + 14).is_none() { return None }
+    if ops.get(pc + 14).is_none()
+        || [writes[0], writes[1], writes[3], save[0], save[1]].into_iter().any(|reg| reg.is_some())
+    { return None; }
     let (out, source, stride, test, index, limit, exit) = loop_step(ops, pc, 14)?;
     let altered = |reg| writes.into_iter().chain(save).flatten().any(|dst| dst == reg);
     if root != other || left == right || second_left != right || second_right != left
@@ -143,10 +155,9 @@ fn field_loop(ops: &[WordOp], pc: usize) -> Option<FieldLoop> {
 impl FieldLoop {
     fn run(self, mut left: i32, mut right: i32, mut index: i32, stride: i32,
         limit: i32, rhs: i32, budget: &mut u64, fuel: &mut u64, metered: bool,
-    ) -> Result<(i32, i32, i32, i32), (Fault, usize)> {
+    ) -> Result<(i32, i32, i32), (Fault, usize)> {
         let (mut remaining, mut balance) = (*budget, *fuel);
         let result = loop {
-            let previous = right;
             let Some(sum) = left.checked_add(right) else { break Err((Fault::Overflow, 5)); };
             left = self.first.remainder_near(sum);
             let addend = match self.rhs {
@@ -164,11 +175,24 @@ impl FieldLoop {
                 if balance == 0 { break Err((Fault::FuelExhausted, 15)); }
                 balance -= 1;
             }
-            if index >= limit { break Ok((left, right, index, previous)); }
+            if index >= limit { break Ok((left, right, index)); }
         };
         (*budget, *fuel) = (remaining, balance);
         result
     }
+}
+
+#[cfg(feature = "portable")]
+fn array_loop(ops: &[WordOp], pc: usize, root: Reg, key: Reg, rhs: Reg, total: Reg,
+    save: [Option<Reg>; 3],
+) -> Option<LoopStep> {
+    let step @ (out, old, stride, test, index, limit, _) = loop_step(ops, pc, 10)?;
+    let invariant = [root, rhs, stride, limit];
+    if out != key || old != key || index != key || key == total || key == test || total == test
+        || invariant.iter().any(|reg| [key, total, test].contains(reg))
+        || save.iter().any(Option::is_some)
+    { return None; }
+    Some(step)
 }
 
 struct LeafPlan {
@@ -185,6 +209,7 @@ pub(super) struct Engine {
     pub(super) leaf_words: [i64;128],
     pub(super) field_reads: Vec<Vec<Option<(Reg, Option<(u32, faux_runtime::FieldSpan)>)>>>,
     pub(super) field_stores: Vec<Vec<Option<(Reg, u32, faux_runtime::FieldSpan)>>>,
+    pub(super) resource_stores: Vec<Vec<Option<(faux_runtime::ResourceWordPlan, u64)>>>,
     pub(super) entity_loops: Vec<Vec<Option<EntityLoop>>>,
     pub(super) memo: Vec<Option<Vec<Option<Memo>>>>,
     pub(super) probes: u64,
@@ -202,6 +227,7 @@ pub(super) struct Engine {
     pub(super) columns: Vec<Vec<Option<Column>>>,
     pub(super) spawns: Vec<Vec<Option<SpawnRecord>>>,
     ops: Vec<Vec<WordOp>>,
+    map_plans: Vec<faux_runtime::WordMapPlan>,
     field_loops: Vec<Vec<Option<FieldLoop>>>,
     words: Vec<u64>,
     links: Vec<Link>,
@@ -255,9 +281,9 @@ pub(super) fn memo_key(regs: &Registers, args: &[(Reg, Reg)]) -> Option<([u64; 4
     Some((key, ((hash ^ (hash >> 32)) >> 54) as usize))
 }
 pub(super) struct SpawnRecord {
-    pub key: u32,
-    pub inputs: Vec<(u32, Reg)>,
-    pub value: faux_runtime::Value,
+    pub install: faux_runtime::InstallPlan,
+    pub inputs: Vec<(usize, Reg)>,
+    pub words: Vec<u64>,
 }
 pub(super) struct Column {
     pub query: faux_runtime::Query,
@@ -281,6 +307,7 @@ fn unused(func: &Function, entry: usize, reg: Reg) -> bool {
         let op = &func.ops[pc];
         match op {
             Open(dst, _) | Int(dst, _) | Resource(dst, _) if *dst == reg => continue,
+            Add(dst, left, right) if *dst == reg && *left != reg && *right != reg => continue,
             Field(dst, src, _) | Case(dst, src, _) | Read(dst, src) if *dst == reg && *src != reg => continue,
             Record(dst, inputs) if *dst == reg && inputs.iter().all(|(_, src)| *src != reg) => continue,
             Index(dst, src, key) if *dst == reg && *src != reg && *key != reg => continue,
@@ -317,9 +344,13 @@ fn spawn_record(code: &Code, world: &World, func: &Function, pc: usize) -> Optio
     {
         return None;
     }
-    let inputs: Vec<_> = fields.iter().map(|(key, reg)| (world.field_id(key), *reg)).collect();
-    let value = faux_runtime::Value::Record(inputs.iter().map(|(key, _)| (*key, faux_runtime::Value::Word(0))).collect());
-    Some(SpawnRecord { key: world.component_id(key), inputs, value })
+    let install = world.link_install(world.component_id(key))?;
+    let inputs = fields.iter().map(|(key, reg)| {
+        Some((install.field_offset(&[world.field_id(key)]).ok()?, *reg))
+    }).collect::<Option<Vec<_>>>()?;
+    if inputs.len() != install.width() { return None; }
+    let words = vec![0; install.width()];
+    Some(SpawnRecord { install, inputs, words })
 }
 fn column(func: &Function, pc: usize, world: &World, portable: bool) -> Option<Column> {
     use Ins::*;
@@ -416,6 +447,7 @@ fn select(func: &Function, pc: usize) -> WordOp {
             ..,
         ] if root == parent
             && key == index
+            && ![dst, tmp].contains(&root)
             && tmp == ptr
             && [product, src, sum, lhs, out, rem, value]
                 .iter()
@@ -612,6 +644,39 @@ fn select(func: &Function, pc: usize) -> WordOp {
         _ => W::Exit,
     }
 }
+fn resource_store(func: &crate::code::Function, mut place: Reg, world: &World)
+    -> Option<(faux_runtime::ResourceWordPlan, u64)>
+{
+    let mut fields = Vec::new();
+    for _ in &func.types {
+        if place < func.params { return None; }
+        let mut origin = None;
+        for op in func.ops.iter().filter(|op| uses(op, place)) {
+            match op {
+                Ins::Resource(dst, _) | Ins::Field(dst, _, _) if *dst == place => {
+                    if origin.replace(op).is_some() { return None; }
+                }
+                Ins::Field(_, src, _) | Ins::Read(_, src) if *src == place => (),
+                Ins::Write(dst, _) if *dst == place => (),
+                _ => return None,
+            }
+        }
+        match origin? {
+            Ins::Resource(_, name) => {
+                fields.reverse();
+                return world.native_read().link_resource_word(world.resource_id(name), &fields)
+                    .ok().map(|plan| (plan, fields.len() as u64));
+            }
+            Ins::Field(_, parent, field) => {
+                fields.push(world.field_id(field));
+                place = *parent;
+            }
+            _ => unreachable!(),
+        }
+    }
+    None
+}
+
 impl Engine {
     pub(super) fn new(code: &Code, world: &mut World) -> Self {
         #[cfg(feature = "portable")]
@@ -652,6 +717,7 @@ impl Engine {
                 _=>select(func,pc),
             }).collect()
         }).collect();
+        let mut map_plans = Vec::new();
         for (func, selected) in code.funcs.iter().zip(&mut ops) {
             for pc in 0..selected.len().saturating_sub(4) {
                 let [WordOp::MulAdd(key, source, scale, shift), _, WordOp::Add(value, start, offset), WordOp::MapPut(root, lookup, item), WordOp::Step(..), ..] = selected[pc..] else { continue };
@@ -662,7 +728,16 @@ impl Engine {
                     && [start, shift, stride, limit].iter().all(|reg| !written.contains(reg))
                     && !(pc + 1..=pc + 5).any(|target| func.ops.iter().any(|op| op.branches_to(target)))
                 {
-                    selected[pc] = WordOp::MapFill(key, value, index, scale, shift, start, root);
+                    let Ty::Inout(layout) = &func.types[root] else { continue };
+                    if root < func.params || func.ops.iter().filter(|op| matches!(op, Ins::Local(dst, _) if *dst == root)).count() != 1
+                        || func.ops.iter().any(|op| uses(op, root) && !matches!(op,
+                            Ins::Local(dst, src) if *dst == root && *src != root)
+                            && !matches!(op, Ins::Put(base, _, _) | Ins::Key(_, base, _) if *base == root))
+                    { continue; }
+                    let kind = faux_runtime::Kind::Local(world.id(layout));
+                    let Ok(plan) = world.native_read().link_word_map(kind, &[]) else { continue };
+                    selected[pc] = WordOp::MapFill(key, value, index, scale, shift, start, root, map_plans.len());
+                    map_plans.push(plan);
                 }
             }
             for pc in 0..selected.len().saturating_sub(7) {
@@ -814,6 +889,7 @@ impl Engine {
             }
         }
         let mut engine = Self {
+            map_plans,
             entries: vec![],
             locations: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
                 let Ins::Field(_, parent, name) = op else { return None };
@@ -825,6 +901,10 @@ impl Engine {
             }).collect()).collect(),
             field_reads: vec![],
             field_stores: vec![],
+            resource_stores: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
+                let Ins::Write(dst, _) = op else { return None };
+                resource_store(func, *dst, world)
+            }).collect()).collect(),
             flat_leaves:vec![],
             leaf_words:[0;128],
             entity_loops: vec![],
@@ -899,6 +979,7 @@ impl Engine {
             queries: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
                 let mut query = faux_runtime::Query::default();
                 match op {
+                    Ins::Open(_, key) => query.required.push(world.component_id(key)),
                     Ins::OpenEntities(_, keys) => {
                         query.required.extend(keys.iter().map(|key| world.component_id(key)));
                     }
@@ -1157,7 +1238,7 @@ impl Engine {
                     word!(test) = 0;
                     pc = exit;
                 }
-                W::MapFill(key, value, index, scale, shift, start, root) => {
+                W::MapFill(key, value, index, scale, shift, start, root, plan) => {
                     let (_, _, stride, test, _, limit, exit) = loop_step(&self.ops[func], pc, 4).unwrap();
                     let mut current = word!(index) as i32;
                     let start = word!(start) as i32;
@@ -1165,20 +1246,24 @@ impl Engine {
                     let stride = word!(stride) as i32;
                     let limit = word!(limit) as i32;
                     map = None;
-                    loop {
-                        let scaled = checked!(current.checked_mul(scale), 0);
-                        let entry = checked!(scaled.checked_add(shift), 1);
-                        let payload = checked!(start.checked_add(current), 2);
-                        world.put_word(frame.regs.side(root).place(), entry, payload as u64)
-                            .map_err(|kind| fail!(kind, 3, 0))?;
-                        current = checked!(current.checked_add(stride), 4);
-                        charge!(5, 0);
-                        if current >= limit {
-                            word!(key) = entry as u64;
-                            word!(value) = payload as u64;
-                            break;
-                        }
-                    }
+                    let scaled = checked!(current.checked_mul(scale), 0);
+                    let mut entry = checked!(scaled.checked_add(shift), 1);
+                    let mut payload = checked!(start.checked_add(current), 2);
+                    world.with_word_map_mut(frame.regs.side(root).place(), &self.map_plans[plan],
+                        |mut window, copied| -> Result<(), _> {
+                            loop {
+                                window.put(entry.into(), payload as u64);
+                                *copied += 8;
+                                current = checked!(current.checked_add(stride), 4);
+                                charge!(5, 0);
+                                if current >= limit { return Ok(()); }
+                                let scaled = checked!(current.checked_mul(scale), 0);
+                                entry = checked!(scaled.checked_add(shift), 1);
+                                payload = checked!(start.checked_add(current), 2);
+                            }
+                        }).map_err(|kind| fail!(kind, 3, 0))??;
+                    word!(key) = entry as u64;
+                    word!(value) = payload as u64;
                     word!(index) = current as u64;
                     word!(test) = 0;
                     pc = exit;
@@ -1366,6 +1451,28 @@ impl Engine {
                 } => {
                     let width = if fold.is_some() { 10 } else { 7 };
                     let repeat = loop_step(&self.ops[func], pc, width);
+                    #[cfg(feature = "portable")]
+                    if code.portable_enabled && let Some(total) = fold
+                        && let Some((_, _, stride, test, _, limit, exit)) =
+                            array_loop(&self.ops[func], pc, root, key, rhs, total, [dst, tmp, acc])
+                    {
+                        let block = word!(root) as usize;
+                        let mut state = super::portable::ArrayLoop {
+                            budget: *budget, fuel: *fuel, multiplier: div.multiplier,
+                            shift: div.shift, divisor: div.divisor, multiply: mul,
+                            index: word!(key) as i32, total: word!(total) as i32,
+                            stride: word!(stride) as i32, limit: word!(limit) as i32,
+                            rhs: word!(rhs) as i32, metered: u32::from(metered),
+                        };
+                        let outcome = state.update(&mut frame.blocks[block]);
+                        (*budget, *fuel) = (state.budget, state.fuel);
+                        outcome.map_err(|(kind, delta)| fail!(kind, delta, 0))?;
+                        word!(key) = state.index as u64;
+                        word!(total) = state.total as u64;
+                        word!(test) = 0;
+                        pc = exit;
+                        continue;
+                    }
                     loop {
                         let block = word!(root) as usize;
                         let index = word!(key) as i32 as usize;
@@ -1421,22 +1528,15 @@ impl Engine {
                         let stride = word!(plan.stride) as i32;
                         let limit = word!(plan.limit) as i32;
                         let rhs_value = plan.rhs.map_or(0, |reg| word!(reg) as i32);
-                        let (first, second, next, previous) = plan.run(data[left] as i32, data[right] as i32,
+                        let (first, second, next) = plan.run(data[left] as i32, data[right] as i32,
                             index, stride, limit, rhs_value, budget, fuel, metered)
                             .map_err(|(kind, delta)| fail!(kind, delta, 0))?;
                         data[left] = first as u64;
                         data[right] = second as u64;
                         if let Some(reg) = acc { word!(reg) = first as u64; }
-                        if let Some(reg) = rhs { word!(reg) = previous as u64; }
-                        let [dest, source, value, result] = plan.save;
+                        let [_, _, value, result] = plan.save;
                         if let Some(reg) = value { word!(reg) = first as u64; }
                         if let Some(reg) = result { word!(reg) = second as u64; }
-                        for (reg, offset) in [(dst, left), (tmp, right), (dest, right), (source, left)] {
-                            if let Some(reg) = reg {
-                                self.offsets[reg] = Some(block);
-                                word!(reg) = offset as u64;
-                            }
-                        }
                         word!(plan.index) = next as u64;
                         word!(plan.test) = 0;
                         pc = plan.exit;
@@ -1531,6 +1631,30 @@ impl Engine {
                     pc += 1
                 }
                 W::Leaf(dst, src, target, mul, add, div) => {
+                    if let Some((_, _, stride, test, index, limit, exit)) =
+                        leaf_loop(&self.ops[func], pc, dst, src)
+                    {
+                        let mut value = word!(src) as i32;
+                        let mut current = word!(index) as i32;
+                        let increment = word!(stride) as i32;
+                        let end = word!(limit) as i32;
+                        let sites = &code.funcs[target].sites;
+                        loop {
+                            charge!(0, 1);
+                            *serial += 1;
+                            let product = value.checked_mul(mul).ok_or_else(|| (Fault::Overflow, sites[0].clone()))?;
+                            let sum = product.checked_add(add).ok_or_else(|| (Fault::Overflow, sites[2].clone()))?;
+                            value = div.remainder(sum);
+                            current = checked!(current.checked_add(increment), 1);
+                            charge!(2, 0);
+                            if current >= end { break; }
+                        }
+                        word!(dst) = value as u64;
+                        word!(index) = current as u64;
+                        word!(test) = 0;
+                        pc = exit;
+                        continue;
+                    }
                     charge!(0, 1);
                     *serial += 1;
                     let overflow =
@@ -1543,8 +1667,6 @@ impl Engine {
                     pc += 1
                 }
                 W::LeafPair(dst, src, target) => {
-                    charge!(0, 1);
-                    *serial += 1;
                     let pair = &code.funcs[target];
                     let Ins::Enter { target: leaf, .. } = pair.ops[0] else {
                         unreachable!()
@@ -1552,7 +1674,14 @@ impl Engine {
                     let plan = self.leaves[leaf].as_ref().unwrap();
                     let inner_metered = metered || pair.owner.is_some();
                     let mut value = word!(src) as i32;
-                    for step in 0..2 {
+                    let repeat = leaf_loop(&self.ops[func], pc, dst, src);
+                    let (mut current, increment, end) = repeat.map_or((0, 0, 0), |(_, _, stride, _, index, limit, _)| {
+                        (word!(index) as i32, word!(stride) as i32, word!(limit) as i32)
+                    });
+                    loop {
+                        charge!(0, 1);
+                        *serial += 1;
+                        for step in 0..2 {
                         let fault = |kind| {
                             let mut site = pair.sites[step].clone();
                             site.ordinal += 1;
@@ -1570,44 +1699,63 @@ impl Engine {
                         let overflow =
                             |at: usize| (Fault::Overflow, code.funcs[leaf].sites[at].clone());
                         let product = value.checked_mul(plan.mul).ok_or_else(|| overflow(0))?;
-                        value = plan
+                            value = plan
                             .div
                             .remainder(product.checked_add(plan.add).ok_or_else(|| overflow(2))?);
+                        }
+                        if repeat.is_none() { break; }
+                        current = checked!(current.checked_add(increment), 1);
+                        charge!(2, 0);
+                        if current >= end { break; }
                     }
                     word!(dst) = value as u64;
-                    pc += 1;
+                    if let Some((_, _, _, test, index, _, exit)) = repeat {
+                        word!(index) = current as u64;
+                        word!(test) = 0;
+                        pc = exit;
+                    } else {
+                        pc += 1;
+                    }
                 }
                 W::LayerLeaf(dst, src, target) => {
-                    charge!(0, 1);
-                    *serial += 1;
                     let plan = self.leaves[target].as_ref().unwrap();
-                    let mut layer_metered = metered;
-                    for &layer in &plan.layers {
-                        layer_metered |= code.funcs[layer].owner.is_some();
-                        let fault = |kind| {
-                            let mut site = code.funcs[layer].sites[0].clone();
-                            site.ordinal += 1;
-                            (kind, site)
-                        };
-                        *budget = budget
-                            .checked_sub(1)
-                            .ok_or_else(|| fault(Fault::Abandoned))?;
-                        if layer_metered {
-                            *fuel = fuel
-                                .checked_sub(1)
-                                .ok_or_else(|| fault(Fault::FuelExhausted))?;
+                    let repeat = leaf_loop(&self.ops[func], pc, dst, src);
+                    let (mut current, increment, end) = repeat.map_or((0, 0, 0), |(_, _, stride, _, index, limit, _)| {
+                        (word!(index) as i32, word!(stride) as i32, word!(limit) as i32)
+                    });
+                    let mut value = word!(src) as i32;
+                    loop {
+                        charge!(0, 1);
+                        *serial += 1;
+                        let mut layer_metered = metered;
+                        for &layer in &plan.layers {
+                            layer_metered |= code.funcs[layer].owner.is_some();
+                            let fault = |kind| {
+                                let mut site = code.funcs[layer].sites[0].clone();
+                                site.ordinal += 1;
+                                (kind, site)
+                            };
+                            *budget = budget.checked_sub(1).ok_or_else(|| fault(Fault::Abandoned))?;
+                            if layer_metered {
+                                *fuel = fuel.checked_sub(1).ok_or_else(|| fault(Fault::FuelExhausted))?;
+                            }
                         }
+                        let overflow = |at: usize| (Fault::Overflow, code.funcs[plan.core].sites[at].clone());
+                        let product = value.checked_mul(plan.mul).ok_or_else(|| overflow(0))?;
+                        value = plan.div.remainder(product.checked_add(plan.add).ok_or_else(|| overflow(2))?);
+                        if repeat.is_none() { break; }
+                        current = checked!(current.checked_add(increment), 1);
+                        charge!(2, 0);
+                        if current >= end { break; }
                     }
-                    let overflow =
-                        |at: usize| (Fault::Overflow, code.funcs[plan.core].sites[at].clone());
-                    let product = (word!(src) as i32)
-                        .checked_mul(plan.mul)
-                        .ok_or_else(|| overflow(0))?;
-                    word!(dst) = plan
-                        .div
-                        .remainder(product.checked_add(plan.add).ok_or_else(|| overflow(2))?)
-                        as u64;
-                    pc += 1
+                    word!(dst) = value as u64;
+                    if let Some((_, _, _, test, index, _, exit)) = repeat {
+                        word!(index) = current as u64;
+                        word!(test) = 0;
+                        pc = exit;
+                    } else {
+                        pc += 1;
+                    }
                 }
                 W::Enter(dst, target, src, layer) => {
                     charge!(0, 1);

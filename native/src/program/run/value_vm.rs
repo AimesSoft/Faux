@@ -393,7 +393,6 @@ waiter.end:0 - Return "out""#.parse().unwrap();
         let mut lane = code.link().unwrap();
         let codec = Codec {
             layouts: &program.config.layouts,
-            locals: Default::default(),
             ids: runtime_ids(&program),
         };
         let mut meter = [8, 1];

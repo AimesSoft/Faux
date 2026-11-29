@@ -130,7 +130,8 @@ impl Session {
             Trouble::Fuel => "FuelExhausted", Trouble::Abandoned => "Abandoned",
             Trouble::ConstantCycle => "ConstantCycle", Trouble::Todo => "Todo", Trouble::Internal(_) => "Internal",
         };
-        let (key, derivation) = &func.sites[fault.pc];
+        let site = &func.sites[fault.pc];
+        let derivation = &site.path;
         let name = func.name.strip_prefix(&format!("{}.", func.module)).unwrap_or(&func.name);
         let operation = match func.code[fault.pc] {
             crate::code::Instr::Call { .. } | crate::code::Instr::CallFn { .. } | crate::code::Instr::CallMethod { .. } | crate::code::Instr::Extern { .. } | crate::code::Instr::Sub(_) =>
@@ -138,15 +139,20 @@ impl Session {
             _ => 0,
         };
         let decl = derivation.last().map_or_else(|| {
+            if let Some(default) = &site.default { return serde_json::json!(default.owner); }
             code.closures.iter().find(|(_, index)| **index == fault.func)
                 .map_or_else(|| serde_json::json!({"pkg":func.module,"name":name}), |(id, _)| serde_json::json!(id))
         }, |layer| layer["patch"].clone());
         let mut path_steps = Vec::new();
-        if !fault.types.is_empty() { path_steps.push(serde_json::json!({"types":fault.types})); }
+        let types: Vec<_> = match &site.default {
+            Some(default) => default.types.iter().map(|ty| code.project(ty.instance(&fault.types))).collect(),
+            None => fault.types.iter().map(|(_, ty)| ty.clone()).collect(),
+        };
+        if !types.is_empty() { path_steps.push(serde_json::json!({"types":types})); }
         path_steps.extend_from_slice(derivation);
         Record {
             kind, segment: self.segment_index,
-            semantic_site: serde_json::json!({"decl":decl,"key":key,"path":path_steps,"operation":operation}),
+            semantic_site: serde_json::json!({"decl":decl,"key":site.key,"path":path_steps,"operation":operation}),
             message,
             is_mod: code.mods.contains(&module),
             module,

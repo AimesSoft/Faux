@@ -34,7 +34,7 @@ pub enum Trouble {
 
 #[derive(Clone, Debug)]
 pub struct Fault {
-    pub types: Vec<crate::core::Ty>,
+    pub types: Vec<(String, crate::core::Ty)>,
     pub trouble: Trouble,
     pub func: usize,
     pub pc: usize,
@@ -196,7 +196,7 @@ impl Machine {
             Ok(None) => Ok(Outcome::Suspended(Task { frames })),
             Err(trouble) => {
                 let (func, pc) = top.unwrap_or((0, 0));
-                let types = frames.last().unwrap().types.iter().map(|(_, ty)| ty.clone()).collect();
+                let types = frames.into_iter().last().unwrap().types;
                 Err(Fault { trouble, func, pc, types })
             }
         }

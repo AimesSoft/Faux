@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 pub mod link;
+pub mod compat;
 mod lower;
 pub mod resume;
 mod stage;
 mod composition;
 mod ownership;
+mod relocate;
 use faux::core::{Artifact, Body, Domain, Kind, Node};
 use faux_exec::{
     abi::{self, BackendFacts, Change, Fact, Names, SessionPlan},
@@ -69,7 +71,32 @@ pub fn load(artifacts: Vec<Artifact>, script: &Script) -> Check<Loaded> {
     load_modules(artifacts, 1, script)
 }
 pub fn load_modules(artifacts: Vec<Artifact>, hosts: usize, script: &Script) -> Check<Loaded> {
-    let mut linked = link_modules(artifacts.clone(), hosts, None)?;
+    load_modules_with_ledger(artifacts, hosts, script, None)
+}
+pub fn load_modules_isolated(artifacts: Vec<Artifact>, hosts: usize, script: &Script, ledger: &dyn IdentityLedger) -> Check<(Loaded, Vec<(String, String)>)> {
+    if hosts == 0 || hosts > artifacts.len() { return Err("本体模块数量不合法".into()); }
+    let mut accepted = artifacts[..hosts].to_vec();
+    let mut loaded = load_modules_with_ledger(accepted.clone(), hosts, script, Some(ledger))?;
+    loaded.program.check()?;
+    let mut rejected = vec![];
+    for module in artifacts.into_iter().skip(hosts) {
+        let name = module.pkg.clone();
+        accepted.push(module);
+        match load_modules_with_ledger(accepted.clone(), hosts, script, Some(ledger)).and_then(|candidate| {
+            candidate.program.check()?;
+            Ok(candidate)
+        }) {
+            Ok(candidate) => loaded = candidate,
+            Err(error) => {
+                accepted.pop();
+                rejected.push((name, error));
+            }
+        }
+    }
+    Ok((loaded, rejected))
+}
+pub fn load_modules_with_ledger(artifacts: Vec<Artifact>, hosts: usize, script: &Script, ledger: Option<&dyn IdentityLedger>) -> Check<Loaded> {
+    let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
     let tables = stage::freeze(&mut linked)?;
     let pool = lower::config(&linked, &tables, script.budget, script.fuel)?;
     let mut fallback_uses = BTreeMap::new();
@@ -202,8 +229,9 @@ impl Loaded {
             segment,
             site,
         } = failure;
-        let (owner, key, path): (String, String, Vec<Value>) =
+        let (owner, key, mut path): (String, String, Vec<Value>) =
             serde_json::from_str(&site.node).map_err(|_| "源节点身份格式错误")?;
+        if path.first().is_some_and(|step| step.get("defaultCopy").is_some()) { path.remove(0); }
         let (pkg, name) = owner.split_once("::").ok_or("源节点缺声明身份")?;
         let decl = self.linked.decls.get(&owner).map(|decl| decl.id.clone()).unwrap_or_else(|| faux::core::Id::named(pkg.into(), name.into()));
         let key = key.split_once("$callFn:").map_or(key.as_str(), |(source, _)| source);

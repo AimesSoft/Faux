@@ -57,6 +57,7 @@ pub struct Field {
 }
 
 pub struct Variant {
+    pub has_fallback: bool,
     pub name: Name,
     pub payload: Vec<Ty>,
     pub added_by: Option<String>,
@@ -261,6 +262,7 @@ impl Collector<'_> {
         variants
             .iter()
             .map(|v| Variant {
+                has_fallback: v.fallback.is_some(),
                 name: v.name.clone(),
                 payload: v.payload.iter().map(|(_, ty)| self.lower(file, ty, pos)).collect(),
                 added_by: added_by.map(Into::into),

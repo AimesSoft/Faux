@@ -37,6 +37,46 @@ unsigned faux_vm_portable_enter(Context *ctx, u64 *frame) {
 }
 
 typedef __SIZE_TYPE__ usize;
+typedef struct {
+    u64 budget, fuel;
+    i64 multiplier;
+    u32 shift;
+    i32 divisor, multiply, index, total, stride, limit, rhs;
+    u32 metered;
+} ArrayLoop;
+unsigned faux_vm_portable_array_loop(ArrayLoop *restrict state, u64 *restrict words, usize count) {
+    u64 budget=state->budget, fuel=state->fuel;
+    i32 index=state->index, total=state->total;
+    const i64 multiplier=state->multiplier;
+    const u32 shift=state->shift;
+    const i64 bias=((i64)1<<shift)-1;
+    unsigned status;
+    do {
+        i32 value;
+        if ((usize)index>=count) { status=1; goto exit; }
+        if (__builtin_mul_overflow((i32)words[index],state->multiply,&value)) { status=2; goto exit; }
+        if (__builtin_add_overflow(value,state->rhs,&value)) { status=3; goto exit; }
+        const i64 quotient=((i64)value*multiplier+(bias & ((i64)value>>63)))>>shift;
+        value=(i32)((i64)value-quotient*state->divisor);
+        words[index]=(u64)value;
+        if (__builtin_add_overflow(total,value,&total)) { status=6; goto exit; }
+        if (__builtin_add_overflow(index,state->stride,&index)) { status=7; goto exit; }
+        if (!budget) { status=ABANDON; goto exit; }
+        --budget;
+        if (state->metered) {
+            if (!fuel) { status=FUEL; goto exit; }
+            --fuel;
+        }
+    } while (index<state->limit);
+    state->index=index;
+    state->total=total;
+    status=OK;
+exit:
+    state->budget=budget;
+    state->fuel=fuel;
+    return status;
+}
+
 unsigned faux_vm_portable_array_read(const u64 *words, const u64 *witnesses, usize count,
                                      usize row, u64 epoch, u64 expected_epoch,
                                      u64 expected_stamp, u64 *out) {

@@ -143,12 +143,16 @@ pub fn publish(
             for (fact, expected, observed) in
                 premises.filter(|(_, expected, observed)| *observed != Some(*expected))
             {
-                let changes = loaded
+                let history: Vec<_> = loaded
                     .changes
                     .iter()
-                    .filter(|change| change.key == fact)
-                    .cloned()
+                    .filter(|change| change.key == fact && change.before != change.after)
                     .collect();
+                let first = history
+                    .iter()
+                    .rposition(|change| &change.after == expected)
+                    .map_or(0, |index| index + 1);
+                let changes = history[first..].iter().map(|change| (*change).clone()).collect();
                 rejected.push(Rejection {
                     entry: entry.clone(),
                     symbol: symbol.clone(),
@@ -213,10 +217,12 @@ pub fn summarize<'a>(rejections: impl IntoIterator<Item = &'a Rejection>) -> Str
     use std::fmt::Write;
     let mut text = String::new();
     for rejection in rejections {
+        let mut seen = BTreeSet::new();
         let causes = rejection
             .changes
             .iter()
             .map(|change| change.patch.as_str())
+            .filter(|patch| seen.insert(*patch))
             .collect::<Vec<_>>()
             .join("、");
         let cause = if causes.is_empty() {

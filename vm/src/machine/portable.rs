@@ -42,6 +42,41 @@ unsafe extern "C" {
         row: usize, epoch: u64, expected_epoch: u64, expected_stamp: u64, out: *mut u64) -> u32;
     fn faux_vm_portable_update_page(state: *mut ColumnState, words: *mut u64, mask: u64,
         stride: usize, left: usize, right: usize) -> u32;
+    fn faux_vm_portable_array_loop(state: *mut ArrayLoop, words: *mut u64, count: usize) -> u32;
+}
+
+#[repr(C)]
+pub(super) struct ArrayLoop {
+    pub budget: u64,
+    pub fuel: u64,
+    pub multiplier: i64,
+    pub shift: u32,
+    pub divisor: i32,
+    pub multiply: i32,
+    pub index: i32,
+    pub total: i32,
+    pub stride: i32,
+    pub limit: i32,
+    pub rhs: i32,
+    pub metered: u32,
+}
+
+impl ArrayLoop {
+    pub fn update(&mut self, words: &mut [u64]) -> Result<(), (Fault, usize)> {
+        // 独占借用覆盖整个调用。每轮 C 在访存前检查下标，不保留地址。
+        let status = unsafe { faux_vm_portable_array_loop(self, words.as_mut_ptr(), words.len()) };
+        match status {
+            0 => Ok(()),
+            1 => Err((Fault::OutOfBounds, 0)),
+            2 => Err((Fault::Overflow, 3)),
+            3 => Err((Fault::Overflow, 4)),
+            4 => Err((Fault::Abandoned, 11)),
+            5 => Err((Fault::FuelExhausted, 11)),
+            6 => Err((Fault::Overflow, 9)),
+            7 => Err((Fault::Overflow, 10)),
+            _ => unreachable!(),
+        }
+    }
 }
 
 pub(in crate::machine) fn array_read(page: faux_runtime::ArrayPage<'_, &[u64]>,

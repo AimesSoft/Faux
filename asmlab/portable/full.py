@@ -377,7 +377,174 @@ unsigned lab_numeric(unsigned op, unsigned bits, unsigned sign, unsigned policy,
 ''' + '\n'.join(bodies) + '\n}\n__builtin_unreachable();\n}\n'
 
 
-def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False):
+LIBRARY = {
+    'LibraryBackLess': '''CHARGE_AT(ins->flags,ins->site);
+        const Instruction *less=ctx->code+ins->imm, *branch=less+1;
+        const u64 test=(i32)frame[less->left] < (i32)frame[less->right];
+        frame[less->dst]=test;
+        next=ctx->code+(test?branch->imm:branch->right);''',
+    'LibraryCallWord': '''CHARGE_AT(ins->flags,ins->site+1);
+        const u32 stride=ins->left;
+        frame[stride+ins->bits]=frame[ins->right];
+        ctx->links[ctx->depth++]=(Link){ctx->offset,(u32)(ins-ctx->code)+1,ins->dst};
+        ctx->offset+=stride; frame+=stride;
+        next=ctx->code+ins->imm;''',
+    'LibraryTailWord': '''CHARGE_AT(ins->flags,ins->site+1);
+        frame[ins->bits]=frame[ins->right];
+        next=ctx->code+ins->imm;''',
+    'LibraryTailSameMetered': '''CHARGE_AT(1,ins->site+1);
+        next=(const Instruction *)ins->imm;''',
+    'LibraryDivFixPow2': '''const i64 value=(i64)frame[ins->left];
+        const i64 round=(value>>63)&((1LL<<ins->bits)-1);
+        frame[ins->dst]=(u64)((value+round)>>ins->bits);''',
+    'LibraryIndexStatic': '''const u32 index=(u32)frame[ins->right];
+        if(index>=frame[ins->left]) EXIT(OUT_OF_BOUNDS,ins->site);
+        frame[ins->dst]=(u64)ins->left+1+index;''',
+    'LibraryRemPositive': '''const i32 value=(i32)frame[ins->left];
+        const u32 divisor=(u32)ins->imm, magnitude=value<0 ? 0U-(u32)value : (u32)value;
+        const u32 quotient=((u64)magnitude*ins->bits)>>32;
+        const u32 residue=magnitude-quotient*divisor;
+        const i32 result=(i32)(residue>=divisor ? residue-divisor : residue);
+        frame[ins->dst]=(u64)(value<0 ? -result : result);''',
+    'LibraryHost': 'EXIT(HOST,ins->site);',
+    'LibraryField': 'frame[ins->dst]=frame[ins->left]+ins->imm;',
+    'LibraryRead': 'frame[ins->dst]=frame[frame[ins->left]];',
+    'LibraryWrite': 'frame[frame[ins->dst]]=frame[ins->left];',
+    'LibraryIndex': '''const u64 base=frame[ins->left];
+        const u32 index=(u32)frame[ins->right];
+        if(index>=frame[base]) EXIT(20,ins->site);
+        frame[ins->dst]=base+1+index;''',
+    'LibraryCopyArray': '''const u64 length=frame[ins->left];
+        for(u64 index=0;index<=length;++index) frame[ins->dst+index]=frame[ins->left+index];''',
+}
+
+LIBRARY_WORD_LEAF = ('Int', 'Mul_i32_Check', 'Int', 'Add', 'Int', 'LibraryRemPositive', 'Return')
+
+LIBRARY_SEQUENCES = [
+    LIBRARY_WORD_LEAF,
+    ('Copy', 'Add', 'Int', 'LibraryRemPositive'), ('Add', 'Int', 'LibraryRemPositive'),
+    ('Int', 'Convert_i32_fix', 'LibraryDivFixPow2', 'Add_fix'),
+    ('Int', 'Mul_i32_Check'), ('Int', 'LibraryRemPositive'), ('Int', 'Convert_i32_fix'),
+    ('Convert_i32_fix', 'Int'), ('LibraryDivFixPow2', 'Add_fix'),
+    ('LibraryIndexStatic', 'LibraryRead'), ('LibraryIndexStatic', 'LibraryIndexStatic'),
+    ('LibraryWrite', 'LibraryIndexStatic'), ('Int', 'Int'), ('Copy', 'Copy'),
+    ('Add', 'LibraryBackLess'),
+]
+
+def word_leaf_handler(tail):
+    body = '''CHARGE_AT(ins->flags,ins->site+1);
+const Instruction *leaf=ctx->code+ins->imm;
+i32 value=(i32)frame[ins->right];
+{
+    const Instruction *ins=leaf+1;
+    if(__builtin_mul_overflow(value,(i32)leaf[0].imm,&value)) EXIT(OVERFLOW,ins->site);
+}
+{
+    const Instruction *ins=leaf+3;
+    if(__builtin_add_overflow(value,(i32)leaf[2].imm,&value)) EXIT(OVERFLOW,ins->site);
+}
+{
+    const Instruction *ins=leaf+5;
+    const u32 divisor=(u32)ins->imm, magnitude=value<0 ? 0U-(u32)value : (u32)value;
+    const u32 quotient=((u64)magnitude*ins->bits)>>32;
+    const u32 residue=magnitude-quotient*divisor;
+    const i32 reduced=(i32)(residue>=divisor ? residue-divisor : residue);
+    value=value<0 ? -reduced : reduced;
+}'''
+    if not tail:
+        return body + '\nframe[ins->dst]=(u64)value;'
+    return body + '''
+if(!ctx->depth){ctx->result=(u64)value; const Instruction *ins=leaf+6; EXIT(DONE,ins->site);}
+const Link link=ctx->links[--ctx->depth];
+frame-=ctx->offset-link.offset;
+ctx->offset=link.offset;
+frame[link.dst]=(u64)value;
+next=ctx->code+link.resume;'''
+
+# 每行是操作码和帧操作数。相同名字要求同格，不同名字要求互异。
+LIBRARY_LOOPS = {
+    'LoopLocalFields': (
+        ('Copy', 'first left'), ('Copy', 'second right'), ('Add', 'first first second'),
+        ('Int', 'literal'), ('LibraryRemPositive', 'first first literal'),
+        ('Copy', 'left first'), ('Copy', 'first left'), ('Add', 'second first index'),
+        ('Int', 'literal'), ('LibraryRemPositive', 'second second literal'),
+        ('Copy', 'right second'), ('Add', 'index index unit'),
+    ),
+    'LoopFixedAccumulation': (
+        ('Int', 'literal'), ('Mul_i32_Check', 'value value literal'),
+        ('Add', 'value value increment'), ('Int', 'literal'),
+        ('LibraryRemPositive', 'value value literal'), ('Convert_i32_fix', 'fixed value'),
+        ('Int', 'literal'), ('Convert_i32_fix', 'divisor literal'),
+        ('LibraryDivFixPow2', 'fixed fixed divisor'), ('Add_fix', 'sum sum fixed'),
+        ('Add', 'index index unit'),
+    ),
+    'LoopLocalArrayFill': (
+        ('LibraryIndexStatic', 'place array index'), ('Add', 'value index initial'),
+        ('LibraryWrite', 'place value'), ('Add', 'index index unit'),
+    ),
+    'LoopLocalArrayUpdate': (
+        ('LibraryIndexStatic', 'place array index'), ('LibraryIndexStatic', 'second array index'),
+        ('LibraryRead', 'value second'), ('Int', 'literal'), ('Mul_i32_Check', 'value value literal'),
+        ('Add', 'value value pass'), ('Int', 'literal'), ('LibraryRemPositive', 'value value literal'),
+        ('LibraryWrite', 'place value'), ('LibraryIndexStatic', 'second array index'),
+        ('LibraryRead', 'value second'), ('Add', 'sum sum value'), ('Add', 'index index unit'),
+    ),
+}
+
+
+def loop_handler(loop_name, body, handlers):
+    slots = {}
+    statements = []
+    written = set()
+    for index, (op, operands) in enumerate((*body, ('Less', 'test index limit'))):
+        statement = handlers[op]
+        dst, *inputs = operands.split()
+        if op == 'LibraryRead':
+            statement = f'frame[ins->dst]=frame[value_{inputs[0]}];'
+        if op == 'LibraryWrite':
+            statement = f'frame[value_{dst}]=frame[ins->left];'
+        for name, field in zip([dst, *inputs], ('dst', 'left', 'right')):
+            slots.setdefault(name, f'body[{index}].{field}' if op != 'Less' else f'less->{field}')
+            statement = statement.replace(f'frame[ins->{field}]', f'value_{name}')
+        assert 'frame[ins->' not in statement
+        statements.append(('less' if op == 'Less' else f'body+{index}', statement))
+        if op != 'LibraryWrite':
+            written.add(dst)
+    less = statements.pop()[1]
+    loop = [f'const Instruction *body=ins, *back=body+{len(body)}, *less=ctx->code+back->imm;']
+    loop.extend(f'const u32 slot_{name}={expr}; u64 value_{name}=frame[slot_{name}];' for name, expr in slots.items())
+    if loop_name == 'LoopLocalFields':
+        loop.append('''const u64 divisor=body[4].imm;
+const u64 iterations=value_limit-value_index;
+if (divisor==body[9].imm && divisor<=__INT32_MAX__/2 && value_left<divisor && value_right<divisor
+    && value_index<value_limit && value_limit<=divisor && value_unit==1
+    && iterations<=budget && (!back->flags || iterations<=fuel)) {
+    budget-=iterations;
+    if(back->flags) fuel-=iterations;
+    do {
+        const u64 first=value_left+value_right;
+        value_left=first>=divisor ? first-divisor : first;
+        const u64 second=value_left+value_index;
+        value_right=second>=divisor ? second-divisor : second;
+    } while(++value_index<value_limit);
+    value_first=value_left;
+    value_second=value_right;
+    value_literal=divisor;
+    value_test=0;
+} else''')
+    loop.append('do {')
+    loop.extend(f'{{ const Instruction *ins={expr}; (void)ins; {statement} }}' for expr, statement in statements)
+    loop.append(f'{{ const Instruction *ins=back; CHARGE_AT(ins->flags,ins->site); }}\n{less}\n}} while(value_test);')
+    loop.extend(f'frame[slot_{name}]=value_{name};' for name in slots if name in written)
+    loop.append('next=ctx->code+less[1].right;')
+    return '\n'.join(loop)
+
+
+def sequence_name(sequence):
+    return ('Pair_' if len(sequence) == 2 else 'Sequence_') + '_'.join(sequence)
+
+
+def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, library=False):
     section = ir.split('pub enum Op {', 1)[1].split('\n}', 1)[0]
     declared = re.findall(r'^    ([A-Z]\w*)(?=\(|\s*[{,])', section, re.M)
     hosts = {name: route for names, route in HOST.items() for name in names.split()}
@@ -396,6 +563,25 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False):
     places = {name: 'EXIT(PLACE_BRIDGE,ins->site);' for name in LINKED_PLACES}
     ops += list(typed) + list(compounds) + list(paths) + list(BORROWED_SPAN) + list(LINKED_QUERY) + list(LINKED_EVENTS) + list(places)
     linked = BORROWED_SPAN | LINKED_QUERY | LINKED_EVENTS | places
+    if library:
+        ops += list(LIBRARY)
+        linked |= LIBRARY
+        for tail, name in enumerate(('LibraryCallLeaf', 'LibraryTailLeaf')):
+            ops.append(name)
+            linked[name] = word_leaf_handler(tail)
+        for name, body in LIBRARY_LOOPS.items():
+            ops.append(name)
+            linked[name] = loop_handler(name, body, LIBRARY | INLINE | typed)
+        for sequence in LIBRARY_SEQUENCES:
+            name = sequence_name(sequence)
+            statements = []
+            for operation in sequence:
+                statement = (LIBRARY | INLINE | typed)[operation]
+                if operation in ('Int', 'Copy'):
+                    statement = 'if(!ins->flags) EXIT(HOST,ins->site);\n' + statement
+                statements.append(f'{{ {statement} }}')
+            ops.append(name)
+            linked[name] = '\n++ins; next=ins+1;\n'.join(statements)
     if region:
         ops += list(REGION_PAGE)
         linked |= REGION_PAGE
@@ -403,6 +589,8 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False):
     for opcode, name in enumerate(ops):
         route = hosts.get(name, 'inline')
         statement = typed.get(name, linked.get(name, INLINE.get(name, 'EXIT(HOST,ins->site);')))
+        if library and 'finish_float(' in statement:
+            statement = statement.replace('EXIT(HOST,ins->site)', 'EXIT(FLOAT_BITS,ins->site)')
         if name in ('Copy', 'Equal', 'Int'):
             statement = f'if(!ins->flags) EXIT(HOST,ins->site);\n{statement}'
             route = 'verified_word_or_host'
@@ -451,7 +639,7 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False):
             from full_traces import trace_body
             statement = trace_body(paths[name], INLINE, typed, cached)
             report.append(dict(opcode=opcode, name=name, route=route, trace=paths[name]))
-        exit_only = name in hosts or name in LINKED_QUERY or name in LINKED_EVENTS or name in places or name in ('Todo', 'Yield', 'SpanEnd')
+        exit_only = name in hosts or name in LINKED_QUERY or name in LINKED_EVENTS or name in places or name in ('Todo', 'Yield', 'SpanEnd', 'LibraryHost')
         transfers = name in ('Call', 'Next')
         bodies.append(f'static CC unsigned h_{name}(ARGS) {{\n' + ('' if exit_only else 'ENTER();\n') + f'{statement}\n' + ('' if exit_only or transfers else 'DISPATCH();\n') + '}')
         if name not in compounds and name not in paths:

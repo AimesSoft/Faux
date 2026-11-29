@@ -1,0 +1,73 @@
+样本 6502
+—— 自身耗时 ——
+ 26.1%  h_Copy
+ 17.7%  h_Pair_Int_Int
+ 16.6%  h_Add
+ 15.7%  h_Pair_Int_LibraryRemPositive
+ 13.3%  h_Pair_Add_LibraryBackLess
+  4.6%  h_Int
+  0.7%  <deduplicated_symbol>
+  0.4%  _xzm_malloc_tc
+  0.4%  faux_portable::Activation::service_world
+  0.3%  faux_portable::Activation::run
+  0.3%  faux_runtime::world::World$LT$S$GT$::checked_cell
+  0.2%  _xzm_free_tc
+  0.2%  faux_portable_enter
+  0.2%  host::execute
+  0.2%  _malloc_zone_malloc
+  0.2%  faux_portable::Activation::request
+  0.2%  _platform_memcmp
+  0.1%  h_LibraryHost
+  0.1%  _free
+  0.1%  faux_runtime::world::World$LT$S$GT$::route
+  0.1%  _platform_memmove
+  0.1%  faux_runtime::world::World$LT$S$GT$::update
+  0.1%  faux_runtime::world::World$LT$S$GT$::finish
+  0.1%  _$LT$alloc..string..String$u20$as$u20$core..clone..Clone$GT$::clone
+  0.1%  _$LT$smallvec..SmallVec$LT$A$GT$$u20$as$u20$core..iter..traits..collect..Extend$LT$$LT$A$u20$as$u20$smallvec..
+—— 包含耗时 ——
+100.0%  start
+100.0%  host::main
+100.0%  std::sys::backtrace::__rust_begin_short_backtrace
+100.0%  std::rt::lang_start_internal
+100.0%  main
+100.0%  std::rt::lang_start::_$u7b$$u7b$closure$u7d$$u7d$
+ 99.6%  host::execute
+ 96.0%  faux_portable::Activation::run
+ 94.7%  faux_portable_enter
+ 26.1%  h_Copy
+ 17.7%  h_Pair_Int_Int
+ 16.6%  h_Add
+ 15.7%  h_Pair_Int_LibraryRemPositive
+ 13.3%  h_Pair_Add_LibraryBackLess
+  4.6%  h_Int
+  2.5%  faux_portable::Activation::service_world
+  1.6%  faux_runtime::world::World$LT$faux_runtime..packed..Packed$GT$::store_place_word
+  1.1%  faux_runtime::world::World$LT$S$GT$::update
+  1.0%  <deduplicated_symbol>
+  0.7%  faux_runtime::world::World$LT$S$GT$::checked_cell
+  0.6%  _$LT$alloc..string..String$u20$as$u20$core..clone..Clone$GT$::clone
+  0.5%  faux_runtime::world::World$LT$S$GT$::page_mut
+  0.4%  _xzm_malloc_tc
+  0.4%  faux_runtime::world::World$LT$S$GT$::finish
+  0.4%  faux_runtime::world::Pages$LT$S$GT$::save
+  0.3%  faux_runtime::world::World$LT$faux_runtime..packed..Packed$GT$::load_place_word
+  0.3%  faux_portable::decode
+  0.2%  _xzm_free_tc
+  0.2%  _malloc_zone_malloc
+  0.2%  faux_runtime::packed::Grid::edit
+  0.2%  _$LT$serde_json..value..ser..Serializer$u20$as$u20$serde_core..ser..Serializer$GT$::serialize_i64
+  0.2%  faux_portable::Activation::request
+  0.2%  _platform_memcmp
+  0.1%  h_LibraryHost
+  0.1%  _free
+  0.1%  faux_runtime::world::World$LT$S$GT$::route
+  0.1%  _platform_memmove
+  0.1%  faux_runtime::packed::Grid::assign
+  0.1%  _$LT$faux_runtime..packed..Packed$u20$as$u20$core..clone..Clone$GT$::clone
+  0.1%  _$LT$smallvec..SmallVec$LT$A$GT$$u20$as$u20$core..iter..traits..collect..Extend$LT$$LT$A$u20$as$u20$smallvec..
+  0.1%  h_Return
+  0.1%  faux_runtime::packed::Grid::init
+  0.1%  core::ptr::drop_in_place$LT$faux_portable..Exit$GT$
+  0.1%  h_Pair_Copy_Copy
+  0.1%  _RNvCsiGVaDesi5rv_7___rustc35___rust_no_alloc_shim_is_unstable_v2

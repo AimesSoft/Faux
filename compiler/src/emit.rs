@@ -47,6 +47,33 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    fn variant_member(&self, file: usize, sym: SymId, source: &ast::Variant, item: &crate::types::Variant, owner: Id) -> Result<Member, String> {
+        let ty = match item.payload.as_slice() {
+            [] => unit(),
+            [one] => self.ty(one),
+            many => self.ty(&Type::Tuple(many.to_vec())),
+        };
+        let mut member = Member { name: item.name.clone(), was: None, ty, initial: None, fallback: None, fallback_tree: None, api: None };
+        if let Some(expression) = &source.fallback {
+            let mut tree = self.tree(file, Ty::Named { id: self.id(sym) });
+            let payload = source.payload.iter().zip(&item.payload).map(|((binder, _), ty)| {
+                binder.as_ref().map(|binder| {
+                    tree.locals.insert(self.res.binders[&(file, binder.id)], binder.name.clone());
+                    Slot { key: binder.name.clone(), ty: self.ty(ty), mode: Mode::Val, default_root: None }
+                })
+            }).collect();
+            let root = tree.expr(expression, false)?;
+            let node = &tree.nodes[root];
+            if let Op::Construct { form, names } = &node.op && form == "variant" && node.edges.is_empty() {
+                member.fallback = Some(names[0].clone());
+            }
+            member.fallback_tree = Some(VariantFallback { decl: owner, payload,
+                body: Body { root: node.key.clone(), nodes: tree.nodes },
+            });
+        }
+        Ok(member)
+    }
+
     fn initializers<'a>(&self, file: usize, expressions: impl Iterator<Item = &'a Expr>) -> Result<Option<Body>, String> {
         let mut tree = self.tree(file, unit());
         let mut root = None;
@@ -220,6 +247,7 @@ impl Context<'_> {
         let id = self.id(sym);
         let effect = self.checked.effects.get(&sym).copied().unwrap_or_default();
         let mut decl = Decl {
+            was: source.was.clone(),
             default_nodes: vec![],
             id: id.clone(),
             api: interface(unit()),
@@ -261,7 +289,7 @@ impl Context<'_> {
                 decl.assoc = Some(assoc.clone());
                 decl.members = self.sigs.interfaces[&sym].iter().map(|(name, signature)| {
                     let api = signature_api(self.res, signature);
-                    Member { name: name.clone(), ty: unit(), initial: None, fallback: None, fallback_tree: None, api: Some(api) }
+                    Member { name: name.clone(), was: None, ty: unit(), initial: None, fallback: None, fallback_tree: None, api: Some(api) }
                 }).collect();
             }
             DeclKind::Impl { .. } => {
@@ -296,6 +324,7 @@ impl Context<'_> {
                     }
                     decl.members.push(Member {
                         name: field.name.clone(),
+                        was: field.was.clone(),
                         ty: self.ty(&signature.ty),
                         initial: initial.map(|value| Initial { value }),
                         fallback: None,
@@ -312,20 +341,9 @@ impl Context<'_> {
             DeclKind::Enum { variants, .. } => {
                 decl.kind = Kind::Variant;
                 decl.api.result = Ty::Named { id };
-                for variant in self.sigs.variants[&sym].iter().take(variants.len()) {
-                    let ty = match variant.payload.as_slice() {
-                        [] => unit(),
-                        [one] => self.ty(one),
-                        many => self.ty(&Type::Tuple(many.to_vec())),
-                    };
-                    decl.members.push(Member {
-                        name: variant.name.clone(),
-                        ty,
-                        initial: None,
-                        fallback: None,
-                        fallback_tree: None,
-                        api: None,
-                    });
+                for (source, variant) in variants.iter().zip(&self.sigs.variants[&sym]) {
+                    let owner = Id::named(decl.id.pkg.clone(), format!("$variant.{}.{}", decl.id.name, variant.name));
+                    decl.members.push(self.variant_member(file, sym, source, variant, owner)?);
                 }
             }
             DeclKind::Registry { .. } => {
@@ -788,6 +806,7 @@ impl Tree<'_> {
             _ => None,
         };
         self.nodes.push(Node {
+            named: false,
             key: (self.offset + index + 1).to_string(),
             op,
             ty,
@@ -1023,10 +1042,12 @@ impl Tree<'_> {
             Labeled { label, inner } => {
                 let child = self.expr(inner, place)?;
                 self.nodes[child].key = label.clone();
+                self.nodes[child].named = true;
                 ctx.keys.borrow_mut().insert((self.file, inner.id, false), label.clone());
                 if matches!(self.nodes[child].op, Op::Apply { .. }) {
                     let outer = self.val(Op::Block, self.nodes[child].ty.clone(), pos, &[child]);
                     self.nodes[outer].key = format!("{label}$expr");
+                    self.nodes[outer].named = true;
                     ctx.keys
                         .borrow_mut()
                         .insert((self.file, inner.id, true), self.nodes[outer].key.clone());
@@ -1091,7 +1112,7 @@ impl Tree<'_> {
                     core_generics(ctx.res, &owner.generics, &owner.const_generics, &owner.bounds)
                 });
                 let declaration = Decl {
-                    id: target.clone(), kind: Kind::Function, api,
+                    id: target.clone(), kind: Kind::Function, api, was: Option::None,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false },
                     nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
@@ -1419,6 +1440,7 @@ impl Tree<'_> {
     fn binding_anchor(&mut self, binding: usize, stmt: &ast::Stmt) -> usize {
         let anchor = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
         self.nodes[binding].key = anchor.clone();
+        self.nodes[binding].named = stmt.label.is_some();
         self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
         binding
     }
@@ -1635,6 +1657,7 @@ impl Tree<'_> {
                     let key = stmt.label.clone().unwrap_or_else(|| format!("s{}$stmt", stmt.id.0));
                     let register = self.val(Op::Mark { label: key.clone() }, unit(), pos, &[store]);
                     self.nodes[register].key = key.clone();
+                    self.nodes[register].named = stmt.label.is_some();
                     self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), key);
                     let tail = self.block(&stmts[offset + 1..], pos, result)?;
                     let tail = self.val(Op::Block, result.clone(), pos, &[register, tail]);
@@ -1658,6 +1681,7 @@ impl Tree<'_> {
             children.push(if let Some(anchor) = anchor {
                 let mark = self.val(Op::Mark { label: anchor.clone() }, self.nodes[index].ty.clone(), pos, &[index]);
                 self.nodes[mark].key = anchor.clone();
+                self.nodes[mark].named = stmt.label.is_some();
                 self.ctx.keys.borrow_mut().insert((self.file, stmt.id, true), anchor);
                 mark
             } else {
@@ -1694,6 +1718,16 @@ fn declaration_order(ctx: &Context<'_>, file: usize, pos: Pos, sym: SymId) -> Ve
 }
 
 fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<Vec<Import>, String> {
+    fn copied_types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
+        match ty {
+            Ty::Named { id } => refs.push((id.clone(), Some(Usage::Copy), vec![])),
+            Ty::App { head, arg } => {
+                copied_types(head, refs);
+                copied_types(arg, refs);
+            }
+            _ => (),
+        }
+    }
     fn types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
         match ty {
             Ty::Named { id } => refs.push((id.clone(), None, vec![])),
@@ -1746,25 +1780,44 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         refs.push((extension.target.clone(), None, vec![]));
         for member in &extension.members {
             types(&member.ty, &mut refs);
-            if let Some(fallback) = &member.fallback_tree {
-                for slot in fallback.payload.iter().flatten() {
-                    types(&slot.ty, &mut refs);
-                }
-            }
         }
+    }
+    let fallbacks = artifact.decls.iter().flat_map(|decl| &decl.members)
+        .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
+        .filter_map(|member| member.fallback_tree.as_ref());
+    for fallback in fallbacks.clone() {
+        for slot in fallback.payload.iter().flatten() { types(&slot.ty, &mut refs); }
     }
     for nodes in artifact
         .decls
         .iter()
         .filter_map(|decl| decl.body.as_ref())
         .chain(artifact.patches.iter().filter_map(|patch| patch.body.as_ref()))
-        .chain(artifact.extensions.iter().flat_map(|extension| &extension.members).filter_map(|member| member.fallback_tree.as_ref().map(|tree| &tree.body)))
+        .chain(fallbacks.map(|tree| &tree.body))
         .map(|body| &body.nodes)
         .chain(artifact.decls.iter().map(|decl| &decl.default_nodes))
     {
         for node in nodes {
             types(&node.ty, &mut refs);
             match &node.op {
+                Op::Binary { name } if matches!(name.as_str(), "eq" | "ne") => {
+                    if let Some(Ty::Named { id }) = node.edges.first().and_then(|edge| nodes.iter().find(|child| child.key == edge.child)).map(|child| &child.ty) {
+                        refs.push((id.clone(), Some(Usage::Compare), vec![]));
+                    }
+                }
+                Op::Load | Op::Local { .. } => copied_types(&node.ty, &mut refs),
+                Op::MatchOn { patterns } => {
+                    if let Some(Ty::Named { id }) = node.edges.first().and_then(|edge| nodes.iter().find(|child| child.key == edge.child)).map(|child| &child.ty)
+                        && shapes.get(&(id.pkg.clone(), id.key_name())).is_some_and(|decl| decl.kind == Kind::Variant) {
+                        let names = patterns.iter().filter_map(|pattern| match pattern {
+                            Pattern::Tag { name, .. } => Some(name.clone()), _ => None,
+                        }).collect();
+                        refs.push((id.clone(), Some(Usage::Cases), names));
+                        if patterns.iter().any(|pattern| matches!(pattern, Pattern::Any | Pattern::Bind { .. })) {
+                            refs.push((id.clone(), Some(Usage::Wildcard), vec![]));
+                        }
+                    }
+                }
                 Op::MakeFn { target } => refs.push((target.clone(), Some(Usage::Call), vec![])),
                 Op::Arguments { plan } => {
                     for ty in &plan.types {
@@ -1854,6 +1907,14 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
 }
 
 pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
+    write_version(sources, dir, "1")
+}
+
+pub fn write_version(sources: &[crate::SourceFile], dir: &Path, base: &str) -> Result<(), String> {
+    write_version_with_prior(sources, dir, base, None)
+}
+
+pub fn write_version_with_prior(sources: &[crate::SourceFile], dir: &Path, base: &str, prior: Option<&Path>) -> Result<(), String> {
     let (program, res, sigs, checked) = crate::frontend(sources).map_err(|messages| messages.join("\n"))?;
     let mods = sources
         .iter()
@@ -1861,10 +1922,50 @@ pub fn write(sources: &[crate::SourceFile], dir: &Path) -> Result<(), String> {
         .filter_map(|(index, source)| source.is_mod.then_some(index))
         .collect::<Vec<_>>();
     crate::lower::lower(&program, &res, &sigs, &checked, &mods).map_err(|errors| crate::report(&program, &errors).join("\n"))?;
-    let artifacts = artifacts(&program, &res, &sigs, &checked, false)?;
+    let mut artifacts = artifacts(&program, &res, &sigs, &checked, false)?;
+    let mut revisions = std::collections::BTreeMap::new();
+    if let Some(prior) = prior {
+        let mut keys = std::collections::BTreeMap::new();
+        for (index, artifact) in artifacts.iter_mut().enumerate() {
+            if mods.contains(&index) { continue; }
+            let path = prior.join(format!("{}.json", artifact.pkg));
+            let text = std::fs::read_to_string(&path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
+            let previous = serde_json::from_str(&text).map_err(|error| format!("制品或身份账格式错误：{error}"))?;
+            let (history, mapping) = crate::lineage::publish_with_keys(artifact, base.into(), Some(previous), vec![])?;
+            revisions.insert(artifact.pkg.clone(), history);
+            keys.extend(mapping);
+        }
+        for artifact in &mut artifacts {
+            let map_defaults = |owner: &Id, api: &mut Interface| {
+                for root in api.params.iter_mut().filter_map(|slot| slot.default_root.as_mut()) {
+                    if let Some(mapped) = keys.get(&Anchor { decl: owner.clone(), key: root.clone() }) {
+                        root.clone_from(&mapped.key);
+                    }
+                }
+            };
+            for patch in &mut artifact.patches {
+                if patch.target.decl.pkg != artifact.pkg {
+                    map_defaults(&patch.target.decl, &mut patch.api);
+                    if let Some(target) = keys.get(&patch.target) { patch.target = target.clone(); }
+                }
+            }
+            for import in &mut artifact.imports {
+                if import.target.pkg != artifact.pkg { map_defaults(&import.target, &mut import.api); }
+                if let Some(anchor) = &mut import.anchor
+                    && let Some(target) = keys.get(&Anchor { decl: import.target.clone(), key: anchor.clone() }) {
+                    import.target = target.decl.clone();
+                    anchor.clone_from(&target.key);
+                }
+            }
+        }
+    }
     std::fs::create_dir_all(dir).map_err(|err| format!("不能创建制品目录：{err}"))?;
-    for artifact in artifacts {
-        let text = encode(&artifact)?;
+    for mut artifact in artifacts {
+        artifact.base = base.into();
+        let text = if let Some(history) = revisions.remove(&artifact.pkg) {
+            serde_json::to_string(&crate::lineage::Publication { artifact: artifact.clone(), revisions: history })
+                .map_err(|error| format!("制品编码失败：{error}"))?
+        } else { encode(&artifact)? };
         if decode(&text)? != artifact {
             return Err(format!("{} 的制品往返不一致", artifact.pkg));
         }
@@ -1909,6 +2010,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if let DeclKind::Define(define) = &source.kind {
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {
+                    was: None,
                     default_nodes: vec![],
                     id: stage.clone(),
                     kind: Kind::Stage,
@@ -1947,6 +2049,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 let sym = res.extends[&(file, index)];
                 let mut members = vec![];
                 for field in fields {
+                    if field.was.is_some() { return Err("扩展字段不能声明本体旧身份".into()); }
                     let ty = &sigs.fields[&sym].iter().find(|member| member.name == field.name).unwrap().ty;
                     let initial = (!instance_check).then_some(field)
                         .and_then(|field| field.default.as_ref())
@@ -1955,6 +2058,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                         .map(|value| Initial { value });
                     members.push(Member {
                         name: field.name.clone(),
+                        was: None,
                         ty: ctx.ty(ty),
                         initial,
                         fallback: None,
@@ -1967,37 +2071,8 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 }
                 for variant in variants {
                     let item = sigs.variants[&sym].iter().find(|member| member.name == variant.name).unwrap();
-                    let ty = match item.payload.as_slice() {
-                        [] => unit(),
-                        [one] => ctx.ty(one),
-                        many => ctx.ty(&Type::Tuple(many.to_vec())),
-                    };
-                    let expression = variant.fallback.as_ref().unwrap();
-                    let mut tree = ctx.tree(file, Ty::Named { id: ctx.id(sym) });
-                    let payload = variant.payload.iter().zip(&item.payload).map(|((binder, _), ty)| {
-                        binder.as_ref().map(|binder| {
-                            let local = res.binders[&(file, binder.id)];
-                            tree.locals.insert(local, binder.name.clone());
-                            Slot { key: binder.name.clone(), ty: ctx.ty(ty), mode: Mode::Val, default_root: None }
-                        })
-                    }).collect();
-                    let root = tree.expr(expression, false)?;
-                    let legacy = match &tree.nodes[root].op {
-                        Op::Construct { form, names } if form == "variant" && tree.nodes[root].edges.is_empty() => Some(names[0].clone()),
-                        _ => None,
-                    };
-                    members.push(Member {
-                        name: item.name.clone(),
-                        ty,
-                        initial: None,
-                        fallback: legacy,
-                        fallback_tree: Some(VariantFallback {
-                            decl: Id::named(artifact.pkg.clone(), format!("$extend.{index}.{}", item.name)),
-                            payload,
-                            body: Body { root: tree.nodes[root].key.clone(), nodes: tree.nodes },
-                        }),
-                        api: None,
-                    });
+                    let owner = Id::named(artifact.pkg.clone(), format!("$extend.{index}.{}", item.name));
+                    members.push(ctx.variant_member(file, sym, variant, item, owner)?);
                 }
                 artifact.extensions.push(Extension {
                     target: ctx.id(sym),
@@ -2057,7 +2132,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     if number > 0 {
                         id.name = format!("{}@{}", id.name, number + 1)
                     }
-                    let (advice, body, count) = if let ast::Advice::Adjust { op, amount } = advice {
+                    let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
                         let n = match checked.literals.get(&(file, amount.id)) {
                             Some(crate::code::Value::Int(value)) => json!(value),
                             Some(crate::code::Value::Float(_) | crate::code::Value::Fix(_)) => {
@@ -2071,7 +2146,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                             ast::Adjust::AtLeast => Advice::AtLeast { n },
                             ast::Adjust::AtMost => Advice::AtMost { n },
                         };
-                        (advice, None, 1)
+                        (advice, None)
                     } else {
                         let mut tree = Tree {
                             ctx: &ctx,
@@ -2141,23 +2216,21 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                             }
                         });
                         let root = tree.source_block(block, &tree.result.clone())?;
-                        let count = match advice {
-                            Advice::Around | Advice::Replace => {
-                                tree.nodes.iter().filter(|node| matches!(node.op, Op::Next { .. })).count() as u64
-                            }
-                            _ => 1,
-                        };
                         (
                             advice,
                             Some(Body {
                                 root: tree.nodes[root].key.clone(),
                                 nodes: tree.nodes,
                             }),
-                            count,
                         )
                     };
+                    let downstream_counts = match advice {
+                        Advice::Around => crate::downstream::counts(body.as_ref().unwrap()),
+                        Advice::Replace => DownstreamCounts::exact(0),
+                        _ => DownstreamCounts::exact(1),
+                    };
                     uses.push(Usage::Wrap {
-                        downstream_counts: vec![count],
+                        downstream_counts,
                     });
                     artifact.patches.push(Patch {
                         id,
@@ -2227,7 +2300,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
 
 fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
     Decl {
-        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()),
+        id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
         stage: None, after: vec![], nosuspend: false,

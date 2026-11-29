@@ -579,6 +579,7 @@ impl<'a> Checker<'a> {
                     self.block(body);
                 }
                 DeclKind::Record { fields, .. } => self.defaults(sym.unwrap(), fields, decl.pos),
+                DeclKind::Enum { variants, .. } => self.fallbacks(sym.unwrap(), variants),
                 DeclKind::Extend { fields, variants, .. } => {
                     let Some(&target) = self.res.extends.get(&(self.file, index)) else { continue };
                     self.defaults(target, fields, decl.pos);

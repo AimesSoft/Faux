@@ -72,6 +72,36 @@ fn sparse_initial_births() {
 }
 
 #[test]
+fn array_builtins_preserve_values_and_edit_order() {
+    let source = r#"
+{"session":"array","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"item":{"Record":{"n":"i32"}},"items":{"Array":"item"},"maybe":{"Sum":{"none":"unit","some":"item"}}},"resources":{"xs":["items",[{"n":3}]],"first":["maybe",{"none":{}}],"last":["maybe",{"none":{}}],"empty":["maybe",{"some":{"n":9}}],"found":["bool",false],"len":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"xs":{"Inout":"items"},"first":{"Inout":"maybe"},"last":{"Inout":"maybe"},"empty":{"Inout":"maybe"},"found":{"Inout":"bool"},"len":{"Inout":"i32"},"value":{"Value":"item"},"number":{"Value":"i32"},"optional":{"Value":"maybe"},"boolean":{"Value":"bool"},"unit":{"Value":"unit"}},"owner":null,"lower":null}
+work:0 - Resource ["xs","xs"]
+work:1 - Resource ["first","first"]
+work:2 - Resource ["last","last"]
+work:3 - Resource ["found","found"]
+work:4 - Resource ["len","len"]
+work:5 - Resource ["empty","empty"]
+first:0 ! Builtin ["optional","ArrayFirst",["xs"],true]
+work:7 ! Write ["first","optional"]
+work:8 - Int ["number",5]
+work:9 - PackRecord ["value",{"n":"number"}]
+push:0 ! Builtin ["unit","ArrayPush",["xs","value"],true]
+contains:0 ! Builtin ["boolean","ArrayContains",["xs","value"],true]
+work:12 ! Write ["found","boolean"]
+len:0 ! Builtin ["number","ArrayLength",["xs"],true]
+work:14 ! Write ["len","number"]
+pop:0 ! Builtin ["optional","ArrayPop",["xs"],true]
+work:16 ! Write ["last","optional"]
+clear:0 ! Builtin ["unit","ArrayClear",["xs"],true]
+empty:0 ! Builtin ["optional","ArrayPop",["xs"],true]
+work:19 ! Write ["empty","optional"]
+work:20 - Return "number"
+"#;
+    compare(source, "typed-array-builtins", 1);
+}
+
+#[test]
 fn registry_words_and_map_keys_use_the_entry_domain() {
     let source = r#"
 {"session":"registry","entry":"main","layouts":{"i32":"I32","bool":"Bool","id":{"RegistryId":["alpha","same"]},"record":{"Record":{"same":"id"}},"table":{"RegistryMap":["id","i32"]}},"resources":{"same":["record",{"same":"same"}],"map":["table",{"alpha":8,"same":9}]},"components":{"same":"record"},"installed":[],"before_resume":null,"budget":20,"fuel":20}

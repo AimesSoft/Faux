@@ -123,6 +123,18 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
         RecordBackup::Saved { occupied: self.occupied, start }
     }
 
+    /// 区域的写屏障已把旧载荷写进撤销区尾部；压紧时只移动发生偏移的页。
+    pub(crate) fn finish_region_backup(&self, words: &mut [u64], source: std::ops::Range<usize>,
+        start: usize) -> RecordBackup
+    {
+        let payload = start + ROWS;
+        if source.start != payload {
+            words.copy_within(source, payload);
+        }
+        words[start..payload].copy_from_slice(&self.witnesses);
+        RecordBackup::Saved { occupied: self.occupied, start }
+    }
+
     pub(crate) fn restore(&mut self, backup: RecordBackup, words: &[u64]) {
         match backup {
             RecordBackup::Empty => {

@@ -501,6 +501,9 @@ fn run() -> Result<(), String> {
         for index in image.symbols.values() {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
+        if mode == "compare-mixed" {
+            clang.args(["-Xlinker", "/EXPORT:n6_region_load", "-Xlinker", "/EXPORT:n6_region_store"]);
+        }
     } else {
         clang.arg("-fPIC");
     }

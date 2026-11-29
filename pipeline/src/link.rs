@@ -103,6 +103,50 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
 fn permits(cap: &Effects, actual: &Effects) -> bool {
     (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
 }
+fn earlier_variant(body: &Body, key: &str, target: &Id, prior: &[Member]) -> bool {
+    let Some(node) = body.nodes.iter().find(|node| node.key == key) else { return false; };
+    let exit = |index: usize| node.edges.get(index).is_some_and(|edge| earlier_variant(body, &edge.child, target, prior));
+    match &node.op {
+        Op::Construct { form, names } => form == "variant" && node.ty == (Ty::Named { id: target.clone() })
+            && matches!(names.as_slice(), [name] if prior.iter().any(|member| &member.name == name)),
+        Op::Block | Op::Mark { .. } => node.edges.len().checked_sub(1).is_some_and(exit),
+        Op::Bind { .. } | Op::Alias { .. } => exit(1),
+        Op::Branch => exit(1) && exit(2),
+        Op::Conditions { checks } => exit(checks.len()) && exit(checks.len() + 1),
+        Op::MatchOn { patterns } => !patterns.is_empty() && (1..=patterns.len()).all(exit),
+        Op::Ret => exit(0),
+        _ => false,
+    }
+}
+fn variant_fallback(target: &Id, pkg: &str, member: &Member, prior: &[Member]) -> Check<()> {
+    if let Some(tree) = &member.fallback_tree {
+        if tree.decl.pkg != pkg || !tree.body.nodes.iter().any(|root| root.key == tree.body.root
+            && root.ty == (Ty::Named { id: target.clone() }) && root.access == Access::Value) {
+            return Err("变体回退的归属或结果类型不符".into());
+        }
+        crate::lower::validate_tree(&tree.body.nodes)?;
+        if !earlier_variant(&tree.body, &tree.body.root, target, prior) || tree.body.nodes.iter().any(|node| {
+            matches!(node.op, Op::Ret) && !earlier_variant(&tree.body, &node.key, target, prior)
+        }) {
+            return Err("回退的每个出口必须直接构造更早的变体".into());
+        }
+        let payload = match tree.payload.len() {
+            0 if matches!(&member.ty, Ty::Prim { name } if name == "unit") => vec![],
+            1 => vec![&member.ty],
+            count => crate::lower::tuple_items(&member.ty).filter(|items| items.len() == count)
+                .ok_or("变体回退的负载宽度不符")?,
+        };
+        if !unique(tree.payload.iter().flatten().map(|slot| slot.key.clone())) || tree.payload.iter().zip(payload).any(|(slot, ty)| {
+            slot.as_ref().is_some_and(|slot| &slot.ty != ty || slot.mode != Mode::Val || slot.default_root.is_some())
+        }) {
+            return Err("变体回退的负载槽不符".into());
+        }
+    } else if !prior.iter().any(|earlier| Some(&earlier.name) == member.fallback.as_ref()
+        && (matches!(&earlier.ty, Ty::Prim { name } if name == "unit") || earlier.ty == member.ty)) {
+        return Err("变体回退必须指向更早且负载兼容的变体".into());
+    }
+    Ok(())
+}
 pub fn link(artifacts: Vec<Artifact>, ledger: Option<&dyn IdentityLedger>) -> Check<Linked> {
     link_modules(artifacts, 1, ledger)
 }
@@ -158,6 +202,13 @@ pub fn link_modules(
                 return Err(format!("声明身份或成员不合法：{id}"));
             }
             order.push(id);
+            if decl.kind == Kind::Variant {
+                for (index, member) in decl.members.iter().enumerate() {
+                    if member.fallback.is_some() || member.fallback_tree.is_some() {
+                        variant_fallback(&decl.id, &art.pkg, member, &decl.members[..index])?;
+                    }
+                }
+            }
         }
         for patch in &art.patches {
             let id = key(&patch.id);
@@ -213,30 +264,7 @@ pub fn link_modules(
                     return Err("扩展成员重名".into());
                 }
                 if decl.kind == Kind::Variant {
-                    if let Some(tree) = &member.fallback_tree {
-                        let root = tree.body.nodes.iter().find(|node| node.key == tree.body.root);
-                        if tree.decl.pkg != art.pkg || !root.is_some_and(|root| root.ty == (Ty::Named { id: ext.target.clone() }) && root.access == Access::Value) {
-                            return Err("变体回退的归属或结果类型不符".into());
-                        }
-                        crate::lower::validate_tree(&tree.body.nodes)?;
-                        let payload = match tree.payload.len() {
-                            0 if matches!(&member.ty, Ty::Prim { name } if name == "unit") => vec![],
-                            1 => vec![&member.ty],
-                            count => crate::lower::tuple_items(&member.ty).filter(|items| items.len() == count)
-                                .ok_or("变体回退的负载宽度不符")?,
-                        };
-                        if !unique(tree.payload.iter().flatten().map(|slot| slot.key.clone())) || tree.payload.iter().zip(payload).any(|(slot, ty)| {
-                            slot.as_ref().is_some_and(|slot| &slot.ty != ty || slot.mode != Mode::Val || slot.default_root.is_some())
-                        }) {
-                            return Err("变体回退的负载槽不符".into());
-                        }
-                    } else if !decl.members.iter().any(|m| {
-                        Some(&m.name) == member.fallback.as_ref()
-                            && (matches!(&m.ty, Ty::Prim { name } if name == "unit")
-                                || m.ty == member.ty)
-                    }) {
-                        return Err("未支持非空负载的扩展回退制品".into());
-                    }
+                    variant_fallback(&ext.target, &art.pkg, member, &decl.members)?;
                 } else if member.initial.is_none() {
                     return Err("扩展字段缺默认值".into());
                 }
@@ -283,7 +311,8 @@ pub fn link_modules(
                         .api
                         .params
                         .iter()
-                        .all(|s| target.api.params.contains(s)))
+                        .all(|slot| target.api.params.iter().any(|current|
+                            slot.key == current.key && slot.ty == current.ty && slot.mode == current.mode)))
             {
                 return Err(format!("引入签名不兼容：{id}"));
             }
@@ -332,12 +361,6 @@ pub fn link_modules(
             if host.api.params != patch.api.params || host.api.result != patch.api.result {
                 return Err("边界签名不符".into());
             }
-        } else if !host
-            .body
-            .as_ref()
-            .is_some_and(|b| b.nodes.iter().any(|n| n.key == patch.target.key))
-        {
-            return Err("锚点不存在".into());
         }
     }
     let mut linked = Linked {

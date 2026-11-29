@@ -2082,12 +2082,13 @@ impl Builder<'_> {
                         c::Origin::DefaultValue => {
                             let root = slot.default_root.as_ref().ok_or("缺默认值树根")?;
                             let source = std::mem::replace(&mut self.source, key(&target.id));
-                            self.path
-                                .push(json!({"caller":source,"call":id,"default":slot.key}));
+                            let path = std::mem::take(&mut self.path);
+                            self.path.push(json!({"defaultCopy":[source,id,path]}));
+                            if !actuals.is_empty() { self.path.push(json!({"types":actuals})); }
                             let mut defaults = target.default_nodes.clone();
                             instantiate_nodes(self.linked, &mut defaults, &types)?;
                             let value = self.expr(&defaults, root, &bound)?;
-                            self.path.pop();
+                            self.path = path;
                             self.source = source;
                             value
                         }

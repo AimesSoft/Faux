@@ -3,6 +3,7 @@ typedef __INT32_TYPE__ i32;
 enum { ABANDON=4, FUEL, INVALID, BACKUP, DONE, TRANSFER_READY, TODO, SUSPENDED, OVERLAP, SPAN_END, QUERY_OPEN, QUERY_ADVANCE, EVENT_EMIT, EVENT_READ };
 enum { PLACE_BRIDGE=18 };
 enum { ARRAY_PAGE=19, OUT_OF_BOUNDS=20 };
+enum { FLOAT_BITS=21 };
 typedef struct { u32 opcode, dst, left, right, site, bits, sign, flags; u64 imm; } Instruction;
 typedef struct { const u64 *stamp; u64 expected; u64 *word; const unsigned char *writable; } Slot;
 typedef struct { u32 offset, resume, dst; } Link;

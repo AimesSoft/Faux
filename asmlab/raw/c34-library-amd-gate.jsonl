@@ -1,0 +1,4 @@
+{"phase":"initial_probe","cpu_percent":4,"jobs":[],"timing_samples":0}
+{"phase":"native_build","target":"x86_64-pc-windows-msvc","clang":"20.1.8","passed":true}
+{"phase":"post_build_probe","cpu_percent":60,"jobs":[],"gate":"rejected","timing_samples":0}
+{"phase":"retry_probe","cpu_percent":42,"jobs":["cargo","cargo","rustc","rustc"],"gate":"rejected","timing_samples":0}

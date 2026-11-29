@@ -13,6 +13,8 @@ mod flat_leaf;
 mod mixed;
 #[cfg(feature = "portable")]
 mod portable;
+#[cfg(feature = "portable")]
+pub(crate) mod whole;
 pub use mixed::*;
 mod numeric;
 mod simulation;
@@ -103,8 +105,8 @@ impl Slot {
             Self::WidePair(words, keys) => json!({&keys[0]: words[0], &keys[1]: words[1]}),
             Self::MaybeEntity(Some(entity)) => json!({"some":entity}),
             Self::MaybeEntity(None) => json!({"none":{}}),
-            Self::Cell(bits) if matches!(ty,Ty::Value(key) if key=="bool") => json!(*bits != 0),
-            Self::Cell(bits) => json!(*bits as i32),
+            Self::Cell(bits) if matches!(ty,Ty::Value(key) if key=="bool") => Value::from(*bits != 0),
+            Self::Cell(bits) => Value::from(*bits as i32),
             Self::Object(value) => value.clone(),
             Self::Shared(value) => value.as_ref().clone(),
             _ => unreachable!(),
@@ -175,6 +177,7 @@ struct Stack {
     frames: Vec<Frame>,
 }
 impl Stack {
+    #[cfg(test)]
     fn one(frame: Frame) -> Self {
         Self {
             head: None,
@@ -414,6 +417,9 @@ struct Driver<'a> {
     mixed_commit: Option<Rc<std::cell::Cell<bool>>>,
     #[cfg(feature = "portable")]
     portable: Vec<portable::VerifiedImage>,
+    #[cfg(feature = "portable")]
+    whole: whole::Host<'a>,
+    whole_entries: u64,
     portable_entries: u64,
     portable_steps: u64,
     hot: hot::Engine,
@@ -441,12 +447,27 @@ struct Driver<'a> {
     publish_events: bool,
     event_pending: bool,
     launches: Vec<(Option<u64>, Launch)>,
+    launch_windows: Vec<Vec<Slot>>,
     effects: Vec<Effect>,
 }
 enum Effect {
     Print(String),
     Save(String, String),
     Overlay(Value),
+}
+enum SegmentExit {
+    Returned(Slot, usize, Reg),
+    Native(Value),
+    Suspended,
+}
+impl SegmentExit {
+    fn value(self, code: &Code) -> Value {
+        match self {
+            Self::Returned(slot, func, src) => slot.value(&code.funcs[func].types[src]),
+            Self::Native(value) => value,
+            Self::Suspended => unreachable!(),
+        }
+    }
 }
 #[derive(Clone)]
 struct Launch {
@@ -465,26 +486,8 @@ impl Driver<'_> {
         args: Option<(&[(Reg, Reg)], &Registers)>,
     ) -> Stack {
         self.serial += 1;
-        let func = &self.code.funcs[target];
-        let mut frame = self.task_frames.pop().unwrap_or_else(|| Frame::new(
-            self.code, target, self.serial, None, None, false, vec![],
-        ));
-        frame.func = target;
-        frame.pc = 0;
-        frame.activation = self.serial;
-        frame.owner = func.owner.as_ref().map(|_| target).or(owner);
-        frame.result = None;
-        frame.layer = false;
-        frame.regs.copied = 0;
-        frame.blocks.clear();
-        frame.native = None;
-        if func.lower.is_none() {
-            frame.window = None;
-        } else {
-            Rc::make_mut(frame.window.get_or_insert_with(Default::default)).resize(func.params, Slot::Empty);
-        }
+        let mut frame = self.reuse_frame(target, self.serial, owner, false);
         let slots = &mut frame.regs;
-        slots.reset(func);
         if let Some((args, regs)) = args {
             for &(arg, src) in args {
                 if frame.window.is_none() && regs.is_word(src) && slots.is_word(arg) {
@@ -502,21 +505,64 @@ impl Driver<'_> {
                 slots.set(arg, value.into_owned());
             }
         }
+        self.stack_with(frame)
+    }
+    fn reuse_frame(&mut self, target: usize, activation: u64, owner: Option<usize>, layer: bool) -> Frame {
+        let func = &self.code.funcs[target];
+        let mut frame = self.task_frames.pop().unwrap_or_else(|| Frame::new(
+            self.code, target, activation, None, None, layer, vec![],
+        ));
+        frame.func = target;
+        frame.pc = 0;
+        frame.activation = activation;
+        frame.owner = func.owner.as_ref().map(|_| target).or(owner);
+        frame.result = None;
+        frame.layer = layer;
+        frame.regs.copied = 0;
+        frame.blocks.clear();
+        frame.native = None;
+        if func.lower.is_none() {
+            frame.window = None;
+        } else {
+            Rc::make_mut(frame.window.get_or_insert_with(Default::default)).resize(func.params, Slot::Empty);
+        }
+        frame.regs.reset(func);
+        frame
+    }
+    fn stack_with(&mut self, frame: Frame) -> Stack {
         let mut frames = self.task_stacks.pop().unwrap_or_default();
         frames.push(frame);
         Stack {head: None, frames}
     }
-    fn launch(&mut self, launch: Launch) -> Stack {
+    fn launch(&mut self, mut launch: Launch) -> Stack {
         self.serial += 1;
-        Stack::one(Frame::new(
-            self.code,
-            launch.target,
-            self.serial,
-            launch.owner,
-            None,
-            false,
-            launch.args,
-        ))
+        let mut frame = self.reuse_frame(launch.target, self.serial, launch.owner, false);
+        if let Some(window) = &mut frame.window {
+            Rc::make_mut(window).clone_from(&launch.args);
+        }
+        for (reg, value) in launch.args.drain(..).enumerate() { frame.regs.set(reg, value); }
+        Self::recycle_launch_window(&mut self.launch_windows, launch.args);
+        self.stack_with(frame)
+    }
+    fn launch_borrowed(&mut self, launch: &Launch) -> Stack {
+        self.serial += 1;
+        let mut frame = self.reuse_frame(launch.target, self.serial, launch.owner, false);
+        if let Some(window) = &mut frame.window {
+            Rc::make_mut(window).clone_from(&launch.args);
+        }
+        for (reg, value) in launch.args.iter().enumerate() { frame.regs.set(reg, value.clone()); }
+        self.stack_with(frame)
+    }
+    fn recycle_launch_window(pool: &mut Vec<Vec<Slot>>, mut window: Vec<Slot>) {
+        if window.capacity() != 0 {
+            window.clear();
+            pool.push(window);
+        }
+    }
+    fn recycle_launches(&mut self) {
+        for (_, launch) in self.launches.drain(..) {
+            Self::recycle_launch_window(&mut self.launch_windows, launch.args);
+        }
     }
     fn unit<const TRACE: bool, const FAST: bool>(&mut self) -> Result<Status, Failure> {
         let mut waiting = Vec::<Saved>::new();
@@ -561,7 +607,7 @@ impl Driver<'_> {
             while let Some(mut task) = ready.pop_front() {
                 let status = self.execute::<TRACE, FAST>(&mut task)?;
                 ready.extend(self.started.drain(..));
-                if status == Status::Suspended {
+                if matches!(status, SegmentExit::Suspended) {
                     if TRACE {
                         next.push(self.code.suspend(task, &self.schema));
                     } else {
@@ -596,7 +642,7 @@ impl Driver<'_> {
         }
         *waiting = next;
         if waiting.is_empty() && self.suspended.is_empty() {
-            Ok(last.unwrap())
+            Ok(Status::Done(last.unwrap().value(self.code)))
         } else {
             Ok(Status::Suspended)
         }
@@ -604,11 +650,34 @@ impl Driver<'_> {
     fn execute<const TRACE: bool, const FAST: bool>(
         &mut self,
         stack: &mut Stack,
-    ) -> Result<Status, Failure> {
+    ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
         loop {
             let frame = stack.last_mut().unwrap();
             let func = &self.code.funcs[frame.func];
+            #[cfg(feature = "portable")]
+            if FAST && !TRACE && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
+                && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world)
+            {
+                let args = (0..func.params).map(|reg| frame.regs.get(reg).value(&func.types[reg]));
+                self.whole_entries += 1;
+                let value = self.whole.run(frame.func, args, frame.owner.is_some(), &mut self.world,
+                    &mut self.budget, &mut self.fuel, self.frame - 1, self.segment)?;
+                let exited = stack.frames.pop().unwrap();
+                if !exited.layer { self.world.leave(exited.activation); }
+                if let Some(parent) = stack.last_mut() {
+                    parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
+                    if !exited.layer && exited.window.is_none()
+                        && let RegisterStorage::Active(mut slots) = exited.regs.storage
+                    {
+                        slots.side.clear();
+                        self.call_slots.push(slots);
+                    }
+                    continue;
+                }
+                self.task_frames.push(exited);
+                return Ok(SegmentExit::Native(value));
+            }
             if let Some(native) = frame.native.take() {
                 let args = match &native {
                     mixed::NativeState::Enter(_) => Some(func.types[..func.params].iter().enumerate().map(|(reg, ty)| {
@@ -629,13 +698,18 @@ impl Driver<'_> {
                 match result {
                     MixedNativeOutcome::Suspended(resume) => {
                         frame.native = Some(mixed::NativeState::Resume(resume));
-                        return Ok(Status::Suspended);
+                        return Ok(SegmentExit::Suspended);
                     }
                     MixedNativeOutcome::Returned(value) => {
                         assert!(crate::verify::fits(&value, &func.result, &self.code.cfg.layouts), "原生入口返回值不合布局");
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
-                        let Some(parent) = stack.last_mut() else { return Ok(Status::Done(value)); };
+                        let Some(parent) = stack.last_mut() else {
+                            if FAST && !TRACE && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
+                                self.task_frames.push(exited);
+                            }
+                            return Ok(SegmentExit::Native(value));
+                        };
                         parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
                         continue;
                     }
@@ -676,13 +750,11 @@ impl Driver<'_> {
                 if metered {
                     self.fuel = self.fuel.checked_sub(1).ok_or_else(|| fail(Fault::FuelExhausted, 0))?;
                 }
-                let faux_runtime::Value::Record(fields) = &mut plan.value else { unreachable!() };
-                for &(key, reg) in &plan.inputs {
-                    let Slot::Cell(word) = *frame.regs.get(reg) else { unreachable!() };
-                    *fields.get_mut(&key).unwrap() = faux_runtime::Value::Word(word);
+                for &(offset, reg) in &plan.inputs {
+                    plan.words[offset] = frame.regs.word(reg);
                 }
                 self.serial += 1;
-                self.world.install_runtime(self.serial, plan.key, &plan.value)
+                self.world.install_words(self.serial, &plan.install, &plan.words)
                     .map_err(|kind| fail(kind, 1))?;
                 self.copied += plan.inputs.len() as u64 * 16;
                 frame.pc += 2;
@@ -1369,7 +1441,11 @@ impl Driver<'_> {
                             None
                         };
                         if self.publish_events {
-                            let mut window = vec![Slot::Empty; self.code.funcs[*target].params];
+                            let params = self.code.funcs[*target].params;
+                            let mut window = if params == 0 { vec![] } else {
+                                self.launch_windows.pop().unwrap_or_default()
+                            };
+                            window.resize(params, Slot::Empty);
                             for (arg, src) in args {
                                 self.copied += regs.get(*src).bytes();
                                 window[*arg] = regs.get(*src).into_owned();
@@ -1378,7 +1454,7 @@ impl Driver<'_> {
                                 due,
                                 Launch {
                                     target: *target,
-                                    owner: frame.owner.clone(),
+                                    owner: frame.owner,
                                     args: window,
                                 },
                             ));
@@ -1761,6 +1837,11 @@ impl Driver<'_> {
                         };
                         store!(dst, Slot::Object(value))
                     }
+                    Write(_, src) if FAST && !TRACE && regs.is_word(*src)
+                        && self.hot.resource_stores[frame.func][pc].is_some() => {
+                        let (plan, witnesses) = self.hot.resource_stores[frame.func][pc].as_ref().unwrap();
+                        self.world.store_resource_word(plan, *witnesses, regs.word(*src))?;
+                    }
                     Write(dst, src) if FAST && !TRACE && matches!(*regs.get(*dst), Slot::FieldLocation(..)) => {
                         let Slot::FieldLocation(root, plan) = &*regs.get(*dst) else { unreachable!() };
                         match &*regs.get(*src) {
@@ -1779,22 +1860,15 @@ impl Driver<'_> {
                         let word = regs.word(*src);
                         #[cfg(feature = "portable")]
                         if self.code.portable_enabled
-                            && let [(Projection::Index(index), stamp)] = place.path.as_slice()
-                            && let Ok(index) = usize::try_from(*index)
+                            && matches!(place.path.last(), Some((Projection::Index(_), _)))
+                            && self.world.native_data().with_array_element_page_mut(place, |page, row| {
+                                debug_assert_eq!(page.width, 1);
+                                page.words[row] = word;
+                            }).is_ok()
                         {
-                            let root = faux_runtime::Place { root: place.root, path: Vec::new() };
-                            let number = index / faux_runtime::ARRAY_PAGE_ROWS;
-                            if let Ok(Some(row)) = self.world.native_read().with_array_page(&root, number, |page| {
-                                (page.width == 1).then(|| portable::array_read(page, index, *stamp).map(|_| index % faux_runtime::ARRAY_PAGE_ROWS))
-                            }) {
-                                let row = row?;
-                                self.world.native_data().with_array_page_mut(&root, number, |page| {
-                                    page.words[row] = word;
-                                }).map_err(|_| Fault::InvalidLocation)?;
-                                self.world.witnesses += 1 + u64::from(matches!(root.root, Root::Component(..)));
-                                self.world.copied += 8;
-                                return Ok(());
-                            }
+                            self.world.witnesses += place.path.len() as u64 + u64::from(matches!(place.root, Root::Component(..)));
+                            self.world.copied += 8;
+                            return Ok(());
                         }
                         self.world.write_word(place, word)?;
                     }
@@ -1831,7 +1905,10 @@ impl Driver<'_> {
                     }
                     Install(born, key, src) => self.world.install(*born, key, &val!(src), cfg)?,
                     Detach(born, key) => self.world.detach(*born, key)?,
-                    Open(dst, key) => store!(dst, Slot::Cursor(self.world.open(key))),
+                    Open(dst, _) => {
+                        let query = self.hot.queries[frame.func][pc].as_ref().unwrap();
+                        store!(dst, Slot::Cursor(self.world.open(query)));
+                    }
                     Row(dst, cur, end) => {
                         let Slot::Cursor(rows) = regs.side_mut(*cur) else {
                             unreachable!()
@@ -1889,6 +1966,40 @@ impl Driver<'_> {
                                     regs.set(*dst, value);
                                     return Ok(());
                                 }
+                            }
+                            if FAST && !TRACE && !*layer && callee.lower.is_none()
+                                && callee.types[..callee.params].iter().all(|ty| matches!(ty, Ty::Value(_)))
+                            {
+                                phase = 1;
+                                self.budget = self.budget.checked_sub(1).ok_or(Fault::Abandoned)?;
+                                if frame.owner.is_some() {
+                                    self.fuel = self.fuel.checked_sub(1).ok_or(Fault::FuelExhausted)?;
+                                }
+                                let (target, native) = self.resolve_call(*target, frame.owner);
+                                let callee = &self.code.funcs[target];
+                                self.serial += 1;
+                                let banks = self.call_slots.pop().unwrap_or_default();
+                                let mut child = Registers::new(callee, vec![], banks);
+                                let mut window = callee.lower.is_some().then(|| vec![Slot::Empty; callee.params]);
+                                for &(arg, src) in args {
+                                    if window.is_none() && regs.is_word(src) && child.is_word(arg) {
+                                        child.set_word(arg, regs.word(src));
+                                        self.copied += 8;
+                                    } else {
+                                        let value = regs.get(src).into_owned();
+                                        let bytes = value.bytes();
+                                        if let Some(window) = &mut window {
+                                            window[arg] = value.clone();
+                                            self.copied += bytes;
+                                        }
+                                        self.copied += bytes;
+                                        child.set(arg, value);
+                                    }
+                                }
+                                enter = Some(Frame { func: target, pc: 0, activation: self.serial,
+                                    owner: callee.owner.as_ref().map(|_| target).or(frame.owner), result: Some(*dst),
+                                    layer: false, window: window.map(Rc::new), regs: child, blocks: vec![], native });
+                                return Ok(());
                             }
                             let mut storage = std::mem::take(&mut self.argument_slots);
                             storage.clear();
@@ -2015,8 +2126,8 @@ impl Driver<'_> {
                         }
                     }
                 } else {
-                    let status = Status::Done(value.value(&func.types[src]));
-                    if FAST && !TRACE && !self.publish_events {
+                    let status = SegmentExit::Returned(value, exited.func, src);
+                    if FAST && !TRACE && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
                         self.task_frames.push(exited);
                     }
                     return Ok(status);
@@ -2024,7 +2135,7 @@ impl Driver<'_> {
             } else if let Some(child) = enter {
                 stack.frames.push(child)
             } else if yielded {
-                return Ok(Status::Suspended);
+                return Ok(SegmentExit::Suspended);
             } else if FAST
                 && let Ins::Less(dst, ..) = op
                 && let Some(Ins::Branch(test, yes, no)) = func.ops.get(pc + 1)
@@ -2090,6 +2201,9 @@ impl Code {
                 self.funcs.iter().zip(&hot.entries).map(|(func, entries)|
                     portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary)).collect()
             } else { Vec::new() },
+            #[cfg(feature = "portable")]
+            whole: whole::Host::new(self, &world),
+            whole_entries: 0,
             portable_entries: 0,
             portable_steps: 0,
             hot,
@@ -2124,6 +2238,7 @@ impl Code {
             publish_events: false,
             event_pending: false,
             launches: vec![],
+            launch_windows: vec![],
             effects: vec![],
         }
     }

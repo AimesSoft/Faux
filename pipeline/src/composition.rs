@@ -312,8 +312,11 @@ pub fn check(linked: &Linked, artifacts: &[Artifact]) -> Check<()> {
         }
         if patch.target.key == "$entry" { continue; }
         let host = &linked.decls[&key(&patch.target.decl)];
-        let nodes = &host.body.as_ref().ok_or("宿主没有节点")?.nodes;
-        let anchor = crate::stage::node(nodes, &patch.target.key)?;
+        let (nodes, anchor) = std::iter::once(host.default_nodes.as_slice())
+            .chain(host.body.iter().map(|body| body.nodes.as_slice()))
+            .find_map(|nodes| nodes.iter().find(|node| node.key == patch.target.key)
+                .map(|node| (nodes, node)))
+            .ok_or("锚点不存在")?;
         if matches!(anchor.op, Op::Bind { .. } | Op::Alias { .. }) {
             if patch.api.result != (Ty::Prim { name: "unit".into() }) || !patch.api.params.is_empty() {
                 return Err("绑定整句锚点没有参数或结果".into());

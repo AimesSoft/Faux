@@ -148,6 +148,18 @@ pub enum Term {
     Without,
 }
 
+pub struct InstructionSite {
+    pub key: String,
+    pub path: Vec<serde_json::Value>,
+    pub default: Option<DefaultSite>,
+}
+
+#[derive(Clone)]
+pub struct DefaultSite {
+    pub owner: crate::core::Id,
+    pub types: Vec<crate::core::Ty>,
+}
+
 pub struct Func {
     pub name: String,
     /// 这段函数属于哪个模块。
@@ -156,7 +168,7 @@ pub struct Func {
     pub code: Vec<Instr>,
     /// 每条指令出自哪里：（文件，位置）。织进来的补丁体出自模组的文件。
     pub origin: Vec<(usize, Pos)>,
-    pub sites: Vec<(String, Vec<serde_json::Value>)>,
+    pub sites: Vec<InstructionSite>,
 }
 
 pub struct System {

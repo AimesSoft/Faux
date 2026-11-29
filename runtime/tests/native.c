@@ -1,5 +1,6 @@
 #include "n3.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 static void command(N3World *world,const char *json){N3Bytes result;assert(n3_v1_command(world,(const uint8_t*)json,strlen(json),&result)==N3_OK);n3_v1_bytes_free(result);}
 static void replace_pair(void *called, uint64_t *words, size_t count) {
@@ -28,6 +29,64 @@ static uint32_t region_example(const N3RegionContext *ctx, void *data) {
         assert(n3_region_store(ctx, 1, root, 29) == N3_OK && *ctx->dirty == 1);
     }
     return n3_region_store_word(ctx, bound, 31);
+}
+enum { REGION_COLUMNS = 66 };
+typedef struct { N3Root roots[REGION_COLUMNS]; size_t parity; } WideRegion;
+static uint32_t region_partial_write(const N3RegionContext *ctx, void *data) {
+    WideRegion *test = data;
+    assert(ctx->count == REGION_COLUMNS);
+    for (size_t index = test->parity; index < ctx->count; index += 2) {
+        uint64_t initial;
+        assert(n3_region_load(ctx, index, test->roots[index], &initial) == N3_OK && initial == index);
+        assert(n3_region_store(ctx, index, test->roots[index], initial + 100) == N3_OK);
+    }
+    return test->parity ? N3_INVALID_LOCATION : N3_OK;
+}
+static void region_scratch_reuse(void) {
+    N3World *world = n3_v1_new();
+    N3RegionPlan *plan = n3_v1_region_plan_new();
+    N3FieldSpan *fields[REGION_COLUMNS];
+    WideRegion test = {0};
+    command(world, "\"Spawn\"");
+    for (unsigned index = 0; index < REGION_COLUMNS; ++index) {
+        char text[160];
+        uint32_t field = 0;
+        const char *layout = index % 2 ? "{\"Record\":[[0,\"Word\"],[1,\"Word\"]]}" : "\"Word\"";
+        snprintf(text, sizeof text, "{\"Declare\":[{\"Component\":%u},{\"base\":%s,\"extensions\":[]}]}", index, layout);
+        command(world, text);
+        if (index % 2) {
+            snprintf(text, sizeof text, "{\"Install\":[1,%u,{\"Record\":{\"0\":{\"Word\":%u},\"1\":{\"Word\":0}}}]}", index, index);
+        } else {
+            snprintf(text, sizeof text, "{\"Install\":[1,%u,{\"Word\":%u}]}", index, index);
+        }
+        command(world, text);
+        assert(n3_v1_component(world, 1, index, &test.roots[index]) == N3_OK);
+        assert(n3_v1_link_field(world, index, &field, index % 2, &fields[index]) == N3_OK);
+        n3_v1_region_bind(plan, fields[index], 0);
+    }
+    for (test.parity = 0; test.parity < 2; ++test.parity) {
+        uint64_t budget = 0, fuel = 0;
+        n3_v1_begin(world);
+        assert(n3_v1_with_region(world, plan, &budget, &fuel, region_partial_write, &test)
+            == (test.parity ? N3_INVALID_LOCATION : N3_OK));
+        for (unsigned index = 0; index < REGION_COLUMNS; ++index) {
+            uint64_t value;
+            assert(n3_v1_load_word(world, test.roots[index], fields[index], &value) == N3_OK);
+            assert(value == index + (index % 2 == test.parity ? 100 : 0));
+        }
+        test.parity ^= 1;
+        assert(n3_v1_with_region(world, plan, &budget, &fuel, region_partial_write, &test)
+            == (test.parity ? N3_INVALID_LOCATION : N3_OK));
+        test.parity ^= 1;
+        n3_v1_finish(world, 1);
+        for (unsigned index = 0; index < REGION_COLUMNS; ++index) {
+            uint64_t value;
+            assert(n3_v1_load_word(world, test.roots[index], fields[index], &value) == N3_OK && value == index);
+        }
+    }
+    n3_v1_region_plan_free(plan);
+    for (unsigned index = 0; index < REGION_COLUMNS; ++index) n3_v1_field_free(fields[index]);
+    n3_v1_free(world);
 }
 static void typed(void) {
     N3World *world = n3_v1_new();
@@ -103,4 +162,4 @@ static void typed(void) {
     n3_v1_place_free(leaf); n3_v1_place_free(base);
     n3_v1_field_free(field); n3_v1_field_free(whole); n3_v1_free(world);
 }
-int main(void){typed();N3World *world=n3_v1_new();command(world,"{\"Declare\":[{\"Resource\":7},{\"base\":\"Word\",\"extensions\":[]}]}");command(world,"{\"Resource\":[7,{\"Word\":42}]}");N3Root root={0,0,7,N3_RESOURCE};uint64_t *words;n3_v1_begin(world);assert(n3_v1_words(world,root,0,0,&words)==N3_OK);n3_store(words,0,99);n3_v1_finish(world,1);assert(n3_v1_words(world,root,0,0,&words)==N3_OK);assert(n3_load(words,0)==42);N3Bytes sentinel={0,77};char invalid[]="{\"Place\":{\"Component\":[1,2,3]}}";assert(n3_v1_command(world,(const uint8_t*)invalid,strlen(invalid),&sentinel)==N3_INVALID_LOCATION);assert(!sentinel.data && sentinel.len==77);n3_v1_free(world);return 0;}
+int main(void){typed();region_scratch_reuse();N3World *world=n3_v1_new();command(world,"{\"Declare\":[{\"Resource\":7},{\"base\":\"Word\",\"extensions\":[]}]}");command(world,"{\"Resource\":[7,{\"Word\":42}]}");N3Root root={0,0,7,N3_RESOURCE};uint64_t *words;n3_v1_begin(world);assert(n3_v1_words(world,root,0,0,&words)==N3_OK);n3_store(words,0,99);n3_v1_finish(world,1);assert(n3_v1_words(world,root,0,0,&words)==N3_OK);assert(n3_load(words,0)==42);N3Bytes sentinel={0,77};char invalid[]="{\"Place\":{\"Component\":[1,2,3]}}";assert(n3_v1_command(world,(const uint8_t*)invalid,strlen(invalid),&sentinel)==N3_INVALID_LOCATION);assert(!sentinel.data && sentinel.len==77);n3_v1_free(world);return 0;}

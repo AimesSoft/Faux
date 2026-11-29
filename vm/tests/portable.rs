@@ -62,12 +62,17 @@ test:5 - Mark
 test:6 ! Read ["result","element"]
 test:7 - Return "result"
 "#;
-    let initial = json!((0..65).collect::<Vec<_>>());
-    for (index, erase, stale_write) in [(63, false, false), (64, false, false), (65, false, false),
-        (-1, false, false), (63, true, false), (64, true, false), (63, true, true)] {
+    for (length, index, erase, stale_write, todo) in [
+        (64, 63, false, false, false), (64, 63, false, false, true),
+        (65, 63, false, false, false), (65, 64, false, false, false), (65, 65, false, false, false),
+        (65, -1, false, false, false), (65, 63, true, false, false),
+        (65, 64, true, false, false), (65, 63, true, true, false),
+    ] {
+        let initial = json!((0..length).collect::<Vec<_>>());
         let mut text = template.replace("ITEMS", &initial.to_string()).replace("INDEX", &index.to_string());
         if erase { text = text.replace("test:5 - Mark", "test:5 ! Erase [\"array\",\"index\"]"); }
         if stale_write { text = text.replace("test:6 ! Read [\"result\",\"element\"]", "test:6 ! Write [\"element\",\"result\"]"); }
+        if todo { text = text.replace("test:7 - Return \"result\"", "test:7 ! Todo"); }
         let source: Program = text.parse().unwrap();
         let code = compile(&source).unwrap();
         let mut fast = code.simulation();
@@ -80,7 +85,8 @@ test:7 - Return "result"
         let mut safe = code.simulation();
         assert_eq!(actual, safe.root::<false>("main", meter()).unwrap());
         assert_eq!(fast.resources(), safe.resources());
-        if erase || !(0..65).contains(&index) { assert_eq!(fast.resources()["array"], initial); }
+        assert_eq!(fast.whole_entries(), u64::from(length <= 64 && !erase));
+        if todo || erase || !(0..length).contains(&index) { assert_eq!(fast.resources()["array"], initial); }
         else { assert_eq!(fast.resources()["array"][index as usize], 153); }
     }
 }
@@ -126,7 +132,7 @@ fn generated_faults_and_success_match_exec() {
         let meter = || FrameMeter { budget, fuel };
         let result = generated.root::<true>("main", meter()).unwrap();
         let reference = reference.root("main", 0, true, meter()).unwrap();
-        assert!(generated.portable_stats().1 >= 3);
+        assert_eq!(generated.whole_entries(), 1);
         if let Some(expected_kind) = expected {
             let actual = result.as_ref().unwrap_err();
             let expected = reference.unwrap_err();
@@ -219,7 +225,7 @@ result:0 - Return "value"
         let generated = simulation.root::<true>("main", meter()).unwrap();
         assert_eq!(generated.is_ok(), value.is_some());
         assert_eq!(generated.err(), expected.failure);
-        assert!(simulation.portable_stats().1 > 0);
+        assert_eq!(simulation.whole_entries(), 1);
         drop(simulation);
 
         for generated in [true, false] {
