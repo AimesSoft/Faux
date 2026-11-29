@@ -219,6 +219,66 @@ w:6 - Return "u"
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn hosted_spawn_attach_and_frame_arrays_match_legacy() {
+    let program: Program = r#"{"session":"native.grow","entry":"grow","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"array<i32>":{"Array":"i32"},"mote":{"Record":{"n":"i32"}},"flow":{"Record":{"dx":"i32","dy":"i32"}},"flows":{"FixedArray":["flow",2]},"field":{"Record":{"flows":"flows"}}},"resources":{"field":["field",{"flows":[{"dx":5,"dy":7},{"dx":11,"dy":13}]}],"out":["i32",0],"$literal:[\"array<i32>\",[]]":["array<i32>",[]],"$literal:[\"unit\",{}]":["unit",{}]},"components":{"mote":"mote"},"installed":[[4,"mote",{"n":1}]],"before_resume":null,"budget":64,"fuel":64}
+region grow {"signature":{"params":[],"result":"unit"},"slots":{"lp":{"Inout":"array<i32>"},"lv":{"Value":"array<i32>"},"arr":{"Inout":"array<i32>"},"fz":{"FrozenCursor":"i32"},"item":{"Value":"i32"},"pushed":{"Value":"unit"},"view":{"ReadOnly":"array<i32>"},"len":{"Value":"i32"},"one":{"Value":"i32"},"el":{"Inout":"i32"},"second":{"Value":"i32"},"fp":{"Inout":"field"},"flows":{"Inout":"flows"},"fe":{"Inout":"flow"},"flow":{"Value":"flow"},"fl":{"Inout":"flow"},"dyp":{"Inout":"i32"},"dy":{"Value":"i32"},"s1":{"Value":"i32"},"s2":{"Value":"i32"},"mv":{"Value":"mote"},"e":{"Value":"entity"},"op":{"Inout":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+g:0 - Resource ["lp","$literal:[\"array<i32>\",[]]"]
+g:1 ! Read ["lv","lp"]
+g:2 - Local ["arr","lv"]
+g:3 - OpenFrozen ["fz","i32",[3,4,5]]
+g:4 - Mark
+g:5 - AdvanceFrozen ["fz","item","g:12"]
+g:6 ! Builtin ["pushed","ArrayPush",["arr","item"],true]
+g:9 ! Back "g:4"
+g:12 - BorrowRead ["view","arr"]
+g:13 ! Builtin ["len","ArrayLength",["view"],true]
+g:16 - Int ["one",1]
+g:17 ! Index ["el","arr","one"]
+g:18 ! Read ["second","el"]
+g:19 - Resource ["fp","field"]
+g:20 ! Field ["flows","fp","flows"]
+g:21 ! Index ["fe","flows","one"]
+g:22 ! Read ["flow","fe"]
+g:23 - Local ["fl","flow"]
+g:24 ! Field ["dyp","fl","dy"]
+g:25 ! Read ["dy","dyp"]
+g:26 ! Numeric ["s1","Add","len","second"]
+g:27 ! Numeric ["s2","Add","s1","dy"]
+g:28 - PackRecord ["mv",{"n":"s2"}]
+g:29 ! Spawn "e"
+g:31 ! Attach ["e","mote","mv"]
+g:32 - Resource ["op","out"]
+g:33 ! Write ["op","s2"]
+g:34 - Resource ["up","$literal:[\"unit\",{}]"]
+g:35 ! Read ["u","up"]
+g:36 - Return "u"
+"#.parse().unwrap();
+    let roots = ["grow".into()];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let legacy = faux_native::program::lower_all_native(&program, &roots).unwrap();
+    let (hosted_library, hosted_dir) = compile(&hosted, "grow");
+    let (legacy_library, legacy_dir) = compile(&legacy, "grow-legacy");
+    let mut native = unsafe { Session::new(&program, &hosted, &hosted_library).unwrap() };
+    let mut reference = unsafe { Session::new(&program, &legacy, &legacy_library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    for _ in 0..3 {
+        assert!(oracle.step(&roots, vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().is_ok());
+        native.step(&roots, vec![], 64, 64).unwrap();
+        reference.step(&roots, vec![], 64, 64).unwrap();
+    }
+    // 长 3、下标 1 的 4、资源数组元素 1 的 dy 13；预装的实体 4 之后新生三个。
+    assert_eq!(native.resource("out"), serde_json::json!(20));
+    assert_eq!(native.entities(), reference.entities());
+    assert_eq!(native.entities().len(), 4);
+    drop(native);
+    drop(reference);
+    drop(hosted_library);
+    drop(legacy_library);
+    fs::remove_dir_all(hosted_dir).unwrap();
+    fs::remove_dir_all(legacy_dir).unwrap();
+}
+
 fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     let dir = std::env::temp_dir().join(format!("nat-hosted-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

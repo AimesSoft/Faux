@@ -474,6 +474,7 @@ fn run() -> Result<(), String> {
                 Some((pkg, domain))
             })
             .collect();
+        // 共享世界里的区域入口要等 VM 的拆借用接口合入（见 runtime_requests.md），现在只走原生桥与 VM。
         let mut image = lower_shared(&baseline.program, &roots, hosts != modules.len())?;
         let table = lower_session_tables(&baseline, &loaded, &roots, &image)?;
         let mut folded_constants = BTreeMap::new();
@@ -543,6 +544,19 @@ fn run() -> Result<(), String> {
             })
             .collect();
         image.append_table(table.image);
+        // 模拟域入口按函数计：区域路径、旧原生桥（全速或读表）、快速 VM。
+        let hosted = image.hosted_entries().into_iter().map(str::to_owned).collect::<BTreeSet<_>>();
+        let mut routes = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (key, binding) in &audit.plan.entries {
+            if key.domain != faux_exec::abi::Domain::Sim { continue; }
+            let route = match binding {
+                Binding::CheckedCode(_) => "fast_vm",
+                _ if hosted.contains(&key.region) => "region",
+                _ => "native_bridge",
+            };
+            routes.entry(route).or_default().insert(&key.region);
+        }
+        eprintln!("{}", json!({"entries": routes.iter().map(|(route, names)| (*route, names.len())).collect::<BTreeMap<_, _>>()}));
         Some(image)
     } else {
         None
@@ -631,11 +645,19 @@ fn run() -> Result<(), String> {
     let image = if let Some(image) = mixed_image {
         image
     } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
-        if let Some(entries) = std::env::var_os("N6_HOSTED_ENTRY") {
-            let entries = entries.to_str().ok_or("区域入口名不是 UTF-8")?.split(',').map(str::to_owned).collect::<Vec<_>>();
-            faux_native::program::lower_all_native_hosted(program, &roots, &entries)?
-        } else {
-            lower_all_native(program, &roots)?
+        // 默认按函数自动选区域路径；N6_HOSTED_ENTRY=none 只走旧桥，给出列表则只用这些入口。
+        match std::env::var("N6_HOSTED_ENTRY").as_deref() {
+            Ok("none") => lower_all_native(program, &roots)?,
+            Ok(entries) => {
+                let entries = entries.split(',').map(str::to_owned).collect::<Vec<_>>();
+                faux_native::program::lower_all_native_hosted(program, &roots, &entries)?
+            }
+            Err(_) => {
+                let (image, selection) = faux_native::program::lower_all_native_auto(program, &roots)?;
+                eprintln!("{}", json!({"hosted_roots": selection.roots, "hosted_calls": selection.calls,
+                    "legacy": selection.legacy.iter().map(|(name, reason)| format!("{name}：{reason}")).collect::<Vec<_>>()}));
+                image
+            }
         }
     } else if mode == "emit-alt" {
         lower_alternate(program, &roots)?

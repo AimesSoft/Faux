@@ -328,6 +328,68 @@ impl Image {
             self.hosted.iter().fold(hosted::prelude().to_owned(), |source, entry| source + &entry.source)))
     }
 
+    /// 走区域路径的函数名，按入口序号。
+    pub fn hosted_entries(&self) -> Vec<&str> {
+        self.hosted.iter().map(|entry| entry.target.as_str()).collect()
+    }
+
+    /// 共享世界会话：给仍绑定本体原生版的模拟函数加区域入口。入口自己和它展开的每个被调者，
+    /// 其全部模拟入口都必须绑定在同一个原生符号上：`sealed` 里的全速版，或发布时选的读表版；
+    /// 否则不加，照旧走原生桥或 VM。有读表版参与时整段按读表版降级，常量、字面量和冻结表
+    /// 在装载时从会话程序填表，代码本身与数据无关。`program` 是本会话装载后的程序，
+    /// 这些函数的执行形形状已由发布审计证明未变，编号用会话的。返回未加入口的函数及原因。
+    pub fn add_shared_hosted(&mut self, program: &Program, plan: &faux_exec::abi::SessionPlan,
+        sealed: &BTreeMap<String, usize>) -> Vec<(String, String)>
+    {
+        use faux_exec::abi::{Binding, Domain, EntryKind};
+        // Some(false) 全速版，Some(true) 读表版，None 其余（VM、桥接或各入口不一致）。
+        let version = |name: &str| -> Option<bool> {
+            let mut symbols = plan.entries.iter().filter(|(key, _)| key.region == name && key.domain == Domain::Sim)
+                .map(|(_, binding)| match binding { Binding::Signed(symbol) => Some(symbol.as_str()), _ => None });
+            let first = symbols.next()??;
+            if !symbols.all(|symbol| symbol == Some(first)) { return None; }
+            let at = |index: Option<&usize>| index.is_some_and(|index| first == format!("region{index}"));
+            if at(sealed.get(name)) { Some(false) } else if at(self.symbols.get(name)) { Some(true) } else { None }
+        };
+        let ids = runtime_ids(program);
+        let sleeping = sleepers(program);
+        let candidates = plan.entries.iter()
+            .filter(|(key, _)| key.domain == Domain::Sim && matches!(key.kind, EntryKind::Root | EntryKind::Call))
+            .map(|(key, _)| key.region.clone()).collect::<BTreeSet<_>>();
+        let mut rejected = Vec::new();
+        for name in candidates {
+            let reason = match (sleeping.contains(&name), version(&name)) {
+                (true, _) => "可让出".to_owned(),
+                (_, None) => "未绑定本体原生版".to_owned(),
+                (_, Some(tabled)) => {
+                    let compile = |tabled| hosted::Lowering::compile(program, &ids, &name, self.hosted.len(), false, tabled);
+                    match compile(tabled) {
+                        Ok(entry) => {
+                            let callees = entry.inlined.iter().map(|callee| version(callee).ok_or(callee)).collect::<Result<Vec<_>, _>>();
+                            match callees {
+                                Ok(callees) if !tabled && callees.contains(&true) => match compile(true) {
+                                    Ok(entry) => {
+                                        self.hosted.push(entry);
+                                        continue;
+                                    }
+                                    Err(error) => error,
+                                },
+                                Ok(_) => {
+                                    self.hosted.push(entry);
+                                    continue;
+                                }
+                                Err(callee) => format!("展开的被调者 {callee} 未绑定本体原生版"),
+                            }
+                        }
+                        Err(error) => error,
+                    }
+                }
+            };
+            rejected.push((name, reason));
+        }
+        rejected
+    }
+
     pub fn sealed_region_source(&self) -> Option<(&'static str, &'static str)> {
         self.sealed_pairs.then_some((
             include_str!("../../runtime/include/n3.h"),
@@ -516,7 +578,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             return Err(format!("区域入口不能让出：{target}"));
         }
         let root = roots.contains(target);
-        let entry = hosted::Lowering::compile(program, &ids, target, index, root)
+        let entry = hosted::Lowering::compile(program, &ids, target, index, root, false)
             .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?;
         if !root {
             calls.insert(target.clone(), index);
@@ -526,6 +588,74 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
     let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
     image.hosted = lowered;
     Ok(image)
+}
+
+/// 自动选出的区域路径：能整体降级的段根直接进区域；仍走旧路径的函数所调用的同步函数，
+/// 能降级的成为调用入口，否则留在旧路径并继续看它的被调者。`legacy` 记旧路径函数及第一处拒绝。
+pub struct HostedSelection {
+    pub roots: Vec<String>,
+    pub calls: Vec<String>,
+    pub legacy: Vec<(String, String)>,
+}
+
+pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
+    let ids = runtime_ids(program);
+    let sleeping = sleepers(program);
+    let mut selection = HostedSelection { roots: vec![], calls: vec![], legacy: vec![] };
+    let mut seen = BTreeSet::new();
+    let mut pending = Vec::new();
+    let probe = |name: &str, root: bool, selection: &mut HostedSelection| {
+        let reason = if sleeping.contains(name) {
+            "可让出".to_owned()
+        } else {
+            match hosted::Lowering::compile(program, &ids, name, 0, root, false) {
+                Ok(_) => return true,
+                Err(error) => error,
+            }
+        };
+        selection.legacy.push((name.to_owned(), reason));
+        false
+    };
+    for root in roots {
+        if seen.insert(root.clone()) {
+            if probe(root, true, &mut selection) { selection.roots.push(root.clone()); } else { pending.push(root.clone()); }
+        }
+    }
+    while let Some(name) = pending.pop() {
+        for step in &program.regions[&name].steps {
+            let (Op::Call(_, target, _) | Op::Start(target, _) | Op::Schedule(target, ..)) = &step.op else { continue };
+            if !seen.insert(target.clone()) { continue; }
+            if matches!(step.op, Op::Call(..)) && probe(target, false, &mut selection) {
+                selection.calls.push(target.clone());
+            } else {
+                if matches!(step.op, Op::Start(..) | Op::Schedule(..)) {
+                    let reason = if sleeping.contains(target) { "可让出" } else { "排队动作" };
+                    selection.legacy.push((target.clone(), reason.into()));
+                }
+                pending.push(target.clone());
+            }
+        }
+    }
+    selection
+}
+
+/// 按 `select_hosted` 自动选区域入口的封闭全原生镜像。
+pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Image, HostedSelection), String> {
+    let selection = select_hosted(program, roots);
+    let targets = selection.roots.iter().chain(&selection.calls).cloned().collect::<Vec<_>>();
+    Ok((lower_all_native_hosted(program, roots, &targets)?, selection))
+}
+
+/// 共享世界镜像：能整体降级成区域调用入口的同步函数另发 `_hosted` 桩，本体原生调用者直接调桩，
+/// 由会话按发布结果进区域入口，或经冻结入口表回退；原函数体照常生成。
+pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
+    let ids = runtime_ids(program);
+    let sleeping = sleepers(program);
+    let calls = program.regions.keys()
+        .filter(|name| !roots.contains(name) && !sleeping.contains(*name)
+            && hosted::Lowering::compile(program, &ids, name, 0, false, false).is_ok())
+        .enumerate().map(|(index, name)| (name.clone(), index)).collect();
+    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls)
 }
 
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
@@ -645,8 +775,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             continue;
         }
         if let Some(&entry) = hosted_calls.get(&name) {
+            // 原生调用者直接调这个桩，桩经宿主桥进区域入口；原函数体照常生成，供外壳回退。
             // 桩不计费、不改两本账；调用费已由调用者在原 Call 位点扣过。
-            let mut fun = Fun::new(&format!("{prefix}{}", symbols[&name]), abi());
+            let mut fun = Fun::new(&format!("{prefix}{}_hosted", symbols[&name]), abi());
             let packet = fun.words(2);
             for (index, arg) in [1, 5].into_iter().enumerate() {
                 let cell = fun.offset(&packet, &word(index));
@@ -660,7 +791,6 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             let status = if direct { fun.call("n6_world", &bridge_abi(), &args) } else { fun.indirect(&bridge, &bridge_abi(), &args) };
             fun.ret(&status);
             module.add(fun);
-            continue;
         }
         let region = program
             .regions
@@ -1322,8 +1452,9 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                         let out = body.slots[dst].clone();
                         body.bridge_status(TABLE_CALL, &word(pc), &metered, Some(&out), &packet)
                     } else {
+                        let stub = if hosted_calls.contains_key(target) { "_hosted" } else { "" };
                         body.fun
-                            .call(&format!("{prefix}{}", symbols[target]), &abi(), &args)
+                            .call(&format!("{prefix}{}{stub}", symbols[target]), &abi(), &args)
                     };
                     if async_call {
                         let asleep = body.fun.cmp("eq", &status, &int(32, 10));

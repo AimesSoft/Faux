@@ -211,6 +211,8 @@ struct Linked {
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
     step_sites: Vec<Site>,
+    /// 本函数自己的冻结入口；原生调用者经 `_hosted` 桩直接调本函数时沿它进入。
+    itself: OnceCell<MixedEntry>,
     _library: Rc<Library>,
 }
 
@@ -429,8 +431,9 @@ impl MixedTable<'_> {
             return Ok(session);
         }
         let fields = Rc::new(RegionFields::link(self.program, &session, &self.library, plan)?);
-        for entry in entries.values() {
+        for (symbol, entry) in &entries {
             assert!(entry.fields.set(fields.clone()).is_ok());
+            assert!(entry.itself.set(session.link(names[symbol].0)?).is_ok());
             let callees = entry
                 .steps
                 .iter()
@@ -690,6 +693,7 @@ impl MixedTable<'_> {
             fields: OnceCell::new(),
             sites: self.sites.clone(),
             step_sites: region.steps.iter().map(|step| step.site.clone()).collect(),
+            itself: OnceCell::new(),
             _library: self.library.clone(),
         })
     }
@@ -1014,6 +1018,29 @@ unsafe extern "C" fn bridge(
             return match value {
                 Ok(values) => { unsafe { out.cast::<[u64; 2]>().write(values.map(|value| call.value(value))) }; 0 }
                 Err(status) => status,
+            };
+        }
+        HOSTED_CALL => {
+            // 本体原生调用者直接调了本函数的 `_hosted` 桩：调用费已扣，沿本函数的冻结入口进入（与读表调用同）。
+            let [meter, window] = unsafe { extra.cast::<[usize; 2]>().read() };
+            let meter = unsafe { &mut *(meter as *mut [u64; 2]) };
+            let window = unsafe { std::slice::from_raw_parts(window as *const u64, linked.params.len()) };
+            let args = linked.params.iter().zip(window).map(|(ty, word)| ty.decode(*word, call)).collect();
+            let (budget, fuel) = call.context.meter();
+            [*budget, *fuel] = *meter;
+            let outcome = call.context.enter(linked.itself.get().unwrap(), args).expect("已链接的混合入口参数不符");
+            let (budget, fuel) = call.context.meter();
+            *meter = [*budget, *fuel];
+            return match outcome {
+                Ok(MixedVmOutcome::Returned(value)) => {
+                    unsafe { out.write(call.encode(&linked.result, &value)) };
+                    0
+                }
+                Ok(MixedVmOutcome::Suspended(_)) => unreachable!("同步调用入口不可让出"),
+                Err(failure) => {
+                    call.failure = Some(failure);
+                    11
+                }
             };
         }
         TABLE_CALL => {

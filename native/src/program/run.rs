@@ -817,7 +817,7 @@ impl OperandPlan {
 
 struct Context<'a> {
     sealed_pairs: Option<super::region::SealedPairs>,
-    hosted: Vec<HostedEntry<'a>>,
+    hosted: Vec<HostedEntry>,
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
@@ -858,8 +858,63 @@ struct Context<'a> {
 
 struct Births(Vec<u64>);
 
-struct HostedEntry<'a> {
-    lowering: &'a super::hosted::Lowering,
+/// 区域回调里的结构修改。封闭会话用自己的出生号表和实体登记；共享世界用 VM 的实体目录。
+/// 实体参数和结果都是逻辑出生号；失败返回区域故障码。
+trait Structure {
+    /// 区域内逻辑号与物理行的对照表（见 `n6_row`）；空表表示两者相同。
+    fn births(&self) -> &[u64];
+    fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32>;
+    fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32>;
+    /// `words` 是会话布局 `layout` 的字槽；已装同种组件时按 exec 语义整体替换。
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64)
+        -> Result<(), u32>;
+}
+
+fn region_status(fault: rt::Fault) -> u32 {
+    match fault {
+        rt::Fault::InvalidLocation => 1,
+        rt::Fault::AlreadyInstalled => 2,
+        rt::Fault::ResumeMismatch => unreachable!("同步区域不恢复续体"),
+    }
+}
+
+/// 封闭会话的结构修改，与旧路径的 Spawn/Destroy/Attach 同语义。
+struct SealedStructure<'a, 'b> {
+    births: &'a Births,
+    entities: &'a mut BTreeMap<u64, BTreeSet<String>>,
+    codec: &'a Codec<'b>,
+}
+
+impl Structure for SealedStructure<'_, '_> {
+    fn births(&self) -> &[u64] { &self.births.0 }
+    fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
+        let born = self.births.logical(world.spawn()).map_err(|_| 16u32)?;
+        self.entities.insert(born, BTreeSet::new());
+        Ok(born)
+    }
+    fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32> {
+        if self.entities.remove(&entity).is_some() {
+            world.destroy(self.births.row(entity).map_err(|_| 1u32)?).map_err(region_status)?;
+        }
+        Ok(())
+    }
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64)
+        -> Result<(), u32>
+    {
+        let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
+        let value = self.codec.unflatten(layout, &mut words.iter().copied());
+        let row = self.births.row(entity).map_err(|_| 1u32)?;
+        if world.component(row, component).is_ok() {
+            world.detach(row, component).map_err(region_status)?;
+        }
+        world.install(row, component, &value).map_err(region_status)?;
+        self.entities.get_mut(&entity).expect("安装成功的实体须已登记").insert(name.to_owned());
+        Ok(())
+    }
+}
+
+struct HostedEntry {
+    lowering: std::rc::Rc<super::hosted::Lowering>,
     plan: rt::RegionPlanV2,
     fields: Vec<rt::RegionFieldV2>,
     sums: Vec<rt::RegionSumV2>,
@@ -868,12 +923,22 @@ struct HostedEntry<'a> {
     entry: rt::RegionEntryV2,
     params: Vec<u64>,
     result: Vec<u64>,
+    /// 帧内动态数组的字存储与交给生成代码的描述符；跨入口复用容量。
+    storage: Vec<Vec<u64>>,
+    buffers: Vec<super::hosted::Buffer>,
+    /// 读表版的字表及其地址；装载时填好，帧内只读。
+    _tables: Vec<Vec<u64>>,
+    table_words: Vec<*const u64>,
 }
 
-impl<'a> HostedEntry<'a> {
-    /// 装载时把入口用到的组件、字段、和型与数组链接进本入口自己的计划。
-    fn link(world: &rt::Fast, lowering: &'a super::hosted::Lowering, library: &Library) -> Result<Self, String> {
-        let target = &lowering.target;
+impl HostedEntry {
+    /// 装载时把入口用到的组件、字段、和型与数组链接进本入口自己的计划，并按会话程序填读表版的字表。
+    fn link(world: &rt::Fast, lowering: std::rc::Rc<super::hosted::Lowering>, library: &Library,
+        program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
+    {
+        let target = lowering.target.clone();
+        let tables = lowering.fill(program, ids).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
+        let table_words = tables.iter().map(|table| table.as_ptr()).collect();
         let mut plan = world.region_plan_v2();
         let mut fields = Vec::new();
         for (kind, path, width) in &lowering.fields {
@@ -894,18 +959,25 @@ impl<'a> HostedEntry<'a> {
             arrays.push(array);
         }
         let entry = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
-        Ok(Self { lowering, plan, fields, sums, arrays, components, entry,
-            params: Vec::with_capacity(lowering.param_words), result: vec![0; lowering.result_words] })
+        let mut storage = vec![Vec::new(); lowering.buffers.len()];
+        let buffers = storage.iter_mut().map(|words: &mut Vec<u64>| super::hosted::Buffer { words: words.as_mut_ptr(), len: 0, cap: 0 }).collect();
+        let (params, result) = (Vec::with_capacity(lowering.param_words), vec![0; lowering.result_words]);
+        Ok(Self { lowering, plan, fields, sums, arrays, components, entry, params, result, storage, buffers, _tables: tables, table_words })
     }
 
-    /// 参数取自 `self.params`，返回值写入 `self.result`。
-    fn invoke(&mut self, world: &mut rt::Fast, births: &Births, entities: &mut BTreeMap<u64, BTreeSet<String>>,
-        [budget, fuel]: &mut [u64; 2], metered: bool,
+    /// 参数取自 `self.params`，返回值写入 `self.result`。`world` 是本次借给区域的世界，
+    /// 结构修改经 `structure`，它和区域回调交来的世界一起使用。
+    fn invoke(&mut self, world: &mut rt::Fast, structure: &mut impl Structure, [budget, fuel]: &mut [u64; 2], metered: bool,
     ) -> Result<(), (Fault, Site)> {
         use super::hosted::{Entry, Operands};
+        // 生成代码与扩容回调都只经这一个裸指针访问描述符。
+        let buffers = self.buffers.as_mut_ptr();
+        let storage = &mut self.storage;
+        let births = structure.births();
         let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
-            arrays: self.arrays.as_ptr(), births: births.0.as_ptr(), births_len: births.0.len(),
-            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), metered: metered.into() };
+            arrays: self.arrays.as_ptr(), births: births.as_ptr(), births_len: births.len(),
+            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), buffers, tables: self.table_words.as_ptr(),
+            metered: metered.into() };
         let mut saved = vec![None; self.lowering.queries.len()];
         // 成对查询在宿主侧推进：外层游标，以及当前左行（出生号、左行前的检查点、右游标）。
         let mut pairs = vec![None::<(rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>)>; self.lowering.queries.len()];
@@ -915,17 +987,32 @@ impl<'a> HostedEntry<'a> {
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, _: &mut u64, _: &mut u64,
             _: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let args = unsafe { &mut *data.cast::<Operands>() };
-            let mut execute = || -> rt::Result<()> {
+            // 返回区域故障码：1 位置失效、2 重复安装、16 溢出。
+            let mut execute = || -> Result<(), u32> {
                 match operation {
                     1 | 2 => {
                         if let Some(old) = active.replace(args.index) { saved[old] = cursor.take(); }
                         *cursor = Some(if operation == 1 { world.open(&self.lowering.queries[args.index]) }
                             else { saved[args.index].take().expect("未打开区域查询") });
                     }
-                    3 => {
-                        if entities.remove(&args.born).is_some() {
-                            world.destroy(births.row(args.born).map_err(|_| rt::Fault::InvalidLocation)?)?;
-                        }
+                    3 => structure.destroy(world, args.born)?,
+                    8 => {
+                        let born = structure.spawn(world)?;
+                        unsafe { args.output.write(born) };
+                    }
+                    9 => {
+                        let (id, name, layout) = &self.lowering.installs[args.index];
+                        structure.attach(world, args.born, *id, name, layout, args.output)?;
+                    }
+                    10 => {
+                        // 扩容帧内数组：至少翻倍，换掉描述符里的字地址；生成代码回调后重取。
+                        let buffer = unsafe { &mut *buffers.add(args.index) };
+                        let width = self.lowering.buffers[args.index];
+                        let cap = (args.value as usize).max(buffer.cap * 2).max(4);
+                        let words = &mut storage[args.index];
+                        words.resize(cap * width, 0);
+                        buffer.words = words.as_mut_ptr();
+                        buffer.cap = cap;
                     }
                     6 => pairs[args.index] = Some((world.open(&self.lowering.queries[args.index]), None)),
                     7 => {
@@ -959,18 +1046,18 @@ impl<'a> HostedEntry<'a> {
                         let field = path.iter().try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)));
                         let key = rt::Key::registry(args.key as u32);
                         if operation == 5 {
-                            world.edit(&field?, &rt::Edit::Put(key, rt::Value::Word(args.value)))?;
+                            world.edit(&field.map_err(region_status)?, &rt::Edit::Put(key, rt::Value::Word(args.value))).map_err(region_status)?;
                         } else {
                             let [some, none] = self.lowering.optional_tags.expect("区域可选字槽缺分支编号");
                             let output = unsafe { std::slice::from_raw_parts_mut(args.output, 2) };
                             output.copy_from_slice(&[none.into(), 0]);
                             match field.and_then(|field| world.project(&field, rt::Step::Key(key))) {
                                 Ok(place) => {
-                                    let rt::Value::Word(word) = world.read(&place)? else { unreachable!("区域动态表项不是字") };
+                                    let rt::Value::Word(word) = world.read(&place).map_err(region_status)? else { unreachable!("区域动态表项不是字") };
                                     output.copy_from_slice(&[some.into(), word]);
                                 }
                                 Err(rt::Fault::InvalidLocation) => (),
-                                Err(error) => return Err(error),
+                                Err(error) => return Err(region_status(error)),
                             }
                         }
                     }
@@ -978,12 +1065,7 @@ impl<'a> HostedEntry<'a> {
                 }
                 Ok(())
             };
-            match execute() {
-                Ok(()) => 0,
-                Err(rt::Fault::InvalidLocation) => 1,
-                Err(rt::Fault::AlreadyInstalled) => 2,
-                Err(rt::Fault::ResumeMismatch) => unreachable!("同步区域不恢复续体"),
-            }
+            execute().err().unwrap_or(0)
         };
         let status = unsafe { world.with_region_v2_host(&mut self.plan, &mut cursor, budget, fuel, &mut fault,
             self.entry, ptr::from_mut(&mut args).cast(), callback) }.expect("托管区域计划不属于当前世界");
@@ -1036,7 +1118,7 @@ impl Context<'_> {
     fn hosted_call(&mut self, index: usize, metered: bool, meter: &mut [u64; 2], window: *const u64, out: *mut u64) -> u32 {
         let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, .. } = self;
         let entry = &mut hosted[index];
-        let lowering = entry.lowering;
+        let lowering = entry.lowering.clone();
         entry.params.clear();
         for (offset, layout) in lowering.params.iter().enumerate() {
             let word = unsafe { *window.add(offset) };
@@ -1046,7 +1128,7 @@ impl Context<'_> {
                 codec.flatten(layout, &values[word as usize], &mut entry.params);
             }
         }
-        match entry.invoke(world.fast_mut(), births, entities, meter, metered) {
+        match entry.invoke(world.fast_mut(), &mut SealedStructure { births, entities, codec }, meter, metered) {
             Ok(()) => {
                 let word = match codec.unflatten(&lowering.result, &mut entry.result.iter().copied()) {
                     rt::Value::Word(word) => word,
@@ -2333,7 +2415,8 @@ impl<'a> Session<'a> {
                 &session.context.codec.ids, session.context.world.fast(), entry));
         }
         for lowering in &image.hosted {
-            let entry = HostedEntry::link(session.context.world.fast(), lowering, library)?;
+            let entry = HostedEntry::link(session.context.world.fast(), std::rc::Rc::new(lowering.clone()), library,
+                program, &session.context.codec.ids)?;
             session.context.hosted.push(entry);
         }
         Ok(session)
@@ -2578,8 +2661,8 @@ impl<'a, E: Entries> Session<'a, E> {
         self.context.segment = segment;
         if let Some(hosted) = self.context.hosted.iter_mut().find(|entry| entry.lowering.root && entry.lowering.target == launch.target) {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
-            return hosted.invoke(self.context.world.fast_mut(), &self.context.births, &mut self.context.entities,
-                meter, launch.metered)
+            let mut structure = SealedStructure { births: &self.context.births, entities: &mut self.context.entities, codec: &self.context.codec };
+            return hosted.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
                 .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site });
         }
         let mut parents = std::mem::take(&mut launch.parents);

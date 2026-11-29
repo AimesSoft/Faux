@@ -8,6 +8,10 @@
 
 /* 入口数据只引用宿主装载时签发的句柄和调用方缓冲；births 是会话的逻辑出生号表，
    区域内的实体字一律是逻辑出生号，只在触及运行时行时换成物理行号。 */
+/* 帧内动态数组的字缓冲：不在世界里，由宿主持有并在扩容回调里换地址；
+   len、cap 以元素计。扩容回调之后从 entry 重取。 */
+typedef struct { uint64_t *words; size_t len, cap; } N6Buffer;
+
 typedef struct {
     const N3RegionFieldV2 *fields;
     const N3RegionSumV2 *sums;
@@ -17,6 +21,9 @@ typedef struct {
     size_t births_len;
     const uint64_t *params;
     uint64_t *result;
+    N6Buffer *buffers;
+    /* 读表版的常量、字面量与冻结表：装载时按会话程序填好，帧内只读。 */
+    const uint64_t *const *tables;
     uint32_t metered;
 } N6Entry;
 
@@ -51,6 +58,19 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
 #define N6_HOST(op, index, born, install, key, value, out, site, ordinal) do { \
     N6Operands operands = {index, born, install, key, value, out}; \
     N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
+} while (0)
+
+/* 保证缓冲至少容纳 need 个元素；不够时经宿主扩容。 */
+#define N6_RESERVE(buffer, need, site, ordinal) do { \
+    if (entry->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, NULL, site, ordinal); \
+} while (0)
+
+/* 值语义的整份复制：目标长度和内容都换成源的。 */
+#define N6_COPY_BUFFER(target, source, width, site, ordinal) do { \
+    N6_RESERVE(target, entry->buffers[source].len, site, ordinal); \
+    if (entry->buffers[source].len) memmove(entry->buffers[target].words, entry->buffers[source].words, \
+        entry->buffers[source].len * (width) * sizeof(uint64_t)); \
+    entry->buffers[target].len = entry->buffers[source].len; \
 } while (0)
 
 /* 推进当前活动查询，返回物理行号；耗尽返回 0。 */
