@@ -373,8 +373,7 @@ fn run() -> Result<(), String> {
                 _ => None,
             })
             .collect();
-        image.sites.extend(table.image.sites);
-        image.ll.push_str(&table.image.ll);
+        image.append_table(table.image);
         (Some(image), Some(value_vm))
     } else {
         (None, None)
@@ -482,6 +481,7 @@ fn run() -> Result<(), String> {
         if mode.starts_with("emit-static") {
             fs::write(output.join("linked.json"), json!({
                 "program": program.to_string(), "symbols": image.symbols, "sites": image.sites,
+                "runtime_ids": faux_native::program::numbered_ids(image.direct_ids().unwrap()),
                 "systems": systems, "views": views, "kickoff": kickoff,
                 "inputs": inputs.iter().map(|frame| frame.iter().map(|event| (&event.layout, &event.value)).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "frames": script.frames, "budget": script.budget, "fuel": script.fuel,
@@ -502,7 +502,7 @@ fn run() -> Result<(), String> {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
         if mode == "compare-mixed" {
-            clang.args(["-Xlinker", "/EXPORT:n6_region_load", "-Xlinker", "/EXPORT:n6_region_store"]);
+            clang.args(["-Xlinker", "/EXPORT:n6_region_load", "-Xlinker", "/EXPORT:n6_region_store", "-Xlinker", "/EXPORT:n6_region_read4"]);
         }
     } else {
         clang.arg("-fPIC");

@@ -325,8 +325,7 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
             .symbols
             .insert(root.clone(), table.image.symbols[root]);
     }
-    image.sites.extend(table.image.sites);
-    image.ll.push_str(&table.image.ll);
+    image.append_table(table.image);
     let source = dir.join("program.ll");
     let library = dir.join("program.dylib");
     fs::write(&source, &image.ll).unwrap();

@@ -580,6 +580,7 @@ pub enum Usage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownstreamCounts {
     pub min: u64,
+    #[serde(deserialize_with = "nullable")]
     pub max: Option<u64>,
 }
 
@@ -593,10 +594,10 @@ fn downstream_counts<'de, D: Deserializer<'de>>(input: D) -> Result<DownstreamCo
     enum Wire { Interval(DownstreamCounts), Legacy(Vec<u64>) }
     Ok(match Wire::deserialize(input)? {
         Wire::Interval(counts) => counts,
-        Wire::Legacy(counts) => DownstreamCounts {
-            min: counts.iter().copied().min().unwrap_or(0),
-            max: Some(counts.into_iter().max().unwrap_or(0)),
-        },
+        Wire::Legacy(counts) => {
+            drop(counts);
+            DownstreamCounts { min: 0, max: None }
+        }
     })
 }
 

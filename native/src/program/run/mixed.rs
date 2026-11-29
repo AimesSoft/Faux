@@ -26,17 +26,19 @@ impl Operand {
             Ty::Value(id)
                 if matches!(
                     program.config.layouts[id],
-                    Layout::I32 | Layout::I64 | Layout::Number(_) | Layout::Bool | Layout::Entity
+                    Layout::I32
+                        | Layout::I64
+                        | Layout::Number(_)
+                        | Layout::Bool
+                        | Layout::Entity
+                        | Layout::RegistryId(_)
                 ) =>
             {
                 Ok(Self::Word(program.config.layouts[id].clone()))
             }
             Ty::Value(id)
                 if supported(&program.config.layouts, id, &mut BTreeSet::new())
-                    && !matches!(
-                        program.config.layouts[id],
-                        Layout::RegistryId(_) | Layout::Snapshot
-                    ) =>
+                    && !matches!(program.config.layouts[id], Layout::Snapshot) =>
             {
                 Ok(Self::Composite(id.clone()))
             }
@@ -47,6 +49,13 @@ impl Operand {
 
     fn decode(&self, word: u64, call: &Call<'_, '_, '_>) -> MixedArgument {
         match self {
+            Self::Word(Layout::RegistryId(_)) => MixedArgument::Value(json!(
+                call.context
+                    .runtime_ids()
+                    .entries
+                    .identity(word as u32)
+                    .unwrap()
+            )),
             Self::Word(layout) => MixedArgument::Value(decode_word(layout, word)),
             Self::Composite(layout) => {
                 MixedArgument::Value(call.codec().decode(layout, &call.values[word as usize]))
@@ -91,7 +100,11 @@ enum StepPlan {
     },
     Case(u32),
     Index(Layout),
-    IntKey,
+    Key(MapKey),
+    RegistryLookup {
+        rows: BTreeMap<rt::Id, rt::Value>,
+        result: Operand,
+    },
     Local {
         layout: String,
         input: Operand,
@@ -109,12 +122,34 @@ enum StepPlan {
 }
 
 enum ContainerEdit {
-    Put(Operand),
-    Remove,
+    Put(MapKey, Operand),
+    Remove(MapKey),
     Insert(Layout, Operand),
     Erase(Layout),
     Sort,
     Clear,
+}
+
+enum MapKey {
+    Int,
+    Registry,
+}
+
+impl MapKey {
+    fn link(layout: Layout) -> Result<Self, String> {
+        match layout {
+            Layout::I32 => Ok(Self::Int),
+            Layout::RegistryId(_) => Ok(Self::Registry),
+            _ => Err(format!("混合桥不支持映射键布局：{layout:?}")),
+        }
+    }
+
+    fn decode(&self, word: u64) -> rt::Key {
+        match self {
+            Self::Int => rt::Key::Int(word as i32),
+            Self::Registry => rt::Key::registry(word as u32),
+        }
+    }
 }
 
 fn index(layout: &Layout, word: u64) -> Option<i32> {
@@ -141,6 +176,7 @@ struct RegionFields {
     spans: BTreeMap<FieldPath, rt::FieldSpan>,
     load: rt::RegionEntry,
     store: rt::RegionEntry,
+    pairs: super::super::region::PairFields,
 }
 
 impl RegionFields {
@@ -211,6 +247,9 @@ impl RegionFields {
                     library.symbol("n6_region_store")?,
                 )
             },
+            pairs: super::super::region::PairFields::link(program, ids,
+                unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_read4")?) },
+                |component, path| session.link_field_span(component, path)),
         })
     }
 }
@@ -307,6 +346,10 @@ impl MixedTable<'_> {
             return Err(format!("混合字槽桥的原生入口不可让出：{name}"));
         }
         let (_, private_fields) = private_slots(region);
+        let codec = Codec {
+            layouts: &layouts,
+            ids,
+        };
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
         let result = |layout: &str| Operand::link(program, &Ty::Value(layout.into()));
         let typed = |slot: &str| match operand(slot)? {
@@ -348,7 +391,23 @@ impl MixedTable<'_> {
                             .ok_or_else(|| format!("未链接变体：{tag}"))?,
                     ),
                     Op::Index(_, _, key) => StepPlan::Index(typed(key)?),
-                    Op::Key(_, _, key) if typed(key)? == Layout::I32 => StepPlan::IntKey,
+                    Op::Key(_, _, key) => StepPlan::Key(MapKey::link(typed(key)?)?),
+                    Op::RegistryLookup(dst, _, rows) => {
+                        let layout = layout_id(slot_type(region, dst));
+                        StepPlan::RegistryLookup {
+                            rows: rows
+                                .iter()
+                                .map(|(name, value)| {
+                                    let id = ids
+                                        .entries
+                                        .resolve(name)
+                                        .ok_or_else(|| format!("未链接注册表条目：{name}"))?;
+                                    Ok((id, codec.to_value(layout, value)))
+                                })
+                                .collect::<Result<_, String>>()?,
+                            result: operand(dst)?,
+                        }
+                    }
                     Op::Local(_, src) | Op::ReadOnlyLocal(_, src) => StepPlan::Local {
                         layout: layout_id(slot_type(region, src)).to_owned(),
                         input: operand(src)?,
@@ -368,11 +427,12 @@ impl MixedTable<'_> {
                     ),
                     Op::Read(dst, _) => StepPlan::Read(operand(dst)?),
                     Op::Write(_, src) => StepPlan::Write(operand(src)?),
-                    Op::Put(_, key, src) if typed(key)? == Layout::I32 => {
-                        StepPlan::Edit(ContainerEdit::Put(operand(src)?))
-                    }
-                    Op::Remove(_, key) if typed(key)? == Layout::I32 => {
-                        StepPlan::Edit(ContainerEdit::Remove)
+                    Op::Put(_, key, src) => StepPlan::Edit(ContainerEdit::Put(
+                        MapKey::link(typed(key)?)?,
+                        operand(src)?,
+                    )),
+                    Op::Remove(_, key) => {
+                        StepPlan::Edit(ContainerEdit::Remove(MapKey::link(typed(key)?)?))
                     }
                     Op::Insert(_, key, src) => {
                         StepPlan::Edit(ContainerEdit::Insert(typed(key)?, operand(src)?))
@@ -534,6 +594,9 @@ impl Call<'_, '_, '_> {
 
     fn encode(&mut self, operand: &Operand, value: &Value) -> u64 {
         match operand {
+            Operand::Word(Layout::RegistryId(_)) => {
+                self.codec().entry(value.as_str().unwrap()).into()
+            }
             Operand::Word(layout) => encode_word(layout, value),
             Operand::Composite(layout) => self.value(self.codec().to_value(layout, value)),
             Operand::Place => unreachable!("位置不按值编码"),
@@ -636,6 +699,36 @@ unsafe extern "C" fn bridge(
                 7
             } else {
                 0
+            };
+        }
+        TABLE_READ_PAIR => {
+            use super::super::region::read_pair_ordered;
+            let [start, _] = unsafe { extra.cast::<[usize; 2]>().read() };
+            let StepPlan::Field { id, .. } = call.linked.steps[start] else {
+                unreachable!("成对读取起点不是字段投影")
+            };
+            let roots = [&call.places[left as usize], &call.places[right as usize]];
+            let slots = roots.map(|place| match place.root {
+                rt::Root::Component(born, ..) => call.context.world().entity_slot(born)
+                    .map_err(|_| rt::Fault::InvalidLocation),
+                _ => Err(rt::Fault::InvalidLocation),
+            });
+            let mut slots = slots.into_iter();
+            let meter = unsafe { &mut *call.meter };
+            let (budget, fuel) = call.context.meter();
+            [*budget, *fuel] = *meter;
+            let value = call.linked.fields.get().unwrap().pairs.read(roots, id,
+                |_| slots.next().unwrap(),
+                |fields, entry, data| call.context.with_region(fields, entry, data),
+            ).unwrap_or_else(|| {
+                let world = call.context.world();
+                read_pair_ordered(roots, id, |root, step| world.project(root, step), |place| world.read(place))
+            });
+            let (budget, fuel) = call.context.meter();
+            *meter = [*budget, *fuel];
+            return match value {
+                Ok(values) => { unsafe { out.cast::<[u64; 2]>().write(values.map(|value| call.value(value))) }; 0 }
+                Err(status) => status,
             };
         }
         TABLE_CALL => {
@@ -749,10 +842,18 @@ unsafe extern "C" fn bridge(
                 Err(_) => return 5,
             }
         }
-        StepPlan::IntKey => match call.project(left, rt::Step::Key(rt::Key::Int(right as i32))) {
+        StepPlan::Key(key) => match call.project(left, rt::Step::Key(key.decode(right))) {
             Ok(handle) => handle,
             Err(_) => return 5,
         },
+        StepPlan::RegistryLookup { rows, result } => {
+            let value = &rows[&(left as u32)];
+            match (result, value) {
+                (Operand::Word(_), rt::Value::Word(word)) => *word,
+                (Operand::Composite(_), value) => call.value(value.clone()),
+                _ => unreachable!("注册表行值与布局不符"),
+            }
+        }
         StepPlan::Local { layout, input } => {
             let MixedArgument::Value(value) = input.decode(left, call) else {
                 unreachable!("局部位置初始值不是值")
@@ -818,11 +919,11 @@ unsafe extern "C" fn bridge(
         }
         StepPlan::Edit(operation) => {
             let edit = match operation {
-                ContainerEdit::Put(operand) => rt::Edit::Put(
-                    rt::Key::Int(right as i32),
+                ContainerEdit::Put(key, operand) => rt::Edit::Put(
+                    key.decode(right),
                     call.read_value(operand, unsafe { extra.read() }),
                 ),
-                ContainerEdit::Remove => rt::Edit::Remove(rt::Key::Int(right as i32)),
+                ContainerEdit::Remove(key) => rt::Edit::Remove(key.decode(right)),
                 ContainerEdit::Insert(layout, operand) => {
                     let Some(index) = index(layout, right) else {
                         return 5;

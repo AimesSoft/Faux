@@ -62,16 +62,16 @@ fn run() -> Result<(), String> {
     let fast = args.get(3).map(String::as_str) != Some("safe");
     let batch = |count| {
         if fast {
-            code.batch_meter::<true>(count, || ALLOCS.load(Relaxed))
+            code.batch_meter_detail::<true>(count, || ALLOCS.load(Relaxed))
         } else {
-            code.batch_meter::<false>(count, || ALLOCS.load(Relaxed))
+            code.batch_meter_detail::<false>(count, || ALLOCS.load(Relaxed))
         }
     };
     batch(17).map_err(|err| format!("预热故障：{err:?}"))?;
-    let (ns, total, metrics, alloc) = batch(count).map_err(|err| format!("执行故障：{err:?}"))?;
+    let (ns, total, metrics, alloc, payload) = batch(count).map_err(|err| format!("执行故障：{err:?}"))?;
     println!(
         "{}",
-        serde_json::json!({"ns":ns as u64,"total":total,"metrics":metrics,"alloc":alloc})
+        serde_json::json!({"ns":ns as u64,"total":total,"metrics":metrics,"alloc":alloc,"payload":payload})
     );
     Ok(())
 }

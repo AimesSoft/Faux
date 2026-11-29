@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     spec["sites"] = json!(image.sites);
     spec["symbols"] = json!(image.symbols);
+    spec["runtime_ids"] = json!(faux_native::program::numbered_ids(image.direct_ids().unwrap()));
     let dir = Path::new(output);
     fs::create_dir_all(dir)?;
     fs::write(dir.join("program.ll"), image.ll)?;

@@ -178,7 +178,12 @@ fn fused_query_charge_sites() {
     let (header, body) = include_str!("../loads/query.exec").split_once('\n').unwrap();
     let mut config: Value = serde_json::from_str(header).unwrap();
     let code = compile_text(&format!("{config}\n{body}")).unwrap();
-    assert_eq!(code.batch::<true>(1).unwrap().1, code.batch::<false>(1).unwrap().1);
+    let (_, total, metrics, _, payload) = code.batch_meter_detail::<true>(1, || 0).unwrap();
+    assert_eq!(total, code.batch::<false>(1).unwrap().1);
+    assert_eq!(metrics[3], payload.slots + payload.install + payload.world);
+    assert_eq!(payload.install, 2048);
+    assert_eq!(payload.flat_undo, 0);
+    assert!(payload.query_bound_roots >= 64);
     for budget in [0, 1, 2, 63, 127, 128, 129, 193, 647, 648] {
         config["budget"] = json!(budget);
         let code = compile_text(&format!("{config}\n{body}")).unwrap();

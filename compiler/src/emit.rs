@@ -5,7 +5,7 @@ use crate::lexer::Pos;
 use crate::resolve::{LocalId, Program, Resolution, SymId, Target};
 use crate::types::{Signatures, Ty as Type};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path};
+use std::{collections::{BTreeMap, HashMap}, path::Path};
 
 fn prim(name: &str) -> Ty {
     Ty::Prim { name: name.into() }
@@ -1717,6 +1717,50 @@ fn declaration_order(ctx: &Context<'_>, file: usize, pos: Pos, sym: SymId) -> Ve
     result
 }
 
+fn restricted_imports(artifact: &Artifact) -> BTreeMap<Id, bool> {
+    fn visit(nodes: &[Node], roots: impl IntoIterator<Item = String>, mut visit_call: impl FnMut(&Id)) {
+        let index = nodes.iter().map(|node| (node.key.as_str(), node)).collect::<HashMap<_, _>>();
+        let mut pending = roots.into_iter().map(|root| index[root.as_str()]).collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(&node.key) { continue; }
+            if let Op::Apply { plan: Plan { target: PlanTarget::Decl(id), .. } } = &node.op { visit_call(id); }
+            pending.extend(node.edges.iter().map(|edge| index[edge.child.as_str()]));
+        }
+    }
+    fn cleanups(body: &Body) -> impl Iterator<Item = String> + '_ {
+        body.nodes.iter().filter(|node| matches!(node.op, Op::DeferScope { .. }))
+            .map(|node| node.edges[1].child.clone())
+    }
+    let mut pending = vec![];
+    let declarations = artifact.decls.iter().map(|decl| (&decl.id, decl)).collect::<BTreeMap<_, _>>();
+    for decl in &artifact.decls {
+        if let Some(body) = &decl.body {
+            let pure = matches!(decl.kind, Kind::Generator | Kind::Constant | Kind::Entry)
+                || (decl.id.derivation().is_some() && !decl.effects.read && !decl.effects.write);
+            let sync = pure || decl.nosuspend || (decl.kind == Kind::System && artifact.domain == Domain::View);
+            visit(&body.nodes, cleanups(body).chain(sync.then(|| body.root.clone())), |id| pending.push((id.clone(), pure)));
+        }
+    }
+    for body in artifact.patches.iter().filter_map(|patch| patch.body.as_ref()) {
+        visit(&body.nodes, cleanups(body), |id| pending.push((id.clone(), false)));
+    }
+    for tree in artifact.decls.iter().flat_map(|decl| &decl.members)
+        .chain(artifact.extensions.iter().flat_map(|extension| &extension.members))
+        .filter_map(|member| member.fallback_tree.as_ref()) {
+        visit(&tree.body.nodes, [tree.body.root.clone()], |id| pending.push((id.clone(), true)));
+    }
+    let mut targets = BTreeMap::new();
+    while let Some((id, pure)) = pending.pop() {
+        if targets.get(&id).is_some_and(|prior| *prior || !pure) { continue; }
+        targets.insert(id.clone(), pure);
+        if let Some(decl) = declarations.get(&id) && let Some(body) = &decl.body {
+            visit(&body.nodes, [body.root.clone()], |id| pending.push((id.clone(), pure)));
+        }
+    }
+    targets
+}
+
 fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Result<Vec<Import>, String> {
     fn copied_types(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
         match ty {
@@ -1749,6 +1793,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         }
     }
     let mut refs = vec![];
+    let mut function_values = BTreeMap::<Id, Effects>::new();
     for decl in &artifact.decls {
         for id in decl.after.iter().chain(&decl.stage) {
             refs.push((id.clone(), None, vec![]));
@@ -1801,11 +1846,18 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             types(&node.ty, &mut refs);
             match &node.op {
                 Op::Binary { name } if matches!(name.as_str(), "eq" | "ne") => {
-                    if let Some(Ty::Named { id }) = node.edges.first().and_then(|edge| nodes.iter().find(|child| child.key == edge.child)).map(|child| &child.ty) {
-                        refs.push((id.clone(), Some(Usage::Compare), vec![]));
+                    fn compared(ty: &Ty, refs: &mut Vec<(Id, Option<Usage>, Vec<String>)>) {
+                        match ty {
+                            Ty::Named { id } => refs.push((id.clone(), Some(Usage::Compare), vec![])),
+                            Ty::App { head, arg } => { compared(head, refs); compared(arg, refs); }
+                            _ => (),
+                        }
                     }
+                    let subject = nodes.iter().find(|child| child.key == node.edges[0].child).unwrap();
+                    compared(&subject.ty, &mut refs);
                 }
-                Op::Load | Op::Local { .. } => copied_types(&node.ty, &mut refs),
+                Op::Load if node.edges[0].r#use != Use::Consume => copied_types(&node.ty, &mut refs),
+                Op::Local { .. } => copied_types(&node.ty, &mut refs),
                 Op::MatchOn { patterns } => {
                     if let Some(Ty::Named { id }) = node.edges.first().and_then(|edge| nodes.iter().find(|child| child.key == edge.child)).map(|child| &child.ty)
                         && shapes.get(&(id.pkg.clone(), id.key_name())).is_some_and(|decl| decl.kind == Kind::Variant) {
@@ -1818,7 +1870,14 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                         }
                     }
                 }
-                Op::MakeFn { target } => refs.push((target.clone(), Some(Usage::Call), vec![])),
+                Op::MakeFn { target } => {
+                    let Ty::Fn(signature) = &node.ty else { unreachable!() };
+                    let allowed = function_values.entry(target.clone()).or_insert_with(|| signature.effects.clone());
+                    allowed.read &= signature.effects.read;
+                    allowed.write &= signature.effects.write;
+                    allowed.suspend &= signature.effects.suspend;
+                    refs.push((target.clone(), Some(Usage::Call), vec![]));
+                }
                 Op::Arguments { plan } => {
                     for ty in &plan.types {
                         types(ty, &mut refs)
@@ -1859,6 +1918,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
             }
         }
     }
+    let restrictions = restricted_imports(artifact);
     let mut imports: Vec<Import> = vec![];
     for (id, usage, names) in refs {
         if id.pkg == artifact.pkg {
@@ -1870,6 +1930,8 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
         let index = if let Some(index) = imports.iter().position(|import| import.target == id) {
             index
         } else {
+            let restriction = restrictions.get(&id);
+            let world = restriction != Some(&true);
             imports.push(Import {
                 target: id,
                 kind: decl.kind.clone(),
@@ -1879,14 +1941,19 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                 uses: vec![],
                 domain: artifact.domain.clone(),
                 allowed: Effects {
-                    read: matches!(artifact.domain, Domain::View | Domain::Sim),
-                    write: artifact.domain == Domain::Sim,
-                    suspend: true,
+                    read: world && matches!(artifact.domain, Domain::View | Domain::Sim),
+                    write: world && artifact.domain == Domain::Sim,
+                    suspend: restriction.is_none(),
                 },
             });
             imports.len() - 1
         };
         let import = &mut imports[index];
+        if let Some(allowed) = function_values.get(&import.target) {
+            import.allowed.read &= allowed.read;
+            import.allowed.write &= allowed.write;
+            import.allowed.suspend &= allowed.suspend;
+        }
         if let Some(usage) = usage {
             if usage == Usage::Call {
                 import.api.params = decl.api.params.clone();
@@ -2127,7 +2194,9 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     }
                 }
                 let mut uses = vec![];
+                let mut captures = Vec::<Slot>::new();
                 for (number, advice) in patch.advice.iter().enumerate() {
+                    let mut api = api.clone();
                     let mut id = ctx.id(sym);
                     if number > 0 {
                         id.name = format!("{}@{}", id.name, number + 1)
@@ -2202,17 +2271,20 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                                 let (_, local) = binding.captures.iter().rev().find(|(key, _)| key == name).unwrap();
                                 let capture = lambda.and_then(|lambda| res.lambda_captures[&(host.file, *lambda)].iter().position(|capture| capture == local));
                                 let key = capture.map_or_else(|| ctx.names.borrow()[local].clone(), |index| format!("capture{index}"));
-                                let (ty, access) = &checked.locals[local];
+                                let (ty, _) = &checked.locals[local];
                                 tree.hosts.insert(name.clone(), key.clone());
                                 let slot = Slot {
                                     key,
                                     ty: ctx.ty(ty),
-                                    mode: if capture.is_none() && *access == check::Access::Write { Mode::Inout } else { Mode::Ref },
+                                    mode: if checked.host_writes[&(file, block.id)].contains(name) { Mode::Inout } else { Mode::Ref },
                                     default_root: None,
                                 };
-                                if !api.captures.contains(&slot) {
-                                    api.captures.push(slot);
+                                if let Some(existing) = captures.iter_mut().find(|existing| existing.key == slot.key) {
+                                    if slot.mode == Mode::Inout { existing.mode = Mode::Inout; }
+                                } else {
+                                    captures.push(slot.clone());
                                 }
+                                api.captures.push(slot);
                             }
                         });
                         let root = tree.source_block(block, &tree.result.clone())?;
@@ -2242,6 +2314,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     });
                 }
                 if target.pkg != artifact.pkg {
+                    api.captures = captures;
                     artifact.imports.push(Import {
                         target,
                         kind: if lambda.is_some() { Kind::Function } else { declaration.kind },

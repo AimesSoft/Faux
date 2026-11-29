@@ -5,14 +5,163 @@ use faux_exec::{
     reference::FrameMeter,
 };
 use faux_native::program::{
-    lower, lower_table,
+    lower, lower_static_with_ids, lower_table,
     region::{LinkedFields, field_image},
-    run::{Library, MixedTable},
+    run::{Bridge, Library, MixedTable, Session},
 };
 use faux_runtime::{Place, Root};
-use faux_vm::{MixedArgument, MixedOutcome};
+use faux_vm::{MixedArgument, MixedCall, MixedOutcome};
 use serde_json::json;
 use std::{cell::OnceCell, fs, process::Command, rc::Rc};
+
+#[test]
+fn direct_image_requires_the_same_number_tables() {
+    unsafe extern "C" fn unused_dispatch(
+        _index: usize,
+        _context: *mut std::ffi::c_void,
+        _meter: *mut u64,
+        _site: *mut u64,
+        _bridge: Bridge,
+        _result: *mut u64,
+        _args: *const u64,
+        _activation: *const u64,
+        _metered: u64,
+    ) -> u32 {
+        unreachable!("装载测试不执行镜像")
+    }
+
+    let program: Program = SOURCE.parse().unwrap();
+    let code = faux_vm::compile(&program).unwrap();
+    let session = code.mixed_session();
+    let ids = session.runtime_ids();
+    let image = lower_static_with_ids(&program, &["main".into()], false, ids).unwrap();
+    assert!(image.direct_ids().unwrap().shares_tables_with(ids));
+    assert!(unsafe { Session::linked_with_ids(&program, &image, unused_dispatch, ids) }.is_ok());
+    let other = faux_vm::compile(&program).unwrap();
+    let other = other.mixed_session();
+    assert_eq!(
+        faux_native::program::numbered_ids(other.runtime_ids()),
+        faux_native::program::numbered_ids(ids)
+    );
+    assert!(
+        unsafe { Session::linked_with_ids(&program, &image, unused_dispatch, other.runtime_ids()) }
+            .is_err()
+    );
+}
+
+#[test]
+fn paired_record_bridge_preserves_projection_sites() {
+    let program: Program = r#"
+{"session":"pair","entry":"main","layouts":{"i32":"I32","bool":"Bool","cell":{"Record":{"x":"i32","y":"i32"}},"reef":{"Record":{"cell":"cell"}}},"resources":{},"components":{"reef":"reef"},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"value":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["value",0]
+main:1 - Return "value"
+region pair {"signature":{"params":[["left",{"ReadOnly":"reef"}],["right",{"ReadOnly":"reef"}]],"result":"cell"},"slots":{"left_cell":{"ReadOnly":"cell"},"right_cell":{"ReadOnly":"cell"},"first":{"Value":"cell"},"second":{"Value":"cell"}},"owner":null,"lower":null}
+left.field:0 ! Field ["left_cell","left","cell"]
+left.read:0 ! Read ["first","left_cell"]
+right.field:0 ! Field ["right_cell","right","cell"]
+right.read:0 ! Read ["second","right_cell"]
+pair:0 - Return "second"
+"#.trim().parse().unwrap();
+    let roots = ["pair".into()];
+    let sealed = lower(&program, &roots).unwrap();
+    let image = lower_table(&program, &roots, &sealed).unwrap();
+    assert!(image.ll.contains("i64 -7,"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("generated/test-read-pair");
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("pair.ll");
+    let binary = dir.join(format!("pair.{}", std::env::consts::DLL_EXTENSION));
+    fs::write(&source, &image.ll).unwrap();
+    let symbol = format!("region{}", image.symbols["pair"]);
+    let mut clang = Command::new("clang");
+    clang.args(["-O3", "-shared", "-Wno-override-module"]);
+    if cfg!(windows) {
+        for name in [
+            &symbol,
+            "n6_region_load",
+            "n6_region_store",
+            "n6_region_read4",
+        ] {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:{name}"));
+        }
+    }
+    assert!(
+        clang
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let plan = SessionPlan {
+        session: "pair".into(),
+        entries: vec![(
+            EntryKey {
+                region: "pair".into(),
+                instance: vec![],
+                domain: Domain::Sim,
+                meter: Meter::Base,
+                kind: EntryKind::Call,
+            },
+            Binding::Bridge(symbol),
+        )],
+    };
+    let table = MixedTable {
+        program: &program,
+        image: &image,
+        library: Rc::new(unsafe { Library::open(&binary).unwrap() }),
+        sites: sealed
+            .sites
+            .into_iter()
+            .chain(image.sites.iter().cloned())
+            .collect(),
+    };
+    let code = faux_vm::compile(&program).unwrap();
+    let mut session = unsafe { table.session(&code, &plan) }.unwrap();
+    let entry = session.link("pair").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    let mut world = frame.world();
+    let entities = (0..65).map(|_| world.spawn().unwrap()).collect::<Vec<_>>();
+    let [left, right] = [entities[0], entities[64]];
+    for (entity, x) in [(left, 7), (right, 11)] {
+        world
+            .attach(entity, "reef", &json!({"cell":{"x":x,"y":13}}))
+            .unwrap();
+    }
+    let roots = [left, right].map(|entity| world.component(entity, "reef").unwrap());
+    let args = || roots.iter().cloned().map(MixedArgument::Place).collect();
+    let sites = || MixedCall {
+        disjoint: "caller:0".parse().unwrap(),
+        charge: "caller:1".parse().unwrap(),
+        meter_owner: None,
+    };
+    assert!(
+        matches!(frame.call(&entry, args(), sites()).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!({"x":11,"y":13}))
+    );
+    frame.commit().unwrap();
+
+    for (invalidate, expected) in [
+        (vec![right], "right.field:0"),
+        (vec![left, right], "left.field:0"),
+    ] {
+        let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+        let mut world = frame.world();
+        for entity in invalidate {
+            world.detach(entity, "reef").unwrap();
+            world
+                .attach(entity, "reef", &json!({"cell":{"x":0,"y":0}}))
+                .unwrap();
+        }
+        let failure = frame.call(&entry, args(), sites()).unwrap().err().unwrap();
+        assert_eq!(
+            (failure.kind, failure.frame, failure.segment, failure.site),
+            (Fault::InvalidLocation, 1, 0, expected.parse().unwrap())
+        );
+        frame.rollback();
+    }
+}
 
 #[test]
 fn generated_region_uses_reused_slot_and_shared_undo() {
@@ -41,6 +190,8 @@ access:1 - Return "value"
             "-Xlinker",
             "/EXPORT:n6_region_store",
             "-Xlinker",
+            "/EXPORT:n6_region_read4",
+            "-Xlinker",
             "/EXPORT:n6_region_load",
         ]);
     }
@@ -58,8 +209,12 @@ access:1 - Return "value"
         unsafe { std::mem::transmute(library.symbol("n6_region_store").unwrap()) };
     let load: faux_runtime::RegionEntry =
         unsafe { std::mem::transmute(library.symbol("n6_region_load").unwrap()) };
+    let read4: faux_runtime::RegionEntry =
+        unsafe { std::mem::transmute(library.symbol("n6_region_read4").unwrap()) };
     let entity = Rc::new(std::cell::Cell::new(0));
+    let peer = Rc::new(std::cell::Cell::new(0));
     let target = entity.clone();
+    let other = peer.clone();
     let spans = Rc::new(OnceCell::new());
     let linked = spans.clone();
     let plan = SessionPlan {
@@ -86,6 +241,7 @@ access:1 - Return "value"
                 ))
                 .unwrap();
             let target = target.clone();
+            let other = other.clone();
             let linked = linked.clone();
             Some(Rc::new(move |ctx, _| {
                 let fields: &LinkedFields = linked.get().unwrap();
@@ -94,6 +250,28 @@ access:1 - Return "value"
                 let page = u64::from(world.entity_slot(entity).unwrap().slot) / 64;
                 assert_ne!(page, entity / 64);
                 let place = world.component(entity, "pair").unwrap();
+                let peer_slot = world.entity_slot(other.get()).unwrap().slot;
+                assert_ne!(u64::from(peer_slot) / 64, page);
+                let peer = world.component(other.get(), "pair").unwrap();
+                let meter = |ctx: &mut faux_vm::MixedNativeContext<'_, '_>| {
+                    let (budget, fuel) = ctx.meter();
+                    (*budget, *fuel)
+                };
+                let before = meter(ctx);
+                assert_eq!(
+                    unsafe { fields.read4(ctx, [&place, &peer], read4) },
+                    Ok(Ok([7, 11, 13, 17]))
+                );
+                let mut world = ctx.world();
+                world.detach(other.get(), "pair").unwrap();
+                world
+                    .attach(other.get(), "pair", &json!({"left":19,"right":23}))
+                    .unwrap();
+                assert_eq!(
+                    unsafe { fields.read4(ctx, [&place, &peer], read4) },
+                    Ok(Err(2))
+                );
+                assert_eq!(meter(ctx), before);
                 assert_eq!(fields.access(ctx, &place, 0, store, &mut 99), Ok(0));
                 assert_eq!(fields.access(ctx, &place, 1, store, &mut 101), Ok(0));
                 let mut value = 0;
@@ -105,6 +283,11 @@ access:1 - Return "value"
                     .attach(entity, "pair", &json!({"left":43,"right":47}))
                     .unwrap();
                 let current = world.component(entity, "pair").unwrap();
+                assert_eq!(
+                    unsafe { fields.read4(ctx, [&place, &peer], read4) },
+                    Ok(Err(0))
+                );
+                assert_eq!(meter(ctx), before);
                 assert_eq!(fields.access(ctx, &current, 0, load, &mut value), Ok(0));
                 assert_eq!(value, 43);
                 assert_eq!(fields.access(ctx, &place, 0, load, &mut value), Ok(1));
@@ -131,6 +314,13 @@ access:1 - Return "value"
         .attach(entity.get(), "pair", &json!({"left":7,"right":11}))
         .unwrap();
     let initial = frame.world().component(entity.get(), "pair").unwrap();
+    for _ in 0..64 {
+        peer.set(frame.world().spawn().unwrap());
+    }
+    frame
+        .world()
+        .attach(peer.get(), "pair", &json!({"left":13,"right":17}))
+        .unwrap();
     frame.commit().unwrap();
     let mut frame = session.begin(1, vec![], &mut meter).unwrap();
     let failure = frame.enter(&main, vec![], None).unwrap().err().unwrap();
@@ -154,7 +344,7 @@ access:1 - Return "value"
     frame.commit().unwrap();
 }
 
-const SOURCE: &str = r#"{"session":"native.mixed.vm","entry":"main","layouts":{"i32":"I32","bool":"Bool","counter":{"Record":{"n":"i32"}},"cell":{"Record":{"counter":"counter"}},"counters":{"Map":"counter"}},"resources":{"count":["counter",{"n":7}],"counts":["counters",{}]},"components":{"cell":"cell"},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+const SOURCE: &str = r#"{"session":"native.mixed.vm","entry":"main","layouts":{"i32":"I32","bool":"Bool","counter":{"Record":{"n":"i32"}},"cell":{"Record":{"counter":"counter"}},"entry":{"RegistryId":["alpha","reed"]},"counters":{"RegistryMap":["entry","counter"]}},"resources":{"count":["counter",{"n":7}],"counts":["counters",{}],"selected":["entry","reed"]},"components":{"cell":"cell"},"installed":[],"before_resume":null,"budget":8,"fuel":8}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"counter":{"Inout":"counter"},"p":{"Inout":"i32"},"out":{"Value":"i32"}},"owner":null,"lower":null}
 main:0 - Resource ["counter","count"]
 main:1 ! Field ["p","counter","n"]
@@ -189,7 +379,7 @@ cell.field:0 ! Field ["field","counter","n"]
 cell.write:0 ! Write ["field","value"]
 cell.charge:0 ! Charge {"node":"cell.charge","ordinal":0}
 cell.return:0 - Return "value"
-region update_record {"signature":{"params":[],"result":"counter"},"slots":{"location":{"Inout":"counter"},"map":{"Inout":"counters"},"element":{"Inout":"counter"},"local":{"Inout":"counter"},"value":{"Value":"counter"},"n":{"Value":"i32"}},"owner":null,"lower":null}
+region update_record {"signature":{"params":[],"result":"counter"},"slots":{"location":{"Inout":"counter"},"map":{"Inout":"counters"},"element":{"Inout":"counter"},"local":{"Inout":"counter"},"value":{"Value":"counter"},"n":{"Value":"i32"},"selected":{"Inout":"entry"},"entry":{"Value":"entry"}},"owner":null,"lower":null}
 record.root:0 - Resource ["location","count"]
 record.map:0 - Resource ["map","counts"]
 record.one:0 - Int ["n",19]
@@ -197,8 +387,11 @@ record.pack:0 - PackRecord ["value",{"n":"n"}]
 record.local:0 - Local ["local","value"]
 record.call:0 ! Call ["value","replace_record",{"target":"local","value":"value"}]
 record.store:0 ! Write ["location","value"]
-record.put:0 ! Put ["map","n","value"]
-record.key:0 ! Key ["element","map","n"]
+record.selected:0 - Resource ["selected","selected"]
+record.id:0 ! Read ["entry","selected"]
+record.lookup:0 - RegistryLookup ["value","entry",{"alpha":{"n":31},"reed":{"n":23}}]
+record.put:0 ! Put ["map","entry","value"]
+record.key:0 ! Key ["element","map","entry"]
 record.load:0 ! Read ["value","element"]
 record.charge:0 ! Charge {"node":"record.charge","ordinal":0}
 record.return:0 - Return "value"
@@ -241,6 +434,8 @@ fn frozen_llvm_entry_calls_back_into_vm_and_rolls_back() {
             "/EXPORT:n6_region_load",
             "-Xlinker",
             "/EXPORT:n6_region_store",
+            "-Xlinker",
+            "/EXPORT:n6_region_read4",
         ]);
     }
     assert!(
@@ -479,17 +674,21 @@ fn frozen_llvm_entry_calls_back_into_vm_and_rolls_back() {
     );
     assert!(matches!(
         frame.enter(&update_record, vec![], None).unwrap().unwrap(),
-        MixedOutcome::Returned(value) if value == json!({"n":19})
+        MixedOutcome::Returned(value) if value == json!({"n":23})
     ));
     assert_eq!(frame.world().load_place_word(&place), Ok(19));
+    let reed = frame.runtime_ids().entries.resolve("reed").unwrap();
     let element = frame
         .world()
-        .project(&counts, faux_runtime::Step::Key(faux_runtime::Key::Int(19)))
+        .project(
+            &counts,
+            faux_runtime::Step::Key(faux_runtime::Key::registry(reed)),
+        )
         .unwrap();
     let count = frame
         .world()
         .project(&element, faux_runtime::Step::Field(field))
         .unwrap();
-    assert_eq!(frame.world().load_place_word(&count), Ok(19));
+    assert_eq!(frame.world().load_place_word(&count), Ok(23));
     frame.commit().unwrap();
 }

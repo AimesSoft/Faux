@@ -260,6 +260,7 @@ struct LinkedProgram {
     frames: u64,
     budget: u64,
     fuel: u64,
+    runtime_ids: [Vec<String>; 5],
 }
 
 /// # Safety
@@ -272,13 +273,19 @@ pub unsafe fn play_linked(
     let spec: LinkedProgram =
         serde_json::from_str(spec).map_err(|error| format!("静态描述格式错误：{error}"))?;
     let program = spec.program.parse()?;
+    let ids = runtime_ids(&program);
+    if numbered_ids(&ids) != spec.runtime_ids {
+        return Err("静态镜像编号与会话不符".into());
+    }
     let image = Image {
         ll: String::new(),
         symbols: spec.symbols,
         sites: spec.sites,
+        direct_ids: Some(ids.clone()),
+        region_fields: false,
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
-    let mut session = unsafe { Session::linked(&program, &image, dispatch)? };
+    let mut session = unsafe { Session::linked_with_ids(&program, &image, dispatch, &ids)? };
     let report = |failure: ExecutionFault| {
         format!(
             "执行故障：{:?} {}.{} {}",
@@ -360,6 +367,7 @@ struct TableDispatch<'a> {
     image: &'a Image,
     entries: DynamicEntries<'a>,
     checked: BTreeMap<String, usize>,
+    pairs: Option<super::region::PairFields>,
 }
 
 pub struct LinkedEntries(Dispatch);
@@ -1739,6 +1747,29 @@ unsafe extern "C" fn n6_world_rebased(
 ) -> u32 {
     let context = unsafe { &mut *context.cast::<Context<'_>>() };
     let region = context.native_region_map[region as usize].expect("原生区域未发布");
+    if pc as i64 == TABLE_READ_PAIR as i64 {
+        use super::region::read_pair_ordered;
+        let [start, meter] = unsafe { extra.cast::<[usize; 2]>().read() };
+        let [budget, fuel] = unsafe { &mut *(meter as *mut [u64; 2]) };
+        let field = context.operands[region][start].id;
+        let roots = [&context.places[left as usize], &context.places[right as usize]];
+        let slots = roots.map(|place| match place.root {
+            rt::Root::Component(born, ..) => context.world.fast().entity_slot(born),
+            _ => Err(rt::Fault::InvalidLocation),
+        });
+        let mut slots = slots.into_iter();
+        let value = context.table.as_ref().unwrap().pairs.as_ref().unwrap().read(roots, field,
+            |_| slots.next().unwrap(),
+            |fields, entry, data| context.world.fast_mut().with_region(fields, budget, fuel, entry, data),
+        ).unwrap_or_else(|| {
+            let world = context.world.fast();
+            read_pair_ordered(roots, field, |root, step| world.project(root, step), |place| world.read(place))
+        });
+        return match value {
+            Ok(values) => { unsafe { out.cast::<[u64; 2]>().write(values.map(|value| context.value(value))) }; 0 }
+            Err(status) => status,
+        };
+    }
     if pc as i64 == TABLE_CALL as i64 {
         let dispatch = context.table.as_ref().unwrap().clone();
         let source = context.regions[region];
@@ -1928,6 +1959,11 @@ impl<'a> Session<'a> {
             }
         }
         session.context.value_vm = Some(value_vm.link()?);
+        let pairs = if image.region_fields {
+            Some(super::region::PairFields::link(program, &session.context.codec.ids,
+                unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_read4")?) },
+                |component, path| session.context.world.fast().link_field_span(component, path)))
+        } else { None };
         session.context.table = Some(std::sync::Arc::new(TableDispatch {
             image,
             entries: DynamicEntries {
@@ -1936,6 +1972,7 @@ impl<'a> Session<'a> {
                 _library: library,
             },
             checked: session.checked.clone(),
+            pairs,
         }));
         Ok(session)
     }
@@ -1959,6 +1996,7 @@ impl<'a> Session<'a> {
                 bridge,
                 _library: library,
             },
+            &runtime_ids(program),
         )
     }
 }
@@ -1971,16 +2009,28 @@ impl<'a> Session<'a, LinkedEntries> {
         image: &'a Image,
         dispatch: Dispatch,
     ) -> Result<Self, String> {
-        Self::with_entries(program, image, LinkedEntries(dispatch))
+        let ids = image.direct_ids().ok_or("静态镜像缺会话编号")?;
+        unsafe { Self::linked_with_ids(program, image, dispatch, ids) }
+    }
+
+    /// # Safety
+    /// `dispatch` 必须来自同一镜像。
+    pub unsafe fn linked_with_ids(
+        program: &'a Program, image: &'a Image, dispatch: Dispatch, ids: &rt::RuntimeIds,
+    ) -> Result<Self, String> {
+        if !image.direct_ids().is_some_and(|image_ids| image_ids.shares_tables_with(ids)) {
+            return Err("直接镜像没有借用桥的会话编号".into());
+        }
+        Self::with_entries(program, image, LinkedEntries(dispatch), ids)
     }
 }
 
 impl<'a, E: Entries> Session<'a, E> {
-    fn with_entries(program: &'a Program, image: &'a Image, entries: E) -> Result<Self, String> {
+    fn with_entries(program: &'a Program, image: &'a Image, entries: E, ids: &rt::RuntimeIds) -> Result<Self, String> {
         let config = &program.config;
         let codec = Codec {
             layouts: &config.layouts,
-            ids: runtime_ids(program),
+            ids: ids.clone(),
         };
         let local_ids: rt::DenseIds = config.layouts.keys().cloned().collect();
         let world = World::new();

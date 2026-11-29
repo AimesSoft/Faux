@@ -39,8 +39,15 @@ impl IdentityLedger for Ledgers<'_> {
             Ledger(host).resolve_package(&mut artifact, base, &mut relocation)?;
         }
         relocation.artifact(&mut artifact)?;
+        for import in &artifact.imports {
+            if let Some(decl) = find_decl(self.0, &import.target)
+                && let Some(api) = anchored_api(self.0, decl, import.anchor.as_deref())
+                && let Some(message) = own_issues(import, &api).into_iter().next() {
+                return Err(format!("{}：{message}", import_label(import)));
+            }
+        }
         for host in hosts {
-            Ledger(host).complete_package(&mut artifact)?;
+            Ledger(host).complete_package(self.0, &mut artifact)?;
         }
         artifact.base = base.into();
         Ok(artifact)
@@ -57,6 +64,20 @@ impl IdentityLedger for Ledger<'_> {
 }
 
 impl Ledger<'_> {
+    fn relocate_captures(&self, owner: &Id, target: &Id, slots: &mut [Slot], steps: &[&lineage::Revision]) -> Check<std::collections::BTreeMap<String, String>> {
+        let mut names = std::collections::BTreeMap::new();
+        for slot in slots {
+            let prior = lineage::BindingId { owner: owner.clone(), slot: slot.key.clone() };
+            if owner.derivation().is_none() && !slot.key.contains(['@', '$']) { continue; }
+            let later = lineage::follow(prior, steps, |step| &step.bindings)
+                .map_err(|error| format!("捕获 `{}`：{error}", slot.key))?;
+            if later.owner != *target { return Err(format!("捕获 `{}` 已不在目标声明中", slot.key)); }
+            names.insert(slot.key.clone(), later.slot.clone());
+            slot.key = later.slot;
+        }
+        Ok(names)
+    }
+
     fn resolve_import(&self, import: &mut Import, steps: &[&lineage::Revision], relocation: &mut crate::relocate::Relocation) -> Check<()> {
         let target = lineage::follow(import.target.clone(), steps, |step| &step.declarations)
             .map_err(|error| format!("{}：{error}", key(&import.target)))?;
@@ -73,6 +94,8 @@ impl Ledger<'_> {
             let dest = lineage::follow(from, steps, |step| &step.anchors)
                 .map_err(|error| format!("{} @ {anchor}：{error}", key(&import.target)))?;
             if dest.decl != target { return Err("锚点与其声明迁移不一致".into()); }
+            self.relocate_captures(&import.target, &target, &mut import.api.captures, steps)
+                .map_err(|error| format!("{} @ {anchor}：{error}", key(&import.target)))?;
             *anchor = dest.key;
         }
         relocation.declarations.insert(import.target.clone(), target);
@@ -91,19 +114,34 @@ impl Ledger<'_> {
         }
         for patch in &mut artifact.patches {
             if patch.target.decl.pkg != self.0.artifact.pkg { continue; }
-            patch.target = relocate(patch.target.clone())?;
+            let target = relocate(patch.target.clone())?;
+            let names = self.relocate_captures(&patch.target.decl, &target.decl, &mut patch.api.captures, &steps)
+                .map_err(|error| format!("{}：{error}", key(&patch.id)))?;
+            if let Some(body) = &mut patch.body {
+                for node in &mut body.nodes {
+                    if let Op::Local { slot } | Op::LocalPos { slot } = &mut node.op
+                        && let Some(later) = slot.strip_prefix("host.").and_then(|prior| names.get(prior)) {
+                        *slot = format!("host.{later}");
+                    }
+                }
+            }
+            patch.target = target;
         }
         Ok(())
     }
 
-    fn complete_package(&self, artifact: &mut Artifact) -> Check<()> {
+    fn complete_package(&self, hosts: &[Publication], artifact: &mut Artifact) -> Check<()> {
         for patch in &mut artifact.patches {
             if patch.target.decl.pkg != self.0.artifact.pkg { continue; }
-            if patch.target.key == "$entry" {
-                let target = self.decl(&patch.target.decl)?;
-                compatible_api(&patch.api, &target.api).map_err(|message| format!("{}：{message}", key(&patch.id)))?;
-                patch.api.params.clone_from(&target.api.params);
-            }
+            let target = self.decl(&patch.target.decl)?;
+            let anchor = &patch.target.key;
+            let api = anchored_api(hosts, target, Some(anchor)).ok_or_else(|| format!("{}：锚点 `{anchor}` 不存在", key(&patch.id)))?;
+            let mut expected = patch.api.clone();
+            let captures = std::mem::take(&mut expected.captures);
+            let issues = capture_issues(hosts, target, anchor, &captures);
+            if !issues.is_empty() { return Err(format!("{}：{}", key(&patch.id), issues.join("；"))); }
+            compatible_api(&expected, &api).map_err(|message| format!("{}：{message}", key(&patch.id)))?;
+            patch.api.params = api.params;
         }
         for nodes in artifact.decls.iter_mut().map(|decl| &mut decl.default_nodes)
             .chain(artifact.patches.iter_mut().filter_map(|patch| patch.body.as_mut().map(|body| &mut body.nodes))) {
@@ -193,6 +231,75 @@ fn api_issues(old: &Interface, new: &Interface) -> Vec<String> {
         }
     }
     issues
+}
+
+fn capture_issues(hosts: &[Publication], decl: &Decl, anchor: &str, required: &[Slot]) -> Vec<String> {
+    if required.is_empty() { return vec![]; }
+    let visible = lineage::visible_slots(decl, anchor, |id| find_decl(hosts, id));
+    required.iter().filter_map(|slot| match visible.iter().find(|current| current.key == slot.key) {
+        None => Some(format!("捕获 `{}` 在此锚点不可见", slot.key)),
+        Some(current) if current.ty != slot.ty => Some(format!("捕获 `{}` 的类型改变", slot.key)),
+        Some(current) if slot.mode == Mode::Inout && !matches!(current.mode, Mode::Inout | Mode::Own) => {
+            Some(format!("捕获 `{}` 不再可写", slot.key))
+        }
+        _ => None,
+    }).collect()
+}
+
+fn added_params<'a>(old: &Interface, new: &'a Interface) -> impl Iterator<Item = &'a Slot> {
+    new.params.iter().filter(|slot| !old.params.iter().any(|prior| prior.key == slot.key))
+}
+
+fn own_issues(import: &Import, api: &Interface) -> Vec<String> {
+    let limits = import.uses.iter().filter_map(|usage| match usage {
+        Usage::Wrap { downstream_counts } => match downstream_counts.max {
+            Some(0 | 1) => None,
+            Some(max) => Some(format!("下游进入次数上界为 {max}")),
+            None => Some("下游进入次数没有可用的有限上界".into()),
+        },
+        _ => None,
+    }).collect::<Vec<_>>();
+    added_params(&import.api, api).filter(|slot| slot.mode == Mode::Own).flat_map(|slot| {
+        limits.iter().map(move |limit| format!("新增 own 参数 `{}` 要求下游至多进入一次；{limit}", slot.key))
+    }).collect()
+}
+
+fn import_label(import: &Import) -> String {
+    let label = key(&import.target);
+    match &import.anchor {
+        Some(anchor) => format!("{label} @ {anchor}"),
+        None => label,
+    }
+}
+
+fn find_decl<'a>(hosts: &'a [Publication], id: &Id) -> Option<&'a Decl> {
+    hosts.iter().flat_map(|host| &host.artifact.decls).find(|decl| decl.id == *id)
+}
+
+fn anchored_api(hosts: &[Publication], decl: &Decl, anchor: Option<&str>) -> Option<Interface> {
+    let Some(anchor) = anchor.filter(|anchor| *anchor != "$entry") else {
+        return Some(decl.api.clone());
+    };
+    let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes));
+    let node = nodes.clone().find(|node| node.key == anchor)?;
+    let result = if matches!(node.op, Op::Bind { .. } | Op::Alias { .. }) {
+        Ty::Prim { name: "unit".into() }
+    } else { node.ty.clone() };
+    let mut params = vec![];
+    if let Op::Apply { plan } = &node.op
+        && let Some(arguments) = nodes.clone().find(|child| child.key == node.edges[0].child)
+        && let Ty::Args { slots } = &arguments.ty {
+        let target = match &plan.target {
+            PlanTarget::Decl(id) => find_decl(hosts, id),
+            PlanTarget::Method { .. } => None,
+        };
+        for slot in slots {
+            let default_root = target.and_then(|target| target.api.params.iter().find(|param| param.key == slot.key))
+                .and_then(|param| param.default_root.clone());
+            params.push(Slot { key: slot.key.clone(), ty: slot.ty.clone(), mode: slot.mode.clone(), default_root });
+        }
+    }
+    Some(Interface { params, result, captures: vec![] })
 }
 
 #[derive(Serialize)]
@@ -285,8 +392,8 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
         }
     } else { originals.extend(&module.imports); }
     for (original, import) in originals.into_iter().zip(&migrated.imports) {
-        let label = key(&import.target);
-        let Some(decl) = new.iter().flat_map(|host| &host.artifact.decls).find(|decl| decl.id == import.target) else {
+        let label = import_label(import);
+        let Some(decl) = find_decl(new, &import.target) else {
             report.shape.push(issue(&label, "引入的声明不存在"));
             continue;
         };
@@ -304,35 +411,23 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
                 _ => (),
             }
         }
-        let entry = import.anchor.as_deref().is_none_or(|anchor| anchor == "$entry");
-        if entry && (import.anchor.is_some() || import.uses.contains(&Usage::Call)) {
-            for message in api_issues(&import.api, &decl.api) { error(message); }
-        }
-        if let Some(anchor) = import.anchor.as_deref().filter(|anchor| *anchor != "$entry") {
-            let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes));
-            if let Some(node) = nodes.clone().find(|node| node.key == anchor) {
-                let binding = matches!(node.op, Op::Bind { .. } | Op::Alias { .. });
-                let result = if binding { Ty::Prim { name: "unit".into() } } else { node.ty.clone() };
-                let mut params = vec![];
-                if let Op::Apply { plan } = &node.op
-                    && let Some(arguments) = nodes.clone().find(|child| child.key == node.edges[0].child)
-                    && let Ty::Args { slots } = &arguments.ty {
-                    let target = match &plan.target {
-                        PlanTarget::Decl(id) => new.iter().flat_map(|host| &host.artifact.decls).find(|decl| decl.id == *id),
-                        PlanTarget::Method { .. } => None,
-                    };
-                    for slot in slots {
-                        let default_root = target.and_then(|target| target.api.params.iter().find(|param| param.key == slot.key))
-                            .and_then(|param| param.default_root.clone());
-                        params.push(Slot { key: slot.key.clone(), ty: slot.ty.clone(), mode: slot.mode.clone(), default_root });
+        if import.anchor.is_some() || import.uses.contains(&Usage::Call) {
+            if let Some(api) = anchored_api(new, decl, import.anchor.as_deref()) {
+                let mut expected = import.api.clone();
+                if let Some(anchor) = &import.anchor {
+                    for message in capture_issues(new, decl, anchor, &std::mem::take(&mut expected.captures)) { error(message); }
+                }
+                for message in api_issues(&expected, &api).into_iter().chain(own_issues(import, &api)) { error(message); }
+                if let Some(old_anchor) = &original.anchor
+                    && import.uses.iter().any(|usage| matches!(usage, Usage::Wrap { .. }))
+                    && added_params(&import.api, &api).next().is_some() {
+                    for patch in module.patches.iter().filter(|patch| patch.target.decl == original.target
+                        && patch.target.key == *old_anchor && patch.advice == Advice::Around) {
+                        report.behavior.push(issue(&key(&patch.id), format!("包围的目标 {label} 新增了参数")));
                     }
                 }
-                let expected = Interface { params: import.api.params.clone(), result: import.api.result.clone(), captures: vec![] };
-                for message in api_issues(&expected, &Interface { params, result, captures: vec![] }) {
-                    error(format!("锚点 `{anchor}`：{message}"));
-                }
             } else {
-                error(format!("锚点 `{anchor}` 不存在"));
+                error("锚点不存在".into());
             }
         }
         if let Some(before) = old.iter().flat_map(|host| &host.artifact.decls).find(|before| before.id == original.target) {
@@ -354,12 +449,6 @@ pub fn report_modules(old: &[Publication], new: &[Publication], module: Artifact
             } else if import.uses.contains(&Usage::Construct) {
                 for member in &added {
                     if member.initial.is_none() { error(format!("新增字段 `{}` 缺默认值", member.name)); }
-                }
-            }
-            if entry && import.uses.iter().any(|usage| matches!(usage, Usage::Wrap { .. }))
-                && decl.api.params.iter().any(|slot| !before.api.params.iter().any(|old| old.key == slot.key)) {
-                for patch in migrated.patches.iter().filter(|patch| patch.target.decl == decl.id && patch.target.key == "$entry" && patch.advice == Advice::Around) {
-                    report.behavior.push(issue(&key(&patch.id), format!("包围的声明 {label} 新增了参数")));
                 }
             }
         }

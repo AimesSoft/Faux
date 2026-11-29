@@ -7,6 +7,74 @@ use std::{cell::RefCell, rc::Rc};
 fn site(name: &str) -> Site { name.parse().unwrap() }
 
 #[test]
+fn due_task_is_retried_after_a_later_system_fault() {
+    use faux_exec::{ir::Program, model::{Place as RefPlace, Root as RefRoot}, reference::Session};
+    let program: Program = r#"
+{"session":"retry","entry":"schedule","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region schedule {"signature":{"params":[],"result":"i32"},"slots":{"value":{"Value":"i32"},"delay":{"Value":"i32"}},"owner":null,"lower":null}
+schedule:0 - Int ["value",7]
+schedule:1 - Int ["delay",1]
+schedule:2 ! Schedule ["worker",{"value":"value"},"delay"]
+schedule:3 - Return "value"
+region worker {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{"total":{"Inout":"i32"},"sum":{"Value":"i32"}},"owner":null,"lower":null}
+worker:0 - Resource ["total","total"]
+worker:1 ! Read ["sum","total"]
+worker:2 ! Add ["sum","sum","value"]
+worker:3 ! Write ["total","sum"]
+worker:4 - Return "sum"
+region later {"signature":{"params":[],"result":"i32"},"slots":{"ret":{"Value":"i32"}},"owner":null,"lower":null}
+later:0 ! Charge {"node":"later","ordinal":0}
+later:1 - Int ["ret",0]
+later:2 - Return "ret"
+"#.parse().unwrap();
+    let code = faux_vm::compile(&program).unwrap();
+    let mut session = code.mixed_session();
+    let mut reference = Session::new(&program).unwrap();
+    let schedule = session.link("schedule").unwrap();
+    let later = session.link("later").unwrap();
+    let meter = |budget| FrameMeter { budget, fuel: 8 };
+    assert_eq!(reference.step(&["schedule".into()], vec![], meter(8)).unwrap().unwrap(), 1);
+    let mut initial = meter(8);
+    let mut frame = session.begin(0, vec![], &mut initial).unwrap();
+    assert!(matches!(frame.enter(&schedule, vec![], None).unwrap().unwrap(), MixedOutcome::Returned(_)));
+    let mut queue = frame.take_launches();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].due, Some(1));
+    frame.publish_segment();
+    frame.commit().unwrap();
+
+    for budget in [0, 1] {
+        let expected = reference.step(&["later".into()], vec![], meter(budget)).unwrap();
+        let mut ledger = meter(budget);
+        let mut frame = session.begin(1, vec![], &mut ledger).unwrap();
+        let MixedOutcome::Returned(value) = frame.start_task(&queue[0]).unwrap().unwrap() else { panic!("任务意外挂起") };
+        assert_eq!(value, json!(7));
+        frame.publish_segment();
+        match (frame.enter(&later, vec![], None).unwrap(), expected) {
+            (Err(actual), Err(expected)) => {
+                assert_eq!((actual.kind, actual.frame, actual.segment, actual.site),
+                    (expected.kind, expected.frame, expected.segment, expected.site));
+                assert!(frame.commit().is_err());
+                assert_eq!(reference.frame, 1);
+                assert_eq!(reference.world.read(&RefPlace { root: RefRoot::Resource("total".into()), path: vec![] }).unwrap(), json!(0));
+                assert_eq!(queue.len(), 1);
+            }
+            (Ok(MixedOutcome::Returned(_)), Ok(2)) => {
+                let total = Place { root: Root::Resource(frame.symbol("total")), path: vec![] };
+                let expected = reference.world.read(&RefPlace { root: RefRoot::Resource("total".into()), path: vec![] }).unwrap();
+                assert_eq!(expected, json!(7));
+                assert_eq!(frame.world().load_place_word(&total).unwrap(), 7);
+                frame.publish_segment();
+                frame.commit().unwrap();
+                queue.clear();
+                assert_eq!(reference.task_count(), queue.len());
+            }
+            _ => panic!("与裁判的帧结果不一致"),
+        }
+    }
+}
+
+#[test]
 fn native_region_shares_slots_ledgers_and_rollback() {
     use faux_runtime::{RegionContext, Step};
     use std::ffi::c_void;

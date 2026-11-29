@@ -85,7 +85,8 @@ fn analyze(nodes: &BTreeMap<&str, &Node>, key: &str) -> Flow {
         }),
         Op::Loop => {
             let mut iteration = child(0);
-            let repeat = [Path::Normal, Path::Continued(0)].into_iter().filter_map(|path| iteration.0.remove(&path))
+            let repeat = [iteration.0.remove(&Path::Normal), iteration.0.remove(&Path::Continued(0))]
+                .into_iter().flatten()
                 .any(|counts| counts.max != Some(0));
             let mut result = Flow::default();
             for (path, mut counts) in iteration.0 {

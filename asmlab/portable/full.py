@@ -416,6 +416,15 @@ LIBRARY = {
         frame[ins->dst]=base+1+index;''',
     'LibraryCopyArray': '''const u64 length=frame[ins->left];
         for(u64 index=0;index<=length;++index) frame[ins->dst+index]=frame[ins->left+index];''',
+    'LibraryReadOptionalEntity': '''const u64 base=ins->flags ? ins->left : frame[ins->left];
+        const u64 tag=frame[base], payload=frame[base+1];
+        frame[ins->dst]=tag; frame[ins->dst+1]=payload;''',
+    'LibraryEqualOptionalEntity': '''const u64 tag=frame[ins->left];
+        frame[ins->dst]=((tag==frame[ins->right]) && (!tag || frame[ins->left+1]==frame[ins->right+1])) ^ ins->imm;''',
+    'LibraryIsOptionalEntityCase': 'frame[ins->dst]=frame[ins->left]==ins->imm;',
+    'LibraryOptionalEntityCase': '''const u64 base=ins->flags ? ins->left : frame[ins->left];
+        if(frame[base]!=ins->imm) EXIT(INVALID,ins->site);
+        frame[ins->dst]=base+1;''',
 }
 
 LIBRARY_WORD_LEAF = ('Int', 'Mul_i32_Check', 'Int', 'Add', 'Int', 'LibraryRemPositive', 'Return')

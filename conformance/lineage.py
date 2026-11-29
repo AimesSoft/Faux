@@ -205,6 +205,7 @@ fn g(x: i32) -> i32 { x }
             ('if x > 0 { next(x) } else { next(x + 1) }', {'min': 1, 'max': 1}),
             ('if x > 0 { next(x) + next(x + 1) } else { 0 }', {'min': 0, 'max': 2}),
             ('var count = 0; loop { if count >= x { break }; next(x); count += 1 }; next(x)', {'min': 1, 'max': None}),
+            ('var count = 0; loop { if count >= x { break }; next(x); count += 1; if count == 1 { continue } }; next(x)', {'min': 1, 'max': None}),
             ('if false { next(x) } else { 0 }', {'min': 0, 'max': 0}),
         ]
         for index, (body, expected) in enumerate(cases):
@@ -332,19 +333,236 @@ fn f() -> i32 { #site g(true) }
         self.assertEqual(len(report['shape']), 1)
         self.assertIn('参数 `x`', report['shape'][0]['message'])
 
-    def test_added_own_parameter_fails_composition(self):
-        old = self.source('old.fx', 'module t : sim\nfn score() -> i32 { 1 }\n')
-        new = self.source('new.fx', 'module t : sim\nfn score(x: own i32 = 1) -> i32 { x }\n')
+    def test_added_own_parameter_checks_downstream_bound(self):
+        old = self.source('old.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        new = self.source('new.fx', 'module t : sim\nfn score(x: i32, y: own i32 = 1) -> i32 { x + y }\n')
+        cases = [
+            ('if x > 0 { next(x) } else { next(x + 1) }', None),
+            ('0', None),
+            ('next(x) + next(x)', '上界为 2'),
+            ('var count = 0; loop { if count >= x { break }; next(x); count += 1 }; next(x)', '没有可用的有限上界'),
+        ]
+        for index, (body, error) in enumerate(cases):
+            with self.subTest(index=index):
+                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch wrap on score { around(x) -> i32 { ' + body + ' } }\n')
+                first = self.emit(f'first-{index}', '1', [old], '--mod', addon)
+                second = self.emit(f'second-{index}', '2', [new], '--prior', first)
+                def report():
+                    return json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+                result = report()
+                path = first / 'addon.json'
+                migrated = second / 'addon.json'
+                migrated.write_bytes(path.read_bytes())
+                script = self.source('script.json', '{"frames":1}')
+                run = self.command(self.pipeline, second, script, 't', 'addon')
+                self.assertEqual(len(result['behavior']), 1)
+                if error is None:
+                    self.assertEqual(result['shape'], [])
+                    self.assertEqual(result['composition'], {'Ok': None})
+                    self.assertNotIn('未装载', run.stderr)
+                else:
+                    self.assertEqual(len(result['shape']), 1)
+                    self.assertIn('新增 own 参数 `y`', result['shape'][0]['message'])
+                    self.assertIn(error, result['shape'][0]['message'])
+                    self.assertIsNone(result['composition'])
+                    self.assertIn(error, run.stderr)
+                if index == 2:
+                    module = json.loads(path.read_text())
+                    module['imports'][0]['uses'][0]['wrap']['downstreamCounts'] = {'min': 1, 'max': 1}
+                    path.write_text(json.dumps(module))
+                    self.assertIn('重复移交', report()['composition']['Err'])
+                if index == 3:
+                    module = json.loads(path.read_text())
+                    module['imports'][0]['uses'][0]['wrap']['downstreamCounts'] = [1]
+                    path.write_text(json.dumps(module))
+                    self.assertIn(error, report()['shape'][0]['message'])
+
+    def test_added_own_parameter_at_call_anchor(self):
+        old = self.source('old.fx', 'module t : sim\nfn g(x: i32) -> i32 { x }\nfn f() -> i32 { #site g(1) }\n')
+        new = self.source('new.fx', 'module t : sim\nfn g(x: i32, y: own i32 = 1) -> i32 { x + y }\nfn f() -> i32 { #site g(1) }\n')
+        for index, body in enumerate(('next(x)', 'next(x) + next(x)')):
+            with self.subTest(body=body):
+                addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch wrap on f at #site { around(x) -> i32 { ' + body + ' } }\n')
+                first = self.emit(f'first-{index}', '1', [old], '--mod', addon)
+                second = self.emit(f'second-{index}', '2', [new], '--prior', first)
+                report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+                self.assertEqual(len(report['behavior']), 1)
+                self.assertIn('site', report['behavior'][0]['message'])
+                if index == 0:
+                    self.assertEqual(report['shape'], [])
+                    self.assertEqual(report['composition'], {'Ok': None})
+                else:
+                    self.assertEqual(len(report['shape']), 1)
+                    self.assertIn('site', report['shape'][0]['target'])
+                    self.assertIn('新增 own 参数 `y`', report['shape'][0]['message'])
+
+    def test_captured_local_relocated_and_checked(self):
+        header = 'module t : sim\nphase p\nresource out { n: i32 }\n'
+        driver = '\nsystem run in p { world.out.n = score() }\n'
+        old = self.source('old.fx', header + 'fn score() -> i32 { var rate = 4; #site (1 + 2) }' + driver)
         addon = self.source('addon.fx', '''module addon : sim
 use t.*
-patch wrap on score { around() -> i32 { next() + next() } }
+patch edit on score at expr #site {
+    before { host.rate += 1 }
+    map(value) { value + host.rate }
+}
 ''')
         first = self.emit('first', '1', [old], '--mod', addon)
+        script = self.source('script.json', '{"frames":1}')
+        prior = json.loads((first / 'addon.json').read_text())['patches'][0]['api']['captures'][0]['key']
+        cases = (
+            ('let extra = 0; var rate = 4; #site (1 + 2)', None),
+            ('let rate = 4; #site (1 + 2)', '不再可写'),
+            ('if true { var rate = 4 }; #site (1 + 2)', '不可见'),
+            ('#site (1 + 2)', '删除'),
+        )
+        for index, (body, error) in enumerate(cases):
+            with self.subTest(index=index):
+                new = self.source('new.fx', header + 'fn score() -> i32 { ' + body + ' }' + driver)
+                second = self.emit(f'new-{index}', '2', [new], '--prior', first)
+                report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+                (second / 'addon.json').write_bytes((first / 'addon.json').read_bytes())
+                run = self.command(self.pipeline, second, script, 't', 'addon')
+                if error is None:
+                    self.assertEqual(report['shape'], [])
+                    self.assertEqual(report['composition'], {'Ok': None})
+                    ledger = json.loads((second / 't.json').read_text())['revisions'][-1]['bindings']
+                    move = next(item for item in ledger if item['from']['slot'] == prior)
+                    self.assertNotEqual(move['to'][0]['slot'], prior)
+                    self.assertNotIn('未装载', run.stderr)
+                    self.assertEqual(json.loads(run.stdout.splitlines()[-1])['resources']['out']['n'], 8)
+                else:
+                    self.assertTrue(any(error in item['message'] for item in report['shape']), report)
+                    self.assertIsNone(report['composition'])
+                    self.assertIn(error, run.stderr)
+
+    def test_synchronous_import_through_local_call(self):
+        old = self.source('old.fx', 'module t : sim\nfn work() { }\n')
+        new = self.source('new.fx', 'module t : sim\nfn work() { yield }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn helper() { work() }\nfn synchronous() nosuspend { helper() }\n')
+        first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
+        module = json.loads((first / 'addon.json').read_text())
+        calls = [entry for entry in module['imports'] if entry['target']['name'] == 'work']
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[0]['allowed']['suspend'])
         report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
-        self.assertEqual(report['shape'], [])
-        self.assertIn('重复移交', report['composition']['Err'])
-        self.assertEqual(len(report['behavior']), 1)
+        self.assertEqual(len(report['shape']), 1)
+        self.assertIn('效果超出引入上限', report['shape'][0]['message'])
+        self.assertIsNone(report['composition'])
+
+    def test_capture_use_is_read_or_write(self):
+        header = '''module t : sim
+phase p
+resource out { n: i32 }
+struct Rate { n: i32 }
+fn bump(x: inout i32) { x += 1 }
+'''
+        driver = '\nsystem run in p { world.out.n = score() }\n'
+        old = self.source('old.fx', header + 'fn score() -> i32 { var rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
+        new = self.source('new.fx', header + 'fn score() -> i32 { let rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
+        read = self.source('read.fx', 'module read : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate.n } }\n')
+        write = self.source('write.fx', 'module write : sim\nuse t.*\npatch edit on score at expr #site { before { alias n = host.rate.n; bump(&n) } }\n')
+        first = self.emit('first', '1', [old], '--mod', read, '--mod', write)
+        second = self.emit('second', '2', [new], '--prior', first)
+        script = self.source('script.json', '{"frames":1}')
+        for module, error in [('read', None), ('write', '不再可写')]:
+            with self.subTest(module=module):
+                artifact = first / f'{module}.json'
+                report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', artifact).stdout)[0]
+                (second / artifact.name).write_bytes(artifact.read_bytes())
+                run = self.command(self.pipeline, second, script, 't', module)
+                if error:
+                    self.assertTrue(any(error in issue['message'] for issue in report['shape']), report)
+                    self.assertIn(error, run.stderr)
+                else:
+                    self.assertEqual(report['shape'], [])
+                    self.assertEqual(report['composition'], {'Ok': None})
+                    self.assertNotIn('未装载', run.stderr)
+                    self.assertEqual(json.loads(run.stdout.splitlines()[-1])['resources']['out']['n'], 7)
+
+    def test_match_binding_capture(self):
+        header = '''module t : sim
+phase p
+resource out { n: i32 }
+enum Mood { Idle, Active(i32) }
+fn make() -> Mood { Mood.Active(4) }
+'''
+        driver = '\nsystem run in p { world.out.n = score() }\n'
+        old = self.source('old.fx', header + 'fn score() -> i32 { #matched (match make() { Mood.Idle => 0, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
+        new = self.source('new.fx', header + 'fn score() -> i32 { let extra = 9; #matched (match make() { Mood.Idle => extra, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
+        self.check_capture_migration(old, new, addon, 7)
+
+    def test_conditional_binding_capture(self):
+        header = '''module t : sim
+phase p
+resource out { n: i32 }
+fn rate() -> i32? { 4 }
+'''
+        driver = '\nsystem run in p { world.out.n = score() }\n'
+        before = 'fn score() -> i32 { #guarded (if let rate = rate(), rate > 0 { #site (1 + 2) } else { 0 }) }'
+        old = self.source('old.fx', header + before + driver)
+        new = self.source('new.fx', header + before.replace('#guarded', 'let extra = 9; #guarded') + driver)
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
+        self.check_capture_migration(old, new, addon, 7)
+
+    def test_function_value_keeps_effect_limit(self):
+        header = 'module t : sim\nresource out { n: i32 }\n'
+        old = self.source('old.fx', header + 'fn work() -> i32 { 1 }\n')
+        new = self.source('new.fx', header + 'fn work() -> i32 { world.out.n }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn use_value() -> i32 { let value = work; value() }\n')
+        first = self.emit('first', '1', [old], '--mod', addon)
+        second = self.emit('second', '2', [new], '--prior', first)
+        artifact = first / 'addon.json'
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', artifact).stdout)[0]
+        self.assertTrue(any('效果超出引入上限' in issue['message'] for issue in report['shape']), report)
+        self.assertIsNone(report['composition'])
+        (second / artifact.name).write_bytes(artifact.read_bytes())
+        script = self.source('script.json', '{"frames":1}')
+        run = self.command(self.pipeline, second, script, 't', 'addon')
+        self.assertIn('未装载', run.stderr)
+
+    def test_closure_capture_reordered_or_deleted(self):
+        header = 'module t : sim\nphase p\nresource out { n: i32 }\n'
+        driver = '\nsystem run in p { world.out.n = score(4, 8) }\n'
+        before = 'fn score(a: i32, b: i32) -> i32 { let cb = fn() { let unused = a + b; #site (1 + 2) }; cb() }'
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at .. > fn > body > .. > lit 1 { map(value) { value + host.a } }\n')
+        old = self.source('old.fx', header + before + driver)
+        for expression, expected in [('b + a', 7), ('b', '删除')]:
+            with self.subTest(expression=expression):
+                new = self.source('new.fx', header + before.replace('a + b', expression) + driver)
+                self.check_capture_migration(old, new, addon, expected, name=f'case-{expected}')
+
+    def check_capture_migration(self, old, new, addon, expected, name='case'):
+        first = self.emit(f'{name}-first', '1', [old], '--mod', addon)
+        second = self.emit(f'{name}-second', '2', [new], '--prior', first)
+        script = self.source('script.json', '{"frames":1}')
+        artifact = first / 'addon.json'
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', artifact).stdout)[0]
+        (second / artifact.name).write_bytes(artifact.read_bytes())
+        run = self.command(self.pipeline, second, script, 't', 'addon')
+        if isinstance(expected, str):
+            self.assertTrue(any(expected in issue['message'] for issue in report['shape']), report)
+            self.assertIn(expected, run.stderr)
+        else:
+            self.assertEqual(report['shape'], [])
+            self.assertEqual(report['composition'], {'Ok': None})
+            self.assertNotIn('未装载', run.stderr)
+            self.assertEqual(json.loads(run.stdout.splitlines()[-1])['resources']['out']['n'], expected)
+
+    def test_pure_lambda_import(self):
+        old = self.source('old.fx', 'module t : sim\nresource data { n: i32 }\nfn work() -> i32 { 1 }\n')
+        new = self.source('new.fx', 'module t : sim\nresource data { n: i32 }\nfn work() -> i32 { world.data.n }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn run() -> i32 { let callback = fn() -> i32 { work() }; callback() }\n')
+        first = self.emit('first', '1', [old], '--mod', addon)
+        second = self.emit('second', '2', [new], '--prior', first)
+        module = json.loads((first / 'addon.json').read_text())
+        call = next(entry for entry in module['imports'] if entry['target']['name'] == 'work')
+        self.assertEqual(call['allowed'], {'read': False, 'write': False, 'suspend': False})
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertEqual(len(report['shape']), 1)
+        self.assertIn('效果超出引入上限', report['shape'][0]['message'])
 
     def test_demo(self):
         standard = sorted((ROOT / 'std').glob('*.fx'))

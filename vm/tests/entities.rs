@@ -19,6 +19,40 @@ start:12 - ProbeComponent ["probe","entity","count"]
 end:0 - Return "count"
 "#;
 
+#[cfg(feature = "portable")]
+#[test]
+fn whole_query_component_and_event_share_the_simulation_world() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let source = r#"
+{"session":"whole-world","entry":"main","layouts":{"i32":"I32","bool":"Bool","Ping":{"Record":{"n":"i32"}}},"resources":{},"components":{"data":"i32"},"installed":[[BORN,"data",3]],"before_resume":null,"budget":20,"fuel":10}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"QueryCursor":[[["data","Read"]],false]},"row":{"ReadOnly":"i32"},"place":{"Inout":"i32"},"ping":{"Value":"Ping"},"value":{"Value":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+init:0 - Int ["value",0]
+init:1 - Int ["one",1]
+init:2 ! Component ["place",BORN,"data"]
+init:3 - OpenQuery ["cursor",[["data","Read"]],false]
+init:4 - AdvanceQuery ["cursor",[null,"row"],"done:0"]
+row:0 ! Read ["value","row"]
+row:1 ! Add ["value","value","one"]
+row:2 ! Write ["place","value"]
+row:3 - PackRecord ["ping",{"n":"value"}]
+row:4 - Emit ["Ping","ping"]
+done:0 - Return "value"
+"#;
+    for (born, entries) in [("1", 1), ("7", 0)] {
+        let program: Program = source.replace("BORN", born).parse().unwrap();
+        let code = faux_vm::compile(&program).unwrap();
+        let mut fast = code.simulation();
+        let mut reference = Session::new(&program).unwrap();
+        let meter = || FrameMeter { budget: 20, fuel: 10 };
+        reference.root("main", 0, false, meter()).unwrap().unwrap();
+        fast.root::<true>("main", meter()).unwrap().unwrap();
+        assert_eq!(fast.events(), reference.events);
+        assert_eq!(fast.events().len(), 1);
+        assert_eq!(fast.whole_entries(), entries);
+        assert_eq!(fast.entities()[&born.parse::<u64>().unwrap()]["data"], serde_json::json!(4));
+    }
+}
+
 #[test]
 fn frozen_installations_and_query_rows() {
     let source: Program = SOURCE.parse().unwrap();

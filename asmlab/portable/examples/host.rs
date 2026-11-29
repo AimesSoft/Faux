@@ -433,6 +433,292 @@ unexpected:0 ! Todo"#.parse().unwrap();
     }
 
     #[test]
+    fn world_call_checks_overlap_before_both_ledgers() {
+        let template = r#"{"session":"world-call","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"a":["i32",7],"b":["i32",9]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":8}
+region leaf {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":null,"lower":null}
+leaf:0 ! Read ["result","a"]
+leaf:1 ! Write ["b","result"]
+leaf:2 - Return "result"
+region layer {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"result":{"Value":"i32"}},"owner":"mod","lower":"leaf"}
+layer:0 ! Next ["result",NEXT_ARGS]
+layer:3 - Return "result"
+region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Inout":"i32"},"right":{"Inout":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Resource ["left","a"]
+main:1 - Resource ["right","RIGHT_RESOURCE"]
+main:2 ! Call ["result","layer",{"a":"left","b":"right"}]
+main:5 - Return "result""#;
+        for (right, overrides, budget, fuel, fault) in [
+            ("b", "{}", 20, 8, None),
+            ("a", "{}", 0, 0, Some((Fault::OverlappingInout, "main:2"))),
+            ("b", r#"{"b":"a"}"#, 1, 0, Some((Fault::OverlappingInout, "layer:0"))),
+            ("b", "{}", 1, 8, Some((Fault::Abandoned, "layer:1"))),
+            ("b", "{}", 20, 0, Some((Fault::FuelExhausted, "layer:1"))),
+        ] {
+            let program: Program = template.replace("RIGHT_RESOURCE", right).replace("NEXT_ARGS", overrides).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let (mut world, bindings) = world(&program);
+            let mut activation = image.activation();
+            let mut meter = Meter { budget, fuel };
+            let coordinates = Coordinates { frame: 0, segment: 12 };
+            let actual = execute(&mut activation, &mut world, &bindings, &mut meter, coordinates);
+            let mut reference = program.start().unwrap();
+            let mut books = FrameMeter { budget, fuel };
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 12).unwrap();
+            match (actual, expected, fault) {
+                (Ok(actual), Ok(Status::Done(expected)), None) => {
+                    assert_eq!(actual, expected);
+                    assert_eq!((meter.budget, meter.fuel), (18, 7));
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                    assert_eq!(resource(&world, &bindings, "b"), json!(7));
+                }
+                (Err(actual), Err(expected), Some((kind, site))) => {
+                    assert_eq!((actual.kind, &actual.site), (kind, &site.parse().unwrap()));
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    let debits = if kind == Fault::FuelExhausted { 2 } else { u64::from(right == "b") };
+                    assert_eq!((meter.budget, meter.fuel), (budget - debits, fuel));
+                    assert_eq!((books.budget, books.fuel), (budget, fuel));
+                    assert_eq!(resource(&world, &bindings, "b"), json!(9));
+                }
+                pair => panic!("位置实参出口与裁判不同：{pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn world_record_read_passes_flat_value_and_checks_stale_position() {
+        let program: Program = r#"{"session":"record-read","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"cell":{"Record":{"x":"i32","y":"i32"}},"reef":{"Record":{"cell":"cell","unit":"unit"}}},"resources":{},"components":{"reef":"reef"},"installed":[[1,"reef",{"cell":{"x":-4,"y":9},"unit":{}}]],"before_resume":null,"budget":20,"fuel":8}
+region sum {"signature":{"params":[["cell",{"Value":"cell"}]],"result":"i32"},"slots":{"local":{"ReadOnly":"cell"},"xp":{"ReadOnly":"i32"},"yp":{"ReadOnly":"i32"},"x":{"Value":"i32"},"y":{"Value":"i32"},"sum":{"Value":"i32"}},"owner":null,"lower":null}
+sum:0 - ReadOnlyLocal ["local","cell"]
+sum:1 ! Field ["xp","local","x"]
+sum:2 ! Field ["yp","local","y"]
+sum:3 ! Read ["x","xp"]
+sum:4 ! Read ["y","yp"]
+sum:5 ! Arithmetic32 ["sum","Sub","x","y"]
+sum:6 - Return "sum"
+region main {"signature":{"params":[],"result":"i32"},"slots":{"root":{"Inout":"reef"},"cell_at":{"Inout":"cell"},"unit_at":{"Inout":"unit"},"value":{"Value":"cell"},"unit":{"Value":"unit"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+read:0 ! Component ["root",1,"reef"]
+read:1 ! Field ["cell_at","root","cell"]
+read:2 ! Field ["unit_at","root","unit"]
+read:3 - Yield
+read:4 ! Read ["value","cell_at"]
+read:5 ! Read ["unit","unit_at"]
+read:6 ! Call ["result","sum",{"cell":"value"}]
+read:9 - Return "result""#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        let record = RuntimeValue::Record(BTreeMap::from([
+            (5, RuntimeValue::Record(BTreeMap::from([(27, RuntimeValue::Word(-4i64 as u64)), (1, RuntimeValue::Word(9))]))),
+            (10, RuntimeValue::Record(BTreeMap::new())),
+        ]));
+        for reinstall in [false, true] {
+            let mut world = Fast::default();
+            world.declare(Kind::Component(2), &Declaration { base: RuntimeLayout::Record(vec![
+                (10, RuntimeLayout::Record(vec![])),
+                (5, RuntimeLayout::Record(vec![(1, RuntimeLayout::Word), (27, RuntimeLayout::Word)])),
+            ]), extensions: vec![] });
+            let born = world.spawn();
+            world.install(born, 2, &record).unwrap();
+            let bindings = Bindings { components: BTreeMap::from([("reef".into(), 2)]),
+                fields: BTreeMap::from([("cell".into(), 5), ("unit".into(), 10), ("x".into(), 27), ("y".into(), 1)]),
+                ..Default::default() };
+            let mut reference = program.start().unwrap();
+            let mut books = FrameMeter { budget: 20, fuel: 8 };
+            let mut meter = Meter { budget: 20, fuel: 8 };
+            let mut activation = image.activation();
+            activation.start(&[], false).unwrap();
+            for frame in 0..=1 {
+                if frame == 1 {
+                    if reinstall {
+                        world.detach(born, 2).unwrap();
+                        world.install(born, 2, &record).unwrap();
+                        reference.world.detach(born, "reef").unwrap();
+                        reference.world.install(born, "reef", &json!({"cell":{"x":-4,"y":9},"unit":{}}), &program.config).unwrap();
+                    }
+                    activation.resume_yield().unwrap();
+                }
+                let coordinates = Coordinates { frame, segment: 12 };
+                world.begin();
+                let exit = loop {
+                    match activation.run(&mut meter, coordinates).unwrap() {
+                        Exit::Host { .. } => if let Err(fault) = activation.service_world(&mut world, &bindings, coordinates).unwrap() {
+                            break Exit::Fault(fault);
+                        },
+                        exit => break exit,
+                    }
+                };
+                world.finish(matches!(exit, Exit::Fault(_)));
+                let expected = reference.advance_metered(&program, &mut vec![], &mut books, 12).unwrap();
+                assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                match (exit, expected) {
+                    (Exit::Yielded { .. }, Ok(Status::Suspended)) if frame == 0 => (),
+                    (Exit::Returned(actual), Ok(Status::Done(expected))) if !reinstall => {
+                        assert_eq!(actual, expected);
+                        assert_eq!(actual, json!(-13));
+                    }
+                    (Exit::Fault(actual), Err(expected)) if reinstall => {
+                        assert_eq!(actual.kind, Fault::InvalidLocation);
+                        assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                            (expected.kind, expected.frame, expected.segment, expected.site));
+                    }
+                    pair => panic!("记录读取出口与裁判不同：{pair:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_query_preserves_order_and_revalidates_both_sides() {
+        let program: Program = r#"{"session":"pair","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity"},"resources":{},"components":{"data":"i32","skip":"i32"},"installed":[[1,"data",1],[2,"data",2],[3,"data",3],[4,"data",4],[5,"data",5],[5,"skip",0]],"before_resume":null,"budget":20,"fuel":10}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"QueryCursor":[[["data","Read"],["skip","Without"]],true]},"left_entity":{"Value":"entity"},"right_entity":{"Value":"entity"},"left":{"ReadOnly":"i32"},"right":{"ReadOnly":"i32"},"lhs":{"Value":"i32"},"rhs":{"Value":"i32"},"ten":{"Value":"i32"},"hundred":{"Value":"i32"},"total":{"Value":"i32"}},"owner":null,"lower":null}
+init:0 - Int ["ten",10]
+init:1 - Int ["hundred",100]
+init:2 - Int ["total",0]
+init:3 - OpenQuery ["cursor",[["data","Read"],["skip","Without"]],true]
+row:0 - AdvanceQuery ["cursor",["left_entity","left","right_entity","right"],"done:0"]
+row:1 ! Read ["lhs","left"]
+row:2 ! Read ["rhs","right"]
+row:3 ! Arithmetic32 ["lhs","Mul","lhs","ten"]
+row:4 ! Add ["lhs","lhs","rhs"]
+row:5 ! Arithmetic32 ["total","Mul","total","hundred"]
+row:6 ! Add ["total","total","lhs"]
+row:7 - Yield
+row:8 ! Back "row:0"
+done:0 - Return "total""#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        for budget in [20, 0] { check_pair_query(&program, &image, budget); }
+    }
+
+    fn check_pair_query(program: &Program, image: &Image, budget: u64) {
+        let mut activation = image.activation();
+        let mut world = Fast::default();
+        for id in [5, 8] {
+            world.declare(Kind::Component(id), &Declaration { base: RuntimeLayout::Word, extensions: vec![] });
+        }
+        for word in 1..=5 {
+            let born = world.spawn();
+            world.install(born, 5, &RuntimeValue::Word(word)).unwrap();
+        }
+        world.install(5, 8, &RuntimeValue::Word(0)).unwrap();
+        let bindings = Bindings { components: BTreeMap::from([("data".into(), 5), ("skip".into(), 8)]), ..Default::default() };
+        let mut reference = program.start().unwrap();
+        let mut books = FrameMeter { budget, fuel: 10 };
+        let mut meter = Meter { budget, fuel: 10 };
+        activation.start(&[], false).unwrap();
+        for frame in 0..=3 {
+            if frame == 1 {
+                world.detach(1, 5).unwrap();
+                world.install(1, 5, &RuntimeValue::Word(9)).unwrap();
+                reference.world.detach(1, "data").unwrap();
+                reference.world.install(1, "data", &json!(9), &program.config).unwrap();
+                world.detach(5, 8).unwrap();
+                reference.world.detach(5, "skip").unwrap();
+                world.install(3, 8, &RuntimeValue::Word(0)).unwrap();
+                reference.world.install(3, "skip", &json!(0), &program.config).unwrap();
+            } else if frame == 2 {
+                world.detach(3, 8).unwrap();
+                reference.world.detach(3, "skip").unwrap();
+            }
+            if frame > 0 { activation.resume_yield().unwrap(); }
+            let coordinates = Coordinates { frame, segment: 6 };
+            world.begin();
+            let exit = loop {
+                match activation.run(&mut meter, coordinates).unwrap() {
+                    Exit::Host { .. } => activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap(),
+                    exit => break exit,
+                }
+            };
+            world.finish(matches!(exit, Exit::Fault(_)));
+            let expected = reference.advance_metered(program, &mut vec![], &mut books, 6).unwrap();
+            assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+            match (exit, expected) {
+                (Exit::Yielded { .. }, Ok(Status::Suspended)) if frame < 3 => (),
+                (Exit::Returned(actual), Ok(Status::Done(expected))) if frame == 3 => {
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(122434));
+                }
+                (Exit::Fault(actual), Err(expected)) if frame == 1 && budget == 0 => {
+                    assert_eq!(actual.kind, Fault::Abandoned);
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    break;
+                }
+                pair => panic!("成对查询出口与裁判不同：{pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn entity_cursor_keeps_snapshot_and_case_faults() {
+        let program: Program = r#"{"session":"entity-cursor","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"optional<entity>":{"Sum":{"none":"unit","some":"entity"}}},"resources":{},"components":{"data":"i32"},"installed":[[1,"data",3],[2,"data",7]],"before_resume":null,"budget":20,"fuel":10}
+region main {"signature":{"params":[],"result":"entity"},"slots":{"cursor":{"EntityCursor":["data"]},"next":{"Value":"optional<entity>"},"local":{"ReadOnly":"optional<entity>"},"check":{"Value":"optional<entity>"},"test":{"Value":"bool"},"source":{"ReadOnly":"entity"},"result":{"Value":"entity"}},"owner":null,"lower":null}
+query:0 - OpenEntities ["cursor",["data"]]
+query:1 - Yield
+query:2 - AdvanceEntity ["next","cursor"]
+query:3 - ReadOnlyLocal ["local","next"]
+query:4 ! Read ["check","local"]
+query:5 - Equal ["test","next","check",false]
+query:6 - Branch ["test","query:7","unexpected:0"]
+query:7 ! Charge {"node":"query","ordinal":7}
+query:8 ! Case ["source","local","some"]
+query:9 ! Read ["result","source"]
+done:0 - Return "result"
+unexpected:0 ! Todo"#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        for (invalidate_second, budget, fuel) in [(false, 20, 10), (true, 20, 10), (true, 20, 0)] {
+            let mut world = Fast::default();
+            world.declare(Kind::Component(5), &Declaration { base: RuntimeLayout::Word, extensions: vec![] });
+            for value in [3, 7] {
+                let born = world.spawn();
+                world.install(born, 5, &RuntimeValue::Word(value)).unwrap();
+            }
+            let bindings = Bindings { components: BTreeMap::from([("data".into(), 5)]), ..Default::default() };
+            let mut reference = program.start().unwrap();
+            let mut books = FrameMeter { budget, fuel };
+            let mut meter = Meter { budget, fuel };
+            let mut activation = image.activation();
+            activation.start(&[], false).unwrap();
+            let coordinates = Coordinates { frame: 0, segment: 0 };
+            world.begin();
+            assert!(matches!(activation.run(&mut meter, coordinates).unwrap(), Exit::Host { .. }));
+            activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap();
+            assert!(matches!(activation.run(&mut meter, coordinates).unwrap(), Exit::Yielded { .. }));
+            world.finish(false);
+            assert_eq!(reference.advance_metered(&program, &mut vec![], &mut books, 0).unwrap(), Ok(Status::Suspended));
+            for born in 1..=if invalidate_second { 2 } else { 1 } {
+                world.detach(born, 5).unwrap();
+                world.install(born, 5, &RuntimeValue::Word(90)).unwrap();
+                reference.world.detach(born, "data").unwrap();
+                reference.world.install(born, "data", &json!(90), &program.config).unwrap();
+            }
+            activation.resume_yield().unwrap();
+            let coordinates = Coordinates { frame: 1, segment: 0 };
+            world.begin();
+            assert!(matches!(activation.run(&mut meter, coordinates).unwrap(), Exit::Host { .. }));
+            activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap();
+            let exit = activation.run(&mut meter, coordinates).unwrap();
+            world.finish(matches!(exit, Exit::Fault(_)));
+            let mut trace = Vec::new();
+            let expected = reference.advance_metered(&program, &mut trace, &mut books, 0).unwrap();
+            match (exit, expected) {
+                (Exit::Returned(value), Ok(Status::Done(expected))) if !invalidate_second => {
+                    assert_eq!(value, json!(2));
+                    assert_eq!(value, expected);
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                }
+                (Exit::Fault(actual), Err(expected)) if invalidate_second => {
+                    assert_eq!(actual.kind, if fuel == 0 { Fault::FuelExhausted } else { Fault::InvalidLocation });
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    assert_eq!(trace.last().map(String::as_str), Some("rollback 2"));
+                    assert_eq!((books.budget, books.fuel), (budget, fuel));
+                    assert_eq!((meter.budget, meter.fuel), (budget - 1, fuel.saturating_sub(1)));
+                }
+                pair => panic!("实体游标出口与裁判不同：{pair:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn world_array_page_boundary_and_first_fault_match_reference() {
         let template = r#"{"session":"pages","entry":"main","layouts":{"i32":"I32","bool":"Bool","items":{"Array":"i32"}},"resources":{"items":["items",ITEMS]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"items"},"item":{"Inout":"i32"},"index":{"Value":"i32"},"value":{"Value":"i32"}},"owner":null,"lower":null}

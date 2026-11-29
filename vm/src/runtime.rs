@@ -218,12 +218,13 @@ impl Symbols {
     }
 }
 #[derive(Clone)]
-pub(crate) enum Rows {
-    Native(rt::Cursor, u32),
-    Ordered(Rc<[rt::Root]>, usize),
+pub(crate) struct Rows {
+    roots: Rc<Vec<rt::Root>>,
+    next: usize,
+    revision: u64,
 }
 type EntityIds = Rc<BTreeMap<u64, u64>>;
-type WorldCheckpoint = (u64, u64, EntityIds);
+type WorldCheckpoint = (u64, u64, EntityIds, bool);
 #[derive(Default)]
 struct Candidates {
     rows: Vec<(u64, u64, usize)>,
@@ -261,6 +262,7 @@ pub struct World {
     fixed: BTreeMap<u64, u64>,
     names: BTreeMap<u64, u64>,
     ordered: bool,
+    direct_entities: bool,
     serial: u64,
     checkpoint: Option<WorldCheckpoint>,
     born: u64,
@@ -268,6 +270,7 @@ pub struct World {
     topology: u64,
     queries: BTreeMap<Rc<rt::Query>, usize>,
     candidates: Vec<(Option<u64>, Rc<Candidates>)>,
+    rows: Vec<(Option<u64>, Rc<Vec<rt::Root>>)>,
     query_entities: Vec<(u64, u64)>,
     inserted: Vec<u64>,
     pub(crate) copied: u64,
@@ -275,6 +278,8 @@ pub struct World {
 }
 impl World {
     pub(crate) fn native_read(&self) -> &rt::Fast { &self.data }
+    #[cfg(feature = "portable")]
+    pub(crate) fn direct_entities(&self) -> bool { self.direct_entities }
     pub(crate) fn native_data(&mut self) -> &mut rt::Fast { &mut self.data }
 
     pub(crate) fn native_shape(&self, cfg: &Config, layout: &str) -> Rc<rt::AbiShape> {
@@ -384,6 +389,8 @@ impl World {
         });
         let fixed: BTreeMap<_, _> = ids.into_iter().map(|born| (born, data.spawn())).collect();
         let names = fixed.iter().map(|(born, id)| (*id, *born)).collect();
+        let installed: BTreeSet<_> = cfg.installed.iter().map(|(born, ..)| *born).collect();
+        let direct_entities = fixed.len() == installed.len() && fixed.iter().all(|(born, id)| born == id);
         for (key, (ty, value)) in &cfg.resources {
             data.resource(symbols.1.resources.resolve(key).unwrap(), &symbols.pack(value, cfg, ty));
         }
@@ -411,6 +418,7 @@ impl World {
             topology: 0,
             queries: BTreeMap::new(),
             candidates: vec![],
+            rows: vec![],
             query_entities: vec![],
             data,
             decoders,
@@ -418,6 +426,7 @@ impl World {
             fixed,
             names,
             ordered,
+            direct_entities,
             serial: 0,
             checkpoint: None,
             inserted: vec![],
@@ -442,6 +451,7 @@ impl World {
             self.serial,
             self.born,
             self.entities.clone(),
+            self.direct_entities,
         ))
     }
     pub(crate) fn expire_events(&mut self) {
@@ -529,7 +539,7 @@ impl World {
     pub fn rollback(&mut self) {
         self.data.finish(true);
         self.invalidate_entities();
-        (self.serial, self.born, self.entities) = self.checkpoint.take().unwrap();
+        (self.serial, self.born, self.entities, self.direct_entities) = self.checkpoint.take().unwrap();
         for id in self.inserted.drain(..) {
             self.names.remove(&id);
         }
@@ -562,7 +572,9 @@ impl World {
     pub(crate) fn spawn_entity(&mut self) -> Outcome<u64> {
         self.born = self.born.checked_add(1).ok_or(Fault::Overflow)?;
         self.invalidate_entities();
-        Rc::make_mut(&mut self.entities).insert(self.born, self.data.spawn());
+        let id = self.data.spawn();
+        self.direct_entities &= self.born == id;
+        Rc::make_mut(&mut self.entities).insert(self.born, id);
         Ok(self.born)
     }
     pub(crate) fn destroy_entity(&mut self, entity: u64) {
@@ -636,6 +648,7 @@ impl World {
         let index = self.candidates.len();
         self.queries.insert(query.clone(), index);
         self.candidates.push((None, Rc::new(Candidates::default())));
+        self.rows.push((None, Rc::new(Vec::new())));
         LinkedQuery { index, query }
     }
     pub(crate) fn linked_entities(&mut self, linked: &LinkedQuery) -> Entities {
@@ -652,13 +665,12 @@ impl World {
             self.query_entities.clear();
             self.query_entities.extend(self.entities.iter().map(|(&entity, &id)| (id, entity)));
             self.query_entities.sort_unstable_by_key(|&(id, _)| id);
-            let mut cursor = self.data.open(query);
-            while let Some(id) = self.data.next_born(&mut cursor) {
+            self.data.visit_query_roots(query, |id, roots| {
                 if let Ok(index) = self.query_entities.binary_search_by_key(&id, |&(runtime, _)| runtime) {
                     output.rows.push((self.query_entities[index].1, id, output.roots.len()));
-                    output.roots.extend(query.required.iter().map(|key| self.data.component(id, *key).unwrap()));
+                    output.roots.extend_from_slice(roots);
                 }
-            }
+            });
             output.rows.sort_unstable_by_key(|(entity, _, _)| *entity);
             *revision = Some(self.topology);
         }
@@ -746,6 +758,7 @@ impl World {
         if let Some(id) = self.fixed.get(&born) {
             *id
         } else {
+            self.direct_entities = false;
             let id = self.data.spawn();
             if self.ordered {
                 self.names.insert(id, born);
@@ -785,34 +798,30 @@ impl World {
         self.data.component(born, id) == Ok(root)
     }
     pub(crate) fn open(&mut self, linked: &LinkedQuery) -> Rows {
-        let id = linked.query.required[0];
-        let mut cursor = self.data.open(&linked.query);
-        if self.ordered {
-            let mut entries = vec![];
-            while let Some(born) = self.data.next_born(&mut cursor) {
-                entries.push((self.names[&born], self.data.component(born, id).unwrap()))
+        let (revision, roots) = &mut self.rows[linked.index];
+        if *revision != Some(self.topology) {
+            if Rc::get_mut(roots).is_none() { *roots = Rc::new(Vec::new()); }
+            let output = Rc::get_mut(roots).unwrap();
+            output.clear();
+            self.data.visit_query_roots(&linked.query, |_, roots| output.push(roots[0]));
+            if self.ordered {
+                output.sort_unstable_by_key(|root| match *root {
+                    rt::Root::Component(born, _, _) => (self.names[&born], *root),
+                    _ => unreachable!(),
+                });
             }
-            entries.sort_unstable();
-            Rows::Ordered(entries.into_iter().map(|(_, root)| root).collect(), 0)
-        } else {
-            Rows::Native(cursor, id)
+            *revision = Some(self.topology);
         }
+        Rows { roots: roots.clone(), next: 0, revision: self.topology }
     }
     pub(crate) fn row(&mut self, rows: &mut Rows) -> Option<rt::Place> {
-        let root = match rows {
-            Rows::Native(cursor, id) => {
-                let born = self.data.next_born(cursor)?;
-                self.data.component(born, *id).unwrap()
+        loop {
+            let root = *rows.roots.get(rows.next)?;
+            rows.next += 1;
+            if rows.revision == self.topology || self.installed(root) {
+                return Some(rt::Place { root, path: vec![] });
             }
-            Rows::Ordered(items, index) => loop {
-                let root = *items.get(*index)?;
-                *index += 1;
-                if self.installed(root) {
-                    break root;
-                }
-            },
-        };
-        Some(rt::Place { root, path: vec![] })
+        }
     }
     fn check(&mut self, place: &rt::Place) {
         self.witnesses +=

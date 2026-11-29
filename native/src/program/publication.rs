@@ -341,6 +341,7 @@ pub fn lower_session_tables(
                 2 * baseline.program.regions.len(),
                 sealed.sites.len() + image.sites.len(),
             )),
+            None,
         )?;
         for name in expanded {
             if let Some(&symbol) = refreshed.symbols.get(&name) {

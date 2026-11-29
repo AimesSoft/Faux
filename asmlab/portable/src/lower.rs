@@ -13,6 +13,9 @@ fn shape(layouts: &Names<Layout>, id: &str) -> Result<Shape, LinkError> {
             Ok((name.clone(), child))
         }).collect::<Result<_, _>>()?),
         Layout::Array(id) if layouts[id] == Layout::I32 => Shape::Array,
+        Layout::Sum(cases) if cases.len() == 2
+            && cases.get("some").is_some_and(|id| layouts[id] == Layout::Entity)
+            && cases.get("none").is_some_and(|id| matches!(&layouts[id], Layout::Record(fields) if fields.is_empty())) => Shape::OptionalEntity,
         _ if matches!(layout, Layout::Bool | Layout::Entity) || Number::of(layout).is_some() => Shape::Word(layout.clone()),
         _ => return Err(reject(format!("不支持布局 {id}"))),
     })
@@ -36,7 +39,8 @@ impl Slots {
             let (layout, place) = match ty {
                 Ty::Value(layout) => (layout, false),
                 Ty::Inout(layout) | Ty::ReadOnly(layout) => (layout, true),
-                Ty::QueryCursor(terms, false) if terms.iter().all(|(_, access)| *access != QueryAccess::Optional) => {
+                ty if matches!(ty, Ty::EntityCursor(_)) || matches!(ty, Ty::QueryCursor(terms, _)
+                    if terms.iter().all(|(_, access)| *access != QueryAccess::Optional)) => {
                     let offset = slots.reserve(1)?;
                     slots.offsets.insert(id.clone(), (offset, Shape::Word(Layout::Entity)));
                     continue;
@@ -48,6 +52,7 @@ impl Slots {
             let shape = match shape(&program.config.layouts, layout) {
                 Ok(shape) => shape,
                 Err(_) if unused() => continue,
+                Err(_) if place => Shape::PlaceOnly,
                 Err(error) => return Err(error),
             };
             let width = if place { 1 } else { shape.width().max(1) };
@@ -56,11 +61,11 @@ impl Slots {
             if place { slots.place_slots.insert(id.clone()); }
         }
         for (id, ty) in &region.header.signature.params {
-            if !matches!(ty, Ty::Value(_)) || matches!(slots.offsets[id].1, Shape::Array) {
-                return Err(reject("调用窗口只支持标量和平铺记录值实参"));
-            }
+            let place = !matches!(ty, Ty::Value(_));
+            if place { slots.bind(id, PlaceKind::World)?; }
+            else if matches!(slots.offsets[id].1, Shape::Array) { return Err(reject("调用窗口不支持数组值实参")); }
             if region.steps.iter().any(|step| matches!(&step.op, Op::Next(_, args) if !args.contains_key(id))) {
-                let offset = slots.reserve(slots.offsets[id].1.width().max(1))?;
+                let offset = slots.reserve(if place { 1 } else { slots.offsets[id].1.width().max(1) })?;
                 slots.original.insert(id.clone(), offset);
             }
         }
@@ -84,12 +89,20 @@ impl Slots {
                         return Err(reject("不能固定重复创建的局部位置"));
                     }
                     slots.bind(dst, PlaceKind::Frame)?;
+                    if matches!(slots.offsets[dst].1, Shape::PlaceOnly) {
+                        return Err(reject("局部位置需要帧值布局"));
+                    }
                     let offset = slots.reserve(slots.offsets[dst].1.width())?;
                     slots.local.insert(dst.clone(), offset);
                 }
                 Op::Resource(dst, _) | Op::Component(dst, ..) | Op::EntityComponent(dst, ..) => { slots.bind(dst, PlaceKind::World)?; }
-                Op::AdvanceQuery(_, row, _) => {
-                    for dst in row.iter().skip(1).flatten() { slots.bind(dst, PlaceKind::World)?; }
+                Op::AdvanceQuery(cursor, row, _) => {
+                    let kind = region.header.slots.get(cursor).unwrap();
+                    let Ty::QueryCursor(_, pairs) = kind else { unreachable!() };
+                    let width = row.len() / if *pairs { 2 } else { 1 };
+                    for fields in row.chunks_exact(width) {
+                        for dst in fields.iter().skip(1).flatten() { slots.bind(dst, PlaceKind::World)?; }
+                    }
                 }
                 _ => ()
             }
@@ -97,7 +110,7 @@ impl Slots {
         loop {
             let mut changed = false;
             for step in &region.steps {
-                if let Op::Field(dst, src, _) | Op::Index(dst, src, _) = &step.op
+                if let Op::Field(dst, src, _) | Op::Index(dst, src, _) | Op::Case(dst, src, _) = &step.op
                     && let Some(kind) = slots.kinds.get(src).copied() {
                     changed |= slots.bind(dst, kind)?;
                 }
@@ -105,7 +118,7 @@ impl Slots {
             if !changed { break; }
         }
         if region.steps.iter().any(|step| matches!(&step.op,
-            Op::Field(dst, ..) | Op::Index(dst, ..) if slots.local.contains_key(dst))) {
+            Op::Field(dst, ..) | Op::Index(dst, ..) | Op::Case(dst, ..) if slots.local.contains_key(dst))) {
             return Err(reject("投影不能覆盖固定局部位置"));
         }
         Ok(slots)
@@ -144,11 +157,18 @@ fn mentions(value: &Value, id: &str) -> bool {
     }
 }
 
+fn optional_entity_tag(tag: &str) -> u64 {
+    match tag { "none" => 0, "some" => 1, _ => unreachable!() }
+}
+
 pub(super) fn link(program: &Program, root: &str) -> Result<Image, LinkError> {
     let mut reachable = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut depths = Names::new();
     collect(program, root, &mut visiting, &mut reachable, &mut depths)?;
+    if program.regions[root].header.signature.params.iter().any(|(_, ty)| !matches!(ty, Ty::Value(_))) {
+        return Err(reject("根入口不接受位置实参"));
+    }
     let layouts = reachable.iter().map(|name| Ok((name.clone(), Slots::new(program, &program.regions[name])?)))
         .collect::<Result<Names<_>, LinkError>>()?;
     let stride = layouts.values().map(|slots| slots.width).max().unwrap().max(1);
@@ -243,7 +263,7 @@ fn materialized_places(region: &Region, slots: &Slots, leaders: &BTreeSet<Site>)
                     direct.remove(dst);
                 }
             }
-            Op::Index(dst, src, _) if slots.where_is(src)? == PlaceKind::Frame => {
+            Op::Index(dst, src, _) | Op::Case(dst, src, _) if slots.where_is(src)? == PlaceKind::Frame => {
                 if !direct.contains_key(src) { materialized.insert(src.clone()); }
                 direct.remove(dst);
             }
@@ -278,8 +298,13 @@ impl Linker {
         let materialized = materialized_places(region, slots, &leaders)?;
         let mut direct = slots.local.clone();
         let first = &region.steps[0].site;
+        let mut originals = Vec::new();
         for (id, &original) in &slots.original {
-            self.copy(first, original, loc(id), shape(id))?;
+            if slots.place_slots.contains(id) { originals.push((original, loc(id), false)); }
+            else { self.copy(first, original, loc(id), shape(id))?; }
+        }
+        if !originals.is_empty() {
+            self.emit("LibraryHost", first, Instruction::default(), Some(Host::PlaceWindow(originals)))?;
         }
         for (index, step) in region.steps.iter().enumerate() {
             let site = &step.site;
@@ -375,7 +400,7 @@ impl Linker {
                     host = Some(Host::Emit { src: loc(src), layout: layout.clone(), fields: fields.clone() });
                     "LibraryHost".into()
                 }
-                Op::OpenQuery(dst, terms, false) => {
+                Op::OpenQuery(dst, terms, pairs) => {
                     let mut required = Vec::new();
                     let mut without = Vec::new();
                     for (component, access) in terms {
@@ -385,8 +410,38 @@ impl Linker {
                             QueryAccess::Optional => return Err(reject("查询可选项尚未接入")),
                         }
                     }
-                    host = Some(Host::OpenQuery { dst: loc(dst), required, without });
+                    host = Some(Host::OpenQuery { dst: loc(dst), required, without, pairs: *pairs });
                     "LibraryHost".into()
+                }
+                Op::OpenEntities(dst, keys) => {
+                    host = Some(Host::OpenQuery { dst: loc(dst), required: keys.clone(), without: vec![], pairs: false });
+                    "LibraryHost".into()
+                }
+                Op::AdvanceEntity(dst, cursor) => {
+                    host = Some(Host::AdvanceEntity { dst: loc(dst), cursor: loc(cursor) });
+                    "LibraryHost".into()
+                }
+                Op::PackSum(dst, tag, src) if matches!(shape(dst), Shape::OptionalEntity) => {
+                    let tag = optional_entity_tag(tag);
+                    if tag != 0 { self.copy(site, loc(dst) + 1, loc(src), shape(src))?; }
+                    else { self.emit("Int", site, Instruction { dst: loc(dst) + 1, flags: 1, ..Default::default() }, None)?; }
+                    ins.dst = loc(dst); ins.flags = 1; ins.imm = tag;
+                    "Int".into()
+                }
+                Op::IsCase(dst, src, tag) if matches!(shape(src), Shape::OptionalEntity) => {
+                    ins.dst = loc(dst); ins.left = loc(src); ins.imm = optional_entity_tag(tag);
+                    "LibraryIsOptionalEntityCase".into()
+                }
+                Op::Equal(dst, left, right, negate) if matches!(shape(left), Shape::OptionalEntity) => {
+                    ins.dst = loc(dst); ins.left = loc(left); ins.right = loc(right); ins.imm = u64::from(*negate);
+                    "LibraryEqualOptionalEntity".into()
+                }
+                Op::Case(dst, src, tag) if matches!(shape(src), Shape::OptionalEntity)
+                    && slots.where_is(src)? == PlaceKind::Frame => {
+                    ins.dst = loc(dst); ins.left = loc(src); ins.imm = optional_entity_tag(tag);
+                    if let Some(&word) = direct.get(src) { ins.left = word; ins.flags = 1; }
+                    direct.remove(dst);
+                    "LibraryOptionalEntityCase".into()
                 }
                 Op::AdvanceQuery(cursor, row, end) => {
                     branches.push((self.pc(), end.parse::<Site>().unwrap(), None));
@@ -430,9 +485,16 @@ impl Linker {
                 Op::Read(dst, src) => {
                     ins.dst = loc(dst); ins.left = loc(src);
                     if slots.where_is(src)? == PlaceKind::World {
-                        if matches!(shape(dst), Shape::Record(_)) { return Err(reject("不支持世界记录整体读")); }
+                        if !matches!(shape(dst), Shape::Word(_) | Shape::Array | Shape::Record(_)) {
+                            return Err(reject("不支持该世界值整体读"));
+                        }
                         host = Some(Host::Read { dst: ins.dst, src: ins.left, shape: shape(dst).clone() });
                         "LibraryHost".into()
+                    } else if matches!(shape(dst), Shape::OptionalEntity) {
+                        if let Some(&word) = direct.get(src) { ins.left = word; ins.flags = 1; }
+                        "LibraryReadOptionalEntity".into()
+                    } else if shape(dst).width() == 0 {
+                        "Mark".into()
                     } else {
                         slots.layout(dst)?;
                         if let Some(&word) = direct.get(src) { ins.left = word; ins.flags = 1; "Copy".into() }
@@ -454,13 +516,23 @@ impl Linker {
                         _ => (region.header.lower.as_ref().unwrap(), true),
                     };
                     let mut word = None;
+                    let mut places = Vec::new();
                     let params = &program.regions[callee].header.signature.params;
-                    for (id, _) in params {
+                    for (id, ty) in params {
                         let source = if let Some(src) = args.get(id) { loc(src) }
                             else if next { slots.original[id] } else { unreachable!() };
                         let target = all[callee].offsets[id].0;
-                        if params.len() == 1 && matches!(all[callee].offsets[id].1, Shape::Word(_)) { word = Some((source, target)); }
+                        if matches!(ty, Ty::Inout(_) | Ty::ReadOnly(_)) {
+                            if let Some(src) = args.get(id) && slots.where_is(src)? != PlaceKind::World {
+                                return Err(reject("调用窗口不接受帧内位置实参"));
+                            }
+                            places.push((self.image.stride + target, source, matches!(ty, Ty::Inout(_))));
+                        }
+                        else if params.len() == 1 && matches!(all[callee].offsets[id].1, Shape::Word(_)) { word = Some((source, target)); }
                         else { self.copy(site, self.image.stride + target, source, &all[callee].offsets[id].1)?; }
+                    }
+                    if !places.is_empty() {
+                        self.emit("LibraryHost", site, Instruction::default(), Some(Host::PlaceWindow(places)))?;
                     }
                     self.transfers.push((self.pc() as usize, (callee.clone(), owned || program.regions[callee].header.owner.is_some())));
                     ins.dst = loc(dst); ins.left = self.image.stride;

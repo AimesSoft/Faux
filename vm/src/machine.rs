@@ -435,6 +435,7 @@ struct Driver<'a> {
     places: u64,
     copied: u64,
     schema: std::rc::Rc<[u8]>,
+    batch_payload: BatchPayload,
     started: Vec<Stack>,
     ready: std::collections::VecDeque<Stack>,
     suspended: Vec<Stack>,
@@ -468,6 +469,29 @@ impl SegmentExit {
             Self::Suspended => unreachable!(),
         }
     }
+
+    fn integer(self, code: &Code) -> i32 {
+        match self {
+            Self::Returned(Slot::Cell(bits), func, src)
+                if matches!(&code.funcs[func].types[src], Ty::Value(layout) if layout == "i32") => bits as i32,
+            Self::Returned(Slot::Object(value), ..) | Self::Native(value) => {
+                value.as_i64().expect("吞吐批次要求整数结果") as i32
+            }
+            _ => panic!("吞吐批次要求整数结果"),
+        }
+    }
+}
+
+/// 批次累计的传输量。安装分项包含写入计划缓冲及交给世界的字节；绑定分项
+/// 单独计元数据，不计入旧的逻辑载荷总数。平铺页撤销不是逻辑载荷。
+#[derive(Default, serde::Serialize)]
+pub struct BatchPayload {
+    pub slots: u64,
+    pub install: u64,
+    pub world: u64,
+    pub query_bound_entities: u64,
+    pub query_bound_roots: u64,
+    pub flat_undo: u64,
 }
 #[derive(Clone)]
 struct Launch {
@@ -564,19 +588,19 @@ impl Driver<'_> {
             Self::recycle_launch_window(&mut self.launch_windows, launch.args);
         }
     }
-    fn unit<const TRACE: bool, const FAST: bool>(&mut self) -> Result<Status, Failure> {
+    fn unit<const TRACE: bool, const FAST: bool>(&mut self) -> Result<SegmentExit, Failure> {
         let mut waiting = Vec::<Saved>::new();
         loop {
             let status = self.advance::<TRACE, FAST>(&mut waiting)?;
-            if status != Status::Suspended {
-                return Ok(status);
+            if let Some(result) = status {
+                return Ok(result);
             }
         }
     }
     fn advance<const TRACE: bool, const FAST: bool>(
         &mut self,
         waiting: &mut Vec<Saved>,
-    ) -> Result<Status, Failure> {
+    ) -> Result<Option<SegmentExit>, Failure> {
         let serial = self.serial;
         let mut next = vec![];
         self.frame += 1;
@@ -636,15 +660,18 @@ impl Driver<'_> {
             self.frame -= 1;
             return Err(failure);
         }
+        if !TRACE {
+            self.batch_payload.flat_undo += self.world.native_read().flat_undo_bytes() as u64;
+        }
         self.world.commit();
         if TRACE {
             self.trace.push(format!("commit {}", self.frame));
         }
         *waiting = next;
         if waiting.is_empty() && self.suspended.is_empty() {
-            Ok(Status::Done(last.unwrap().value(self.code)))
+            Ok(Some(last.unwrap()))
         } else {
-            Ok(Status::Suspended)
+            Ok(None)
         }
     }
     fn execute<const TRACE: bool, const FAST: bool>(
@@ -657,12 +684,12 @@ impl Driver<'_> {
             let func = &self.code.funcs[frame.func];
             #[cfg(feature = "portable")]
             if FAST && !TRACE && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
-                && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world)
+                && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world, self.publish_events)
             {
                 let args = (0..func.params).map(|reg| frame.regs.get(reg).value(&func.types[reg]));
                 self.whole_entries += 1;
                 let value = self.whole.run(frame.func, args, frame.owner.is_some(), &mut self.world,
-                    &mut self.budget, &mut self.fuel, self.frame - 1, self.segment)?;
+                    &mut self.budget, &mut self.fuel, &mut self.event_pending, self.frame - 1, self.segment)?;
                 let exited = stack.frames.pop().unwrap();
                 if !exited.layer { self.world.leave(exited.activation); }
                 if let Some(parent) = stack.last_mut() {
@@ -756,7 +783,7 @@ impl Driver<'_> {
                 self.serial += 1;
                 self.world.install_words(self.serial, &plan.install, &plan.words)
                     .map_err(|kind| fail(kind, 1))?;
-                self.copied += plan.inputs.len() as u64 * 16;
+                self.batch_payload.install += plan.inputs.len() as u64 * 16;
                 frame.pc += 2;
                 continue;
             }
@@ -1603,6 +1630,7 @@ impl Driver<'_> {
                             for (row, output) in entities.into_iter().flatten().zip(&plan.rows) {
                                 if let Some(dst) = output.entity {
                                     regs.set_word(dst, row.entity);
+                                    self.batch_payload.query_bound_entities += 1;
                                 }
                                 for binding in &output.bindings {
                                     match binding {
@@ -1616,6 +1644,7 @@ impl Driver<'_> {
                                             let root = rows.root(row, *required);
                                             regs.set(*dst, Slot::Location(Place { root, path: vec![] }));
                                             self.places += 1;
+                                            self.batch_payload.query_bound_roots += 1;
                                         }
                                     }
                                 }
@@ -1914,6 +1943,7 @@ impl Driver<'_> {
                             unreachable!()
                         };
                         if let Some(place) = self.world.row(rows) {
+                            self.batch_payload.query_bound_roots += 1;
                             store!(dst, Slot::Location(place))
                         } else {
                             frame.pc = *end;
@@ -2178,7 +2208,7 @@ impl Code {
         let mut driver = self.driver();
         let result = driver.unit::<TRACE, FAST>();
         let (status, failure) = match result {
-            Ok(status) => (status, None),
+            Ok(result) => (Status::Done(result.value(self)), None),
             Err(failure) => (Status::Failed(failure.kind), Some(failure)),
         };
         Run {
@@ -2225,6 +2255,7 @@ impl Code {
             count: 0,
             places: 0,
             copied: 0,
+            batch_payload: BatchPayload::default(),
             schema: self.bytes().into(),
             started: vec![],
             ready: std::collections::VecDeque::new(),
@@ -2251,16 +2282,23 @@ impl Code {
         count: usize,
         alloc: impl Fn() -> u64,
     ) -> Result<(u128, i32, [u64; 4], u64), Failure> {
+        self.batch_meter_detail::<FAST>(count, alloc).map(|(ns, total, metrics, alloc, _)| (ns, total, metrics, alloc))
+    }
+
+    pub fn batch_meter_detail<const FAST: bool>(
+        &self,
+        count: usize,
+        alloc: impl Fn() -> u64,
+    ) -> Result<(u128, i32, [u64; 4], u64, BatchPayload), Failure> {
         let mut driver = self.driver();
         let before = alloc();
         let start = std::time::Instant::now();
         let mut total = 0;
         for _ in 0..count {
-            let Status::Done(value) = driver.unit::<false, FAST>()? else {
-                unreachable!()
-            };
-            total = value.as_i64().expect("吞吐批次要求整数结果") as i32;
+            total = driver.unit::<false, FAST>()?.integer(self);
         }
+        driver.batch_payload.slots = driver.copied;
+        driver.batch_payload.world = driver.world.copied;
         Ok((
             start.elapsed().as_nanos(),
             total,
@@ -2268,9 +2306,10 @@ impl Code {
                 driver.count,
                 driver.places,
                 driver.world.witnesses,
-                driver.copied + driver.world.copied,
+                driver.batch_payload.slots + driver.batch_payload.install + driver.batch_payload.world,
             ],
             alloc() - before,
+            driver.batch_payload,
         ))
     }
 }
@@ -2284,7 +2323,8 @@ impl Session<'_> {
         if let Some(failure) = &self.stopped {
             return Err(failure.clone());
         }
-        let result = self.driver.advance::<true, true>(&mut self.waiting);
+        let result = self.driver.advance::<true, true>(&mut self.waiting)
+            .map(|result| result.map_or(Status::Suspended, |exit| Status::Done(exit.value(self.driver.code))));
         self.stopped = result.as_ref().err().cloned();
         result
     }
@@ -2327,10 +2367,7 @@ mod tests {
         let source = crate::compile_text(text).unwrap();
         let mut driver = source.driver();
         let mut waiting = vec![];
-        assert_eq!(
-            driver.advance::<true, true>(&mut waiting).unwrap(),
-            Status::Suspended
-        );
+        assert!(driver.advance::<true, true>(&mut waiting).unwrap().is_none());
         for mut changed in [
             crate::compile_text(&text.replace("[\"x\",4]", "[\"x\",5]")).unwrap(),
             crate::compile_text(text).unwrap(),

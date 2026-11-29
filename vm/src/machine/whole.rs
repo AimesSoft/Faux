@@ -12,6 +12,9 @@ fn supports_host(program: &Program, region: &Region) -> bool {
         | Op::Numeric(..) | Op::Convert(..) | Op::Equal(..) | Op::PackRecord(..)
         | Op::Local(..) | Op::ReadOnlyLocal(..) | Op::Resource(..) | Op::Field(..) | Op::Index(..)
         | Op::Read(..) | Op::Write(..) => true,
+        Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..)
+        | Op::AdvanceQuery(..) | Op::OpenEntities(..) | Op::AdvanceEntity(..) | Op::Emit(..)
+        | Op::PackSum(..) | Op::IsCase(..) | Op::Case(..) => true,
         Op::Builtin(_, Builtin::Abs, args, _) => matches!(args.as_slice(), [src]
             if matches!(slot(src), Some(Ty::Value(id)) if program.config.layouts[id] == Layout::I32)),
         _ => false,
@@ -21,6 +24,8 @@ fn supports_host(program: &Program, region: &Region) -> bool {
 pub(crate) struct Linked {
     image: Image,
     arrays: Vec<String>,
+    entities: bool,
+    emits: bool,
 }
 
 pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
@@ -43,6 +48,7 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
         let mut visited = std::collections::BTreeSet::new();
         let mut arrays = std::collections::BTreeSet::new();
         let mut pending = vec![name];
+        let (mut entities, mut emits) = (false, false);
         while let Some(region) = pending.pop() {
             if !visited.insert(region) { continue; }
             let region = &program.regions[region];
@@ -50,6 +56,8 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
                 match &step.op {
                     Op::Call(_, target, _) => pending.push(target),
                     Op::Next(..) => pending.push(region.header.lower.as_ref().unwrap()),
+                    Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..) | Op::OpenEntities(..) => entities = true,
+                    Op::Emit(..) => emits = true,
                     Op::Resource(_, key) if matches!(program.config.layouts[&program.config.resources[key].0], Layout::Array(_)) => {
                         arrays.insert(key.clone());
                     }
@@ -57,12 +65,12 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
                 }
             }
         }
-        Some(Linked { image, arrays: arrays.into_iter().collect() })
+        Some(Linked { image, arrays: arrays.into_iter().collect(), entities, emits })
     }).collect()
 }
 
 pub(super) struct Host<'a> {
-    activations: Vec<Option<(Activation<'a>, Vec<faux_runtime::Place>)>>,
+    activations: Vec<Option<(Activation<'a>, Vec<faux_runtime::Place>, &'a Linked)>>,
     bindings: Bindings,
     args: Vec<Value>,
 }
@@ -75,6 +83,8 @@ impl<'a> Host<'a> {
             bindings.resources.extend(code.cfg.resources.keys().map(|name| {
                 (name.clone(), faux_runtime::Place { root: Root::Resource(world.resource_id(name)), path: vec![] })
             }));
+            bindings.components.extend(code.cfg.components.keys().map(|name| (name.clone(), world.component_id(name))));
+            bindings.events.extend(code.cfg.layouts.keys().map(|name| (name.clone(), world.id(name))));
             let fields = code.cfg.layouts.values().filter_map(|layout| match layout {
                 Layout::Record(fields) => Some(fields.keys()),
                 _ => None,
@@ -83,14 +93,15 @@ impl<'a> Host<'a> {
                 bindings.fields.entry(name.clone()).or_insert_with(|| world.field_id(name));
             }
             activations.extend(code.whole.iter().map(|image| image.as_ref().map(|linked| {
-                (linked.image.activation(), linked.arrays.iter().map(|name| bindings.resources[name].clone()).collect())
+                (linked.image.activation(), linked.arrays.iter().map(|name| bindings.resources[name].clone()).collect(), linked)
             })));
         }
         Self { activations, bindings, args: Vec::new() }
     }
 
-    pub(super) fn can_enter(&self, target: usize, world: &World) -> bool {
-        self.activations.get(target).and_then(Option::as_ref).is_some_and(|(_, arrays)| {
+    pub(super) fn can_enter(&self, target: usize, world: &World, publish_events: bool) -> bool {
+        self.activations.get(target).and_then(Option::as_ref).is_some_and(|(_, arrays, linked)| {
+            if (linked.entities && !world.direct_entities()) || (linked.emits && !publish_events) { return false; }
             // 镜像允许写标量，不允许调整数组形状；在执行任何操作前验证快照上限与分页。
             let runtime = world.native_read();
             arrays.iter().all(|place| runtime.collection_len(place).is_ok_and(|len| {
@@ -102,9 +113,9 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn run(&mut self, target: usize, args: impl Iterator<Item = Value>, owned: bool,
-        world: &mut World, budget: &mut u64, fuel: &mut u64, frame: u64, segment: u64) -> Result<Value, Failure>
+        world: &mut World, budget: &mut u64, fuel: &mut u64, event_pending: &mut bool, frame: u64, segment: u64) -> Result<Value, Failure>
     {
-        let (activation, _) = self.activations[target].as_mut().unwrap();
+        let (activation, _, linked) = self.activations[target].as_mut().unwrap();
         self.args.clear();
         self.args.extend(args);
         activation.start(&self.args, owned).expect("已链接的实参不合布局");
@@ -129,6 +140,7 @@ impl<'a> Host<'a> {
         };
         *budget = meter.budget;
         *fuel = meter.fuel;
+        *event_pending |= linked.emits;
         outcome.map_err(|fault| Failure { kind: fault.kind, frame: fault.coordinates.frame,
             segment: fault.coordinates.segment, site: fault.site })
     }

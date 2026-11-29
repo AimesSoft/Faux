@@ -77,6 +77,7 @@ pub struct Checked {
     pub access: HashMap<(usize, NodeId), Access>,
     pub calls: HashMap<(usize, NodeId), CallPlan>,
     pub bindings: Vec<Binding>,
+    pub(crate) host_writes: HashMap<(usize, NodeId), HashSet<Name>>,
     pub effects: HashMap<SymId, Effect>,
     pub(crate) literals: HashMap<(usize, NodeId), Value>,
     pub diagnostics: Vec<Diagnostic>,
@@ -103,6 +104,8 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         result: Ty::Unit,
         loops: vec![],
         patch: None,
+        host_writes: HashMap::new(),
+        advice_writes: HashSet::new(),
         extended: false,
         placed: HashSet::new(),
         uniques: vec![],
@@ -186,7 +189,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { locals, types, access: c.access, calls, bindings: c.bindings, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let mut checked = Checked { locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -274,6 +277,8 @@ struct Checker<'a> {
     loops: Vec<bool>,
     /// 正在检查补丁体时：被包节点的接口。
     patch: Option<Interface>,
+    host_writes: HashMap<(usize, NodeId), HashSet<Name>>,
+    advice_writes: HashSet<Name>,
     /// 算覆盖时把模组加的变体也算进去。
     extended: bool,
     /// 被当作位置来用的表达式：赋值的左边、取别名的、取字段或下标的、交出去的。
@@ -1235,6 +1240,9 @@ impl<'a> Checker<'a> {
 
     fn check_shared_write(&mut self, place: &Expr) {
         let paths = self.storage_paths(place);
+        if self.patch.is_some() {
+            self.advice_writes.extend(paths.iter().filter_map(|path| path[0].strip_prefix("host:").map(str::to_owned)));
+        }
         if let Some((_, at)) = self.shared.iter().find(|(shared, _)| paths.iter().any(|path|
             shared.iter().zip(path).all(|(left, right)| left == right || left == "index:*" || right == "index:*"))) {
             self.error(*at, format!("共享的集合来源在第 {} 行被修改；请在读出处写 `.clone()`", place.pos.line));
@@ -2636,6 +2644,13 @@ impl<'a> Checker<'a> {
             }
         }
         self.settle(from);
+        match advice {
+            Advice::Before(body) | Advice::After { body, .. } | Advice::Map { body, .. }
+            | Advice::Around { body, .. } | Advice::Replace { body, .. } | Advice::Case { body, .. } => {
+                self.host_writes.insert((self.file, body.id), std::mem::take(&mut self.advice_writes));
+            }
+            Advice::Adjust { .. } => (),
+        }
         self.patch = None;
     }
 

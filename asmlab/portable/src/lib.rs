@@ -40,22 +40,27 @@ const ARRAY_CAPACITY: u32 = 64;
 #[derive(Clone)]
 enum Shape {
     Word(Layout),
+    OptionalEntity,
     Record(Vec<(String, Shape)>),
     Array,
+    PlaceOnly,
 }
 
 impl Shape {
     fn width(&self) -> u32 {
         match self {
             Self::Word(_) => 1,
+            Self::OptionalEntity => 2,
             Self::Record(fields) => fields.iter().map(|(_, field)| field.width()).sum(),
             Self::Array => 1 + ARRAY_CAPACITY,
+            Self::PlaceOnly => unreachable!(),
         }
     }
 }
 
 #[derive(Clone)]
 enum Host {
+    PlaceWindow(Vec<(u32, u32, bool)>),
     Resource { dst: u32, id: String },
     Component { dst: u32, born: EntitySource, id: String },
     Emit { src: u32, layout: String, fields: Vec<(String, Shape)> },
@@ -63,7 +68,8 @@ enum Host {
     Index { dst: u32, src: u32, index: u32 },
     Read { dst: u32, src: u32, shape: Shape },
     Write { dst: u32, src: u32 },
-    OpenQuery { dst: u32, required: Vec<String>, without: Vec<String> },
+    OpenQuery { dst: u32, required: Vec<String>, without: Vec<String>, pairs: bool },
+    AdvanceEntity { dst: u32, cursor: u32 },
     AdvanceQuery { cursor: u32, row: Vec<Option<u32>> },
     Builtin { op: Op, args: Vec<(u32, Layout)>, dst: u32, result: Layout },
     Float(FloatOp),
@@ -188,8 +194,44 @@ mod tests {
 
 pub struct Activation<'image> {
     image: &'image Image, frame: Vec<u64>, places: Vec<Option<Place>>,
-    cursors: BTreeMap<usize, faux_runtime::Cursor>,
+    cursors: BTreeMap<usize, QueryCursor>,
     links: Vec<Link>, offset: u32, depth: u32, pc: u32, state: State,
+}
+
+enum QueryCursor {
+    Single(faux_runtime::Cursor),
+    Pair(PairCursor),
+}
+
+struct PairCursor {
+    left: faux_runtime::Cursor,
+    current: Option<(u64, faux_runtime::Cursor, faux_runtime::Cursor)>,
+}
+
+impl PairCursor {
+    fn next(&mut self, world: &Fast) -> Option<(faux_runtime::Row, faux_runtime::Row)> {
+        loop {
+            if let Some((born, before, right)) = &mut self.current {
+                let mut replay = before.clone();
+                if let Some(left) = world.row(&mut replay).filter(|row| row.born == *born)
+                    && let Some(right) = world.row(right) {
+                    return Some((left, right));
+                }
+            }
+            let before = self.left.clone();
+            self.current = world.next_born(&mut self.left).map(|born| (born, before, self.left.clone()));
+            self.current.as_ref()?;
+        }
+    }
+}
+
+fn bind_query_row(offset: u32, frame: &mut [u64], places: &mut [Option<Place>],
+    row: &[Option<u32>], values: faux_runtime::Row)
+{
+    if let Some(dst) = row[0] { frame[(offset + dst) as usize] = values.born; }
+    for (dst, place) in row[1..].iter().zip(values.required) {
+        if let Some(dst) = dst { places[(offset + dst) as usize] = Some(place); }
+    }
 }
 
 impl Image {
@@ -235,6 +277,17 @@ fn decode(layout: &Layout, word: u64) -> Value {
 fn encode_param(shape: &Shape, value: &Value, frame: &mut [u64]) -> Option<()> {
     match shape {
         Shape::Word(layout) => { frame[0] = encode(layout, value)?; }
+        Shape::OptionalEntity => {
+            let fields = value.as_object()?;
+            if fields.len() != 1 { return None; }
+            if let Some(entity) = fields.get("some") {
+                frame[1] = entity.as_u64()?;
+                frame[0] = 1;
+            } else {
+                if !fields.get("none")?.as_object()?.is_empty() { return None; }
+                frame[..2].fill(0);
+            }
+        }
         Shape::Record(fields) => {
             let record = value.as_object()?;
             if record.len() != fields.len() { return None; }
@@ -242,7 +295,7 @@ fn encode_param(shape: &Shape, value: &Value, frame: &mut [u64]) -> Option<()> {
                 encode_param(shape, record.get(name)?, &mut frame[index..])?;
             }
         }
-        Shape::Array => unreachable!(),
+        Shape::Array | Shape::PlaceOnly => unreachable!(),
     }
     Some(())
 }
@@ -369,6 +422,17 @@ impl Activation<'_> {
         let offset = self.offset;
         let place = |src| self.places[(offset + src) as usize].as_ref().unwrap();
         let result = match host {
+            Host::PlaceWindow(window) => {
+                for (index, &(_, src, exclusive)) in window.iter().enumerate() {
+                    if exclusive && window[..index].iter().any(|&(_, other, exclusive)| exclusive && place(src).overlaps(place(other))) {
+                        return Ok(Err(self.fault(Fault::OverlappingInout, coordinates)));
+                    }
+                }
+                for &(dst, src, _) in window {
+                    self.places[(offset + dst) as usize] = self.places[(offset + src) as usize].clone();
+                }
+                Ok(())
+            }
             Host::Resource { dst, id } => {
                 let location = bindings.resources.get(id).ok_or_else(|| HostError::Binding(id.clone()))?;
                 let index = self.absolute(*dst);
@@ -417,6 +481,25 @@ impl Activation<'_> {
                 let index = self.absolute(*dst);
                 read_world_word(world, place(*src)).map(|out| self.frame[index] = out)
             }
+            Host::Read { dst, src, shape: Shape::Record(fields) } => {
+                let index = self.absolute(*dst);
+                let source = place(*src);
+                if fields.is_empty() {
+                    world.check_place(source)
+                } else {
+                    let outcome = (|| {
+                        for (word, (field, _)) in fields.iter().enumerate() {
+                            let id = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
+                            match world.read_field_word(source, id) {
+                                Ok(value) => self.frame[index + word] = value,
+                                Err(fault) => return Ok(Err(fault)),
+                            }
+                        }
+                        Ok(Ok(()))
+                    })();
+                    outcome?
+                }
+            }
             Host::Read { dst, src, shape: Shape::Array } => {
                 let index = self.absolute(*dst);
                 let source = place(*src);
@@ -435,30 +518,40 @@ impl Activation<'_> {
             }
             Host::Read { .. } => unreachable!(),
             Host::Write { dst, src } => write_world_word(world, place(*dst), self.frame[self.absolute(*src)]),
-            Host::OpenQuery { dst, required, without } => {
+            Host::OpenQuery { dst, required, without, pairs } => {
                 let resolve = |keys: &[String]| keys.iter().map(|key|
                     bindings.components.get(key).copied().ok_or_else(|| HostError::Binding(key.clone())))
                     .collect::<Result<Vec<_>, _>>();
                 let query = faux_runtime::Query { required: resolve(required)?, without: resolve(without)?, optional: vec![] };
-                self.cursors.insert(self.absolute(*dst), world.open(&query));
+                let cursor = world.open(&query);
+                let cursor = if *pairs { QueryCursor::Pair(PairCursor { left: cursor, current: None }) }
+                    else { QueryCursor::Single(cursor) };
+                self.cursors.insert(self.absolute(*dst), cursor);
+                Ok(())
+            }
+            Host::AdvanceEntity { dst, cursor } => {
+                let (dst, cursor) = (self.absolute(*dst), self.absolute(*cursor));
+                let QueryCursor::Single(cursor) = self.cursors.get_mut(&cursor).unwrap() else { unreachable!() };
+                let born = world.next_born(cursor);
+                self.frame[dst] = u64::from(born.is_some());
+                self.frame[dst + 1] = born.unwrap_or(0);
                 Ok(())
             }
             Host::AdvanceQuery { cursor, row } => {
                 let cursor = self.absolute(*cursor);
-                let Some(values) = world.row(self.cursors.get_mut(&cursor).unwrap()) else {
+                let values = match self.cursors.get_mut(&cursor).unwrap() {
+                    QueryCursor::Single(cursor) => world.row(cursor).map(|row| (row, None)),
+                    QueryCursor::Pair(cursor) => cursor.next(world).map(|(left, right)| (left, Some(right))),
+                };
+                let Some((left, right)) = values else {
                     self.pc = self.image.code[self.pc as usize].imm as u32;
                     self.state = State::Ready;
                     return Ok(Ok(()));
                 };
-                if let Some(dst) = row[0] {
-                    let index = self.absolute(dst);
-                    self.frame[index] = values.born;
-                }
-                for (dst, place) in row[1..].iter().zip(values.required) {
-                    if let Some(dst) = dst {
-                        let index = self.absolute(*dst);
-                        self.places[index] = Some(place);
-                    }
+                let width = 1 + left.required.len();
+                bind_query_row(offset, &mut self.frame, &mut self.places, &row[..width], left);
+                if let Some(right) = right {
+                    bind_query_row(offset, &mut self.frame, &mut self.places, &row[width..], right);
                 }
                 Ok(())
             }

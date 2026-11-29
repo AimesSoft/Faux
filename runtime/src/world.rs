@@ -197,9 +197,12 @@ impl Life {
     }
 }
 type PageColumn<S> = Vec<Option<Box<ResidentPage<S>>>>;
+const IDLE_FLAT_PAGES: usize = 2;
+type IdlePages<S> = SmallVec<[Box<ResidentPage<S>>; IDLE_FLAT_PAGES]>;
 struct PageDirectory<S> {
     components: Vec<PageColumn<S>>,
     flat: Vec<Option<Rc<AbiShape>>>,
+    idle: Vec<IdlePages<S>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
 }
 impl<S> PageDirectory<S> {
@@ -235,23 +238,31 @@ impl<S> PageDirectory<S> {
                 if pages.len() <= number {
                     pages.resize_with(number + 1, || None);
                 }
-                pages[number].get_or_insert_with(|| Box::new(match &self.flat[column] {
+                pages[number].get_or_insert_with(|| {
+                    self.idle[column].pop().unwrap_or_else(|| Box::new(match &self.flat[column] {
                         Some(shape) => ResidentPage {
                             rows: Page::Flat(FlatPage { shape: shape.clone(), records: RecordPage::new(shape.cells) }),
                             dirty: false,
                         },
                         None => empty(),
                     }))
+                })
             }
             PageKey::Other(kind, side, number) => self.other.entry((kind, side, number)).or_insert_with(empty),
         }
     }
+    /// 只摘除无安装见证的页。空定长页只在本列复用，不保留逻辑页号或脏位。
     fn remove(&mut self, key: PageKey) {
         match key {
             PageKey::Column(column, number) => {
                 let number = usize::try_from(number).unwrap();
                 let pages = &mut self.components[column];
-                pages[number] = None;
+                let mut page = pages[number].take().unwrap();
+                let idle = &mut self.idle[column];
+                if self.flat[column].is_some() && idle.len() < IDLE_FLAT_PAGES {
+                    page.dirty = false;
+                    idle.push(page);
+                }
                 while pages.last().is_some_and(Option::is_none) { pages.pop(); }
             }
             PageKey::Other(kind, side, number) => { self.other.remove(&(kind, side, number)); }
@@ -265,13 +276,21 @@ struct Pages<S> {
     active: bool,
     copies: u64,
 }
-enum PageBackup<S> {
-    Rows(Vec<Option<RowData<S>>>),
+enum PageBackup {
+    Rows(std::ops::Range<usize>),
     Flat(RecordBackup),
 }
 struct PageUndo<S> {
-    pages: Vec<(PageKey, PageBackup<S>)>,
+    pages: Vec<(PageKey, PageBackup)>,
     words: Vec<u64>,
+    rows: Vec<Option<RowData<S>>>,
+}
+impl<S: Clone> PageUndo<S> {
+    fn save_rows(&mut self, rows: &[Option<RowData<S>>]) -> PageBackup {
+        let start = self.rows.len();
+        self.rows.extend_from_slice(rows);
+        PageBackup::Rows(start..self.rows.len())
+    }
 }
 #[cold]
 fn save_flat<S>(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &RecordPage) {
@@ -284,6 +303,7 @@ impl<S: Clone> Pages<S> {
         self.column_ids.insert((kind, side), self.now.components.len());
         self.now.components.push(Vec::new());
         self.now.flat.push(flat);
+        self.now.idle.push(IdlePages::new());
     }
     fn key(&self, kind: Kind, side: Option<Id>, number: u64) -> PageKey {
         if !matches!(kind, Kind::Local(_)) && let Some(&column) = self.column_ids.get(&(kind, side)) {
@@ -323,7 +343,7 @@ impl<S: Clone> Pages<S> {
     fn save(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &mut ResidentPage<S>) {
         *copies += u64::from(!page.rows.is_empty());
         let backup = match &page.rows {
-            Page::Rows(rows) => PageBackup::Rows(rows.clone()),
+            Page::Rows(rows) => undo.save_rows(rows),
             Page::Flat(flat) => PageBackup::Flat(flat.records.backup(&mut undo.words)),
         };
         undo.pages.push((key, backup));
@@ -334,7 +354,10 @@ impl<S: Clone> Pages<S> {
             let page = self.now.get_mut(key).unwrap();
             if rollback {
                 match (&mut page.rows, saved) {
-                    (Page::Rows(rows), PageBackup::Rows(saved)) => *rows = saved,
+                    (Page::Rows(rows), PageBackup::Rows(saved)) => {
+                        rows.clear();
+                        rows.extend(self.undo.rows[saved].iter_mut().map(Option::take));
+                    }
                     (Page::Flat(flat), PageBackup::Flat(saved)) =>
                         flat.records.restore(saved, &self.undo.words),
                     _ => unreachable!(),
@@ -347,6 +370,7 @@ impl<S: Clone> Pages<S> {
             }
         }
         self.undo.words.clear();
+        self.undo.rows.clear();
         self.active = false;
     }
 }
@@ -364,7 +388,7 @@ pub struct Cursor {
     candidates: Rc<Candidates>,
     next: usize,
     #[serde(skip)]
-    epoch: Option<Rc<()>>,
+    epoch: Option<(Rc<()>, Serial)>,
 }
 impl PartialEq for Cursor {
     fn eq(&self, other: &Self) -> bool {
@@ -433,9 +457,10 @@ pub struct World<S: Storage> {
     numbers: Counters,
     start: Option<Counters>,
     cache: QueryCache,
-    epoch: Option<Rc<()>>,
-    old_cache: Option<(QueryCache, Option<Rc<()>>)>,
-    query_scratch: (Vec<Serial>, Vec<(u64, u64)>),
+    query_world: Rc<()>,
+    revision: Serial,
+    revision_clock: Serial,
+    start_revision: Serial,
     builds: u64,
     places: Cell<u64>,
 }
@@ -662,7 +687,6 @@ pub struct ResourceWordPlan(FixedPath);
 #[derive(Clone)]
 pub struct WordMapPlan {
     path: FixedPath,
-    item: Rc<AbiShape>,
 }
 impl FieldSpan {
     pub fn width(&self) -> usize { self.width }
@@ -677,13 +701,19 @@ fn row_span_mut<'a>(rows: &'a mut Vec<Option<RowData<Packed>>>, dirty: &mut bool
         .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?
         .data.span(&span.layout, span.offset, span.width)?;
     if active && !*dirty {
-        undo.pages.push((PageKey::Column(span.column, number), PageBackup::Rows(rows.clone())));
+        let backup = undo.save_rows(rows);
+        undo.pages.push((PageKey::Column(span.column, number), backup));
         *copies += 1;
         *dirty = true;
     }
     Ok(rows[index].as_mut().unwrap().data.span_mut(span.offset, span.width))
 }
-type QueryCache = BTreeMap<Rc<Query>, (Cursor, Vec<(u64, u64)>)>;
+type QueryCache = BTreeMap<Rc<Query>, CachedQuery>;
+struct CachedQuery {
+    cursor: Cursor,
+    spare: Rc<Candidates>,
+    masks: Vec<(u64, u64)>,
+}
 /// 页屏障后的行借用；只能在当前世界借用期使用。
 pub struct Direct<'a>(DirectRow<'a>);
 enum DirectRow<'a> {
@@ -723,9 +753,9 @@ impl<S: Storage> Default for World<S> {
             has_sides: false,
             windows: FrameWindows::default(),
             pages: Pages {
-                now: PageDirectory { components: Vec::new(), flat: Vec::new(), other: BTreeMap::new() },
+                now: PageDirectory { components: Vec::new(), flat: Vec::new(), idle: Vec::new(), other: BTreeMap::new() },
                 column_ids: BTreeMap::new(),
-                undo: PageUndo { pages: Vec::new(), words: Vec::new() },
+                undo: PageUndo { pages: Vec::new(), words: Vec::new(), rows: Vec::new() },
                 active: false, copies: 0,
             },
             alive: Life::default(),
@@ -738,9 +768,10 @@ impl<S: Storage> Default for World<S> {
             },
             start: None,
             cache: BTreeMap::new(),
-            epoch: None,
-            old_cache: None,
-            query_scratch: (Vec::new(), Vec::new()),
+            query_world: Rc::new(()),
+            revision: 0,
+            revision_clock: 0,
+            start_revision: 0,
             builds: 0,
             places: Cell::new(0),
         }
@@ -797,6 +828,7 @@ impl<S: Storage> World<S> {
     pub fn begin(&mut self) {
         assert!(self.start.is_none(), "帧已打开");
         self.start = Some(self.numbers);
+        self.start_revision = self.revision;
         self.windows.begin();
         self.pages.active = true;
         self.locals.active = true;
@@ -812,15 +844,8 @@ impl<S: Storage> World<S> {
         self.mail.finish(rollback);
         if rollback {
             self.numbers = old;
-            if let Some((cache, epoch)) = self.old_cache.take() {
-                let discarded = std::mem::replace(&mut self.cache, cache);
-                self.recycle_queries(discarded);
-                self.epoch = epoch;
-            }
+            self.revision = self.start_revision;
         } else {
-            if let Some((cache, _)) = self.old_cache.take() {
-                self.recycle_queries(cache);
-            }
             self.numbers.frame += 1
         }
     }
@@ -828,28 +853,7 @@ impl<S: Storage> World<S> {
         self.numbers.frame
     }
     fn invalidate(&mut self) {
-        if self.start.is_some() && self.old_cache.is_none() {
-            self.old_cache = Some((std::mem::take(&mut self.cache), self.epoch.take()));
-        } else {
-            let cache = std::mem::take(&mut self.cache);
-            self.recycle_queries(cache);
-            self.epoch = None;
-        }
-    }
-    fn recycle_queries(&mut self, cache: QueryCache) {
-        let (candidate_scratch, mask_scratch) = &mut self.query_scratch;
-        for (_, (cursor, mut masks)) in cache {
-            if let Ok(Candidates(mut candidates)) = Rc::try_unwrap(cursor.candidates)
-                && candidates.capacity() > candidate_scratch.capacity()
-            {
-                candidates.clear();
-                *candidate_scratch = candidates;
-            }
-            if masks.capacity() > mask_scratch.capacity() {
-                masks.clear();
-                *mask_scratch = masks;
-            }
-        }
+        self.revision = fresh(&mut self.revision_clock);
     }
     pub fn next_input(&mut self) -> u64 {
         fresh(&mut self.numbers.input)
@@ -1224,12 +1228,32 @@ impl<S: Storage> World<S> {
     }
     /// 按出生顺序冻结候选及其必需组件的安装号。仅缓存独占的缓冲可以回收，
     /// 已交付的游标不受结构编辑、回滚或下一次打开影响。
+    /// 世界保留每种查询的描述及两份候选缓冲；稳定负载的重建复用既有容量。
     pub fn open(&mut self, query: &Query) -> Cursor {
-        if let Some((cursor, _)) = self.cache.get(query) {
-            return cursor.clone();
+        self.prepare_query(query).cursor.clone()
+    }
+
+    fn prepare_query(&mut self, query: &Query) -> &CachedQuery {
+        if !self.cache.contains_key(query) {
+            let query = Rc::new(query.clone());
+            let cursor = Cursor { query: query.clone(), candidates: Rc::new(Candidates(Vec::new())), next: 0, epoch: None };
+            self.cache.insert(query, CachedQuery { cursor, spare: Rc::new(Candidates(Vec::new())), masks: Vec::new() });
         }
-        let (mut candidates, mut masks) = std::mem::take(&mut self.query_scratch);
-        self.scan_query(query, |born, page, slot, stamps| {
+        let cache = self.cache.get_mut(query).unwrap();
+        if cache.cursor.epoch.as_ref().is_some_and(|(_, revision)| *revision == self.revision) {
+            return cache;
+        }
+        if Rc::get_mut(&mut cache.cursor.candidates).is_none() {
+            std::mem::swap(&mut cache.cursor.candidates, &mut cache.spare);
+        }
+        if Rc::get_mut(&mut cache.cursor.candidates).is_none() {
+            cache.cursor.candidates = Rc::new(Candidates(Vec::new()));
+        }
+        let candidates = &mut Rc::get_mut(&mut cache.cursor.candidates).unwrap().0;
+        let masks = &mut cache.masks;
+        candidates.clear();
+        masks.clear();
+        Self::scan_query(&self.alive, &self.slots, &self.pages, query, |born, page, slot, stamps| {
             candidates.push(born);
             candidates.extend_from_slice(stamps);
             if S::PAGE_ROWS == 64 {
@@ -1239,15 +1263,9 @@ impl<S: Storage> World<S> {
                 masks.last_mut().unwrap().1 |= 1u64 << slot;
             }
         });
-        let cursor = Cursor {
-            query: Rc::new(query.clone()),
-            candidates: Rc::new(Candidates(candidates)),
-            next: 0,
-            epoch: Some(self.epoch.get_or_insert_with(|| Rc::new(())).clone()),
-        };
-        self.cache.insert(cursor.query.clone(), (cursor.clone(), masks));
+        cache.cursor.epoch = Some((self.query_world.clone(), self.revision));
         self.builds += 1;
-        cursor
+        cache
     }
 
     /// 同步枚举当前命中的出生号和必需组件根，按出生顺序、声明查询项顺序交付。
@@ -1256,24 +1274,26 @@ impl<S: Storage> World<S> {
     /// 查询的必需与排除项分别不超过八个时，运行时扫描和交付不分配。
     pub fn visit_query_roots(&self, query: &Query, mut visit: impl FnMut(u64, &[Root])) {
         let mut roots = SmallVec::<[Root; 8]>::new();
-        self.scan_query(query, |born, _, _, stamps| {
+        Self::scan_query(&self.alive, &self.slots, &self.pages, query, |born, _, _, stamps| {
             roots.clear();
             roots.extend(query.required.iter().zip(stamps).map(|(&id, &stamp)| Root::Component(born, id, stamp)));
             visit(born, &roots);
         });
     }
 
-    fn scan_query(&self, query: &Query, mut visit: impl FnMut(u64, u64, usize, &[Serial])) {
+    fn scan_query(alive: &Life, slots: &slots::Slots, pages: &Pages<S>, query: &Query,
+        mut visit: impl FnMut(u64, u64, usize, &[Serial]))
+    {
         let mut last_page = None;
         let mut required = SmallVec::<[_; 8]>::new();
         let mut without = SmallVec::<[_; 8]>::new();
         let mut stamps = SmallVec::<[Serial; 8]>::new();
-        for born in self.alive.iter() {
-            let physical = self.slots.slot(born).unwrap();
+        for born in alive.iter() {
+            let physical = slots.slot(born).unwrap();
             let page = physical / S::PAGE_ROWS;
             let slot = (physical % S::PAGE_ROWS) as usize;
             if last_page != Some(page) {
-                let column = |id: &Id| self.pages.get(self.pages.key(Kind::Component(*id), None, page));
+                let column = |id: &Id| pages.get(pages.key(Kind::Component(*id), None, page));
                 required.clear();
                 required.extend(query.required.iter().map(column));
                 without.clear();
@@ -1301,8 +1321,8 @@ impl<S: Storage> World<S> {
     }
     #[inline]
     pub fn next_born(&self, cursor: &mut Cursor) -> Option<u64> {
-        if let (Some(current), Some(saved)) = (&self.epoch, &cursor.epoch)
-            && Rc::ptr_eq(current, saved) {
+        if let Some((world, revision)) = &cursor.epoch
+            && *revision == self.revision && Rc::ptr_eq(&self.query_world, world) {
             let born = *cursor.candidates.0.get(cursor.next)?;
             cursor.next += 1 + cursor.query.required.len();
             return Some(born);
@@ -1480,7 +1500,7 @@ impl Fast {
         let (path, shape) = self.link_fixed_path(kind, fields)?;
         let Plan::Map(item, _) = &shape.plan else { return Err(InvalidLocation) };
         if !matches!(item.plan, Plan::Word) { return Err(InvalidLocation); }
-        Ok(WordMapPlan { path, item: item.clone() })
+        Ok(WordMapPlan { path })
     }
 
     /// 校验给定根的活性、安装号和布局，再借出一次已做页屏障的映射窗口。
@@ -1500,7 +1520,7 @@ impl Fast {
             cell.data.span(&plan.path.layout, plan.path.offset, 1).map(|_| ())
         })?;
         let Page::Rows(rows) = page else { unreachable!() };
-        let map = rows[index].as_mut().unwrap().data.word_map_at(plan.path.offset, &plan.item, &mut self.numbers.witness);
+        let map = rows[index].as_mut().unwrap().data.word_map_at(plan.path.offset, &mut self.numbers.witness);
         Ok(run(map))
     }
 
@@ -1564,7 +1584,7 @@ impl Fast {
 
     fn with_place_word_mut<T>(&mut self, place: &Place, run: impl FnOnce(&mut u64) -> T) -> Result<T> {
         use crate::packed::GridPath;
-        enum Target { Rows(GridPath), Flat(usize) }
+        enum Target { Rows(GridPath), Flat(usize), Inline(usize), Map(usize) }
         let (side, path) = self.route(place);
         let (kind, born, stamp) = place.root.address();
         let row = self.physical(kind, born).ok_or(InvalidLocation)?;
@@ -1573,7 +1593,18 @@ impl Fast {
         let (page, target) = self.pages.edit_checked(key, |page| {
             if page.install(index) != Some(stamp) { return Err(InvalidLocation); }
             match page {
-                Page::Rows(rows) => rows[index].as_ref().unwrap().data.resolve_word(path).map(Target::Rows),
+                Page::Rows(rows) => {
+                    let data = &rows[index].as_ref().unwrap().data;
+                    if let Some(offset) = data.inline_word_offset(path) {
+                        return Ok(Target::Inline(offset));
+                    }
+                    if let [(Step::Key(key), witness)] = path
+                        && let Some(slot) = data.root_map_word_slot(key, *witness)
+                    {
+                        return slot.map(Target::Map);
+                    }
+                    data.resolve_word(path).map(Target::Rows)
+                }
                 Page::Flat(flat) => {
                     let (offset, shape) = flat.locate(path)?;
                     if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
@@ -1583,6 +1614,8 @@ impl Fast {
         })?;
         let target = match (page, target) {
             (Page::Rows(rows), Target::Rows(path)) => rows[index].as_mut().unwrap().data.resolved_word_mut(&path),
+            (Page::Rows(rows), Target::Inline(offset)) => rows[index].as_mut().unwrap().data.inline_word_mut(offset),
+            (Page::Rows(rows), Target::Map(slot)) => rows[index].as_mut().unwrap().data.root_map_word_mut(slot),
             (Page::Flat(flat), Target::Flat(offset)) => &mut flat.row_mut(index)[offset],
             _ => unreachable!(),
         };
@@ -1592,20 +1625,32 @@ impl Fast {
     /// 只接受元素布局为一个标量字的映射；无效位置不登记撤销、不调用回调。
     /// 回调必须在结构修改其他位置、宿主调用或让出前退出。已完成的键编辑不会因
     /// 回调返回错误而单独撤销；调用方按原操作归属报告故障，并由当前帧统一回滚。
+    /// 映射本身就是安装根时直接借用根上的表；嵌套映射仍校验完整投影。
     pub fn with_word_map_mut<T>(&mut self, place: &Place, run: impl FnOnce(WordMap<'_>) -> T) -> Result<T> {
         let (side, path) = self.route(place);
         let (kind, born, stamp) = place.root.address();
         let row = self.physical(kind, born).ok_or(InvalidLocation)?;
         let key = self.pages.key(kind, side, row / Packed::PAGE_ROWS);
         let index = (row % Packed::PAGE_ROWS) as usize;
-        let (page, (path, item)) = self.pages.edit_checked(key, |page| {
+        if path.is_empty() {
+            let (page, ()) = self.pages.edit_checked(key, |page| {
+                let Page::Rows(rows) = page else { return Err(InvalidLocation) };
+                let cell = rows.get(index).and_then(Option::as_ref).ok_or(InvalidLocation)?;
+                if cell.install != stamp { return Err(InvalidLocation); }
+                cell.data.word_map_item().map(|_| ())
+            })?;
+            let Page::Rows(rows) = page else { unreachable!() };
+            let map = rows[index].as_mut().unwrap().data.root_word_map_mut(&mut self.numbers.witness);
+            return Ok(run(map));
+        }
+        let (page, path) = self.pages.edit_checked(key, |page| {
             let Page::Rows(rows) = page else { return Err(InvalidLocation) };
             let cell = rows.get(index).and_then(Option::as_ref).ok_or(InvalidLocation)?;
             if cell.install != stamp { return Err(InvalidLocation); }
             cell.data.resolve_word_map(path)
         })?;
         let Page::Rows(rows) = page else { unreachable!() };
-        let map = rows[index].as_mut().unwrap().data.word_map(&path, &item, &mut self.numbers.witness);
+        let map = rows[index].as_mut().unwrap().data.word_map(&path, &mut self.numbers.witness);
         Ok(run(map))
     }
     /// 装载时把固定路径解析成物理列和格区间。调用者保留句柄和带见证的根，
@@ -1781,8 +1826,8 @@ impl Fast {
             || !self.pages.now.flat.get(write.column).and_then(Option::as_ref)
                 .is_some_and(|shape| Rc::ptr_eq(shape, &write.layout) && Rc::ptr_eq(shape, &read.layout))
         { return false; }
-        if !self.cache.contains_key(query) { self.open(query); }
-        for &(number, mask) in self.cache[query].1.iter() {
+        self.prepare_query(query);
+        for &(number, mask) in &self.cache[query].masks {
             let Page::Flat(page) = self.pages.edit(PageKey::Column(write.column, number)) else { unreachable!() };
             if !visit(page.records.words_mut(), mask, write.layout.cells, write.offset, read.offset) { break; }
         }
@@ -1799,10 +1844,8 @@ impl Fast {
         mut update: impl FnMut(u64, &Direct<'_>) -> u64,
     ) {
         let kind = Kind::Component(query.required[required]);
-        if !self.cache.contains_key(query) {
-            self.open(query);
-        }
-        for &(number, mut mask) in self.cache[query].1.iter() {
+        self.prepare_query(query);
+        for &(number, mut mask) in &self.cache[query].masks {
             let key = self.pages.key(kind, side, number);
             let page = self.pages.edit(key);
             while mask != 0 {
@@ -1822,10 +1865,8 @@ impl Fast {
         mut visit: impl FnMut(u64, Direct<'_>),
     ) {
         let kind = Kind::Component(query.required[required]);
-        if !self.cache.contains_key(query) {
-            self.open(query);
-        }
-        for &(number, mut mask) in self.cache[query].1.iter() {
+        self.prepare_query(query);
+        for &(number, mut mask) in &self.cache[query].masks {
             let key = self.pages.key(kind, side, number);
             let page = self.pages.edit(key);
             while mask != 0 {

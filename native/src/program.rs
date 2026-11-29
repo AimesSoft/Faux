@@ -80,6 +80,7 @@ const WORDS: i128 = -3;
 const ARRAY_WORDS: i128 = -4;
 const RESUME: i128 = -5;
 const TABLE_CALL: i128 = -6;
+const TABLE_READ_PAIR: i128 = -7;
 
 fn sleeping(region: &Region) -> bool {
     region.steps.iter().any(|step| matches!(step.op, Op::Yield))
@@ -310,13 +311,28 @@ pub struct Image {
     pub ll: String,
     pub symbols: BTreeMap<String, usize>,
     pub sites: Vec<Site>,
+    direct_ids: Option<faux_runtime::RuntimeIds>,
+    region_fields: bool,
 }
 
-fn immediate_words(
-    program: &Program,
-    region: &Region,
-    predecessors: &[Vec<usize>],
-) -> BTreeSet<usize> {
+impl Image {
+    pub fn direct_ids(&self) -> Option<&faux_runtime::RuntimeIds> {
+        self.direct_ids.as_ref()
+    }
+
+    pub fn append_table(&mut self, table: Image) {
+        self.region_fields = table.region_fields;
+        self.sites.extend(table.sites);
+        self.ll.push_str(&table.ll);
+    }
+}
+
+pub fn numbered_ids(ids: &faux_runtime::RuntimeIds) -> [Vec<&str>; 5] {
+    [&ids.components, &ids.resources, &ids.fields, &ids.entries, &ids.variants]
+        .map(|table| (0..=u32::MAX).map_while(|id| table.identity(id)).collect())
+}
+
+fn slot_uses(region: &Region) -> BTreeMap<String, usize> {
     fn count(value: serde_json::Value, uses: &mut BTreeMap<String, usize>) {
         match value {
             serde_json::Value::String(name) => *uses.entry(name).or_default() += 1,
@@ -334,6 +350,32 @@ fn immediate_words(
     for step in &region.steps {
         count(serde_json::to_value(&step.op).unwrap(), &mut uses);
     }
+    uses
+}
+
+fn record_pair<'a>(
+    program: &Program, region: &'a Region, pc: usize,
+    predecessors: &[Vec<usize>], uses: &BTreeMap<String, usize>,
+) -> Option<([&'a str; 2], [&'a str; 2])> {
+    let [first, second, third, fourth] = region.steps.get(pc..pc + 4)? else { return None };
+    let (Op::Field(a, left, field), Op::Read(x, p), Op::Field(b, right, other), Op::Read(y, q)) =
+        (&first.op, &second.op, &third.op, &fourth.op) else { return None };
+    let layout = layout_id(slot_type(region, x));
+    let Layout::Record(fields) = &program.config.layouts[layout] else { return None };
+    (a == p && b == q && field == other && uses[a] == 2 && uses[b] == 2
+        && x != right && a != right && b != x && x != y
+        && layout_id(slot_type(region, y)) == layout
+        && fields.len() == 2 && fields.values().all(|id| scalar(&program.config.layouts[id]))
+        && (1..=3).all(|offset| predecessors[pc + offset] == [pc + offset - 1]))
+        .then_some(([left, right], [x, y]))
+}
+
+fn immediate_words(
+    program: &Program,
+    region: &Region,
+    predecessors: &[Vec<usize>],
+) -> BTreeSet<usize> {
+    let uses = slot_uses(region);
     region
         .steps
         .windows(2)
@@ -427,11 +469,11 @@ fn private_slots(region: &Region) -> (BTreeSet<String>, BTreeSet<String>) {
 }
 
 pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_with_prefix(program, roots, "region", false, false)
+    lower_with_prefix(program, roots, "region", false, None)
 }
 
 pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_with_prefix(program, roots, "region", false, true)
+    lower_with_prefix(program, roots, "region", true, None)
 }
 
 pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Result<Image, String> {
@@ -442,32 +484,40 @@ pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Resul
         false,
         true,
         Some((program.regions.len(), sealed.sites.len())),
+        None,
     )?;
     image.ll.push_str(&region::field_image());
+    image.region_fields = true;
     Ok(image)
 }
 
 pub fn lower_alternate(program: &Program, roots: &[String]) -> Result<Image, String> {
-    lower_with_prefix(program, roots, "alternate_region", false, false)
+    lower_with_prefix(program, roots, "alternate_region", false, None)
 }
 
 pub fn lower_static(program: &Program, roots: &[String], alternate: bool) -> Result<Image, String> {
+    lower_static_with_ids(program, roots, alternate, &runtime_ids(program))
+}
+
+pub fn lower_static_with_ids(
+    program: &Program, roots: &[String], alternate: bool, ids: &faux_runtime::RuntimeIds,
+) -> Result<Image, String> {
     let prefix = if alternate {
         "alternate_region"
     } else {
         "region"
     };
-    lower_with_prefix(program, roots, prefix, true, false)
+    lower_with_prefix(program, roots, prefix, false, Some(ids))
 }
 
 fn lower_with_prefix(
     program: &Program,
     roots: &[String],
     prefix: &str,
-    direct: bool,
     patchable: bool,
+    ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
-    lower_image(program, roots, prefix, direct, patchable, None)
+    lower_image(program, roots, prefix, ids.is_some(), patchable, None, ids)
 }
 
 fn lower_image(
@@ -477,6 +527,7 @@ fn lower_image(
     direct: bool,
     patchable: bool,
     table: Option<(usize, usize)>,
+    ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
@@ -502,7 +553,6 @@ fn lower_image(
         module.declare("n6_world", bridge_abi());
         module.declare("n6_hot", hot_abi());
     }
-    let ids = direct.then(|| runtime_ids(program));
     let mut faults = vec![];
     let mut emitted = BTreeSet::new();
     let mut pending = roots.to_vec();
@@ -583,8 +633,22 @@ fn lower_image(
         } else {
             None
         };
-        let blocks = reachable
-            .iter()
+        let mut pairs = BTreeMap::new();
+        if table.is_some() && !sleepers.contains(&name) {
+            let uses = slot_uses(region);
+            let (private, private_fields) = private_slots(region);
+            let mut next = 0;
+            for &pc in &reachable {
+                if pc >= next && let Some(pair) = record_pair(program, region, pc, &predecessors, &uses)
+                    && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root)) {
+                    pairs.insert(pc, pair);
+                    next = pc + 4;
+                }
+            }
+        }
+        let skipped: BTreeSet<_> = pairs.keys().flat_map(|&pc| pc + 1..pc + 4).collect();
+        reachable.retain(|pc| !skipped.contains(pc));
+        let blocks = reachable.iter()
             .map(|&pc| (pc, fun.block()))
             .collect::<BTreeMap<_, _>>();
         let mut body = Body {
@@ -598,6 +662,7 @@ fn lower_image(
             direct,
             metered,
         };
+        let pair_storage = (!pairs.is_empty()).then(|| (body.fun.words(2), body.fun.words(2)));
         for (index, (id, _)) in region.header.signature.params.iter().enumerate() {
             let input = body.fun.arg(5);
             let cell = body.fun.offset(&input, &word(index));
@@ -694,6 +759,40 @@ fn lower_image(
             };
             fault(&mut body, &mut faults, 0);
             let next = successors(&step.op, pc, &sites);
+            if let Some((roots, outputs)) = pairs.get(&pc) {
+                let base = faults.len() - 1 + table.unwrap().1;
+                faults.extend(region.steps[pc + 1..pc + 4].iter().map(|step| step.site.clone()));
+                let (packet, pair) = pair_storage.as_ref().unwrap();
+                let cell = body.fun.offset(&packet, &word(0));
+                body.fun.store(&cell, &word(pc));
+                let cell = body.fun.offset(&packet, &word(1));
+                let meter = body.fun.arg(1);
+                let meter = body.fun.cast("ptrtoint", &meter, WORD);
+                body.fun.store(&cell, &meter);
+                let first = body.fun.offset(&pair, &word(0));
+                let left = body.get(roots[0]);
+                let right = body.get(roots[1]);
+                let status = body.bridge_status(TABLE_READ_PAIR, &left, &right, Some(&first), &packet);
+                let ok = body.fun.cmp("eq", &status, &int(32, 0));
+                let loaded = body.fun.block();
+                let failed = body.fun.block();
+                body.fun.branch(&ok, loaded, failed);
+                body.fun.enter(failed);
+                let index = body.fun.cast("zext", &status, WORD);
+                let site = body.fun.bin("add", &index, &word(base));
+                let site = body.fun.bin("sub", &site, &word(1));
+                let destination = body.fun.output(2, WORD);
+                body.fun.store(&destination, &site);
+                body.fun.ret(&int(32, 5));
+                body.fun.enter(loaded);
+                for (index, dst) in outputs.iter().enumerate() {
+                    let cell = body.fun.offset(&pair, &word(index));
+                    let value = body.fun.read(&cell);
+                    body.put(dst, &value);
+                }
+                body.fun.jump(blocks[&(pc + 4)]);
+                continue;
+            }
             if folded.contains(&pc) {
                 let Op::Field(dst, src, field) = &step.op else {
                     unreachable!()
@@ -1341,6 +1440,8 @@ fn lower_image(
             .filter(|(name, _)| emitted.contains(name))
             .collect(),
         sites: faults,
+        direct_ids: ids.cloned(),
+        region_fields: false,
     })
 }
 

@@ -1,4 +1,4 @@
-use crate::core::{Anchor, Artifact, Decl, Id, Node, Op, VariantFallback};
+use crate::core::{Anchor, Artifact, Decl, Id, Node, Op, Slot, VariantFallback};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +18,18 @@ pub struct Revision {
     pub anchors: Vec<Move<Anchor>>,
     #[serde(default)]
     pub fields: Vec<Move<FieldId>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<Move<BindingId>>,
+}
+
+#[path = "lineage_bindings.rs"]
+mod bindings;
+pub use bindings::visible_slots;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingId {
+    pub owner: Id,
+    pub slot: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +194,7 @@ fn renumber(artifact: &mut Artifact, prior: &Artifact, history: &[Revision], ste
     }
     for entry in &mut step.anchors { for anchor in &mut entry.to { target(anchor); } }
     for entry in &mut step.declarations { for id in &mut entry.to { *id = derived(id, &closure_sources); } }
+    for entry in &mut step.bindings { for id in &mut entry.to { id.owner = derived(&id.owner, &closure_sources); } }
     Ok(keys.keys().cloned().map(|from| {
         let mut to = from.clone();
         target(&mut to);
@@ -212,7 +225,7 @@ fn unchanged_nodes<'a>(old: &'a Decl, new: &'a Decl, before_artifact: &'a Artifa
 
 pub fn revision(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> Result<Revision, String> {
     if old.pkg != new.pkg || old.base == new.base { return Err("身份账需要同一模块的两个不同版本".into()); }
-    let mut step = Revision { prior: old.base.clone(), later: new.base.clone(), declarations: vec![], anchors: vec![], fields: vec![] };
+    let mut step = Revision { prior: old.base.clone(), later: new.base.clone(), declarations: vec![], anchors: vec![], fields: vec![], bindings: vec![] };
     let mut aliases = BTreeMap::<Id, Vec<&Decl>>::new();
     for after in &new.decls {
         let Some(was) = &after.was else { continue; };
@@ -313,8 +326,124 @@ pub fn revision(old: &Artifact, new: &Artifact, manual: Vec<Move<Anchor>>) -> Re
             map_fallback(tree, next, old, new, &manual, &mut step.anchors)?;
         }
     }
+    fn name(slot: &str) -> &str { slot.rsplit_once(['@', '$']).map_or(slot, |(name, _)| name) }
+    fn unique_binder<'a>(body: &'a [Node], op: &Op, name_of_slot: &str) -> Option<(&'a Node, &'a Slot)> {
+        let mut found = body.iter().filter_map(|node| match &node.op {
+            Op::Bind { slot } | Op::Alias { slot }
+                if std::mem::discriminant(op) == std::mem::discriminant(&node.op) && name(&slot.key) == name_of_slot => Some((node, slot)),
+            _ => None,
+        });
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+    let destination = |owner: &Id, slot: &str| BindingId { owner: owner.clone(), slot: slot.into() };
+    for before in &old.decls {
+        for node in nodes(before) {
+            let slots = bindings::slots(node);
+            let pattern_keys = bindings::pattern_keys(node);
+            if slots.is_empty() && pattern_keys.is_empty() { continue; }
+            let sites = &step.anchors.iter().find(|entry| entry.from.decl == before.id && entry.from.key == node.key).unwrap().to;
+            for (path, slot) in pattern_keys {
+                let to = sites.iter().filter_map(|site| {
+                    let owner = new.decls.iter().find(|decl| decl.id == site.decl)?;
+                    let later = nodes(owner).find(|node| node.key == site.key)?;
+                    if std::mem::discriminant(&node.op) != std::mem::discriminant(&later.op) { return None; }
+                    let (_, other) = bindings::pattern_keys(later).into_iter().find(|(at, other)| *at == path && name(other) == name(slot))?;
+                    Some(destination(&site.decl, other))
+                }).collect();
+                step.bindings.push(Move { from: destination(&before.id, slot), to });
+            }
+            for (index, slot) in slots {
+                let mut to = sites.iter().filter_map(|site| {
+                    let owner = new.decls.iter().find(|decl| decl.id == site.decl)?;
+                    let later = nodes(owner).find(|node| node.key == site.key)?;
+                    if std::mem::discriminant(&node.op) != std::mem::discriminant(&later.op) { return None; }
+                    let (_, other) = bindings::slots(later).into_iter().find(|(at, _)| *at == index)?;
+                    (name(&slot.key) == name(&other.key)).then(|| destination(&site.decl, &other.key))
+                }).collect::<Vec<_>>();
+                if sites.is_empty() && slot.key.contains('@')
+                    && !manual.iter().any(|entry| entry.from.decl == before.id && entry.from.key == node.key)
+                    && let Some(body) = &before.body
+                    && let Some((only, _)) = unique_binder(&body.nodes, &node.op, name(&slot.key))
+                    && only.key == node.key
+                    && let [current] = step.declarations.iter().find(|entry| entry.from == before.id).unwrap().to.as_slice()
+                    && let Some(after) = new.decls.iter().find(|decl| decl.id == *current)
+                    && let Some(next) = &after.body
+                    && let Some((later, other)) = unique_binder(&next.nodes, &node.op, name(&slot.key))
+                    && diff::same_tree((old, &before.id, &body.nodes, &node.edges[0].child),
+                        (new, &after.id, &next.nodes, &later.edges[0].child))? {
+                    to.push(destination(&after.id, &other.key));
+                }
+                step.bindings.push(Move { from: destination(&before.id, &slot.key), to });
+            }
+        }
+    }
+    map_closure_captures(old, new, &mut step);
     Ok(step)
 }
+
+fn map_closure_captures(old: &Artifact, new: &Artifact, step: &mut Revision) {
+    fn origins(artifact: &Artifact) -> BTreeMap<Id, Vec<BindingId>> {
+        let mut captures = BTreeMap::new();
+        for owner in &artifact.decls {
+            let table = nodes(owner).map(|node| (node.key.as_str(), node)).collect::<BTreeMap<_, _>>();
+            for node in table.values() {
+                if let Op::MakeFn { target } = &node.op && target.derivation().is_some() {
+                    let source = node.edges.iter().map(|edge| {
+                        let Op::Local { slot } = &table[edge.child.as_str()].op else { unreachable!("闭包捕获不是局部槽") };
+                        BindingId { owner: owner.id.clone(), slot: slot.clone() }
+                    }).collect();
+                    captures.insert(target.clone(), source);
+                }
+            }
+        }
+        captures
+    }
+    fn source(mut binding: BindingId, origins: &BTreeMap<Id, Vec<BindingId>>, decls: &BTreeMap<&Id, &Decl>) -> BindingId {
+        while let Some(inputs) = origins.get(&binding.owner)
+            && let Some(index) = decls[&binding.owner].api.captures.iter().position(|slot| slot.key == binding.slot) {
+            binding = inputs[index].clone();
+        }
+        binding
+    }
+    let old_origins = origins(old);
+    let new_origins = origins(new);
+    let old_decls = old.decls.iter().map(|decl| (&decl.id, decl)).collect::<BTreeMap<_, _>>();
+    let new_decls = new.decls.iter().map(|decl| (&decl.id, decl)).collect::<BTreeMap<_, _>>();
+    let mut moves = vec![];
+    for (owner, inputs) in &old_origins {
+        let destinations = &step.declarations.iter().find(|entry| &entry.from == owner).unwrap().to;
+        for slot in &old_decls[owner].api.params {
+            let to = destinations.iter().flat_map(|later| {
+                new_decls[later].api.params.iter().filter(|candidate| name_of_slot(&candidate.key) == name_of_slot(&slot.key))
+                    .map(|candidate| BindingId { owner: later.clone(), slot: candidate.key.clone() })
+            }).collect();
+            moves.push(Move { from: BindingId { owner: owner.clone(), slot: slot.key.clone() }, to });
+        }
+        for (slot, input) in old_decls[owner].api.captures.iter().zip(inputs) {
+            let origin = source(input.clone(), &old_origins, &old_decls);
+            let mut to = vec![];
+            for later in destinations {
+                let Some(current) = new_origins.get(later) else { continue; };
+                for (candidate, input) in new_decls[later].api.captures.iter().zip(current) {
+                    let next = source(input.clone(), &new_origins, &new_decls);
+                    let same = if let Some(entry) = step.bindings.iter().find(|entry| entry.from == origin) {
+                        entry.to.contains(&next)
+                    } else {
+                        name_of_slot(&origin.slot) == name_of_slot(&next.slot) && old_decls[&origin.owner].api.params.iter().any(|slot| slot.key == origin.slot)
+                            && new_decls[&next.owner].api.params.iter().any(|slot| slot.key == next.slot)
+                            && step.declarations.iter().any(|entry| entry.from == origin.owner && entry.to.contains(&next.owner))
+                    };
+                    if same { to.push(BindingId { owner: later.clone(), slot: candidate.key.clone() }); }
+                }
+            }
+            moves.push(Move { from: BindingId { owner: owner.clone(), slot: slot.key.clone() }, to });
+        }
+    }
+    step.bindings.extend(moves);
+}
+
+fn name_of_slot(slot: &str) -> &str { slot.rsplit_once(['@', '$']).map_or(slot, |(name, _)| name) }
 
 fn map_fallback(tree: &VariantFallback, next: Option<&VariantFallback>, old: &Artifact, new: &Artifact, manual: &[Move<Anchor>], anchors: &mut Vec<Move<Anchor>>) -> Result<(), String> {
     let matched = next.map(|next| diff::compare((old, &tree.decl, &tree.body.nodes, &tree.body.root), (new, &next.decl, &next.body.nodes, &next.body.root), manual)).transpose()?.unwrap_or_default();

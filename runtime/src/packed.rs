@@ -32,10 +32,15 @@ struct Entry {
     serial: Serial,
     item: Packed,
 }
-#[derive(Clone, Default)]
+#[derive(Clone)]
+enum MapSlots {
+    Words(Grid),
+    Packed(Vec<Option<Entry>>),
+}
+#[derive(Clone)]
 struct Table {
     index: FxHashMap<IndexKey, usize>,
-    slots: Vec<Option<Entry>>,
+    slots: MapSlots,
     free: Vec<usize>,
 }
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -63,61 +68,106 @@ impl IndexKey {
     }
 }
 impl Table {
+    fn new(shape: &AbiShape) -> Self {
+        let slots = if matches!(shape.plan, Plan::Word) {
+            MapSlots::Words(Grid::default())
+        } else {
+            MapSlots::Packed(Vec::new())
+        };
+        Self { index: FxHashMap::default(), slots, free: Vec::new() }
+    }
     fn slot(&self, key: &Key) -> Option<usize> {
         self.index.get(&IndexKey::of(key)).copied()
     }
-    fn get(&self, key: &Key) -> Option<&Entry> {
-        self.slots[self.slot(key)?].as_ref()
+    fn stamp(&self, slot: usize) -> Serial {
+        match &self.slots {
+            MapSlots::Words(grid) => grid.words[2 * slot],
+            MapSlots::Packed(slots) => slots[slot].as_ref().unwrap().serial,
+        }
     }
-    fn get_mut(&mut self, key: &Key) -> Option<&mut Entry> {
-        self.slots[*self.index.get(&IndexKey::of(key))?].as_mut()
+    fn cell(&self, slot: usize) -> (&Grid, usize) {
+        match &self.slots {
+            MapSlots::Words(grid) => (grid, 2 * slot + 1),
+            MapSlots::Packed(slots) => (&slots[slot].as_ref().unwrap().item.grid, 0),
+        }
     }
-    fn add(&mut self, key: Key, entry: Entry) {
+    fn cell_mut(&mut self, slot: usize) -> (&mut Grid, usize) {
+        match &mut self.slots {
+            MapSlots::Words(grid) => (grid, 2 * slot + 1),
+            MapSlots::Packed(slots) => (&mut slots[slot].as_mut().unwrap().item.grid, 0),
+        }
+    }
+    fn words(&mut self) -> &mut Grid {
+        let MapSlots::Words(grid) = &mut self.slots else { unreachable!() };
+        grid
+    }
+    fn put(&mut self, key: &Key, shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) {
+        if matches!(shape.plan, Plan::Word) {
+            let Value::Word(word) = value else { unreachable!() };
+            WordMap::new(self, clock).put_key(key, *word);
+            return;
+        }
+        if let Some(slot) = self.slot(key) {
+            self.cell_mut(slot).0.assign(0, shape, value, clock);
+            return;
+        }
+        let MapSlots::Packed(slots) = &mut self.slots else { unreachable!() };
+        let entry = Some(Entry { serial: fresh(clock), item: Packed::make(shape, value, clock) });
         let slot = if let Some(slot) = self.free.pop() {
-            self.slots[slot] = Some(entry);
+            slots[slot] = entry;
             slot
         } else {
-            self.slots.push(Some(entry));
-            self.slots.len() - 1
+            let slot = slots.len();
+            slots.push(entry);
+            slot
         };
-        self.index.insert(IndexKey::of(&key), slot);
+        self.index.insert(IndexKey::of(key), slot);
     }
-    fn remove(&mut self, key: &Key) -> Option<Entry> {
+    fn remove(&mut self, key: &Key) -> Option<Value> {
         let slot = self.index.remove(&IndexKey::of(key))?;
         self.free.push(slot);
-        self.slots[slot].take()
+        Some(match &mut self.slots {
+            MapSlots::Words(grid) => Value::Word(grid.words[2 * slot + 1]),
+            MapSlots::Packed(slots) => slots[slot].take().unwrap().item.value(),
+        })
     }
 }
 /// 一个已检查路径、已做页屏障的标量映射短借用。仅当前回调有效，
 /// 不得跨宿主调用、让出、其他世界操作或帧边界。
+/// 每个物理槽连续存放见证和字；空槽不在键索引中，重新使用时发新见证。
 pub struct WordMap<'a> {
-    table: &'a mut Table,
-    item: &'a Rc<AbiShape>,
+    index: &'a mut FxHashMap<IndexKey, usize>,
+    words: &'a mut SmallVec<[u64; 2]>,
+    free: &'a mut Vec<usize>,
     clock: &'a mut Serial,
 }
 impl WordMap<'_> {
+    fn new<'a>(table: &'a mut Table, clock: &'a mut Serial) -> WordMap<'a> {
+        let MapSlots::Words(grid) = &mut table.slots else { unreachable!() };
+        WordMap { index: &mut table.index, words: &mut grid.words, free: &mut table.free, clock }
+    }
     /// 插入或覆盖一个键；插入分配新的元素见证，覆盖保留现有见证。
     /// 键、字的编码须符合装载时验证的布局；调用方仍按原顺序逐操作计量。
+    #[inline]
     pub fn put(&mut self, key: Key, word: u64) {
+        self.put_key(&key, word)
+    }
+    #[inline]
+    fn put_key(&mut self, key: &Key, word: u64) {
         use std::collections::hash_map::Entry as IndexEntry;
-        match self.table.index.entry(IndexKey::of(&key)) {
+        match self.index.entry(IndexKey::of(key)) {
             IndexEntry::Occupied(entry) => {
-                self.table.slots[*entry.get()].as_mut().unwrap().item.grid.words[0] = word;
+                self.words[2 * *entry.get() + 1] = word;
             }
             IndexEntry::Vacant(entry) => {
-                let value = Entry {
-                    serial: fresh(self.clock),
-                    item: Packed {
-                        shape: self.item.clone(),
-                        grid: Grid { words: smallvec![word], ..Grid::default() },
-                    },
-                };
-                let slot = if let Some(slot) = self.table.free.pop() {
-                    self.table.slots[slot] = Some(value);
+                let serial = fresh(self.clock);
+                let slot = if let Some(slot) = self.free.pop() {
+                    self.words[2 * slot..2 * slot + 2].copy_from_slice(&[serial, word]);
                     slot
                 } else {
-                    self.table.slots.push(Some(value));
-                    self.table.slots.len() - 1
+                    let slot = self.words.len() / 2;
+                    self.words.extend_from_slice(&[serial, word]);
+                    slot
                 };
                 entry.insert(slot);
             }
@@ -126,23 +176,25 @@ impl WordMap<'_> {
     /// 批量写入已求值的键和值，按输入顺序逐键插入或覆盖。空表先按批长预留容量；
     /// 重复键仍只在首次插入时发号。无额外的计量或故障检查。
     pub fn put_all(&mut self, entries: &[(Key, u64)]) {
-        if self.table.slots.is_empty() {
-            self.table.index.reserve(entries.len());
-            self.table.slots.reserve(entries.len());
+        if self.words.is_empty() {
+            self.index.reserve(entries.len());
+            self.words.reserve(entries.len() * 2);
         }
-        for (key, word) in entries { self.put(key.clone(), *word); }
+        for (key, word) in entries { self.put_key(key, *word); }
     }
 
     /// 在当前已校验的映射窗口内，按键借出一个既有字槽。缺键是位置故障，
     /// 不插入也不发号；覆盖保留成员见证。这里只按当前键查找，不校验旧的元素位置；
     /// 已持有元素位置时应改用 [`Fast::with_word_map_entry_mut`]。
     pub fn with_entry_mut<T>(&mut self, key: &Key, run: impl FnOnce(&mut u64) -> T) -> Result<T> {
-        let entry = self.table.get_mut(key).ok_or(InvalidLocation)?;
-        Ok(run(&mut entry.item.grid.words[0]))
+        let slot = *self.index.get(&IndexKey::of(key)).ok_or(InvalidLocation)?;
+        Ok(run(&mut self.words[2 * slot + 1]))
     }
     /// 删除一个键并返回原字；重插不会恢复旧元素见证。
     pub fn remove(&mut self, key: &Key) -> Option<u64> {
-        self.table.remove(key).map(|entry| entry.item.grid.words[0])
+        let slot = self.index.remove(&IndexKey::of(key))?;
+        self.free.push(slot);
+        Some(self.words[2 * slot + 1])
     }
 }
 #[derive(Clone)]
@@ -176,7 +228,7 @@ impl Grid {
                 },
                 GridHop::Map(at, slot) => {
                     let Heap::Map(table) = grid.unique(at) else { unreachable!() };
-                    &mut table.slots[slot].as_mut().unwrap().item.grid
+                    table.cell_mut(slot).0
                 }
             };
         }
@@ -284,15 +336,9 @@ impl Grid {
                         Heap::Records(records)
                     }
                     (Plan::Map(ty, _), Value::Map(items)) => {
-                        let mut table = Table::default();
+                        let mut table = Table::new(ty);
                         for (key, item) in items {
-                            table.add(
-                                key.clone(),
-                                Entry {
-                                    serial: fresh(clock),
-                                    item: Packed::make(ty, item, clock),
-                                },
-                            )
+                            table.put(key, ty, item, clock);
                         }
                         Heap::Map(table)
                     }
@@ -334,7 +380,9 @@ impl Grid {
                         .index
                         .iter()
                         .map(|(key, slot)| {
-                            (key.key(), table.slots[*slot].as_ref().unwrap().item.value())
+                            let Plan::Map(item, _) = &shape.plan else { unreachable!() };
+                            let (grid, offset) = table.cell(*slot);
+                            (key.key(), grid.value(offset, item))
                         })
                         .collect(),
                 ),
@@ -373,7 +421,7 @@ impl Grid {
                 };
                 Ok((
                     self.epochs[&at],
-                    table.get(&key).ok_or(InvalidLocation)?.serial,
+                    table.stamp(table.slot(&key).ok_or(InvalidLocation)?),
                 ))
             }
             _ => Err(InvalidLocation),
@@ -424,13 +472,13 @@ impl Grid {
                     _ => Err(InvalidLocation),
                 }
             }
-            (Plan::Map(..), Step::Key(key)) if self.epochs[&at] == stamp.0 => {
+            (Plan::Map(item, _), Step::Key(key)) if self.epochs[&at] == stamp.0 => {
                 let Heap::Map(table) = &*self.heaps[&at] else { unreachable!() };
                 let slot = table.slot(key).ok_or(InvalidLocation)?;
-                let entry = table.slots[slot].as_ref().unwrap();
-                if entry.serial != stamp.1 { return Err(InvalidLocation); }
+                if table.stamp(slot) != stamp.1 { return Err(InvalidLocation); }
                 hop(GridHop::Map(at, slot));
-                entry.item.grid.locate_with(0, &entry.item.shape, tail, hop)
+                let (grid, offset) = table.cell(slot);
+                grid.locate_with(offset, item, tail, hop)
             }
             _ => Err(InvalidLocation),
         }
@@ -483,8 +531,10 @@ impl Grid {
                         grid.edit(index as usize, ty, tail, edit, clock)
                     }
                     (Heap::Map(table), Step::Key(key)) => {
-                        let item = &mut table.get_mut(&key).unwrap().item;
-                        item.grid.edit(0, &item.shape, tail, edit, clock)
+                        let Plan::Map(item, _) = &shape.plan else { unreachable!() };
+                        let slot = table.slot(&key).unwrap();
+                        let (grid, offset) = table.cell_mut(slot);
+                        grid.edit(offset, item, tail, edit, clock)
                     }
                     _ => unreachable!(),
                 },
@@ -516,23 +566,13 @@ impl Grid {
                 let Heap::Map(table) = self.unique(at) else {
                     unreachable!()
                 };
-                if let Some(entry) = table.get_mut(key) {
-                    entry.item.grid.assign(0, ty, value, clock)
-                } else {
-                    table.add(
-                        key.clone(),
-                        Entry {
-                            serial: fresh(clock),
-                            item: Packed::make(ty, value, clock),
-                        },
-                    )
-                }
+                table.put(key, ty, value, clock);
             }
             Edit::Remove(key) => {
                 let Heap::Map(table) = self.unique(at) else {
                     unreachable!()
                 };
-                return Ok(table.remove(key).map(|entry| entry.item.value()));
+                return Ok(table.remove(key));
             }
             Edit::Include(key) | Edit::Exclude(key) => {
                 let Heap::Set(keys) = self.unique(at) else {
@@ -794,22 +834,64 @@ impl Packed {
         if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
         Ok(resolved)
     }
+    #[inline]
+    pub(crate) fn inline_word_offset(&self, path: &[(Step, Witness)]) -> Option<usize> {
+        match (&self.shape.plan, path) {
+            (Plan::Word, []) => Some(0),
+            (Plan::Fields(fields), [(Step::Field(id), (0, 0))]) => {
+                let (offset, field) = fields.get(id)?;
+                matches!(field.plan, Plan::Word).then_some(*offset)
+            }
+            _ => None,
+        }
+    }
+    #[inline]
+    pub(crate) fn inline_word_mut(&mut self, offset: usize) -> &mut u64 {
+        &mut self.grid.words[offset]
+    }
+    pub(crate) fn root_map_word_slot(&self, key: &Key, stamp: Witness) -> Option<Result<usize>> {
+        let Plan::Map(item, _) = &self.shape.plan else { return None };
+        Some((|| {
+            if !matches!(item.plan, Plan::Word) || self.grid.epochs[&0] != stamp.0 {
+                return Err(InvalidLocation);
+            }
+            let Heap::Map(table) = &*self.grid.heaps[&0] else { unreachable!() };
+            let slot = table.slot(key).ok_or(InvalidLocation)?;
+            if table.stamp(slot) != stamp.1 { return Err(InvalidLocation); }
+            Ok(slot)
+        })())
+    }
+    pub(crate) fn root_map_word_mut(&mut self, slot: usize) -> &mut u64 {
+        let Heap::Map(table) = self.grid.unique(0) else { unreachable!() };
+        &mut table.words().words[2 * slot + 1]
+    }
     pub(crate) fn resolved_word_mut(&mut self, path: &GridPath) -> &mut u64 {
         &mut self.grid.follow_mut(path).words[path.at]
     }
-    pub(crate) fn resolve_word_map(&self, path: &[(Step, Witness)]) -> Result<(GridPath, Rc<AbiShape>)> {
+    #[inline]
+    pub(crate) fn word_map_item(&self) -> Result<&Rc<AbiShape>> {
+        match &self.shape.plan {
+            Plan::Map(item, _) if matches!(item.plan, Plan::Word) => Ok(item),
+            _ => Err(InvalidLocation),
+        }
+    }
+    #[inline]
+    pub(crate) fn root_word_map_mut<'a>(&'a mut self, clock: &'a mut Serial) -> WordMap<'a> {
+        self.word_map_at(0, clock)
+    }
+    pub(crate) fn resolve_word_map(&self, path: &[(Step, Witness)]) -> Result<GridPath> {
         let (resolved, shape) = self.resolve_path(path)?;
         let Plan::Map(item, _) = &shape.plan else { return Err(InvalidLocation) };
         if !matches!(item.plan, Plan::Word) { return Err(InvalidLocation); }
-        Ok((resolved, item.clone()))
+        Ok(resolved)
     }
-    pub(crate) fn word_map<'a>(&'a mut self, path: &GridPath, item: &'a Rc<AbiShape>, clock: &'a mut Serial) -> WordMap<'a> {
+    pub(crate) fn word_map<'a>(&'a mut self, path: &GridPath, clock: &'a mut Serial) -> WordMap<'a> {
         let Heap::Map(table) = self.grid.follow_mut(path).unique(path.at) else { unreachable!() };
-        WordMap { table, item, clock }
+        WordMap::new(table, clock)
     }
-    pub(crate) fn word_map_at<'a>(&'a mut self, offset: usize, item: &'a Rc<AbiShape>, clock: &'a mut Serial) -> WordMap<'a> {
+    pub(crate) fn word_map_at<'a>(&'a mut self, offset: usize, clock: &'a mut Serial) -> WordMap<'a> {
         let Heap::Map(table) = self.grid.unique(offset) else { unreachable!() };
-        WordMap { table, item, clock }
+        WordMap::new(table, clock)
     }
     pub(crate) fn field_word(&self, path: &[(Step, Witness)], id: Id) -> Result<u64> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
@@ -928,7 +1010,8 @@ impl Packed {
             .index
             .get(&IndexKey::Int(key))
             .ok_or(InvalidLocation)?;
-        Ok(table.slots[*slot].as_ref().unwrap().item.word(0))
+        let (grid, offset) = table.cell(*slot);
+        Ok(grid.words[offset])
     }
     pub fn map_number(&self, key: u64) -> Result<u64> {
         let Heap::Map(table) = &*self.grid.heaps[&0] else {
@@ -938,7 +1021,8 @@ impl Packed {
             .index
             .get(&IndexKey::Number(key))
             .ok_or(InvalidLocation)?;
-        Ok(table.slots[*slot].as_ref().unwrap().item.word(0))
+        let (grid, offset) = table.cell(*slot);
+        Ok(grid.words[offset])
     }
     pub fn ordered_keys(&self) -> Vec<Key> {
         if let Plan::Large(_) = self.shape.plan {

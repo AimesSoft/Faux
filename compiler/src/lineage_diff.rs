@@ -196,6 +196,11 @@ impl<'a> Alignment<'a> {
     }
 }
 
+pub(super) fn same_tree(before: Tree<'_>, after: Tree<'_>) -> Result<bool, String> {
+    let mut fingerprints = Fingerprints::default();
+    Ok(fingerprints.index(before, "旧")?.nodes[before.3].hash == fingerprints.index(after, "新")?.nodes[after.3].hash)
+}
+
 pub(super) fn compare<'a>(before: Tree<'a>, after: Tree<'a>, manual: &[Move<Anchor>]) -> Result<BTreeMap<Key<'a>, Key<'a>>, String> {
     let mut fingerprints = Fingerprints::default();
     let mut alignment = Alignment {

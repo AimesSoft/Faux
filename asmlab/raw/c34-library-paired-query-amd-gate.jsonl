@@ -1,0 +1,2 @@
+{"phase": "pre_build", "cpu_percent": 3, "jobs": [], "timing_samples": 0}
+{"phase": "pre_timing", "cpu_percent": 99, "jobs": ["cargo", "cargo", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "demo-e9f5e80953da4b33", "rustc", "rustc"], "timing_samples": 0, "gate": "rejected"}

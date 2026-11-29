@@ -81,11 +81,19 @@ fn lean_samples_round_trip() {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();
-            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
             if json.get("format").is_none() {
                 continue;
             }
             let artifact = decode(&text).unwrap_or_else(|message| panic!("{}：{message}", path.display()));
+            for import in json["imports"].as_array_mut().unwrap() {
+                for usage in import["uses"].as_array_mut().unwrap() {
+                    if let Some(counts) = usage.get_mut("wrap").and_then(|wrap| wrap.get_mut("downstreamCounts"))
+                        && counts.is_array() {
+                        *counts = serde_json::json!({"min": 0, "max": null});
+                    }
+                }
+            }
             let encoded = encode(&artifact).unwrap();
             assert_eq!(decode(&encoded).unwrap(), artifact);
             assert_eq!(

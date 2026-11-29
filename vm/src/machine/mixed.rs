@@ -568,13 +568,16 @@ impl MixedFrame<'_, '_> {
         Ok(self.execute(stack))
     }
 
-    /// 启动 VM 产生的任务；调度器负责按 `due` 和帧顺序取出。
-    pub fn start_task(&mut self, task: MixedLaunch) -> Result<Result<MixedOutcome, Failure>, String> {
+    /// 启动 VM 产生的任务，不另计调用费。调度器按 `due` 和帧顺序借用队列原件，
+    /// 每帧尝试仅启动一次。整帧提交成功后才移除原件；回滚则丢弃本帧的新任务
+    /// 和续体、保留原队列及顺序，重建帧账本后可用同一原件重试。
+    pub fn start_task(&mut self, task: &MixedLaunch) -> Result<Result<MixedOutcome, Failure>, String> {
         self.check(&task.session)?;
         if !Rc::ptr_eq(&task.committed, &self.committed) && !task.committed.get() {
             return Err("任务来自未提交的帧".into());
         }
-        Ok(self.launch(task.launch, false))
+        let stack = self.session.driver.launch_borrowed(&task.launch);
+        Ok(self.execute(stack))
     }
 
     /// 恢复已提交帧的逻辑续体；借用原件以便调度器在回滚后重试。

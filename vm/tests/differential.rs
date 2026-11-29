@@ -196,8 +196,9 @@ test:7 - Return "value"
 "#;
     for (ending, rollback) in [("- Return \"value\"", false), ("! Todo", true)] {
         let program = text.replace("- Return \"value\"", ending).parse().unwrap();
-        let mut code = compile(&program).unwrap();
-        code.disable_portable();
+        let code = compile(&program).unwrap();
+        #[cfg(feature = "portable")]
+        let code = { let mut code = code; code.disable_portable(); code };
         let meter = || faux_exec::reference::FrameMeter { budget: 8, fuel: 8 };
         let mut fast = code.simulation();
         let mut safe = code.simulation();
@@ -208,4 +209,13 @@ test:7 - Return "value"
         assert_eq!(fast.resources()["root"], if rollback { 0 } else { 77 });
         assert_eq!(fast.resources()["record"], json!({"child":{"word":if rollback { 1 } else { 77 }},"items":[2,3]}));
     }
+    let rebound = text.replace("\"root\":[\"i32\",0]", "\"root\":[\"i32\",0],\"other\":[\"i32\",0]")
+        .replace("test:5 ! Write", "rebind:0 - Resource [\"scalar\",\"other\"]\ntest:5 ! Write");
+    let code = compile_text(&rebound).unwrap();
+    #[cfg(feature = "portable")]
+    let code = { let mut code = code; code.disable_portable(); code };
+    let mut fast = code.simulation();
+    fast.root::<true>("main", faux_exec::reference::FrameMeter { budget: 8, fuel: 8 }).unwrap().unwrap();
+    assert_eq!(fast.resources()["root"], 0);
+    assert_eq!(fast.resources()["other"], 77);
 }

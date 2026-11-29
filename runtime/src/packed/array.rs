@@ -168,10 +168,11 @@ impl Grid {
                     let Heap::Records(items) = self.unique(at) else { unreachable!() };
                     items.grid_mut(index).prepared_array_window(Records::offset(index, element), element, tail, page, backup)
                 }
-                (Plan::Map(..), Step::Key(key)) => {
+                (Plan::Map(item, _), Step::Key(key)) => {
                     let Heap::Map(table) = self.unique(at) else { unreachable!() };
-                    let item = &mut table.get_mut(key).unwrap().item;
-                    item.grid.prepared_array_window(0, &item.shape, tail, page, backup)
+                    let slot = table.slot(key).unwrap();
+                    let (grid, offset) = table.cell_mut(slot);
+                    grid.prepared_array_window(offset, item, tail, page, backup)
                 }
                 _ => unreachable!(),
             };
