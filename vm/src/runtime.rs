@@ -219,7 +219,7 @@ impl Symbols {
 }
 #[derive(Clone)]
 pub(crate) struct Rows {
-    roots: Rc<Vec<rt::Root>>,
+    roots: Rc<Vec<rt::BoundComponent>>,
     next: usize,
     revision: u64,
 }
@@ -228,8 +228,78 @@ type WorldCheckpoint = (u64, u64, EntityIds, bool);
 #[derive(Default)]
 struct Candidates {
     rows: Vec<(u64, u64, usize)>,
-    roots: Vec<rt::Root>,
+    roots: Vec<rt::BoundComponent>,
     width: usize,
+}
+struct ScalarPaths<T> {
+    root: Option<T>,
+    fields: Vec<(u32, T)>,
+}
+impl<T> ScalarPaths<T> {
+    fn link(cfg: &Config, symbols: &Symbols, ty: &str, mut link: impl FnMut(&[u32]) -> Option<T>) -> Self {
+        match &cfg.layouts[ty] {
+            Layout::Record(fields) => Self {
+                root: None,
+                fields: fields.keys().filter_map(|key| {
+                    let field = symbols.1.fields.resolve(key).unwrap();
+                    Some((field, link(&[field])?))
+                }).collect(),
+            },
+            _ => Self { root: link(&[]), fields: vec![] },
+        }
+    }
+    #[inline]
+    fn get(&self, path: &[(rt::Step, rt::Witness)]) -> Option<&T> {
+        match path {
+            [] => self.root.as_ref(),
+            [(rt::Step::Field(field), (0, 0))] => {
+                let index = self.fields.binary_search_by_key(field, |(id, _)| *id).ok()?;
+                Some(&self.fields[index].1)
+            }
+            _ => None,
+        }
+    }
+}
+struct ComponentAccess {
+    column: rt::ComponentColumn,
+    scalar: ScalarPaths<rt::FieldSpan>,
+    fields: Option<rt::RootFieldPlan>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_scalars_keep_old_roots_and_rollback() {
+        let code = crate::compile_text(include_str!("../loads/query.exec")).unwrap();
+        let mut world = World::new(&code);
+        let component = world.component_id("Motion");
+        let field = rt::Step::Field(world.field_id("pos"));
+        let resource = rt::Place { root: rt::Root::Resource(world.resource_id("turn")), path: vec![] };
+        let born = world.spawn_entity().unwrap();
+        let motion = json!({"pos": -7, "speed": 3});
+        world.attach(born, "Motion", &motion, &code.cfg).unwrap();
+        let mut query = world.entities(&[component], &[]);
+        let root = world.entity_place(born, component).unwrap();
+        let mut pos = root.clone();
+        world.project_into(&root, field.clone(), &mut pos).unwrap();
+        assert_eq!(world.read_typed(&pos, world.id("i32")).unwrap(), json!(-7));
+
+        world.begin();
+        world.write_word(&resource, 41).unwrap();
+        world.write_word(&pos, 42).unwrap();
+        assert_eq!(world.read_word(&pos).unwrap(), 42);
+        world.attach(born, "Motion", &motion, &code.cfg).unwrap();
+        assert!(matches!(world.project_into(&root, field, &mut pos), Err(Fault::InvalidLocation)));
+        assert!(matches!(world.read_word(&pos), Err(Fault::InvalidLocation)));
+        assert!(matches!(world.write_word(&pos, 43), Err(Fault::InvalidLocation)));
+        assert!(world.advance_entity_rows(&mut query.clone(), false).is_none());
+        world.rollback();
+        assert_eq!(world.read_word(&resource).unwrap(), 0);
+        assert_eq!(world.read_word(&pos).unwrap() as i64, -7);
+        assert!(world.advance_entity_rows(&mut query, false).is_some());
+    }
 }
 #[derive(Clone)]
 pub(crate) struct LinkedQuery {
@@ -252,11 +322,14 @@ pub(crate) struct Entities {
 impl Entities {
     pub(crate) fn root(&self, row: EntityRow, field: usize) -> rt::Root {
         debug_assert!(field < self.candidates.width);
-        self.candidates.roots[row.offset + field]
+        self.candidates.roots[row.offset + field].root()
     }
 }
 pub struct World {
     data: rt::Fast,
+    component_access: Vec<ComponentAccess>,
+    resource_access: Vec<ScalarPaths<rt::ResourceWordPlan>>,
+    resource_fields: Vec<Option<rt::RootFieldPlan>>,
     decoders: Vec<Option<Decoder>>,
     symbols: Symbols,
     fixed: BTreeMap<u64, u64>,
@@ -270,7 +343,7 @@ pub struct World {
     topology: u64,
     queries: BTreeMap<Rc<rt::Query>, usize>,
     candidates: Vec<(Option<u64>, Rc<Candidates>)>,
-    rows: Vec<(Option<u64>, Rc<Vec<rt::Root>>)>,
+    rows: Vec<(Option<u64>, Rc<Vec<rt::BoundComponent>>)>,
     query_entities: Vec<(u64, u64)>,
     inserted: Vec<u64>,
     pub(crate) copied: u64,
@@ -402,6 +475,22 @@ impl World {
             )
             .unwrap();
         }
+        let component_access = cfg.components.iter().map(|(key, ty)| {
+            let id = symbols.1.components.resolve(key).unwrap();
+            ComponentAccess {
+                column: data.link_component_column(id).unwrap(),
+                scalar: ScalarPaths::link(cfg, &symbols, ty, |path| data.link_component_word(id, path).ok()),
+                fields: data.link_root_fields(rt::Kind::Component(id)),
+            }
+        }).collect();
+        let resource_fields = cfg.resources.keys().map(|key| {
+            let id = symbols.1.resources.resolve(key).unwrap();
+            data.link_root_fields(rt::Kind::Resource(id))
+        }).collect();
+        let resource_access = cfg.resources.iter().map(|(key, (ty, _))| {
+            let id = symbols.1.resources.resolve(key).unwrap();
+            ScalarPaths::link(cfg, &symbols, ty, |path| data.link_resource_word(id, path).ok())
+        }).collect();
         Self {
             born: cfg
                 .installed
@@ -421,6 +510,9 @@ impl World {
             rows: vec![],
             query_entities: vec![],
             data,
+            component_access,
+            resource_access,
+            resource_fields,
             decoders,
             symbols,
             fixed,
@@ -594,10 +686,11 @@ impl World {
         self.data.entity_slot(self.entity_id(entity)?).map_err(fault)
     }
     pub(crate) fn entity_place(&self, entity: u64, component: u32) -> Outcome<rt::Place> {
+        let column = &self.component_access.get(component as usize).ok_or(Fault::InvalidLocation)?.column;
         let root = self
             .data
-            .component(self.entity_id(entity)?, component)
-            .map_err(fault)?;
+            .bind_component(self.entity_id(entity)?, column)
+            .map_err(fault)?.root();
         Ok(rt::Place { root, path: vec![] })
     }
     pub(crate) fn attach(
@@ -665,7 +758,8 @@ impl World {
             self.query_entities.clear();
             self.query_entities.extend(self.entities.iter().map(|(&entity, &id)| (id, entity)));
             self.query_entities.sort_unstable_by_key(|&(id, _)| id);
-            self.data.visit_query_roots(query, |id, roots| {
+            self.data.visit_query_bound(query, |slot, roots| {
+                let id = slot.generation;
                 if let Ok(index) = self.query_entities.binary_search_by_key(&id, |&(runtime, _)| runtime) {
                     output.rows.push((self.query_entities[index].1, id, output.roots.len()));
                     output.roots.extend_from_slice(roots);
@@ -749,9 +843,9 @@ impl World {
     pub(crate) fn link_install(&self, key: u32) -> Option<rt::InstallPlan> {
         self.data.link_install(key).ok()
     }
-    pub(crate) fn install_words(&mut self, born: u64, plan: &rt::InstallPlan, words: &[u64]) -> Outcome<()> {
+    pub(crate) fn install_words_with(&mut self, born: u64, plan: &rt::InstallPlan, fill: impl FnOnce(&mut [u64])) -> Outcome<()> {
         let id = self.install_entity(born);
-        self.data.install_words(id, plan, words).map(|_| ()).map_err(fault)
+        self.data.install_words_with(id, plan, fill).map(|_| ()).map_err(fault)
     }
     fn install_entity(&mut self, born: u64) -> u64 {
         self.invalidate_entities();
@@ -790,12 +884,12 @@ impl World {
         self.invalidate_entities();
         Ok(())
     }
-    fn installed(&mut self, root: rt::Root) -> bool {
-        let rt::Root::Component(born, id, _) = root else {
+    fn installed(&mut self, root: rt::BoundComponent) -> bool {
+        let rt::Root::Component(_, id, _) = root.root() else {
             unreachable!()
         };
         self.witnesses += 1;
-        self.data.component(born, id) == Ok(root)
+        self.data.check_bound_component(root, &self.component_access[id as usize].column).is_ok()
     }
     pub(crate) fn open(&mut self, linked: &LinkedQuery) -> Rows {
         let (revision, roots) = &mut self.rows[linked.index];
@@ -803,10 +897,10 @@ impl World {
             if Rc::get_mut(roots).is_none() { *roots = Rc::new(Vec::new()); }
             let output = Rc::get_mut(roots).unwrap();
             output.clear();
-            self.data.visit_query_roots(&linked.query, |_, roots| output.push(roots[0]));
+            self.data.visit_query_bound(&linked.query, |_, roots| output.push(roots[0]));
             if self.ordered {
-                output.sort_unstable_by_key(|root| match *root {
-                    rt::Root::Component(born, _, _) => (self.names[&born], *root),
+                output.sort_unstable_by_key(|bound| match bound.root() {
+                    root @ rt::Root::Component(born, _, _) => (self.names[&born], root),
                     _ => unreachable!(),
                 });
             }
@@ -819,7 +913,7 @@ impl World {
             let root = *rows.roots.get(rows.next)?;
             rows.next += 1;
             if rows.revision == self.topology || self.installed(root) {
-                return Some(rt::Place { root, path: vec![] });
+                return Some(rt::Place { root: root.root(), path: vec![] });
             }
         }
     }
@@ -829,7 +923,34 @@ impl World {
     }
     pub fn project(&mut self, place: &rt::Place, step: rt::Step) -> Outcome<rt::Place> {
         self.check(place);
-        self.data.project(place, step).map_err(fault)
+        let mut result = rt::Place { root: place.root, path: vec![] };
+        self.project_path_into(place, step, &mut result).map_err(fault)?;
+        Ok(result)
+    }
+    pub(crate) fn project_into(&mut self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> Outcome<()> {
+        self.check(place);
+        let index = matches!(step, rt::Step::Index(_));
+        match self.project_path_into(place, step, target) {
+            Err(rt::Fault::InvalidLocation) if index => {
+                self.data.check_place(place).map_err(fault)?;
+                Err(Fault::OutOfBounds)
+            }
+            result => result.map_err(fault),
+        }
+    }
+    #[inline]
+    fn project_path_into(&self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> rt::Result<()> {
+        if place.path.is_empty() && let rt::Step::Field(field) = step {
+            let plan = match place.root {
+                rt::Root::Component(_, id, _) => self.component_access.get(id as usize).and_then(|access| access.fields.as_ref()),
+                rt::Root::Resource(id) => self.resource_fields.get(id as usize).and_then(Option::as_ref),
+                rt::Root::Local(..) => None,
+            };
+            if let Some(plan) = plan {
+                return self.data.project_root_field_into(place.root, plan, field, target);
+            }
+        }
+        self.data.project_into(place, step, target)
     }
     pub(crate) fn project_index(&mut self, place: &rt::Place, index: i32) -> Outcome<rt::Place> {
         self.check(place);
@@ -905,7 +1026,11 @@ impl World {
     }
     pub(crate) fn read_typed(&mut self, place: &rt::Place, layout: u32) -> Outcome<Value> {
         self.check(place);
-        let value = Decoder::decode(&self.decoders, self.runtime_ids(), layout, self.data.read(place).map_err(fault)?);
+        let raw = match self.load_linked_scalar(place) {
+            Some(result) => rt::Value::Word(result.map_err(fault)?),
+            None => self.data.read(place).map_err(fault)?,
+        };
+        let value = Decoder::decode(&self.decoders, self.runtime_ids(), layout, raw);
         self.copied += payload(&value);
         Ok(value)
     }
@@ -954,7 +1079,7 @@ impl World {
     }
     pub(crate) fn read_word(&mut self, place: &rt::Place) -> Outcome<u64> {
         self.check(place);
-        let word = self.data.load_place_word(place).map_err(fault)?;
+        let word = self.load_linked_scalar(place).unwrap_or_else(|| self.data.load_place_word(place)).map_err(fault)?;
         self.copied += 8;
         Ok(word)
     }
@@ -968,7 +1093,36 @@ impl World {
     }
     pub(crate) fn write_word(&mut self, place: &rt::Place, word: u64) -> Outcome<()> {
         self.copied += 8;
-        self.edit(place, rt::Edit::Write(rt::Value::Word(word)))
+        self.check(place);
+        match place.root {
+            rt::Root::Component(_, id, _) => {
+                if let Some(plan) = self.component_access[id as usize].scalar.get(&place.path) {
+                    self.data.row_words_mut(place.root, plan).map_err(fault)?[0] = word;
+                    return Ok(());
+                }
+            }
+            rt::Root::Resource(id) => {
+                if let Some(plan) = self.resource_access[id as usize].get(&place.path) {
+                    return self.data.store_resource_word(plan, word).map_err(fault);
+                }
+            }
+            rt::Root::Local(..) => {}
+        }
+        self.data.edit(place, &rt::Edit::Write(rt::Value::Word(word))).map(|_| ()).map_err(fault)
+    }
+    #[inline]
+    fn load_linked_scalar(&self, place: &rt::Place) -> Option<rt::Result<u64>> {
+        match place.root {
+            rt::Root::Component(_, id, _) => {
+                let plan = self.component_access[id as usize].scalar.get(&place.path)?;
+                Some(self.data.row_words(place.root, plan).map(|words| words[0]))
+            }
+            rt::Root::Resource(id) => {
+                let plan = self.resource_access[id as usize].get(&place.path)?;
+                Some(self.data.load_resource_word(plan))
+            }
+            rt::Root::Local(..) => None,
+        }
     }
     pub(crate) fn store_resource_word(&mut self, plan: &rt::ResourceWordPlan, witnesses: u64, word: u64) -> Outcome<()> {
         self.copied += 8;

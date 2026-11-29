@@ -6,9 +6,9 @@ use faux_exec::{
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    lower, lower_alternate, lower_patchable, lower_static,
-    publication::{audit_session_tables, lower_session_tables},
-    run::{Library, Session, ValueVmCode},
+    lower, lower_all_native, lower_alternate, lower_shared, lower_static,
+    publication::{audit_session_tables_with_regions, lower_session_tables},
+    run::{Library, MixedScheduler, MixedTable, Session},
 };
 use faux_pipeline::{
     Control, Script,
@@ -21,6 +21,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
+    rc::Rc,
     time::Instant,
 };
 
@@ -52,6 +53,174 @@ fn can_suspend(program: &Program, roots: &[String]) -> bool {
 
 fn fault(failure: &ExecutionFault) -> Value {
     json!([failure.kind, failure.frame, failure.segment, failure.site])
+}
+
+fn mixed_fault(failure: &faux_vm::Failure) -> Value {
+    json!([failure.kind, failure.frame, failure.segment, failure.site])
+}
+
+fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::abi::SessionPlan,
+    script: &Script, systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>],
+) -> Result<(), String> {
+    let number = |name, default| std::env::var(name).ok().map(|value| value.parse::<u64>())
+        .transpose().map(|value| value.unwrap_or(default)).map_err(|_| format!("{name} 不是有效帧数"));
+    let warmup = number("N6_WARMUP", 20)?;
+    let repeats = number("N6_REPEATS", 5)?;
+    if warmup >= script.frames || repeats == 0 { return Err("计时帧数和轮数必须为正".into()); }
+    let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
+    let mut rounds = Vec::new();
+    for _ in 0..repeats {
+        let session = unsafe { table.session(code, plan) }?;
+        let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
+        let roots = link(systems)?;
+        let presentation = link(views)?;
+        let kickoff = kickoff.map(|name| session.link(name)).transpose()?;
+        let mut scheduler = MixedScheduler::new(session);
+        let mut effects = Effects::default();
+        if let Some(kickoff) = kickoff {
+            effects.append(scheduler.kickoff(&kickoff, &mut meter())?.map_err(|error| mixed_fault(&error).to_string())?, 0, false);
+        }
+        let mut start = Instant::now();
+        for index in 0..script.frames {
+            if index == warmup { start = Instant::now(); }
+            let input = inputs.get(index as usize).map(Vec::as_slice).unwrap_or_default();
+            let (segments, emitted) = scheduler.step(input.to_vec(), &mut meter(), roots.len(), |frame, index| frame.enter_root(&roots[index]))?
+                .map_err(|error| mixed_fault(&error).to_string())?;
+            effects.overlay.clear();
+            effects.append(emitted, index, false);
+            if !views.is_empty() {
+                let (emitted, _) = scheduler.present(&presentation, segments, input, meter)?;
+                effects.append(emitted, index, true);
+            }
+        }
+        rounds.push(start.elapsed().as_nanos());
+    }
+    println!("{}", json!({"timed": script.frames - warmup, "warmup": warmup, "native_ns": rounds}));
+    Ok(())
+}
+
+#[derive(Default)]
+struct Effects {
+    output: Vec<String>,
+    log: Vec<String>,
+    overlay: Vec<Value>,
+}
+
+impl Effects {
+    fn append(&mut self, effects: Vec<faux_vm::MixedEffect>, frame: u64, view: bool) {
+        for effect in effects {
+            match effect {
+                faux_vm::MixedEffect::Print(text) => self.output.push(text),
+                faux_vm::MixedEffect::Save(issued, slot) => self.log.push(if issued == slot {
+                    format!("第 {frame} 帧：已存档到「{slot}」")
+                } else {
+                    format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
+                }),
+                faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(value),
+                faux_vm::MixedEffect::Overlay(_) => (),
+            }
+        }
+    }
+}
+
+fn compare_shared(session: faux_vm::MixedSession<'_>, program: &Program, script: &Script,
+    systems: &[String], views: &[String], kickoff: Option<&str>, inputs: &[Vec<Event>], controls: Vec<Control>,
+) -> Result<(), String> {
+    let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
+    let roots = link(systems)?;
+    let presentation = link(views)?;
+    let kickoff_entry = kickoff.map(|name| session.link(name)).transpose()?;
+    let mut scheduler = MixedScheduler::new(session);
+    let mut oracle = Oracle::new(program)?;
+    let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
+    let mut effects = Effects::default();
+    let check = |scheduler: &MixedScheduler<'_>, oracle: &mut Oracle<'_>, effects: &Effects, attempt| {
+        let snapshot = scheduler.session().snapshot();
+        if scheduler.frame() != oracle.frame { return Err(format!("第 {attempt} 次尝试帧号不同")); }
+        for (name, actual) in snapshot.resources {
+            let expected = oracle.world.read(&Place { root: Root::Resource(name.clone()), path: vec![] }).unwrap();
+            if actual != expected { return Err(format!("第 {attempt} 次尝试资源 {name}：{actual} ≠ {expected}")); }
+        }
+        if snapshot.entities != oracle.world.entity_snapshot() { return Err(format!("第 {attempt} 次尝试实体不同")); }
+        if snapshot.events != oracle.events || scheduler.task_count() != oracle.task_count() {
+            return Err(format!("第 {attempt} 次尝试事件或任务存量不同"));
+        }
+        if effects.output != oracle.output || effects.log != oracle.log || effects.overlay != oracle.overlay {
+            return Err(format!("第 {attempt} 次尝试外壳效果不同"));
+        }
+        Ok(())
+    };
+    if let Some(entry) = kickoff_entry {
+        let target = kickoff.unwrap();
+        let actual = scheduler.kickoff(&entry, &mut meter())?;
+        let expected = oracle.root(target, 0, false, meter())?;
+        if actual.as_ref().err().map(mixed_fault) != expected.as_ref().err().map(fault) {
+            return Err(format!("开局故障不同：{:?} ≠ {:?}", actual.err().as_ref().map(mixed_fault), expected.err().as_ref().map(fault)));
+        }
+        effects.append(actual.map_err(|failure| format!("开局故障：{}", mixed_fault(&failure)))?, 0, false);
+    }
+    check(&scheduler, &mut oracle, &effects, 0)?;
+    let warmup = std::env::var("N6_WARMUP").ok().map(|value| value.parse::<u64>().map_err(|_| "预热帧数不合法")).transpose()?.unwrap_or(0);
+    let (mut attempts, mut timed, mut native_ns, mut oracle_ns) = (0, 0, 0, 0);
+    let mut failure = None;
+    let mut controls = controls.into_iter();
+    loop {
+        if failure.is_some() || attempts >= script.frames {
+            match controls.next() {
+                Some(Control::Retry) if failure.is_some() => (),
+                Some(Control::Snapshot) => { check(&scheduler, &mut oracle, &effects, attempts)?; continue; }
+                Some(Control::BadLoad) => {
+                    if load_modules(vec![], 1, script).is_ok() { return Err("无效的新程序未遭拒绝".into()); }
+                    continue;
+                }
+                Some(Control::Retry) => continue,
+                None => break,
+            }
+        }
+        let index = scheduler.frame();
+        let input = inputs.get(index as usize).map(Vec::as_slice).unwrap_or_default();
+        attempts += 1;
+        let start = Instant::now();
+        let actual = scheduler.step(input.to_vec(), &mut meter(), roots.len(), |frame, index| frame.enter_root(&roots[index]))?;
+        let native_elapsed = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let expected = oracle.step(systems, input.to_vec(), meter())?;
+        let oracle_elapsed = start.elapsed().as_nanos();
+        if attempts > warmup { timed += 1; native_ns += native_elapsed; oracle_ns += oracle_elapsed; }
+        match (actual, expected) {
+            (Ok((actual, emitted)), Ok(expected)) if actual == expected => {
+                effects.overlay.clear();
+                effects.append(emitted, index, false);
+                if !views.is_empty() {
+                    let start = Instant::now();
+                    let (emitted, failures) = scheduler.present(&presentation, actual, input, meter)?;
+                    if attempts > warmup { native_ns += start.elapsed().as_nanos(); }
+                    effects.append(emitted, index, true);
+                    let start = Instant::now();
+                    let mut presented = oracle.clone();
+                    presented.frame -= 1;
+                    let mut expected = vec![];
+                    for (offset, target) in views.iter().enumerate() {
+                        if let Err(failure) = presented.root(target, actual + offset as u64, true, meter())? { expected.push(fault(&failure)); }
+                    }
+                    if attempts > warmup { oracle_ns += start.elapsed().as_nanos(); }
+                    if failures.iter().map(mixed_fault).collect::<Vec<_>>() != expected {
+                        return Err(format!("第 {attempts} 次尝试表现域故障不同"));
+                    }
+                    oracle.output = presented.output;
+                    oracle.log = presented.log;
+                    oracle.overlay = presented.overlay;
+                }
+                failure = None;
+            }
+            (Err(actual), Err(expected)) if mixed_fault(&actual) == fault(&expected) => failure = Some(mixed_fault(&actual)),
+            (actual, expected) => return Err(format!("第 {attempts} 次尝试段数或故障不同：{:?} ≠ {:?}", actual.map(|(segments, _)| segments).map_err(|failure| mixed_fault(&failure)), expected.map_err(|failure| fault(&failure)))),
+        }
+        check(&scheduler, &mut oracle, &effects, attempts)?;
+        if attempts % 100 == 0 { eprintln!("共享世界已核对 {attempts} 帧"); }
+    }
+    println!("{}", json!({"attempts":attempts,"committed":scheduler.frame(),"fault":failure,"timed_frames":timed,"native_frame_ns":native_ns,"oracle_frame_ns":oracle_ns}));
+    Ok(())
 }
 fn input_value(
     program: &Program,
@@ -198,13 +367,17 @@ fn input_value(
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
-        return Err("用法：program audit|compare|compare-mixed|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]".into());
+        return Err("用法：program audit|compare|compare-sealed|bench-sealed|compare-mixed|compare-shared|bench-shared|audit-shared|emit|emit-static|emit-static-alt|facts|audit-entries 制品目录 脚本 输出目录 [--baseline 本体制品目录] 本体模块… [--mods 模组模块…]".into());
     };
     if !matches!(
         mode.as_str(),
         "audit"
             | "compare"
+            | "compare-sealed" | "bench-sealed"
             | "compare-mixed"
+            | "audit-shared"
+            | "compare-shared"
+            | "bench-shared"
             | "emit"
             | "emit-alt"
             | "emit-static"
@@ -225,7 +398,8 @@ fn run() -> Result<(), String> {
     } else {
         (vec![], modules)
     };
-    let (baseline_dir, modules) = if matches!(mode.as_str(), "audit-entries" | "compare-mixed") {
+    let shared = matches!(mode.as_str(), "audit-shared" | "audit-entries" | "compare-mixed" | "compare-shared" | "bench-shared");
+    let (baseline_dir, modules) = if shared {
         let [flag, dir, rest @ ..] = modules else {
             return Err("入口审计缺 --baseline 本体制品目录".into());
         };
@@ -241,7 +415,7 @@ fn run() -> Result<(), String> {
         .position(|module| module == "--mods")
         .unwrap_or(modules.len());
     if hosts != modules.len()
-        && !matches!(mode.as_str(), "facts" | "audit-entries" | "compare-mixed")
+        && !shared && mode != "facts"
     {
         return Err("模组组合须用 compare-mixed 对照，或用 facts、audit-entries 审计".into());
     }
@@ -264,7 +438,7 @@ fn run() -> Result<(), String> {
     }
     let linked = link_modules(artifacts.clone(), hosts, None)?;
     let mut loaded = load_modules(artifacts, hosts, &script)?;
-    let (mixed_image, value_vm) = if let Some(baseline_dir) = baseline_dir {
+    let mixed_image = if let Some(baseline_dir) = baseline_dir {
         let base = modules[..hosts]
             .iter()
             .map(|pkg| {
@@ -300,11 +474,7 @@ fn run() -> Result<(), String> {
                 Some((pkg, domain))
             })
             .collect();
-        let mut image = if hosts == modules.len() {
-            lower(&baseline.program, &roots)?
-        } else {
-            lower_patchable(&baseline.program, &roots)?
-        };
+        let mut image = lower_shared(&baseline.program, &roots, hosts != modules.len())?;
         let table = lower_session_tables(&baseline, &loaded, &roots, &image)?;
         let mut folded_constants = BTreeMap::new();
         for (name, decl) in &base_link.decls {
@@ -327,22 +497,22 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        let audit = audit_session_tables(
+        let audit = audit_session_tables_with_regions(
             &baseline,
             &mut loaded,
             &image,
             &table,
             &domains,
             &folded_constants,
+            shared,
         )?;
-        let value_vm = ValueVmCode::prepare(&loaded)?;
-        let (fast, checked): (Vec<_>, Vec<_>) = audit.plan.entries.iter()
+        let fast: Vec<_> = audit.plan.entries.iter()
             .filter(|(_, binding)| matches!(binding, faux_exec::abi::Binding::CheckedCode(_)))
             .map(|(entry, _)| entry)
-            .partition(|entry| value_vm.contains(&entry.region));
+            .collect();
         let mut report = serde_json::to_value(&audit).unwrap();
         report["fast_vm"] = json!(fast);
-        report["exec"] = json!(checked);
+        report["exec"] = json!([]);
         let output = Path::new(output);
         fs::create_dir_all(output).map_err(|error| format!("无法创建审计目录：{error}"))?;
         fs::write(
@@ -351,9 +521,8 @@ fn run() -> Result<(), String> {
         )
         .map_err(|error| format!("无法写入入口计划：{error}"))?;
         let text = audit.summary() + &format!(
-            "快速 VM（无世界依赖）{}：{}\nexec（其余解释入口）{}：{}\n",
+            "快速 VM（同一世界与帧事务）{}：{}\nexec（其余解释入口）0：\n",
             fast.len(), fast.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
-            checked.len(), checked.iter().map(|entry| entry.region.as_str()).collect::<Vec<_>>().join("、"),
         );
         fs::write(output.join("entries.txt"), &text)
             .map_err(|error| format!("无法写入入口摘要：{error}"))?;
@@ -374,9 +543,9 @@ fn run() -> Result<(), String> {
             })
             .collect();
         image.append_table(table.image);
-        (Some(image), Some(value_vm))
+        Some(image)
     } else {
-        (None, None)
+        None
     };
     let program = &loaded.program;
     let graph = |kind: &str| {
@@ -461,6 +630,8 @@ fn run() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     let image = if let Some(image) = mixed_image {
         image
+    } else if matches!(mode.as_str(), "compare-sealed" | "bench-sealed") {
+        lower_all_native(program, &roots)?
     } else if mode == "emit-alt" {
         lower_alternate(program, &roots)?
     } else if mode.starts_with("emit-static") {
@@ -501,8 +672,8 @@ fn run() -> Result<(), String> {
         for index in image.symbols.values() {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
-        if mode == "compare-mixed" {
-            clang.args(["-Xlinker", "/EXPORT:n6_region_load", "-Xlinker", "/EXPORT:n6_region_store", "-Xlinker", "/EXPORT:n6_region_read4"]);
+        if shared {
+            clang.args(["-Xlinker", "/EXPORT:n6_region_load", "-Xlinker", "/EXPORT:n6_region_store", "-Xlinker", "/EXPORT:n6_region_read4", "-Xlinker", "/EXPORT:n6_region_distance"]);
         }
     } else {
         clang.arg("-fPIC");
@@ -521,14 +692,42 @@ fn run() -> Result<(), String> {
         .canonicalize()
         .map_err(|error| format!("无法找到动态库：{error}"))?;
     let library = unsafe { Library::open(&path) }?;
-    let mut oracle = Oracle::new(program)?;
-    let mut native = unsafe {
-        if let Some(value_vm) = &value_vm {
-            Session::new_mixed(&loaded, &image, &library, value_vm)
-        } else {
-            Session::new(program, &image, &library)
+    if mode == "bench-sealed" {
+        let warmup: u64 = std::env::var("N6_WARMUP").map_or(Ok(20), |value| value.parse()).map_err(|_| "预热帧数不合法")?;
+        let repeats: u64 = std::env::var("N6_REPEATS").map_or(Ok(5), |value| value.parse()).map_err(|_| "轮数不合法")?;
+        if warmup >= script.frames || repeats == 0 { return Err("没有计时帧或轮数为零".into()); }
+        let mut rounds = Vec::new();
+        for _ in 0..repeats {
+            let mut native = unsafe { Session::new(program, &image, &library) }?;
+            if let Some(target) = &kickoff { native.root(target, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?; }
+            let mut start = Instant::now();
+            for index in 0..script.frames {
+                if index == warmup { start = Instant::now(); }
+                native.step(&systems, inputs.get(index as usize).cloned().unwrap_or_default(), script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
+                if let Some(failure) = native.views(&views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
+            }
+            rounds.push(start.elapsed().as_nanos());
+            if native.interpreted_segments != 0 { return Err("封闭计时进入了解释段".into()); }
         }
-    }?;
+        println!("{}", json!({"native_ns":rounds,"warmup":warmup,"timed":script.frames-warmup,"interpreted_segments":0}));
+        return Ok(());
+    }
+    if shared {
+        let code = faux_vm::compile(program)?;
+        let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
+        let table = MixedTable { program, image: &image, library: Rc::new(library), sites: image.sites.clone().into() };
+        if mode == "bench-shared" {
+            return bench_shared(&code, &table, plan, &script, &systems, &views, kickoff.as_deref(), &inputs);
+        }
+        let session = unsafe { table.session(&code, plan) }?;
+        if matches!(mode.as_str(), "compare-shared" | "compare-mixed") {
+            return compare_shared(session, program, &script, &systems, &views, kickoff.as_deref(), &inputs, controls);
+        }
+        println!("共享世界冻结入口链接通过：{}", plan.entries.len());
+        return Ok(());
+    }
+    let mut oracle = Oracle::new(program)?;
+    let mut native = unsafe { Session::new(program, &image, &library) }?;
     let meter = || FrameMeter {
         budget: script.budget,
         fuel: script.fuel,

@@ -321,16 +321,20 @@ fn issue(target: &str, message: impl Into<String>) -> Issue {
 }
 
 fn variant_behavior(artifact: &Artifact, target: &Id, output: &mut Vec<Issue>) {
+    fn compares(ty: &Ty, target: &Ty) -> bool {
+        ty == target || matches!(ty, Ty::App { head, arg } if compares(head, target) || compares(arg, target))
+    }
     let ty = Ty::Named { id: target.clone() };
     let label = key(target);
     let mut find = |owner: &Id, nodes: &[Node]| {
         for node in nodes {
-            let name = match &node.op {
-                Op::Binary { name } if matches!(name.as_str(), "eq" | "ne") => "比较",
-                Op::MatchOn { patterns } if patterns.iter().any(|pattern| matches!(pattern, Pattern::Any | Pattern::Bind { .. })) => "通配",
+            let (name, comparison) = match &node.op {
+                Op::Binary { name } if matches!(name.as_str(), "eq" | "ne") => ("比较", true),
+                Op::MatchOn { patterns } if patterns.iter().any(|pattern| matches!(pattern, Pattern::Any | Pattern::Bind { .. })) => ("通配", false),
                 _ => continue,
             };
-            if node.edges.first().is_some_and(|edge| nodes.iter().any(|child| child.key == edge.child && child.ty == ty)) {
+            if node.edges.first().is_some_and(|edge| nodes.iter().any(|child| child.key == edge.child
+                && if comparison { compares(&child.ty, &ty) } else { child.ty == ty })) {
                 output.push(issue(&format!("{} @ {}", key(owner), node.key), format!("{name}的枚举 {label} 新增了变体，行为可能改变")));
             }
         }

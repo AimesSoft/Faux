@@ -82,7 +82,12 @@ pub(super) fn order(number: Number, left: &Value, right: &Value) -> std::cmp::Or
     }
 }
 
-pub(super) fn sin_turns(turns: i64) -> i64 {
+pub(super) fn trig_turns(builtin: faux_exec::ir::Builtin, turns: i64) -> i64 {
+    let offset = if builtin == faux_exec::ir::Builtin::CosTurns { 1 << 30 } else { 0 };
+    sin_turns(turns.wrapping_add(offset))
+}
+
+fn sin_turns(turns: i64) -> i64 {
     let fraction = turns as u64 & 0xffff_ffff;
     let quadrant = fraction >> 30;
     let within = i128::from(fraction & 0x3fff_ffff);

@@ -81,6 +81,7 @@ const ARRAY_WORDS: i128 = -4;
 const RESUME: i128 = -5;
 const TABLE_CALL: i128 = -6;
 const TABLE_READ_PAIR: i128 = -7;
+const TABLE_DISTANCE_DONE: i32 = 16;
 
 fn sleeping(region: &Region) -> bool {
     region.steps.iter().any(|step| matches!(step.op, Op::Yield))
@@ -370,6 +371,15 @@ fn record_pair<'a>(
         .then_some(([left, right], [x, y]))
 }
 
+const DISTANCE: &str = "tidegarden.model::distance";
+const SHARE: &str = "tidegarden.production::share";
+
+fn distance_call<'a>(region: &'a Region, pc: usize, outputs: [&str; 2]) -> Option<&'a str> {
+    let Op::Call(dst, target, args) = &region.steps.get(pc)?.op else { return None };
+    (target == DISTANCE && args.len() == 2 && args.get("a")?.as_str() == outputs[0]
+        && args.get("b")?.as_str() == outputs[1]).then_some(dst)
+}
+
 fn immediate_words(
     program: &Program,
     region: &Region,
@@ -472,12 +482,20 @@ pub fn lower(program: &Program, roots: &[String]) -> Result<Image, String> {
     lower_with_prefix(program, roots, "region", false, None)
 }
 
+pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, String> {
+    lower_shared(program, roots, false)
+}
+
+pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
+    lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new())
+}
+
 pub fn lower_patchable(program: &Program, roots: &[String]) -> Result<Image, String> {
     lower_with_prefix(program, roots, "region", true, None)
 }
 
 pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Result<Image, String> {
-    let mut image = lower_image(
+    let mut image = lower_plan(
         program,
         roots,
         "region",
@@ -485,6 +503,7 @@ pub fn lower_table(program: &Program, roots: &[String], sealed: &Image) -> Resul
         true,
         Some((program.regions.len(), sealed.sites.len())),
         None,
+        interpreted_tasks(program).into_iter().filter(|name| !sealed.symbols.contains_key(name)).collect(),
     )?;
     image.ll.push_str(&region::field_image());
     image.region_fields = true;
@@ -529,9 +548,14 @@ fn lower_image(
     table: Option<(usize, usize)>,
     ids: Option<&faux_runtime::RuntimeIds>,
 ) -> Result<Image, String> {
+    lower_plan(program, roots, prefix, direct, patchable, table, ids, interpreted_tasks(program))
+}
+
+fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, patchable: bool,
+    table: Option<(usize, usize)>, ids: Option<&faux_runtime::RuntimeIds>, interpreted: BTreeSet<String>,
+) -> Result<Image, String> {
     program.check()?;
     let sleepers = sleepers(program);
-    let interpreted = interpreted_tasks(program);
     let symbols: BTreeMap<_, _> = program
         .regions
         .keys()
@@ -634,6 +658,7 @@ fn lower_image(
             None
         };
         let mut pairs = BTreeMap::new();
+        let mut distances = BTreeMap::new();
         if table.is_some() && !sleepers.contains(&name) {
             let uses = slot_uses(region);
             let (private, private_fields) = private_slots(region);
@@ -641,6 +666,13 @@ fn lower_image(
             for &pc in &reachable {
                 if pc >= next && let Some(pair) = record_pair(program, region, pc, &predecessors, &uses)
                     && pair.0.iter().all(|root| !private.contains(*root) && !private_fields.contains(*root)) {
+                    if name == SHARE && predecessors.get(pc + 4).is_some_and(|pred| pred == &[pc + 3])
+                        && pair.1.iter().all(|output| uses[*output] == 2)
+                        && let Some(dst) = distance_call(region, pc + 4, pair.1)
+                        && pc + 5 < region.steps.len()
+                    {
+                        distances.insert(pc, dst);
+                    }
                     pairs.insert(pc, pair);
                     next = pc + 4;
                 }
@@ -662,7 +694,7 @@ fn lower_image(
             direct,
             metered,
         };
-        let pair_storage = (!pairs.is_empty()).then(|| (body.fun.words(2), body.fun.words(2)));
+        let pair_storage = (!pairs.is_empty()).then(|| (body.fun.words(3), body.fun.words(2)));
         for (index, (id, _)) in region.header.signature.params.iter().enumerate() {
             let input = body.fun.arg(5);
             let cell = body.fun.offset(&input, &word(index));
@@ -769,10 +801,26 @@ fn lower_image(
                 let meter = body.fun.arg(1);
                 let meter = body.fun.cast("ptrtoint", &meter, WORD);
                 body.fun.store(&cell, &meter);
+                let cell = body.fun.offset(&packet, &word(2));
+                let distance = distances.get(&pc);
+                body.fun.store(&cell, &word(usize::from(distance.is_some())));
                 let first = body.fun.offset(&pair, &word(0));
                 let left = body.get(roots[0]);
                 let right = body.get(roots[1]);
                 let status = body.bridge_status(TABLE_READ_PAIR, &left, &right, Some(&first), &packet);
+                if let Some(dst) = distance {
+                    let done = body.fun.cmp("eq", &status, &int(32, TABLE_DISTANCE_DONE.into()));
+                    let fused = body.fun.block();
+                    let ordinary = body.fun.block();
+                    body.fun.branch(&done, fused, ordinary);
+                    body.fun.enter(fused);
+                    let value = body.fun.read(&first);
+                    body.put(dst, &value);
+                    body.fun.jump(blocks[&(pc + 5)]);
+                    body.fun.enter(ordinary);
+                    let failed = body.fun.cmp("eq", &status, &int(32, 11));
+                    number::guard(&mut body.fun, &failed, 11);
+                }
                 let ok = body.fun.cmp("eq", &status, &int(32, 0));
                 let loaded = body.fun.block();
                 let failed = body.fun.block();

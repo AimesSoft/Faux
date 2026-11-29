@@ -63,6 +63,34 @@ fn damaged_image() {
 }
 
 #[test]
+fn reloaded_calls_reuse_word_and_place_slots() {
+    let source = r#"
+{"session":"call-slots","entry":"tick","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region add {"signature":{"params":[["place",{"Inout":"i32"}],["step",{"Value":"i32"}]],"result":"i32"},"slots":{"value":{"Value":"i32"}},"owner":null,"lower":null}
+add.guard:0 ! GuardInout [["place"],false]
+add.read:0 ! Read ["value","place"]
+add.sum:0 ! Add ["value","value","step"]
+add.write:0 ! Write ["place","value"]
+add.out:0 - Return "value"
+region tick {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"i32"},"step":{"Value":"i32"},"out":{"Value":"i32"}},"owner":null,"lower":null}
+tick.p:0 - Resource ["place","total"]
+tick.a:0 - Int ["step",2]
+tick.first:0 ! Call ["out","add",{"place":"place","step":"step"}]
+tick.b:0 - Int ["step",3]
+tick.second:0 ! Call ["out","add",{"place":"place","step":"step"}]
+tick.out:0 - Return "out"
+"#;
+    let program: Program = source.trim().parse().unwrap();
+    let code = compile(&program).unwrap();
+    #[allow(unused_mut)]
+    let mut reloaded = verify(&program, &code.bytes()).unwrap();
+    #[cfg(feature = "portable")]
+    reloaded.disable_portable();
+    assert_eq!(reloaded.batch::<true>(3).unwrap().1, 15);
+    assert_eq!(reloaded.batch::<true>(3).unwrap().1, reloaded.batch::<false>(3).unwrap().1);
+}
+
+#[test]
 fn workloads() {
     let results: Value = serde_json::from_str(include_str!("../../bench/results.json")).unwrap();
     for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/loads")).unwrap() {

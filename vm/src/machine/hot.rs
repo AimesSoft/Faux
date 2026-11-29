@@ -235,7 +235,11 @@ pub(super) struct Engine {
     leaves: Vec<Option<LeafPlan>>,
 }
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Entry { Ordinary, Spawn, Column, Words }
+pub(super) enum Entry {
+    Ordinary, Spawn, Column, Words,
+    #[cfg(feature = "portable")]
+    Portable,
+}
 pub(super) struct FieldLocation {
     pub component: u32,
     pub field: u32,
@@ -282,8 +286,7 @@ pub(super) fn memo_key(regs: &Registers, args: &[(Reg, Reg)]) -> Option<([u64; 4
 }
 pub(super) struct SpawnRecord {
     pub install: faux_runtime::InstallPlan,
-    pub inputs: Vec<(usize, Reg)>,
-    pub words: Vec<u64>,
+    pub inputs: Vec<Reg>,
 }
 pub(super) struct Column {
     pub query: faux_runtime::Query,
@@ -345,12 +348,12 @@ fn spawn_record(code: &Code, world: &World, func: &Function, pc: usize) -> Optio
         return None;
     }
     let install = world.link_install(world.component_id(key))?;
-    let inputs = fields.iter().map(|(key, reg)| {
+    let mut inputs = fields.iter().map(|(key, reg)| {
         Some((install.field_offset(&[world.field_id(key)]).ok()?, *reg))
     }).collect::<Option<Vec<_>>>()?;
-    if inputs.len() != install.width() { return None; }
-    let words = vec![0; install.width()];
-    Some(SpawnRecord { install, inputs, words })
+    inputs.sort_unstable_by_key(|&(offset, _)| offset);
+    if !inputs.iter().map(|&(offset, _)| offset).eq(0..install.width()) { return None; }
+    Some(SpawnRecord { install, inputs: inputs.into_iter().map(|(_, reg)| reg).collect() })
 }
 fn column(func: &Function, pc: usize, world: &World, portable: bool) -> Option<Column> {
     use Ins::*;

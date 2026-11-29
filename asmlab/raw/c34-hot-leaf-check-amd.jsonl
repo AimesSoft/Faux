@@ -1,0 +1,12 @@
+{"budget":9999998,"count":0,"fuel":5000000,"mode":"full","ns":0,"region":"tidegarden.model::in_bounds","result":true}
+{"budget":9998838,"count":0,"fuel":4999996,"mode":"full","ns":100,"region":"tidegarden.model::distance","result":0}
+{"budget":0,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":0,"initial_budget":0,"initial_fuel":0,"region":"tidegarden.model::distance"}
+{"budget":0,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":1,"initial_budget":0,"initial_fuel":1,"region":"tidegarden.model::distance"}
+{"budget":0,"fault":{"frame":0,"kind":"FuelExhausted","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e57\",[]]","ordinal":1}},"fuel":0,"initial_budget":1,"initial_fuel":0,"region":"tidegarden.model::distance"}
+{"budget":0,"fault":{"frame":0,"kind":"Abandoned","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e68\",[]]","ordinal":1}},"fuel":0,"initial_budget":1,"initial_fuel":1,"region":"tidegarden.model::distance"}
+{"budget":0,"fault":{"frame":0,"kind":"FuelExhausted","segment":3,"site":{"node":"[\"tidegarden.model::distance\",\"e68\",[]]","ordinal":1}},"fuel":0,"initial_budget":2,"initial_fuel":1,"region":"tidegarden.model::distance"}
+{"budget":199979811,"count":0,"fuel":4979811,"mode":"full","ns":100,"region":"mc.world::in_bounds","result":true}
+{"budget":199981564,"count":0,"fuel":4981564,"mode":"full","ns":0,"region":"mc.world::compute_biome","result":2}
+{"budget":199874190,"count":0,"fuel":4874190,"mode":"full","ns":100,"region":"mc.world::is_solid","result":false}
+{"budget":199979810,"count":0,"fuel":4979810,"mode":"full","ns":100,"region":"mc.world::voxel_idx","result":0}
+{"budget":199961818,"count":0,"fuel":4961818,"mode":"full","ns":100,"region":"mc.world::is_transparent","result":false}

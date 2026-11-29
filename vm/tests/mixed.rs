@@ -7,6 +7,52 @@ use std::{cell::RefCell, rc::Rc};
 fn site(name: &str) -> Site { name.parse().unwrap() }
 
 #[test]
+fn frozen_root_has_no_call_charge_and_snapshot_ignores_rollback() {
+    let code = compile_text(r#"
+{"session":"root","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{"cell":"i32"},"installed":[],"before_resume":null,"budget":0,"fuel":0}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["n",0]
+main:1 - Return "n"
+"#).unwrap();
+    let key = |kind| EntryKey { region: "main".into(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind };
+    let plan = SessionPlan { session: "root".into(), entries: vec![
+        (key(EntryKind::Call), Binding::CheckedCode("main".into())),
+        (key(EntryKind::Root), Binding::Signed("root_symbol".into())),
+        (EntryKey { domain: Domain::View, ..key(EntryKind::Root) }, Binding::CheckedCode("main".into())),
+    ] };
+    let mut session = code.mixed_session_with_backend(&plan, |_| Some(Rc::new(|context, _| {
+        let total = Place { root: Root::Resource(context.symbol("total")), path: vec![] };
+        context.world().store_place_word(&total, 17).unwrap();
+        Ok(MixedNativeOutcome::Returned(json!(17)))
+    }))).unwrap();
+    let entry = session.link("main").unwrap();
+    for commit in [false, true] {
+        let mut meter = FrameMeter { budget: 0, fuel: 0 };
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        assert!(matches!(frame.enter(&entry, vec![], None).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!(0)));
+        assert!(matches!(frame.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!(17)));
+        assert_eq!((frame.meter().budget, frame.meter().fuel), (0, 0));
+        let mut world = frame.world();
+        let entities = [0; 3].map(|_| world.spawn().unwrap());
+        for entity in entities { world.attach(entity, "cell", &json!(2)).unwrap(); }
+        let mut query = world.query_pairs(&["cell"], &[]).unwrap();
+        assert_eq!(world.advance_pair(&mut query).unwrap(), Some([entities[0], entities[1]]));
+        world.attach(entities[1], "cell", &json!(3)).unwrap();
+        assert_eq!(world.advance_pair(&mut query).unwrap(), Some([entities[0], entities[2]]));
+        assert_eq!(world.advance_pair(&mut query).unwrap(), None);
+        frame.publish_segment();
+        if commit { frame.commit().unwrap(); } else { frame.rollback(); }
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.resources["total"], json!(if commit { 17 } else { 0 }));
+        assert_eq!(snapshot.entities.len(), if commit { 3 } else { 0 });
+        assert!(snapshot.events.is_empty());
+        let mut view = session.begin_view(0, 1, vec![], &mut meter, vec![]).unwrap();
+        assert!(matches!(view.enter_root(&entry).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!(0)));
+        assert!(view.commit().is_err());
+    }
+}
+
+#[test]
 fn due_task_is_retried_after_a_later_system_fault() {
     use faux_exec::{ir::Program, model::{Place as RefPlace, Root as RefRoot}, reference::Session};
     let program: Program = r#"
@@ -47,6 +93,8 @@ later:2 - Return "ret"
         let expected = reference.step(&["later".into()], vec![], meter(budget)).unwrap();
         let mut ledger = meter(budget);
         let mut frame = session.begin(1, vec![], &mut ledger).unwrap();
+        let total = Place { root: Root::Resource(frame.symbol("total")), path: vec![] };
+        assert_eq!(frame.world().load_place_word(&total).unwrap(), 0);
         let MixedOutcome::Returned(value) = frame.start_task(&queue[0]).unwrap().unwrap() else { panic!("任务意外挂起") };
         assert_eq!(value, json!(7));
         frame.publish_segment();
@@ -60,7 +108,6 @@ later:2 - Return "ret"
                 assert_eq!(queue.len(), 1);
             }
             (Ok(MixedOutcome::Returned(_)), Ok(2)) => {
-                let total = Place { root: Root::Resource(frame.symbol("total")), path: vec![] };
                 let expected = reference.world.read(&RefPlace { root: RefRoot::Resource("total".into()), path: vec![] }).unwrap();
                 assert_eq!(expected, json!(7));
                 assert_eq!(frame.world().load_place_word(&total).unwrap(), 7);
@@ -72,6 +119,16 @@ later:2 - Return "ret"
             _ => panic!("与裁判的帧结果不一致"),
         }
     }
+
+    assert_eq!(reference.step(&["later".into()], vec![], meter(1)).unwrap().unwrap(), 1);
+    assert_eq!(reference.world.read(&RefPlace { root: RefRoot::Resource("total".into()), path: vec![] }).unwrap(), json!(7));
+    let mut ledger = meter(1);
+    let mut frame = session.begin(2, vec![], &mut ledger).unwrap();
+    let total = Place { root: Root::Resource(frame.symbol("total")), path: vec![] };
+    assert!(matches!(frame.enter(&later, vec![], None).unwrap().unwrap(), MixedOutcome::Returned(_)));
+    assert_eq!(frame.world().load_place_word(&total).unwrap(), 7);
+    frame.publish_segment();
+    frame.commit().unwrap();
 }
 
 #[test]

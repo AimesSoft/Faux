@@ -367,6 +367,18 @@ pub fn audit_session_tables(
     domains: &Names<Domain>,
     folded_constants: &BTreeMap<(String, String), (String, String)>,
 ) -> Result<Audit, String> {
+    audit_session_tables_with_regions(baseline, current, image, table, domains, folded_constants, false)
+}
+
+pub fn audit_session_tables_with_regions(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    table: &TableCandidates,
+    domains: &Names<Domain>,
+    folded_constants: &BTreeMap<(String, String), (String, String)>,
+    shared_regions: bool,
+) -> Result<Audit, String> {
     audit_candidates(
         baseline,
         current,
@@ -375,6 +387,7 @@ pub fn audit_session_tables(
         &table.expanded,
         domains,
         folded_constants,
+        shared_regions,
     )
 }
 
@@ -394,6 +407,7 @@ pub fn audit_versions(
         &BTreeMap::new(),
         domains,
         folded_constants,
+        false,
     )
 }
 
@@ -405,6 +419,7 @@ fn audit_candidates(
     expanded: &BTreeMap<String, String>,
     domains: &Names<Domain>,
     folded_constants: &BTreeMap<(String, String), (String, String)>,
+    shared_regions: bool,
 ) -> Result<Audit, String> {
     let entry = |name: &str| EntryKey {
         region: name.into(),
@@ -527,7 +542,13 @@ fn audit_candidates(
         for (name, before) in expected {
             let key = entry(&name);
             let symbol = format!("region{}", table.symbols[&name]);
-            candidates.get_mut(&key).unwrap().push(symbol.clone());
+            let list = candidates.get_mut(&key).unwrap();
+            // 该宿主的区域借用只在读表入口可用；独立封闭镜像不换入口。
+            if shared_regions && name == super::SHARE {
+                list.insert(0, symbol.clone());
+            } else {
+                list.push(symbol.clone());
+            }
             let mut requires = vec![Premise {
                 key: Fact::Handler(format!("{name}/读表执行形与字表示")),
                 expected: before,

@@ -35,7 +35,7 @@ fn native_child_interpreted_parent_rollback() {
     fs::create_dir_all(&output).unwrap();
     let image = output.join("probe.dylib");
     assert!(
-        Command::new("clang")
+        Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "clang" })
             .args(["-O2", "-dynamiclib", "-Wno-override-module"])
             .arg(root.join("probe/mixed.ll"))
             .arg("-o")

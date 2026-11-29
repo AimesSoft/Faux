@@ -182,6 +182,8 @@ pub(crate) struct Function {
 pub struct Code {
     #[serde(skip)]
     pub(crate) leaf_cache: bool,
+    #[serde(skip)]
+    pub(crate) direct_calls: Vec<Vec<Option<crate::machine::DirectCall>>>,
     #[cfg(feature = "portable")]
     #[serde(skip)]
     pub(crate) portable_enabled: bool,
@@ -446,6 +448,7 @@ pub fn compile_text(text: &str) -> Result<Code, String> {
         code.before = Some(entry);
         code.cfg.before_resume = Some(name);
     }
+    code.link_direct_calls();
     Ok(code)
 }
 fn compile_base(text: &str) -> Result<Code, String> {
@@ -656,6 +659,7 @@ fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     if code != image {
         return Err("字节码与本会话执行形不符".into());
     }
+    image.direct_calls = code.direct_calls;
     #[cfg(feature = "portable")]
     { image.whole = code.whole; }
     Ok(image)
@@ -927,8 +931,9 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             func.direct.fill(None);
         }
     }
-    Ok(Code {
+    let mut code = Code {
         leaf_cache: false,
+        direct_calls: vec![],
         #[cfg(feature = "portable")]
         portable_enabled: true,
         #[cfg(feature = "portable")]
@@ -938,7 +943,11 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         cfg: source.config.clone(),
         funcs,
         version: 6,
-    })
+    };
+    if _canonical {
+        code.link_direct_calls();
+    }
+    Ok(code)
 }
 pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {
     use Ins::*;

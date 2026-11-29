@@ -85,6 +85,23 @@ impl PairFields {
                 .map_err(|index| 1 + 2 * (index as u32 / 2)),
         )
     }
+
+    pub(crate) fn distance(
+        &self,
+        roots: [&Place; 2],
+        component: u32,
+        field: u32,
+        slot: impl FnMut(u64) -> faux_runtime::Result<faux_runtime::EntitySlot>,
+        metered: bool,
+        borrow: impl FnOnce(&[(&FieldSpan, u64)], *mut std::ffi::c_void) -> faux_runtime::Result<u32>,
+    ) -> Option<(u32, u64)> {
+        let (_, [x, y]) = self.pairs.get(&(component, field))?;
+        let [(left, left_page), (right, right_page)] = prepare_read4(component, roots, slot).ok()?;
+        let fields = [(x, left_page), (y, left_page), (x, right_page), (y, right_page)];
+        let mut data = DistanceAccess { coords: [left, left, right, right], metered: metered.into(), value: 0 };
+        let status = borrow(&fields, ptr::from_mut(&mut data).cast()).ok()?;
+        Some((status, data.value))
+    }
 }
 
 pub(crate) fn read_pair_ordered(
@@ -109,6 +126,13 @@ pub struct FieldAccess {
     pub component: u32,
     pub kind: u32,
     pub value: u64,
+}
+
+#[repr(C)]
+struct DistanceAccess {
+    coords: [FieldAccess; 4],
+    metered: u64,
+    value: u64,
 }
 
 pub struct LinkedFields {
@@ -385,6 +409,55 @@ pub fn field_image() -> String {
             index as i32 + 1,
         );
     }
+    fun.ret(&int(32, 0));
+    module.add(fun);
+    let mut fun = Fun::new("n6_region_distance", Sig(U32, vec![PTR, PTR]));
+    let context = fun.arg(0);
+    let data = fun.arg(1);
+    let mut coordinates = Vec::new();
+    for index in 0..4 {
+        let slot = fun.byte_offset(&data, &word(index * 40), WORD).address().clone();
+        field_access(&mut fun, &context, &slot, &word(index), false, 1 + 2 * (index as i32 / 2));
+        let value = read(&mut fun, &slot, 32, WORD);
+        let value = fun.cast("trunc", &value, Ty::I(16));
+        coordinates.push(fun.cast("sext", &value, U32));
+    }
+    let metered = read(&mut fun, &data, 160, WORD);
+    let debit = |fun: &mut Fun, offset, status| {
+        let ptr = read(fun, &context, offset, PTR);
+        let cell = fun.offset(&ptr, &word(0));
+        let balance = fun.read(&cell);
+        let empty = fun.cmp("eq", &balance, &word(0));
+        guard(fun, &empty, status);
+        let remaining = fun.bin("sub", &balance, &word(1));
+        fun.store(&cell, &remaining);
+    };
+    let charge = |fun: &mut Fun, status| {
+        debit(fun, 32, status);
+        let active = fun.cmp("ne", &metered, &word(0));
+        let fuel = fun.block();
+        let done = fun.block();
+        fun.branch(&active, fuel, done);
+        fun.enter(fuel);
+        debit(fun, 40, status + 1);
+        fun.jump(done);
+        fun.enter(done);
+    };
+    charge(&mut fun, 4);
+    let mut abs = |axis: usize, status| {
+        let zero = int(32, 0);
+        let delta = fun.bin("sub", &coordinates[axis], &coordinates[axis + 2]);
+        charge(&mut fun, status);
+        let neg = fun.bin("sub", &zero, &delta);
+        let negative = fun.cmp("slt", &delta, &zero);
+        fun.select(&negative, &neg, &delta)
+    };
+    let dx = abs(0, 6);
+    let dy = abs(1, 8);
+    let result = fun.bin("add", &dx, &dy);
+    let result = fun.cast("zext", &result, WORD);
+    let out = fun.byte_offset(&data, &word(168), WORD);
+    fun.store(&out, &result);
     fun.ret(&int(32, 0));
     module.add(fun);
     module.finish()

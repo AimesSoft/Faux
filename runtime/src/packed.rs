@@ -15,7 +15,97 @@ pub struct Packed {
 struct Grid {
     words: SmallVec<[u64; 2]>,
     heaps: BTreeMap<usize, Rc<Heap>>,
-    epochs: BTreeMap<usize, Serial>,
+    epochs: Epochs,
+}
+#[derive(Clone, Default)]
+enum Epochs {
+    #[default]
+    Empty,
+    One(usize, Serial),
+    Many(BTreeMap<usize, Serial>),
+}
+impl Epochs {
+    fn insert(&mut self, slot: usize, stamp: Serial) {
+        match self {
+            Self::Empty => *self = Self::One(slot, stamp),
+            Self::One(old_slot, old_stamp) if *old_slot == slot => *old_stamp = stamp,
+            Self::One(old_slot, old_stamp) => {
+                *self = Self::Many(BTreeMap::from([(*old_slot, *old_stamp), (slot, stamp)]));
+            }
+            Self::Many(entries) => { entries.insert(slot, stamp); }
+        }
+    }
+    fn retain(&mut self, mut keep: impl FnMut(&usize, &mut Serial) -> bool) {
+        match self {
+            Self::Empty => (),
+            Self::One(slot, stamp) => {
+                if !keep(slot, stamp) { *self = Self::Empty; }
+            }
+            Self::Many(entries) => {
+                entries.retain(keep);
+                match entries.len() {
+                    0 => *self = Self::Empty,
+                    1 => {
+                        let (&slot, &stamp) = entries.first_key_value().unwrap();
+                        *self = Self::One(slot, stamp);
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    fn range(&self, range: impl std::ops::RangeBounds<usize>) -> impl Iterator<Item = (usize, Serial)> + '_ {
+        let (one, many) = match self {
+            Self::Empty => (None, None),
+            Self::One(slot, stamp) => (range.contains(slot).then_some((*slot, *stamp)), None),
+            Self::Many(entries) => (None, Some(entries.range(range))),
+        };
+        one.into_iter().chain(many.into_iter().flatten().map(|(&slot, &stamp)| (slot, stamp)))
+    }
+}
+impl std::ops::Index<&usize> for Epochs {
+    type Output = Serial;
+
+    #[inline]
+    fn index(&self, slot: &usize) -> &Serial {
+        match self {
+            Self::One(at, stamp) if at == slot => stamp,
+            Self::Many(entries) => &entries[slot],
+            _ => unreachable!("缺少容器代数"),
+        }
+    }
+}
+impl Extend<(usize, Serial)> for Epochs {
+    fn extend<T: IntoIterator<Item = (usize, Serial)>>(&mut self, entries: T) {
+        for (slot, stamp) in entries { self.insert(slot, stamp); }
+    }
+}
+impl FromIterator<(usize, Serial)> for Epochs {
+    fn from_iter<T: IntoIterator<Item = (usize, Serial)>>(entries: T) -> Self {
+        let mut epochs = Self::Empty;
+        epochs.extend(entries);
+        epochs
+    }
+}
+#[cfg(test)]
+mod epoch_tests {
+    use super::Epochs;
+
+    #[test]
+    fn copy_and_retain_preserve_slot_epochs() {
+        let mut epochs = Epochs::default();
+        epochs.insert(4, 11);
+        epochs.insert(4, 12);
+        assert!(matches!(epochs, Epochs::One(4, 12)));
+        epochs.extend([(0, 13), (8, 14)]);
+        let mut copy: Epochs = epochs.range(4..9).map(|(slot, stamp)| (slot - 4, stamp)).collect();
+        assert_eq!(copy.range(..).collect::<Vec<_>>(), [(0, 12), (4, 14)]);
+        copy.retain(|slot, _| *slot == 4);
+        assert!(matches!(copy, Epochs::One(4, 14)));
+        copy.retain(|_, _| false);
+        assert!(matches!(copy, Epochs::Empty));
+        assert_eq!(epochs[&0], 13);
+    }
 }
 enum GridHop {
     Large(usize),
@@ -39,32 +129,59 @@ enum MapSlots {
 }
 #[derive(Clone)]
 struct Table {
-    index: FxHashMap<IndexKey, usize>,
+    index: KeyIndex,
     slots: MapSlots,
     free: Vec<usize>,
 }
+#[derive(Clone, Default)]
+struct KeyIndex {
+    ints: FxHashMap<i32, usize>,
+    bytes: FxHashMap<IndexKey, usize>,
+}
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum IndexKey {
-    Int(i32),
     Number(u64),
     Bytes(Rc<[u8]>),
 }
 impl IndexKey {
-    fn of(key: &Key) -> Self {
-        match key {
-            Key::Int(value) => Self::Int(*value),
-            Key::Bytes(bytes) if bytes.len() == 8 => {
-                Self::Number(u64::from_be_bytes(bytes.as_ref().try_into().unwrap()))
-            }
-            Key::Bytes(bytes) => Self::Bytes(bytes.clone()),
+    fn of(bytes: &Rc<[u8]>) -> Self {
+        if let Ok(word) = bytes.as_ref().try_into() {
+            Self::Number(u64::from_be_bytes(word))
+        } else {
+            Self::Bytes(bytes.clone())
         }
     }
     fn key(&self) -> Key {
         match self {
-            Self::Int(value) => Key::Int(*value),
             Self::Number(value) => Key::unsigned(*value),
             Self::Bytes(bytes) => Key::Bytes(bytes.clone()),
         }
+    }
+}
+impl KeyIndex {
+    #[inline]
+    fn slot(&self, key: &Key) -> Option<usize> {
+        match key {
+            Key::Int(value) => self.ints.get(value).copied(),
+            Key::Bytes(bytes) => self.bytes.get(&IndexKey::of(bytes)).copied(),
+        }
+    }
+    fn insert(&mut self, key: &Key, slot: usize) {
+        match key {
+            Key::Int(value) => { self.ints.insert(*value, slot); }
+            Key::Bytes(bytes) => { self.bytes.insert(IndexKey::of(bytes), slot); }
+        }
+    }
+    fn remove(&mut self, key: &Key) -> Option<usize> {
+        match key {
+            Key::Int(value) => self.ints.remove(value),
+            Key::Bytes(bytes) => self.bytes.remove(&IndexKey::of(bytes)),
+        }
+    }
+    fn len(&self) -> usize { self.ints.len() + self.bytes.len() }
+    fn iter(&self) -> impl Iterator<Item = (Key, usize)> + '_ {
+        self.ints.iter().map(|(&key, &slot)| (Key::Int(key), slot))
+            .chain(self.bytes.iter().map(|(key, &slot)| (key.key(), slot)))
     }
 }
 impl Table {
@@ -74,10 +191,10 @@ impl Table {
         } else {
             MapSlots::Packed(Vec::new())
         };
-        Self { index: FxHashMap::default(), slots, free: Vec::new() }
+        Self { index: KeyIndex::default(), slots, free: Vec::new() }
     }
     fn slot(&self, key: &Key) -> Option<usize> {
-        self.index.get(&IndexKey::of(key)).copied()
+        self.index.slot(key)
     }
     fn stamp(&self, slot: usize) -> Serial {
         match &self.slots {
@@ -121,10 +238,10 @@ impl Table {
             slots.push(entry);
             slot
         };
-        self.index.insert(IndexKey::of(key), slot);
+        self.index.insert(key, slot);
     }
     fn remove(&mut self, key: &Key) -> Option<Value> {
-        let slot = self.index.remove(&IndexKey::of(key))?;
+        let slot = self.index.remove(key)?;
         self.free.push(slot);
         Some(match &mut self.slots {
             MapSlots::Words(grid) => Value::Word(grid.words[2 * slot + 1]),
@@ -135,8 +252,9 @@ impl Table {
 /// 一个已检查路径、已做页屏障的标量映射短借用。仅当前回调有效，
 /// 不得跨宿主调用、让出、其他世界操作或帧边界。
 /// 每个物理槽连续存放见证和字；空槽不在键索引中，重新使用时发新见证。
+/// 整数键与字节键在内部独立索引，共用槽和见证；逻辑键及有序映射的顺序不变。
 pub struct WordMap<'a> {
-    index: &'a mut FxHashMap<IndexKey, usize>,
+    index: &'a mut KeyIndex,
     words: &'a mut SmallVec<[u64; 2]>,
     free: &'a mut Vec<usize>,
     clock: &'a mut Serial,
@@ -154,45 +272,80 @@ impl WordMap<'_> {
     }
     #[inline]
     fn put_key(&mut self, key: &Key, word: u64) {
+        match key {
+            Key::Int(value) => Self::put_slot(self.index.ints.entry(*value), self.words, self.free, self.clock, word),
+            Key::Bytes(bytes) => Self::put_slot(self.index.bytes.entry(IndexKey::of(bytes)), self.words, self.free, self.clock, word),
+        }
+    }
+    #[inline]
+    fn put_slot<K>(entry: std::collections::hash_map::Entry<'_, K, usize>, words: &mut SmallVec<[u64; 2]>,
+        free: &mut Vec<usize>, clock: &mut Serial, word: u64)
+    {
         use std::collections::hash_map::Entry as IndexEntry;
-        match self.index.entry(IndexKey::of(key)) {
+        match entry {
             IndexEntry::Occupied(entry) => {
-                self.words[2 * *entry.get() + 1] = word;
+                words[2 * *entry.get() + 1] = word;
             }
             IndexEntry::Vacant(entry) => {
-                let serial = fresh(self.clock);
-                let slot = if let Some(slot) = self.free.pop() {
-                    self.words[2 * slot..2 * slot + 2].copy_from_slice(&[serial, word]);
+                let serial = fresh(clock);
+                let slot = if let Some(slot) = free.pop() {
+                    words[2 * slot..2 * slot + 2].copy_from_slice(&[serial, word]);
                     slot
                 } else {
-                    let slot = self.words.len() / 2;
-                    self.words.extend_from_slice(&[serial, word]);
+                    let slot = words.len() / 2;
+                    words.extend_from_slice(&[serial, word]);
                     slot
                 };
                 entry.insert(slot);
             }
         }
     }
-    /// 批量写入已求值的键和值，按输入顺序逐键插入或覆盖。空表先按批长预留容量；
+    /// 批量写入已求值的键和值，按输入顺序逐键插入或覆盖。未分配槽的空表
+    /// 按批长预留槽，并按两种键各自的输入条数预留索引，再直接追加槽；
+    /// 有空闲槽的表仍复用原槽。
     /// 重复键仍只在首次插入时发号。无额外的计量或故障检查。
     pub fn put_all(&mut self, entries: &[(Key, u64)]) {
-        if self.words.is_empty() {
-            self.index.reserve(entries.len());
+        if self.words.is_empty() && !entries.is_empty() {
+            let integers = entries.iter().filter(|(key, _)| matches!(key, Key::Int(_))).count();
+            self.index.ints.reserve(integers);
+            self.index.bytes.reserve(entries.len() - integers);
             self.words.reserve(entries.len() * 2);
+            for (key, word) in entries {
+                match key {
+                    Key::Int(key) => Self::append_slot(self.index.ints.entry(*key), self.words, self.clock, *word),
+                    Key::Bytes(key) => Self::append_slot(self.index.bytes.entry(IndexKey::of(key)), self.words, self.clock, *word),
+                }
+            }
+            return;
         }
         for (key, word) in entries { self.put_key(key, *word); }
+    }
+
+    #[inline]
+    fn append_slot<K>(entry: std::collections::hash_map::Entry<'_, K, usize>,
+        words: &mut SmallVec<[u64; 2]>, clock: &mut Serial, word: u64)
+    {
+        use std::collections::hash_map::Entry as IndexEntry;
+        match entry {
+            IndexEntry::Occupied(entry) => words[2 * *entry.get() + 1] = word,
+            IndexEntry::Vacant(entry) => {
+                let slot = words.len() / 2;
+                words.extend_from_slice(&[fresh(clock), word]);
+                entry.insert(slot);
+            }
+        }
     }
 
     /// 在当前已校验的映射窗口内，按键借出一个既有字槽。缺键是位置故障，
     /// 不插入也不发号；覆盖保留成员见证。这里只按当前键查找，不校验旧的元素位置；
     /// 已持有元素位置时应改用 [`Fast::with_word_map_entry_mut`]。
     pub fn with_entry_mut<T>(&mut self, key: &Key, run: impl FnOnce(&mut u64) -> T) -> Result<T> {
-        let slot = *self.index.get(&IndexKey::of(key)).ok_or(InvalidLocation)?;
+        let slot = self.index.slot(key).ok_or(InvalidLocation)?;
         Ok(run(&mut self.words[2 * slot + 1]))
     }
     /// 删除一个键并返回原字；重插不会恢复旧元素见证。
     pub fn remove(&mut self, key: &Key) -> Option<u64> {
-        let slot = self.index.remove(&IndexKey::of(key))?;
+        let slot = self.index.remove(key)?;
         self.free.push(slot);
         Some(self.words[2 * slot + 1])
     }
@@ -246,7 +399,7 @@ impl Grid {
             epochs: self
                 .epochs
                 .range(range)
-                .map(|(slot, stamp)| (slot - at, *stamp))
+                .map(|(slot, stamp)| (slot - at, stamp))
                 .collect(),
         }
     }
@@ -281,7 +434,7 @@ impl Grid {
                     );
                     self.epochs.extend(
                         copy.epochs
-                            .into_iter()
+                            .range(..)
                             .map(|(slot, stamp)| (at + slot, stamp)),
                     );
                     self.epochs.insert(at, fresh(clock));
@@ -381,8 +534,8 @@ impl Grid {
                         .iter()
                         .map(|(key, slot)| {
                             let Plan::Map(item, _) = &shape.plan else { unreachable!() };
-                            let (grid, offset) = table.cell(*slot);
-                            (key.key(), grid.value(offset, item))
+                            let (grid, offset) = table.cell(slot);
+                            (key, grid.value(offset, item))
                         })
                         .collect(),
                 ),
@@ -693,7 +846,7 @@ impl Packed {
     }
     pub fn has_key(&self, path: &[(Step, Witness)], key: &Key) -> Result<bool> {
         Ok(match self.collection(path)?.0 {
-            Heap::Map(table) => table.index.contains_key(&IndexKey::of(key)),
+            Heap::Map(table) => table.slot(key).is_some(),
             Heap::Set(keys) => keys.contains(key),
             _ => unreachable!(),
         })
@@ -787,8 +940,8 @@ impl Packed {
             grid.epochs.extend(
                 item.grid
                     .epochs
-                    .iter()
-                    .map(|(slot, stamp)| (offset + slot, *stamp)),
+                    .range(..)
+                    .map(|(slot, stamp)| (offset + slot, stamp)),
             );
         }
         Self {
@@ -848,6 +1001,23 @@ impl Packed {
     #[inline]
     pub(crate) fn inline_word_mut(&mut self, offset: usize) -> &mut u64 {
         &mut self.grid.words[offset]
+    }
+    #[inline]
+    pub(crate) fn is_root_map(&self) -> bool {
+        matches!(self.shape.plan, Plan::Map(..))
+    }
+    #[inline]
+    pub(crate) fn protected_root_map_word_mut(&mut self, key: &Key, stamp: Witness) -> Result<&mut u64> {
+        if self.grid.epochs[&0] != stamp.0 { return Err(InvalidLocation); }
+        let handle = self.grid.heaps.get_mut(&0).unwrap();
+        let Heap::Map(table) = &**handle else { unreachable!() };
+        let MapSlots::Words(grid) = &table.slots else { return Err(InvalidLocation) };
+        let offset = 2 * table.slot(key).ok_or(InvalidLocation)?;
+        if grid.words[offset] != stamp.1 { return Err(InvalidLocation); }
+        let heap = Rc::make_mut(handle);
+        self.grid.words[0] = std::ptr::from_ref(heap) as usize as u64;
+        let Heap::Map(table) = heap else { unreachable!() };
+        Ok(&mut table.words().words[offset + 1])
     }
     pub(crate) fn root_map_word_slot(&self, key: &Key, stamp: Witness) -> Option<Result<usize>> {
         let Plan::Map(item, _) = &self.shape.plan else { return None };
@@ -1008,7 +1178,8 @@ impl Packed {
         };
         let slot = table
             .index
-            .get(&IndexKey::Int(key))
+            .ints
+            .get(&key)
             .ok_or(InvalidLocation)?;
         let (grid, offset) = table.cell(*slot);
         Ok(grid.words[offset])
@@ -1019,6 +1190,7 @@ impl Packed {
         };
         let slot = table
             .index
+            .bytes
             .get(&IndexKey::Number(key))
             .ok_or(InvalidLocation)?;
         let (grid, offset) = table.cell(*slot);
@@ -1033,7 +1205,7 @@ impl Packed {
         }
         match (&self.shape.plan, &*self.grid.heaps[&0]) {
             (Plan::Map(_, true), Heap::Map(table)) => {
-                let mut keys: Vec<_> = table.index.keys().map(IndexKey::key).collect();
+                let mut keys: Vec<_> = table.index.iter().map(|(key, _)| key).collect();
                 keys.sort_unstable();
                 keys
             }

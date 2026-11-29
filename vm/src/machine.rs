@@ -278,6 +278,16 @@ impl Registers {
         regs
     }
     fn reset(&mut self, func: &Function) {
+        if Rc::ptr_eq(&self.layout, &func.registers)
+            && let RegisterStorage::Active(banks) = &mut self.storage
+            && banks.words.len() == func.registers.words
+            && banks.side.len() == func.registers.sides
+        {
+            banks.live.fill(0);
+            banks.side.fill_with(|| Slot::Empty);
+            self.copied = 0;
+            return;
+        }
         self.layout = func.registers.clone();
         let banks = self.active();
         banks.words.resize(func.registers.words, 0);
@@ -322,10 +332,45 @@ impl Registers {
         &mut self.active().side[index]
     }
     #[inline]
+    fn projection_slots(&mut self, dst: Reg, src: Reg) -> Option<(&Slot, &mut Place)> {
+        let Register::Side(output) = self.layout.entries[dst] else { unreachable!() };
+        let Register::Side(input) = self.layout.entries[src] else { unreachable!() };
+        if output == input || !matches!(&self.banks().side[output], Slot::Location(_)) {
+            return None;
+        }
+        let slots = &mut self.active().side;
+        let (parent, target) = if input < output {
+            let (before, after) = slots.split_at_mut(output);
+            (&before[input], &mut after[0])
+        } else {
+            let (before, after) = slots.split_at_mut(input);
+            (&after[0], &mut before[output])
+        };
+        let Slot::Location(target) = target else { unreachable!() };
+        Some((parent, target))
+    }
+    #[inline]
     fn borrowed(&self, reg: Reg) -> Option<&Value> {
         match self.layout.entries[reg] {
             Register::Word(..) => None,
             Register::Side(index) => self.banks().side[index].borrowed(),
+        }
+    }
+    #[inline]
+    fn value(&self, reg: Reg, ty: &Ty) -> Value {
+        let banks = self.banks();
+        match self.layout.entries[reg] {
+            Register::Word(index, layout) => {
+                assert!(banks.live[index / 64] & (1 << (index % 64)) != 0, "读取未赋值的值槽");
+                let bits = banks.words[index];
+                match layout {
+                    WordLayout::Bool | WordLayout::BoolObject => Value::from(bits != 0),
+                    WordLayout::Int | WordLayout::Signed32 => Value::from(bits as i32),
+                    WordLayout::Signed => Value::from(bits as i64),
+                    WordLayout::Unsigned => Value::from(bits),
+                }
+            }
+            Register::Side(index) => banks.side[index].value(ty),
         }
     }
     #[inline]
@@ -499,6 +544,76 @@ struct Launch {
     owner: Option<usize>,
     args: Vec<Slot>,
 }
+pub(crate) struct DirectCall {
+    target: usize,
+    words: Vec<(usize, usize)>,
+    sides: Vec<(usize, usize)>,
+    exclusive: Vec<usize>,
+    live: Box<[u64]>,
+}
+impl DirectCall {
+    fn link(code: &Code, caller: &Function, op: &Ins) -> Option<Self> {
+        let Ins::Enter { target, layer: false, args, .. } = op else { return None };
+        let callee = &code.funcs[*target];
+        if callee.lower.is_some() { return None; }
+        let mut plan = Self { target: *target, words: vec![], sides: vec![], exclusive: vec![],
+            live: vec![0; callee.registers.words.div_ceil(64)].into_boxed_slice() };
+        for &(arg, src) in args {
+            match (callee.registers.entries[arg], caller.registers.entries[src]) {
+                (Register::Word(dst, _), Register::Word(src, _)) => {
+                    plan.words.push((dst, src));
+                    plan.live[dst / 64] |= 1 << (dst % 64);
+                }
+                (Register::Side(dst), Register::Side(src)) => {
+                    plan.sides.push((dst, src));
+                    if matches!(callee.types[arg], Ty::Inout(_)) { plan.exclusive.push(src); }
+                }
+                _ => return None,
+            }
+        }
+        Some(plan)
+    }
+
+    #[inline(never)]
+    fn enter(&self, callee: &Function, regs: &Registers, owner: Option<usize>, dst: Reg, phase: &mut u32,
+        budget: &mut u64, fuel: &mut u64, serial: &mut u64, pool: &mut Vec<Banks>, copied: &mut u64) -> Outcome<Frame> {
+        let source = regs.banks();
+        for (index, &slot) in self.exclusive.iter().enumerate() {
+            if self.exclusive[..index].iter().any(|&other| source.side[slot].overlaps(&source.side[other])) {
+                return Err(Fault::OverlappingInout);
+            }
+        }
+        *phase = 1;
+        *budget = budget.checked_sub(1).ok_or(Fault::Abandoned)?;
+        if owner.is_some() {
+            *fuel = fuel.checked_sub(1).ok_or(Fault::FuelExhausted)?;
+        }
+        *serial += 1;
+        let mut target = pool.pop().unwrap_or_default();
+        target.words.resize(callee.registers.words, 0);
+        target.live.resize(self.live.len(), 0);
+        target.live.copy_from_slice(&self.live);
+        target.side.resize(callee.registers.sides, Slot::Empty);
+        for &(dst, src) in &self.words { target.words[dst] = source.words[src]; }
+        *copied += self.words.len() as u64 * 8;
+        for &(dst, src) in &self.sides {
+            let value = &source.side[src];
+            *copied += value.bytes();
+            target.side[dst] = value.clone();
+        }
+        let child = Registers { layout: callee.registers.clone(), storage: RegisterStorage::Active(target), copied: 0 };
+        Ok(Frame { func: self.target, pc: 0, activation: *serial,
+            owner: callee.owner.as_ref().map(|_| self.target).or(owner), result: Some(dst),
+            layer: false, window: None, regs: child, blocks: vec![], native: None })
+    }
+}
+impl Code {
+    pub(crate) fn link_direct_calls(&mut self) {
+        self.direct_calls = self.funcs.iter().map(|func| {
+            func.ops.iter().map(|op| DirectCall::link(self, func, op)).collect()
+        }).collect();
+    }
+}
 impl Driver<'_> {
     fn resolve_call(&self, target: usize, owner: Option<usize>) -> (usize, Option<mixed::NativeState>) {
         self.routes.as_ref().map_or((target, None), |routes| routes.resolve(target, owner.is_some()))
@@ -630,7 +745,9 @@ impl Driver<'_> {
             }
             while let Some(mut task) = ready.pop_front() {
                 let status = self.execute::<TRACE, FAST>(&mut task)?;
-                ready.extend(self.started.drain(..));
+                if !self.started.is_empty() {
+                    ready.extend(self.started.drain(..));
+                }
                 if matches!(status, SegmentExit::Suspended) {
                     if TRACE {
                         next.push(self.code.suspend(task, &self.schema));
@@ -686,14 +803,13 @@ impl Driver<'_> {
             if FAST && !TRACE && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
                 && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world, self.publish_events)
             {
-                let args = (0..func.params).map(|reg| frame.regs.get(reg).value(&func.types[reg]));
                 self.whole_entries += 1;
-                let value = self.whole.run(frame.func, args, frame.owner.is_some(), &mut self.world,
+                let value = self.whole.run(frame, func, &mut self.world,
                     &mut self.budget, &mut self.fuel, &mut self.event_pending, self.frame - 1, self.segment)?;
                 let exited = stack.frames.pop().unwrap();
                 if !exited.layer { self.world.leave(exited.activation); }
                 if let Some(parent) = stack.last_mut() {
-                    parent.regs.set(exited.result.unwrap(), Slot::data(value, &Ty::Value(func.result.clone())));
+                    value.store(&mut parent.regs, exited.result.unwrap(), func, &self.whole.empty);
                     if !exited.layer && exited.window.is_none()
                         && let RegisterStorage::Active(mut slots) = exited.regs.storage
                     {
@@ -703,7 +819,7 @@ impl Driver<'_> {
                     continue;
                 }
                 self.task_frames.push(exited);
-                return Ok(SegmentExit::Native(value));
+                return Ok(SegmentExit::Native(value.value()));
             }
             if let Some(native) = frame.native.take() {
                 let args = match &native {
@@ -745,7 +861,7 @@ impl Driver<'_> {
             let pc = frame.pc;
             let entry = if FAST && !TRACE { self.hot.entries[frame.func][pc] } else { hot::Entry::Ordinary };
             #[cfg(feature = "portable")]
-            if FAST && !TRACE && self.code.portable_enabled && self.portable[frame.func].starts(pc) {
+            if entry == hot::Entry::Portable {
                 let mut meter = portable::Meter { budget: self.budget, fuel: self.fuel, metered: frame.owner.is_some() };
                 let exit = self.portable[frame.func].enter(frame.regs.active(), pc, &mut meter);
                 self.budget = meter.budget;
@@ -761,7 +877,7 @@ impl Driver<'_> {
                 continue;
             }
             if entry == hot::Entry::Spawn {
-                let plan = self.hot.spawns[frame.func][pc].as_mut().unwrap();
+                let plan = self.hot.spawns[frame.func][pc].as_ref().unwrap();
                 self.count += 1;
                 let metered = frame.owner.is_some();
                 let fail = |kind, phase| Failure {
@@ -777,13 +893,13 @@ impl Driver<'_> {
                 if metered {
                     self.fuel = self.fuel.checked_sub(1).ok_or_else(|| fail(Fault::FuelExhausted, 0))?;
                 }
-                for &(offset, reg) in &plan.inputs {
-                    plan.words[offset] = frame.regs.word(reg);
-                }
                 self.serial += 1;
-                self.world.install_words(self.serial, &plan.install, &plan.words)
-                    .map_err(|kind| fail(kind, 1))?;
-                self.batch_payload.install += plan.inputs.len() as u64 * 16;
+                self.world.install_words_with(self.serial, &plan.install, |words| {
+                    for (word, &reg) in words.iter_mut().zip(&plan.inputs) {
+                        *word = frame.regs.word(reg);
+                    }
+                }).map_err(|kind| fail(kind, 1))?;
+                self.batch_payload.install += plan.inputs.len() as u64 * 8;
                 frame.pc += 2;
                 continue;
             }
@@ -923,7 +1039,7 @@ impl Driver<'_> {
             };
             macro_rules! val {
                 ($reg:expr) => {
-                    regs.get(*$reg).value(&func.types[*$reg])
+                    regs.value(*$reg, &func.types[*$reg])
                 };
             }
             macro_rules! int {
@@ -1037,9 +1153,7 @@ impl Driver<'_> {
                             (Abs, [src]) => number(*src).abs(&val!(src))?,
                             (Floor, [src]) => json!(val!(src).as_i64().unwrap() & !0xffff_ffff),
                             (SinTurns | CosTurns, [src]) => {
-                                let turns = val!(src).as_i64().unwrap();
-                                let offset = if *builtin == CosTurns { 1 << 30 } else { 0 };
-                                json!(numeric::sin_turns(turns.wrapping_add(offset)))
+                                json!(numeric::trig_turns(*builtin, val!(src).as_i64().unwrap()))
                             }
                             (Min | Max, [left, right]) | (Clamp, [left, right, _]) => {
                                 let shape = number(*left);
@@ -1775,14 +1889,30 @@ impl Driver<'_> {
                         } else {
                             Projection::Case(self.hot.symbols[frame.func][pc])
                         };
-                        store!(dst, Slot::Location(self.world.project(place!(src), step)?));
+                        if FAST && !TRACE && let Some((parent, target)) = regs.projection_slots(*dst, *src) {
+                            self.world.project_into(&parent.materialized(), step, target)?;
+                            self.places += 1;
+                        } else {
+                            store!(dst, Slot::Location(self.world.project(place!(src), step)?));
+                        }
                     }
                     Index(dst, src, key) => {
                         let index = index(val!(key)).map_err(|_| Fault::OutOfBounds)?;
-                        store!(dst, Slot::Location(self.world.project_index(place!(src), index)?));
+                        if FAST && !TRACE && let Some((parent, target)) = regs.projection_slots(*dst, *src) {
+                            self.world.project_into(&parent.materialized(), Projection::Index(index), target)?;
+                            self.places += 1;
+                        } else {
+                            store!(dst, Slot::Location(self.world.project_index(place!(src), index)?));
+                        }
                     }
                     Key(dst, src, key) => {
-                        store!(dst, Slot::Location(self.world.project(place!(src), Projection::Key(key!(src, key)))?));
+                        let step = Projection::Key(key!(src, key));
+                        if FAST && !TRACE && let Some((parent, target)) = regs.projection_slots(*dst, *src) {
+                            self.world.project_into(&parent.materialized(), step, target)?;
+                            self.places += 1;
+                        } else {
+                            store!(dst, Slot::Location(self.world.project(place!(src), step)?));
+                        }
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
                         if matches!(*regs.get(*src), Slot::Empty) { return Err(Fault::InvalidLocation); }
@@ -1996,6 +2126,13 @@ impl Driver<'_> {
                                     regs.set(*dst, value);
                                     return Ok(());
                                 }
+                            }
+                            if FAST && !TRACE && self.routes.is_none()
+                                && let Some(plan) = &self.code.direct_calls[frame.func][pc]
+                            {
+                                enter = Some(plan.enter(callee, regs, frame.owner, *dst, &mut phase,
+                                    &mut self.budget, &mut self.fuel, &mut self.serial, &mut self.call_slots, &mut self.copied)?);
+                                return Ok(());
                             }
                             if FAST && !TRACE && !*layer && callee.lower.is_none()
                                 && callee.types[..callee.params].iter().all(|ty| matches!(ty, Ty::Value(_)))
@@ -2221,16 +2358,26 @@ impl Code {
     }
     fn driver(&self) -> Driver<'_> {
         let mut world = World::new(self);
-        let hot = hot::Engine::new(self, &mut world);
+        #[allow(unused_mut)]
+        let mut hot = hot::Engine::new(self, &mut world);
+        #[cfg(feature = "portable")]
+        let portable = if self.portable_enabled {
+            self.funcs.iter().zip(&mut hot.entries).map(|(func, entries)| {
+                let image = portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary);
+                for (pc, entry) in entries.iter_mut().enumerate() {
+                    if image.starts(pc) {
+                        *entry = hot::Entry::Portable;
+                    }
+                }
+                image
+            }).collect()
+        } else { Vec::new() };
         Driver {
             routes: None,
             mixed_identity: None,
             mixed_commit: None,
             #[cfg(feature = "portable")]
-            portable: if self.portable_enabled {
-                self.funcs.iter().zip(&hot.entries).map(|(func, entries)|
-                    portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary)).collect()
-            } else { Vec::new() },
+            portable,
             #[cfg(feature = "portable")]
             whole: whole::Host::new(self, &world),
             whole_entries: 0,

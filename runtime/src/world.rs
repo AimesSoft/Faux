@@ -7,6 +7,8 @@ use std::cell::Cell;
 mod oracle;
 mod region;
 mod slots;
+#[cfg(test)]
+mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
 mod windows;
@@ -146,6 +148,7 @@ impl<S> Page<S> {
 struct ResidentPage<S> {
     rows: Page<S>,
     dirty: bool,
+    scalar_resource: bool,
 }
 #[derive(Default)]
 struct Life {
@@ -202,6 +205,7 @@ type IdlePages<S> = SmallVec<[Box<ResidentPage<S>>; IDLE_FLAT_PAGES]>;
 struct PageDirectory<S> {
     components: Vec<PageColumn<S>>,
     flat: Vec<Option<Rc<AbiShape>>>,
+    scalar_resources: Vec<bool>,
     idle: Vec<IdlePages<S>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
 }
@@ -230,7 +234,7 @@ impl<S> PageDirectory<S> {
         }
     }
     fn get_or_insert(&mut self, key: PageKey) -> &mut ResidentPage<S> {
-        let empty = || ResidentPage { rows: Page::Rows(Vec::new()), dirty: false };
+        let empty = |scalar_resource| ResidentPage { rows: Page::Rows(Vec::new()), dirty: false, scalar_resource };
         match key {
             PageKey::Column(column, number) => {
                 let number = usize::try_from(number).expect("列页号超出地址空间");
@@ -243,12 +247,13 @@ impl<S> PageDirectory<S> {
                         Some(shape) => ResidentPage {
                             rows: Page::Flat(FlatPage { shape: shape.clone(), records: RecordPage::new(shape.cells) }),
                             dirty: false,
+                            scalar_resource: false,
                         },
-                        None => empty(),
+                        None => empty(self.scalar_resources[column]),
                     }))
                 })
             }
-            PageKey::Other(kind, side, number) => self.other.entry((kind, side, number)).or_insert_with(empty),
+            PageKey::Other(kind, side, number) => self.other.entry((kind, side, number)).or_insert_with(|| empty(false)),
         }
     }
     /// 只摘除无安装见证的页。空定长页只在本列复用，不保留逻辑页号或脏位。
@@ -279,6 +284,7 @@ struct Pages<S> {
 enum PageBackup {
     Rows(std::ops::Range<usize>),
     Flat(RecordBackup),
+    ResourceWord(u64),
 }
 struct PageUndo<S> {
     pages: Vec<(PageKey, PageBackup)>,
@@ -298,11 +304,14 @@ fn save_flat<S>(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &R
     undo.pages.push((key, PageBackup::Flat(backup)));
     *copies += 1;
 }
-impl<S: Clone> Pages<S> {
-    fn declare_column(&mut self, kind: Kind, side: Option<Id>, flat: Option<Rc<AbiShape>>) {
+impl<S: Storage> Pages<S> {
+    fn declare_column(&mut self, kind: Kind, side: Option<Id>, shape: &Rc<AbiShape>) {
         self.column_ids.insert((kind, side), self.now.components.len());
         self.now.components.push(Vec::new());
-        self.now.flat.push(flat);
+        self.now.flat.push((matches!(kind, Kind::Component(_)) && S::FLAT_COMPONENTS
+            && S::PAGE_ROWS == 64 && shape.is_flat()).then(|| shape.clone()));
+        self.now.scalar_resources.push(S::FLAT_COMPONENTS && matches!(kind, Kind::Resource(_))
+            && matches!(shape.plan, Plan::Word));
         self.now.idle.push(IdlePages::new());
     }
     fn key(&self, kind: Kind, side: Option<Id>, number: u64) -> PageKey {
@@ -341,11 +350,17 @@ impl<S: Clone> Pages<S> {
     }
     #[cold]
     fn save(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &mut ResidentPage<S>) {
-        *copies += u64::from(!page.rows.is_empty());
-        let backup = match &page.rows {
-            Page::Rows(rows) => undo.save_rows(rows),
-            Page::Flat(flat) => PageBackup::Flat(flat.records.backup(&mut undo.words)),
+        let (backup, occupied) = match &page.rows {
+            Page::Rows(rows) => {
+                if page.scalar_resource && let [Some(cell)] = rows.as_slice() {
+                    (PageBackup::ResourceWord(cell.data.flat_words()[0]), true)
+                } else {
+                    (undo.save_rows(rows), !page.rows.is_empty())
+                }
+            }
+            Page::Flat(flat) => (PageBackup::Flat(flat.records.backup(&mut undo.words)), !flat.records.is_empty()),
         };
+        *copies += u64::from(occupied);
         undo.pages.push((key, backup));
         page.dirty = true;
     }
@@ -360,6 +375,11 @@ impl<S: Clone> Pages<S> {
                     }
                     (Page::Flat(flat), PageBackup::Flat(saved)) =>
                         flat.records.restore(saved, &self.undo.words),
+                    (Page::Rows(rows), PageBackup::ResourceWord(word)) => {
+                        let mut witness = 0;
+                        rows[0].as_mut().unwrap().data.edit(&[], &Edit::Write(Value::Word(word)), &mut witness)
+                            .expect("单字资源页不能改变布局或移除");
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -470,7 +490,7 @@ type ArrayCell<'a> = (PageKey, usize, Serial, &'a [(Step, Witness)]);
 
 /// 固定记录安装计划，只能在签发它的世界中复用。不持有页地址或实体见证。
 /// 不接受有扩展列、堆句柄或内部见证的组件。输入字槽按声明顺序平铺，
-/// 动态字段可在装载时通过 [`InstallPlan::field_offset`] 解析后再填进复用缓冲。
+/// 动态字段可在装载时通过 [`InstallPlan::field_offset`] 解析，在线直接填进记录页。
 #[derive(Clone)]
 pub struct InstallPlan {
     component: Id,
@@ -510,7 +530,18 @@ impl Fast {
     /// 按已链接计划直接初始化记录页，不构造临时记录，也不跳过安装见证和页撤销。
     /// 布局、字槽宽度、活性或重复安装检查失败时，不修改世界或分配安装号。
     pub fn install_words(&mut self, born: u64, plan: &InstallPlan, words: &[u64]) -> Result<Root> {
-        if words.len() != plan.width() || !self.pages.now.flat.get(plan.column).and_then(Option::as_ref)
+        if words.len() != plan.width() { return Err(InvalidLocation); }
+        self.install_words_with(born, plan, |target| target.copy_from_slice(words))
+    }
+
+    /// 校验链接布局、实体活性、重复安装并执行页屏障后，直接借出目标行供初始化。
+    /// 校验失败不调用回调，不修改世界，不分配安装号。回调必须同步、不可失败，
+    /// 须填满全部字槽：页可被复用，不保证初始字为零。不得保存地址、重入世界、
+    /// 让出或跨宿主调用。在调用本方法之前完成所有语言级求值、校验和计量；
+    /// 回调只写已经求得的字。回调返回后才发布安装见证和查询拓扑变更，弃帧照常撤销。
+    #[inline]
+    pub fn install_words_with(&mut self, born: u64, plan: &InstallPlan, fill: impl FnOnce(&mut [u64])) -> Result<Root> {
+        if !self.pages.now.flat.get(plan.column).and_then(Option::as_ref)
             .is_some_and(|layout| Rc::ptr_eq(layout, &plan.layout)) {
             return Err(InvalidLocation);
         }
@@ -522,7 +553,7 @@ impl Fast {
         }
         let install = fresh(&mut self.numbers.install);
         let Page::Flat(page) = self.pages.edit(key) else { unreachable!() };
-        page.records.replace(index, install, words);
+        page.records.replace_with(index, install, fill);
         self.slots.install_at(row, plan.component, self.start.is_some());
         self.invalidate();
         Ok(Root::Component(born, plan.component, install))
@@ -662,6 +693,28 @@ pub struct FieldSpan {
     width: usize,
 }
 
+/// 装载时解析的组件根列，不保存页地址，不进入续体。
+#[derive(Clone)]
+pub struct ComponentColumn {
+    component: Id,
+    column: usize,
+    world: Rc<()>,
+}
+
+/// 会话内的物理组件根缓存。缓存槽不等于缓存校验结果；每个读、写、投影位点都须重新校验。
+/// 转发及续体只用 `root()` 给出的逻辑根，恢复时重新解析物理槽。不得跨会话使用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundComponent {
+    entity: EntitySlot,
+    component: Id,
+    install: Serial,
+}
+impl BoundComponent {
+    pub fn root(self) -> Root {
+        Root::Component(self.entity.generation, self.component, self.install)
+    }
+}
+
 #[derive(Clone)]
 struct FixedPath {
     kind: Kind,
@@ -681,6 +734,14 @@ impl FixedPath {
 /// 装载时解析的资源字槽。本会话内可复用；不保存页地址，不进入续体。
 #[derive(Clone)]
 pub struct ResourceWordPlan(FixedPath);
+
+/// 同一会话内记录根的字段投影计划。只含声明字段与基列编号，不保存位置、安装号或页地址。
+pub struct RootFieldPlan {
+    kind: Kind,
+    column: usize,
+    fields: Vec<Id>,
+    world: Rc<()>,
+}
 
 /// 装载时解析的标量映射计划。可用于同一世界中该声明的不同安装或激活，
 /// 当前活性仍在借用时检查。只含固定字段路径，不带容器内见证或物理地址。
@@ -753,7 +814,8 @@ impl<S: Storage> Default for World<S> {
             has_sides: false,
             windows: FrameWindows::default(),
             pages: Pages {
-                now: PageDirectory { components: Vec::new(), flat: Vec::new(), idle: Vec::new(), other: BTreeMap::new() },
+                now: PageDirectory { components: Vec::new(), flat: Vec::new(), scalar_resources: Vec::new(),
+                    idle: Vec::new(), other: BTreeMap::new() },
                 column_ids: BTreeMap::new(),
                 undo: PageUndo { pages: Vec::new(), words: Vec::new(), rows: Vec::new() },
                 active: false, copies: 0,
@@ -816,11 +878,9 @@ impl<S: Storage> World<S> {
         };
         self.has_sides |= !columns.sides.is_empty();
         if !matches!(kind, Kind::Local(_)) {
-            let flat = |shape: &Rc<AbiShape>| (matches!(kind, Kind::Component(_))
-                && S::FLAT_COMPONENTS && S::PAGE_ROWS == 64 && shape.is_flat()).then(|| shape.clone());
-            self.pages.declare_column(kind, None, flat(&columns.base));
+            self.pages.declare_column(kind, None, &columns.base);
             for (&side, (shape, _)) in &columns.sides {
-                self.pages.declare_column(kind, Some(side), flat(shape));
+                self.pages.declare_column(kind, Some(side), shape);
             }
         }
         assert!(self.columns.insert(kind, columns).is_none(), "声明重复");
@@ -1271,13 +1331,28 @@ impl<S: Storage> World<S> {
     /// 同步枚举当前命中的出生号和必需组件根，按出生顺序、声明查询项顺序交付。
     /// 用于调用方已有冻结缓冲的装载；不新建运行时游标、不读取可选组件值。
     /// 各根带当前安装见证；调用方须在恢复或跨结构修改后正常校验见证。
-    /// 查询的必需与排除项分别不超过八个时，运行时扫描和交付不分配。
+    /// 查询的必需与排除项分别不超过八个时，运行时扫描和交付不分配；
+    /// 回调若把根复制到自己的冻结缓冲，容量增长和载荷复制由调用方计量。
     pub fn visit_query_roots(&self, query: &Query, mut visit: impl FnMut(u64, &[Root])) {
-        let mut roots = SmallVec::<[Root; 8]>::new();
-        Self::scan_query(&self.alive, &self.slots, &self.pages, query, |born, _, _, stamps| {
+        self.visit_query_bindings(query, BoundComponent::root, |entity, roots| visit(entity.generation, roots));
+    }
+
+    /// 与 `visit_query_roots` 顺序和见证相同，同时交付扫描时已定位的实体槽。
+    /// 可将缓存拷入本会话冻结候选；推进旧候选时仍按原位点验证代数与安装号。
+    pub fn visit_query_bound(&self, query: &Query, visit: impl FnMut(EntitySlot, &[BoundComponent])) {
+        self.visit_query_bindings(query, std::convert::identity, visit);
+    }
+
+    fn visit_query_bindings<T>(&self, query: &Query, binding: impl Fn(BoundComponent) -> T,
+        mut visit: impl FnMut(EntitySlot, &[T]))
+    {
+        let mut roots = SmallVec::<[T; 8]>::new();
+        Self::scan_query(&self.alive, &self.slots, &self.pages, query, |born, page, slot, stamps| {
+            let entity = EntitySlot { slot: (page * S::PAGE_ROWS + slot as u64) as u32, generation: born };
             roots.clear();
-            roots.extend(query.required.iter().zip(stamps).map(|(&id, &stamp)| Root::Component(born, id, stamp)));
-            visit(born, &roots);
+            roots.extend(query.required.iter().zip(stamps).map(|(&component, &install)|
+                binding(BoundComponent { entity, component, install })));
+            visit(entity, &roots);
         });
     }
 
@@ -1452,6 +1527,53 @@ impl<S: Storage> World<S> {
     }
 }
 impl Fast {
+    /// 在装载时解析组件根列；既可绑定定长记录，也可绑定含动态字段的记录。
+    pub fn link_component_column(&self, component: Id) -> Result<ComponentColumn> {
+        let column = *self.pages.column_ids.get(&(Kind::Component(component), None)).ok_or(InvalidLocation)?;
+        Ok(ComponentColumn { component, column, world: self.query_world.clone() })
+    }
+
+    /// 执行组件绑定位点：从本世界出生号查一次槽，读取当前安装号，不构造 `Place`。
+    #[inline]
+    pub fn bind_component(&self, born: u64, column: &ComponentColumn) -> Result<BoundComponent> {
+        self.bind_resolved_component(self.entity_slot(born)?, column)
+    }
+
+    /// 已有物理槽时直接绑定组件。验证槽代数，不从出生号回查槽。
+    #[inline]
+    pub fn bind_component_at_slot(&self, entity: EntitySlot, column: &ComponentColumn) -> Result<BoundComponent> {
+        if !self.slots.contains(entity) { return Err(InvalidLocation); }
+        self.bind_resolved_component(entity, column)
+    }
+
+    #[inline]
+    fn bind_resolved_component(&self, entity: EntitySlot, column: &ComponentColumn) -> Result<BoundComponent> {
+        if !Rc::ptr_eq(&self.query_world, &column.world) { return Err(InvalidLocation); }
+        let row = u64::from(entity.slot);
+        let page = self.pages.now.component(column.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
+        let install = page.rows.install((row % Packed::PAGE_ROWS) as usize).ok_or(InvalidLocation)?;
+        Ok(BoundComponent { entity, component: column.component, install })
+    }
+
+    /// 为逻辑组件根重建可选物理缓存，不换安装号、不检查该安装是否仍在。
+    /// 只在原语义位点使用后续校验的结果；缓存不存在不应使转发或恢复提前报错。
+    #[inline]
+    pub fn locate_component(&self, root: Root) -> Option<BoundComponent> {
+        let Root::Component(born, component, install) = root else { return None };
+        Some(BoundComponent { entity: self.entity_slot(born).ok()?, component, install })
+    }
+
+    /// 在根绑定复核或以根为父的投影位点校验代数与原安装号；不构造逻辑路径。
+    #[inline]
+    pub fn check_bound_component(&self, root: BoundComponent, column: &ComponentColumn) -> Result<()> {
+        if root.component != column.component || !Rc::ptr_eq(&self.query_world, &column.world)
+            || !self.slots.contains(root.entity) { return Err(InvalidLocation); }
+        let row = u64::from(root.entity.slot);
+        let page = self.pages.now.component(column.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
+        if page.rows.install((row % Packed::PAGE_ROWS) as usize) != Some(root.install) { return Err(InvalidLocation); }
+        Ok(())
+    }
+
     fn link_fixed_path(&self, kind: Kind, path: &[Id]) -> Result<(FixedPath, &Rc<AbiShape>)> {
         let cols = self.columns.get(&kind).ok_or(InvalidLocation)?;
         let (side, layout, rest) = match path.split_first() {
@@ -1471,12 +1593,55 @@ impl Fast {
         Ok((FixedPath { kind, column, layout: layout.clone(), offset }, shape))
     }
 
+    /// 链接组件或资源记录根的一级字段，包括扩展侧列。不是记录根则不生成计划。
+    pub fn link_root_fields(&self, kind: Kind) -> Option<RootFieldPlan> {
+        let columns = self.columns.get(&kind)?;
+        let Plan::Fields(fields) = &columns.merged.plan else { return None };
+        Some(RootFieldPlan {
+            kind,
+            column: *self.pages.column_ids.get(&(kind, None))?,
+            fields: fields.keys().copied().collect(),
+            world: self.query_world.clone(),
+        })
+    }
+
+    /// 在 `Field` 的原位点校验父根的基列安装号，再形成一级字段位置，复用输出路径容量。
+    /// 即使字段在侧列，也只校验父根；后续访问在自己的位点校验实际路径。失败不修改输出。
+    #[inline]
+    pub fn project_root_field_into(&self, root: Root, plan: &RootFieldPlan, field: Id, result: &mut Place) -> Result<()> {
+        let (kind, row, stamp) = root.address();
+        if kind != plan.kind || !Rc::ptr_eq(&self.query_world, &plan.world) {
+            return Err(InvalidLocation);
+        }
+        let row = self.physical(kind, row).ok_or(InvalidLocation)?;
+        let page = self.pages.now.component(plan.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
+        if page.rows.install((row % Packed::PAGE_ROWS) as usize) != Some(stamp)
+            || plan.fields.binary_search(&field).is_err() {
+            return Err(InvalidLocation);
+        }
+        result.root = root;
+        result.path.clear();
+        result.path.push((Step::Field(field), (0, 0)));
+        self.places.set(self.places.get() + 1);
+        Ok(())
+    }
+
     /// 把资源根（空字段路径）或固定投影链接到页列及字偏移。
     /// 支持扩展侧列和含动态兄弟字段的记录；不跨数组、映射、和或间接值。
     pub fn link_resource_word(&self, resource: Id, fields: &[Id]) -> Result<ResourceWordPlan> {
         let (path, shape) = self.link_fixed_path(Kind::Resource(resource), fields)?;
         if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
         Ok(ResourceWordPlan(path))
+    }
+
+    /// 在原读位点校验链接布局和资源活性，按列及字偏移直接读值。
+    #[inline]
+    pub fn load_resource_word(&self, plan: &ResourceWordPlan) -> Result<u64> {
+        let ResourceWordPlan(path) = plan;
+        let page = self.pages.get(path.page(0)).ok_or(InvalidLocation)?;
+        let Page::Rows(rows) = page else { return Err(InvalidLocation) };
+        let cell = rows.first().and_then(Option::as_ref).ok_or(InvalidLocation)?;
+        Ok(cell.data.span(&path.layout, path.offset, 1)?[0])
     }
 
     /// 写入链接好的资源字槽。先验证同一世界的布局和资源活性，再走同一帧的页屏障；
@@ -1590,29 +1755,40 @@ impl Fast {
         let row = self.physical(kind, born).ok_or(InvalidLocation)?;
         let key = self.pages.key(kind, side, row / Packed::PAGE_ROWS);
         let index = (row % Packed::PAGE_ROWS) as usize;
-        let (page, target) = self.pages.edit_checked(key, |page| {
-            if page.install(index) != Some(stamp) { return Err(InvalidLocation); }
-            match page {
-                Page::Rows(rows) => {
-                    let data = &rows[index].as_ref().unwrap().data;
-                    if let Some(offset) = data.inline_word_offset(path) {
-                        return Ok(Target::Inline(offset));
-                    }
-                    if let [(Step::Key(key), witness)] = path
-                        && let Some(slot) = data.root_map_word_slot(key, *witness)
-                    {
-                        return slot.map(Target::Map);
-                    }
-                    data.resolve_word(path).map(Target::Rows)
-                }
-                Page::Flat(flat) => {
-                    let (offset, shape) = flat.locate(path)?;
-                    if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
-                    Ok(Target::Flat(offset))
+        let page = self.pages.now.get_mut(key).ok_or(InvalidLocation)?;
+        let backup = self.pages.active && !page.dirty;
+        if !backup && let [(Step::Key(key), witness)] = path
+            && let Page::Rows(rows) = &mut page.rows
+        {
+            let cell = rows.get_mut(index).and_then(Option::as_mut)
+                .filter(|cell| cell.install == stamp).ok_or(InvalidLocation)?;
+            let data = &mut cell.data;
+            if data.is_root_map() {
+                return data.protected_root_map_word_mut(key, *witness).map(run);
+            }
+        }
+        if page.rows.install(index) != Some(stamp) { return Err(InvalidLocation); }
+        let target = match &page.rows {
+            Page::Rows(rows) => {
+                let data = &rows[index].as_ref().unwrap().data;
+                if let Some(offset) = data.inline_word_offset(path) {
+                    Target::Inline(offset)
+                } else if let [(Step::Key(key), witness)] = path
+                    && let Some(slot) = data.root_map_word_slot(key, *witness)
+                {
+                    Target::Map(slot?)
+                } else {
+                    Target::Rows(data.resolve_word(path)?)
                 }
             }
-        })?;
-        let target = match (page, target) {
+            Page::Flat(flat) => {
+                let (offset, shape) = flat.locate(path)?;
+                if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
+                Target::Flat(offset)
+            }
+        };
+        if backup { Pages::save(&mut self.pages.undo, &mut self.pages.copies, key, page); }
+        let target = match (&mut page.rows, target) {
             (Page::Rows(rows), Target::Rows(path)) => rows[index].as_mut().unwrap().data.resolved_word_mut(&path),
             (Page::Rows(rows), Target::Inline(offset)) => rows[index].as_mut().unwrap().data.inline_word_mut(offset),
             (Page::Rows(rows), Target::Map(slot)) => rows[index].as_mut().unwrap().data.root_map_word_mut(slot),
@@ -1653,6 +1829,14 @@ impl Fast {
         let map = rows[index].as_mut().unwrap().data.word_map(&path, &mut self.numbers.witness);
         Ok(run(map))
     }
+    /// 装载时解析组件的固定标量路径。单字宽的记录不是标量，不能用此入口写入。
+    pub fn link_component_word(&self, component: Id, fields: &[Id]) -> Result<FieldSpan> {
+        let (path, shape) = self.link_fixed_path(Kind::Component(component), fields)?;
+        if !matches!(shape.plan, Plan::Word) { return Err(InvalidLocation); }
+        Ok(FieldSpan { component, column: path.column.unwrap(), stride: path.layout.cells,
+            layout: path.layout, offset: path.offset, width: 1 })
+    }
+
     /// 装载时把固定路径解析成物理列和格区间。调用者保留句柄和带见证的根，
     /// 每次访问再借用格区间；不能缓存列或页的地址。此句柄不是可供生成代码
     /// 解引用的 C ABI，不能据此依赖 Rust 页目录的内存布局。
@@ -1682,6 +1866,19 @@ impl Fast {
         let Root::Component(row, id, stamp) = root else { return Err(InvalidLocation) };
         if id != span.component { return Err(InvalidLocation); }
         let row = self.slots.slot(row).ok_or(InvalidLocation)?;
+        self.row_words_at(row, stamp, span)
+    }
+
+    /// 从已定位的组件读固定字段；校验槽代数、字段所属列及安装号各一次。
+    /// `FieldSpan` 必须对应当前操作的静态字段路径，不替代独立投影位点或动态见证。
+    #[inline(always)]
+    pub fn bound_row_words(&self, root: BoundComponent, span: &FieldSpan) -> Result<&[u64]> {
+        if root.component != span.component || !self.slots.contains(root.entity) { return Err(InvalidLocation); }
+        self.row_words_at(u64::from(root.entity.slot), root.install, span)
+    }
+
+    #[inline(always)]
+    fn row_words_at(&self, row: u64, stamp: Serial, span: &FieldSpan) -> Result<&[u64]> {
         let page = self.pages.now.component(span.column, row / Packed::PAGE_ROWS).ok_or(InvalidLocation)?;
         let index = (row % Packed::PAGE_ROWS) as usize;
         match &page.rows {
@@ -1703,6 +1900,19 @@ impl Fast {
         let Root::Component(row, id, stamp) = root else { return Err(InvalidLocation) };
         if id != span.component { return Err(InvalidLocation); }
         let row = self.slots.slot(row).ok_or(InvalidLocation)?;
+        self.row_words_at_mut(row, stamp, span)
+    }
+
+    /// 从已定位的组件写固定字段；与逻辑根入口共用校验后的页屏障和撤销。
+    /// 不得跨宿主调用、让出、结构修改或帧边界保留切片或地址。
+    #[inline(always)]
+    pub fn bound_row_words_mut(&mut self, root: BoundComponent, span: &FieldSpan) -> Result<&mut [u64]> {
+        if root.component != span.component || !self.slots.contains(root.entity) { return Err(InvalidLocation); }
+        self.row_words_at_mut(u64::from(root.entity.slot), root.install, span)
+    }
+
+    #[inline(always)]
+    fn row_words_at_mut(&mut self, row: u64, stamp: Serial, span: &FieldSpan) -> Result<&mut [u64]> {
         let number = row / Packed::PAGE_ROWS;
         let index = (row % Packed::PAGE_ROWS) as usize;
         let page = self.pages.now.component_mut(span.column, number).ok_or(InvalidLocation)?;

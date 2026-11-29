@@ -38,9 +38,24 @@ fn execute(activation: &mut Activation<'_>, world: &mut Fast, bindings: &Binding
     meter: &mut Meter, coordinates: Coordinates) -> Result<Value, FaultAt>
 {
     activation.start(&[], false).unwrap();
+    drive(activation, world, bindings, meter, coordinates, Activation::run)
+}
+
+fn execute_words(activation: &mut Activation<'_>, world: &mut Fast, bindings: &Bindings,
+    meter: &mut Meter, coordinates: Coordinates) -> Result<u64, FaultAt>
+{
+    unsafe { activation.start_words(&[], false) }.unwrap();
+    drive(activation, world, bindings, meter, coordinates, Activation::run_words)
+}
+
+fn drive<'image, T>(activation: &mut Activation<'image>, world: &mut Fast, bindings: &Bindings,
+    meter: &mut Meter, coordinates: Coordinates,
+    run: impl Fn(&mut Activation<'image>, &mut Meter, Coordinates) -> Result<Exit<T>, faux_portable::HostError>,
+) -> Result<T, FaultAt>
+{
     world.begin();
     let outcome = loop {
-        match activation.run(meter, coordinates).unwrap() {
+        match run(activation, meter, coordinates).unwrap() {
             Exit::Returned(value) => break Ok(value),
             Exit::Fault(fault) => break Err(fault),
             Exit::Host { .. } => {
@@ -73,8 +88,8 @@ fn check(program: &Program, image: &Image) {
         let mut meter = FrameMeter { budget: program.config.budget, fuel: program.config.fuel };
         let expected = state.advance_metered(&checked, &mut Vec::new(), &mut meter, 0).unwrap().unwrap();
         let mut actual_meter = Meter { budget: program.config.budget, fuel: program.config.fuel };
-        let actual = execute(&mut activation, &mut world, &bindings, &mut actual_meter, Coordinates { frame, segment: 0 }).unwrap();
-        assert_eq!(Status::Done(actual), expected);
+        let actual = execute_words(&mut activation, &mut world, &bindings, &mut actual_meter, Coordinates { frame, segment: 0 }).unwrap();
+        assert_eq!(Status::Done(json!(actual as i32)), expected);
         assert_eq!((actual_meter.budget, actual_meter.fuel), (meter.budget, meter.fuel));
         for key in ["turn", "total"] {
             let value = state.world.read(&Place { root: Root::Resource(key.into()), path: vec![] }).unwrap();
@@ -94,11 +109,11 @@ fn check(program: &Program, image: &Image) {
         let expected = state.advance_metered(program, &mut Vec::new(), &mut meter, 0).unwrap();
         let (mut trial_world, bindings) = self::world(program);
         let mut actual_meter = Meter { budget, fuel };
-        let actual = execute(&mut activation, &mut trial_world, &bindings,
+        let actual = execute_words(&mut activation, &mut trial_world, &bindings,
             &mut actual_meter, Coordinates { frame: 0, segment: 0 });
         match (expected, actual) {
             (Ok(Status::Done(expected)), Ok(actual)) => {
-                assert_eq!(actual, expected);
+                assert_eq!(json!(actual as i32), expected);
                 assert_eq!((actual_meter.budget, actual_meter.fuel), (meter.budget, meter.fuel));
             }
             (Err(expected), Err(actual)) => {
@@ -140,14 +155,14 @@ fn main() {
     let (mut world, bindings) = world(&program);
     let mut activation = image.activation();
     let start = Instant::now();
-    let mut result = Value::Null;
+    let mut result = 0;
     for frame in 0..count {
         let mut meter = Meter { budget: program.config.budget, fuel: program.config.fuel };
-        result = execute(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame, segment: 0 }).unwrap();
+        result = execute_words(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame, segment: 0 }).unwrap() as i32;
     }
     let ns = start.elapsed().as_nanos();
     assert_eq!(resource(&world, &bindings, "turn"), json!(count));
-    assert_eq!(resource(&world, &bindings, "total"), result);
+    assert_eq!(resource(&world, &bindings, "total"), json!(result));
     println!("{}", json!({"ns":ns,"total":result}));
 }
 
@@ -155,6 +170,56 @@ fn main() {
 mod tests {
     use super::*;
     use faux_exec::model::Fault;
+
+    #[test]
+    fn word_boundary_matches_reference_with_host_exit() {
+        use faux_exec::reference::Operand;
+        use faux_portable::HostError;
+
+        let program: Program = r#"{"session":"word-boundary","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"out":{"Value":"i32"}}}
+main:0 - Int ["out",0]
+main:1 - Return "out"
+region leaf {"signature":{"params":[["empty",{"Value":"unit"}],["left",{"Value":"i32"}],["right",{"Value":"i32"}]],"result":"i32"},"slots":{"sum":{"Value":"i32"},"out":{"Value":"i32"}}}
+pay:0 ! Charge {"node":"pay","ordinal":0}
+add:0 ! Add ["sum","left","right"]
+abs:0 ! Builtin ["out","Abs",["sum"],true]
+done:0 - Return "out""#.parse().unwrap();
+        let image = Image::link(&program, "leaf").unwrap();
+        assert_eq!(image.parameter_words().collect::<Vec<_>>(), [(0, 0), (1, 1), (2, 1)]);
+        assert_eq!(image.argument_word_len(), 3);
+        assert_eq!(image.return_layout(), Some(&Layout::I32));
+        let mut activation = image.activation();
+        assert_eq!(unsafe { activation.start_words(&[], false) }, Err(HostError::Arguments));
+        let (mut world, bindings) = world(&program);
+        let coordinates = Coordinates { frame: 0, segment: 4 };
+        for (left, right, budget, fuel) in [(-40, -2, 4, 3), (i32::MIN, 0, 4, 3),
+            (i32::MAX, 1, 4, 3), (-40, -2, 0, 3), (-40, -2, 4, 0)] {
+            let mut reference = program.start().unwrap();
+            let segment = &mut reference.task.segments[0];
+            segment.region = "leaf".into();
+            segment.point = "pay:0".parse().unwrap();
+            segment.slots = [("empty", json!({})), ("left", json!(left)), ("right", json!(right))]
+                .into_iter().map(|(slot, value)| (slot.into(), Operand::Data(value))).collect();
+            let mut books = FrameMeter { budget, fuel };
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, coordinates.segment).unwrap();
+            let mut meter = Meter { budget, fuel };
+            unsafe { activation.start_words(&[0, left as u64, right as u64], false) }.unwrap();
+            let actual = drive(&mut activation, &mut world, &bindings, &mut meter, coordinates, Activation::run_words);
+            match (actual, expected) {
+                (Ok(word), Ok(Status::Done(expected))) => {
+                    assert_eq!(json!(word as i32), expected);
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                }
+                (Err(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    assert_eq!((books.budget, books.fuel), (budget, fuel));
+                }
+                pair => panic!("字槽入口与裁判不同：{pair:?}"),
+            }
+        }
+    }
 
     #[test]
     fn scalar_operations_match_reference_bits_and_meter() {
@@ -648,6 +713,373 @@ done:0 - Return "total""#.parse().unwrap();
     }
 
     #[test]
+    fn frozen_rows_keep_order_and_metered_backedge() {
+        let program: Program = r#"{"session":"frozen","entry":"main","layouts":{"bool":"Bool","i32":"I32","pair":{"Record":{"limit":"i32","value":"i32"}},"label":"Text"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"labels":{"FrozenCursor":"label"},"pairs":{"FrozenCursor":"pair"},"row":{"Value":"pair"},"local":{"ReadOnly":"pair"},"field":{"ReadOnly":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+start:0 - OpenFrozen ["labels","label",["unused"]]
+start:1 - OpenFrozen ["pairs","pair",[{"limit":100,"value":7},{"limit":200,"value":-9}]]
+start:2 - AdvanceFrozen ["pairs",null,"done:0"]
+start:3 - Yield
+start:4 - AdvanceFrozen ["pairs","row","done:0"]
+start:5 - AdvanceFrozen ["pairs","row","discard:0"]
+start:6 - Jump "done:0"
+discard:0 - AdvanceFrozen ["labels",null,"check:0"]
+discard:1 ! Back "discard:0"
+check:0 - OpenFrozen ["pairs","pair",[]]
+check:1 - AdvanceFrozen ["pairs",null,"take:0"]
+check:2 - Jump "done:0"
+take:0 - ReadOnlyLocal ["local","row"]
+take:1 ! Field ["field","local","value"]
+take:2 ! Read ["result","field"]
+take:3 - Return "result"
+done:0 - Int ["result",999]
+done:1 - Return "result""#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        for budget in [0, 4] {
+            let mut activation = image.activation();
+            let mut meter = Meter { budget, fuel: 3 };
+            let mut books = FrameMeter { budget, fuel: 3 };
+            let mut reference = program.start().unwrap();
+            activation.start(&[], false).unwrap();
+            assert!(matches!(activation.run(&mut meter, Coordinates { frame: 0, segment: 5 }), Ok(Exit::Yielded { .. })));
+            assert!(matches!(reference.advance_metered(&program, &mut vec![], &mut books, 5).unwrap(), Ok(Status::Suspended)));
+            assert_eq!((meter.budget, meter.fuel), (budget, 3));
+            activation.resume_yield().unwrap();
+            let actual = activation.run(&mut meter, Coordinates { frame: 1, segment: 5 }).unwrap();
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 5).unwrap();
+            assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+            match (actual, expected) {
+                (Exit::Returned(actual), Ok(Status::Done(expected))) if budget != 0 => {
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(-9));
+                    assert_eq!(meter.budget, budget - 1);
+                }
+                (Exit::Fault(actual), Err(expected)) if budget == 0 => {
+                    assert_eq!(actual.kind, Fault::Abandoned);
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                }
+                pair => panic!("冻结游标出口与裁判不同：{pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn loop_local_reuse_does_not_retarget_previous_projection() {
+        let source = r#"{"session":"loop-local","entry":"main","layouts":{"bool":"Bool","i32":"I32","row":{"Record":{"value":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"FrozenCursor":"row"},"row":{"Value":"row"},"seed":{"ReadOnly":"row"},"local":{"ReadOnly":"row"},"retained":{"ReadOnly":"i32"},"field":{"ReadOnly":"i32"},"value":{"Value":"i32"},"limit":{"Value":"i32"},"test":{"Value":"bool"}},"owner":null,"lower":null}
+start:0 - Int ["value",0]
+start:1 - PackRecord ["row",{"value":"value"}]
+start:2 - ReadOnlyLocal ["seed","row"]
+start:3 ! Field ["retained","seed","value"]
+start:4 - Int ["limit",8]
+start:5 - OpenFrozen ["cursor","row",[{"value":7},{"value":9}]]
+loop:0 - AdvanceFrozen ["cursor","row","end:0"]
+loop:1 - ReadOnlyLocal ["local","row"]
+loop:2 ! Field ["field","local","value"]
+loop:3 ! Read ["value","field"]
+loop:4 - Less ["test","value","limit"]
+loop:5 - Branch ["test","again:0","last:0"]
+again:0 ! Field ["retained","local","value"]
+again:1 ! Back "loop:0"
+last:0 ! Field ["retained","local","value"]
+last:1 ! Read ["value","retained"]
+last:2 - Return "value"
+end:0 ! Todo"#;
+        for stale in [false, true] {
+            let text = if stale { source.replace(r#"last:0 ! Field ["retained","local","value"]"#, "last:0 - Mark") }
+                else { source.to_owned() };
+            let program: Program = text.parse().unwrap();
+            let image = Image::link(&program, "main");
+            if stale {
+                assert_eq!(image.err().unwrap().0, "不能固定重复创建的局部位置");
+                let mut reference = program.start().unwrap();
+                assert_eq!(reference.advance(&program, &mut vec![]).unwrap(), Status::Done(json!(7)));
+                continue;
+            }
+            let image = image.unwrap();
+            for budget in [0, 4] {
+                let mut reference = program.start().unwrap();
+                let mut books = FrameMeter { budget, fuel: 3 };
+                let expected = reference.advance_metered(&program, &mut vec![], &mut books, 5).unwrap();
+                let mut activation = image.activation();
+                activation.start(&[], false).unwrap();
+                let mut meter = Meter { budget, fuel: 3 };
+                let actual = activation.run(&mut meter, Coordinates { frame: 0, segment: 5 }).unwrap();
+                assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                match (actual, expected) {
+                    (Exit::Returned(actual), Ok(Status::Done(expected))) if budget != 0 => {
+                        assert_eq!(actual, expected);
+                        assert_eq!(actual, json!(9));
+                    }
+                    (Exit::Fault(actual), Err(expected)) if budget == 0 => {
+                        assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                            (expected.kind, expected.frame, expected.segment, expected.site));
+                    }
+                    pair => panic!("循环局部位置出口与裁判不同：{pair:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_nested_text_matches_reference() {
+        let program: Program = r#"{"session":"frozen-text","entry":"main","layouts":{"bool":"Bool","i32":"I32","text":"Text","data":{"Record":{"count":"i32","name":"text"}},"row":{"Record":{"a":"data","b":"data"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"text"},"slots":{"cursor":{"FrozenCursor":"row"},"row":{"Value":"row"},"local":{"ReadOnly":"row"},"first":{"ReadOnly":"data"},"second":{"ReadOnly":"data"},"tmp":{"Value":"data"},"inner":{"ReadOnly":"data"},"name":{"ReadOnly":"text"},"result":{"Value":"text"}},"owner":null,"lower":null}
+start:0 - OpenFrozen ["cursor","row",[{"a":{"count":1,"name":"萤藻"},"b":{"count":2,"name":"暖砂"}}]]
+start:1 - AdvanceFrozen ["cursor","row","end:0"]
+start:2 - ReadOnlyLocal ["local","row"]
+start:3 ! Field ["first","local","a"]
+start:4 ! Field ["second","local","b"]
+start:5 ! Read ["tmp","second"]
+start:6 - ReadOnlyLocal ["inner","tmp"]
+start:7 ! Field ["name","inner","name"]
+start:8 ! Read ["result","name"]
+start:9 - Return "result"
+end:0 ! Todo"#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        let mut activation = image.activation();
+        let (mut world, bindings) = world(&program);
+        let mut meter = Meter { budget: 4, fuel: 3 };
+        let mut books = FrameMeter { budget: 4, fuel: 3 };
+        let mut reference = program.start().unwrap();
+        let expected = reference.advance_metered(&program, &mut vec![], &mut books, 0).unwrap().unwrap();
+        let actual = execute(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame: 0, segment: 0 }).unwrap();
+        assert_eq!(expected, Status::Done(json!("暖砂")));
+        assert_eq!(actual, json!("暖砂"));
+        assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+    }
+
+    #[test]
+    fn world_registry_map_matches_reference() {
+        use faux_runtime::Step;
+
+        let template = r#"{"session":"registry-map","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"key":{"RegistryId":["items::z","items::a"]},"other":{"RegistryId":["else::x"]},"map":{"RegistryMap":["key","i32"]},"maybe":{"Sum":{"none":"unit","some":"i32"}}},"resources":{"stock":["map",INITIAL],"id":["key","items::z"]},"components":{},"installed":[],"before_resume":null,"budget":1,"fuel":1}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"stock":{"Inout":"map"},"id":{"Inout":"key"},"key":{"Value":"key"},"previous":{"Value":"maybe"},"local":{"ReadOnly":"maybe"},"payload":{"ReadOnly":"i32"},"delta":{"Value":"i32"},"old":{"Value":"i32"},"out":{"Value":"i32"},"has":{"Value":"bool"}}}
+start:0 - Resource ["stock","stock"]
+start:1 - Resource ["id","id"]
+start:2 ! Read ["key","id"]
+start:3 - ProbeIndex ["previous","stock","key"]
+start:4 - IsCase ["has","previous","some"]
+start:5 - Branch ["has","hit:0","miss:0"]
+hit:0 - ReadOnlyLocal ["local","previous"]
+hit:1 ! Case ["payload","local","some"]
+hit:2 ! Read ["old","payload"]
+hit:3 - Jump "join:0"
+miss:0 - Int ["old",0]
+join:0 - Int ["delta",-3]
+join:1 ! Add ["out","old","delta"]
+join:2 ! Put ["stock","key","out"]
+join:3 ! Charge {"node":"join","ordinal":3}
+join:4 - Return "out""#;
+        for (initial, budget, fuel) in [(None, 1, 1), (Some(-5), 1, 1), (None, 0, 1), (Some(-5), 1, 0)] {
+            let data = initial.map_or_else(|| json!({}), |word| json!({"items::z": word}));
+            let program: Program = template.replace("INITIAL", &data.to_string()).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let key = image.registry_ids().resolve("items::z").unwrap();
+            let runtime_key = faux_runtime::Key::registry(key);
+            let mut world = Fast::default();
+            world.declare(Kind::Resource(0), &Declaration { base: RuntimeLayout::Map(Box::new(RuntimeLayout::Word)), extensions: vec![] });
+            world.declare(Kind::Resource(1), &Declaration { base: RuntimeLayout::Word, extensions: vec![] });
+            let stock = world.resource(0, &RuntimeValue::Map(initial.into_iter().map(|word| (runtime_key.clone(), RuntimeValue::Word(word as i64 as u64))).collect()));
+            let id = world.resource(1, &RuntimeValue::Word(key.into()));
+            let old = world.project(&stock, Step::Key(runtime_key.clone())).ok();
+            let bindings = Bindings { resources: BTreeMap::from([("stock".into(), stock.clone()), ("id".into(), id)]), ..Default::default() };
+            let mut meter = Meter { budget, fuel };
+            let mut books = FrameMeter { budget, fuel };
+            let actual = execute(&mut image.activation(), &mut world, &bindings, &mut meter, Coordinates { frame: 0, segment: 7 });
+            let mut reference = program.start().unwrap();
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+            let word = match (actual, expected) {
+                (Ok(actual), Ok(Status::Done(expected))) => {
+                    let word = initial.unwrap_or(0) - 3;
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(word));
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                    Some(word)
+                }
+                (Err(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    assert_eq!((books.budget, books.fuel), (budget, fuel));
+                    assert_eq!((meter.budget, meter.fuel), (0, fuel));
+                    initial
+                }
+                pair => panic!("注册表映射出口与裁判不同：{pair:?}"),
+            };
+            let current = world.project(&stock, Step::Key(runtime_key)).ok();
+            if let Some(old) = old { assert_eq!(Some(old), current); }
+            assert_eq!(current.map(|place| world.load_place_word(&place).unwrap() as i32), word);
+        }
+    }
+
+    #[test]
+    fn frozen_registry_lookup_matches_reference() {
+        let program: Program = r#"{"session":"registry-lookup","entry":"main","layouts":{"bool":"Bool","i32":"I32","row":{"Record":{"value":"i32","other":"i32"}},"Id<items>":{"RegistryId":["z","a","k"]},"Id<colors>":{"RegistryId":["f","t"]}},"resources":{"key":["Id<items>","a"]},"components":{},"installed":[],"before_resume":null,"budget":1,"fuel":0}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"Id<items>"},"key":{"Value":"Id<items>"},"row":{"Value":"row"},"local":{"ReadOnly":"row"},"field":{"ReadOnly":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+start:0 - Resource ["place","key"]
+start:1 ! Read ["key","place"]
+start:2 - RegistryLookup ["row","key",{"a":{"value":7,"other":99},"k":{"value":0,"other":31},"z":{"value":-9,"other":21}}]
+start:3 - ReadOnlyLocal ["local","row"]
+start:4 ! Field ["field","local","value"]
+start:5 ! Read ["result","field"]
+start:6 - Return "result""#.parse().unwrap();
+        for (key, value) in [("a", 7), ("k", 0), ("z", -9)] {
+            let mut program = program.clone();
+            program.config.resources.get_mut("key").unwrap().1 = json!(key);
+            let image = Image::link(&program, "main").unwrap();
+            let mut activation = image.activation();
+            let ids: faux_runtime::DenseIds = ["z", "a", "k", "f", "t"].into_iter().map(str::to_owned).collect();
+            let mut world = Fast::default();
+            world.declare(Kind::Resource(0), &Declaration { base: RuntimeLayout::Word, extensions: vec![] });
+            let place = world.resource(0, &RuntimeValue::Word(ids.resolve(key).unwrap().into()));
+            let bindings = Bindings { resources: BTreeMap::from([("key".into(), place)]), ..Default::default() };
+            let mut meter = Meter { budget: 1, fuel: 0 };
+            let mut books = FrameMeter { budget: 1, fuel: 0 };
+            let mut reference = program.start().unwrap();
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 0).unwrap().unwrap();
+            let actual = execute(&mut activation, &mut world, &bindings, &mut meter, Coordinates { frame: 0, segment: 0 }).unwrap();
+            assert_eq!(expected, Status::Done(json!(value)));
+            assert_eq!(actual, json!(value));
+            assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+        }
+    }
+
+    #[test]
+    fn registry_ids_in_paired_query_match_reference() {
+        let program: Program = r#"{"session":"registry-pair","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"Id<items>":{"RegistryId":["items::z","items::a"]},"Id<colors>":{"RegistryId":["colors::z"]},"optional<Id<items>>":{"Sum":{"none":"unit","some":"Id<items>"}}},"resources":{"out":["Id<items>","items::a"],"expect":["Id<items>","items::z"]},"components":{"item":"Id<items>","extra":"Id<items>"},"installed":[[1,"item","items::z"],[2,"item","items::a"],[2,"extra","items::z"]],"before_resume":null,"budget":4,"fuel":3}
+region echo {"signature":{"params":[["value",{"Value":"Id<items>"}]],"result":"Id<items>"},"slots":{},"owner":null,"lower":null}
+echo:0 - Return "value"
+region main {"signature":{"params":[],"result":"Id<items>"},"slots":{"cursor":{"QueryCursor":[[["item","Read"],["extra","Optional"]],true]},"left":{"ReadOnly":"Id<items>"},"left_value":{"Value":"Id<items>"},"right":{"Value":"optional<Id<items>>"},"local":{"ReadOnly":"optional<Id<items>>"},"payload":{"ReadOnly":"Id<items>"},"right_value":{"Value":"Id<items>"},"expected_place":{"Inout":"Id<items>"},"expected":{"Value":"Id<items>"},"same":{"Value":"bool"},"result":{"Value":"Id<items>"},"out":{"Inout":"Id<items>"}},"owner":null,"lower":null}
+init:0 - OpenQuery ["cursor",[["item","Read"],["extra","Optional"]],true]
+row:0 - AdvanceQuery ["cursor",[null,"left",null,null,null,"right"],"empty:0"]
+row:1 ! Read ["left_value","left"]
+row:2 - ReadOnlyLocal ["local","right"]
+row:3 ! Case ["payload","local","some"]
+row:4 ! Read ["right_value","payload"]
+row:5 - Equal ["same","left_value","right_value",false]
+row:6 - Branch ["same","check:0","empty:0"]
+check:0 - Resource ["expected_place","expect"]
+check:1 ! Read ["expected","expected_place"]
+check:2 - Equal ["same","right_value","expected",false]
+check:3 - Branch ["same","store:0","empty:0"]
+store:0 ! Call ["result","echo",{"value":"right_value"}]
+store:3 - Resource ["out","out"]
+store:4 ! Write ["out","result"]
+store:5 - Return "result"
+empty:0 - Resource ["out","out"]
+empty:1 ! Read ["result","out"]
+empty:2 - Return "result""#.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        let mut world = Fast::default();
+        let declaration = Declaration { base: RuntimeLayout::Scalar(faux_runtime::Scalar::Registry), extensions: vec![] };
+        for id in [3, 5] { world.declare(Kind::Component(id), &declaration); }
+        for id in [8, 9] { world.declare(Kind::Resource(id), &declaration); }
+        let left = world.spawn();
+        let right = world.spawn();
+        world.install(left, 3, &RuntimeValue::Word(2)).unwrap();
+        world.install(right, 3, &RuntimeValue::Word(1)).unwrap();
+        world.install(right, 5, &RuntimeValue::Word(2)).unwrap();
+        let bindings = Bindings { components: BTreeMap::from([("item".into(), 3), ("extra".into(), 5)]),
+            resources: BTreeMap::from([("expect".into(), world.resource(8, &RuntimeValue::Word(2))),
+                ("out".into(), world.resource(9, &RuntimeValue::Word(1)))]), ..Default::default() };
+        let mut reference = program.start().unwrap();
+        let mut books = FrameMeter { budget: 4, fuel: 3 };
+        let expected = reference.advance_metered(&program, &mut vec![], &mut books, 6).unwrap().unwrap();
+        let mut meter = Meter { budget: 4, fuel: 3 };
+        let coordinates = Coordinates { frame: 0, segment: 6 };
+        let actual = execute(&mut image.activation(), &mut world, &bindings, &mut meter, coordinates).unwrap();
+        assert_eq!(expected, Status::Done(actual.clone()));
+        assert_eq!(actual, json!("items::z"));
+        assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+        assert_eq!(world.load_place_word(&bindings.resources["out"]), Ok(2));
+
+        let echo = Image::link(&program, "echo").unwrap();
+        let mut activation = echo.activation();
+        assert_eq!(activation.start(&[json!("colors::z")], false), Err(faux_portable::HostError::Arguments));
+        assert_eq!(activation.start(&[json!(2)], false), Err(faux_portable::HostError::Arguments));
+        activation.start(&[json!("items::a")], false).unwrap();
+        assert!(matches!(activation.run(&mut meter, coordinates), Ok(Exit::Returned(value)) if value == json!("items::a")));
+    }
+
+    #[test]
+    fn optional_queries_read_current_values_and_keep_row_snapshots() {
+        let template = r#"{"session":"optional-query","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"optional<i32>":{"Sum":{"none":"unit","some":"i32"}}},"resources":{},"components":{"data":"i32","discard":"i32","sample":"i32"},"installed":[[1,"data",1],[2,"data",2],[1,"discard",99],[2,"discard",99]],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"QueryCursor":[[["discard","Optional"],["data","Read"],["sample","Optional"]],PAIRS]},"row":{"Value":"optional<i32>"},"data":{"ReadOnly":"i32"},"local":{"ReadOnly":"optional<i32>"},"payload":{"ReadOnly":"i32"},"result":{"Value":"i32"},"base":{"Value":"i32"}},"owner":null,"lower":null}
+init:0 - OpenQuery ["cursor",[["discard","Optional"],["data","Read"],["sample","Optional"]],PAIRS]
+init:1 - Yield
+row:0 - AdvanceQuery ["cursor",BINDINGS,"empty:0"]
+row:1 ! Read ["base","data"]
+row:2 - ReadOnlyLocal ["local","row"]
+row:3 - Yield
+row:4 ! Case ["payload","local","some"]
+row:5 ! Read ["result","payload"]
+row:6 ! Add ["result","result","base"]
+row:7 - Return "result"
+empty:0 - Int ["result",0]
+empty:1 - Return "result""#;
+        for pairs in [false, true] {
+            let row = if pairs { "[null,null,null,null,null,null,\"data\",\"row\"]" } else { "[null,null,\"data\",\"row\"]" };
+            let program: Program = template.replace("PAIRS", if pairs { "true" } else { "false" })
+                .replace("BINDINGS", row).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let selected = if pairs { 2 } else { 1 };
+            for present in [false, true] {
+                let (mut world, mut bindings) = (Fast::default(), Bindings::default());
+                for (name, id) in [("data", 3), ("discard", 5), ("sample", 8)] {
+                    world.declare(Kind::Component(id), &Declaration { base: RuntimeLayout::Word, extensions: vec![] });
+                    bindings.components.insert(name.into(), id);
+                }
+                for word in 1..=2 {
+                    let born = world.spawn();
+                    world.install(born, 3, &RuntimeValue::Word(word)).unwrap();
+                    world.install(born, 5, &RuntimeValue::Word(99)).unwrap();
+                }
+                let mut reference = program.start().unwrap();
+                let mut books = FrameMeter { budget: 4, fuel: 3 };
+                let mut meter = Meter { budget: 4, fuel: 3 };
+                let mut activation = image.activation();
+                activation.start(&[], false).unwrap();
+                for frame in 0..=2 {
+                    if frame == 1 && present {
+                        world.install(selected, 8, &RuntimeValue::Word((-7i64) as u64)).unwrap();
+                        reference.world.install(selected, "sample", &json!(-7), &program.config).unwrap();
+                    } else if frame == 2 && present {
+                        world.detach(selected, 8).unwrap();
+                        reference.world.detach(selected, "sample").unwrap();
+                    }
+                    if frame > 0 { activation.resume_yield().unwrap(); }
+                    let coordinates = Coordinates { frame, segment: 6 };
+                    world.begin();
+                    let exit = loop {
+                        match activation.run(&mut meter, coordinates).unwrap() {
+                            Exit::Host { .. } => activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap(),
+                            exit => break exit,
+                        }
+                    };
+                    world.finish(matches!(exit, Exit::Fault(_)));
+                    let expected = reference.advance_metered(&program, &mut vec![], &mut books, 6).unwrap();
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                    assert_eq!((meter.budget, meter.fuel), (4, 3));
+                    match (exit, expected) {
+                        (Exit::Yielded { .. }, Ok(Status::Suspended)) if frame < 2 => (),
+                        (Exit::Returned(actual), Ok(Status::Done(expected))) if present => {
+                            assert_eq!(actual, expected);
+                            assert_eq!(actual, json!(selected as i64 - 7));
+                        }
+                        (Exit::Fault(actual), Err(expected)) if !present => {
+                            assert_eq!(actual.kind, Fault::InvalidLocation);
+                            assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                                (expected.kind, expected.frame, expected.segment, expected.site));
+                        }
+                        pair => panic!("查询可选项出口与裁判不同：{pair:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn entity_cursor_keeps_snapshot_and_case_faults() {
         let program: Program = r#"{"session":"entity-cursor","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"optional<entity>":{"Sum":{"none":"unit","some":"entity"}}},"resources":{},"components":{"data":"i32"},"installed":[[1,"data",3],[2,"data",7]],"before_resume":null,"budget":20,"fuel":10}
 region main {"signature":{"params":[],"result":"entity"},"slots":{"cursor":{"EntityCursor":["data"]},"next":{"Value":"optional<entity>"},"local":{"ReadOnly":"optional<entity>"},"check":{"Value":"optional<entity>"},"test":{"Value":"bool"},"source":{"ReadOnly":"entity"},"result":{"Value":"entity"}},"owner":null,"lower":null}
@@ -720,23 +1152,40 @@ unexpected:0 ! Todo"#.parse().unwrap();
 
     #[test]
     fn world_array_page_boundary_and_first_fault_match_reference() {
-        let template = r#"{"session":"pages","entry":"main","layouts":{"i32":"I32","bool":"Bool","items":{"Array":"i32"}},"resources":{"items":["items",ITEMS]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
-region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"items"},"item":{"Inout":"i32"},"index":{"Value":"i32"},"value":{"Value":"i32"}},"owner":null,"lower":null}
+        use faux_exec::number::Overflow;
+        let template = r#"{"session":"pages","entry":"main","layouts":{"i32":"I32","bool":"Bool","items":{"Array":"i32"},"subscript":INDEX_LAYOUT},"resources":{"items":["items",ITEMS],"subscript":["subscript",INDEX_VALUE]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"items"},"item":{"Inout":"i32"},"index":{"Value":"i32"},"subscript_at":{"Inout":"subscript"},"subscript":{"Value":"subscript"},"value":{"Value":"i32"}},"owner":null,"lower":null}
 array:0 - Resource ["array","items"]
 first:0 - Int ["index",63]
 first:1 ! Index ["item","array","index"]
 first:2 - Int ["value",-8]
 first:3 ! Write ["item","value"]
 pay:0 ! Charge {"node":"pay","ordinal":0}
-second:0 - Int ["index",INDEX]
-second:1 ! Index ["item","array","index"]
-second:2 ! Write ["item","value"]
-second:3 ! Read ["value","item"]
+second:0 - Resource ["subscript_at","subscript"]
+second:1 ! Read ["subscript","subscript_at"]
+second:2 ! Index ["item","array","subscript"]
+second:3 ! Write ["item","value"]
+second:4 ! Read ["value","item"]
 done:0 - Return "value""#;
-        for (index, budget, fuel) in [(64, 4, 3), (65, 4, 3), (65, 0, 3), (65, 4, 0)] {
+        let unsigned = |bits| Layout::Number(Number::integer(bits, false, Overflow::Check));
+        let signed = |bits| Layout::Number(Number::integer(bits, true, Overflow::Check));
+        for (layout, index, budget, fuel) in [
+            (Layout::I32, json!(64), 4, 3),
+            (Layout::I32, json!(65), 0, 3),
+            (unsigned(8), json!(64), 4, 3),
+            (unsigned(32), json!(64), 4, 3),
+            (unsigned(32), json!(65), 4, 3),
+            (unsigned(32), json!(0x8000_0000u32), 4, 3),
+            (unsigned(32), json!(0x8000_0000u32), 4, 0),
+            (unsigned(64), json!(0x1_0000_0040u64), 4, 3),
+            (unsigned(64), json!(u64::MAX), 4, 3),
+            (signed(8), json!(-1), 4, 3),
+            (signed(64), json!(-0xffff_ffc0i64), 4, 3),
+        ] {
             let items = json!((0..65).collect::<Vec<_>>());
             let program: Program = template.replace("ITEMS", &items.to_string())
-                .replace("INDEX", &index.to_string()).parse().unwrap();
+                .replace("INDEX_LAYOUT", &serde_json::to_string(&layout).unwrap())
+                .replace("INDEX_VALUE", &index.to_string()).parse().unwrap();
             let image = Image::link(&program, "main").unwrap();
             let (mut world, bindings) = world(&program);
             let mut meter = Meter { budget, fuel };
@@ -745,6 +1194,8 @@ done:0 - Return "value""#;
             let expected = reference.advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
             let actual = execute(&mut image.activation(), &mut world, &bindings, &mut meter,
                 Coordinates { frame: 0, segment: 7 });
+            assert_eq!(meter, Meter { budget: budget.saturating_sub(1),
+                fuel: fuel.saturating_sub(u64::from(budget != 0)) });
             let expected_items = match (actual, expected) {
                 (Ok(actual), Ok(Status::Done(expected))) => {
                     assert_eq!(actual, expected);
@@ -754,7 +1205,9 @@ done:0 - Return "value""#;
                 (Err(actual), Err(expected)) => {
                     assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
                         (expected.kind, expected.frame, expected.segment, expected.site));
-                    items
+                    let restored = reference.world.read(&Place { root: Root::Resource("items".into()), path: vec![] }).unwrap();
+                    assert_eq!(restored, items);
+                    restored
                 }
                 pair => panic!("动态数组出口与裁判不同：{pair:?}"),
             };
@@ -763,6 +1216,158 @@ done:0 - Return "value""#;
             };
             assert_eq!(actual_items, expected_items.as_array().unwrap().iter().map(|item|
                 RuntimeValue::Word(item.as_i64().unwrap() as u64)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn world_record_write_matches_reference_across_page_and_rollback() {
+        let template = r#"{"session":"record-write","entry":"main","layouts":{"i32":"I32","bool":"Bool","row":{"Record":{"x":"i32","y":"i32"}},"rows":{"FixedArray":["row",65]}},"resources":{"rows":["rows",ROWS]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"root":{"Inout":"rows"},"at":{"Inout":"row"},"row":{"Value":"row"},"field":{"Inout":"i32"},"index":{"Value":"i32"},"x":{"Value":"i32"},"y":{"Value":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+entry:0 - Resource ["root","rows"]
+entry:1 - Int ["index",64]
+entry:2 ! Index ["at","root","index"]
+entry:3 ! Field ["field","at","y"]
+entry:4 - Int ["x",-12]
+entry:5 - Int ["y",42]
+entry:6 - PackRecord ["row",{"x":"x","y":"y"}]
+pay:0 ! Charge {"node":"pay","ordinal":0}
+write:0 ! Write ["at","row"]
+next:0 - Int ["index",INDEX]
+next:1 ! Index ["at","root","index"]
+next:2 ! Read ["result","field"]
+done:0 - Return "result""#;
+        let rows = json!((0..65).map(|index| json!({"x":index,"y":-index})).collect::<Vec<_>>());
+        let runtime_row = |row: &Value| RuntimeValue::Record(BTreeMap::from([
+            (27, RuntimeValue::Word(row["x"].as_i64().unwrap() as u64)),
+            (1, RuntimeValue::Word(row["y"].as_i64().unwrap() as u64)),
+        ]));
+        let runtime_rows = |rows: &Value| RuntimeValue::Array(rows.as_array().unwrap().iter().map(runtime_row).collect());
+        for (index, budget, fuel) in [(64, 4, 3), (65, 4, 3), (65, 0, 3), (65, 4, 0)] {
+            let program: Program = template.replace("ROWS", &rows.to_string())
+                .replace("INDEX", &index.to_string()).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let mut world = Fast::default();
+            world.declare(Kind::Resource(0), &Declaration { base: RuntimeLayout::Array(Box::new(
+                RuntimeLayout::Record(vec![(1, RuntimeLayout::Word), (27, RuntimeLayout::Word)]))), extensions: vec![] });
+            let root = world.resource(0, &runtime_rows(&rows));
+            let bindings = Bindings { resources: BTreeMap::from([("rows".into(), root.clone())]),
+                fields: BTreeMap::from([("x".into(), 27), ("y".into(), 1)]), ..Default::default() };
+            let mut meter = Meter { budget, fuel };
+            let mut books = FrameMeter { budget, fuel };
+            let mut reference = program.start().unwrap();
+            let actual = execute(&mut image.activation(), &mut world, &bindings, &mut meter,
+                Coordinates { frame: 0, segment: 7 });
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+            match (actual, expected) {
+                (Ok(actual), Ok(Status::Done(expected))) => {
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(42));
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                }
+                (Err(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                }
+                pair => panic!("整记录写出口与裁判不同：{pair:?}"),
+            }
+            assert_eq!(meter, Meter { budget: budget.saturating_sub(1),
+                fuel: fuel.saturating_sub(u64::from(budget != 0)) });
+            let expected = reference.world.read(&Place { root: Root::Resource("rows".into()), path: vec![] }).unwrap();
+            assert_eq!(world.read(&root).unwrap(), runtime_rows(&expected));
+        }
+    }
+
+    #[test]
+    fn internal_record_return_matches_reference() {
+        let source = r#"{"session":"record-return","entry":"main","layouts":{"i32":"I32","bool":"Bool","pair":{"Record":{"first":"i32","second":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region leaf {"signature":{"params":[["value",{"Value":"i32"}]],"result":"pair"},"slots":{"other":{"Value":"i32"},"result":{"Value":"pair"}},"owner":null,"lower":null}
+leaf:0 - Int ["other",9]
+leaf:1 - PackRecord ["result",{"first":"value","second":"other"}]
+leaf:2 - Return "result"
+region layer {"signature":{"params":[["value",{"Value":"i32"}]],"result":"pair"},"slots":{"result":{"Value":"pair"}},"owner":"mod","lower":"leaf"}
+layer:0 ! Next ["result",{}]
+layer:3 - Return "result"
+region main {"signature":{"params":[],"result":"i32"},"slots":{"input":{"Value":"i32"},"result":{"Value":"pair"},"place":{"ReadOnly":"pair"},"left":{"ReadOnly":"i32"},"right":{"ReadOnly":"i32"},"one":{"Value":"i32"},"two":{"Value":"i32"},"out":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["input",-4]
+main:1 ! Call ["result","layer",{"value":"input"}]
+main:4 - ReadOnlyLocal ["place","result"]
+main:5 ! Field ["left","place","first"]
+main:6 ! Field ["right","place","second"]
+main:7 ! Read ["one","left"]
+main:8 ! Read ["two","right"]
+main:9 ! Add ["out","one","two"]
+main:10 - Return "out""#;
+        let program: Program = source.parse().unwrap();
+        let image = Image::link(&program, "main").unwrap();
+        assert!(Image::link(&program, "leaf").is_err());
+        for (budget, fuel) in [(4, 3), (0, 3), (1, 3), (4, 0), (1, 0)] {
+            let mut meter = Meter { budget, fuel };
+            let mut books = FrameMeter { budget, fuel };
+            let actual = execute(&mut image.activation(), &mut Fast::default(), &Bindings::default(),
+                &mut meter, Coordinates { frame: 0, segment: 7 });
+            let expected = program.start().unwrap().advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+            match (actual, expected) {
+                (Ok(actual), Ok(Status::Done(expected))) => {
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(5));
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                    assert_eq!((meter.budget, meter.fuel), (budget - 2, fuel - 1));
+                }
+                (Err(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                    assert_eq!((books.budget, books.fuel), (budget, fuel));
+                    assert_eq!((meter.budget, meter.fuel), (budget.saturating_sub(2), fuel));
+                }
+                pair => panic!("多字调用返回与裁判不同：{pair:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn world_optional_read_matches_reference() {
+        let template = r#"{"session":"option-read","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"maybe":{"Sum":{"none":"unit","some":"i32"}}},"resources":{"input":["maybe",INPUT]},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"input":{"Inout":"maybe"},"value":{"Value":"maybe"},"local":{"ReadOnly":"maybe"},"payload":{"ReadOnly":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+entry:0 - Resource ["input","input"]
+pay:0 ! Charge {"node":"pay","ordinal":0}
+read:0 ! Read ["value","input"]
+read:1 - ReadOnlyLocal ["local","value"]
+read:2 ! Case ["payload","local","some"]
+read:3 ! Read ["result","payload"]
+done:0 - Return "result""#;
+        for (payload, budget, fuel) in [(Some(-12), 4, 3), (None, 4, 3), (None, 0, 3), (None, 4, 0)] {
+            let (input, value) = match payload {
+                Some(word) => (json!({"some":word}), RuntimeValue::Case(17, Box::new(RuntimeValue::Word(word as u32 as u64)))),
+                None => (json!({"none":{}}), RuntimeValue::Case(3, Box::new(RuntimeValue::Record(BTreeMap::new())))),
+            };
+            let program: Program = template.replace("INPUT", &input.to_string()).parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let mut world = Fast::default();
+            world.declare(Kind::Resource(0), &Declaration {
+                base: RuntimeLayout::Sum(vec![(3, RuntimeLayout::Record(vec![])), (17, RuntimeLayout::Word)]),
+                extensions: vec![],
+            });
+            let place = world.resource(0, &value);
+            let bindings = Bindings { resources: BTreeMap::from([("input".into(), place)]), ..Default::default() };
+            let mut meter = Meter { budget, fuel };
+            let mut books = FrameMeter { budget, fuel };
+            let actual = execute(&mut image.activation(), &mut world, &bindings, &mut meter,
+                Coordinates { frame: 0, segment: 7 });
+            let expected = program.start().unwrap().advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+            match (actual, expected) {
+                (Ok(actual), Ok(Status::Done(expected))) => {
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual, json!(-12));
+                    assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+                }
+                (Err(actual), Err(expected)) => {
+                    assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                        (expected.kind, expected.frame, expected.segment, expected.site));
+                }
+                pair => panic!("可选值读取出口与裁判不同：{pair:?}"),
+            }
+            assert_eq!(meter, Meter { budget: budget.saturating_sub(1),
+                fuel: fuel.saturating_sub(u64::from(budget != 0)) });
         }
     }
 

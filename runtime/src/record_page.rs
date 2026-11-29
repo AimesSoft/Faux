@@ -97,8 +97,13 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
     }
 
     pub(crate) fn replace(&mut self, index: usize, stamp: Serial, words: &[u64]) {
+        self.replace_with(index, stamp, |target| target.copy_from_slice(words));
+    }
+
+    #[inline]
+    pub(crate) fn replace_with(&mut self, index: usize, stamp: Serial, fill: impl FnOnce(&mut [u64])) {
         debug_assert!(stamp != 0 && !self.matches(index, stamp));
-        self.row_mut(index).copy_from_slice(words);
+        fill(self.row_mut(index));
         self.witnesses[index] = stamp;
         self.occupied |= 1 << index;
     }

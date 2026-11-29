@@ -1,5 +1,5 @@
 use faux_exec::{abi::Layout, ir::{Op, Program, Site}, model::Fault, number::Number};
-use faux_runtime::{ARRAY_PAGE_ROWS, Fast, Place, Step};
+use faux_runtime::{ARRAY_PAGE_ROWS, DenseIds, Fast, Place, Step};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -40,7 +40,8 @@ const ARRAY_CAPACITY: u32 = 64;
 #[derive(Clone)]
 enum Shape {
     Word(Layout),
-    OptionalEntity,
+    FrozenText,
+    OptionalWord(Layout),
     Record(Vec<(String, Shape)>),
     Array,
     PlaceOnly,
@@ -49,12 +50,24 @@ enum Shape {
 impl Shape {
     fn width(&self) -> u32 {
         match self {
-            Self::Word(_) => 1,
-            Self::OptionalEntity => 2,
+            Self::Word(_) | Self::FrozenText => 1,
+            Self::OptionalWord(_) => 2,
             Self::Record(fields) => fields.iter().map(|(_, field)| field.width()).sum(),
             Self::Array => 1 + ARRAY_CAPACITY,
             Self::PlaceOnly => unreachable!(),
         }
+    }
+
+    fn contains_frozen_text(&self) -> bool {
+        match self {
+            Self::FrozenText => true,
+            Self::Record(fields) => fields.iter().any(|(_, shape)| shape.contains_frozen_text()),
+            _ => false,
+        }
+    }
+
+    fn world_record(&self) -> bool {
+        matches!(self, Self::Record(fields) if fields.iter().all(|(_, shape)| matches!(shape, Self::Word(_))))
     }
 }
 
@@ -65,14 +78,24 @@ enum Host {
     Component { dst: u32, born: EntitySource, id: String },
     Emit { src: u32, layout: String, fields: Vec<(String, Shape)> },
     Field { dst: u32, src: u32, field: String },
-    Index { dst: u32, src: u32, index: u32 },
+    Index { dst: u32, src: u32, index: u32, bits: u32, signed: bool },
+    ProbeRegistryWord { dst: u32, src: u32, key: u32 },
+    PutRegistryWord { dst: u32, key: u32, src: u32 },
     Read { dst: u32, src: u32, shape: Shape },
     Write { dst: u32, src: u32 },
-    OpenQuery { dst: u32, required: Vec<String>, without: Vec<String>, pairs: bool },
+    WriteRecord { dst: u32, src: u32, fields: Vec<(String, Shape)> },
+    OpenQuery { dst: u32, required: Vec<String>, optional: Vec<String>, without: Vec<String>, pairs: bool },
     AdvanceEntity { dst: u32, cursor: u32 },
-    AdvanceQuery { cursor: u32, row: Vec<Option<u32>> },
+    AdvanceQuery { cursor: u32, row: Vec<QueryBinding>, width: usize },
     Builtin { op: Op, args: Vec<(u32, Layout)>, dst: u32, result: Layout },
     Float(FloatOp),
+}
+
+#[derive(Clone)]
+enum QueryBinding {
+    Entity(Option<u32>),
+    Place(Option<u32>),
+    Optional(Option<(u32, Layout)>),
 }
 
 #[derive(Clone, Copy)]
@@ -91,7 +114,7 @@ pub struct LinkError(pub String);
 pub struct Image {
     code: Vec<Instruction>, sites: Vec<Site>, hosts: Vec<Option<Host>>,
     entries: [u32; 2], params: Vec<(u32, Shape)>, result: Option<Layout>,
-    stride: u32, depth: u32,
+    stride: u32, depth: u32, registry: DenseIds, frozen: Vec<u64>, texts: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +131,8 @@ pub struct FaultAt { pub kind: Fault, pub coordinates: Coordinates, pub site: Si
 pub struct Point { pub site: Site, pc: u32 }
 
 #[derive(Debug)]
-pub enum Exit {
-    Returned(Value),
+pub enum Exit<T = Value> {
+    Returned(T),
     Host { code: u32, at: Point },
     Yielded { at: Point, next: Point },
     Fault(FaultAt),
@@ -226,12 +249,33 @@ impl PairCursor {
 }
 
 fn bind_query_row(offset: u32, frame: &mut [u64], places: &mut [Option<Place>],
-    row: &[Option<u32>], values: faux_runtime::Row)
+    row: &[QueryBinding], values: faux_runtime::Row) -> Result<(), HostError>
 {
-    if let Some(dst) = row[0] { frame[(offset + dst) as usize] = values.born; }
-    for (dst, place) in row[1..].iter().zip(values.required) {
-        if let Some(dst) = dst { places[(offset + dst) as usize] = Some(place); }
+    let mut required = values.required.into_iter();
+    let mut optional = values.optional.into_iter();
+    for binding in row {
+        match *binding {
+            QueryBinding::Entity(Some(dst)) => frame[(offset + dst) as usize] = values.born,
+            QueryBinding::Entity(None) => (),
+            QueryBinding::Place(dst) => {
+                let place = required.next().unwrap();
+                if let Some(dst) = dst { places[(offset + dst) as usize] = Some(place); }
+            }
+            QueryBinding::Optional(ref binding) => {
+                let payload = optional.next().unwrap();
+                let Some((dst, layout)) = binding else { continue; };
+                let dst = (offset + dst) as usize;
+                let payload = match payload {
+                    None => None,
+                    Some(faux_runtime::Value::Word(word)) => Some(if *layout == Layout::I32 { word as i32 as i64 as u64 } else { word }),
+                    Some(_) => return Err(HostError::ValueLayout),
+                };
+                frame[dst] = u64::from(payload.is_some());
+                frame[dst + 1] = payload.unwrap_or(0);
+            }
+        }
     }
+    Ok(())
 }
 
 impl Image {
@@ -251,19 +295,40 @@ impl Image {
             links: vec![Link::default(); self.depth as usize], offset: 0, depth: 0,
             pc: 0, state: State::Finished }
     }
+
+    /// 按签名顺序返回每个实参在字窗口中的起点和字数。
+    pub fn parameter_words(&self) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
+        self.params.iter().map(|(offset, shape)| (*offset as usize, shape.width() as usize))
+    }
+
+    /// 字窗口的长度，包含实参间的空格；空记录没有载荷。
+    pub fn argument_word_len(&self) -> usize {
+        self.params.last().map_or(0, |(offset, shape)| (*offset + shape.width()) as usize)
+    }
+
+    /// 空记录为 None。Text 的索引私有，不能用原始字出口。
+    pub fn return_layout(&self) -> Option<&Layout> { self.result.as_ref() }
+
+    /// 供装载器核对注册表字使用的编号域；不在热调用边界重新解析。
+    pub fn registry_ids(&self) -> &DenseIds { &self.registry }
 }
 
-fn encode(layout: &Layout, value: &Value) -> Option<u64> {
+fn encode(layout: &Layout, value: &Value, registry: &DenseIds) -> Option<u64> {
     if layout == &Layout::Bool { return value.as_bool().map(u64::from); }
     if layout == &Layout::Entity { return value.as_u64(); }
+    if let Layout::RegistryId(entries) = layout {
+        let identity = value.as_str()?;
+        return entries.iter().any(|entry| entry == identity).then(|| registry.resolve(identity).unwrap().into());
+    }
     let number = Number::of(layout)?;
     if !number.fits(value) { return None; }
     value.as_i64().map(|word| word as u64).or_else(|| value.as_u64())
 }
 
-fn decode(layout: &Layout, word: u64) -> Value {
+fn decode(layout: &Layout, word: u64, registry: &DenseIds) -> Value {
     if layout == &Layout::Bool { return json!(word != 0); }
     if layout == &Layout::Entity { return json!(word); }
+    if matches!(layout, Layout::RegistryId(_)) { return json!(registry.identity(word.try_into().unwrap()).unwrap()); }
     match Number::of(layout).unwrap() {
         Number::Integer { bits, signed: true, .. } => {
             let shift = 64 - bits;
@@ -274,14 +339,23 @@ fn decode(layout: &Layout, word: u64) -> Value {
     }
 }
 
-fn encode_param(shape: &Shape, value: &Value, frame: &mut [u64]) -> Option<()> {
+fn encode_value(shape: &Shape, value: &Value, frame: &mut [u64], registry: &DenseIds, mut texts: Option<&mut Vec<String>>) -> Option<()> {
     match shape {
-        Shape::Word(layout) => { frame[0] = encode(layout, value)?; }
-        Shape::OptionalEntity => {
+        Shape::Word(layout) => { frame[0] = encode(layout, value, registry)?; }
+        Shape::FrozenText => {
+            let texts = texts.as_mut()?;
+            let text = value.as_str()?;
+            frame[0] = texts.iter().position(|old| old == text).unwrap_or_else(|| {
+                let index = texts.len();
+                texts.push(text.into());
+                index
+            }) as u64;
+        }
+        Shape::OptionalWord(layout) => {
             let fields = value.as_object()?;
             if fields.len() != 1 { return None; }
-            if let Some(entity) = fields.get("some") {
-                frame[1] = entity.as_u64()?;
+            if let Some(payload) = fields.get("some") {
+                frame[1] = encode(layout, payload, registry)?;
                 frame[0] = 1;
             } else {
                 if !fields.get("none")?.as_object()?.is_empty() { return None; }
@@ -291,8 +365,10 @@ fn encode_param(shape: &Shape, value: &Value, frame: &mut [u64]) -> Option<()> {
         Shape::Record(fields) => {
             let record = value.as_object()?;
             if record.len() != fields.len() { return None; }
-            for (index, (name, shape)) in fields.iter().enumerate() {
-                encode_param(shape, record.get(name)?, &mut frame[index..])?;
+            let mut offset = 0;
+            for (name, shape) in fields {
+                encode_value(shape, record.get(name)?, &mut frame[offset..], registry, texts.as_deref_mut())?;
+                offset += shape.width() as usize;
             }
         }
         Shape::Array | Shape::PlaceOnly => unreachable!(),
@@ -306,14 +382,31 @@ impl Activation<'_> {
         if !matches!(self.state, State::Finished) { return Err(HostError::State); }
         if args.len() != self.image.params.len() { return Err(HostError::Arguments); }
         for ((offset, shape), value) in self.image.params.iter().zip(args) {
-            encode_param(shape, value, &mut self.frame[*offset as usize..]).ok_or(HostError::Arguments)?;
+            encode_value(shape, value, &mut self.frame[*offset as usize..], &self.image.registry, None).ok_or(HostError::Arguments)?;
         }
+        self.begin(metered);
+        Ok(())
+    }
+
+    /// 从已校验的参数字窗口启动；不借出激活或世界的地址。
+    ///
+    /// # Safety
+    /// 调用方必须按此镜像的布局、同一会话的编号域及窄整数表示初始化每个参数。
+    /// 窗口布局由 `Image::parameter_words` 给出；不接受位置或镜像内文本索引。
+    pub unsafe fn start_words(&mut self, args: &[u64], metered: bool) -> Result<(), HostError> {
+        if !matches!(self.state, State::Finished) { return Err(HostError::State); }
+        if args.len() != self.image.argument_word_len() { return Err(HostError::Arguments); }
+        self.frame[..args.len()].copy_from_slice(args);
+        self.begin(metered);
+        Ok(())
+    }
+
+    fn begin(&mut self, metered: bool) {
         self.offset = 0;
         if !self.cursors.is_empty() { self.cursors.clear(); }
         self.depth = 0;
         self.pc = self.image.entries[usize::from(metered)];
         self.state = State::Ready;
-        Ok(())
     }
 
     fn point(&self, pc: u32) -> Point {
@@ -321,16 +414,35 @@ impl Activation<'_> {
     }
 
     pub fn run(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit, HostError> {
+        Ok(match self.run_raw(meter, coordinates)? {
+            Exit::Returned(word) => Exit::Returned(match self.image.return_layout() {
+                None => json!({}),
+                Some(Layout::Text) => json!(self.image.texts[word as usize]),
+                Some(layout) => decode(layout, word, &self.image.registry),
+            }),
+            Exit::Host { code, at } => Exit::Host { code, at },
+            Exit::Yielded { at, next } => Exit::Yielded { at, next },
+            Exit::Fault(fault) => Exit::Fault(fault),
+        })
+    }
+
+    /// 返回机器字，空记录返回 0；镜像私有的 Text 索引不外露。
+    pub fn run_words(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<u64>, HostError> {
+        if self.image.return_layout() == Some(&Layout::Text) { return Err(HostError::ValueLayout); }
+        self.run_raw(meter, coordinates)
+    }
+
+    fn run_raw(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<u64>, HostError> {
         if !matches!(self.state, State::Ready) { return Err(HostError::State); }
         loop {
             if let Some(exit) = self.enter(meter, coordinates) { return Ok(exit); }
         }
     }
 
-    fn enter(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Option<Exit> {
+    fn enter(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Option<Exit<u64>> {
         let mut context = Context { code: self.image.code.as_ptr(), pc: self.pc,
             budget: meter.budget, fuel: meter.fuel, links: self.links.as_mut_ptr(),
-            offset: self.offset, depth: self.depth, ..Default::default() };
+            offset: self.offset, depth: self.depth, rows: self.image.frozen.as_ptr().cast(), ..Default::default() };
         let status = unsafe { faux_portable_enter(&mut context, self.frame.as_mut_ptr()) };
         *meter = Meter { budget: context.budget, fuel: context.fuel };
         self.pc = context.pc;
@@ -338,7 +450,7 @@ impl Activation<'_> {
         self.depth = context.depth;
         self.state = State::Finished;
         Some(match status {
-            8 => Exit::Returned(self.image.result.as_ref().map_or_else(|| json!({}), |layout| decode(layout, context.result))),
+            8 => Exit::Returned(if self.image.result.is_some() { context.result } else { 0 }),
             3 => { self.state = State::Host; Exit::Host { code: status, at: self.point(self.pc) } }
             11 => { self.state = State::Yielded; Exit::Yielded { at: self.point(self.pc), next: self.point(self.pc + 1) } }
             21 => {
@@ -386,7 +498,7 @@ impl Activation<'_> {
 
     pub fn request(&self) -> Result<Request<'_>, HostError> {
         let Host::Builtin { op, args, .. } = self.host()? else { return Err(HostError::State); };
-        let args = args.iter().map(|(offset, layout)| decode(layout, self.frame[self.absolute(*offset)])).collect();
+        let args = args.iter().map(|(offset, layout)| decode(layout, self.frame[self.absolute(*offset)], &self.image.registry)).collect();
         Ok(Request { op, args, at: self.point(self.pc) })
     }
 
@@ -397,7 +509,7 @@ impl Activation<'_> {
         match result {
             Ok(result) => {
                 let index = self.absolute(*dst);
-                self.frame[index] = encode(layout, &result).ok_or(HostError::ValueLayout)?;
+                self.frame[index] = encode(layout, &result, &self.image.registry).ok_or(HostError::ValueLayout)?;
                 self.advance();
                 Ok(None)
             }
@@ -452,7 +564,11 @@ impl Activation<'_> {
                 for (index, (field, shape)) in fields.iter().enumerate() {
                     let field = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
                     let Shape::Word(layout) = shape else { unreachable!() };
-                    let word = encode(layout, &decode(layout, self.frame[base + index])).unwrap();
+                    let word = self.frame[base + index];
+                    let word = if matches!(layout, Layout::RegistryId(_)) { word } else {
+                        let registry = &self.image.registry;
+                        encode(layout, &decode(layout, word, registry), registry).unwrap()
+                    };
                     record.insert(field, faux_runtime::Value::Word(word));
                 }
                 world.enqueue(coordinates.segment, faux_runtime::Packet::Event(id, faux_runtime::Value::Record(record)));
@@ -463,8 +579,17 @@ impl Activation<'_> {
                 let index = self.absolute(*dst);
                 world.project(place(*src), Step::Field(id)).map(|out| self.places[index] = Some(out))
             }
-            Host::Index { dst, src, index } => {
-                let subscript = self.frame[self.absolute(*index)] as i32;
+            Host::Index { dst, src, index, bits, signed } => {
+                let word = self.frame[self.absolute(*index)];
+                let shift = 64 - bits;
+                let subscript = if *signed {
+                    i32::try_from(((word << shift) as i64) >> shift).ok()
+                } else {
+                    i32::try_from((word << shift) >> shift).ok()
+                };
+                let Some(subscript) = subscript else {
+                    return Ok(Err(self.fault(Fault::OutOfBounds, coordinates)));
+                };
                 let dst = self.absolute(*dst);
                 let source = place(*src);
                 match world.project(source, Step::Index(subscript)) {
@@ -477,9 +602,45 @@ impl Activation<'_> {
                     }
                 }
             }
+            Host::ProbeRegistryWord { dst, src, key } => {
+                let key = faux_runtime::Key::registry(self.frame[self.absolute(*key)] as u32);
+                let value = match world.project(place(*src), Step::Key(key)).and_then(|position| world.load_place_word(&position)) {
+                    Ok(word) => Some(word as i32 as i64 as u64),
+                    Err(faux_runtime::Fault::InvalidLocation) => None,
+                    Err(fault) => unreachable!("映射探测返回无法映射的故障：{fault:?}"),
+                };
+                let dst = self.absolute(*dst);
+                self.frame[dst] = u64::from(value.is_some());
+                self.frame[dst + 1] = value.unwrap_or(0);
+                Ok(())
+            }
+            Host::PutRegistryWord { dst, key, src } => {
+                let key = faux_runtime::Key::registry(self.frame[self.absolute(*key)] as u32);
+                let value = self.frame[self.absolute(*src)] as i32 as i64 as u64;
+                world.edit(place(*dst), &faux_runtime::Edit::Put(key, faux_runtime::Value::Word(value))).map(|_| ())
+            }
             Host::Read { dst, src, shape: Shape::Word(_) } => {
                 let index = self.absolute(*dst);
                 read_world_word(world, place(*src)).map(|out| self.frame[index] = out)
+            }
+            Host::Read { dst, src, shape: Shape::OptionalWord(layout) } => {
+                use faux_runtime::Value as RuntimeValue;
+                match world.read(place(*src)) {
+                    Ok(RuntimeValue::Case(_, payload)) => {
+                        let words = match *payload {
+                            RuntimeValue::Unit => [0, 0],
+                            RuntimeValue::Record(ref fields) if fields.is_empty() => [0, 0],
+                            RuntimeValue::Word(word) if *layout == Layout::I32 => [1, word as i32 as i64 as u64],
+                            RuntimeValue::Word(word) => [1, word],
+                            _ => return Err(HostError::ValueLayout),
+                        };
+                        let index = self.absolute(*dst);
+                        self.frame[index..index + 2].copy_from_slice(&words);
+                        Ok(())
+                    }
+                    Ok(_) => return Err(HostError::ValueLayout),
+                    Err(fault) => Err(fault),
+                }
             }
             Host::Read { dst, src, shape: Shape::Record(fields) } => {
                 let index = self.absolute(*dst);
@@ -518,11 +679,29 @@ impl Activation<'_> {
             }
             Host::Read { .. } => unreachable!(),
             Host::Write { dst, src } => write_world_word(world, place(*dst), self.frame[self.absolute(*src)]),
-            Host::OpenQuery { dst, required, without, pairs } => {
+            Host::WriteRecord { dst, src, fields } => {
+                let base = self.absolute(*src);
+                let mut record = BTreeMap::new();
+                for (offset, (field, shape)) in fields.iter().enumerate() {
+                    let field = *bindings.fields.get(field).ok_or_else(|| HostError::Binding(field.clone()))?;
+                    let Shape::Word(layout) = shape else { unreachable!() };
+                    let word = self.frame[base + offset];
+                    let word = match Number::of(layout) {
+                        Some(Number::Integer { bits, signed: true, .. }) => {
+                            let shift = 64 - bits;
+                            (((word << shift) as i64) >> shift) as u64
+                        }
+                        _ => word,
+                    };
+                    record.insert(field, faux_runtime::Value::Word(word));
+                }
+                world.edit(place(*dst), &faux_runtime::Edit::Write(faux_runtime::Value::Record(record))).map(|_| ())
+            }
+            Host::OpenQuery { dst, required, optional, without, pairs } => {
                 let resolve = |keys: &[String]| keys.iter().map(|key|
                     bindings.components.get(key).copied().ok_or_else(|| HostError::Binding(key.clone())))
                     .collect::<Result<Vec<_>, _>>();
-                let query = faux_runtime::Query { required: resolve(required)?, without: resolve(without)?, optional: vec![] };
+                let query = faux_runtime::Query { required: resolve(required)?, without: resolve(without)?, optional: resolve(optional)? };
                 let cursor = world.open(&query);
                 let cursor = if *pairs { QueryCursor::Pair(PairCursor { left: cursor, current: None }) }
                     else { QueryCursor::Single(cursor) };
@@ -537,7 +716,7 @@ impl Activation<'_> {
                 self.frame[dst + 1] = born.unwrap_or(0);
                 Ok(())
             }
-            Host::AdvanceQuery { cursor, row } => {
+            Host::AdvanceQuery { cursor, row, width } => {
                 let cursor = self.absolute(*cursor);
                 let values = match self.cursors.get_mut(&cursor).unwrap() {
                     QueryCursor::Single(cursor) => world.row(cursor).map(|row| (row, None)),
@@ -548,10 +727,9 @@ impl Activation<'_> {
                     self.state = State::Ready;
                     return Ok(Ok(()));
                 };
-                let width = 1 + left.required.len();
-                bind_query_row(offset, &mut self.frame, &mut self.places, &row[..width], left);
+                bind_query_row(offset, &mut self.frame, &mut self.places, &row[..*width], left)?;
                 if let Some(right) = right {
-                    bind_query_row(offset, &mut self.frame, &mut self.places, &row[width..], right);
+                    bind_query_row(offset, &mut self.frame, &mut self.places, &row[*width..], right)?;
                 }
                 Ok(())
             }

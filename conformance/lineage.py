@@ -564,6 +564,19 @@ fn rate() -> i32? { 4 }
         self.assertEqual(len(report['shape']), 1)
         self.assertIn('效果超出引入上限', report['shape'][0]['message'])
 
+    def test_added_variant_warns_at_tuple_comparison(self):
+        old = self.source('old.fx', 'module t : sim\nenum Mood { Idle, Active }\n')
+        new = self.source('new.fx', 'module t : sim\nenum Mood { Idle, Active, Rest else Mood.Idle }\n')
+        addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn equal(a: Mood, b: Mood) -> bool { (a, 1) == (b, 1) }\n')
+        first = self.emit('first', '1', [old], '--mod', addon)
+        second = self.emit('second', '2', [new], '--prior', first)
+        report = json.loads(self.command(self.compiler, 'compat', first / 't.json', second / 't.json', first / 'addon.json').stdout)[0]
+        self.assertEqual(report['shape'], [])
+        self.assertEqual(report['composition'], {'Ok': None})
+        self.assertEqual(len(report['behavior']), 1)
+        self.assertTrue(report['behavior'][0]['target'].startswith('addon::equal @ '))
+        self.assertIn('比较的枚举 t::Mood 新增了变体', report['behavior'][0]['message'])
+
     def test_demo(self):
         standard = sorted((ROOT / 'std').glob('*.fx'))
         prior = sorted((ROOT / 'demo/src/game').glob('*.fx'))

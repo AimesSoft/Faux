@@ -211,6 +211,38 @@ fn root_word_map_window_rolls_back_duplicate_keys_and_replacement() {
 }
 
 #[test]
+fn empty_word_map_batch_preserves_mixed_key_witness_order() {
+    let initial = Value::Map(Default::default());
+    let setup = || {
+        let mut world = Fast::default();
+        world.declare(Kind::Local(5), &Declaration {
+            base: Layout::Map(Box::new(Layout::Word)), extensions: vec![],
+        });
+        let map = world.local(1, 5, &initial);
+        (world, map)
+    };
+    let (mut batch, map) = setup();
+    let (mut sequential, sequential_map) = setup();
+    let integer = Key::Int(7);
+    let encoded = Key::unsigned(7);
+    let entries = [(integer.clone(), 1), (encoded.clone(), 2), (integer.clone(), 3)];
+
+    batch.begin();
+    sequential.begin();
+    batch.with_word_map_mut(&map, |mut window| window.put_all(&entries)).unwrap();
+    for (key, word) in &entries {
+        sequential.edit(&sequential_map, &Edit::Put(key.clone(), Value::Word(*word))).unwrap();
+    }
+    assert_eq!(batch.read(&map), sequential.read(&sequential_map));
+    for key in [integer, encoded] {
+        let step = Step::Key(key);
+        assert_eq!(batch.project(&map, step.clone()).unwrap(), sequential.project(&sequential_map, step).unwrap());
+    }
+    batch.finish(true);
+    assert_eq!(batch.read(&map), Ok(initial));
+}
+
+#[test]
 fn scalar_map_reuses_slots_without_reusing_witnesses() {
     let mut world = Fast::default();
     world.declare(Kind::Resource(5), &Declaration {
@@ -242,6 +274,79 @@ fn scalar_map_reuses_slots_without_reusing_witnesses() {
 }
 
 #[test]
+fn protected_root_map_word_write_keeps_witnesses_and_snapshots() {
+    let mut world = Fast::default();
+    world.declare(Kind::Local(5), &Declaration {
+        base: Layout::Map(Box::new(Layout::Word)), extensions: vec![],
+    });
+    let key = Key::Int(7);
+    let initial = Value::Map([(key.clone(), Value::Word(1))].into());
+    let map = world.local(1, 5, &initial);
+    let entry = world.project(&map, Step::Key(key.clone())).unwrap();
+    let mut stale = entry.clone();
+    stale.path[0].1.1 += 1;
+
+    world.begin();
+    let before = world.counts().0;
+    assert_eq!(world.store_place_word(&stale, 2), Err(Fault::InvalidLocation));
+    assert_eq!(world.counts().0, before);
+    world.store_place_word(&entry, 2).unwrap();
+    let snapshot = world.snapshot(&map).unwrap();
+    let mut missing = entry.clone();
+    missing.root = Root::Local(63, 5);
+    assert_eq!(world.with_word_map_entry_mut(&missing, |_| panic!("空行进入回调")), Err(Fault::InvalidLocation));
+    assert_eq!(world.store_place_word(&stale, 3), Err(Fault::InvalidLocation));
+    world.with_word_map_entry_mut(&entry, |word| *word += 1).unwrap();
+    assert_eq!(world.load_place_word(&entry), Ok(3));
+    assert_eq!(snapshot.map_word(7), Ok(2));
+    assert_eq!(world.counts().0, before + 1);
+    world.finish(true);
+    assert_eq!(world.load_place_word(&entry), Ok(1));
+}
+
+#[test]
+fn map_indexes_preserve_key_identity_and_order() {
+    let mut world = Fast::default();
+    world.declare(Kind::Resource(5), &Declaration {
+        base: Layout::OrderedMap(Box::new(Layout::Word)), extensions: vec![],
+    });
+    let int = Key::Int(7);
+    let number = Key::unsigned(7);
+    let text = Key::text("文本");
+    let map = world.resource(5, &Value::Map(Default::default()));
+    let plan = world.link_word_map(Kind::Resource(5), &[]).unwrap();
+    let mut keys = vec![int.clone(), number.clone(), text.clone()];
+    keys.sort_unstable();
+
+    world.put_map_words(map.root, &plan, &[(text.clone(), 3), (int.clone(), 1), (number.clone(), 2)]).unwrap();
+    let frozen = world.snapshot(&map).unwrap();
+    let int_place = world.project(&map, Step::Key(int.clone())).unwrap();
+    let number_place = world.project(&map, Step::Key(number.clone())).unwrap();
+    assert_eq!(frozen.ordered_keys(), keys);
+    assert_eq!(frozen.map_word(7), Ok(1));
+    assert_eq!(frozen.map_number(7), Ok(2));
+
+    world.begin();
+    world.with_word_map_mut(&map, |mut window| {
+        assert_eq!(window.remove(&int), Some(1));
+        window.with_entry_mut(&number, |word| *word += 8).unwrap();
+        window.put(int.clone(), 4);
+        assert_eq!(window.remove(&text), Some(3));
+    }).unwrap();
+    assert_eq!(world.collection_len(&map), Ok(2));
+    assert_eq!(world.has_key(&map, &text), Ok(false));
+    assert_eq!(world.load_place_word(&int_place), Err(Fault::InvalidLocation));
+    assert_eq!(world.load_place_word(&number_place), Ok(10));
+    assert_eq!(frozen.ordered_keys(), keys);
+    assert_eq!(frozen.map_number(7), Ok(2));
+    world.finish(true);
+
+    assert_eq!(world.read(&map), Ok(frozen.value()));
+    assert_eq!(world.load_place_word(&int_place), Ok(1));
+    assert_eq!(world.load_place_word(&number_place), Ok(2));
+}
+
+#[test]
 fn install_plan_resolves_offsets_and_preserves_install_serials() {
     let declaration = Declaration {
         base: Layout::Record(vec![(5, Layout::Word), (1, Layout::Record(vec![(9, Layout::Word)]))]),
@@ -268,6 +373,41 @@ fn install_plan_resolves_offsets_and_preserves_install_serials() {
     assert_eq!(world.install_words(born, &plan, &[8, 2]), Ok(root));
     world.destroy_root(root).unwrap();
     assert_eq!(world.install_words(born, &plan, &[8, 2]), Err(Fault::InvalidLocation));
+}
+
+#[test]
+fn direct_install_fills_recycled_rows_and_preserves_rollback() {
+    let declaration = Declaration {
+        base: Layout::Record(vec![(3, Layout::Word), (4, Layout::Word)]), extensions: vec![],
+    };
+    let mut world = Fast::default();
+    world.declare(Kind::Component(2), &declaration);
+    let first = world.spawn();
+    let second = world.spawn();
+    let third = world.spawn();
+    let plan = world.link_install(2).unwrap();
+    let first_root = world.install_words(first, &plan, &[3, 4]).unwrap();
+    let second_root = world.install_words(second, &plan, &[5, 6]).unwrap();
+    let span = world.link_field_span(2, &[]).unwrap();
+
+    world.begin();
+    assert_eq!(world.install_words_with(first, &plan, |_| panic!("重复安装不应调用回调")), Err(Fault::AlreadyInstalled));
+    assert_eq!(world.install_words_with(u64::MAX, &plan, |_| panic!("无效实体不应调用回调")), Err(Fault::InvalidLocation));
+    let before = world.counts().0;
+    let third_root = world.install_words_with(third, &plan, |row| {
+        row[0] = 7;
+        row[1] = 8;
+    }).unwrap();
+    assert_eq!(world.counts().0, before + 1);
+    world.destroy_root(second_root).unwrap();
+    assert_eq!(world.counts().0, before + 1);
+    assert_eq!(world.row_words(third_root, &span), Ok([7, 8].as_slice()));
+    assert_eq!(world.row_words(second_root, &span), Err(Fault::InvalidLocation));
+    world.finish(true);
+
+    assert_eq!(world.row_words(first_root, &span), Ok([3, 4].as_slice()));
+    assert_eq!(world.row_words(second_root, &span), Ok([5, 6].as_slice()));
+    assert_eq!(world.row_words(third_root, &span), Err(Fault::InvalidLocation));
 }
 
 #[test]

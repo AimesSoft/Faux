@@ -1,0 +1,7 @@
+{"arch":"x86_64","case":"math","fault_tuples":10,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"calls","fault_tuples":13,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"fields","fault_tuples":10,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"array","fault_tuples":12,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"patch0","fault_tuples":13,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"patch1","fault_tuples":17,"meter_cases":19,"prefixes":17}
+{"arch":"x86_64","case":"patch3","fault_tuples":19,"meter_cases":19,"prefixes":17}

@@ -407,8 +407,36 @@ LIBRARY = {
         const i32 result=(i32)(residue>=divisor ? residue-divisor : residue);
         frame[ins->dst]=(u64)(value<0 ? -result : result);''',
     'LibraryHost': 'EXIT(HOST,ins->site);',
+    'LibraryReturnWords': '''const u64 *source=frame+ins->left;
+        const Link link=ctx->links[--ctx->depth];
+        frame-=ctx->offset-link.offset;
+        ctx->offset=link.offset;
+        for(u32 word=0;word<ins->bits;++word) frame[link.dst+word]=source[word];
+        next=ctx->code+link.resume;''',
+    'LibraryOpenFrozen': 'frame[ins->dst]=ins->imm; frame[ins->dst+1]=0;',
+    'LibraryRegistryLookup': '''const u64 *pool=(const u64 *)ctx->rows+ins->imm;
+        const u64 stride=(u64)ins->bits+1, key=frame[ins->left];
+        const u64 *rows=pool+1;
+        u64 low=0, high=pool[0]-1;
+        while(low<high) {
+            const u64 mid=low+(high-low)/2;
+            if(rows[mid*stride]<key) low=mid+1;
+            else high=mid;
+        }
+        const u64 *payload=rows+low*stride+1;
+        for(u32 word=0;word<ins->bits;++word) frame[ins->dst+word]=payload[word];''',
+    'LibraryAdvanceFrozen': '''const u64 *rows=(const u64 *)ctx->rows+frame[ins->left];
+        const u64 index=frame[ins->left+1];
+        if(index>=rows[0]) next=ctx->code+ins->imm;
+        else {
+            frame[ins->left+1]=index+1;
+            if(ins->bits==1) frame[ins->dst]=rows[1+index];
+            else for(u32 word=0;word<ins->bits;++word) frame[ins->dst+word]=rows[1+index*ins->bits+word];
+        }''',
     'LibraryField': 'frame[ins->dst]=frame[ins->left]+ins->imm;',
     'LibraryRead': 'frame[ins->dst]=frame[frame[ins->left]];',
+    'LibraryReadRecord': '''const u64 base=ins->flags ? ins->left : frame[ins->left];
+        for(u32 word=0;word<ins->bits;++word) frame[ins->dst+word]=frame[base+word];''',
     'LibraryWrite': 'frame[frame[ins->dst]]=frame[ins->left];',
     'LibraryIndex': '''const u64 base=frame[ins->left];
         const u32 index=(u32)frame[ins->right];

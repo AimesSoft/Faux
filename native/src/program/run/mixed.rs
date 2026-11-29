@@ -1,12 +1,12 @@
 use super::*;
-use faux_exec::abi::{Binding, Domain, EntryKind, SessionPlan};
+use faux_exec::abi::{Binding, Domain, EntryKind, Meter, SessionPlan};
 use faux_vm::{
-    Code, Failure, MixedArgument, MixedEntry, MixedNative, MixedNativeContext, MixedNativeOutcome,
-    MixedNativeResult, MixedSession, MixedVmOutcome,
+    Code, Failure, MixedArgument, MixedEffect, MixedEntry, MixedNative, MixedNativeContext, MixedNativeOutcome,
+    MixedNativeResult, MixedQuery, MixedSession, MixedVmOutcome,
 };
 use std::{cell::OnceCell, rc::Rc};
 
-/// 把读表镜像接到快速 VM 的冻结模拟调用表。不安装根、任务或表现域的调度器。
+/// 把镜像接到快速 VM 的冻结模拟入口表；帧调度由宿主负责。
 pub struct MixedTable<'a> {
     pub program: &'a Program,
     pub image: &'a Image,
@@ -89,11 +89,46 @@ fn decode_word(layout: &Layout, word: u64) -> Value {
     }
 }
 
+fn bridge_fault(fault: Fault) -> u32 {
+    match fault {
+        Fault::InvalidLocation => 5,
+        Fault::AlreadyInstalled => 6,
+        Fault::Overflow => 1,
+        _ => unreachable!("共享世界返回了非结构故障：{fault:?}"),
+    }
+}
+
 enum StepPlan {
     Inline,
+    Yield,
     Constant(u64),
     Resource(u32),
-    EntityComponent(String),
+    OpenQuery { required: Vec<String>, without: Vec<String>, pairs: bool },
+    AdvanceEntity,
+    AdvanceQuery(Vec<QueryOutput>, usize),
+    Row,
+    Equal(Operand, bool),
+    PackSum(u32, Operand),
+    IsCase(u32),
+    Spawn,
+    Destroy,
+    Attach(String, Operand, Option<u64>),
+    Detach(String, Option<u64>),
+    OpenFrozen(Vec<rt::Value>),
+    AdvanceFrozen(Option<Operand>),
+    OpenArray,
+    AdvanceArray,
+    ProbeIndex(Option<MapKey>, Layout),
+    Array(Builtin, Option<Operand>),
+    Emit(String, Operand),
+    Events(String, String),
+    OpenInputs(String),
+    AdvanceInput(Option<Operand>),
+    Host(Builtin, Vec<Operand>, String),
+    TakeLocal(Operand),
+    Snapshot,
+    EntityComponent(String, bool),
+    ProbeComponent(String),
     Field {
         id: u32,
         result: Option<Operand>,
@@ -113,12 +148,19 @@ enum StepPlan {
     Read(Operand),
     Write(Operand),
     Edit(ContainerEdit),
+    Queue { name: String, args: Vec<Operand>, delayed: bool },
     Call {
         name: String,
         args: Vec<Operand>,
         result: Operand,
         next: bool,
     },
+}
+
+enum QueryOutput {
+    Entity(usize),
+    Required(usize, usize),
+    Optional(usize, String),
 }
 
 enum ContainerEdit {
@@ -160,6 +202,7 @@ fn index(layout: &Layout, word: u64) -> Option<i32> {
 
 struct Linked {
     entry: Entry,
+    saved: Option<Vec<(Operand, Option<usize>)>>,
     params: Vec<Operand>,
     result: Operand,
     layouts: Rc<Names<Layout>>,
@@ -167,6 +210,7 @@ struct Linked {
     callees: OnceCell<Vec<Option<MixedEntry>>>,
     fields: OnceCell<Rc<RegionFields>>,
     sites: Rc<[Site]>,
+    step_sites: Vec<Site>,
     _library: Rc<Library>,
 }
 
@@ -177,6 +221,68 @@ struct RegionFields {
     load: rt::RegionEntry,
     store: rt::RegionEntry,
     pairs: super::super::region::PairFields,
+    distance: Option<Distance>,
+}
+
+struct Distance {
+    entry: rt::RegionEntry,
+    component: u32,
+    field: u32,
+    meters: [bool; 2],
+    abs: [Site; 2],
+}
+
+impl Distance {
+    fn link(program: &Program, ids: &rt::RuntimeIds, plan: &SessionPlan, library: &Library) -> Result<Option<Self>, String> {
+        let Some(region) = program.regions.get(DISTANCE) else { return Ok(None) };
+        let cell = "tidegarden.model::Cell";
+        let reef = "tidegarden.model::Reef";
+        let layouts = &program.config.layouts;
+        let (Some(Layout::Record(cell_fields)), Some(Layout::Record(reef_fields))) = (layouts.get(cell), layouts.get(reef)) else { return Ok(None) };
+        if cell_fields.len() != 2 || cell_fields.get("x").map(String::as_str) != Some("i16")
+            || cell_fields.get("y").map(String::as_str) != Some("i16")
+            || reef_fields.get("cell").map(String::as_str) != Some(cell)
+            || program.config.components.get(reef).map(String::as_str) != Some(reef)
+            || layouts.get("i16").and_then(numeric) != Some(Num::Int(16, true, number::Mode::Check))
+            || layouts.get("i32") != Some(&Layout::I32)
+            || region.header.owner.is_some() || region.header.lower.is_some()
+            || region.header.signature.params != [("a".into(), Ty::Value(cell.into())), ("b".into(), Ty::Value(cell.into()))]
+            || region.header.signature.result != "i32"
+        { return Ok(None) }
+        // 仅融合这个无副作用的执行形；不凭名字假定改过的函数仍是同一算法。
+        let expected: Vec<Op> = serde_json::from_str(r#"[
+            {"Local":["%0","a"]}, {"Local":["%1","b"]},
+            {"Field":["%2","%0","x"]}, {"Read":["%3","%2"]}, {"Convert":["%4","%3"]},
+            {"Field":["%5","%1","x"]}, {"Read":["%6","%5"]}, {"Convert":["%7","%6"]},
+            {"Numeric":["%8","Sub","%4","%7"]}, {"Builtin":["%9","Abs",["%8"],true]},
+            {"Field":["%10","%0","y"]}, {"Read":["%11","%10"]}, {"Convert":["%12","%11"]},
+            {"Field":["%13","%1","y"]}, {"Read":["%14","%13"]}, {"Convert":["%15","%14"]},
+            {"Numeric":["%16","Sub","%12","%15"]}, {"Builtin":["%17","Abs",["%16"],true]},
+            {"Numeric":["%18","Add","%9","%17"]}, {"Return":"%18"}
+        ]"#).unwrap();
+        let slot_types = [Ty::Inout(cell.into()), Ty::Inout("i16".into()), Ty::Value("i16".into()), Ty::Value("i32".into())];
+        if !region.steps.iter().map(|step| &step.op).eq(&expected)
+            || [0, 0, 1, 2, 3, 1, 2, 3, 3, 3, 1, 2, 3, 1, 2, 3, 3, 3, 3].into_iter()
+                .enumerate().any(|(index, ty)| region.header.slots.get(&format!("%{index}")) != Some(&slot_types[ty]))
+        { return Ok(None) }
+        let binding = |meter| plan.entries.iter().find(|(key, _)| key.region == DISTANCE
+            && key.domain == Domain::Sim && key.kind == EntryKind::Call && key.meter == meter).map(|(_, binding)| binding);
+        let base = binding(Meter::Base);
+        let native = |binding: Option<&Binding>| matches!(binding, Some(Binding::Signed(_) | Binding::Bridge(_)));
+        let meters = [native(base), native(binding(Meter::Inherited).or(base))];
+        if !meters.into_iter().any(|enabled| enabled) { return Ok(None) }
+        Ok(Some(Self {
+            entry: unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_distance")?) },
+            component: ids.components.resolve(reef).unwrap(),
+            field: ids.fields.resolve("cell").unwrap(),
+            meters,
+            abs: [9, 17].map(|pc| {
+                let mut site = region.steps[pc].site.clone();
+                site.ordinal += 1;
+                site
+            }),
+        }))
+    }
 }
 
 impl RegionFields {
@@ -184,6 +290,7 @@ impl RegionFields {
         program: &Program,
         session: &MixedSession<'_>,
         library: &Library,
+        plan: &SessionPlan,
     ) -> Result<Self, String> {
         fn flat(layout: &str, layouts: &Names<Layout>) -> bool {
             match &layouts[layout] {
@@ -250,6 +357,7 @@ impl RegionFields {
             pairs: super::super::region::PairFields::link(program, ids,
                 unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntry>(library.symbol("n6_region_read4")?) },
                 |component, path| session.link_field_span(component, path)),
+            distance: Distance::link(program, ids, plan, library)?,
         })
     }
 }
@@ -269,8 +377,8 @@ impl MixedTable<'_> {
             .map(|(name, index)| (format!("region{index}"), (name, *index)))
             .collect();
         for (key, binding) in &plan.entries {
-            if key.domain == Domain::Sim
-                && key.kind == EntryKind::Call
+            if matches!(key.domain, Domain::Sim | Domain::View)
+                && matches!(key.kind, EntryKind::Call | EntryKind::Root | EntryKind::QueuedAction)
                 && let Binding::Signed(symbol) | Binding::Bridge(symbol) = binding
                 && !names
                     .get(symbol)
@@ -280,7 +388,9 @@ impl MixedTable<'_> {
             }
         }
         let sleeping = sleepers(self.program);
+        let leaf_tasks = interpreted_tasks(self.program);
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
+        let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
         let layouts = Rc::new(self.program.config.layouts.clone());
         let mut link_error = None;
         let session = code
@@ -295,7 +405,7 @@ impl MixedTable<'_> {
                         .get(symbol)
                         .ok_or_else(|| format!("读表镜像缺符号：{symbol}"))
                         .and_then(|(name, index)| {
-                            self.link(name, *index, ids, layouts.clone(), &sleeping)
+                            self.link(name, *index, ids, layouts.clone(), &sleeping, &leaf_tasks)
                         }) {
                         Ok(linked) => {
                             let linked = Rc::new(linked);
@@ -308,27 +418,30 @@ impl MixedTable<'_> {
                         }
                     }
                 };
-                let callback: MixedNative =
-                    Rc::new(move |context, args| linked.invoke(context, args));
+                let dispatch = dispatch.clone();
+                let callback: MixedNative = Rc::new(move |context, args| {
+                    linked.invoke(context, Window::Fresh(args), &dispatch)
+                });
                 Some(callback)
             })
             .map_err(|error| link_error.unwrap_or(error))?;
         if entries.is_empty() {
             return Ok(session);
         }
-        let fields = Rc::new(RegionFields::link(self.program, &session, &self.library)?);
+        let fields = Rc::new(RegionFields::link(self.program, &session, &self.library, plan)?);
         for entry in entries.values() {
             assert!(entry.fields.set(fields.clone()).is_ok());
             let callees = entry
                 .steps
                 .iter()
                 .map(|step| match step {
-                    StepPlan::Call { name, .. } => session.link(name).map(Some),
+                    StepPlan::Call { name, .. } | StepPlan::Queue { name, .. } => session.link(name).map(Some),
                     _ => Ok(None),
                 })
                 .collect::<Result<_, _>>()?;
             assert!(entry.callees.set(callees).is_ok());
         }
+        assert!(dispatch.set(entries.into_iter().map(|(symbol, linked)| (names[&symbol].1, linked)).collect()).is_ok());
         Ok(session)
     }
 
@@ -339,13 +452,18 @@ impl MixedTable<'_> {
         ids: &rt::RuntimeIds,
         layouts: Rc<Names<Layout>>,
         sleeping: &BTreeSet<String>,
+        leaf_tasks: &BTreeSet<String>,
     ) -> Result<Linked, String> {
         let program = self.program;
         let region = &program.regions[name];
-        if sleeping.contains(name) {
+        if sleeping.contains(name) && !leaf_tasks.contains(name) {
             return Err(format!("混合字槽桥的原生入口不可让出：{name}"));
         }
-        let (_, private_fields) = private_slots(region);
+        let private_fields = if sleeping.contains(name) { BTreeSet::new() } else { private_slots(region).1 };
+        let saved = leaf_tasks.contains(name).then(|| saved_slots(region).into_iter().map(|(slot, ty)| {
+            let param = region.header.signature.params.iter().position(|(key, _)| key == &slot);
+            Ok((Operand::link(program, &ty)?, param))
+        }).collect::<Result<Vec<_>, String>>()).transpose()?;
         let codec = Codec {
             layouts: &layouts,
             ids,
@@ -369,11 +487,75 @@ impl MixedTable<'_> {
                             .resolve(key)
                             .ok_or_else(|| format!("未链接资源：{key}"))?,
                     ),
-                    Op::EntityComponent(_, _, name, _) => {
+                    Op::OpenEntities(_, required) => StepPlan::OpenQuery { required: required.clone(), without: vec![], pairs: false },
+                    Op::Open(_, key) => StepPlan::OpenQuery { required: vec![key.clone()], without: vec![], pairs: false },
+                    Op::OpenQuery(_, terms, pairs) => StepPlan::OpenQuery {
+                        required: terms.iter().filter(|(_, access)| matches!(access, QueryAccess::Read | QueryAccess::Write)).map(|(key, _)| key.clone()).collect(),
+                        without: terms.iter().filter(|(_, access)| *access == QueryAccess::Without).map(|(key, _)| key.clone()).collect(),
+                        pairs: *pairs,
+                    },
+                    Op::AdvanceEntity(..) => StepPlan::AdvanceEntity,
+                    Op::Equal(_, src, _, negate) if typed(src).is_err() => StepPlan::Equal(operand(src)?, *negate),
+                    Op::PackSum(_, tag, src) => StepPlan::PackSum(codec.variant(tag), operand(src)?),
+                    Op::IsCase(_, _, tag) => StepPlan::IsCase(codec.variant(tag)),
+                    Op::Spawn(_) => StepPlan::Spawn,
+                    Op::Destroy(_) => StepPlan::Destroy,
+                    Op::Attach(_, key, src) => StepPlan::Attach(key.clone(), operand(src)?, None),
+                    Op::Install(entity, key, src) => StepPlan::Attach(key.clone(), operand(src)?, Some(*entity)),
+                    Op::DetachEntity(_, key) => StepPlan::Detach(key.clone(), None),
+                    Op::Detach(entity, key) => StepPlan::Detach(key.clone(), Some(*entity)),
+                    Op::OpenFrozen(_, layout, items) => StepPlan::OpenFrozen(items.iter().map(|item| codec.to_value(layout, item)).collect()),
+                    Op::AdvanceFrozen(_, dst, _) => StepPlan::AdvanceFrozen(dst.as_deref().map(operand).transpose()?),
+                    Op::OpenArray(..) => StepPlan::OpenArray,
+                    Op::AdvanceArray(..) => StepPlan::AdvanceArray,
+                    Op::Emit(layout, src) => StepPlan::Emit(layout.clone(), operand(src)?),
+                    Op::Events(dst, layout) => StepPlan::Events(layout.clone(), layout_id(slot_type(region, dst)).into()),
+                    Op::OpenInputs(_, layout) => StepPlan::OpenInputs(layout.clone()),
+                    Op::AdvanceInput(_, dst, _) => StepPlan::AdvanceInput(dst.as_deref().map(operand).transpose()?),
+                    Op::ProbeIndex(_, source, key) => {
+                        let key = typed(key)?;
+                        let map = matches!(layouts[layout_id(slot_type(region, source))], Layout::Map(_) | Layout::RegistryMap(..));
+                        StepPlan::ProbeIndex(if map { Some(MapKey::link(key.clone())?) } else { None }, key)
+                    }
+                    Op::Builtin(_, kind @ (Builtin::ArrayPush | Builtin::ArrayPop | Builtin::ArrayLength | Builtin::ArrayClear | Builtin::ArrayFirst | Builtin::ArrayContains), args, _) => {
+                        StepPlan::Array(*kind, args.get(1).map(|name| operand(name)).transpose()?)
+                    }
+                    Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp, _, _) => StepPlan::Inline,
+                    Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs), args, _) => {
+                        let count = if *kind == Builtin::WriteSave { 2 } else { args.len() };
+                        StepPlan::Host(*kind, args[..count].iter().map(|src| operand(src)).collect::<Result<_, _>>()?, layout_id(slot_type(region, dst)).into())
+                    }
+                    Op::Row(..) => StepPlan::Row,
+                    Op::AdvanceQuery(cursor, bindings, _) => {
+                        let Ty::QueryCursor(terms, pairs) = slot_type(region, cursor) else { unreachable!() };
+                        let mut outputs = Vec::new();
+                        let mut index = 0;
+                        for _ in 0..=usize::from(*pairs) {
+                            if bindings[index].is_some() { outputs.push(QueryOutput::Entity(index)); }
+                            index += 1;
+                            let mut required = 0;
+                            for (key, access) in terms {
+                                let output = match access {
+                                    QueryAccess::Without => continue,
+                                    QueryAccess::Optional => QueryOutput::Optional(index, key.clone()),
+                                    QueryAccess::Read | QueryAccess::Write => {
+                                        let output = QueryOutput::Required(index, required);
+                                        required += 1;
+                                        output
+                                    }
+                                };
+                                if bindings[index].is_some() { outputs.push(output); }
+                                index += 1;
+                            }
+                        }
+                        StepPlan::AdvanceQuery(outputs, index / (1 + usize::from(*pairs)))
+                    }
+                    Op::ProbeComponent(_, _, name) => StepPlan::ProbeComponent(name.clone()),
+                    Op::EntityComponent(_, _, name, _) | Op::ProbeComponentPlace(_, _, name, ..) => {
                         ids.components
                             .resolve(name)
                             .ok_or_else(|| format!("未链接组件：{name}"))?;
-                        StepPlan::EntityComponent(name.clone())
+                        StepPlan::EntityComponent(name.clone(), matches!(step.op, Op::ProbeComponentPlace(..)))
                     }
                     Op::Field(dst, _, key) => StepPlan::Field {
                         id: ids
@@ -426,6 +608,8 @@ impl MixedTable<'_> {
                             .collect::<Result<_, String>>()?,
                     ),
                     Op::Read(dst, _) => StepPlan::Read(operand(dst)?),
+                    Op::TakeLocal(dst, _) => StepPlan::TakeLocal(operand(dst)?),
+                    Op::Snapshot(_) => StepPlan::Snapshot,
                     Op::Write(_, src) => StepPlan::Write(operand(src)?),
                     Op::Put(_, key, src) => StepPlan::Edit(ContainerEdit::Put(
                         MapKey::link(typed(key)?)?,
@@ -440,6 +624,12 @@ impl MixedTable<'_> {
                     Op::Erase(_, key) => StepPlan::Edit(ContainerEdit::Erase(typed(key)?)),
                     Op::Sort(_) => StepPlan::Edit(ContainerEdit::Sort),
                     Op::Clear(_) => StepPlan::Edit(ContainerEdit::Clear),
+                    Op::Start(name, _) | Op::Schedule(name, ..) => StepPlan::Queue {
+                        name: name.clone(),
+                        args: program.regions[name].header.signature.params.iter()
+                            .map(|(_, ty)| Operand::link(program, ty)).collect::<Result<_, _>>()?,
+                        delayed: matches!(step.op, Op::Schedule(..)),
+                    },
                     Op::Call(..) | Op::Next(..) => {
                         let next = matches!(step.op, Op::Next(..));
                         let name = match &step.op {
@@ -461,6 +651,7 @@ impl MixedTable<'_> {
                     Op::Copy(_, src) if has_place_copy(src) || operand(src).is_ok() => {
                         StepPlan::Inline
                     }
+                    Op::Yield => StepPlan::Yield,
                     Op::BorrowRead(..) | Op::IntegerRepr(..) => StepPlan::Inline,
                     Op::Equal(_, src, ..) if typed(src).is_ok() => StepPlan::Inline,
                     Op::GuardInout(..)
@@ -478,12 +669,13 @@ impl MixedTable<'_> {
                     | Op::Jump(_)
                     | Op::Back(_)
                     | Op::Mark => StepPlan::Inline,
-                    _ => return Err(format!("混合字槽桥不支持 {name} 的位点 {}", step.site)),
+                    _ => return Err(format!("混合字槽桥不支持 {name} 的位点 {}：{:?}", step.site, step.op)),
                 })
             })
             .collect::<Result<_, String>>()?;
         Ok(Linked {
             entry: self.library.entry(index)?,
+            saved,
             params: region
                 .header
                 .signature
@@ -497,6 +689,7 @@ impl MixedTable<'_> {
             callees: OnceCell::new(),
             fields: OnceCell::new(),
             sites: self.sites.clone(),
+            step_sites: region.steps.iter().map(|step| step.site.clone()).collect(),
             _library: self.library.clone(),
         })
     }
@@ -504,39 +697,74 @@ impl MixedTable<'_> {
 
 struct Call<'call, 'frame, 'code> {
     linked: &'call Linked,
+    dispatch: &'call BTreeMap<usize, Rc<Linked>>,
     context: &'call mut MixedNativeContext<'frame, 'code>,
     places: Vec<rt::Place>,
     values: Vec<rt::Value>,
+    queries: Vec<MixedQuery>,
+    frozen: Vec<(usize, usize)>,
+    inputs: Vec<std::vec::IntoIter<rt::Value>>,
+    arrays: Vec<(usize, i32)>,
     failure: Option<Failure>,
+    parked: Option<Vec<Parked>>,
     meter: *mut [u64; 2],
+}
+
+enum Parked {
+    Word(u64),
+    Value(rt::Value),
+    Place(rt::Place),
+}
+
+type DispatchTable = Rc<OnceCell<BTreeMap<usize, Rc<Linked>>>>;
+
+enum Window<'a> {
+    Fresh(Vec<MixedArgument>),
+    Resume(&'a [Parked]),
 }
 
 impl Linked {
     fn invoke(
-        &self,
+        self: &Rc<Self>,
         context: &mut MixedNativeContext<'_, '_>,
-        args: Vec<MixedArgument>,
+        window: Window<'_>,
+        dispatch: &DispatchTable,
     ) -> MixedNativeResult {
         let (budget, fuel) = context.meter();
         let mut meter = [*budget, *fuel];
         let mut call = Call {
             linked: self,
+            dispatch: dispatch.get().unwrap(),
             context,
             places: vec![],
             values: vec![],
+            queries: vec![],
+            frozen: vec![],
+            inputs: vec![],
+            arrays: vec![],
             failure: None,
+            parked: None,
             meter: &raw mut meter,
         };
-        let args: Vec<_> = self
-            .params
-            .iter()
-            .zip(args)
-            .map(|(ty, arg)| match (ty, arg) {
-                (ty, MixedArgument::Value(value)) => call.encode(ty, &value),
-                (Operand::Place, MixedArgument::Place(place)) => call.place(place),
-                _ => unreachable!("混合桥实参与签名不符"),
-            })
-            .collect();
+        let args: Vec<_> = match window {
+            Window::Resume(saved) => saved.iter().map(|slot| match slot {
+                Parked::Word(word) => *word,
+                Parked::Value(value) => call.value(value.clone()),
+                Parked::Place(place) => call.place(place.clone()),
+            }).collect(),
+            Window::Fresh(args) => {
+                let mut window: Vec<_> = self.params.iter().zip(args).map(|(ty, arg)| match (ty, arg) {
+                    (ty, MixedArgument::Value(value)) => call.encode(ty, &value),
+                    (Operand::Place, MixedArgument::Place(place)) => call.place(place),
+                    _ => unreachable!("混合桥实参与签名不符"),
+                }).collect();
+                if let Some(slots) = &self.saved {
+                    window.push(0);
+                    for (_, param) in slots { window.push(param.map_or(u64::MAX, |index| window[index])); }
+                }
+                window
+            }
+        };
         let metered = call.context.metered().into();
         let activation = call.context.activation();
         let mut site = 0;
@@ -567,8 +795,15 @@ impl Linked {
             3 => Fault::Abandoned,
             4 => Fault::FuelExhausted,
             5 => Fault::InvalidLocation,
+            6 => Fault::AlreadyInstalled,
             7 => Fault::OverlappingInout,
             9 => Fault::Todo,
+            10 => {
+                let saved = call.parked.unwrap();
+                let linked = self.clone();
+                let dispatch = dispatch.clone();
+                return Ok(MixedNativeOutcome::Suspended(Rc::new(move |context| linked.invoke(context, Window::Resume(&saved), &dispatch))));
+            }
             11 => return Err(call.failure.unwrap()),
             _ => unreachable!("混合桥收到未知退出状态：{status}"),
         };
@@ -615,6 +850,12 @@ impl Call<'_, '_, '_> {
         let index = self.places.len() as u64;
         self.places.push(place);
         index
+    }
+
+    fn optional(&mut self, value: Option<rt::Value>) -> u64 {
+        let (tag, value) = value.map_or_else(|| ("none", rt::Value::Record(Default::default())), |value| ("some", value));
+        let tag = self.codec().variant(tag);
+        self.value(rt::Value::Case(tag, Box::new(value)))
     }
 
     fn project(&mut self, handle: u64, step: rt::Step) -> rt::Result<u64> {
@@ -684,7 +925,7 @@ impl Call<'_, '_, '_> {
 
 unsafe extern "C" fn bridge(
     context: *mut c_void,
-    _region: u64,
+    region: u64,
     pc: u64,
     left: u64,
     right: u64,
@@ -692,8 +933,27 @@ unsafe extern "C" fn bridge(
     extra: *const u64,
 ) -> u32 {
     let call = unsafe { &mut *context.cast::<Call<'_, '_, '_>>() };
+    let linked = call.dispatch[&(region as usize)].clone();
     match pc as i64 as i128 {
-        LEAVE => return 0,
+        LEAVE | RESUME => return 0,
+        WORDS | ARRAY_WORDS => {
+            let place = &call.places[left as usize];
+            let rt::Root::Resource(id) = place.root else { return 5; };
+            let world = match call.context.world().resource_storage(place) {
+                Ok(world) => world.cast(),
+                Err(fault) => return world_fault(fault),
+            };
+            let root = NativeRoot { born: 0, install: 0, id, kind: 1 };
+            let mut base = ptr::null_mut();
+            let mut len = 0;
+            let status = unsafe {
+                if pc as i64 as i128 == WORDS { n3_v1_words(world, root, 0, 0, &mut base) }
+                else { n3_v1_array(world, root, 0, 0, &mut base, &mut len) }
+            };
+            if status != 0 { return 5; }
+            unsafe { out.write(base as usize as u64) };
+            return 0;
+        }
         OVERLAP => {
             return if call.places[left as usize].overlaps(&call.places[right as usize]) {
                 7
@@ -703,8 +963,8 @@ unsafe extern "C" fn bridge(
         }
         TABLE_READ_PAIR => {
             use super::super::region::read_pair_ordered;
-            let [start, _] = unsafe { extra.cast::<[usize; 2]>().read() };
-            let StepPlan::Field { id, .. } = call.linked.steps[start] else {
+            let [start, _, distance_requested] = unsafe { extra.cast::<[usize; 3]>().read() };
+            let StepPlan::Field { id, .. } = linked.steps[start] else {
                 unreachable!("成对读取起点不是字段投影")
             };
             let roots = [&call.places[left as usize], &call.places[right as usize]];
@@ -713,11 +973,36 @@ unsafe extern "C" fn bridge(
                     .map_err(|_| rt::Fault::InvalidLocation),
                 _ => Err(rt::Fault::InvalidLocation),
             });
-            let mut slots = slots.into_iter();
             let meter = unsafe { &mut *call.meter };
             let (budget, fuel) = call.context.meter();
             [*budget, *fuel] = *meter;
-            let value = call.linked.fields.get().unwrap().pairs.read(roots, id,
+            let fields = call.linked.fields.get().unwrap();
+            let metered = call.context.metered();
+            let mut distance_slots = slots.clone().into_iter();
+            if distance_requested != 0 && let Some(distance) = &fields.distance
+                && id == distance.field && distance.meters[usize::from(metered)]
+                && let Some((status, value)) = fields.pairs.distance(roots, distance.component, id,
+                    |_| distance_slots.next().unwrap(), metered,
+                    |fields, data| call.context.with_region(fields, distance.entry, data))
+            {
+                let (budget, fuel) = call.context.meter();
+                *meter = [*budget, *fuel];
+                return match status {
+                    0 => { unsafe { out.write(value) }; TABLE_DISTANCE_DONE as u32 }
+                    1 | 3 => status,
+                    4..=9 => {
+                        let mut call_site = call.linked.step_sites[start + 4].clone();
+                        call_site.ordinal += 1;
+                        let site = match status { 4 | 5 => call_site, 6 | 7 => distance.abs[0].clone(), _ => distance.abs[1].clone() };
+                        let kind = if status % 2 == 0 { Fault::Abandoned } else { Fault::FuelExhausted };
+                        call.failure = Some(call.context.failure(kind, site));
+                        11
+                    }
+                    _ => unreachable!("距离区域退出状态不符：{status}"),
+                };
+            }
+            let mut slots = slots.into_iter();
+            let value = fields.pairs.read(roots, id,
                 |_| slots.next().unwrap(),
                 |fields, entry, data| call.context.with_region(fields, entry, data),
             ).unwrap_or_else(|| {
@@ -737,7 +1022,7 @@ unsafe extern "C" fn bridge(
                 args,
                 result,
                 next,
-            } = &call.linked.steps[left as usize]
+            } = &linked.steps[left as usize]
             else {
                 unreachable!("混合桥调用位点不符")
             };
@@ -751,7 +1036,7 @@ unsafe extern "C" fn bridge(
                 .collect();
             let (budget, fuel) = call.context.meter();
             [*budget, *fuel] = *meter;
-            let entry = call.linked.callees.get().unwrap()[left as usize]
+            let entry = linked.callees.get().unwrap()[left as usize]
                 .as_ref()
                 .unwrap();
             let outcome = if *next {
@@ -776,16 +1061,264 @@ unsafe extern "C" fn bridge(
         }
         _ => {}
     }
-    let value = match &call.linked.steps[pc as usize] {
+    let value = match &linked.steps[pc as usize] {
+        StepPlan::Yield => {
+            let slots = linked.saved.as_ref().unwrap();
+            let capture = |offset: usize, ty: &Operand| {
+                let word = unsafe { extra.add(offset).read() };
+                match ty {
+                    Operand::Word(_) => Parked::Word(word),
+                    _ if word == u64::MAX => Parked::Word(word),
+                    Operand::Composite(_) => Parked::Value(call.values[word as usize].clone()),
+                    Operand::Place => Parked::Place(call.places[word as usize].clone()),
+                }
+            };
+            let window = linked.params.iter().enumerate().map(|(index, ty)| capture(slots.len() + index, ty))
+                .chain(std::iter::once(Parked::Word(pc + 1)))
+                .chain(slots.iter().enumerate().map(|(index, (ty, _))| capture(index, ty))).collect();
+            call.parked = Some(window);
+            return 0;
+        }
         StepPlan::Constant(value) => *value,
         StepPlan::Resource(id) => call.place(rt::Place {
             root: rt::Root::Resource(*id),
             path: vec![],
         }),
-        StepPlan::EntityComponent(name) => match call.context.world().component(left, name) {
-            Ok(place) => call.place(place),
-            Err(_) => return 5,
+        StepPlan::OpenQuery { required, without, pairs } => {
+            let required = required.iter().map(String::as_str).collect::<Vec<_>>();
+            let without = without.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut world = call.context.world();
+            let cursor = if *pairs { world.query_pairs(&required, &without) } else { world.query(&required, &without) }.expect("已链接的查询项不存在");
+            let handle = call.queries.len() as u64;
+            call.queries.push(cursor);
+            handle
+        }
+        StepPlan::AdvanceEntity => {
+            let entity = call.context.world().advance(&mut call.queries[left as usize]).unwrap();
+            call.optional(entity.map(rt::Value::Word))
+        }
+        StepPlan::Row => {
+            let Some([Some((_, mut places)), _]) = call.context.world().advance_rows(&mut call.queries[left as usize]).unwrap() else { return 8; };
+            call.place(places.pop().unwrap())
+        }
+        StepPlan::AdvanceQuery(outputs, width) => {
+            let Some(rows) = call.context.world().advance_rows(&mut call.queries[left as usize]).unwrap() else { return 8; };
+            for output in outputs {
+                let index = match output { QueryOutput::Entity(index) | QueryOutput::Required(index, _) | QueryOutput::Optional(index, _) => *index };
+                let (entity, places) = rows[index / width].as_ref().unwrap();
+                let word = match output {
+                    QueryOutput::Entity(_) => *entity,
+                    QueryOutput::Required(_, required) => call.place(places[*required].clone()),
+                    QueryOutput::Optional(_, key) => {
+                        let world = call.context.world();
+                        let value = world.component(*entity, key).ok().map(|place| world.read(&place).unwrap());
+                        call.optional(value)
+                    }
+                };
+                unsafe { out.add(index).write(word) };
+            }
+            return 0;
+        }
+        StepPlan::Equal(operand, negate) => (call.read_value(operand, left) == call.read_value(operand, right)) as u64 ^ u64::from(*negate),
+        StepPlan::Snapshot => call.context.frame(),
+        StepPlan::OpenArray => {
+            let place = left as usize;
+            if let Err(fault) = call.context.world().collection_len(&call.places[place]) { return world_fault(fault); }
+            let handle = call.arrays.len();
+            call.arrays.push((place, 0));
+            handle as u64
+        }
+        StepPlan::AdvanceArray => {
+            let (place, index) = call.arrays[left as usize];
+            let world = call.context.world();
+            let len = match world.collection_len(&call.places[place]) {
+                Ok(len) => len,
+                Err(fault) => return world_fault(fault),
+            };
+            if index >= len { return 8; }
+            let place = match world.project(&call.places[place], rt::Step::Index(index)) {
+                Ok(place) => place,
+                Err(fault) => return world_fault(fault),
+            };
+            call.arrays[left as usize].1 += 1;
+            call.place(place)
+        }
+        StepPlan::Host(kind, args, output) => {
+            use Builtin::*;
+            let decode = |index: usize, raw| {
+                let MixedArgument::Value(value) = args[index].decode(raw, call) else { unreachable!() };
+                value
+            };
+            let first = decode(0, left);
+            let text = |value: &Value| value.as_str().unwrap().to_owned();
+            let value = match kind {
+                EntryName | SaveSlot | IssueTicket => first,
+                Print => { call.context.effect(MixedEffect::Print(text(&first))); json!({}) }
+                WriteSave => {
+                    let slot = text(&decode(1, right));
+                    call.context.effect(MixedEffect::Save(text(&first), slot));
+                    json!({})
+                }
+                TextConcat => json!(text(&first) + &text(&decode(1, right))),
+                Format => {
+                    let number = match &args[0] { Operand::Word(layout) => Number::of(layout), _ => None };
+                    match number {
+                        Some(Number::Integer { .. }) => json!(first.to_string()),
+                        Some(number) => {
+                            let Ok(digits) = usize::try_from(right as i32) else { return 1; };
+                            if digits as u64 > unsafe { extra.read() } { return 3; }
+                            let raw = match number {
+                                Number::Fix => first.as_i64().unwrap() as f64 / (1u64 << 32) as f64,
+                                Number::F32 => f32::from_bits(first.as_u64().unwrap() as u32) as f64,
+                                Number::F64 => f64::from_bits(first.as_u64().unwrap()),
+                                _ => unreachable!(),
+                            };
+                            json!(format!("{raw:.digits$}"))
+                        }
+                        None if first.is_string() => first,
+                        None => json!(first.as_bool().unwrap().to_string()),
+                    }
+                }
+                PanelText | FillCell => {
+                    let second = decode(1, right);
+                    let value = if *kind == FillCell {
+                        let color = decode(2, unsafe { extra.read() });
+                        let fields = ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
+                        json!({"call":"tidegarden.render.fill_cell","args":[first,second,fields]})
+                    } else { json!({"call":"tidegarden.render.panel_text","args":[first,second]}) };
+                    call.context.effect(MixedEffect::Overlay(value));
+                    json!({})
+                }
+                ColorRgb | ColorMix => {
+                    let third = unsafe { extra.read() };
+                    let narrow = |bits| f32::from_bits(bits as u32) as f64;
+                    let fields = if *kind == ColorRgb {
+                        [narrow(left), narrow(right), narrow(third)]
+                    } else {
+                        let other = decode(1, right);
+                        let weight = narrow(third);
+                        ["0", "1", "2"].map(|field| {
+                            let lhs = f64::from_bits(first[field].as_u64().unwrap());
+                            let rhs = f64::from_bits(other[field].as_u64().unwrap());
+                            lhs + (rhs - lhs) * weight
+                        })
+                    }.map(f64::to_bits);
+                    json!({"0":fields[0],"1":fields[1],"2":fields[2]})
+                }
+                Abs => {
+                    let Operand::Word(layout) = &args[0] else { unreachable!() };
+                    let Ok(value) = Number::of(layout).unwrap().abs(&first) else { return 1; };
+                    value
+                }
+                _ => unreachable!("宿主操作尚未链接"),
+            };
+            let value = call.codec().to_value(output, &value);
+            match value { rt::Value::Word(word) => word, value => call.value(value) }
+        }
+        StepPlan::Queue { args, delayed, .. } => {
+            let args = args.iter().enumerate().map(|(index, operand)| {
+                operand.decode(unsafe { extra.add(index).read() }, call)
+            }).collect();
+            let entry = linked.callees.get().unwrap()[pc as usize].as_ref().unwrap();
+            return call.context.enqueue(entry, args, delayed.then_some(left as i32))
+                .expect("排队参数与执行形不符").err().map_or(0, bridge_fault);
+        }
+        StepPlan::Emit(layout, operand) => {
+            let MixedArgument::Value(value) = operand.decode(left, call) else { unreachable!() };
+            call.context.emit(layout, &value);
+            return 0;
+        }
+        StepPlan::Events(layout, output) => {
+            let events = call.context.events(layout);
+            call.value(call.codec().to_value(output, &events))
+        }
+        StepPlan::OpenInputs(layout) => {
+            let codec = call.codec();
+            let values = call.context.inputs(layout).map(|value| codec.to_value(layout, value)).collect::<Vec<_>>();
+            let handle = call.inputs.len();
+            call.inputs.push(values.into_iter());
+            handle as u64
+        }
+        StepPlan::AdvanceInput(operand) => {
+            let Some(value) = call.inputs[left as usize].next() else { return 8; };
+            match (operand, value) {
+                (None, _) => return 0,
+                (Some(Operand::Word(_)), rt::Value::Word(word)) => word,
+                (Some(Operand::Composite(_)), value) => call.value(value),
+                _ => unreachable!("输入值与执行形不符"),
+            }
+        }
+        StepPlan::ProbeIndex(map, layout) => {
+            let path = match map {
+                Some(key) => Some(rt::Step::Key(key.decode(right))),
+                None => index(layout, right).map(rt::Step::Index),
+            };
+            let world = call.context.world();
+            let projected = path.and_then(|path| world.project(&call.places[left as usize], path).ok());
+            let data = match projected.as_ref().map(|place| world.read(place)).transpose() {
+                Ok(data) => data,
+                Err(fault) => return world_fault(fault),
+            };
+            call.optional(data)
+        }
+        StepPlan::Array(kind, operand) => {
+            let operand = operand.as_ref().map(|operand| call.read_value(operand, right));
+            let place = &call.places[left as usize];
+            let mut world = call.context.world();
+            let value = match kind {
+                Builtin::ArrayLength => world.collection_len(place).map(|value| (Some(value as u64), None)),
+                Builtin::ArrayContains => world.array_contains(place, operand.as_ref().unwrap()).map(|value| (Some(u64::from(value)), None)),
+                Builtin::ArrayFirst => world.array_first(place).map(|value| (None, value)),
+                Builtin::ArrayPop => world.array_pop(place).map(|value| (None, value)),
+                Builtin::ArrayPush => world.array_push(place, operand.unwrap()).map(|()| (None, None)),
+                Builtin::ArrayClear => world.edit(place, &rt::Edit::Clear).map(|_| (None, None)),
+                _ => unreachable!(),
+            };
+            match value {
+                Ok((Some(word), _)) => word,
+                Ok((None, value)) if matches!(kind, Builtin::ArrayFirst | Builtin::ArrayPop) => call.optional(value),
+                Ok((None, _)) => call.value(rt::Value::Record(Default::default())),
+                Err(fault) => return world_fault(fault),
+            }
+        }
+        StepPlan::PackSum(tag, operand) => call.value(rt::Value::Case(*tag, Box::new(call.read_value(operand, left)))),
+        StepPlan::IsCase(tag) => u64::from(matches!(&call.values[left as usize], rt::Value::Case(actual, _) if actual == tag)),
+        StepPlan::Spawn => match call.context.world().spawn() {
+            Ok(entity) => entity,
+            Err(fault) => return bridge_fault(fault),
         },
+        StepPlan::Destroy => { call.context.world().destroy(left); return 0; }
+        StepPlan::Attach(key, operand, entity) => {
+            let MixedArgument::Value(value) = operand.decode(right, call) else { unreachable!() };
+            return call.context.world().attach(entity.unwrap_or(left), key, &value).err().map_or(0, bridge_fault);
+        }
+        StepPlan::Detach(key, entity) => return call.context.world().detach(entity.unwrap_or(left), key).err().map_or(0, bridge_fault),
+        StepPlan::OpenFrozen(_) => {
+            let handle = call.frozen.len();
+            call.frozen.push((pc as usize, 0));
+            handle as u64
+        }
+        StepPlan::AdvanceFrozen(operand) => {
+            let (origin, index) = &mut call.frozen[left as usize];
+            let StepPlan::OpenFrozen(values) = &linked.steps[*origin] else { unreachable!() };
+            let Some(value) = values.get(*index) else { return 8; };
+            *index += 1;
+            match (operand, value) {
+                (None, _) => return 0,
+                (Some(Operand::Word(_)), rt::Value::Word(word)) => *word,
+                (Some(Operand::Composite(_)), value) => call.value(value.clone()),
+                _ => unreachable!("冻结表值与执行形不符"),
+            }
+        }
+        StepPlan::EntityComponent(name, probe) => match call.context.world().component(left, name) {
+            Ok(place) => call.place(place),
+            Err(_) => return if *probe { 8 } else { 5 },
+        },
+        StepPlan::ProbeComponent(name) => {
+            let world = call.context.world();
+            let value = world.component(left, name).ok().map(|place| world.read(&place).unwrap());
+            call.optional(value)
+        }
         StepPlan::Field { id, result } => {
             if right == 1 {
                 let rt::Value::Record(fields) = &call.values[left as usize] else {
@@ -882,6 +1415,12 @@ unsafe extern "C" fn bridge(
             }) {
                 Ok(value) => value,
                 Err(_) => return 5,
+            }
+        }
+        StepPlan::TakeLocal(Operand::Composite(layout)) => {
+            match call.context.take_local(&call.places[left as usize], layout) {
+                Ok(value) => call.value(call.codec().to_value(layout, &value)),
+                Err(fault) => return bridge_fault(fault),
             }
         }
         StepPlan::Read(Operand::Composite(_)) => {

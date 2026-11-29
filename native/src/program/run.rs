@@ -1,6 +1,7 @@
 use super::*;
 mod interpreted;
 mod mixed;
+mod scheduler;
 mod value_vm;
 use faux_exec::{
     abi::{Names, QueryAccess},
@@ -18,6 +19,7 @@ use std::{
 };
 pub use value_vm::ValueVmCode;
 pub use mixed::MixedTable;
+pub use scheduler::MixedScheduler;
 
 #[repr(C)]
 struct Bytes {
@@ -2058,6 +2060,7 @@ impl<'a, E: Entries> Session<'a, E> {
         let mut locals = BTreeSet::new();
         let interpreted: BTreeMap<_, _> = interpreted_tasks(program)
             .into_iter()
+            .filter(|name| !image.symbols.contains_key(name))
             .map(|name| {
                 let index = program.regions.keys().position(|key| key == &name).unwrap();
                 (name, index)

@@ -1,6 +1,84 @@
 use faux_vm::compile_text;
 use serde_json::{Value, json};
 
+#[cfg(feature = "portable")]
+#[test]
+fn whole_fixed_trig_matches_exec_and_meter_exits() {
+    use faux_exec::reference::FrameMeter;
+    let template = r#"
+{"session":"trig","entry":"main","layouts":{"i32":"I32","bool":"Bool","fix":{"Number":"Fix"}},"resources":{"turns":["fix",TURNS]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"fix"},"slots":{"pos":{"Inout":"fix"},"angle":{"Value":"fix"},"out":{"Value":"fix"}},"owner":null,"lower":null}
+main:0 - Resource ["pos","turns"]
+load:0 ! Read ["angle","pos"]
+call:0 ! Call ["out","leaf",{"angle":"angle"}]
+store:0 ! Write ["pos","out"]
+main:1 - Return "out"
+region leaf {"signature":{"params":[["angle",{"Value":"fix"}]],"result":"fix"},"slots":{"out":{"Value":"fix"}},"owner":"test","lower":null}
+trig:0 ! Builtin ["out","TRIG",["angle"],true]
+done:0 - Return "out"
+"#;
+    for turns in [0, 1 << 30, -(1 << 31), i64::MAX, i64::MIN] {
+        for builtin in ["SinTurns", "CosTurns"] {
+            let source = template.replace("TURNS", &turns.to_string()).replace("TRIG", builtin)
+                .parse::<faux_exec::ir::Program>().unwrap();
+            let code = faux_vm::compile(&source).unwrap();
+            let mut entered = false;
+            for budget in 0..=8 {
+                for fuel in 0..=3 {
+                    let mut fast = code.simulation();
+                    let mut safe = faux_exec::reference::Session::new(&source).unwrap();
+                    let meter = || FrameMeter { budget, fuel };
+                    let actual = fast.root::<true>("main", meter()).unwrap()
+                        .map_err(|fault| (fault.kind, fault.frame, fault.segment, fault.site));
+                    let expected = safe.root("main", 0, false, meter()).unwrap()
+                        .map_err(|fault| (fault.kind, fault.frame, fault.segment, fault.site));
+                    assert_eq!(actual, expected,
+                        "{builtin}({turns})，预算 {budget}，燃料 {fuel}");
+                    let place = faux_exec::model::Place {
+                        root: faux_exec::model::Root::Resource("turns".into()), path: vec![],
+                    };
+                    assert_eq!(fast.resources()["turns"], safe.world.read(&place).unwrap());
+                    entered |= actual.is_ok() && fast.whole_entries() > 0;
+                }
+            }
+            assert!(entered);
+        }
+    }
+}
+
+#[cfg(feature = "portable")]
+#[test]
+fn whole_word_record_argument_returns_to_rust_frame() {
+    let text = r#"
+{"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool","pair":{"Record":{"a":"i32","b":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"arg":{"Value":"pair"},"out":{"Value":"i32"}},"owner":null,"lower":null}
+main.0:0 - Int ["left",-21]
+main.1:0 - Int ["right",4]
+main.2:0 - PackRecord ["arg",{"a":"left","b":"right"}]
+main.3:0 ! Call ["out","leaf",{"value":"arg"}]
+main.4:0 ! Builtin ["out","Min",["out","right"],true]
+main.5:0 - Return "out"
+region leaf {"signature":{"params":[["value",{"Value":"pair"}]],"result":"i32"},"slots":{"record":{"Inout":"pair"},"field":{"Inout":"i32"},"out":{"Value":"i32"},"rhs":{"Value":"i32"}},"owner":null,"lower":null}
+leaf.0:0 - Local ["record","value"]
+leaf.1:0 ! Field ["field","record","a"]
+leaf.2:0 ! Read ["out","field"]
+leaf.3:0 ! Field ["field","record","b"]
+leaf.4:0 ! Read ["rhs","field"]
+leaf.5:0 ! Add ["out","out","rhs"]
+leaf.6:0 - Jump "leaf.7:0"
+leaf.7:0 - Return "out"
+"#;
+    let code = compile_text(text).unwrap();
+    let mut fast = code.simulation();
+    let mut safe = code.simulation();
+    for budget in 0..=20 {
+        let meter = || faux_exec::reference::FrameMeter { budget, fuel: 20 };
+        assert_eq!(fast.root::<true>("main", meter()), safe.root::<false>("main", meter()));
+    }
+    assert!(fast.whole_entries() > 0);
+    assert_eq!(code.batch::<true>(1).unwrap().1, -17);
+}
+
 #[test]
 fn rejects_before_session_binding() {
     let code = compile_text(include_str!("../loads/fields.exec")).unwrap();
@@ -181,7 +259,7 @@ fn fused_query_charge_sites() {
     let (_, total, metrics, _, payload) = code.batch_meter_detail::<true>(1, || 0).unwrap();
     assert_eq!(total, code.batch::<false>(1).unwrap().1);
     assert_eq!(metrics[3], payload.slots + payload.install + payload.world);
-    assert_eq!(payload.install, 2048);
+    assert_eq!(payload.install, 1024);
     assert_eq!(payload.flat_undo, 0);
     assert!(payload.query_bound_roots >= 64);
     for budget in [0, 1, 2, 63, 127, 128, 129, 193, 647, 648] {

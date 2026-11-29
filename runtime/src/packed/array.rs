@@ -88,7 +88,7 @@ impl Records {
         grid.heaps.retain(|slot, _| !range.contains(slot));
         grid.epochs.retain(|slot, _| !range.contains(slot));
         grid.heaps.extend(item.heaps.into_iter().map(|(slot, heap)| (at + slot, heap)));
-        grid.epochs.extend(item.epochs.into_iter().map(|(slot, epoch)| (at + slot, epoch)));
+        grid.epochs.extend(item.epochs.range(..).map(|(slot, epoch)| (at + slot, epoch)));
     }
     fn shift(&mut self, from: usize, to: usize, clock: &mut Serial) {
         let width = self.pages[from / ROWS].row(from % ROWS).len();

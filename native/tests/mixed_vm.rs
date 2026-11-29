@@ -15,6 +15,63 @@ use serde_json::json;
 use std::{cell::OnceCell, fs, process::Command, rc::Rc};
 
 #[test]
+fn native_task_replays_its_saved_value_and_place() {
+    let program: Program = r#"
+{"session":"park","entry":"setup","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region setup {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+setup.value:0 - Int ["n",37]
+setup.start:0 ! Start ["worker",{"n":"n"}]
+setup.return:0 - Return "n"
+region worker {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"at":{"Inout":"i32"}},"owner":null,"lower":null}
+worker.place:0 - Resource ["at","total"]
+worker.yield:0 - Yield
+worker.write:0 ! Write ["at","n"]
+worker.return:0 - Return "n"
+"#.trim().parse().unwrap();
+    let roots = ["setup".into()];
+    let sealed = faux_native::program::lower_shared(&program, &roots, true).unwrap();
+    let image = lower_table(&program, &roots, &sealed).unwrap();
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("generated/test-parked-task");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("program.ll");
+    let binary = directory.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
+    fs::write(&source, &image.ll).unwrap();
+    let symbol = format!("region{}", image.symbols["worker"]);
+    let mut clang = Command::new("clang");
+    clang.args(["-O3", "-shared", "-Wno-override-module"]);
+    if cfg!(windows) {
+        for name in [&*symbol, "n6_region_load", "n6_region_store", "n6_region_read4"] {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:{name}"));
+        }
+    }
+    assert!(clang.arg(&source).arg("-o").arg(&binary).status().unwrap().success());
+    let plan = SessionPlan { session: "park".into(), entries: vec![(EntryKey {
+        region: "worker".into(), instance: vec![], domain: Domain::Sim,
+        meter: Meter::Base, kind: EntryKind::QueuedAction,
+    }, Binding::Bridge(symbol))] };
+    let table = MixedTable { program: &program, image: &image,
+        library: Rc::new(unsafe { Library::open(&binary) }.unwrap()),
+        sites: sealed.sites.into_iter().chain(image.sites.iter().cloned()).collect(),
+    };
+    let code = faux_vm::compile(&program).unwrap();
+    let mut session = unsafe { table.session(&code, &plan) }.unwrap();
+    let setup = session.link("setup").unwrap();
+    let mut meter = FrameMeter { budget: 8, fuel: 8 };
+    let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+    frame.enter_root(&setup).unwrap().unwrap();
+    let task = frame.take_launches().pop().unwrap();
+    frame.publish_segment();
+    let MixedOutcome::Suspended(saved) = frame.start_task(&task).unwrap().unwrap() else { panic!("任务没有挂起") };
+    frame.commit().unwrap();
+    for commit in [false, true] {
+        let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+        assert!(matches!(frame.resume(&saved).unwrap().unwrap(), MixedOutcome::Returned(value) if value == 37));
+        if commit { frame.commit().unwrap(); } else { frame.rollback(); }
+        assert_eq!(session.snapshot().resources["total"], if commit {37} else {0});
+    }
+}
+
+#[test]
 fn direct_image_requires_the_same_number_tables() {
     unsafe extern "C" fn unused_dispatch(
         _index: usize,
@@ -62,8 +119,14 @@ left.read:0 ! Read ["first","left_cell"]
 right.field:0 ! Field ["right_cell","right","cell"]
 right.read:0 ! Read ["second","right_cell"]
 pair:0 - Return "second"
+region find {"signature":{"params":[],"result":"cell"},"slots":{"cursor":{"QueryCursor":[[["reef","Read"]],true]},"left":{"ReadOnly":"reef"},"right":{"ReadOnly":"reef"},"cell":{"Value":"cell"}},"owner":null,"lower":null}
+find.open:0 - OpenQuery ["cursor",[["reef","Read"]],true]
+find.advance:0 - AdvanceQuery ["cursor",[null,"left",null,"right"],"find.empty:0"]
+find.call:0 ! Call ["cell","pair",{"left":"left","right":"right"}]
+find.return:0 - Return "cell"
+find.empty:0 ! Todo
 "#.trim().parse().unwrap();
-    let roots = ["pair".into()];
+    let roots = ["pair".into(), "find".into()];
     let sealed = lower(&program, &roots).unwrap();
     let image = lower_table(&program, &roots, &sealed).unwrap();
     assert!(image.ll.contains("i64 -7,"));
@@ -73,11 +136,13 @@ pair:0 - Return "second"
     let binary = dir.join(format!("pair.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
     let symbol = format!("region{}", image.symbols["pair"]);
+    let find_symbol = format!("region{}", image.symbols["find"]);
     let mut clang = Command::new("clang");
     clang.args(["-O3", "-shared", "-Wno-override-module"]);
     if cfg!(windows) {
         for name in [
             &symbol,
+            &find_symbol,
             "n6_region_load",
             "n6_region_store",
             "n6_region_read4",
@@ -105,6 +170,15 @@ pair:0 - Return "second"
                 kind: EntryKind::Call,
             },
             Binding::Bridge(symbol),
+        ), (
+            EntryKey {
+                region: "find".into(),
+                instance: vec![],
+                domain: Domain::Sim,
+                meter: Meter::Base,
+                kind: EntryKind::Root,
+            },
+            Binding::Bridge(find_symbol),
         )],
     };
     let table = MixedTable {
@@ -120,6 +194,7 @@ pair:0 - Return "second"
     let code = faux_vm::compile(&program).unwrap();
     let mut session = unsafe { table.session(&code, &plan) }.unwrap();
     let entry = session.link("pair").unwrap();
+    let find = session.link("find").unwrap();
     let mut meter = FrameMeter { budget: 8, fuel: 8 };
     let mut frame = session.begin(0, vec![], &mut meter).unwrap();
     let mut world = frame.world();
@@ -140,6 +215,10 @@ pair:0 - Return "second"
     assert!(
         matches!(frame.call(&entry, args(), sites()).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!({"x":11,"y":13}))
     );
+    assert!(
+        matches!(frame.enter_root(&find).unwrap().unwrap(), MixedOutcome::Returned(value) if value == json!({"x":11,"y":13}))
+    );
+    assert_eq!(frame.meter().budget, 6);
     frame.commit().unwrap();
 
     for (invalidate, expected) in [
