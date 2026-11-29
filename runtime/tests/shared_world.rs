@@ -223,7 +223,7 @@ fn scalar_map_reuses_slots_without_reusing_witnesses() {
     let map = world.resource(5, &initial);
     let old = world.project(&map, Step::Key(old_key.clone())).unwrap();
     let other = world.project(&map, Step::Key(other_key)).unwrap();
-    let snapshot = world.read_packed(&map).unwrap();
+    let snapshot = world.snapshot(&map).unwrap();
 
     world.begin();
     assert_eq!(world.edit(&map, &Edit::Remove(old_key.clone())), Ok(Some(Value::Word(1))));
