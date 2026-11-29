@@ -1,7 +1,87 @@
 //! 解析 Faux 表现域（`wgpu.gfx.*`）发出的原生请求，并负责向模拟域构造 `wgpu.input.InputEvent`。
 
 use faux::code::{Float, Value};
+use faux::run::{Json, Session};
 use faux::vm::{Native, Request};
+use std::collections::BTreeMap;
+
+/// 外壳侧收集的强类型输入事件，与 `wgpu.input.InputEvent` 的 9 个变体一一对应。
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostInput {
+    Key(String, bool),
+    PointerDelta(f64, f64),
+    PointerPos(f64, f64),
+    MouseButton(i32, bool),
+    Wheel(i32),
+    Text(String),
+    Touch(i32, i32, f64, f64),
+    Tick(f64),
+    Resize(i32, i32),
+}
+
+/// 过滤键盘或 IME 输入中的控制字符；若结果为空则返回 `None`。
+pub fn filter_text_input(raw: &str) -> Option<String> {
+    let filtered: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    if filtered.is_empty() { None } else { Some(filtered) }
+}
+
+fn encode_fix(v: f64) -> Result<Json, String> {
+    if !v.is_finite() {
+        return Err(format!("fix 输入包含非有限浮点数：{v}"));
+    }
+    let mut text = format!("{v:.6}");
+    if text.contains('.') {
+        let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+        text.truncate(trimmed.len());
+    }
+    if text == "-0" || text.is_empty() {
+        text.clear();
+        text.push('0');
+    }
+    Ok(Json::Number(text))
+}
+
+fn enum_variant(name: &str, args: Vec<Json>) -> Json {
+    let mut map = BTreeMap::new();
+    map.insert(name.to_string(), Json::List(args));
+    Json::Object(map)
+}
+
+/// 通过 `faux::run::Json` 结构化构造 `wgpu.input.InputEvent`，避免手拼 JSON 字符串带来的转义问题。
+pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, String> {
+    let json = match input {
+        HostInput::Key(code, down) => {
+            enum_variant("Key", vec![Json::Text(code.clone()), Json::Bool(*down)])
+        }
+        HostInput::PointerDelta(dx, dy) => {
+            enum_variant("PointerDelta", vec![encode_fix(*dx)?, encode_fix(*dy)?])
+        }
+        HostInput::PointerPos(x, y) => {
+            enum_variant("PointerPos", vec![encode_fix(*x)?, encode_fix(*y)?])
+        }
+        HostInput::MouseButton(button, down) => {
+            enum_variant("MouseButton", vec![Json::Number(button.to_string()), Json::Bool(*down)])
+        }
+        HostInput::Wheel(delta) => {
+            enum_variant("Wheel", vec![Json::Number(delta.to_string())])
+        }
+        HostInput::Text(text) => enum_variant("Text", vec![Json::Text(text.clone())]),
+        HostInput::Touch(id, phase, x, y) => enum_variant(
+            "Touch",
+            vec![
+                Json::Number(id.to_string()),
+                Json::Number(phase.to_string()),
+                encode_fix(*x)?,
+                encode_fix(*y)?,
+            ],
+        ),
+        HostInput::Tick(dt) => enum_variant("Tick", vec![encode_fix(*dt)?]),
+        HostInput::Resize(w, h) => {
+            enum_variant("Resize", vec![Json::Number(w.to_string()), Json::Number(h.to_string())])
+        }
+    };
+    session.input_json("InputEvent", &json)
+}
 
 /// `wgpu.gfx` 里有返回值的外部函数，创建会话时登记。颜色是 (r, g, b, a) 四元组。
 /// 其余没有返回值的函数由解释器记成请求，在 `collect_frame` 里解读。
@@ -51,11 +131,19 @@ impl Default for LightCmd {
 pub struct BoxCmd {
     pub pos: [f32; 3],
     pub size: [f32; 3],
+    pub rot: [f32; 3],
     pub color: [f32; 4],
     pub tex_top: i32,
     pub tex_side: i32,
     pub tex_bottom: i32,
     pub face_mask: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WireframeBoxCmd {
+    pub pos: [f32; 3],
+    pub size: [f32; 3],
+    pub color: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +155,15 @@ pub struct Rect2DCmd {
     pub color: [f32; 4],
     pub tex: i32,
     pub uv: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct Text2DCmd {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub color: [f32; 4],
+    pub scale: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +185,9 @@ pub struct FrameCommands {
     pub light: LightCmd,
     pub textures: Vec<TextureLoadCmd>,
     pub boxes: Vec<BoxCmd>,
+    pub wireframes: Vec<WireframeBoxCmd>,
     pub rects_2d: Vec<Rect2DCmd>,
+    pub texts_2d: Vec<Text2DCmd>,
     pub post_shader: Option<PostShaderCmd>,
     pub cursor_locked: Option<bool>,
 }
@@ -101,7 +200,9 @@ impl Default for FrameCommands {
             light: LightCmd::default(),
             textures: Vec::new(),
             boxes: Vec::new(),
+            wireframes: Vec::new(),
             rects_2d: Vec::new(),
+            texts_2d: Vec::new(),
             post_shader: None,
             cursor_locked: None,
         }
@@ -178,6 +279,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 cmd.boxes.push(BoxCmd {
                     pos: [as_f32(x), as_f32(y), as_f32(z)],
                     size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    rot: [0.0, 0.0, 0.0],
                     color: as_color(color),
                     tex_top: as_i32(tt),
                     tex_side: as_i32(ts),
@@ -189,11 +291,43 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 cmd.boxes.push(BoxCmd {
                     pos: [as_f32(x), as_f32(y), as_f32(z)],
                     size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    rot: [0.0, 0.0, 0.0],
                     color: as_color(color),
                     tex_top: as_i32(tt),
                     tex_side: as_i32(ts),
                     tex_bottom: as_i32(tb),
                     face_mask: (as_i32(mask) & 0x3F) as u8,
+                });
+            }
+            ("wgpu.gfx.draw_box_rotated", [x, y, z, sx, sy, sz, rx, ry, rz, color, tt, ts, tb]) => {
+                cmd.boxes.push(BoxCmd {
+                    pos: [as_f32(x), as_f32(y), as_f32(z)],
+                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
+                    color: as_color(color),
+                    tex_top: as_i32(tt),
+                    tex_side: as_i32(ts),
+                    tex_bottom: as_i32(tb),
+                    face_mask: 0x3F,
+                });
+            }
+            ("wgpu.gfx.draw_box_rotated", [x, y, z, sx, sy, sz, rx, ry, rz, color, tt, ts, tb, mask]) => {
+                cmd.boxes.push(BoxCmd {
+                    pos: [as_f32(x), as_f32(y), as_f32(z)],
+                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
+                    color: as_color(color),
+                    tex_top: as_i32(tt),
+                    tex_side: as_i32(ts),
+                    tex_bottom: as_i32(tb),
+                    face_mask: (as_i32(mask) & 0x3F) as u8,
+                });
+            }
+            ("wgpu.gfx.draw_box_wireframe", [x, y, z, sx, sy, sz, color]) => {
+                cmd.wireframes.push(WireframeBoxCmd {
+                    pos: [as_f32(x), as_f32(y), as_f32(z)],
+                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                    color: as_color(color),
                 });
             }
             ("wgpu.gfx.set_cursor_locked", [Value::Bool(locked)]) => {
@@ -219,6 +353,24 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     color: as_color(color),
                     tex: as_i32(tex),
                     uv: [as_f32(u0), as_f32(v0), as_f32(u1), as_f32(v1)],
+                });
+            }
+            ("wgpu.gfx.draw_text_2d", [x, y, text, color]) => {
+                cmd.texts_2d.push(Text2DCmd {
+                    x: as_f32(x),
+                    y: as_f32(y),
+                    text: as_text(text),
+                    color: as_color(color),
+                    scale: 2.0,
+                });
+            }
+            ("wgpu.gfx.draw_text_2d", [x, y, text, color, scale]) => {
+                cmd.texts_2d.push(Text2DCmd {
+                    x: as_f32(x),
+                    y: as_f32(y),
+                    text: as_text(text),
+                    color: as_color(color),
+                    scale: as_f32(scale),
                 });
             }
             ("wgpu.gfx.set_post_shader", [name, wgsl]) => {
@@ -477,5 +629,228 @@ system post_fx in hud {
         assert_eq!(frame.rects_2d[1].uv, [0.125, 0.25, 0.625, 0.75]);
         assert_eq!(frame.post_shader.as_ref().map(|p| p.name.as_str()), Some("warm"));
         assert_eq!(collect_frame(&[]).cursor_locked, None);
+    }
+
+    #[test]
+    fn filter_text_input_strips_control_chars() {
+        assert_eq!(filter_text_input(""), None);
+        assert_eq!(filter_text_input("\r\n\t\x08\x1b\x7f\0"), None);
+        assert_eq!(filter_text_input(" "), Some(" ".into()));
+        assert_eq!(
+            filter_text_input("\x1b你好\n\"\\世界\r\t!"),
+            Some("你好\"\\世界!".into())
+        );
+    }
+
+    #[test]
+    fn encode_input_decodes_pointer_pos_text_and_touch_in_session() {
+        let file = |path: &str, text: &str, is_mod| SourceFile {
+            path: path.into(),
+            text: text.into(),
+            is_mod,
+        };
+        let host_sim = r#"
+module demo.input_test : sim
+use wgpu.input.*
+
+resource state {
+    px: fix,
+    py: fix,
+    text: Text,
+    touch_id: i32,
+    touch_phase: i32,
+    tx: fix,
+    ty: fix,
+    wheel: i32,
+    keys: i32,
+    buttons: i32,
+    dx: fix,
+    dy: fix,
+    dt: fix,
+    vw: i32,
+    vh: i32,
+}
+
+phase input
+
+system handle in input {
+    for ev in inputs(InputEvent) {
+        match ev {
+            InputEvent.Key(k, down) => {
+                if k == "KeyA" and down { world.state.keys += 1 }
+            }
+            InputEvent.PointerDelta(dx, dy) => {
+                world.state.dx = dx
+                world.state.dy = dy
+            }
+            InputEvent.PointerPos(x, y) => {
+                world.state.px = x
+                world.state.py = y
+            }
+            InputEvent.MouseButton(btn, down) => {
+                if btn == 0 and down { world.state.buttons += 1 }
+            }
+            InputEvent.Wheel(step) => {
+                world.state.wheel += step
+            }
+            InputEvent.Text(s) => {
+                world.state.text = s
+            }
+            InputEvent.Touch(id, phase, x, y) => {
+                world.state.touch_id = id
+                world.state.touch_phase = phase
+                world.state.tx = x
+                world.state.ty = y
+            }
+            InputEvent.Tick(dt) => {
+                world.state.dt = dt
+            }
+            InputEvent.Resize(w, h) => {
+                world.state.vw = w
+                world.state.vh = h
+            }
+        }
+    }
+}
+"#;
+        let sources = vec![
+            file("std/core.fx", include_str!("../../../std/core.fx"), false),
+            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
+            file("api/input.fx", include_str!("../api/input.fx"), false),
+            file("game/input_test.fx", host_sim, false),
+        ];
+        let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+        let mut session = Session::new(built.code, NATIVES).expect("session init");
+
+        // 非有限浮点数必须被拒绝，不能进入模拟域。
+        assert!(encode_input(&session, &HostInput::PointerPos(f64::NAN, 1.0)).is_err());
+        assert!(encode_input(&session, &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
+        assert!(encode_input(&session, &HostInput::Tick(f64::NEG_INFINITY)).is_err());
+
+        let tricky_text = "你好\"\\世界";
+        let host_inputs = [
+            HostInput::Key("KeyA".into(), true),
+            HostInput::PointerDelta(-0.25, 0.5),
+            HostInput::PointerPos(123.5, 456.25),
+            HostInput::MouseButton(0, true),
+            HostInput::Wheel(-1),
+            HostInput::Text(tricky_text.into()),
+            HostInput::Touch(7, 2, 320.75, 180.125),
+            HostInput::Tick(0.05),
+            HostInput::Resize(1280, 720),
+        ];
+        let decoded: Vec<Value> = host_inputs
+            .iter()
+            .map(|ev| encode_input(&session, ev).expect("encode HostInput"))
+            .collect();
+
+        assert!(session.step(decoded), "fault: {:?}", session.fault());
+
+        let state = session.resource("state").expect("state resource");
+        let Value::Record(_, fields) = state else {
+            panic!("expected state record, got {state:?}");
+        };
+        assert_eq!(fields.len(), 15);
+        assert!((as_f32(&fields[0]) - 123.5).abs() < 1e-4, "px={:?}", fields[0]);
+        assert!((as_f32(&fields[1]) - 456.25).abs() < 1e-4, "py={:?}", fields[1]);
+        assert_eq!(as_text(&fields[2]), tricky_text);
+        assert_eq!(as_i32(&fields[3]), 7);
+        assert_eq!(as_i32(&fields[4]), 2);
+        assert!((as_f32(&fields[5]) - 320.75).abs() < 1e-4, "tx={:?}", fields[5]);
+        assert!((as_f32(&fields[6]) - 180.125).abs() < 1e-4, "ty={:?}", fields[6]);
+        assert_eq!(as_i32(&fields[7]), -1);
+        assert_eq!(as_i32(&fields[8]), 1);
+        assert_eq!(as_i32(&fields[9]), 1);
+        assert!((as_f32(&fields[10]) - (-0.25)).abs() < 1e-4, "dx={:?}", fields[10]);
+        assert!((as_f32(&fields[11]) - 0.5).abs() < 1e-4, "dy={:?}", fields[11]);
+        assert!((as_f32(&fields[12]) - 0.05).abs() < 1e-4, "dt={:?}", fields[12]);
+        assert_eq!(as_i32(&fields[13]), 1280);
+        assert_eq!(as_i32(&fields[14]), 720);
+    }
+
+    #[test]
+    fn collects_rotated_box_wireframe_and_text_from_session() {
+        let file = |path: &str, text: &str, is_mod| SourceFile {
+            path: path.into(),
+            text: text.into(),
+            is_mod,
+        };
+        let host_sim = r#"
+module demo.prim_sim : sim
+use wgpu.input.*
+phase input
+system noop in input {
+    for _ev in inputs(InputEvent) {}
+}
+"#;
+        let host_view = r#"
+module demo.prim_view : view
+use wgpu.gfx.*
+
+system draw_scene in render {
+    draw_box(1.0, 2.0, 3.0, 1.0, 1.0, 1.0, Color.rgb(0.5, 0.5, 0.5))
+    draw_box_rotated(
+        4.0, 5.0, 6.0,
+        2.0, 1.0, 0.5,
+        0.1, 1.57, -0.25,
+        Color.rgba(0.9, 0.4, 0.2, 0.8),
+        1, 2, 3,
+        face_mask: 21,
+    )
+    draw_box_wireframe(0.5, 1.5, -2.0, 1.02, 1.02, 1.02, Color.rgba(1.0, 1.0, 0.0, 0.9))
+}
+
+system draw_hud in hud {
+    draw_text_2d(16.0, 24.0, "HP: 100\nFPS: 60", Color.rgb(1.0, 1.0, 1.0))
+    draw_text_2d(10.0, 80.0, "DEBUG", Color.rgba(0.2, 0.9, 0.4, 0.75), 3.0)
+}
+"#;
+        let sources = vec![
+            file("std/core.fx", include_str!("../../../std/core.fx"), false),
+            file("std/shell.fx", include_str!("../../../std/shell.fx"), false),
+            file("api/input.fx", include_str!("../api/input.fx"), false),
+            file("api/gfx.fx", include_str!("../api/gfx.fx"), false),
+            file("game/prim_sim.fx", host_sim, false),
+            file("game/prim_view.fx", host_view, false),
+        ];
+        let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+        let mut session = Session::new(built.code, NATIVES).expect("session init");
+        assert!(session.step(vec![]), "fault: {:?}", session.fault());
+        assert!(session.view_errors.is_empty(), "view errors: {:?}", session.view_errors);
+
+        let frame = collect_frame(&session.overlay);
+        assert_eq!(frame.boxes.len(), 2);
+        assert_eq!(frame.boxes[0].pos, [1.0, 2.0, 3.0]);
+        assert_eq!(frame.boxes[0].rot, [0.0, 0.0, 0.0]);
+        assert_eq!(frame.boxes[0].face_mask, 0x3F);
+
+        let rb = &frame.boxes[1];
+        assert_eq!(rb.pos, [4.0, 5.0, 6.0]);
+        assert_eq!(rb.size, [2.0, 1.0, 0.5]);
+        assert!((rb.rot[0] - 0.1).abs() < 1e-5);
+        assert!((rb.rot[1] - 1.57).abs() < 1e-5);
+        assert!((rb.rot[2] - (-0.25)).abs() < 1e-5);
+        assert_eq!(rb.color, [0.9, 0.4, 0.2, 0.8]);
+        assert_eq!((rb.tex_top, rb.tex_side, rb.tex_bottom), (1, 2, 3));
+        assert_eq!(rb.face_mask, 21);
+
+        assert_eq!(frame.wireframes.len(), 1);
+        let wf = &frame.wireframes[0];
+        assert_eq!(wf.pos, [0.5, 1.5, -2.0]);
+        assert_eq!(wf.size, [1.02, 1.02, 1.02]);
+        assert_eq!(wf.color, [1.0, 1.0, 0.0, 0.9]);
+
+        assert_eq!(frame.texts_2d.len(), 2);
+        assert_eq!(frame.texts_2d[0].x, 16.0);
+        assert_eq!(frame.texts_2d[0].y, 24.0);
+        assert_eq!(frame.texts_2d[0].text, "HP: 100\nFPS: 60");
+        assert_eq!(frame.texts_2d[0].color, [1.0, 1.0, 1.0, 1.0]);
+        assert!((frame.texts_2d[0].scale - 2.0).abs() < 1e-5);
+
+        assert_eq!(frame.texts_2d[1].x, 10.0);
+        assert_eq!(frame.texts_2d[1].y, 80.0);
+        assert_eq!(frame.texts_2d[1].text, "DEBUG");
+        assert_eq!(frame.texts_2d[1].color, [0.2, 0.9, 0.4, 0.75]);
+        assert!((frame.texts_2d[1].scale - 3.0).abs() < 1e-5);
     }
 }

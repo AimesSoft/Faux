@@ -1,0 +1,901 @@
+//! 与窗口系统解耦的模拟域会话宿主（`SessionHost`）：
+//! 负责装载/重开会话、推进与故障捕获、原样重试、停用故障模组并重开、增量输出/日志提取，
+//! 以及生成终端诊断文本与原生 8×8 ASCII 故障覆盖层。
+
+use crate::protocol::{self, FrameCommands, Rect2DCmd, Text2DCmd};
+use faux::code::Value;
+use faux::run::{Record, Session};
+use faux::{SourceFile, build};
+use std::path::Path;
+
+/// 传入 `SessionHost` 的单个源码条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEntry {
+    pub path: String,
+    pub text: String,
+    pub is_mod: bool,
+}
+
+/// 模拟域故障横幅状态，供终端诊断与窗口故障覆盖层共享。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaultBanner {
+    pub frame: u64,
+    pub kind: &'static str,
+    pub message: String,
+    pub module: String,
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub function: String,
+    pub is_mod: bool,
+    pub disableable_mod_path: Option<String>,
+    pub retry_count: u32,
+    pub last_notice: Option<String>,
+}
+
+/// 单帧步进结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepOutcome {
+    Advanced {
+        new_output: Vec<String>,
+        new_log: Vec<String>,
+        view_errors: Vec<String>,
+    },
+    Faulted(FaultBanner),
+    AlreadyFaulted,
+}
+
+/// 原样重试结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RetryOutcome {
+    NotFaulted,
+    Recovered {
+        new_output: Vec<String>,
+        new_log: Vec<String>,
+        view_errors: Vec<String>,
+    },
+    StillFaulted(FaultBanner),
+}
+
+/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主。
+pub struct SessionHost {
+    sources: Vec<SourceEntry>,
+    setup_call: Option<String>,
+    disabled_mods: Vec<String>,
+    session: Session,
+    printed_output: usize,
+    printed_log: usize,
+    fault_banner: Option<FaultBanner>,
+}
+
+impl SessionHost {
+    /// 构建并启动一个新的会话宿主。
+    pub fn start(sources: Vec<SourceEntry>, setup_call: Option<String>) -> Result<Self, String> {
+        let disabled_mods = Vec::new();
+        let session = Self::build_session(&sources, &disabled_mods, setup_call.as_deref())?;
+        Ok(Self {
+            sources,
+            setup_call,
+            disabled_mods,
+            session,
+            printed_output: 0,
+            printed_log: 0,
+            fault_banner: None,
+        })
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn fault(&self) -> Option<&FaultBanner> {
+        self.fault_banner.as_ref()
+    }
+
+    pub fn is_faulted(&self) -> bool {
+        self.fault_banner.is_some()
+    }
+
+    pub fn disabled_mods(&self) -> &[String] {
+        &self.disabled_mods
+    }
+
+    /// 推进一帧；已处于故障态时直接返回 `AlreadyFaulted`。
+    pub fn step(&mut self, inputs: Vec<Value>) -> StepOutcome {
+        if self.fault_banner.is_some() {
+            return StepOutcome::AlreadyFaulted;
+        }
+        if self.session.step(inputs) {
+            let (new_output, new_log, view_errors) = self.take_incremental();
+            StepOutcome::Advanced { new_output, new_log, view_errors }
+        } else {
+            let banner = self.banner_from_session(0, None);
+            self.fault_banner = Some(banner.clone());
+            StepOutcome::Faulted(banner)
+        }
+    }
+
+    /// 原样重试当前故障帧。
+    pub fn retry(&mut self) -> RetryOutcome {
+        let Some(prev) = self.fault_banner.clone() else {
+            return RetryOutcome::NotFaulted;
+        };
+        if self.session.retry() {
+            self.fault_banner = None;
+            let (new_output, new_log, view_errors) = self.take_incremental();
+            RetryOutcome::Recovered { new_output, new_log, view_errors }
+        } else {
+            let retry_count = prev.retry_count.saturating_add(1);
+            let notice = format!(
+                "原样重试第 {retry_count} 次仍停在同一处（{} {}:{}:{}）",
+                prev.kind,
+                if prev.file.is_empty() { "<unknown>" } else { &prev.file },
+                prev.line,
+                prev.col
+            );
+            let banner = self.banner_from_session(retry_count, Some(notice));
+            self.fault_banner = Some(banner.clone());
+            RetryOutcome::StillFaulted(banner)
+        }
+    }
+
+    /// 停用当前引发故障的模组并重开会话，返回被停用的模组路径。
+    pub fn disable_faulting_mod_and_restart(&mut self) -> Result<String, String> {
+        let Some(banner) = &self.fault_banner else {
+            return Err("当前没有处于故障状态，无需停用模组".into());
+        };
+        if !banner.is_mod {
+            return Err("当前故障来自本体而非模组，无法通过停用模组恢复".into());
+        }
+        let Some(mod_path) = banner.disableable_mod_path.clone() else {
+            return Err(format!("无法定位故障模组 `{}` 对应的源文件", banner.module));
+        };
+
+        let mut next_disabled = self.disabled_mods.clone();
+        if !next_disabled.iter().any(|p| p == &mod_path) {
+            next_disabled.push(mod_path.clone());
+        }
+        let new_session = Self::build_session(&self.sources, &next_disabled, self.setup_call.as_deref())
+            .map_err(|err| format!("停用模组 `{mod_path}` 后重建会话失败：{err}"))?;
+
+        self.disabled_mods = next_disabled;
+        self.session = new_session;
+        self.printed_output = 0;
+        self.printed_log = 0;
+        self.fault_banner = None;
+        Ok(mod_path)
+    }
+
+    /// 使用当前启用的源码列表重建会话。
+    pub fn restart(&mut self) -> Result<(), String> {
+        let new_session = Self::build_session(&self.sources, &self.disabled_mods, self.setup_call.as_deref())?;
+        self.session = new_session;
+        self.printed_output = 0;
+        self.printed_log = 0;
+        self.fault_banner = None;
+        Ok(())
+    }
+
+    fn build_session(
+        sources: &[SourceEntry],
+        disabled_mods: &[String],
+        setup_call: Option<&str>,
+    ) -> Result<Session, String> {
+        let files: Vec<SourceFile> = sources
+            .iter()
+            .filter(|entry| !(entry.is_mod && disabled_mods.iter().any(|d| d == &entry.path)))
+            .map(|entry| SourceFile {
+                path: entry.path.clone(),
+                text: entry.text.clone(),
+                is_mod: entry.is_mod,
+            })
+            .collect();
+        let built = build(&files).map_err(|errs| errs.join("\n"))?;
+        let mut session = Session::new(built.code, protocol::NATIVES)
+            .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
+        if let Some(setup) = setup_call {
+            session
+                .call(setup, vec![])
+                .map_err(|r| format!("开局故障：{} ({}:{})", r.message, r.file, r.line))?;
+        }
+        Ok(session)
+    }
+
+    fn take_incremental(&mut self) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let new_output = self.session.output[self.printed_output..].to_vec();
+        self.printed_output = self.session.output.len();
+        let new_log = self.session.log[self.printed_log..].to_vec();
+        self.printed_log = self.session.log.len();
+        let view_errors = self.session.view_errors.iter().map(format_view_error).collect();
+        (new_output, new_log, view_errors)
+    }
+
+    fn banner_from_session(&self, retry_count: u32, last_notice: Option<String>) -> FaultBanner {
+        if let Some(record) = self.session.fault() {
+            let disableable_mod_path = self.find_disableable_mod_path(record);
+            FaultBanner {
+                frame: record.frame,
+                kind: record.kind,
+                message: record.message.clone(),
+                module: record.module.clone(),
+                file: record.file.clone(),
+                line: record.line,
+                col: record.col,
+                function: record.function.clone(),
+                is_mod: record.is_mod,
+                disableable_mod_path,
+                retry_count,
+                last_notice,
+            }
+        } else {
+            FaultBanner {
+                frame: self.session.frame(),
+                kind: "Internal",
+                message: "会话进入故障态但未提供详细记录".into(),
+                module: String::new(),
+                file: String::new(),
+                line: 0,
+                col: 0,
+                function: String::new(),
+                is_mod: false,
+                disableable_mod_path: None,
+                retry_count,
+                last_notice,
+            }
+        }
+    }
+
+    fn find_disableable_mod_path(&self, record: &Record) -> Option<String> {
+        self.find_disableable_mod_path_for(record.is_mod, &record.file, &record.module)
+    }
+
+    fn find_disableable_mod_path_for(&self, is_mod: bool, file: &str, module: &str) -> Option<String> {
+        if !is_mod {
+            return None;
+        }
+        let active_mods = || {
+            self.sources
+                .iter()
+                .filter(|s| s.is_mod && !self.disabled_mods.iter().any(|d| d == &s.path))
+        };
+        if !file.is_empty()
+            && let Some(found) = active_mods().find(|s| s.path == file)
+        {
+            return Some(found.path.clone());
+        }
+        if !module.is_empty()
+            && let Some(found) = active_mods()
+                .find(|s| declared_module_name(&s.text).as_deref() == Some(module))
+        {
+            return Some(found.path.clone());
+        }
+        None
+    }
+}
+
+fn declared_module_name(source: &str) -> Option<String> {
+    for raw_line in source.lines() {
+        let without_comment = raw_line.split("//").next().unwrap_or("").trim();
+        let Some(rest) = without_comment.strip_prefix("module") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name = rest.trim_start().split(|c: char| c.is_whitespace() || c == ':').next()?;
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn format_view_error(err: &Record) -> String {
+    format!(
+        "表现域错误 [{}]：{}（{} {}:{}:{}）",
+        err.kind, err.message, err.function, err.file, err.line, err.col
+    )
+}
+
+/// 生成面向终端（stderr）的简体中文故障诊断报告。
+pub fn format_fault_stderr(banner: &FaultBanner) -> String {
+    let source_label = if banner.is_mod { "模组" } else { "本体" };
+    let module_name = if banner.module.is_empty() { "<未知模块>" } else { &banner.module };
+    let func_name = if banner.function.is_empty() { "<未知函数>" } else { &banner.function };
+    let file_name = if banner.file.is_empty() { "<未知文件>" } else { &banner.file };
+
+    let mut lines = Vec::new();
+    lines.push("================ 模拟域运行故障 ================".to_string());
+    lines.push(format!("帧号：第 {} 帧", banner.frame));
+    lines.push(format!("类型：{}", banner.kind));
+    if let Some(mod_path) = &banner.disableable_mod_path {
+        lines.push(format!("归属：{source_label}（模块 `{module_name}`，文件 `{mod_path}`）"));
+    } else {
+        lines.push(format!("归属：{source_label}（模块 `{module_name}`）"));
+    }
+    lines.push(format!("函数：{func_name}"));
+    lines.push(format!("位置：{file_name}:{}:{}", banner.line, banner.col));
+    lines.push(format!("原因：{}", banner.message));
+    lines.push("状态：这一帧没有提交，世界停留在帧首。".to_string());
+    if banner.retry_count > 0 {
+        if let Some(notice) = &banner.last_notice {
+            lines.push(format!("重试：{notice}"));
+        } else {
+            lines.push(format!("重试：已原样重试 {} 次仍停在同一处。", banner.retry_count));
+        }
+    }
+    if banner.disableable_mod_path.is_some() {
+        lines.push(
+            "快捷键：[R] 原样重试  |  [D] 停用故障模组并重开  |  [Shift+R] 重开会话  |  [Esc] 退出"
+                .to_string(),
+        );
+    } else {
+        lines.push("快捷键：[R] 原样重试  |  [Shift+R] 重开会话  |  [Esc] 退出".to_string());
+    }
+    lines.push("================================================".to_string());
+    lines.join("\n")
+}
+
+/// 往本帧 2D 绘制命令追加原生故障覆盖层（仅使用内置 8×8 字体支持的可见 ASCII）。
+pub fn append_fault_overlay(
+    frame: &mut FrameCommands,
+    logical_w: f32,
+    logical_h: f32,
+    banner: &FaultBanner,
+) {
+    let lw = if logical_w.is_finite() && logical_w > 1.0 { logical_w } else { 1.0 };
+    let lh = if logical_h.is_finite() && logical_h > 1.0 { logical_h } else { 1.0 };
+
+    // 1. 全屏暗色半透明遮罩
+    frame.rects_2d.push(Rect2DCmd {
+        x: 0.0,
+        y: 0.0,
+        w: lw,
+        h: lh,
+        color: [0.04, 0.05, 0.08, 0.74],
+        tex: -1,
+        uv: [0.0, 0.0, 1.0, 1.0],
+    });
+
+    // 2. 自适应卡片尺寸（确保在小窗口如 640x480 下完全不越界）
+    let margin_x = (lw * 0.05).clamp(12.0, 48.0).min((lw - 1.0) * 0.5).max(0.0);
+    let margin_y = (lh * 0.05).clamp(12.0, 48.0).min((lh - 1.0) * 0.5).max(0.0);
+    let card_w = (lw - margin_x * 2.0).min(720.0).max(1.0);
+    let pad_x = 18.0_f32.min(card_w * 0.1);
+    let inner_w = (card_w - pad_x * 2.0).max(8.0);
+
+    let title_scale = if inner_w >= 500.0 && lh >= 340.0 { 2.0 } else { 1.5 };
+    let body_scale = if inner_w >= 520.0 && lh >= 340.0 {
+        1.5
+    } else if inner_w >= 360.0 {
+        1.25
+    } else {
+        1.0
+    };
+
+    let title_line_h = 10.0 * title_scale;
+    let body_line_h = 12.0 * body_scale;
+
+    let title_text = truncate_ascii(
+        &format!("SIMULATION FAULT (FRAME #{})", banner.frame),
+        max_chars_for(inner_w, title_scale),
+    );
+
+    let body_max_chars = max_chars_for(inner_w, body_scale);
+    let source_tag = if banner.is_mod { "MOD" } else { "BASE" };
+    let module_ascii = sanitize_ascii_or_fallback(&banner.module, "<unknown>");
+    let func_ascii = sanitize_ascii_or_fallback(&banner.function, "<unknown>");
+    let loc_base = file_basename(&banner.file);
+    let loc_ascii = sanitize_ascii_or_fallback(loc_base, "<unknown>");
+    let msg_ascii = ascii_fault_summary(banner);
+
+    let mut body_lines: Vec<(String, [f32; 4])> = vec![
+        (
+            truncate_ascii(&format!("KIND: {}", sanitize_ascii_or_fallback(banner.kind, "Fault")), body_max_chars),
+            [1.0, 0.72, 0.72, 1.0],
+        ),
+        (
+            truncate_ascii(&format!("SOURCE: {source_tag}  MODULE: {module_ascii}"), body_max_chars),
+            [0.92, 0.94, 0.98, 1.0],
+        ),
+        (
+            truncate_ascii(&format!("FUNC: {func_ascii}"), body_max_chars),
+            [0.86, 0.90, 0.96, 1.0],
+        ),
+        (
+            truncate_ascii(&format!("LOC: {loc_ascii}:{}:{}", banner.line, banner.col), body_max_chars),
+            [0.86, 0.90, 0.96, 1.0],
+        ),
+        (
+            truncate_ascii(&format!("MSG: {msg_ascii}"), body_max_chars),
+            [0.98, 0.92, 0.76, 1.0],
+        ),
+        (
+            truncate_ascii("WORLD ROLLED BACK TO FRAME START", body_max_chars),
+            [0.72, 0.86, 1.0, 1.0],
+        ),
+    ];
+
+    if banner.retry_count > 0 {
+        body_lines.push((
+            truncate_ascii(
+                &format!("RETRY #{}: STOPPED AT SAME FAULT", banner.retry_count),
+                body_max_chars,
+            ),
+            [1.0, 0.62, 0.42, 1.0],
+        ));
+    }
+
+    let action_lines: Vec<String> = if banner.disableable_mod_path.is_some() {
+        vec![
+            truncate_ascii("[R] RETRY  [D] DISABLE MOD & RESTART", body_max_chars),
+            truncate_ascii("[SHIFT+R] RESTART  [ESC] QUIT", body_max_chars),
+        ]
+    } else {
+        let single = "[R] RETRY  [SHIFT+R] RESTART  [ESC] QUIT";
+        if single.len() <= body_max_chars {
+            vec![single.to_string()]
+        } else {
+            vec![
+                truncate_ascii("[R] RETRY", body_max_chars),
+                truncate_ascii("[SHIFT+R] RESTART  [ESC] QUIT", body_max_chars),
+            ]
+        }
+    };
+
+    let bar_h = 6.0_f32;
+    let pad_top = 14.0_f32;
+    let pad_bottom = 14.0_f32;
+    let title_gap = 10.0_f32;
+    let sep_gap = 10.0_f32;
+    let desired_h = bar_h
+        + pad_top
+        + title_line_h
+        + title_gap
+        + (body_lines.len() as f32) * body_line_h
+        + sep_gap
+        + 1.0
+        + sep_gap
+        + (action_lines.len() as f32) * body_line_h
+        + pad_bottom;
+    let card_h = desired_h.min((lh - margin_y * 2.0).max(1.0)).max(1.0);
+    let card_x = ((lw - card_w) * 0.5).clamp(0.0, (lw - card_w).max(0.0));
+    let card_y = ((lh - card_h) * 0.5).clamp(0.0, (lh - card_h).max(0.0));
+
+    // 3. 卡片背景与红色顶边栏
+    frame.rects_2d.push(Rect2DCmd {
+        x: card_x,
+        y: card_y,
+        w: card_w,
+        h: card_h,
+        color: [0.09, 0.10, 0.14, 0.96],
+        tex: -1,
+        uv: [0.0, 0.0, 1.0, 1.0],
+    });
+    let top_bar_h = bar_h.min(card_h);
+    frame.rects_2d.push(Rect2DCmd {
+        x: card_x,
+        y: card_y,
+        w: card_w,
+        h: top_bar_h,
+        color: [0.86, 0.22, 0.24, 1.0],
+        tex: -1,
+        uv: [0.0, 0.0, 1.0, 1.0],
+    });
+
+    // 4. 文本排布（严格限制在卡片底部内）
+    let card_bottom = card_y + card_h;
+    let text_x = card_x + pad_x;
+    let mut cursor_y = card_y + top_bar_h + pad_top;
+
+    if cursor_y + 8.0 * title_scale <= card_bottom {
+        frame.texts_2d.push(Text2DCmd {
+            x: text_x,
+            y: cursor_y,
+            text: title_text,
+            color: [1.0, 0.95, 0.95, 1.0],
+            scale: title_scale,
+        });
+    }
+    cursor_y += title_line_h + title_gap;
+
+    for (line, color) in body_lines {
+        if cursor_y + 8.0 * body_scale > card_bottom {
+            break;
+        }
+        frame.texts_2d.push(Text2DCmd {
+            x: text_x,
+            y: cursor_y,
+            text: line,
+            color,
+            scale: body_scale,
+        });
+        cursor_y += body_line_h;
+    }
+
+    let sep_y = cursor_y + sep_gap * 0.5;
+    if sep_y + 1.0 <= card_bottom {
+        frame.rects_2d.push(Rect2DCmd {
+            x: text_x,
+            y: sep_y,
+            w: inner_w.min((card_x + card_w - text_x).max(0.0)),
+            h: 1.0,
+            color: [0.30, 0.34, 0.44, 0.95],
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+    }
+    cursor_y = sep_y + 1.0 + sep_gap * 0.8;
+
+    for action in action_lines {
+        if cursor_y + 8.0 * body_scale > card_bottom {
+            break;
+        }
+        frame.texts_2d.push(Text2DCmd {
+            x: text_x,
+            y: cursor_y,
+            text: action,
+            color: [0.68, 0.96, 0.78, 1.0],
+            scale: body_scale,
+        });
+        cursor_y += body_line_h;
+    }
+}
+
+fn max_chars_for(width_px: f32, scale: f32) -> usize {
+    let char_w = 8.0 * scale;
+    if char_w <= 0.0 {
+        return 1;
+    }
+    ((width_px / char_w).floor() as usize).max(1)
+}
+
+fn file_basename(path: &str) -> &str {
+    if path.is_empty() {
+        return "<unknown>";
+    }
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+}
+
+fn sanitize_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let code = ch as u32;
+        if (0x20..=0x7E).contains(&code) {
+            out.push(ch);
+        } else if ch.is_whitespace() {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_ascii_or_fallback(input: &str, fallback: &str) -> String {
+    let cleaned = sanitize_ascii(input);
+    if cleaned.is_empty() { fallback.to_string() } else { cleaned }
+}
+
+fn ascii_fault_summary(banner: &FaultBanner) -> String {
+    let kind_desc = match banner.kind {
+        "DivideZero" => "Integer division by zero",
+        "Overflow" => "Integer overflow",
+        "InvalidLocation" => "Invalid location or unwrap on none",
+        "Overlap" => "Overlapping mutable arguments",
+        "OutOfBounds" => "Array index out of bounds",
+        "MissingKey" => "Map key not found",
+        "FuelExhausted" => "Mod frame fuel exhausted",
+        "Abandoned" => "Frame budget exceeded",
+        "ConstantCycle" => "Cyclic constant initialization",
+        "Todo" => "Reached unimplemented todo",
+        "Internal" => "Internal runtime error",
+        _ => "Simulation runtime fault",
+    };
+    let ascii_detail = sanitize_ascii(&banner.message);
+    let has_alnum = ascii_detail.chars().any(|c| c.is_ascii_alphanumeric());
+    if has_alnum && !ascii_detail.eq_ignore_ascii_case(kind_desc) {
+        format!("{kind_desc} ({ascii_detail})")
+    } else {
+        kind_desc.to_string()
+    }
+}
+
+fn truncate_ascii(input: &str, max_chars: usize) -> String {
+    let cleaned = sanitize_ascii(input);
+    let count = cleaned.chars().count();
+    if count <= max_chars {
+        return cleaned;
+    }
+    if max_chars <= 3 {
+        return cleaned.chars().take(max_chars).collect();
+    }
+    let mut out: String = cleaned.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn std_entries() -> Vec<SourceEntry> {
+        vec![
+            SourceEntry {
+                path: "std/core.fx".into(),
+                text: include_str!("../../../std/core.fx").into(),
+                is_mod: false,
+            },
+            SourceEntry {
+                path: "std/shell.fx".into(),
+                text: include_str!("../../../std/shell.fx").into(),
+                is_mod: false,
+            },
+            SourceEntry {
+                path: "api/input.fx".into(),
+                text: include_str!("../api/input.fx").into(),
+                is_mod: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn mod_divide_zero_fault_retry_and_disable_restart() {
+        let base_sim = r#"
+module demo.base : sim
+
+resource state { ticks: i32 }
+phase update
+
+system advance in update {
+    world.state.ticks += 1
+}
+"#;
+        let bad_mod = r#"
+module demo.bad_mod : sim
+use demo.base.*
+
+system boom in update {
+    if world.state.ticks == 2 {
+        let zero = world.state.ticks - 2
+        let _x = 10 / zero
+    }
+}
+"#;
+        let mut sources = std_entries();
+        sources.push(SourceEntry { path: "game/base.fx".into(), text: base_sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "mods/bad_mod.fx".into(), text: bad_mod.into(), is_mod: true });
+
+        let mut host = SessionHost::start(sources, None).expect("start host");
+
+        // 第 0 帧：ticks 变为 1，正常推进
+        assert!(matches!(host.step(vec![]), StepOutcome::Advanced { .. }));
+        assert_eq!(host.session().frame(), 1);
+        assert!(!host.is_faulted());
+
+        // 第 1 帧：advance 后 ticks == 2，bad_mod 触发除零，整帧回滚停在第 1 帧帧首
+        let banner = match host.step(vec![]) {
+            StepOutcome::Faulted(b) => b,
+            other => panic!("expected Faulted, got {other:?}"),
+        };
+        assert_eq!(banner.frame, 1);
+        assert_eq!(banner.kind, "DivideZero");
+        assert!(banner.is_mod);
+        assert_eq!(banner.module, "demo.bad_mod");
+        assert_eq!(banner.disableable_mod_path.as_deref(), Some("mods/bad_mod.fx"));
+        assert_eq!(banner.retry_count, 0);
+        assert_eq!(host.session().frame(), 1);
+        assert!(host.is_faulted());
+
+        // 故障态下再次 step 应返回 AlreadyFaulted
+        assert_eq!(host.step(vec![]), StepOutcome::AlreadyFaulted);
+
+        // 原样重试应仍停在同一处，并递增 retry_count 与写入 last_notice
+        let retried1 = match host.retry() {
+            RetryOutcome::StillFaulted(b) => b,
+            other => panic!("expected StillFaulted, got {other:?}"),
+        };
+        assert_eq!(retried1.retry_count, 1);
+        assert!(retried1.last_notice.as_deref().is_some_and(|s| s.contains("原样重试第 1 次")));
+
+        let retried2 = match host.retry() {
+            RetryOutcome::StillFaulted(b) => b,
+            other => panic!("expected StillFaulted, got {other:?}"),
+        };
+        assert_eq!(retried2.retry_count, 2);
+
+        // 停用故障模组并重开，能够顺利推进超过原故障帧（第 1 帧 -> 第 3 帧）
+        let disabled = host.disable_faulting_mod_and_restart().expect("disable mod and restart");
+        assert_eq!(disabled, "mods/bad_mod.fx");
+        assert_eq!(host.disabled_mods(), &["mods/bad_mod.fx".to_string()]);
+        assert!(!host.is_faulted());
+        assert_eq!(host.session().frame(), 0);
+
+        for expected_frame in 1..=3 {
+            assert!(matches!(host.step(vec![]), StepOutcome::Advanced { .. }));
+            assert_eq!(host.session().frame(), expected_frame);
+        }
+    }
+
+    #[test]
+    fn base_fault_cannot_disable_mod_but_can_restart() {
+        let base_sim = r#"
+module demo.base_crash : sim
+
+resource state { step_count: i32 }
+phase update
+
+system crash in update {
+    world.state.step_count += 1
+    if world.state.step_count == 1 {
+        let z = world.state.step_count - 1
+        let _x = 42 / z
+    }
+}
+"#;
+        let mut sources = std_entries();
+        sources.push(SourceEntry { path: "game/crash.fx".into(), text: base_sim.into(), is_mod: false });
+
+        let mut host = SessionHost::start(sources, None).expect("start host");
+        assert_eq!(host.retry(), RetryOutcome::NotFaulted);
+
+        let banner = match host.step(vec![]) {
+            StepOutcome::Faulted(b) => b,
+            other => panic!("expected Faulted, got {other:?}"),
+        };
+        assert!(!banner.is_mod);
+        assert_eq!(banner.disableable_mod_path, None);
+        assert_eq!(banner.frame, 0);
+
+        let err = host.disable_faulting_mod_and_restart().expect_err("base fault must not disable mod");
+        assert!(err.contains("本体"));
+
+        host.restart().expect("restart base session");
+        assert!(!host.is_faulted());
+        assert_eq!(host.session().frame(), 0);
+    }
+
+    #[test]
+    fn incremental_output_and_save_log_never_duplicate() {
+        let sim = r#"
+module demo.logs : sim
+use std.shell
+use std.shell.SaveSlot
+
+resource counter { n: i32 }
+phase update
+
+system emit in update {
+    world.counter.n += 1
+    print(format(world.counter.n))
+    let slot = SaveSlot.custom("main")
+    with ticket = shell.save_ticket(slot) {
+        shell.write_save(move ticket, slot, world.snapshot())
+    }
+}
+"#;
+        let mut sources = std_entries();
+        sources.push(SourceEntry { path: "game/logs.fx".into(), text: sim.into(), is_mod: false });
+
+        let mut host = SessionHost::start(sources, None).expect("start host");
+
+        match host.step(vec![]) {
+            StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                assert_eq!(new_output, vec!["1".to_string()]);
+                assert_eq!(new_log.len(), 1);
+                assert!(new_log[0].contains("已存档到「main」"), "log={:?}", new_log);
+                assert!(view_errors.is_empty());
+            }
+            other => panic!("expected Advanced on frame 0, got {other:?}"),
+        }
+
+        match host.step(vec![]) {
+            StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                assert_eq!(new_output, vec!["2".to_string()]);
+                assert_eq!(new_log.len(), 1);
+                assert!(new_log[0].contains("第 1 帧"), "log={:?}", new_log);
+                assert!(view_errors.is_empty());
+            }
+            other => panic!("expected Advanced on frame 1, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fault_overlay_fits_640x480_ascii_only_and_toggles_disable_hint() {
+        let mod_banner = FaultBanner {
+            frame: 42,
+            kind: "DivideZero",
+            message: "整数除以零".into(),
+            module: "mod.bad_physics".into(),
+            file: "/very/long/path/to/mods/bad_physics.fx".into(),
+            line: 18,
+            col: 13,
+            function: "mod.bad_physics.step_gravity".into(),
+            is_mod: true,
+            disableable_mod_path: Some("mods/bad_physics.fx".into()),
+            retry_count: 2,
+            last_notice: Some("原样重试第 2 次仍停在同一处".into()),
+        };
+
+        let mut mod_frame = FrameCommands::default();
+        append_fault_overlay(&mut mod_frame, 640.0, 480.0, &mod_banner);
+        assert!(!mod_frame.rects_2d.is_empty());
+        assert!(!mod_frame.texts_2d.is_empty());
+
+        for r in &mod_frame.rects_2d {
+            assert!(r.x >= 0.0 && r.y >= 0.0, "rect out of min bounds: {r:?}");
+            assert!(r.w >= 0.0 && r.h >= 0.0, "rect negative size: {r:?}");
+            assert!(r.x + r.w <= 640.0 + 1e-3, "rect exceeds width: {r:?}");
+            assert!(r.y + r.h <= 480.0 + 1e-3, "rect exceeds height: {r:?}");
+        }
+
+        let mut joined_mod = String::new();
+        for t in &mod_frame.texts_2d {
+            for ch in t.text.chars() {
+                let code = ch as u32;
+                assert!(
+                    (0x20..=0x7E).contains(&code) || ch == '\n',
+                    "non-ASCII char {ch:?} in overlay text {:?}",
+                    t.text
+                );
+            }
+            let text_w = (t.text.chars().count() as f32) * 8.0 * t.scale;
+            let text_h = 8.0 * t.scale;
+            assert!(t.x >= 0.0 && t.x + text_w <= 640.0 + 1e-3, "text exceeds width: {t:?}");
+            assert!(t.y >= 0.0 && t.y + text_h <= 480.0 + 1e-3, "text exceeds height: {t:?}");
+            joined_mod.push_str(&t.text);
+            joined_mod.push('\n');
+        }
+        assert!(joined_mod.contains("SIMULATION FAULT (FRAME #42)"));
+        assert!(joined_mod.contains("WORLD ROLLED BACK TO FRAME START"));
+        assert!(joined_mod.contains("RETRY #2: STOPPED AT SAME FAULT"));
+        assert!(joined_mod.contains("[R] RETRY"));
+        assert!(joined_mod.contains("[D] DISABLE MOD & RESTART"));
+        assert!(joined_mod.contains("[SHIFT+R] RESTART"));
+        assert!(joined_mod.contains("[ESC] QUIT"));
+
+        let base_banner = FaultBanner {
+            is_mod: false,
+            disableable_mod_path: None,
+            retry_count: 0,
+            last_notice: None,
+            ..mod_banner
+        };
+        let mut base_frame = FrameCommands::default();
+        append_fault_overlay(&mut base_frame, 640.0, 480.0, &base_banner);
+        let joined_base: String = base_frame.texts_2d.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(joined_base.contains("[R] RETRY"));
+        assert!(!joined_base.contains("[D]"));
+        assert!(!joined_base.contains("RETRY #"));
+
+        // 终端诊断文本应包含中文关键字段
+        let stderr_text = format_fault_stderr(&base_banner);
+        assert!(stderr_text.contains("这一帧没有提交，世界停留在帧首"));
+        assert!(!stderr_text.contains("[D]"));
+    }
+
+    #[test]
+    fn declared_module_name_fallback_matches_mod_source() {
+        let src = "// header\nmodule  foo.bar_baz : sim\nphase p\n";
+        assert_eq!(declared_module_name(src).as_deref(), Some("foo.bar_baz"));
+
+        // 验证 file 与源码 path 不一致时，兜底按源码中的 `module <name>` 声明匹配
+        let base_sim = "module demo.empty : sim\nphase p\n";
+        let mod_sim = "module demo.fallback_mod : sim\n";
+        let mut sources = std_entries();
+        sources.push(SourceEntry { path: "game/empty.fx".into(), text: base_sim.into(), is_mod: false });
+        sources.push(SourceEntry { path: "mods/actual_path.fx".into(), text: mod_sim.into(), is_mod: true });
+        let host = SessionHost::start(sources, None).expect("start host");
+        assert_eq!(
+            host.find_disableable_mod_path_for(true, "different/recorded/path.fx", "demo.fallback_mod")
+                .as_deref(),
+            Some("mods/actual_path.fx")
+        );
+        assert_eq!(
+            host.find_disableable_mod_path_for(false, "mods/actual_path.fx", "demo.fallback_mod"),
+            None
+        );
+    }
+}

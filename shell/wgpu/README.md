@@ -13,10 +13,33 @@
 
 - `api/`：外壳声明给 Faux 的接口（`gfx.fx` 为 `wgpu.gfx`，`input.fx` 为 `wgpu.input`）。
 - `src/main.rs`：命令行入口、交互窗口事件循环与无头离屏驱动。
-- `src/protocol.rs`：`Color` 等有返回值函数的实现（创建会话时登记）、`Session.overlay` 请求解析与单元测试。
-- `src/renderer.rs`：基于 `wgpu` 的 3D 深度缓冲渲染、2D 正交 HUD 与动态 WGSL 后处理管线。
+- `src/host.rs`：与窗口解耦的 `SessionHost`，负责模拟域故障捕获、原样重试、停用故障模组重开、输出/日志增量转发与原生故障覆盖层。
+- `src/protocol.rs`：`Color` 等有返回值函数的实现（创建会话时登记）、`HostInput` 编码与 `Session.overlay` 请求解析。
+- `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
+- `src/renderer.rs`：基于 `wgpu` 的 3D 深度缓冲渲染（旋转盒体、3D 线框盒）、2D 正交 HUD/文本与动态 WGSL 后处理管线。
 - `examples/voxel/`：全部用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
 - `verify.sh`：编译、单测与无头 GPU 离屏渲染对比（本体与挂入模组）验证脚本。
+
+## 输入与绘制接口补充
+
+- `wgpu.input.InputEvent`：除 `Key`、`PointerDelta`、`MouseButton`、`Wheel`、`Tick`、`Resize` 外，还支持：
+  - `PointerPos(x, y)`：光标未锁定时上报窗口逻辑像素坐标（与 2D HUD 坐标系一致）。
+  - `Text(text)`：键盘文本输入与 IME 提交文本（已过滤控制字符）。
+  - `Touch(id, phase, x, y)`：触摸事件（`0=开始` / `1=移动` / `2=结束` / `3=取消`，逻辑像素坐标）。
+- `wgpu.gfx` 绘制原语：除 `draw_box` 与 `draw_rect_2d` 外，还支持：
+  - `draw_box_rotated(...)`：按欧拉角 `(rx, ry, rz)`（弧度，绕局部 `X -> Y -> Z` 顺序）旋转的 3D 盒体，支持贴图、半透明排序与 `face_mask`。
+  - `draw_box_wireframe(...)`：12 条边的 3D 轴对齐线框盒，用于选框、碰撞箱与调试边界。
+  - `draw_text_2d(x, y, text, color, scale = 2.0)`：基于内置 8×8 等宽 ASCII 位图字体的 2D 文本绘制，支持 `\n` 换行。
+
+## 模拟域故障捕获与恢复
+
+- 正常推进时，外壳将每帧新增的 `std.core.print` 输出与 `std.shell.write_save` 验票日志转发到标准输出，将表现域错误输出到标准错误。
+- 无头离屏模式下，若模拟域发生故障，外壳会在标准错误打印中文诊断并立即以非零状态码退出。
+- 窗口模式下，若模拟域发生故障，这一帧不会提交、世界停留在帧首；外壳自动释放鼠标锁定、屏蔽游戏输入、在标准错误打印详细诊断，并在上一提交帧画面之上叠加原生故障卡片。故障态快捷键：
+  - `R`：原样重试当前故障帧（若仍停在同一处，递增重试计数并提示）。
+  - `D`：停用引发故障的模组并重开会话（仅当故障来源于可定位的模组时可用）。
+  - `Shift+R`：保留当前启用源码配置重开会话。
+  - `Esc`：退出窗口。
 
 ## 构建与运行
 

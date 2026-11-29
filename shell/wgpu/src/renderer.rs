@@ -1,11 +1,14 @@
 //! 跨平台原生 GPU 渲染器（基于 wgpu + naga：macOS/iOS Metal、Windows DX12、Linux/Android Vulkan）。
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
-use crate::protocol::{BoxCmd, FrameCommands, Rect2DCmd};
+use crate::font8x8;
+use crate::protocol::{BoxCmd, FrameCommands, Rect2DCmd, Text2DCmd, WireframeBoxCmd};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use wgpu::util::DeviceExt;
+
+const BUILTIN_FONT_SLOT: i32 = i32::MIN;
 
 const SHADER_3D: &str = r#"
 struct Uniforms {
@@ -59,6 +62,39 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let shade = clamp(axis_shade * dir_factor * light_gain, 0.28, 1.04);
     let rgb = texel.rgb * in.color.rgb * shade;
     return vec4<f32>(rgb, texel.a * in.color.a);
+}
+"#;
+
+const SHADER_LINE_3D: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    light_dir: vec4<f32>,
+    ambient: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VertexIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+struct VertexOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    var out: VertexOut;
+    out.clip_pos = u.view_proj * vec4<f32>(v.pos, 1.0);
+    out.color = v.color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return in.color;
 }
 "#;
 
@@ -142,6 +178,13 @@ struct Vertex3D {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct VertexLine3D {
+    pos: [f32; 3],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex2D {
     pos: [f32; 2],
     uv: [f32; 2],
@@ -170,6 +213,7 @@ pub struct GpuRenderer {
 
     pipeline_3d: wgpu::RenderPipeline,
     pipeline_3d_translucent: wgpu::RenderPipeline,
+    pipeline_3d_lines: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
     post_bgl: wgpu::BindGroupLayout,
     post_passthrough: wgpu::RenderPipeline,
@@ -326,6 +370,57 @@ impl GpuRenderer {
         let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back));
         let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None);
 
+        let mod_line_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("faux_shader_line_3d"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_LINE_3D.into()),
+        });
+        let layout_line_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("faux_layout_line_3d"),
+            bind_group_layouts: &[&uniform_bgl],
+            push_constant_ranges: &[],
+        });
+        let pipeline_3d_lines = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("faux_pipeline_3d_lines"),
+            layout: Some(&layout_line_3d),
+            vertex: wgpu::VertexState {
+                module: &mod_line_3d,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<VertexLine3D>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x4
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &mod_line_3d,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: scene_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let mod_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_2d"),
             source: wgpu::ShaderSource::Wgsl(SHADER_2D.into()),
@@ -406,6 +501,10 @@ impl GpuRenderer {
         let mut textures = HashMap::new();
         let white_bg = Self::upload_rgba_texture(&device, &queue, &tex_bgl, &sampler_nearest, 1, 1, &[255, 255, 255, 255]);
         textures.insert(-1, white_bg);
+        let (font_w, font_h, font_rgba) = font8x8::build_atlas_rgba();
+        let font_bg =
+            Self::upload_rgba_texture(&device, &queue, &tex_bgl, &sampler_nearest, font_w, font_h, &font_rgba);
+        textures.insert(BUILTIN_FONT_SLOT, font_bg);
 
         Self {
             device,
@@ -422,6 +521,7 @@ impl GpuRenderer {
             sampler_linear,
             pipeline_3d,
             pipeline_3d_translucent,
+            pipeline_3d_lines,
             pipeline_2d,
             post_bgl,
             post_passthrough,
@@ -593,6 +693,10 @@ impl GpuRenderer {
 
     fn sync_resources(&mut self, frame: &FrameCommands, asset_root: &Path) {
         for tex in &frame.textures {
+            if tex.slot == BUILTIN_FONT_SLOT || tex.slot == -1 {
+                eprintln!("faux-wgpu: 贴图槽位 {} 为外壳保留槽位，已忽略", tex.slot);
+                continue;
+            }
             if self.loaded_paths.get(&tex.slot).is_some_and(|p| p == &tex.path) {
                 continue;
             }
@@ -721,6 +825,22 @@ impl GpuRenderer {
             gpu_3d_translucent.push((slot, buf, cur_t_verts.len() as u32));
         }
 
+        // 3D 线框盒批次（紧接在不透明与半透明盒体之后绘制，支持深度测试但不写深度）
+        let mut wireframe_verts: Vec<VertexLine3D> = Vec::with_capacity(frame.wireframes.len() * 24);
+        for wf in &frame.wireframes {
+            emit_wireframe_box_lines(wf, &mut wireframe_verts);
+        }
+        let gpu_3d_lines = if !wireframe_verts.is_empty() {
+            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("faux_batch_3d_lines"),
+                contents: bytemuck::cast_slice(&wireframe_verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            Some((buf, wireframe_verts.len() as u32))
+        } else {
+            None
+        };
+
         // 按贴图槽位合批 2D HUD 矩形（保持提交顺序以保留层级，使用逻辑分辨率消除 HiDPI 缩放偏差）
         let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
         let mut cur_slot: Option<i32> = None;
@@ -747,11 +867,27 @@ impl GpuRenderer {
             gpu_2d.push((slot, buf, cur_verts.len() as u32));
         }
 
+        // 在 2D 矩形之后合批绘制内置 8×8 等宽像素字体文本（支持故障覆盖层直接追加 rects_2d + texts_2d）
+        if !frame.texts_2d.is_empty() {
+            let mut text_verts: Vec<Vertex2D> = Vec::new();
+            for text in &frame.texts_2d {
+                emit_text_2d(&mut text_verts, text, self.logical_width, self.logical_height);
+            }
+            if !text_verts.is_empty() {
+                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("faux_batch_2d_text"),
+                    contents: bytemuck::cast_slice(&text_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                gpu_2d.push((BUILTIN_FONT_SLOT, buf, text_verts.len() as u32));
+            }
+        }
+
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("faux_frame_encoder"),
         });
 
-        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先不透明后半透明）
+        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先不透明、后半透明、再 3D 线框）
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_3d"),
@@ -793,6 +929,12 @@ impl GpuRenderer {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..*count, 0..1);
                 }
+            }
+            if let Some((buf, count)) = &gpu_3d_lines {
+                pass.set_pipeline(&self.pipeline_3d_lines);
+                pass.set_bind_group(0, &self.uniform_bg, &[]);
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..*count, 0..1);
             }
         }
 
@@ -935,6 +1077,53 @@ fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(full)
 }
 
+#[derive(Clone, Copy)]
+struct EulerRot3 {
+    sx: f32,
+    cx: f32,
+    sy: f32,
+    cy: f32,
+    sz: f32,
+    cz: f32,
+}
+
+impl EulerRot3 {
+    fn from_xyz(rot: [f32; 3]) -> Self {
+        let (sx, cx) = rot[0].sin_cos();
+        let (sy, cy) = rot[1].sin_cos();
+        let (sz, cz) = rot[2].sin_cos();
+        Self { sx, cx, sy, cy, sz, cz }
+    }
+
+    /// 按 Rz * Ry * Rx 顺序旋转向量（先绕局部 X，再绕 Y，最后绕 Z）。
+    #[inline]
+    fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
+        // Rx
+        let x1 = v[0];
+        let y1 = v[1] * self.cx - v[2] * self.sx;
+        let z1 = v[1] * self.sx + v[2] * self.cx;
+        // Ry
+        let x2 = x1 * self.cy + z1 * self.sy;
+        let y2 = y1;
+        let z2 = -x1 * self.sy + z1 * self.cy;
+        // Rz
+        let x3 = x2 * self.cz - y2 * self.sz;
+        let y3 = x2 * self.sz + y2 * self.cz;
+        let z3 = z2;
+        [x3, y3, z3]
+    }
+}
+
+#[inline]
+fn normalize3(v: [f32; 3]) -> [f32; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-6 {
+        [v[0] / len, v[1] / len, v[2] / len]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
 fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
     if b.face_mask == 0 {
         return Vec::new();
@@ -943,29 +1132,62 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
     let hy = b.size[1] * 0.5;
     let hz = b.size[2] * 0.5;
     let [cx, cy, cz] = b.pos;
-
-    let faces: [([f32; 3], [[f32; 3]; 4], i32); 6] = [
-        // bit 0: +Y 顶
-        ([0.0, 1.0, 0.0], [[cx - hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz - hz], [cx - hx, cy + hy, cz - hz]], b.tex_top),
-        // bit 1: -Y 底
-        ([0.0, -1.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz + hz], [cx - hx, cy - hy, cz + hz]], b.tex_bottom),
-        // bit 2: +Z 前
-        ([0.0, 0.0, 1.0], [[cx - hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz + hz]], b.tex_side),
-        // bit 3: -Z 后
-        ([0.0, 0.0, -1.0], [[cx + hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz - hz], [cx - hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz - hz]], b.tex_side),
-        // bit 4: +X 右
-        ([1.0, 0.0, 0.0], [[cx + hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz + hz]], b.tex_side),
-        // bit 5: -X 左
-        ([-1.0, 0.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz + hz], [cx - hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz - hz]], b.tex_side),
-    ];
     let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
+    if b.rot == [0.0, 0.0, 0.0] {
+        let faces: [([f32; 3], [[f32; 3]; 4], i32); 6] = [
+            // bit 0: +Y 顶
+            ([0.0, 1.0, 0.0], [[cx - hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx + hx, cy + hy, cz - hz], [cx - hx, cy + hy, cz - hz]], b.tex_top),
+            // bit 1: -Y 底
+            ([0.0, -1.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy - hy, cz + hz], [cx - hx, cy - hy, cz + hz]], b.tex_bottom),
+            // bit 2: +Z 前
+            ([0.0, 0.0, 1.0], [[cx - hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz + hz], [cx + hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz + hz]], b.tex_side),
+            // bit 3: -Z 后
+            ([0.0, 0.0, -1.0], [[cx + hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz - hz], [cx - hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz - hz]], b.tex_side),
+            // bit 4: +X 右
+            ([1.0, 0.0, 0.0], [[cx + hx, cy - hy, cz + hz], [cx + hx, cy - hy, cz - hz], [cx + hx, cy + hy, cz - hz], [cx + hx, cy + hy, cz + hz]], b.tex_side),
+            // bit 5: -X 左
+            ([-1.0, 0.0, 0.0], [[cx - hx, cy - hy, cz - hz], [cx - hx, cy - hy, cz + hz], [cx - hx, cy + hy, cz + hz], [cx - hx, cy + hy, cz - hz]], b.tex_side),
+        ];
+
+        let mut out = Vec::with_capacity(b.face_mask.count_ones() as usize);
+        for (idx, (normal, c, slot)) in faces.into_iter().enumerate() {
+            if (b.face_mask & (1 << idx)) == 0 {
+                continue;
+            }
+            let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
+            out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
+        }
+        return out;
+    }
+
+    let rot = EulerRot3::from_xyz(b.rot);
+    let local_faces: [([f32; 3], [[f32; 3]; 4], i32); 6] = [
+        // bit 0: +Y 顶
+        ([0.0, 1.0, 0.0], [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]], b.tex_top),
+        // bit 1: -Y 底
+        ([0.0, -1.0, 0.0], [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]], b.tex_bottom),
+        // bit 2: +Z 前
+        ([0.0, 0.0, 1.0], [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]], b.tex_side),
+        // bit 3: -Z 后
+        ([0.0, 0.0, -1.0], [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]], b.tex_side),
+        // bit 4: +X 右
+        ([1.0, 0.0, 0.0], [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]], b.tex_side),
+        // bit 5: -X 左
+        ([-1.0, 0.0, 0.0], [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]], b.tex_side),
+    ];
+
     let mut out = Vec::with_capacity(b.face_mask.count_ones() as usize);
-    for (idx, (normal, c, slot)) in faces.into_iter().enumerate() {
+    for (idx, (local_normal, local_corners, slot)) in local_faces.into_iter().enumerate() {
         if (b.face_mask & (1 << idx)) == 0 {
             continue;
         }
-        let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
+        let normal = normalize3(rot.rotate(local_normal));
+        let world_corners = local_corners.map(|p| {
+            let r = rot.rotate(p);
+            [r[0] + cx, r[1] + cy, r[2] + cz]
+        });
+        let mk = |i: usize| Vertex3D { pos: world_corners[i], normal, uv: uvs[i], color: b.color };
         out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
     }
     out
@@ -974,6 +1196,32 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
 fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
     for (slot, verts) in box_face_vertices(b) {
         batches.entry(slot).or_default().extend_from_slice(&verts);
+    }
+}
+
+fn emit_wireframe_box_lines(cmd: &WireframeBoxCmd, out: &mut Vec<VertexLine3D>) {
+    let hx = cmd.size[0] * 0.5;
+    let hy = cmd.size[1] * 0.5;
+    let hz = cmd.size[2] * 0.5;
+    let [cx, cy, cz] = cmd.pos;
+    let c = [
+        [cx - hx, cy - hy, cz - hz], // 0
+        [cx + hx, cy - hy, cz - hz], // 1
+        [cx + hx, cy - hy, cz + hz], // 2
+        [cx - hx, cy - hy, cz + hz], // 3
+        [cx - hx, cy + hy, cz - hz], // 4
+        [cx + hx, cy + hy, cz - hz], // 5
+        [cx + hx, cy + hy, cz + hz], // 6
+        [cx - hx, cy + hy, cz + hz], // 7
+    ];
+    const EDGES: [(usize, usize); 12] = [
+        (0, 1), (1, 2), (2, 3), (3, 0), // 底面 4 条边
+        (4, 5), (5, 6), (6, 7), (7, 4), // 顶面 4 条边
+        (0, 4), (1, 5), (2, 6), (3, 7), // 竖直 4 条棱
+    ];
+    for (a, b) in EDGES {
+        out.push(VertexLine3D { pos: c[a], color: cmd.color });
+        out.push(VertexLine3D { pos: c[b], color: cmd.color });
     }
 }
 
@@ -989,6 +1237,43 @@ fn emit_rect_2d(out: &mut Vec<Vertex2D>, r: &Rect2DCmd, vw: f32, vh: f32) {
     let v2_v = Vertex2D { pos: [x1, y0], uv: [u1, v0], color: c };
     let v3_v = Vertex2D { pos: [x0, y0], uv: [u0, v0], color: c };
     out.extend_from_slice(&[v0_v, v1_v, v2_v, v0_v, v2_v, v3_v]);
+}
+
+fn emit_text_2d(out: &mut Vec<Vertex2D>, cmd: &Text2DCmd, vw: f32, vh: f32) {
+    if !cmd.scale.is_finite() || cmd.scale <= 0.0 || cmd.text.is_empty() {
+        return;
+    }
+    let char_w = 8.0 * cmd.scale;
+    let char_h = 8.0 * cmd.scale;
+    let line_h = 10.0 * cmd.scale;
+    let mut cx = cmd.x;
+    let mut cy = cmd.y;
+
+    for ch in cmd.text.chars() {
+        match ch {
+            '\n' => {
+                cx = cmd.x;
+                cy += line_h;
+            }
+            '\r' => {}
+            ' ' => {
+                cx += char_w;
+            }
+            _ => {
+                let rect = Rect2DCmd {
+                    x: cx,
+                    y: cy,
+                    w: char_w,
+                    h: char_h,
+                    color: cmd.color,
+                    tex: BUILTIN_FONT_SLOT,
+                    uv: font8x8::glyph_uv(ch),
+                };
+                emit_rect_2d(out, &rect, vw, vh);
+                cx += char_w;
+            }
+        }
+    }
 }
 
 fn mat4_identity() -> [[f32; 4]; 4] {
@@ -1047,6 +1332,7 @@ mod tests {
         let make = |face_mask: u8| BoxCmd {
             pos: [0.0, 0.0, 0.0],
             size: [1.0, 1.0, 1.0],
+            rot: [0.0, 0.0, 0.0],
             color: [1.0, 1.0, 1.0, 1.0],
             tex_top: 10,
             tex_side: 20,
@@ -1070,6 +1356,197 @@ mod tests {
             assert_eq!(faces[0].0, slot);
             assert_eq!(faces[0].1[0].normal, normal);
         }
+    }
+
+    #[test]
+    fn rotated_box_applies_euler_xyz_to_vertices_and_normals() {
+        use std::f32::consts::FRAC_PI_2;
+
+        let approx3 = |a: [f32; 3], b: [f32; 3]| {
+            (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5 && (a[2] - b[2]).abs() < 1e-5
+        };
+
+        // 绕 Y 轴旋转 +PI/2：局部 +Z -> +X，局部 +X -> -Z，局部 +Y 保持 +Y
+        let rotated_y = BoxCmd {
+            pos: [10.0, 2.0, -3.0],
+            size: [2.0, 4.0, 6.0], // hx=1, hy=2, hz=3
+            rot: [0.0, FRAC_PI_2, 0.0],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tex_top: 1,
+            tex_side: 2,
+            tex_bottom: 3,
+            face_mask: 0x3F,
+        };
+        let faces = box_face_vertices(&rotated_y);
+        assert_eq!(faces.len(), 6);
+        // bit 0 (+Y) 保持 +Y
+        assert!(approx3(faces[0].1[0].normal, [0.0, 1.0, 0.0]));
+        // bit 2 (+Z) 旋转后法线为 +X，所有顶点 X 偏移应为 +hz = +3 -> 13.0
+        assert!(approx3(faces[2].1[0].normal, [1.0, 0.0, 0.0]));
+        for v in &faces[2].1 {
+            assert!((v.pos[0] - 13.0).abs() < 1e-5, "pos={:?}", v.pos);
+            assert!(v.pos[1] >= 0.0 - 1e-5 && v.pos[1] <= 4.0 + 1e-5);
+            assert!(v.pos[2] >= -4.0 - 1e-5 && v.pos[2] <= -2.0 + 1e-5);
+        }
+        // bit 4 (+X) 旋转后法线为 -Z，所有顶点 Z 偏移应为 -hx = -1 -> -4.0
+        assert!(approx3(faces[4].1[0].normal, [0.0, 0.0, -1.0]));
+        for v in &faces[4].1 {
+            assert!((v.pos[2] - (-4.0)).abs() < 1e-5, "pos={:?}", v.pos);
+        }
+
+        // 验证 Rz * Ry * Rx 组合顺序：先 Rx(+PI/2) 把 +Y 变 +Z，再 Ry(+PI/2) 把 +Z 变 +X，再 Rz(+PI/2) 把 +X 变 +Y
+        let composed = BoxCmd {
+            pos: [0.0, 0.0, 0.0],
+            size: [2.0, 2.0, 2.0],
+            rot: [FRAC_PI_2, FRAC_PI_2, FRAC_PI_2],
+            color: [1.0, 1.0, 1.0, 1.0],
+            tex_top: -1,
+            tex_side: -1,
+            tex_bottom: -1,
+            face_mask: 1 << 0, // 仅测 +Y 面
+        };
+        let top = box_face_vertices(&composed);
+        assert_eq!(top.len(), 1);
+        assert!(approx3(top[0].1[0].normal, [0.0, 1.0, 0.0]), "got {:?}", top[0].1[0].normal);
+
+        // rot = [0, 0, 0] 与绕任意轴旋转 0 弧度（如 2*PI）保持一致
+        let zero = BoxCmd { rot: [0.0, 0.0, 0.0], ..rotated_y };
+        let full_turn = BoxCmd { rot: [0.0, std::f32::consts::TAU, 0.0], ..rotated_y };
+        let f_zero = box_face_vertices(&zero);
+        let f_turn = box_face_vertices(&full_turn);
+        assert_eq!(f_zero.len(), f_turn.len());
+        for ((s0, v0), (s1, v1)) in f_zero.iter().zip(f_turn.iter()) {
+            assert_eq!(s0, s1);
+            for (a, b) in v0.iter().zip(v1.iter()) {
+                assert!(approx3(a.pos, b.pos));
+                assert!(approx3(a.normal, b.normal));
+            }
+        }
+    }
+
+    #[test]
+    fn wireframe_box_emits_24_vertices_for_12_edges() {
+        let cmd = WireframeBoxCmd {
+            pos: [2.0, 3.0, -4.0],
+            size: [2.0, 4.0, 6.0], // 半尺寸 (1, 2, 3)
+            color: [1.0, 0.8, 0.2, 0.9],
+        };
+        let mut verts = Vec::new();
+        emit_wireframe_box_lines(&cmd, &mut verts);
+        assert_eq!(verts.len(), 24);
+
+        let mut x_edges = 0;
+        let mut y_edges = 0;
+        let mut z_edges = 0;
+        for edge in verts.chunks_exact(2) {
+            let (a, b) = (edge[0], edge[1]);
+            assert_eq!(a.color, cmd.color);
+            assert_eq!(b.color, cmd.color);
+            for p in [a.pos, b.pos] {
+                assert!(((p[0] - 2.0).abs() - 1.0).abs() < 1e-5, "bad x: {:?}", p);
+                assert!(((p[1] - 3.0).abs() - 2.0).abs() < 1e-5, "bad y: {:?}", p);
+                assert!(((p[2] - (-4.0)).abs() - 3.0).abs() < 1e-5, "bad z: {:?}", p);
+            }
+            let dx = (a.pos[0] - b.pos[0]).abs();
+            let dy = (a.pos[1] - b.pos[1]).abs();
+            let dz = (a.pos[2] - b.pos[2]).abs();
+            if dx > 1e-5 && dy < 1e-5 && dz < 1e-5 {
+                assert!((dx - 2.0).abs() < 1e-5);
+                x_edges += 1;
+            } else if dy > 1e-5 && dx < 1e-5 && dz < 1e-5 {
+                assert!((dy - 4.0).abs() < 1e-5);
+                y_edges += 1;
+            } else if dz > 1e-5 && dx < 1e-5 && dy < 1e-5 {
+                assert!((dz - 6.0).abs() < 1e-5);
+                z_edges += 1;
+            } else {
+                panic!("edge is not axis-aligned: {:?} -> {:?}", a.pos, b.pos);
+            }
+        }
+        assert_eq!((x_edges, y_edges, z_edges), (4, 4, 4));
+    }
+
+    #[test]
+    fn font8x8_atlas_and_text_2d_layout() {
+        let (w, h, rgba) = font8x8::build_atlas_rgba();
+        assert_eq!((w, h), (128, 48));
+        assert_eq!(rgba.len(), (128 * 48 * 4) as usize);
+
+        let count_opaque_in_cell = |ch: char| -> usize {
+            let [u0, v0, u1, v1] = font8x8::glyph_uv(ch);
+            let x0 = (u0 * w as f32).round() as u32;
+            let y0 = (v0 * h as f32).round() as u32;
+            let x1 = (u1 * w as f32).round() as u32;
+            let y1 = (v1 * h as f32).round() as u32;
+            assert_eq!((x1 - x0, y1 - y0), (8, 8));
+            let mut count = 0;
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let off = ((py * w + px) * 4) as usize;
+                    if rgba[off + 3] == 255 {
+                        assert_eq!(&rgba[off..off + 4], &[255, 255, 255, 255]);
+                        count += 1;
+                    } else {
+                        assert_eq!(&rgba[off..off + 4], &[0, 0, 0, 0]);
+                    }
+                }
+            }
+            count
+        };
+
+        assert!(count_opaque_in_cell('A') > 0, "glyph 'A' must have foreground pixels");
+        assert!(count_opaque_in_cell('0') > 0, "glyph '0' must have foreground pixels");
+        assert_eq!(count_opaque_in_cell(' '), 0, "space glyph must be fully transparent");
+
+        // 非 ASCII 中文安全回退到索引 95 占位方框且非空
+        assert_eq!(font8x8::glyph_uv('中'), font8x8::glyph_uv('文'));
+        assert_eq!(font8x8::glyph_uv('中'), font8x8::glyph_uv('\u{FFFD}'));
+        assert!(count_opaque_in_cell('中') > 0, "placeholder glyph must be visible");
+
+        // scale <= 0.0 或 NaN 安全跳过
+        let mut skipped = Vec::new();
+        for bad_scale in [0.0, -1.5, f32::NAN] {
+            emit_text_2d(
+                &mut skipped,
+                &Text2DCmd { x: 10.0, y: 20.0, text: "ABC".into(), color: [1.0; 4], scale: bad_scale },
+                800.0,
+                600.0,
+            );
+        }
+        assert!(skipped.is_empty());
+
+        // 验证 '\n' 换行后第二行 Y 偏移严格增加 10 * scale，且非 ASCII 字符不 panic
+        let scale = 2.0;
+        let vw = 800.0;
+        let vh = 600.0;
+        let mut verts = Vec::new();
+        emit_text_2d(
+            &mut verts,
+            &Text2DCmd {
+                x: 40.0,
+                y: 50.0,
+                text: "A\nB中".into(),
+                color: [0.9, 0.8, 0.7, 1.0],
+                scale,
+            },
+            vw,
+            vh,
+        );
+        // 3 个可见字符：'A', 'B', '中' -> 3 * 6 = 18 顶点
+        assert_eq!(verts.len(), 18);
+
+        // emit_rect_2d 的第 4 个顶点 (索引 3, 实际是 v3_v = top-left) 对应 (x0, y0)
+        // 顶点序列为 [v0(BL), v1(BR), v2(TR), v0(BL), v2(TR), v3(TL)]
+        let ndc_y_to_px = |ndc_y: f32| (1.0 - ndc_y) * 0.5 * vh;
+        let ndc_x_to_px = |ndc_x: f32| (ndc_x + 1.0) * 0.5 * vw;
+
+        let line1_top_y = ndc_y_to_px(verts[5].pos[1]); // 'A' TL
+        let line2_top_y = ndc_y_to_px(verts[6 + 5].pos[1]); // 'B' TL
+        let cjk_left_x = ndc_x_to_px(verts[12 + 5].pos[0]); // '中' TL
+        assert!((line1_top_y - 50.0).abs() < 1e-4);
+        assert!((line2_top_y - (50.0 + 10.0 * scale)).abs() < 1e-4);
+        assert!((cjk_left_x - (40.0 + 8.0 * scale)).abs() < 1e-4);
+        assert_eq!(verts[12 + 5].uv, [font8x8::glyph_uv('中')[0], font8x8::glyph_uv('中')[1]]);
     }
 
     #[test]

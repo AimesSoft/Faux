@@ -1,11 +1,13 @@
 //! Faux 跨平台原生 GPU 外壳（`faux-wgpu`）。
 //! 支持窗口交互运行（winit + wgpu）与无头 GPU 离屏渲染导出 PNG（`--headless-png`）。
 
+mod font8x8;
+mod host;
 mod protocol;
 mod renderer;
 
-use faux::{SourceFile, build, run::Session};
-use protocol::collect_frame;
+use host::{RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr};
+use protocol::{HostInput, collect_frame, encode_input, filter_text_input};
 use renderer::GpuRenderer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,9 +15,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 struct CliArgs {
@@ -82,61 +84,86 @@ fn parse_args() -> Result<CliArgs, String> {
     Ok(cli)
 }
 
-fn load_session(cli: &CliArgs) -> Result<Session, String> {
-    let mut files = Vec::new();
+fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
+    let mut entries = Vec::with_capacity(cli.sources.len());
     for (path, is_mod) in &cli.sources {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        files.push(SourceFile { path: path.clone(), text, is_mod: *is_mod });
+        entries.push(SourceEntry { path: path.clone(), text, is_mod: *is_mod });
     }
-    let built = build(&files).map_err(|errs| errs.join("\n"))?;
-    let mut session = Session::new(built.code, protocol::NATIVES).map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
-    if let Some(setup) = &cli.setup {
-        session
-            .call(setup, vec![])
-            .map_err(|r| format!("开局故障：{} ({}:{})", r.message, r.file, r.line))?;
+    SessionHost::start(entries, cli.setup.clone())
+}
+
+fn flush_step_logs(new_output: &[String], new_log: &[String], view_errors: &[String]) {
+    for line in new_output {
+        println!("{line}");
     }
-    Ok(session)
+    for line in new_log {
+        println!("{line}");
+    }
+    for err in view_errors {
+        eprintln!("{err}");
+    }
+}
+
+fn request_adapter_with_fallback(
+    instance: &wgpu::Instance,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+) -> Option<wgpu::Adapter> {
+    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface,
+        force_fallback_adapter: false,
+    }))
+    .or_else(|| {
+        eprintln!("faux-wgpu: 未找到硬件 GPU 适配器，自动回退软件适配器（fallback）");
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface,
+            force_fallback_adapter: true,
+        }))
+    })
 }
 
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
-    let mut session = load_session(cli)?;
+    let mut host = load_host(cli)?;
     for frame_idx in 0..cli.frames.max(1) {
         let mut inputs = Vec::new();
         if frame_idx == 0 {
-            if let Ok(resize) = session.input("InputEvent", &format!(r#"{{"Resize":[{},{}]}}"#, cli.width, cli.height)) {
+            if let Ok(resize) = encode_input(host.session(), &HostInput::Resize(cli.width as i32, cli.height as i32)) {
                 inputs.push(resize);
             }
             for raw in &cli.send_inputs {
-                let ev = session
+                let ev = host
+                    .session()
                     .input("InputEvent", raw)
                     .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
                 inputs.push(ev);
             }
         }
-        if let Ok(tick) = session.input("InputEvent", r#"{"Tick":[0.05]}"#) {
+        if let Ok(tick) = encode_input(host.session(), &HostInput::Tick(0.05)) {
             inputs.push(tick);
         }
-        if !session.step(inputs) {
-            if let Some(f) = session.fault() {
-                return Err(format!("第 {} 帧运行故障：{} ({}:{})", f.frame, f.message, f.file, f.line));
+        match host.step(inputs) {
+            StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                flush_step_logs(&new_output, &new_log, &view_errors);
             }
-            return Err("会话在第 0 帧后停止".into());
-        }
-    }
-    if !session.view_errors.is_empty() {
-        for err in &session.view_errors {
-            eprintln!("表现域错误：{} ({}:{})", err.message, err.file, err.line);
+            StepOutcome::Faulted(banner) => {
+                eprintln!("{}", format_fault_stderr(&banner));
+                return Err(format!(
+                    "第 {} 帧模拟域运行故障：{} ({}:{})",
+                    banner.frame, banner.message, banner.file, banner.line
+                ));
+            }
+            StepOutcome::AlreadyFaulted => {
+                return Err("会话已处于故障状态".into());
+            }
         }
     }
 
-    let frame_cmds = collect_frame(&session.overlay);
+    let frame_cmds = collect_frame(&host.session().overlay);
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-    }))
-    .ok_or("未找到可用的原生 GPU 适配器（Metal / Vulkan / DX12）")?;
+    let adapter = request_adapter_with_fallback(&instance, None)
+        .ok_or("未找到可用的 GPU 适配器（Metal / Vulkan / DX12 及软件回退均不可用）")?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
         .map_err(|e| format!("创建 GPU 设备失败: {e}"))?;
 
@@ -163,30 +190,53 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
 
 struct WindowedApp {
     cli: CliArgs,
-    session: Session,
+    host: SessionHost,
     window: Option<Arc<Window>>,
     surface: Option<wgpu::Surface<'static>>,
     surface_config: Option<wgpu::SurfaceConfiguration>,
     gpu: Option<GpuRenderer>,
-    pending_inputs: Vec<String>,
+    pending_inputs: Vec<HostInput>,
     last_frame: Instant,
     last_cursor: Option<(f64, f64)>,
     dragging: bool,
     scale_factor: f64,
     cursor_locked: bool,
     game_wants_lock: Option<bool>,
+    minimized: bool,
+    modifiers: ModifiersState,
 }
 
 impl WindowedApp {
-    fn push_event(&mut self, json: String) {
-        self.pending_inputs.push(json);
+    fn push_event(&mut self, event: HostInput) {
+        self.pending_inputs.push(event);
     }
 
     fn logical_dims(phys_w: u32, phys_h: u32, scale: f64) -> (i32, i32) {
-        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let lw = ((phys_w as f64) / scale).round().max(1.0) as i32;
         let lh = ((phys_h as f64) / scale).round().max(1.0) as i32;
         (lw, lh)
+    }
+
+    fn current_logical_dims(&self) -> (i32, i32) {
+        let (phys_w, phys_h) = if let Some(cfg) = &self.surface_config {
+            (cfg.width.max(1), cfg.height.max(1))
+        } else if let Some(window) = &self.window {
+            let sz = window.inner_size();
+            (sz.width.max(1), sz.height.max(1))
+        } else {
+            (self.cli.width.max(1), self.cli.height.max(1))
+        };
+        Self::logical_dims(phys_w, phys_h, self.scale_factor)
+    }
+
+    fn logical_pos(&self, phys_x: f64, phys_y: f64) -> (f64, f64) {
+        let scale = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor
+        } else {
+            1.0
+        };
+        (phys_x / scale, phys_y / scale)
     }
 
     fn lock_cursor(&mut self) {
@@ -220,6 +270,7 @@ impl ApplicationHandler for WindowedApp {
             .with_title(self.cli.title.clone())
             .with_inner_size(LogicalSize::new(self.cli.width, self.cli.height));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        window.set_ime_allowed(true);
         let size = window.inner_size();
         let scale = window.scale_factor();
         self.scale_factor = scale;
@@ -229,12 +280,8 @@ impl ApplicationHandler for WindowedApp {
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
         let surface = instance.create_surface(window.clone()).expect("create surface");
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .expect("find GPU adapter");
+        let adapter = request_adapter_with_fallback(&instance, Some(&surface))
+            .expect("find GPU adapter (hardware or fallback)");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .expect("create GPU device");
 
@@ -263,7 +310,7 @@ impl ApplicationHandler for WindowedApp {
         self.surface = Some(surface);
         self.window = Some(window);
         self.last_frame = Instant::now();
-        self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
+        self.push_event(HostInput::Resize(lw, lh));
     }
 
     fn device_event(
@@ -272,30 +319,39 @@ impl ApplicationHandler for WindowedApp {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        if self.cli.fps_cursor
+        if !self.host.is_faulted()
+            && self.cli.fps_cursor
             && self.cursor_locked
             && let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
         {
             let sx = dx * 0.0025;
             let sy = dy * 0.0025;
-            self.push_event(format!(r#"{{"PointerDelta":[{sx:.5},{sy:.5}]}}"#));
+            self.push_event(HostInput::PointerDelta(sx, sy));
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(new_modifiers) => {
+                self.modifiers = new_modifiers.state();
+            }
             WindowEvent::Focused(false) => {
                 if self.cursor_locked {
                     self.unlock_cursor();
                 }
             }
             WindowEvent::Resized(new_size) => {
+                if new_size.width == 0 || new_size.height == 0 {
+                    self.minimized = true;
+                    return;
+                }
+                self.minimized = false;
                 if let Some(window) = &self.window {
                     self.scale_factor = window.scale_factor();
                 }
-                let phys_w = new_size.width.max(1);
-                let phys_h = new_size.height.max(1);
+                let phys_w = new_size.width;
+                let phys_h = new_size.height;
                 let (lw, lh) = Self::logical_dims(phys_w, phys_h, self.scale_factor);
                 if let (Some(surface), Some(cfg), Some(gpu)) =
                     (&self.surface, &mut self.surface_config, &mut self.gpu)
@@ -305,10 +361,15 @@ impl ApplicationHandler for WindowedApp {
                     surface.configure(&gpu.device, cfg);
                     gpu.resize(cfg.width, cfg.height, lw as f32, lh as f32);
                 }
-                self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
+                if !self.host.is_faulted() {
+                    self.push_event(HostInput::Resize(lw, lh));
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.scale_factor = scale_factor;
+                if self.minimized {
+                    return;
+                }
                 let (phys_w, phys_h) = if let Some(cfg) = &self.surface_config {
                     (cfg.width.max(1), cfg.height.max(1))
                 } else if let Some(window) = &self.window {
@@ -321,14 +382,82 @@ impl ApplicationHandler for WindowedApp {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(phys_w, phys_h, lw as f32, lh as f32);
                 }
-                self.push_event(format!(r#"{{"Resize":[{lw},{lh}]}}"#));
+                if !self.host.is_faulted() {
+                    self.push_event(HostInput::Resize(lw, lh));
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                let down = event.state == ElementState::Pressed;
+                if self.host.is_faulted() {
+                    if down && !event.repeat && let PhysicalKey::Code(code) = event.physical_key {
+                        match code {
+                            KeyCode::KeyR if self.modifiers.shift_key() => match self.host.restart() {
+                                Ok(()) => {
+                                    self.game_wants_lock = None;
+                                    self.pending_inputs.clear();
+                                    let (lw, lh) = self.current_logical_dims();
+                                    self.push_event(HostInput::Resize(lw, lh));
+                                    let disabled = self.host.disabled_mods();
+                                    if disabled.is_empty() {
+                                        eprintln!("faux-wgpu: 已重开会话。");
+                                    } else {
+                                        eprintln!(
+                                            "faux-wgpu: 已重开会话（当前已停用 {} 个模组：{}）。",
+                                            disabled.len(),
+                                            disabled.join(", ")
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("faux-wgpu: 重开会话失败：{err}");
+                                }
+                            },
+                            KeyCode::KeyR => match self.host.retry() {
+                                RetryOutcome::Recovered { new_output, new_log, view_errors } => {
+                                    flush_step_logs(&new_output, &new_log, &view_errors);
+                                    eprintln!("faux-wgpu: 原样重试成功，会话已恢复推进。");
+                                }
+                                RetryOutcome::StillFaulted(banner) => {
+                                    eprintln!(
+                                        "faux-wgpu: {}",
+                                        banner.last_notice.as_deref().unwrap_or("原样重试仍停在同一处。")
+                                    );
+                                }
+                                RetryOutcome::NotFaulted => {}
+                            },
+                            KeyCode::KeyD => {
+                                if self
+                                    .host
+                                    .fault()
+                                    .and_then(|b| b.disableable_mod_path.as_ref())
+                                    .is_some()
+                                {
+                                    match self.host.disable_faulting_mod_and_restart() {
+                                        Ok(mod_path) => {
+                                            self.game_wants_lock = None;
+                                            self.pending_inputs.clear();
+                                            let (lw, lh) = self.current_logical_dims();
+                                            self.push_event(HostInput::Resize(lw, lh));
+                                            eprintln!(
+                                                "faux-wgpu: 已停用故障模组 `{mod_path}` 并重开会话。"
+                                            );
+                                        }
+                                        Err(err) => {
+                                            eprintln!("faux-wgpu: 停用故障模组失败：{err}");
+                                        }
+                                    }
+                                }
+                            }
+                            KeyCode::Escape => event_loop.exit(),
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    let down = event.state == ElementState::Pressed;
                     if code == KeyCode::Escape && down {
                         if self.game_wants_lock == Some(false) {
-                            self.push_event(r#"{"Key":["Escape",true]}"#.into());
+                            self.push_event(HostInput::Key("Escape".into(), true));
                             return;
                         }
                         if self.cli.fps_cursor && self.cursor_locked {
@@ -338,10 +467,27 @@ impl ApplicationHandler for WindowedApp {
                         event_loop.exit();
                         return;
                     }
-                    self.push_event(format!(r#"{{"Key":["{code:?}",{down}]}}"#));
+                    self.push_event(HostInput::Key(format!("{code:?}"), down));
+                }
+                if down
+                    && let Some(raw) = event.text.as_deref()
+                    && let Some(text) = filter_text_input(raw)
+                {
+                    self.push_event(HostInput::Text(text));
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if self.host.is_faulted() {
+                    return;
+                }
+                if let Some(filtered) = filter_text_input(&text) {
+                    self.push_event(HostInput::Text(filtered));
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.host.is_faulted() {
+                    return;
+                }
                 let down = state == ElementState::Pressed;
                 if self.cli.fps_cursor && !self.cursor_locked && down && self.game_wants_lock != Some(false) {
                     self.lock_cursor();
@@ -358,42 +504,89 @@ impl ApplicationHandler for WindowedApp {
                     MouseButton::Right => 2,
                     _ => 3,
                 };
-                self.push_event(format!(r#"{{"MouseButton":[{idx},{down}]}}"#));
+                self.push_event(HostInput::MouseButton(idx, down));
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.host.is_faulted() {
+                    return;
+                }
+                if !self.cursor_locked {
+                    let (lx, ly) = self.logical_pos(position.x, position.y);
+                    self.push_event(HostInput::PointerPos(lx, ly));
+                }
                 if !self.cli.fps_cursor {
-                    if let Some((lx, ly)) = self.last_cursor && self.dragging {
-                        let dx = (position.x - lx) * 0.005;
-                        let dy = (position.y - ly) * 0.005;
-                        self.push_event(format!(r#"{{"PointerDelta":[{dx:.4},{dy:.4}]}}"#));
+                    if let Some((last_x, last_y)) = self.last_cursor && self.dragging {
+                        let dx = (position.x - last_x) * 0.005;
+                        let dy = (position.y - last_y) * 0.005;
+                        self.push_event(HostInput::PointerDelta(dx, dy));
                     }
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let step = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => if y > 0.0 { 1 } else { -1 },
-                    MouseScrollDelta::PixelDelta(p) => if p.y > 0.0 { 1 } else { -1 },
+            WindowEvent::Touch(touch) => {
+                if self.host.is_faulted() {
+                    return;
+                }
+                let phase = match touch.phase {
+                    TouchPhase::Started => 0,
+                    TouchPhase::Moved => 1,
+                    TouchPhase::Ended => 2,
+                    TouchPhase::Cancelled => 3,
                 };
-                self.push_event(format!(r#"{{"Wheel":[{step}]}}"#));
+                let (lx, ly) = self.logical_pos(touch.location.x, touch.location.y);
+                self.push_event(HostInput::Touch(touch.id as i32, phase, lx, ly));
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.host.is_faulted() {
+                    return;
+                }
+                let y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y,
+                };
+                if y > 0.0 {
+                    self.push_event(HostInput::Wheel(1));
+                } else if y < 0.0 {
+                    self.push_event(HostInput::Wheel(-1));
+                }
             }
             WindowEvent::RedrawRequested => {
+                if self.minimized {
+                    return;
+                }
                 let now = Instant::now();
                 let dt = (now - self.last_frame).as_secs_f64().clamp(0.001, 0.05);
                 self.last_frame = now;
 
-                let mut decoded = Vec::new();
-                for raw in self.pending_inputs.drain(..) {
-                    if let Ok(v) = self.session.input("InputEvent", &raw) {
-                        decoded.push(v);
+                if !self.host.is_faulted() {
+                    let mut decoded = Vec::new();
+                    for input in self.pending_inputs.drain(..) {
+                        if let Ok(v) = encode_input(self.host.session(), &input) {
+                            decoded.push(v);
+                        }
+                    }
+                    if let Ok(tick) = encode_input(self.host.session(), &HostInput::Tick(dt)) {
+                        decoded.push(tick);
+                    }
+                    match self.host.step(decoded) {
+                        StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                            flush_step_logs(&new_output, &new_log, &view_errors);
+                        }
+                        StepOutcome::Faulted(banner) => {
+                            self.unlock_cursor();
+                            self.dragging = false;
+                            self.pending_inputs.clear();
+                            eprintln!("{}", format_fault_stderr(&banner));
+                        }
+                        StepOutcome::AlreadyFaulted => {}
                     }
                 }
-                if let Ok(tick) = self.session.input("InputEvent", &format!(r#"{{"Tick":[{dt:.4}]}}"#)) {
-                    decoded.push(tick);
-                }
-                let _ = self.session.step(decoded);
-                let frame_cmds = collect_frame(&self.session.overlay);
-                if self.cli.fps_cursor
+
+                let mut frame_cmds = collect_frame(&self.host.session().overlay);
+                if let Some(banner) = self.host.fault() {
+                    let (lw, lh) = self.current_logical_dims();
+                    append_fault_overlay(&mut frame_cmds, lw as f32, lh as f32, banner);
+                } else if self.cli.fps_cursor
                     && let Some(want) = frame_cmds.cursor_locked
                 {
                     let prev = self.game_wants_lock;
@@ -428,7 +621,9 @@ impl ApplicationHandler for WindowedApp {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(w) = &self.window {
+        if !self.minimized
+            && let Some(w) = &self.window
+        {
             w.request_redraw();
         }
     }
@@ -452,8 +647,8 @@ fn main() -> ExitCode {
         };
     }
 
-    let session = match load_session(&cli) {
-        Ok(s) => s,
+    let host = match load_host(&cli) {
+        Ok(h) => h,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
@@ -462,7 +657,7 @@ fn main() -> ExitCode {
     let event_loop = EventLoop::new().expect("create event loop");
     let mut app = WindowedApp {
         cli,
-        session,
+        host,
         window: None,
         surface: None,
         surface_config: None,
@@ -474,6 +669,8 @@ fn main() -> ExitCode {
         scale_factor: 1.0,
         cursor_locked: false,
         game_wants_lock: None,
+        minimized: false,
+        modifiers: ModifiersState::empty(),
     };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("窗口事件循环异常: {err}");

@@ -42,6 +42,36 @@ extern fn draw_box(
     face_mask: i32 = 63,
 )
 
+/// 绘制一个按欧拉角 (rx, ry, rz)（弧度，绕局部 X → Y → Z 顺序，即 Rz * Ry * Rx）旋转后的 3D 长方体。
+/// 贴图、透明排序与 6 面剔除语义与 draw_box 完全一致。
+extern fn draw_box_rotated(
+    x: f32,
+    y: f32,
+    z: f32,
+    sx: f32,
+    sy: f32,
+    sz: f32,
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    color: Color,
+    tex_top: i32 = -1,
+    tex_side: i32 = -1,
+    tex_bottom: i32 = -1,
+    face_mask: i32 = 63,
+)
+
+/// 绘制中心位于 (x, y, z)、尺寸 (sx, sy, sz) 的 3D 轴对齐线框盒（12 条边），适用于选框、碰撞箱与调试边界。
+extern fn draw_box_wireframe(
+    x: f32,
+    y: f32,
+    z: f32,
+    sx: f32,
+    sy: f32,
+    sz: f32,
+    color: Color,
+)
+
 /// 控制原生窗口是否锁定鼠标光标（例如 FPS 游玩时为 true，打开物品栏/菜单时为 false 释放光标）。
 extern fn set_cursor_locked(locked: bool)
 
@@ -57,6 +87,16 @@ extern fn draw_rect_2d(
     v0: f32 = 0.0,
     u1: f32 = 1.0,
     v1: f32 = 1.0,
+)
+
+/// 使用外壳内置 8×8 等宽像素字体在逻辑像素 (x, y) 起绘制 2D 文本。
+/// 支持 `\n` 换行（单字宽 8 * scale、行距 10 * scale）；可见 ASCII 0x20..=0x7E 渲染清晰字形，其他字符绘制安全方框占位符。
+extern fn draw_text_2d(
+    x: f32,
+    y: f32,
+    text: Text,
+    color: Color,
+    scale: f32 = 2.0,
 )
 
 /// 注册或启用全屏后处理 WGSL 着色器（由外壳经 naga 合法编译为原生 GPU 指令，零 CPU JIT）。
