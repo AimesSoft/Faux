@@ -12,7 +12,7 @@ pub struct EntitySlot {
 #[derive(Default)]
 pub(super) struct Slots {
     pub(super) rows: Vec<u32>,
-    owners: Vec<u64>,
+    pub(super) owners: Vec<u64>,
     /// 每个槽的已安装组件；不扫描无关列，也不为每次销毁分配键表。
     components: Vec<SmallVec<[Id; 4]>>,
     free: Vec<u32>,

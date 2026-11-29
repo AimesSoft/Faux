@@ -45,12 +45,12 @@ fn execute_words(activation: &mut Activation<'_>, world: &mut Fast, bindings: &B
     meter: &mut Meter, coordinates: Coordinates) -> Result<u64, FaultAt>
 {
     unsafe { activation.start_words(&[], false) }.unwrap();
-    drive(activation, world, bindings, meter, coordinates, Activation::run_words)
+    drive(activation, world, bindings, meter, coordinates, Activation::run_words_compact)
 }
 
-fn drive<'image, T>(activation: &mut Activation<'image>, world: &mut Fast, bindings: &Bindings,
+fn drive<'image, T, H>(activation: &mut Activation<'image>, world: &mut Fast, bindings: &Bindings,
     meter: &mut Meter, coordinates: Coordinates,
-    run: impl Fn(&mut Activation<'image>, &mut Meter, Coordinates) -> Result<Exit<T>, faux_portable::HostError>,
+    run: impl Fn(&mut Activation<'image>, &mut Meter, Coordinates) -> Result<Exit<T, H>, faux_portable::HostError>,
 ) -> Result<T, FaultAt>
 {
     world.begin();
@@ -59,10 +59,13 @@ fn drive<'image, T>(activation: &mut Activation<'image>, world: &mut Fast, bindi
             Exit::Returned(value) => break Ok(value),
             Exit::Fault(fault) => break Err(fault),
             Exit::Host { .. } => {
-                if let Ok(request) = activation.request() {
+                if let Ok(request) = activation.request_words() {
                     assert!(matches!(request.op, Op::Builtin(_, Builtin::Abs, _, _)));
-                    let result = Number::of(&Layout::I32).unwrap().abs(&request.args[0]);
-                    if let Some(fault) = activation.complete(result, coordinates).unwrap() { break Err(fault); }
+                    let (layout, word) = request.args().next().unwrap();
+                    assert_eq!(layout, &Layout::I32);
+                    assert_eq!(request.result, &Layout::I32);
+                    let result = (word as i32).checked_abs().map(|value| value as u64).ok_or(faux_exec::model::Fault::Overflow);
+                    if let Some(fault) = unsafe { activation.complete_words(result, coordinates) }.unwrap() { break Err(fault); }
                 } else if let Err(fault) = activation.service_world(world, bindings, coordinates).unwrap() {
                     break Err(fault);
                 }
@@ -765,6 +768,43 @@ done:1 - Return "result""#.parse().unwrap();
     }
 
     #[test]
+    fn integer_repr_reads_same_local_after_branch_and_write() {
+        use faux_exec::number::Overflow;
+        let source = r#"{"session":"integer-repr","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
+region main {"signature":{"params":[],"result":"checked"},"slots":{"integer":{"Value":"i32"},"initial":{"Value":"wrapped"},"replacement":{"Value":"wrapped"},"local":{"Inout":"wrapped"},"alias":{"ReadOnly":"checked"},"value":{"Value":"checked"}},"owner":null,"lower":null}
+start:0 - Int ["integer",7]
+start:1 ! Convert ["initial","integer"]
+start:2 - Local ["local","initial"]
+start:3 - IntegerRepr ["alias","local"]
+start:4 - Jump "next:0"
+next:0 - Int ["integer",9]
+next:1 ! Convert ["replacement","integer"]
+next:2 ! Write ["local","replacement"]
+next:3 ! Read ["value","alias"]
+next:4 - Return "value""#;
+        for boundary in [false, true] {
+            let text = if boundary { source.to_owned() } else { source.replace("start:4 - Jump \"next:0\"", "start:4 - Mark") };
+            let (config, rest) = text.split_once('\n').unwrap();
+            let mut config: Value = config.parse().unwrap();
+            config["layouts"]["wrapped"] = json!(Layout::Number(Number::integer(64, false, Overflow::Wrap)));
+            config["layouts"]["checked"] = json!(Layout::Number(Number::integer(64, false, Overflow::Check)));
+            let program: Program = format!("{config}\n{rest}").parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            let mut activation = image.activation();
+            activation.start(&[], false).unwrap();
+            let mut reference = program.start().unwrap();
+            let mut books = FrameMeter { budget: 4, fuel: 3 };
+            let mut meter = Meter { budget: 4, fuel: 3 };
+            let expected = reference.advance_metered(&program, &mut vec![], &mut books, 5).unwrap().unwrap();
+            let Exit::Returned(word) = activation.run_words_compact(&mut meter, Coordinates { frame: 0, segment: 5 }).unwrap()
+                else { panic!("整数表示别名没有返回"); };
+            assert_eq!(expected, Status::Done(json!(9)));
+            assert_eq!(json!(word), json!(9));
+            assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+        }
+    }
+
+    #[test]
     fn loop_local_reuse_does_not_retarget_previous_projection() {
         let source = r#"{"session":"loop-local","entry":"main","layouts":{"bool":"Bool","i32":"I32","row":{"Record":{"value":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"cursor":{"FrozenCursor":"row"},"row":{"Value":"row"},"seed":{"ReadOnly":"row"},"local":{"ReadOnly":"row"},"retained":{"ReadOnly":"i32"},"field":{"ReadOnly":"i32"},"value":{"Value":"i32"},"limit":{"Value":"i32"},"test":{"Value":"bool"}},"owner":null,"lower":null}
@@ -1372,7 +1412,7 @@ done:0 - Return "result""#;
     }
 
     #[test]
-    fn charged_host_fault_matches_reference() {
+    fn charged_inline_builtin_fault_matches_reference() {
         let program: Program = EXAMPLE.replace("-42", "-2147483648").parse().unwrap();
         let image = Image::link(&program, "main").unwrap();
         let mut activation = image.activation();
@@ -1402,9 +1442,6 @@ done:0 - Return "result""#;
         world.begin();
         loop {
             match activation.run(&mut meter, coordinates).unwrap() {
-                Exit::Host { .. } if activation.request().is_ok() => {
-                    assert!(activation.complete(Ok(json!(42)), coordinates).unwrap().is_none());
-                }
                 Exit::Host { .. } => activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap(),
                 Exit::Yielded { at, next } => {
                     assert_eq!(at.site, "yield:0".parse().unwrap());
@@ -1426,5 +1463,75 @@ done:0 - Return "result""#;
         let Exit::Returned(value) = result else { panic!("恢复没有返回：{result:?}"); };
         assert_eq!(reference.advance_metered(&program, &mut vec![], &mut books, 0).unwrap(), Ok(Status::Done(value)));
         assert_eq!((meter.budget, meter.fuel), (books.budget, books.fuel));
+    }
+
+    #[test]
+    fn inline_numeric_builtins_match_reference() {
+        use faux_exec::number::Overflow;
+        let fix = Number::Fix;
+        let mut cases = vec![];
+        for policy in [Overflow::Check, Overflow::Wrap, Overflow::Saturate] {
+            for bits in [8, 16, 32, 64] {
+                cases.push((Number::integer(bits, true, policy), "Abs", vec![json!((i64::MIN) >> (64 - bits))]));
+                cases.push((Number::integer(bits, false, policy), "Max", vec![json!(u64::MAX >> (64 - bits)), json!(0)]));
+            }
+        }
+        for value in [i64::MIN, i64::MAX, -1, 0, 1, (1 << 30) - 1, 1 << 30, (1 << 30) + 1, 1 << 31, 3 << 30] {
+            for name in ["SinTurns", "CosTurns", "Floor", "Abs"] {
+                cases.push((fix, name, vec![json!(value)]));
+            }
+        }
+        for (name, args) in [("Min", vec![json!(-10), json!(5)]), ("Clamp", vec![json!(0), json!(3), json!(-2)])] {
+            cases.push((fix, name, args));
+        }
+        for (number, name, values) in cases {
+            let mut cfg = json!({"session":"inline","entry":"main","layouts":{"i32":"I32","bool":"Bool","num":Layout::Number(number)},
+                "resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":3});
+            let mut slots = json!({"out":{"Value":"num"}});
+            let mut loads = String::new();
+            let mut args = Vec::new();
+            for (index, value) in values.iter().enumerate() {
+                let place = format!("place{index}");
+                let arg = format!("arg{index}");
+                cfg["resources"][&place] = json!(["num",value]);
+                slots[&place] = json!({"Inout":"num"});
+                slots[&arg] = json!({"Value":"num"});
+                loads += &format!("{place}:0 - Resource {}\n{place}:1 ! Read {}\n", json!([place,place]), json!([arg,place]));
+                args.push(arg);
+            }
+            let header = json!({"signature":{"params":[],"result":"num"},"slots":slots,"owner":null,"lower":null});
+            let op = json!(["out",name,args,true]);
+            let program: Program = format!("{cfg}\nregion main {header}\n{loads}builtin:0 ! Builtin {op}\nexit:0 - Return \"out\"").parse().unwrap();
+            let image = Image::link(&program, "main").unwrap();
+            for budget in [0, 4] {
+                let mut reference = program.start().unwrap();
+                let mut books = FrameMeter { budget, fuel: 3 };
+                let expected = reference.advance_metered(&program, &mut vec![], &mut books, 7).unwrap();
+                let (mut world, bindings) = world(&program);
+                let mut activation = image.activation();
+                activation.start(&[], false).unwrap();
+                let mut meter = Meter { budget, fuel: 3 };
+                let coordinates = Coordinates { frame: 0, segment: 7 };
+                world.begin();
+                loop {
+                    match activation.run_compact(&mut meter, coordinates).unwrap() {
+                        Exit::Host { .. } => {
+                            assert!(activation.request_words().is_err(), "{op} 不能交还宿主");
+                            activation.service_world(&mut world, &bindings, coordinates).unwrap().unwrap();
+                        }
+                        Exit::Returned(value) => { assert_eq!(expected, Ok(Status::Done(value)), "{op}"); break; }
+                        Exit::Fault(actual) => {
+                            let expected = expected.unwrap_err();
+                            assert_eq!((actual.kind, actual.coordinates.frame, actual.coordinates.segment, actual.site),
+                                (expected.kind, expected.frame, expected.segment, expected.site), "{op}");
+                            break;
+                        }
+                        other => panic!("意外退出：{other:?}"),
+                    }
+                }
+                world.finish(false);
+                assert_eq!(meter, Meter { budget: budget.saturating_sub(1), fuel: 3 });
+            }
+        }
     }
 }

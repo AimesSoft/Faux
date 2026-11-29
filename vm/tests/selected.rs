@@ -48,6 +48,43 @@ done:0 - Return "out"
 
 #[cfg(feature = "portable")]
 #[test]
+fn whole_numeric_builtin_matches_exec_and_rolls_back() {
+    use faux_exec::{model::{Place, Root}, reference::{FrameMeter, Session}};
+    let template = r#"
+{"session":"numeric","entry":"main","layouts":{"i32":"I32","bool":"Bool","n":{"Number":{"Integer":{"bits":16,"signed":true,"overflow":"POLICY"}}}},"resources":{"value":["n",INPUT],"zero":["n",0]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"n"},"slots":{"pos":{"Inout":"n"},"input":{"Value":"n"},"out":{"Value":"n"}} ,"owner":"test","lower":null}
+value:0 - Resource ["pos","value"]
+load:0 ! Read ["input","pos"]
+zero:0 - Resource ["pos","zero"]
+clear:0 ! Read ["out","pos"]
+again:0 - Resource ["pos","value"]
+save:0 ! Write ["pos","out"]
+absolute:0 ! Builtin ["out","Abs",["input"],true]
+clamp:0 ! Builtin ["out","Clamp",["out","input","input"],true]
+done:0 - Return "out"
+"#;
+    for (policy, input) in [("Check", -32768), ("Wrap", -32768), ("Saturate", -32768), ("Check", -27)] {
+        let source = template.replace("POLICY", policy).replace("INPUT", &input.to_string())
+            .parse::<faux_exec::ir::Program>().unwrap();
+        let code = faux_vm::compile(&source).unwrap();
+        let place = Place { root: Root::Resource("value".into()), path: vec![] };
+        for (budget, fuel) in [(20, 20), (20, 1), (5, 20)] {
+            let mut fast = code.simulation();
+            let mut safe = Session::new(&source).unwrap();
+            let meter = || FrameMeter { budget, fuel };
+            let actual = fast.root::<true>("main", meter()).unwrap()
+                .map_err(|fault| (fault.kind, fault.frame, fault.segment, fault.site));
+            let expected = safe.root("main", 0, false, meter()).unwrap()
+                .map_err(|fault| (fault.kind, fault.frame, fault.segment, fault.site));
+            assert_eq!(fast.whole_entries(), 1);
+            assert_eq!(actual, expected, "{policy}({input})，预算 {budget}，燃料 {fuel}");
+            assert_eq!(fast.resources()["value"], safe.world.read(&place).unwrap());
+        }
+    }
+}
+
+#[cfg(feature = "portable")]
+#[test]
 fn whole_word_record_argument_returns_to_rust_frame() {
     let text = r#"
 {"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool","pair":{"Record":{"a":"i32","b":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}

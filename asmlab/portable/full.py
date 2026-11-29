@@ -377,6 +377,40 @@ unsigned lab_numeric(unsigned op, unsigned bits, unsigned sign, unsigned policy,
 ''' + '\n'.join(bodies) + '\n}\n__builtin_unreachable();\n}\n'
 
 
+def library_builtins():
+    handlers = {
+        'LibraryFloor_fix': 'frame[ins->dst]=frame[ins->left]&~0xffffffffULL;',
+        'LibrarySinTurns_fix': 'frame[ins->dst]=sin_turns_word(frame[ins->left]);',
+        'LibraryCosTurns_fix': 'frame[ins->dst]=sin_turns_word(frame[ins->left]+(1ULL<<30));',
+    }
+    for tag, bits, signed in [('fix', 64, True)] + [
+        (f'{prefix}{bits}', bits, signed) for prefix, signed in [('i', True), ('u', False)]
+        for bits in (8, 16, 32, 64)
+    ]:
+        word = scalar_type(bits, signed)
+        for name, pick in [('Min', 'left>right ? right : left'), ('Max', 'left>right ? left : right'),
+                           ('Clamp', 'lower>high ? high : lower')]:
+            body = f'const {word} left=({word})frame[ins->left], right=({word})frame[ins->right];'
+            if name == 'Clamp':
+                body += f'\nconst {word} lower=left>right ? left : right, high=({word})frame[ins->bits];'
+            handlers[f'Library{name}_{tag}'] = body + f'\nframe[ins->dst]=(u64)({pick});'
+        if not signed:
+            handlers[f'LibraryAbs_{tag}'] = f'frame[ins->dst]=(u64)({word})frame[ins->left];'
+            continue
+        maximum = f'__INT{bits}_MAX__'
+        for policy in ('Check', 'Sat', 'Wrap') if tag != 'fix' else ('',):
+            body = f'const {word} value=({word})frame[ins->left];'
+            if policy == 'Wrap':
+                body += f'\nframe[ins->dst]=value<0 ? (u64)({word})(0ULL-(u64)value) : (u64)value;'
+            else:
+                if policy == 'Sat':
+                    body += f'\nframe[ins->dst]=(u64)(value==(-{maximum}-1) ? {maximum} : value<0 ? -value : value);'
+                else:
+                    body += f'\nif(value==(-{maximum}-1)) EXIT(OVERFLOW,ins->site);\nframe[ins->dst]=(u64)(value<0 ? -value : value);'
+            handlers[f'LibraryAbs_{tag}' + (f'_{policy}' if policy else '')] = body
+    return handlers
+
+
 LIBRARY = {
     'LibraryBackLess': '''CHARGE_AT(ins->flags,ins->site);
         const Instruction *less=ctx->code+ins->imm, *branch=less+1;
@@ -601,8 +635,9 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
     ops += list(typed) + list(compounds) + list(paths) + list(BORROWED_SPAN) + list(LINKED_QUERY) + list(LINKED_EVENTS) + list(places)
     linked = BORROWED_SPAN | LINKED_QUERY | LINKED_EVENTS | places
     if library:
+        builtins = library_builtins()
         ops += list(LIBRARY)
-        linked |= LIBRARY
+        linked |= LIBRARY | builtins
         for tail, name in enumerate(('LibraryCallLeaf', 'LibraryTailLeaf')):
             ops.append(name)
             linked[name] = word_leaf_handler(tail)
@@ -619,6 +654,7 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
                 statements.append(f'{{ {statement} }}')
             ops.append(name)
             linked[name] = '\n++ins; next=ins+1;\n'.join(statements)
+        ops += list(builtins)
     if region:
         ops += list(REGION_PAGE)
         linked |= REGION_PAGE

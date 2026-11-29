@@ -72,13 +72,32 @@ pub(super) fn order(number: Number, left: &Value, right: &Value) -> std::cmp::Or
     if matches!(number, Number::F32 | Number::F64) {
         real(number, left).total_cmp(&real(number, right))
     } else {
-        let wide = |value: &Value| {
-            value
-                .as_i64()
-                .map(i128::from)
-                .unwrap_or_else(|| i128::from(value.as_u64().unwrap()))
-        };
-        wide(left).cmp(&wide(right))
+        integer_order(left, right)
+    }
+}
+
+pub(super) fn integer_order(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let wide = |value: &Value| {
+        value.as_i64().map(i128::from).unwrap_or_else(|| i128::from(value.as_u64().unwrap()))
+    };
+    wide(left).cmp(&wide(right))
+}
+
+pub(super) fn bound(builtin: faux_exec::ir::Builtin, first: Value, second: Value,
+    high: impl FnOnce() -> Value, order: impl Fn(&Value, &Value) -> std::cmp::Ordering) -> Value {
+    use faux_exec::ir::Builtin::*;
+    let greater = order(&first, &second).is_gt();
+    match builtin {
+        Min if greater => second,
+        Min => first,
+        Max if greater => first,
+        Max => second,
+        Clamp => {
+            let lower = if greater { first } else { second };
+            let high = high();
+            if order(&lower, &high).is_gt() { high } else { lower }
+        }
+        _ => unreachable!(),
     }
 }
 

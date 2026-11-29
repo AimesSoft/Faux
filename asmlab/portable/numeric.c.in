@@ -7,6 +7,21 @@ typedef unsigned __int128 uwide;
 enum { OK, OVERFLOW, DIVIDE_ZERO, HOST };
 enum { CHECK, SATURATE, WRAP, FIX, FLOAT };
 
+static inline u64 sin_turns_word(u64 turns) {
+    const u32 quadrant=(u32)turns>>30;
+    const u32 fraction=(u32)turns&0x3fffffffU;
+    const u32 within=quadrant&1 ? (1U<<30)-fraction : fraction;
+    const i64 angle=((u64)within*6746518852ULL)>>30;
+    const i64 square=((wide)angle*angle)>>32;
+    const i64 term1=-(i64)(((wide)angle*square)>>32)/6;
+    const i64 term2=-(i64)(((wide)term1*square)>>32)/20;
+    const i64 term3=-(i64)(((wide)term2*square)>>32)/42;
+    const i64 term4=-(i64)(((wide)term3*square)>>32)/72;
+    const i64 term5=-(i64)(((wide)term4*square)>>32)/110;
+    const i64 sum=angle+term1+term2+term3+term4+term5;
+    return (u64)(quadrant>=2 ? -sum : sum);
+}
+
 static wide extend(u64 word, unsigned bits, unsigned sign) {
     const uwide modulus = (uwide)1 << bits;
     const uwide low = word & (modulus - 1);

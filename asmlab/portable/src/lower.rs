@@ -47,7 +47,7 @@ fn branch_targets(op: &Op) -> Vec<&String> {
 
 fn projection(op: &Op) -> Option<(&String, &String)> {
     match op {
-        Op::Field(dst, src, _) | Op::Index(dst, src, _) | Op::Case(dst, src, _) => Some((dst, src)),
+        Op::Field(dst, src, _) | Op::Index(dst, src, _) | Op::Case(dst, src, _) | Op::IntegerRepr(dst, src) => Some((dst, src)),
         _ => None,
     }
 }
@@ -172,15 +172,14 @@ impl Slots {
         loop {
             let mut changed = false;
             for step in &region.steps {
-                if let Op::Field(dst, src, _) | Op::Index(dst, src, _) | Op::Case(dst, src, _) = &step.op
+                if let Some((dst, src)) = projection(&step.op)
                     && let Some(kind) = slots.kinds.get(src).copied() {
                     changed |= slots.bind(dst, kind)?;
                 }
             }
             if !changed { break; }
         }
-        if region.steps.iter().any(|step| matches!(&step.op,
-            Op::Field(dst, ..) | Op::Index(dst, ..) | Op::Case(dst, ..) if slots.local.contains_key(dst))) {
+        if region.steps.iter().any(|step| projection(&step.op).is_some_and(|(dst, _)| slots.local.contains_key(dst))) {
             return Err(reject("投影不能覆盖固定局部位置"));
         }
         Ok(slots)
@@ -333,6 +332,10 @@ fn materialized_places(region: &Region, slots: &Slots, leaders: &BTreeSet<Site>)
                     materialized.insert(src.clone());
                     direct.remove(dst);
                 }
+            }
+            Op::IntegerRepr(dst, src) if slots.where_is(src)? == PlaceKind::Frame => {
+                if let Some(&word) = direct.get(src) { direct.insert(dst.clone(), word); }
+                else { materialized.insert(src.clone()); direct.remove(dst); }
             }
             Op::Index(dst, src, _) | Op::Case(dst, src, _) if slots.where_is(src)? == PlaceKind::Frame => {
                 if !direct.contains_key(src) { materialized.insert(src.clone()); }
@@ -605,6 +608,20 @@ impl Linker {
                         }
                     }
                 }
+                Op::IntegerRepr(dst, src) if slots.where_is(src)? == PlaceKind::Frame => {
+                    ins.dst = loc(dst);
+                    ins.flags = 1;
+                    if let Some(&word) = direct.get(src) {
+                        direct.insert(dst.clone(), word);
+                        if !materialized.contains(dst) { continue; }
+                        ins.imm = word.into();
+                        "Int".into()
+                    } else {
+                        direct.remove(dst);
+                        ins.left = loc(src);
+                        "Copy".into()
+                    }
+                }
                 Op::Index(dst, src, index) => {
                     ins.dst = loc(dst); ins.left = loc(src); ins.right = loc(index);
                     if slots.where_is(src)? == PlaceKind::World {
@@ -718,17 +735,26 @@ impl Linker {
                     ins.flags = u32::from(owned);
                     if matches!(step.op, Op::Back(..)) { "Back" } else { "Jump" }.into()
                 }
-                Op::Builtin(dst, _, args, charged) => {
+                Op::Builtin(dst, builtin, args, charged) => {
                     if *charged {
                         body.ordinal += 1;
                         self.emit("Back", &body, Instruction { imm: u64::from(self.pc()) + 1,
                             flags: u32::from(owned), ..Default::default() }, None)?;
                         body.ordinal += 1;
                     }
-                    host = Some(Host::Builtin { op: step.op.clone(), dst: loc(dst), result: slots.layout(dst)?.clone(),
-                        args: args.iter().map(|id| Ok((loc(id), slots.layout(id)?.clone()))).collect::<Result<_, LinkError>>()? });
                     if args.iter().any(|id| slots.place_slots.contains(id)) { return Err(reject("宿主内建有位置实参")); }
-                    "LibraryHost".into()
+                    let layout = slots.layout(dst)?;
+                    if let Some(name) = numeric_builtin(*builtin, layout) {
+                        ins.dst = loc(dst);
+                        ins.left = loc(&args[0]);
+                        if let Some(right) = args.get(1) { ins.right = loc(right); }
+                        if let Some(high) = args.get(2) { ins.bits = loc(high); }
+                        name
+                    } else {
+                        host = Some(Host::Builtin { op: step.op.clone(), dst: loc(dst), result: layout.clone(),
+                            args: args.iter().map(|id| Ok((loc(id), slots.layout(id)?.clone()))).collect::<Result<_, LinkError>>()? });
+                        "LibraryHost".into()
+                    }
                 }
                 Op::Return(src) => {
                     ins.left = loc(src);
@@ -850,6 +876,22 @@ fn loop_opcode(body: &[Instruction], less: &Instruction, layout: &Slots) -> Opti
         }
         Some(*handler)
     })
+}
+
+fn numeric_builtin(builtin: faux_exec::ir::Builtin, layout: &Layout) -> Option<String> {
+    use faux_exec::ir::Builtin::*;
+    let number = Number::of(layout)?;
+    let (tag, policy) = numeric(layout).ok()?;
+    match (builtin, number) {
+        (Floor | SinTurns | CosTurns, Number::Fix)
+        | (Abs | Min | Max | Clamp, Number::Fix | Number::Integer { .. }) => {
+            let suffix = if builtin == Abs && matches!(number, Number::Integer { signed: true, .. }) {
+                format!("_{policy}")
+            } else { String::new() };
+            Some(format!("Library{builtin:?}_{tag}{suffix}"))
+        }
+        _ => None,
+    }
 }
 
 fn numeric(layout: &Layout) -> Result<(String, &'static str), LinkError> {

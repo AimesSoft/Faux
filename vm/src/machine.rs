@@ -1157,24 +1157,8 @@ impl Driver<'_> {
                             }
                             (Min | Max, [left, right]) | (Clamp, [left, right, _]) => {
                                 let shape = number(*left);
-                                let (first, second) = (val!(left), val!(right));
-                                let greater = numeric::order(shape, &first, &second).is_gt();
-                                match builtin {
-                                    Min if greater => second,
-                                    Min => first,
-                                    Max if greater => first,
-                                    Max => second,
-                                    Clamp => {
-                                        let lower = if greater { first } else { second };
-                                        let high = val!(&args[2]);
-                                        if numeric::order(shape, &lower, &high).is_gt() {
-                                            high
-                                        } else {
-                                            lower
-                                        }
-                                    }
-                                    _ => unreachable!(),
-                                }
+                                numeric::bound(*builtin, val!(left), val!(right),
+                                    || val!(&args[2]), |left, right| numeric::order(shape, left, right))
                             }
                             (Format, [src, digits]) => {
                                 let raw = val!(src);

@@ -3,9 +3,12 @@ use faux_exec::{abi::{Layout, Ty}, ir::{Builtin, Op, Program, Region, Site}, num
 use faux_portable::{Activation, Bindings, Coordinates, Exit, Image, Meter};
 use std::collections::BTreeMap;
 
+fn slot<'a>(region: &'a Region, id: &str) -> Option<&'a Ty> {
+    region.header.slots.get(id).or_else(|| region.header.signature.params.iter()
+        .find(|(name, _)| name == id).map(|(_, ty)| ty))
+}
+
 fn first_unsupported<'a>(program: &Program, region: &'a Region) -> Option<&'a faux_exec::ir::Step> {
-    let slot = |id: &str| region.header.slots.get(id).or_else(|| region.header.signature.params.iter()
-        .find(|(name, _)| name == id).map(|(_, ty)| ty));
     region.steps.iter().find(|step| !match &step.op {
         Op::Call(..) | Op::Next(..) | Op::Return(..) | Op::Todo | Op::Mark | Op::Charge(..)
         | Op::ChargeNext | Op::Jump(..) | Op::Back(..) | Op::Branch(..) | Op::Copy(..)
@@ -17,9 +20,9 @@ fn first_unsupported<'a>(program: &Program, region: &'a Region) -> Option<&'a fa
         | Op::AdvanceQuery(..) | Op::OpenEntities(..) | Op::AdvanceEntity(..) | Op::Emit(..)
         | Op::PackSum(..) | Op::IsCase(..) | Op::Case(..) => true,
         Op::RegistryLookup(..) | Op::ProbeIndex(..) | Op::Put(..) => true,
-        Op::OpenFrozen(..) | Op::AdvanceFrozen(..) => true,
+        Op::OpenFrozen(..) | Op::AdvanceFrozen(..) | Op::IntegerRepr(..) => true,
         Op::Builtin(dst, builtin, args, _) => {
-            let number = |name| match slot(name) {
+            let number = |name: &str| match slot(region, name) {
                 Some(Ty::Value(id)) => Number::of(&program.config.layouts[id]),
                 _ => None,
             };
@@ -196,7 +199,7 @@ pub(crate) fn link(program: &Program) -> Vec<Option<Linked>> {
                     Op::Component(..) | Op::EntityComponent(..) | Op::OpenQuery(..) | Op::OpenEntities(..) => entities = true,
                     Op::Emit(..) => emits = true,
                     Op::Builtin(dst, Builtin::Abs, _, charged) => {
-                        let Ty::Value(layout) = &region.types()[dst] else { unreachable!() };
+                        let Some(Ty::Value(layout)) = slot(region, dst) else { unreachable!() };
                         let mut site = step.site.clone();
                         site.ordinal += 2 * u32::from(*charged);
                         absolutes.insert(site, Number::of(&program.config.layouts[layout]).unwrap());
@@ -306,7 +309,8 @@ impl<'a> Host<'a> {
                                 super::numeric::trig_turns(*builtin, arg.as_i64().unwrap()),
                             )),
                             Builtin::Min | Builtin::Max | Builtin::Clamp => Ok(super::numeric::bound(
-                                *builtin, Number::Fix, arg, args.next().unwrap(), || args.next().unwrap(),
+                                *builtin, arg, args.next().unwrap(), || args.next().unwrap(),
+                                super::numeric::integer_order,
                             )),
                             _ => unreachable!("内建未通过整函数宿主校验"),
                         };

@@ -131,9 +131,9 @@ pub struct FaultAt { pub kind: Fault, pub coordinates: Coordinates, pub site: Si
 pub struct Point { pub site: Site, pc: u32 }
 
 #[derive(Debug)]
-pub enum Exit<T = Value> {
+pub enum Exit<T = Value, H = Point> {
     Returned(T),
-    Host { code: u32, at: Point },
+    Host { code: u32, at: H },
     Yielded { at: Point, next: Point },
     Fault(FaultAt),
 }
@@ -157,6 +157,29 @@ pub struct Bindings {
 }
 
 pub struct Request<'a> { pub op: &'a Op, pub args: Vec<Value>, pub at: Point }
+
+/// 同步宿主出口的镜像内位置，不是可序列化的恢复点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostPc(u32);
+
+/// 借用已校验的单字实参；按参数次序访问，不要求帧中的参数字连续。
+pub struct WordRequest<'a> {
+    pub op: &'a Op,
+    pub result: &'a Layout,
+    args: &'a [(u32, Layout)],
+    frame: &'a [u64],
+}
+
+impl WordRequest<'_> {
+    pub fn args(&self) -> impl ExactSizeIterator<Item = (&Layout, u64)> + '_ {
+        self.args.iter().map(|(offset, layout)| (layout, self.frame[*offset as usize]))
+    }
+}
+
+fn raw_builtin(args: &[(u32, Layout)], result: &Layout) -> bool {
+    let raw = |layout: &Layout| Number::of(layout).is_some() || matches!(layout, Layout::Bool | Layout::Entity);
+    raw(result) && args.iter().all(|(_, layout)| raw(layout))
+}
 
 enum State { Ready, Host, Yielded, Finished }
 
@@ -414,7 +437,17 @@ impl Activation<'_> {
     }
 
     pub fn run(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit, HostError> {
-        Ok(match self.run_raw(meter, coordinates)? {
+        self.run_value(meter, coordinates, Self::point)
+    }
+
+    pub fn run_compact(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<Value, HostPc>, HostError> {
+        self.run_value(meter, coordinates, |_, pc| HostPc(pc))
+    }
+
+    fn run_value<H>(&mut self, meter: &mut Meter, coordinates: Coordinates,
+        host_point: impl Fn(&Self, u32) -> H) -> Result<Exit<Value, H>, HostError>
+    {
+        Ok(match self.run_raw(meter, coordinates, host_point)? {
             Exit::Returned(word) => Exit::Returned(match self.image.return_layout() {
                 None => json!({}),
                 Some(Layout::Text) => json!(self.image.texts[word as usize]),
@@ -429,17 +462,27 @@ impl Activation<'_> {
     /// 返回机器字，空记录返回 0；镜像私有的 Text 索引不外露。
     pub fn run_words(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<u64>, HostError> {
         if self.image.return_layout() == Some(&Layout::Text) { return Err(HostError::ValueLayout); }
-        self.run_raw(meter, coordinates)
+        self.run_raw(meter, coordinates, Self::point)
     }
 
-    fn run_raw(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<u64>, HostError> {
+    /// 同步宿主出口不复制位点。让出和故障仍交付完整位点。
+    pub fn run_words_compact(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Result<Exit<u64, HostPc>, HostError> {
+        if self.image.return_layout() == Some(&Layout::Text) { return Err(HostError::ValueLayout); }
+        self.run_raw(meter, coordinates, |_, pc| HostPc(pc))
+    }
+
+    fn run_raw<H>(&mut self, meter: &mut Meter, coordinates: Coordinates,
+        host_point: impl Fn(&Self, u32) -> H) -> Result<Exit<u64, H>, HostError>
+    {
         if !matches!(self.state, State::Ready) { return Err(HostError::State); }
         loop {
-            if let Some(exit) = self.enter(meter, coordinates) { return Ok(exit); }
+            if let Some(exit) = self.enter(meter, coordinates, &host_point) { return Ok(exit); }
         }
     }
 
-    fn enter(&mut self, meter: &mut Meter, coordinates: Coordinates) -> Option<Exit<u64>> {
+    fn enter<H>(&mut self, meter: &mut Meter, coordinates: Coordinates,
+        host_point: impl Fn(&Self, u32) -> H) -> Option<Exit<u64, H>>
+    {
         let mut context = Context { code: self.image.code.as_ptr(), pc: self.pc,
             budget: meter.budget, fuel: meter.fuel, links: self.links.as_mut_ptr(),
             offset: self.offset, depth: self.depth, rows: self.image.frozen.as_ptr().cast(), ..Default::default() };
@@ -451,7 +494,7 @@ impl Activation<'_> {
         self.state = State::Finished;
         Some(match status {
             8 => Exit::Returned(if self.image.result.is_some() { context.result } else { 0 }),
-            3 => { self.state = State::Host; Exit::Host { code: status, at: self.point(self.pc) } }
+            3 => { self.state = State::Host; Exit::Host { code: status, at: host_point(self, self.pc) } }
             11 => { self.state = State::Yielded; Exit::Yielded { at: self.point(self.pc), next: self.point(self.pc + 1) } }
             21 => {
                 if let Err(fault) = self.float_bits() { return Some(Exit::Fault(self.fault(fault, coordinates))); }
@@ -500,6 +543,34 @@ impl Activation<'_> {
         let Host::Builtin { op, args, .. } = self.host()? else { return Err(HostError::State); };
         let args = args.iter().map(|(offset, layout)| decode(layout, self.frame[self.absolute(*offset)], &self.image.registry)).collect();
         Ok(Request { op, args, at: self.point(self.pc) })
+    }
+
+    /// 非内建出口返回 `State`；非定宽字内建返回 `ValueLayout`，仍可走 `request`。
+    pub fn request_words(&self) -> Result<WordRequest<'_>, HostError> {
+        let Host::Builtin { op, args, result, .. } = self.host()? else { return Err(HostError::State); };
+        if !raw_builtin(args, result) { return Err(HostError::ValueLayout); }
+        Ok(WordRequest { op, args, result, frame: &self.frame[self.offset as usize..] })
+    }
+
+    /// 完成当前内建，成功时只写结果字；故障仍属于原调用点。
+    ///
+    /// # Safety
+    /// 成功值必须满足 `WordRequest::result` 的布局：有符号窄整数符号扩展，
+    /// 无符号窄整数零扩展，布尔为 0 或 1，浮点使用原始位。
+    pub unsafe fn complete_words(&mut self, result: Result<u64, Fault>, coordinates: Coordinates)
+        -> Result<Option<FaultAt>, HostError>
+    {
+        let Host::Builtin { dst, args, result: layout, .. } = self.host()? else { return Err(HostError::State); };
+        if !raw_builtin(args, layout) { return Err(HostError::ValueLayout); }
+        match result {
+            Ok(word) => {
+                let index = self.absolute(*dst);
+                self.frame[index] = word;
+                self.advance();
+                Ok(None)
+            }
+            Err(kind) => Ok(Some(self.fault(kind, coordinates))),
+        }
     }
 
     pub fn complete(&mut self, result: Result<Value, Fault>, coordinates: Coordinates)

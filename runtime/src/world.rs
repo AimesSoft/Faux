@@ -6,11 +6,13 @@ use std::borrow::Cow;
 use std::cell::Cell;
 mod oracle;
 mod region;
+mod region_v2;
 mod slots;
 #[cfg(test)]
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
+pub use region_v2::{REGION_V2_BACKUP, REGION_V2_FAULT, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2};
 mod windows;
 pub use windows::{FramePlace, FrameSchema, FrameWindows};
 pub use oracle::Oracle;
