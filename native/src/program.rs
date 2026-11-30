@@ -15,7 +15,7 @@ mod hosted;
 pub mod run;
 mod stack;
 
-fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
+pub(crate) fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
     let sleeping = sleepers(program);
     let mut started = BTreeSet::new();
     let mut called = BTreeSet::new();
@@ -86,12 +86,13 @@ const TABLE_READ_PAIR: i128 = -7;
 const HOSTED_CALL: i128 = -8;
 const TABLE_DISTANCE_DONE: i32 = 16;
 const STACK_INDEX_BOUNDS: u32 = 17;
+pub(crate) const HOST_ERROR: u32 = 12;
 
 fn sleeping(region: &Region) -> bool {
     region.steps.iter().any(|step| matches!(step.op, Op::Yield))
 }
 
-fn sleepers(program: &Program) -> BTreeSet<String> {
+pub(crate) fn sleepers(program: &Program) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     loop {
         let size = set.len();
@@ -418,6 +419,18 @@ impl Image {
         self.region_fields = table.region_fields;
         self.sites.extend(table.sites);
         self.ll.push_str(&table.ll);
+    }
+
+    /// 附加共享世界区域字段访问助手（供 `MixedTable` 链接 `n6_region_load`/`store`/`read4`）。
+    pub fn attach_region_fields(&mut self) {
+        if !self.region_fields {
+            self.ll.push_str(&region::field_image());
+            self.region_fields = true;
+        }
+    }
+
+    pub fn has_region_fields(&self) -> bool {
+        self.region_fields
     }
 }
 
@@ -886,6 +899,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                 .chain(region.steps.iter().filter_map(|step| match &step.op {
                     Op::PackRecord(_, fields) => Some(fields.len()),
                     Op::AdvanceQuery(_, fields, _) => Some(fields.len()),
+                    Op::ExternCall(_, _, args, _) => Some(args.len()),
                     _ => None,
                 }))
                 .max()
@@ -1388,6 +1402,27 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     } else {
                         body.bridge(pc as i128, &left, &right, Some(&out));
                     }
+                }
+                ExternCall(dst, _, args, charge) => {
+                    if *charge {
+                        fault(&mut body, &mut faults, 1);
+                        body.charge(false);
+                        fault(&mut body, &mut faults, 2);
+                    }
+                    let temporary = body.scratch.clone();
+                    for (index, src) in args.iter().enumerate() {
+                        let value = body.get(src);
+                        let cell = body.fun.offset(&temporary, &word(index));
+                        body.fun.store(&cell, &value);
+                    }
+                    let out = body.slots[dst].clone();
+                    body.bridge_args(
+                        pc as i128,
+                        &word(args.len()),
+                        &word(0),
+                        Some(&out),
+                        &temporary,
+                    );
                 }
                 Convert(dst, src) => {
                     let from = body.num(src)?;

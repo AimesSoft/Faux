@@ -113,6 +113,10 @@ impl Region {
     }
 }
 
+pub fn check(program: &Program) -> Check<()> {
+    program.check()
+}
+
 impl Program {
     pub fn check(&self) -> Check<()> {
         let cfg = &self.config;
@@ -605,6 +609,22 @@ impl Program {
                     if *builtin == WriteSave {
                         after.consume(&args[0]);
                     }
+                }
+                ExternCall(dst, name, args, _) => {
+                    require(!name.is_empty(), "外部函数名不能为空")?;
+                    for arg in args {
+                        let Ty::Value(ty) = read(arg)? else {
+                            return Err("外部函数参数需要值槽".into());
+                        };
+                        require(
+                            cfg.layouts[ty] != Layout::SaveTicket,
+                            "外部函数参数不能复制票据",
+                        )?;
+                    }
+                    let Some(Ty::Value(ty)) = types.get(dst) else {
+                        return Err("外部函数返回需要值槽".into());
+                    };
+                    write(dst, value(ty))?;
                 }
                 Spawn(dst) => {
                     require(

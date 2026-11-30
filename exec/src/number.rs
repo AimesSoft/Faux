@@ -181,14 +181,14 @@ impl Number {
             _ => value.clone(),
         }
     }
-    pub(crate) fn float(self, value: f64) -> Value {
+    pub fn float(self, value: f64) -> Value {
         if self == Self::F32 {
             json!((value as f32).to_bits())
         } else {
             json!(value.to_bits())
         }
     }
-    pub(crate) fn read_float(self, value: &Value) -> f64 {
+    pub fn read_float(self, value: &Value) -> f64 {
         let bits = value.as_u64().unwrap();
         if self == Self::F32 {
             f32::from_bits(bits as u32) as f64

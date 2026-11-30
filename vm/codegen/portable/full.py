@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 HOST = {
     'Adjust Convert Builtin': 'numeric_host',
     'Charge GuardInout': 'transfer',
-    'Snapshot Start Schedule Emit Events Spawn Destroy Attach DetachEntity Yield': 'session',
+    'Snapshot Start Schedule Emit Events Spawn Destroy Attach DetachEntity Yield ExternCall': 'session',
     'OpenEntities AdvanceEntity OpenQuery AdvanceQuery OpenInputs AdvanceInput OpenFrozen AdvanceFrozen OpenArray AdvanceArray Open Row': 'cursor',
     'RegistryLookup PackRecord PackSum IsCase Local ReadOnlyLocal BorrowRead IntegerRepr TakeLocal Resource Component Field Case Index Key Read TryRead Write ProbeIndex ProbeComponent ProbeComponentPlace ProbePlace EntityComponent Put Remove Insert Erase Sort Clear Install Detach': 'storage',
 }

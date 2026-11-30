@@ -117,7 +117,7 @@ impl Effects {
                     format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
                 }),
                 faux_vm::MixedEffect::Overlay(value) if view => self.overlay.push(value),
-                faux_vm::MixedEffect::Overlay(_) => (),
+                faux_vm::MixedEffect::Overlay(_) | faux_vm::MixedEffect::HostRequest(_) => (),
             }
         }
     }
@@ -726,6 +726,9 @@ fn run() -> Result<(), String> {
         clang.arg("-shared");
     }
     if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
         if !shared {
             exports.extend(image.symbols.values().copied());
         }

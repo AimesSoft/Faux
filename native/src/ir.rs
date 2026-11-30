@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::{self, Write},
 };
 
@@ -432,7 +432,6 @@ impl Fun {
     }
     pub fn finish(self) -> String {
         let n = self.blocks.len();
-        let all: BTreeSet<_> = (0..n).collect();
         let mut pred = vec![vec![]; n];
         for (idx, b) in self.blocks.iter().enumerate() {
             for &to in b.edges.as_ref().expect("块未终结") {
@@ -440,22 +439,50 @@ impl Fun {
                 pred[to].push(idx);
             }
         }
-        let mut seen = BTreeSet::new();
-        let mut pending = vec![0];
-        while let Some(i) = pending.pop() {
-            if seen.insert(i) {
-                pending.extend(self.blocks[i].edges.as_ref().unwrap());
+        let mut seen = vec![false; n];
+        let mut postorder = Vec::with_capacity(n);
+        let mut stack = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some((i, next_edge)) = stack.last_mut() {
+            let i = *i;
+            let edges = self.blocks[i].edges.as_ref().unwrap();
+            if *next_edge < edges.len() {
+                let to = edges[*next_edge];
+                *next_edge += 1;
+                if !seen[to] {
+                    seen[to] = true;
+                    stack.push((to, 0));
+                }
+            } else {
+                postorder.push(i);
+                stack.pop();
             }
         }
-        assert_eq!(seen, all, "存在不可达块");
-        let mut dom = vec![all; n];
-        dom[0] = [0].into();
+        assert_eq!(postorder.len(), n, "存在不可达块");
+        postorder.reverse();
+        let rpo = postorder;
+        let words = n.div_ceil(64);
+        let mut dom = vec![vec![!0u64; words]; n];
+        dom[0].fill(0);
+        dom[0][0] = 1;
+        let mut scratch = vec![0u64; words];
         loop {
-            let last = dom.clone();
-            for i in 1..n {
-                dom[i].retain(|d| *d == i || pred[i].iter().all(|&p| last[p].contains(d)));
+            let mut changed = false;
+            for &i in &rpo[1..] {
+                let first = pred[i][0];
+                scratch.copy_from_slice(&dom[first]);
+                for &p in &pred[i][1..] {
+                    for (dst, &src) in scratch.iter_mut().zip(&dom[p]) {
+                        *dst &= src;
+                    }
+                }
+                scratch[i / 64] |= 1u64 << (i % 64);
+                if dom[i] != scratch {
+                    dom[i].copy_from_slice(&scratch);
+                    changed = true;
+                }
             }
-            if dom == last {
+            if !changed {
                 break;
             }
         }
@@ -479,7 +506,7 @@ impl Fun {
         for (i, block) in self.blocks.iter().enumerate() {
             for &(src, pos, use_pos) in &block.uses {
                 assert!(
-                    dom[i].contains(&src) && (src != i || pos < use_pos),
+                    (dom[i][src / 64] & (1u64 << (src % 64))) != 0 && (src != i || pos < use_pos),
                     "定义不支配使用"
                 );
             }

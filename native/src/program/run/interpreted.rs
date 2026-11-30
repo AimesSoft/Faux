@@ -35,6 +35,7 @@ pub(super) fn supports(op: &Op) -> bool {
             | Op::Charge(_)
             | Op::ChargeNext
             | Op::Builtin(..)
+            | Op::ExternCall(..)
             | Op::ProbeIndex(..)
             | Op::PackRecord(..)
             | Op::PackSum(..)
@@ -83,6 +84,7 @@ fn status_kind(status: u32) -> Fault {
         6 => Fault::AlreadyInstalled,
         7 => Fault::OverlappingInout,
         9 => Fault::Todo,
+        super::super::HOST_ERROR => Fault::HostError,
         _ => unreachable!("未知解释调用退出状态"),
     }
 }
@@ -460,6 +462,27 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                                 .unwrap()
                         }
                     };
+                    Some((dst, value))
+                }
+                Op::ExternCall(dst, _, operands, charged) => {
+                    if *charged {
+                        charge(1, false)?;
+                    }
+                    let packet: Vec<u64> = operands.iter().map(|id| slots[id]).collect();
+                    let value = self
+                        .context
+                        .dispatch(
+                            index,
+                            pc as i64,
+                            packet.len() as u64,
+                            0,
+                            ptr::null_mut(),
+                            packet.as_ptr(),
+                        )
+                        .map_err(|status| {
+                            fault(status_kind(status), if *charged { 2 } else { 0 })
+                        })?
+                        .unwrap();
                     Some((dst, value))
                 }
                 Op::Call(dst, _, operands) | Op::Next(dst, operands) => {

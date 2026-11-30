@@ -279,6 +279,84 @@ g:36 - Return "u"
     fs::remove_dir_all(legacy_dir).unwrap();
 }
 
+#[test]
+fn hosted_scalar_i32_resource_array_reads_writes_and_rolls_back() {
+    let program: Program = r#"{"session":"native.scalar_array","entry":"bump","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"cells":{"Array":"i32"},"board":{"Record":{"cells":"cells","sum":"i32"}}},"resources":{"board":["board",{"cells":[10,20,30],"sum":0}],"idx":["i32",1],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region bump {"signature":{"params":[],"result":"unit"},"slots":{"board":{"Inout":"board"},"cells":{"Inout":"cells"},"idx_place":{"Inout":"i32"},"idx":{"Value":"i32"},"elem":{"Inout":"i32"},"cur":{"Value":"i32"},"five":{"Value":"i32"},"next":{"Value":"i32"},"sum_place":{"Inout":"i32"},"sum":{"Value":"i32"},"total":{"Value":"i32"},"uplace":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+a:0 - Resource ["board","board"]
+a:1 ! Field ["cells","board","cells"]
+a:2 - Resource ["idx_place","idx"]
+a:3 ! Read ["idx","idx_place"]
+a:4 ! Index ["elem","cells","idx"]
+a:5 ! Read ["cur","elem"]
+a:6 - Int ["five",5]
+a:7 ! Numeric ["next","Add","cur","five"]
+a:8 ! Write ["elem","next"]
+a:9 ! Field ["sum_place","board","sum"]
+a:10 ! Read ["sum","sum_place"]
+a:11 ! Numeric ["total","Add","sum","next"]
+a:12 ! Write ["sum_place","total"]
+a:13 - Resource ["uplace","unit"]
+a:14 ! Read ["u","uplace"]
+a:15 - Return "u"
+region oob {"signature":{"params":[],"result":"unit"},"slots":{"board":{"Inout":"board"},"cells":{"Inout":"cells"},"zero":{"Value":"i32"},"ninety":{"Value":"i32"},"e0":{"Inout":"i32"},"bad_idx":{"Value":"i32"},"ebad":{"Inout":"i32"},"uplace":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+b:0 - Resource ["board","board"]
+b:1 ! Field ["cells","board","cells"]
+b:2 - Int ["zero",0]
+b:3 ! Index ["e0","cells","zero"]
+b:4 - Int ["ninety",99]
+b:5 ! Write ["e0","ninety"]
+b:6 - Int ["bad_idx",5]
+b:7 ! Index ["ebad","cells","bad_idx"]
+b:8 - Resource ["uplace","unit"]
+b:9 ! Read ["u","uplace"]
+b:10 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["bump".into(), "oob".into()];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = hosted.hosted_source().unwrap();
+    assert!(
+        source.contains("n3_region_v2_array_read(ctx,")
+            && source.contains("n3_region_v2_array_write(ctx,"),
+        "标量 [i32] 资源数组应直接走 Region v2 读写路径"
+    );
+    let (library, dir) = compile(&hosted, "scalar-array");
+    let mut native = unsafe { Session::new(&program, &hosted, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    for _ in 0..3 {
+        assert!(
+            oracle
+                .step(&["bump".into()], vec![], FrameMeter { budget: 32, fuel: 32 })
+                .unwrap()
+                .is_ok()
+        );
+        native.step(&["bump".into()], vec![], 32, 32).unwrap();
+    }
+    assert_eq!(
+        native.resource("board"),
+        serde_json::json!({"cells": [10, 35, 30], "sum": 90})
+    );
+
+    // 越界下标必须回滚本帧对 [i32] 数组的修改
+    let expected_fault = oracle
+        .step(&["oob".into()], vec![], FrameMeter { budget: 32, fuel: 32 })
+        .unwrap()
+        .unwrap_err();
+    let actual_fault = native.step(&["oob".into()], vec![], 32, 32).unwrap_err();
+    assert_eq!(actual_fault, expected_fault);
+    assert_eq!(
+        native.resource("board"),
+        serde_json::json!({"cells": [10, 35, 30], "sum": 90})
+    );
+
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     let dir = std::env::temp_dir().join(format!("nat-hosted-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

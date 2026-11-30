@@ -443,3 +443,127 @@ fn sum_continuity() {
     }
     assert_eq!(world.read(&child), Err(Fault::InvalidLocation));
 }
+
+#[test]
+fn extern_call_check_and_text_round_trip() {
+    let text = r#"{"session":"ext","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":10,"fuel":10}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"i32"},"b":{"Value":"i32"},"sum":{"Value":"i32"},"u":{"Value":"unit"}}}
+main:0 - Int ["a",4]
+main:1 - Int ["b",9]
+main:2 ! ExternCall ["sum","host.math::add_pair",["a","b"],true]
+main:5 ! ExternCall ["u","host.gfx::notify",["sum"],false]
+main:6 - Return "sum""#;
+    let program: Program = text.parse().unwrap();
+    faux_exec::check::check(&program).unwrap();
+    assert_eq!(program.to_string().parse::<Program>().unwrap(), program);
+
+    // 空函数名应当被静态校验拒绝
+    let empty_name: Program = text.replace("host.math::add_pair", "").parse().unwrap();
+    assert!(empty_name.check().unwrap_err().contains("外部函数名不能为空"));
+
+    // 未初始化实参应当被静态校验拒绝
+    let uninit: Program = text
+        .replace(r#"["a","b"]"#, r#"["a","sum"]"#)
+        .parse()
+        .unwrap();
+    assert!(uninit.check().unwrap_err().contains("读取未初始化的槽 sum"));
+}
+
+#[test]
+fn extern_call_sync_callback_and_unit_host_requests() {
+    use faux_exec::reference::{FrameMeter, HostRequest, Session};
+    use std::sync::Arc;
+
+    let text = r#"{"session":"ext-run","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Value":"i32"},"b":{"Value":"i32"},"sum":{"Value":"i32"},"u":{"Value":"unit"},"out":{"Inout":"i32"}}}
+main:0 - Int ["a",10]
+main:1 - Int ["b",32]
+main:2 ! ExternCall ["sum","host.math::add_pair",["a","b"],true]
+main:5 - Resource ["out","out"]
+main:6 ! Write ["out","sum"]
+main:7 ! ExternCall ["u","host.gfx::draw_thing",["sum","b"],true]
+main:10 - Return "u""#;
+    let program: Program = text.parse().unwrap();
+    faux_exec::check::check(&program).unwrap();
+
+    // 未注册有返回值的外部函数时返回 HostError 故障
+    let mut missing = Session::new(&program).unwrap();
+    let err = missing
+        .root("main", 0, true, FrameMeter { budget: 20, fuel: 20 })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, Fault::HostError);
+
+    // 注册同步回调函数指针，执行成功并收集 unit 外部调用为 HostRequest
+    let mut session = Session::new(&program).unwrap();
+    session.register_extern("host.math::add_pair", |args| {
+        let a = args[0].as_i64().ok_or("a")?;
+        let b = args[1].as_i64().ok_or("b")?;
+        Ok(json!(a + b))
+    });
+    session
+        .root("main", 0, true, FrameMeter { budget: 20, fuel: 20 })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session
+            .world
+            .read(&Place {
+                root: Root::Resource("out".into()),
+                path: vec![]
+            })
+            .unwrap(),
+        json!(42)
+    );
+    assert_eq!(
+        session.host_requests,
+        vec![HostRequest {
+            call: "host.gfx::draw_thing".into(),
+            args: vec![json!(42), json!(32)],
+        }]
+    );
+    assert_eq!(
+        session.overlay,
+        vec![json!({"call": "host.gfx::draw_thing", "args": [42, 32]})]
+    );
+
+    // 同步回调返回错误或错误布局均转为 HostError
+    let mut failing = Session::new(&program).unwrap();
+    failing.register_extern("host.math::add_pair", |_| Err("boom".into()));
+    let err = failing
+        .root("main", 0, false, FrameMeter { budget: 20, fuel: 20 })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, Fault::HostError);
+
+    let mut bad_layout = Session::new(&program).unwrap();
+    bad_layout.register_extern("host.math::add_pair", |_| Ok(json!("not-an-i32")));
+    let err = bad_layout
+        .root("main", 0, false, FrameMeter { budget: 20, fuel: 20 })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, Fault::HostError);
+
+    // 通用动态 handler 也能拦截并处理外部函数
+    let mut dynamic = Session::new(&program).unwrap();
+    dynamic.set_extern_handler(Some(Arc::new(|name, args| {
+        if name == "host.math::add_pair" {
+            let a = args[0].as_i64().unwrap();
+            let b = args[1].as_i64().unwrap();
+            Some(Ok(json!(a * b)))
+        } else {
+            None
+        }
+    })));
+    dynamic
+        .root("main", 0, true, FrameMeter { budget: 20, fuel: 20 })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        dynamic.take_host_requests(),
+        vec![HostRequest {
+            call: "host.gfx::draw_thing".into(),
+            args: vec![json!(320), json!(32)],
+        }]
+    );
+}

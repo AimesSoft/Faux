@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+pub mod check;
 pub mod exact;
-mod check;
 pub mod ir;
 pub mod model;
 pub mod number;

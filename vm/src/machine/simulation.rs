@@ -14,6 +14,7 @@ pub struct Simulation<'a> {
     pub output: Vec<String>,
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
+    pub host_requests: Vec<HostRequest>,
 }
 
 impl Code {
@@ -32,11 +33,23 @@ impl Code {
             output: vec![],
             log: vec![],
             overlay: vec![],
+            host_requests: vec![],
         }
     }
 }
 
 impl Simulation<'_> {
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.driver.extern_handler = handler;
+    }
+
+    pub fn take_host_requests(&mut self) -> Vec<HostRequest> {
+        std::mem::take(&mut self.host_requests)
+    }
+
+    pub fn runtime_ids(&self) -> &faux_runtime::RuntimeIds {
+        self.driver.world.runtime_ids()
+    }
     /// 返回整函数生成式核心的累计进入次数（不含镜像内的调用）。
     pub fn whole_entries(&self) -> u64 { self.driver.whole_entries }
     /// 开启或重置宿主出口计量。默认关闭；开启后不宜用于端到端计时。
@@ -103,6 +116,7 @@ impl Simulation<'_> {
                 }),
                 Effect::Overlay(value) if view => self.overlay.push(value),
                 Effect::Overlay(_) => (),
+                Effect::HostRequest(request) => self.host_requests.push(request),
             }
         }
     }
@@ -293,6 +307,7 @@ impl Simulation<'_> {
         std::mem::swap(&mut self.sleeping, &mut self.next_sleeping);
         self.next_sleeping.clear();
         self.overlay.clear();
+        self.host_requests.clear();
         self.commit_effects(false);
         self.frame += 1;
         Ok(Ok(self.driver.segment))

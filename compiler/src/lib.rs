@@ -27,6 +27,7 @@ mod monomorph;
 pub use monomorph::{closure_instances, validate_instances};
 
 /// 一个源文件：路径，内容，是不是模组的。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
     pub path: String,
     pub text: String,
@@ -58,6 +59,21 @@ pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
         Ok(code) => Ok(Built { program, resolution, signatures, checked, code }),
         Err(diagnostics) => Err(report(&program, &diagnostics)),
     }
+}
+
+/// 从源码在内存中编译并生成格式 1 核心形制品（不写入磁盘）。
+/// 制品顺序与输入 `sources` 一致。
+pub fn emit_artifacts(sources: &[SourceFile]) -> Result<Vec<core::Artifact>, Vec<String>> {
+    let (program, resolution, signatures, checked) = frontend(sources)?;
+    let mods: Vec<usize> = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(index, source)| source.is_mod.then_some(index))
+        .collect();
+    lower::lower(&program, &resolution, &signatures, &checked, &mods)
+        .map_err(|diagnostics| report(&program, &diagnostics))?;
+    emit::artifacts(&program, &resolution, &signatures, &checked, false)
+        .map_err(|error| vec![error])
 }
 
 fn report(program: &resolve::Program, diagnostics: &[resolve::Diagnostic]) -> Vec<String> {

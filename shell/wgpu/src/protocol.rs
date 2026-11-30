@@ -3,7 +3,9 @@
 use faux::code::{Float, Value};
 use faux::run::{Json, Session};
 use faux::vm::{Native, Request};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 /// 外壳侧收集的强类型输入事件，与 `wgpu.input.InputEvent` 的 9 个变体一一对应。
 #[derive(Clone, Debug, PartialEq)]
@@ -83,12 +85,72 @@ pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, Strin
     session.input_json("InputEvent", &json)
 }
 
+/// 每会话隔离的贴图与静态 3D 网格缓存状态，由 `SessionHost` 持有并在重建/读档时清空。
+#[derive(Default, Debug)]
+pub struct RenderCacheState {
+    meshes: HashMap<i32, i32>,
+    textures: HashSet<i32>,
+}
+
+impl RenderCacheState {
+    pub fn clear(&mut self) {
+        self.meshes.clear();
+        self.textures.clear();
+    }
+
+    pub fn is_texture_cached(&self, slot: i32) -> bool {
+        self.textures.contains(&slot)
+    }
+
+    pub fn is_mesh_cached(&self, mesh_id: i32, rev: i32) -> bool {
+        self.meshes.get(&mesh_id).copied() == Some(rev)
+    }
+
+    pub fn record_frame(&mut self, frame: &FrameCommands) {
+        for tex in &frame.textures {
+            if tex.slot != -1 && tex.slot != i32::MIN {
+                self.textures.insert(tex.slot);
+            }
+        }
+        for upload in &frame.mesh_uploads {
+            self.meshes.insert(upload.id, upload.rev);
+        }
+    }
+}
+
+thread_local! {
+    static ACTIVE_RENDER_CACHE: RefCell<Option<Arc<Mutex<RenderCacheState>>>> = const { RefCell::new(None) };
+}
+
+/// RAII 作用域守卫：在当前线程上为一档解释器 `NATIVES` 绑定活动会话的 `RenderCacheState`。
+/// 支持嵌套绑定并在退出时恢复先前状态，保证多会话与并发测试完全隔离。
+pub struct RenderCacheScope {
+    prev: Option<Arc<Mutex<RenderCacheState>>>,
+}
+
+impl RenderCacheScope {
+    pub fn enter(cache: &Arc<Mutex<RenderCacheState>>) -> Self {
+        let prev = ACTIVE_RENDER_CACHE.with(|cell| cell.borrow_mut().replace(Arc::clone(cache)));
+        Self { prev }
+    }
+}
+
+impl Drop for RenderCacheScope {
+    fn drop(&mut self) {
+        ACTIVE_RENDER_CACHE.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
 /// `wgpu.gfx` 里有返回值的外部函数，创建会话时登记。颜色是 (r, g, b, a) 四元组。
 /// 其余没有返回值的函数由解释器记成请求，在 `collect_frame` 里解读。
 pub const NATIVES: &[(&str, Native)] = &[
     ("wgpu.gfx.Color.rgb", |args| Some(Value::Tuple([args, &[Value::Float(Float(1.0))]].concat()))),
     ("wgpu.gfx.Color.rgba", |args| Some(Value::Tuple(args.to_vec()))),
     ("wgpu.gfx.Color.mix", color_mix),
+    ("wgpu.gfx.texture_cached", native_texture_cached),
+    ("wgpu.gfx.mesh_cached", native_mesh_cached),
 ];
 
 fn color_mix(args: &[Value]) -> Option<Value> {
@@ -98,6 +160,29 @@ fn color_mix(args: &[Value]) -> Option<Value> {
         _ => 0.0,
     };
     Some(Value::Tuple(a.iter().zip(b).map(|(a, b)| Value::Float(Float(float(a) + (float(b) - float(a)) * ratio))).collect()))
+}
+
+fn native_texture_cached(args: &[Value]) -> Option<Value> {
+    let [Value::Int(slot)] = args else { return None };
+    let slot = *slot as i32;
+    let cached = ACTIVE_RENDER_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|cache| cache.lock().unwrap_or_else(|e| e.into_inner()).is_texture_cached(slot))
+    });
+    Some(Value::Bool(cached))
+}
+
+fn native_mesh_cached(args: &[Value]) -> Option<Value> {
+    let [Value::Int(mesh_id), Value::Int(rev)] = args else { return None };
+    let mesh_id = *mesh_id as i32;
+    let rev = *rev as i32;
+    let cached = ACTIVE_RENDER_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|cache| cache.lock().unwrap_or_else(|e| e.into_inner()).is_mesh_cached(mesh_id, rev))
+    });
+    Some(Value::Bool(cached))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -185,12 +270,21 @@ pub struct PostShaderCmd {
 }
 
 #[derive(Clone, Debug)]
+pub struct MeshUploadCmd {
+    pub id: i32,
+    pub rev: i32,
+    pub boxes: Vec<BoxCmd>,
+}
+
+#[derive(Clone, Debug)]
 pub struct FrameCommands {
     pub clear_color: [f32; 4],
     pub camera: CameraCmd,
     pub light: LightCmd,
     pub textures: Vec<TextureLoadCmd>,
     pub boxes: Vec<BoxCmd>,
+    pub mesh_uploads: Vec<MeshUploadCmd>,
+    pub draw_meshes: Vec<i32>,
     pub wireframes: Vec<WireframeBoxCmd>,
     pub rects_2d: Vec<Rect2DCmd>,
     pub texts_2d: Vec<Text2DCmd>,
@@ -207,6 +301,8 @@ impl Default for FrameCommands {
             light: LightCmd::default(),
             textures: Vec::new(),
             boxes: Vec::new(),
+            mesh_uploads: Vec::new(),
+            draw_meshes: Vec::new(),
             wireframes: Vec::new(),
             rects_2d: Vec::new(),
             texts_2d: Vec::new(),
@@ -269,6 +365,14 @@ fn as_color(v: &Value) -> [f32; 4] {
 /// 零 JSON 编解码：直接把 `Session.overlay` 的强类型 Rust `Request` 流转译为本帧绘制清单。
 pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     let mut cmd = FrameCommands::default();
+    let mut recording_mesh: Option<MeshUploadCmd> = None;
+    let push_box = |cmd: &mut FrameCommands, recording: &mut Option<MeshUploadCmd>, b: BoxCmd| {
+        if let Some(mesh) = recording.as_mut() {
+            mesh.boxes.push(b);
+        } else {
+            cmd.boxes.push(b);
+        }
+    };
     for req in requests {
         match (req.name.as_str(), req.args.as_slice()) {
             ("wgpu.gfx.clear", [color]) => {
@@ -295,53 +399,87 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
             ("wgpu.gfx.load_texture", [slot, path]) => {
                 cmd.textures.push(TextureLoadCmd { slot: as_i32(slot), path: as_text(path) });
             }
-            ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
-                cmd.boxes.push(BoxCmd {
-                    pos: [as_f32(x), as_f32(y), as_f32(z)],
-                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
-                    rot: [0.0, 0.0, 0.0],
-                    color: as_color(color),
-                    tex_top: as_i32(tt),
-                    tex_side: as_i32(ts),
-                    tex_bottom: as_i32(tb),
-                    face_mask: 0x3F,
+            ("wgpu.gfx.begin_mesh", [id, rev]) => {
+                if let Some(prev) = recording_mesh.take() {
+                    cmd.mesh_uploads.push(prev);
+                }
+                recording_mesh = Some(MeshUploadCmd {
+                    id: as_i32(id),
+                    rev: as_i32(rev),
+                    boxes: Vec::new(),
                 });
+            }
+            ("wgpu.gfx.end_mesh", []) => {
+                if let Some(mesh) = recording_mesh.take() {
+                    cmd.mesh_uploads.push(mesh);
+                }
+            }
+            ("wgpu.gfx.draw_mesh", [id]) => {
+                cmd.draw_meshes.push(as_i32(id));
+            }
+            ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
+                push_box(
+                    &mut cmd,
+                    &mut recording_mesh,
+                    BoxCmd {
+                        pos: [as_f32(x), as_f32(y), as_f32(z)],
+                        size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                        rot: [0.0, 0.0, 0.0],
+                        color: as_color(color),
+                        tex_top: as_i32(tt),
+                        tex_side: as_i32(ts),
+                        tex_bottom: as_i32(tb),
+                        face_mask: 0x3F,
+                    },
+                );
             }
             ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb, mask]) => {
-                cmd.boxes.push(BoxCmd {
-                    pos: [as_f32(x), as_f32(y), as_f32(z)],
-                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
-                    rot: [0.0, 0.0, 0.0],
-                    color: as_color(color),
-                    tex_top: as_i32(tt),
-                    tex_side: as_i32(ts),
-                    tex_bottom: as_i32(tb),
-                    face_mask: (as_i32(mask) & 0x3F) as u8,
-                });
+                push_box(
+                    &mut cmd,
+                    &mut recording_mesh,
+                    BoxCmd {
+                        pos: [as_f32(x), as_f32(y), as_f32(z)],
+                        size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                        rot: [0.0, 0.0, 0.0],
+                        color: as_color(color),
+                        tex_top: as_i32(tt),
+                        tex_side: as_i32(ts),
+                        tex_bottom: as_i32(tb),
+                        face_mask: (as_i32(mask) & 0x3F) as u8,
+                    },
+                );
             }
             ("wgpu.gfx.draw_box_rotated", [x, y, z, sx, sy, sz, rx, ry, rz, color, tt, ts, tb]) => {
-                cmd.boxes.push(BoxCmd {
-                    pos: [as_f32(x), as_f32(y), as_f32(z)],
-                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
-                    rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
-                    color: as_color(color),
-                    tex_top: as_i32(tt),
-                    tex_side: as_i32(ts),
-                    tex_bottom: as_i32(tb),
-                    face_mask: 0x3F,
-                });
+                push_box(
+                    &mut cmd,
+                    &mut recording_mesh,
+                    BoxCmd {
+                        pos: [as_f32(x), as_f32(y), as_f32(z)],
+                        size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                        rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
+                        color: as_color(color),
+                        tex_top: as_i32(tt),
+                        tex_side: as_i32(ts),
+                        tex_bottom: as_i32(tb),
+                        face_mask: 0x3F,
+                    },
+                );
             }
             ("wgpu.gfx.draw_box_rotated", [x, y, z, sx, sy, sz, rx, ry, rz, color, tt, ts, tb, mask]) => {
-                cmd.boxes.push(BoxCmd {
-                    pos: [as_f32(x), as_f32(y), as_f32(z)],
-                    size: [as_f32(sx), as_f32(sy), as_f32(sz)],
-                    rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
-                    color: as_color(color),
-                    tex_top: as_i32(tt),
-                    tex_side: as_i32(ts),
-                    tex_bottom: as_i32(tb),
-                    face_mask: (as_i32(mask) & 0x3F) as u8,
-                });
+                push_box(
+                    &mut cmd,
+                    &mut recording_mesh,
+                    BoxCmd {
+                        pos: [as_f32(x), as_f32(y), as_f32(z)],
+                        size: [as_f32(sx), as_f32(sy), as_f32(sz)],
+                        rot: [as_f32(rx), as_f32(ry), as_f32(rz)],
+                        color: as_color(color),
+                        tex_top: as_i32(tt),
+                        tex_side: as_i32(ts),
+                        tex_bottom: as_i32(tb),
+                        face_mask: (as_i32(mask) & 0x3F) as u8,
+                    },
+                );
             }
             ("wgpu.gfx.draw_box_wireframe", [x, y, z, sx, sy, sz, color]) => {
                 cmd.wireframes.push(WireframeBoxCmd {
@@ -403,6 +541,9 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
             }
             _ => {}
         }
+    }
+    if let Some(mesh) = recording_mesh.take() {
+        cmd.mesh_uploads.push(mesh);
     }
     cmd
 }
@@ -872,5 +1013,101 @@ system draw_hud in hud {
         assert_eq!(frame.texts_2d[1].text, "DEBUG");
         assert_eq!(frame.texts_2d[1].color, [0.2, 0.9, 0.4, 0.75]);
         assert!((frame.texts_2d[1].scale - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn collects_static_mesh_recording_and_fallback_flush() {
+        let color_val = Value::Tuple(vec![
+            Value::Float(Float(0.6)),
+            Value::Float(Float(0.7)),
+            Value::Float(Float(0.8)),
+            Value::Float(Float(1.0)),
+        ]);
+        let box_req = |x: f64| Request {
+            name: "wgpu.gfx.draw_box".into(),
+            args: vec![
+                Value::Float(Float(x)),
+                Value::Float(Float(0.0)),
+                Value::Float(Float(0.0)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(1.0)),
+                color_val.clone(),
+                Value::Int(1),
+                Value::Int(2),
+                Value::Int(3),
+                Value::Int(0x3F),
+            ],
+        };
+        let rot_req = |x: f64| Request {
+            name: "wgpu.gfx.draw_box_rotated".into(),
+            args: vec![
+                Value::Float(Float(x)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(0.0)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(1.0)),
+                Value::Float(Float(0.1)),
+                Value::Float(Float(0.2)),
+                Value::Float(Float(0.3)),
+                color_val.clone(),
+                Value::Int(4),
+                Value::Int(5),
+                Value::Int(6),
+                Value::Int(0x15),
+            ],
+        };
+
+        let reqs = vec![
+            box_req(0.0), // 动态盒 0
+            Request { name: "wgpu.gfx.begin_mesh".into(), args: vec![Value::Int(7), Value::Int(3)] },
+            box_req(1.0),
+            rot_req(2.0),
+            Request { name: "wgpu.gfx.end_mesh".into(), args: vec![] },
+            Request { name: "wgpu.gfx.draw_mesh".into(), args: vec![Value::Int(7)] },
+            box_req(3.0), // 动态盒 1
+            // 未显式调用 end_mesh 的帧尾兜底收集
+            Request { name: "wgpu.gfx.begin_mesh".into(), args: vec![Value::Int(9), Value::Int(1)] },
+            box_req(4.0),
+        ];
+
+        let frame = collect_frame(&reqs);
+        assert_eq!(frame.boxes.len(), 2);
+        assert_eq!(frame.boxes[0].pos[0], 0.0);
+        assert_eq!(frame.boxes[1].pos[0], 3.0);
+        assert_eq!(frame.draw_meshes, vec![7]);
+        assert_eq!(frame.mesh_uploads.len(), 2);
+        assert_eq!((frame.mesh_uploads[0].id, frame.mesh_uploads[0].rev), (7, 3));
+        assert_eq!(frame.mesh_uploads[0].boxes.len(), 2);
+        assert_eq!(frame.mesh_uploads[0].boxes[0].pos[0], 1.0);
+        assert_eq!(frame.mesh_uploads[0].boxes[1].pos[0], 2.0);
+        assert_eq!(frame.mesh_uploads[0].boxes[1].face_mask, 0x15);
+        assert_eq!((frame.mesh_uploads[1].id, frame.mesh_uploads[1].rev), (9, 1));
+        assert_eq!(frame.mesh_uploads[1].boxes.len(), 1);
+        assert_eq!(frame.mesh_uploads[1].boxes[0].pos[0], 4.0);
+
+        // 验证 RenderCacheState 记录与清空、以及 RenderCacheScope 隔离
+        let cache_a = Arc::new(Mutex::new(RenderCacheState::default()));
+        let cache_b = Arc::new(Mutex::new(RenderCacheState::default()));
+        cache_a.lock().unwrap().record_frame(&frame);
+        assert!(cache_a.lock().unwrap().is_mesh_cached(7, 3));
+        assert!(!cache_a.lock().unwrap().is_mesh_cached(7, 4));
+        assert!(cache_a.lock().unwrap().is_mesh_cached(9, 1));
+        assert!(!cache_b.lock().unwrap().is_mesh_cached(7, 3));
+
+        {
+            let _ga = RenderCacheScope::enter(&cache_a);
+            assert_eq!(native_mesh_cached(&[Value::Int(7), Value::Int(3)]), Some(Value::Bool(true)));
+            {
+                let _gb = RenderCacheScope::enter(&cache_b);
+                assert_eq!(native_mesh_cached(&[Value::Int(7), Value::Int(3)]), Some(Value::Bool(false)));
+            }
+            assert_eq!(native_mesh_cached(&[Value::Int(7), Value::Int(3)]), Some(Value::Bool(true)));
+        }
+        assert_eq!(native_mesh_cached(&[Value::Int(7), Value::Int(3)]), Some(Value::Bool(false)));
+
+        cache_a.lock().unwrap().clear();
+        assert!(!cache_a.lock().unwrap().is_mesh_cached(7, 3));
     }
 }

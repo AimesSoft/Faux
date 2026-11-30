@@ -183,7 +183,40 @@ fn port(slot: &c::Slot) -> Check<Ty> {
         c::Mode::Ref => Ty::ReadOnly(ty),
     })
 }
-pub fn config(linked: &Linked, tables: &Tables, budget: u64, fuel: u64) -> Check<Config> {
+fn ensure_prim_layout(name: &str, layouts: &mut Names<Layout>) {
+    if layouts.contains_key(name) {
+        return;
+    }
+    if let Some(num) = number(&c::Ty::Prim { name: name.into() }) {
+        layouts.insert(name.into(), Layout::Number(num));
+    }
+}
+
+fn ensure_extern_layout_deps(shape: &Layout, layouts: &mut Names<Layout>) {
+    match shape {
+        Layout::Record(fields) | Layout::Sum(fields) => {
+            for ty in fields.values() {
+                ensure_prim_layout(ty, layouts);
+            }
+        }
+        Layout::Array(ty) | Layout::Map(ty) | Layout::FixedArray(ty, _) => {
+            ensure_prim_layout(ty, layouts);
+        }
+        Layout::RegistryMap(key, ty) => {
+            ensure_prim_layout(key, layouts);
+            ensure_prim_layout(ty, layouts);
+        }
+        _ => {}
+    }
+}
+
+pub fn config(
+    linked: &Linked,
+    tables: &Tables,
+    budget: u64,
+    fuel: u64,
+    extern_layouts: &std::collections::BTreeMap<String, Layout>,
+) -> Check<Config> {
     let mut layouts = Names::from([
         ("i32".into(), Layout::I32),
         ("i64".into(), Layout::I64),
@@ -202,6 +235,11 @@ pub fn config(linked: &Linked, tables: &Tables, budget: u64, fuel: u64) -> Check
     }
     let add = add_layout;
     for (id, d) in &linked.decls {
+        if let Some(shape) = extern_layouts.get(id) {
+            ensure_extern_layout_deps(shape, &mut layouts);
+            layouts.insert(id.clone(), shape.clone());
+            continue;
+        }
         if id == "tidegarden.render::Color" {
             layouts.insert("f64".into(), Layout::Number(Number::F64));
             layouts.insert(
@@ -1142,36 +1180,89 @@ pub(crate) fn adjustments(patches: &[&c::Patch]) -> Check<(Coefficient, Coeffici
     Ok((Coefficient(finite.then_some(delta)), Coefficient(Some(scale)), floor.map(|x| Coefficient(Some(x))), cap.map(|x| Coefficient(Some(x)))))
 }
 impl Builder<'_> {
-    fn expr(&mut self, nodes: &[c::Node], id: &str, env: &Env) -> Check<String> {
-        let patches = self
-            .linked
-            .patches
-            .iter()
-            .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == id)
-            .collect::<Vec<_>>();
-        let op = &node(nodes, id)?.op;
-        if !patches.is_empty() && matches!(op, c::Op::Bind { .. } | c::Op::Alias { .. }) {
+    fn expr<'n>(&mut self, nodes: &'n [c::Node], mut id: &'n str, env: &Env) -> Check<String> {
+        let mut owned_env: Option<Env> = None;
+        loop {
+            let current_env = owned_env.as_ref().unwrap_or(env);
+            let patches = self
+                .linked
+                .patches
+                .iter()
+                .filter(|patch| key(&patch.target.decl) == self.source && patch.target.key == id)
+                .collect::<Vec<_>>();
             let n = node(nodes, id)?;
-            let (slot, alias) = match op {
-                c::Op::Bind { slot } => (slot, false),
-                c::Op::Alias { slot } => (slot, true),
-                _ => unreachable!(),
+            let op = &n.op;
+            if !patches.is_empty() && matches!(op, c::Op::Bind { .. } | c::Op::Alias { .. }) {
+                let (slot, alias) = match op {
+                    c::Op::Bind { slot } => (slot, false),
+                    c::Op::Alias { slot } => (slot, true),
+                    _ => unreachable!(),
+                };
+                let kind = if alias { port(slot)? } else { Ty::Inout(layout(&slot.ty)?) };
+                let place = self.temp(kind.clone());
+                let value = self.woven(nodes, id, current_env, &patches, None, Some(&place))?;
+                if self.returned() { return Ok(value); }
+                let scope = owned_env.get_or_insert_with(|| env.clone());
+                scope.insert(slot.key.clone(), (place, kind));
+                id = &n.edges[1].child;
+                continue;
+            }
+            if patches.is_empty()
+                && !n.edges.iter().any(|e| matches!(e.r#use, c::Use::Consume | c::Use::Probe))
+            {
+                match op {
+                    c::Op::Bind { slot } | c::Op::Alias { slot } => {
+                        let first = n.edges.first().map(|e| e.child.as_str()).ok_or("子节点缺失")?;
+                        let second = n.edges.get(1).map(|e| e.child.as_str()).ok_or("子节点缺失")?;
+                        let init = self.expr(nodes, first, current_env)?;
+                        let init_kind = self.slot(&init)?;
+                        let (place, kind) = if matches!(
+                            init_kind,
+                            Ty::EntityCursor(_)
+                                | Ty::QueryCursor(..)
+                                | Ty::InputCursor(_)
+                                | Ty::FrozenCursor(_)
+                                | Ty::ArrayCursor(..)
+                        ) {
+                            (init, init_kind)
+                        } else if matches!(op, c::Op::Bind { .. }) {
+                            let kind = Ty::Inout(layout(&slot.ty)?);
+                            let dst = self.temp(kind.clone());
+                            self.emit(id, Op::Local(dst.clone(), init));
+                            (dst, kind)
+                        } else {
+                            let kind = self.slot(&init)?;
+                            (init, kind)
+                        };
+                        let scope = owned_env.get_or_insert_with(|| env.clone());
+                        scope.insert(slot.key.clone(), (place, kind));
+                        id = second;
+                        continue;
+                    }
+                    c::Op::Block | c::Op::Mark { .. } => {
+                        let mut last = None;
+                        for e in &n.edges {
+                            last = Some(self.expr(nodes, &e.child, current_env)?);
+                            if self.returned() {
+                                return Ok(last.unwrap());
+                            }
+                        }
+                        return if matches!(&n.ty, c::Ty::Prim { name } if name == "unit") {
+                            self.unit(id)
+                        } else {
+                            last.ok_or("值块缺结果".into())
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            return if matches!(op, c::Op::Apply { .. } | c::Op::MatchOn { .. })
+                || patches.is_empty()
+            {
+                self.base(nodes, id, current_env)
+            } else {
+                self.woven(nodes, id, current_env, &patches, None, None)
             };
-            let kind = if alias { port(slot)? } else { Ty::Inout(layout(&slot.ty)?) };
-            let place = self.temp(kind.clone());
-            let value = self.woven(nodes, id, env, &patches, None, Some(&place))?;
-            if self.returned() { return Ok(value); }
-            let mut scope = env.clone();
-            scope.insert(slot.key.clone(), (place, kind));
-            self.expr(nodes, &n.edges[1].child, &scope)
-        } else if matches!(
-            op,
-            c::Op::Apply { .. } | c::Op::MatchOn { .. }
-        ) || patches.is_empty()
-        {
-            self.base(nodes, id, env)
-        } else {
-            self.woven(nodes, id, env, &patches, None, None)
         }
     }
     fn woven(
@@ -1194,15 +1285,20 @@ impl Builder<'_> {
                             patch.target.decl == target.id && patch.target.key == "$entry"
                         })
                     {
-                        let intrinsic = builtin(&target.id)
-                            .ok_or_else(|| format!("未支持外部函数：{}", key(&target.id)))?;
                         let args = target
                             .api
                             .params
                             .iter()
                             .map(|slot| window[&slot.key].clone())
                             .collect();
-                        self.emit(id, Op::Builtin(dst.clone(), intrinsic, args, true));
+                        if let Some(intrinsic) = builtin(&target.id) {
+                            self.emit(id, Op::Builtin(dst.clone(), intrinsic, args, true));
+                        } else {
+                            self.emit(
+                                id,
+                                Op::ExternCall(dst.clone(), key(&target.id), args, true),
+                            );
+                        }
                     } else {
                         self.emit(
                             id,
@@ -3516,15 +3612,20 @@ pub fn lower(
             } else if let Some(body) = &body {
                 builder.expr(&body.nodes, &body.root, &env)?
             } else {
-                let intrinsic =
-                    builtin(&d.id).ok_or_else(|| format!("未支持外部函数：{}", key(&d.id)))?;
                 let args = signature
                     .params
                     .iter()
                     .map(|(param, _)| param.clone())
                     .collect();
                 let dst = builder.temp(Ty::Value(signature.result.clone()));
-                builder.emit("$entry", Op::Builtin(dst.clone(), intrinsic, args, false));
+                if let Some(intrinsic) = builtin(&d.id) {
+                    builder.emit("$entry", Op::Builtin(dst.clone(), intrinsic, args, false));
+                } else {
+                    builder.emit(
+                        "$entry",
+                        Op::ExternCall(dst.clone(), key(&d.id), args, false),
+                    );
+                }
                 dst
             };
             if !builder.returned() {

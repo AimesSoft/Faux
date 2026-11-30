@@ -274,7 +274,25 @@ impl MixedNativeContext<'_, '_> {
             MixedEffect::Print(text) => Effect::Print(text),
             MixedEffect::Save(issued, slot) => Effect::Save(issued, slot),
             MixedEffect::Overlay(value) => Effect::Overlay(value),
+            MixedEffect::HostRequest(request) => Effect::HostRequest(request),
         });
+    }
+
+    pub fn call_extern(
+        &self,
+        name: &str,
+        args: &[faux_runtime::Value],
+    ) -> Option<Result<faux_runtime::Value, String>> {
+        self.driver
+            .extern_handler
+            .as_ref()
+            .and_then(|handler| handler(name, args))
+    }
+
+    pub fn value_fits(&self, value: &faux_runtime::Value, layout: &str) -> bool {
+        self.driver
+            .world
+            .value_fits(value, &self.driver.code.cfg, layout)
     }
 
     pub fn events(&self, layout: &str) -> Value {
@@ -483,6 +501,7 @@ pub enum MixedEffect {
     Print(String),
     Save(String, String),
     Overlay(Value),
+    HostRequest(HostRequest),
 }
 
 pub struct MixedSession<'a> {
@@ -588,6 +607,10 @@ impl Code {
 }
 
 impl<'code> MixedSession<'code> {
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.driver.extern_handler = handler;
+    }
+
     /// 帧提交或回滚后的只读逻辑世界，不暴露物理槽、安装号或待发表事件。
     /// 任务队列和已提交外壳效果由宿主持有。
     pub fn snapshot(&self) -> MixedSnapshot {
@@ -848,6 +871,7 @@ impl MixedFrame<'_, '_> {
             Effect::Print(text) => MixedEffect::Print(text),
             Effect::Save(key, value) => MixedEffect::Save(key, value),
             Effect::Overlay(value) => MixedEffect::Overlay(value),
+            Effect::HostRequest(request) => MixedEffect::HostRequest(request),
         }).collect()
     }
 

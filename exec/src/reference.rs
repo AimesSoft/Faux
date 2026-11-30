@@ -65,6 +65,20 @@ fn addresses(program: &Program) -> Addresses<'_> {
     program.regions.keys().map(|id| (id.clone(), OnceLock::new())).collect()
 }
 
+/// 宿主同步外部函数指针类型（接收按声明顺序排列的实参值，返回目标布局值）。
+pub type ExternFn = fn(&[Value]) -> Result<Value, String>;
+
+/// 通用宿主外部函数回调（按全限定外部函数名分发，返回 `None` 表示未拦截）。
+pub type ExternHandler =
+    Arc<dyn Fn(&str, &[Value]) -> Option<Result<Value, String>> + Send + Sync>;
+
+/// 无返回值外部调用（`unit`）未注册同步回调时，由执行器收集的通用宿主请求。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostRequest {
+    pub call: String,
+    pub args: Vec<Value>,
+}
+
 struct Driver<'a, 'p> {
     program: &'p Program,
     addresses: &'a Addresses<'p>,
@@ -74,6 +88,8 @@ struct Driver<'a, 'p> {
     segment: u64,
     visible: &'a [Event],
     inputs: &'a [Event],
+    externs: Option<&'a BTreeMap<String, ExternFn>>,
+    extern_handler: Option<&'a ExternHandler>,
     outbox: Outbox,
 }
 
@@ -98,6 +114,7 @@ struct Outbox {
     output: Vec<String>,
     saves: Vec<(String, String)>,
     overlay: Vec<Value>,
+    host_requests: Vec<HostRequest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +140,9 @@ pub struct Session<'a> {
     pub output: Vec<String>,
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
+    pub host_requests: Vec<HostRequest>,
+    externs: Arc<BTreeMap<String, ExternFn>>,
+    extern_handler: Option<ExternHandler>,
     queue: Vec<Task>,
     timers: Vec<(u64, Launch)>,
     published: Vec<(u64, Event)>,
@@ -142,12 +162,37 @@ impl<'a> Session<'a> {
             output: vec![],
             log: vec![],
             overlay: vec![],
+            host_requests: vec![],
+            externs: Arc::new(BTreeMap::new()),
+            extern_handler: None,
             queue: vec![],
             timers: vec![],
             published: vec![],
             serial: 0,
             inputs: vec![],
         })
+    }
+
+    pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
+        Arc::make_mut(&mut self.externs).insert(name.into(), handler);
+    }
+
+    pub fn register_externs(
+        &mut self,
+        handlers: impl IntoIterator<Item = (impl Into<String>, ExternFn)>,
+    ) {
+        let map = Arc::make_mut(&mut self.externs);
+        for (name, handler) in handlers {
+            map.insert(name.into(), handler);
+        }
+    }
+
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.extern_handler = handler;
+    }
+
+    pub fn take_host_requests(&mut self) -> Vec<HostRequest> {
+        std::mem::take(&mut self.host_requests)
     }
 
     pub fn task_count(&self) -> usize {
@@ -236,6 +281,8 @@ impl<'a> Session<'a> {
             segment: position,
             visible,
             inputs: &self.inputs,
+            externs: Some(&self.externs),
+            extern_handler: self.extern_handler.as_ref(),
             outbox: Outbox::default(),
         };
         let status = driver.execute(&mut state);
@@ -285,6 +332,7 @@ impl<'a> Session<'a> {
                 if view {
                     pending.overlay.extend(outbox.overlay);
                 }
+                pending.host_requests.extend(outbox.host_requests);
                 pending.commit_saves(outbox.saves);
                 pending.timers.extend(outbox.timers);
                 for launch in outbox.started {
@@ -322,6 +370,7 @@ impl<'a> Session<'a> {
         }
         let mut pending = self.clone();
         pending.inputs = inputs;
+        pending.host_requests.clear();
         let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.timers)
             .into_iter()
             .partition(|(due, _)| *due <= pending.frame);
@@ -356,6 +405,7 @@ impl<'a> Session<'a> {
             pending.queue.extend(sleeping);
             pending.timers.extend(outbox.timers);
             pending.output.extend(outbox.output);
+            pending.host_requests.extend(outbox.host_requests);
             pending.commit_saves(outbox.saves);
             published.extend(outbox.events.into_iter().map(|event| (position, event)));
             for launch in outbox.started {
@@ -466,6 +516,8 @@ impl State {
             segment,
             visible: &[],
             inputs: &[],
+            externs: None,
+            extern_handler: None,
             outbox: Outbox::default(),
         };
         let status = (|| -> Result<Status, ExecutionFault> {
@@ -836,6 +888,64 @@ impl Driver<'_, '_> {
                                 json!({})
                             }
                             _ => unreachable!(),
+                        };
+                        write = Some((dst, Operand::Data(result)));
+                    }
+                    ExternCall(dst, name, args, charge) => {
+                        if *charge {
+                            emit(&mut self.trace, ordinal, "Disjoint");
+                            ordinal = sites.next().unwrap();
+                            self.charge(owner.is_some())?;
+                            emit(&mut self.trace, ordinal, "Charge");
+                            ordinal = sites.next().unwrap();
+                        }
+                        let arg_values: Vec<Value> = args.iter().map(val).collect();
+                        let handled = self
+                            .externs
+                            .and_then(|map| map.get(name).copied())
+                            .map(|func| func(&arg_values))
+                            .or_else(|| {
+                                self.extern_handler
+                                    .and_then(|handler| handler(name, &arg_values))
+                            });
+                        let dst_layout = data(ty(dst));
+                        let result = match handled {
+                            Some(Ok(value)) => {
+                                if !crate::check::fits(&value, dst_layout, &cfg.layouts) {
+                                    if self.trace.is_some() {
+                                        label += &format!(" {name}: 返回值不合布局 {dst_layout}");
+                                    }
+                                    return Err(Fault::HostError);
+                                }
+                                value
+                            }
+                            Some(Err(err)) => {
+                                if self.trace.is_some() {
+                                    label += &format!(" {name}: {err}");
+                                }
+                                return Err(Fault::HostError);
+                            }
+                            None => {
+                                if matches!(
+                                    cfg.layouts.get(dst_layout),
+                                    Some(Layout::Record(fields)) if fields.is_empty()
+                                ) {
+                                    self.outbox.host_requests.push(HostRequest {
+                                        call: name.clone(),
+                                        args: arg_values.clone(),
+                                    });
+                                    self.outbox.overlay.push(json!({
+                                        "call": name,
+                                        "args": arg_values,
+                                    }));
+                                    json!({})
+                                } else {
+                                    if self.trace.is_some() {
+                                        label += &format!(" {name}: 运行时没有提供该外部函数");
+                                    }
+                                    return Err(Fault::HostError);
+                                }
+                            }
                         };
                         write = Some((dst, Operand::Data(result)));
                     }

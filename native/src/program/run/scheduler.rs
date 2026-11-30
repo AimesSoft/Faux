@@ -59,6 +59,8 @@ impl<'code> MixedScheduler<'code> {
 
     pub fn session(&self) -> &MixedSession<'code> { &self.session }
 
+    pub fn session_mut(&mut self) -> &mut MixedSession<'code> { &mut self.session }
+
     pub fn task_count(&self) -> usize { self.sleeping.len() + self.kickoff_ready.len() }
 
     pub fn kickoff(&mut self, entry: &MixedEntry, meter: &mut FrameMeter) -> Result<Result<Vec<MixedEffect>, Failure>, String> {

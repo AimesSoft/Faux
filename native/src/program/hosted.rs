@@ -980,10 +980,10 @@ impl<'a> Emitter<'a> {
         Ok(self.image.buffers.len() - 1)
     }
 
-    /// 资源记录数组的装载计划：元素须为平铺定长记录。
+    /// 资源数组的装载计划：元素须为平铺定长记录或单字标量。
     fn array(&mut self, resource: u32, path: &[u32], layout: &str) -> Lowered<usize> {
         let (Layout::FixedArray(item, _) | Layout::Array(item)) = self.layout(layout) else { return Err("区域下标的父位置不是数组".into()); };
-        if !self.flat(item) || !matches!(self.layout(item), Layout::Record(_)) { return Err("区域数组元素须为平铺记录".into()); }
+        if !self.flat(item) { return Err("区域数组元素须为平铺定长值".into()); }
         let width = self.width(item)?;
         Ok(intern(&mut self.image.arrays, (resource, path.to_vec(), width)))
     }

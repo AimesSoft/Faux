@@ -290,14 +290,14 @@ impl Fast {
         Ok(RegionFieldV2 { column, root_column, offset: path.offset, width: shape.cells, kind })
     }
 
-    /// 链接资源的静态数组路径，元素须为定长平铺记录；长度在原下标位点检查。
+    /// 链接资源的静态数组路径，元素须为定长平铺记录或单字标量（`Plan::Word`）；长度在原下标位点检查。
     /// 不改变下标见证，也不提前备份。当前区域计划不接受组件数组。
     pub fn link_region_array_v2(&self, plan: &mut RegionPlanV2, resource: Id, fields: &[Id]) -> Result<RegionArrayV2> {
         if !Rc::ptr_eq(&plan.world, &self.query_world) { return Err(InvalidLocation); }
         let kind = Kind::Resource(resource);
         let (path, shape) = self.link_fixed_path(kind, fields)?;
         let Plan::Array(element) = &shape.plan else { return Err(InvalidLocation) };
-        if !matches!(element.plan, Plan::Fields(_)) || !element.is_flat() { return Err(InvalidLocation); }
+        if !matches!(element.plan, Plan::Fields(_) | Plan::Word) || !element.is_flat() { return Err(InvalidLocation); }
         let column = path.column.unwrap();
         let root_column = self.pages.column_ids[&(kind, None)];
         plan.linked.entry(root_column).or_insert(ColumnAccess::Stamps);
@@ -1042,5 +1042,51 @@ mod tests {
         assert_eq!(status, Ok(0));
         world.finish(true);
         assert_eq!(world.read(&root), Ok(Value::Word(4)));
+    }
+
+    #[test]
+    fn scalar_word_array_reads_writes_and_rolls_back() {
+        let mut world = Fast::default();
+        let kind = Kind::Resource(0);
+        world.declare(kind, &Declaration {
+            base: Layout::Record(vec![
+                (1, Layout::Array(Box::new(Layout::Word))),
+            ]),
+            extensions: vec![],
+        });
+        let root = world.resource(0, &Value::Record([
+            (1, Value::Array((0..=64).map(Value::Word).collect())),
+        ].into()));
+        let place = world.project(&root, Step::Field(1)).unwrap();
+        let element = world.project(&place, Step::Index(64)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[1]).unwrap();
+        assert_eq!(array.width, 1);
+        assert_eq!(world.region_array_element_extent_v2(&plan, array, &[]), Ok((0, 1)));
+        assert_eq!(world.region_array_element_extent_v2(&plan, array, &[1]), Err(InvalidLocation));
+
+        let (mut budget, mut fuel) = (10, 10);
+        let mut fault = RegionFaultV2::default();
+        world.begin();
+        let snapshot = world.snapshot(&place).unwrap();
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(array.index);
+                assert_eq!(view.len, 65);
+                assert_eq!((view.epoch, *(*view.pages.add(1)).stamps), element.path[1].1);
+                assert_eq!(*(*view.pages.add(1)).values, 64);
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, array.index, 1), 0);
+                let page = &*(*(*ctx).arrays.add(array.index)).pages.add(1);
+                assert_eq!(*page.words, 64);
+                page.words.write(999);
+            }
+            0
+        }).unwrap();
+        assert_eq!(world.read(&element), Ok(Value::Word(999)));
+        assert_eq!(snapshot.read(&[]).unwrap(), Value::Array((0..=64).map(Value::Word).collect()));
+        world.edit(&place, &Edit::Insert(64, Value::Word(777))).unwrap();
+        assert_eq!(world.read(&element), Err(InvalidLocation));
+        world.finish(true);
+        assert_eq!(world.read(&element), Ok(Value::Word(64)));
     }
 }

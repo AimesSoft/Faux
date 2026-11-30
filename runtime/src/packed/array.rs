@@ -134,12 +134,30 @@ impl Records {
     }
 }
 
+fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
+    let mut records = Records::default();
+    for (&word, &stamp) in words.iter().zip(stamps) {
+        let index = records.len;
+        records.extend(1);
+        let page = Rc::make_mut(&mut records.pages[index / ROWS]);
+        page.replace(index % ROWS, stamp, &[word]);
+    }
+    records
+}
+
 impl Packed {
     /// 逐页给出（见证、可写字、只读字）。可写字只在本页可就地写时非空；只读字对共享页也有效。
     pub(crate) fn describe_record_array(&mut self, offset: usize, protected: bool,
         mut page: impl FnMut(*const Serial, *mut u64, *const u64)) -> (Serial, usize) {
         let epoch = self.grid.epochs[&offset];
         let heap = self.grid.heaps.get_mut(&offset).unwrap();
+        if matches!(&**heap, Heap::Words(..)) {
+            let converted = match &**heap {
+                Heap::Words(grid, stamps) => words_to_records(&grid.words, stamps),
+                _ => unreachable!(),
+            };
+            *Rc::make_mut(heap) = Heap::Records(converted);
+        }
         if protected && let Some(Heap::Records(items)) = Rc::get_mut(heap) {
             for entry in &mut items.pages {
                 if let Some(record) = Rc::get_mut(entry) {
@@ -162,7 +180,11 @@ impl Packed {
     }
 
     pub(crate) fn separate_record_array_page(&mut self, offset: usize, number: usize) {
-        let Heap::Records(items) = self.grid.unique(offset) else { unreachable!() };
+        let heap = self.grid.unique(offset);
+        if let Heap::Words(grid, stamps) = heap {
+            *heap = Heap::Records(words_to_records(&grid.words, stamps));
+        }
+        let Heap::Records(items) = heap else { unreachable!() };
         Rc::make_mut(&mut items.pages[number]);
     }
 }

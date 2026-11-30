@@ -125,6 +125,13 @@ enum StepPlan {
     OpenInputs(String),
     AdvanceInput(Option<Operand>),
     Host(Builtin, Vec<Operand>, String),
+    ExternCall {
+        name: String,
+        args: Vec<(String, Operand)>,
+        dst_layout: String,
+        result: Operand,
+        is_unit: bool,
+    },
     TakeLocal(Operand),
     Snapshot,
     EntityComponent(String, bool),
@@ -558,6 +565,29 @@ impl MixedTable<'_> {
                         let count = if *kind == Builtin::WriteSave { 2 } else { args.len() };
                         StepPlan::Host(*kind, args[..count].iter().map(|src| operand(src)).collect::<Result<_, _>>()?, layout_id(slot_type(region, dst)).into())
                     }
+                    Op::ExternCall(dst, name, args, _) => {
+                        let dst_layout = layout_id(slot_type(region, dst)).to_owned();
+                        let is_unit = matches!(
+                            layouts.get(&dst_layout),
+                            Some(Layout::Record(fields)) if fields.is_empty()
+                        );
+                        let linked_args = args
+                            .iter()
+                            .map(|src| {
+                                Ok((
+                                    layout_id(slot_type(region, src)).to_owned(),
+                                    operand(src)?,
+                                ))
+                            })
+                            .collect::<Result<Vec<_>, String>>()?;
+                        StepPlan::ExternCall {
+                            name: name.clone(),
+                            args: linked_args,
+                            result: result(&dst_layout)?,
+                            dst_layout,
+                            is_unit,
+                        }
+                    }
                     Op::Row(..) => StepPlan::Row,
                     Op::AdvanceQuery(cursor, bindings, _) => {
                         let Ty::QueryCursor(terms, pairs) = slot_type(region, cursor) else { unreachable!() };
@@ -833,6 +863,7 @@ impl Linked {
             6 => Fault::AlreadyInstalled,
             7 => Fault::OverlappingInout,
             9 => Fault::Todo,
+            super::super::HOST_ERROR => Fault::HostError,
             10 => {
                 let saved = call.parked.unwrap();
                 let linked = self.clone();
@@ -1388,6 +1419,51 @@ unsafe extern "C" fn bridge(
             };
             let value = call.codec().to_value(output, &value);
             match value { rt::Value::Word(word) => word, value => call.value(value) }
+        }
+        StepPlan::ExternCall {
+            name,
+            args,
+            dst_layout,
+            result,
+            is_unit,
+        } => {
+            let mut arg_values = Vec::with_capacity(args.len());
+            for (index, (arg_layout, operand)) in args.iter().enumerate() {
+                let raw = unsafe { *extra.add(index) };
+                let value = call.read_value(operand, raw);
+                arg_values.push(call.codec().normalize_extern_value(arg_layout, value));
+            }
+            match call.context.call_extern(name, &arg_values) {
+                Some(Ok(val)) => {
+                    if !call.context.value_fits(&val, dst_layout) {
+                        return super::super::HOST_ERROR;
+                    }
+                    let native_val = call.codec().denormalize_for_native(dst_layout, val);
+                    match result {
+                        Operand::Word(_) => {
+                            let rt::Value::Word(bits) = native_val else {
+                                return super::super::HOST_ERROR;
+                            };
+                            bits
+                        }
+                        Operand::Composite(_) => call.value(native_val),
+                        Operand::Place => unreachable!("外部调用返回值不是位置"),
+                    }
+                }
+                Some(Err(_)) => return super::super::HOST_ERROR,
+                None => {
+                    if *is_unit {
+                        call.context
+                            .effect(MixedEffect::HostRequest(faux_vm::HostRequest {
+                                call: name.clone(),
+                                args: arg_values,
+                            }));
+                        call.value(rt::Value::Record(BTreeMap::new()))
+                    } else {
+                        return super::super::HOST_ERROR;
+                    }
+                }
+            }
         }
         StepPlan::Queue { args, delayed, .. } => {
             let args = args.iter().enumerate().map(|(index, operand)| {

@@ -187,9 +187,16 @@ impl Symbols {
         match (&cfg.layouts[ty], value) {
             (Layout::I32, R::Word(num)) => json!(*num as i32),
             (
-                Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }),
+                Layout::I64 | Layout::Number(Number::Fix),
                 R::Word(num),
             ) => json!(*num as i64),
+            (
+                Layout::Number(Number::Integer { bits, signed: true, .. }),
+                R::Word(num),
+            ) => {
+                let shift = 64 - bits;
+                json!(((*num << shift) as i64) >> shift)
+            }
             (Layout::Entity | Layout::Snapshot | Layout::Number(_), R::Word(num)) => json!(*num),
             (Layout::Text, R::Text(text)) => json!(text),
             (Layout::RegistryId(_), R::Word(bits)) => json!(self.1.entries.identity(*bits as u32).unwrap()),
@@ -210,6 +217,7 @@ impl Symbols {
                     })
                     .collect(),
             ),
+            (Layout::Record(fields), R::Unit) if fields.is_empty() => json!({}),
             (Layout::Record(fields), R::Record(values)) => Value::Object(
                 fields
                     .iter()
@@ -223,6 +231,76 @@ impl Symbols {
                 json!({key:self.unpack(val,cfg,item)})
             }
             _ => unreachable!(),
+        }
+    }
+    fn value_fits(&self, value: &rt::Value, cfg: &Config, ty: &str) -> bool {
+        use rt::Value as R;
+        let Some(layout) = cfg.layouts.get(ty) else {
+            return false;
+        };
+        match (layout, value) {
+            (Layout::I32, R::Word(bits)) => {
+                i32::try_from(*bits as i64).is_ok() || *bits <= u32::MAX as u64
+            }
+            (Layout::I64 | Layout::Entity | Layout::Snapshot, R::Word(_)) => true,
+            (Layout::Number(Number::Fix | Number::F64), R::Word(_)) => true,
+            (Layout::Number(Number::F32), R::Word(bits)) => *bits <= u32::MAX as u64,
+            (Layout::Number(Number::Integer { bits, signed: false, .. }), R::Word(raw)) => {
+                *bits == 64 || *raw < (1u64 << *bits)
+            }
+            (Layout::Number(Number::Integer { bits, signed: true, .. }), R::Word(raw)) => {
+                if *bits == 64 {
+                    true
+                } else {
+                    let signed = *raw as i64;
+                    let min = -(1i64 << (*bits - 1));
+                    let max = (1i64 << (*bits - 1)) - 1;
+                    (signed >= min && signed <= max) || *raw < (1u64 << *bits)
+                }
+            }
+            (Layout::Bool, R::Word(bits)) => *bits <= 1,
+            (Layout::Text, R::Text(_)) => true,
+            (Layout::RegistryId(entries), R::Word(bits)) => u32::try_from(*bits)
+                .ok()
+                .and_then(|id| self.1.entries.identity(id))
+                .is_some_and(|name| entries.iter().any(|entry| entry == name)),
+            (Layout::SaveTicket, _) => false,
+            (Layout::Array(item), R::Array(items)) => {
+                items.iter().all(|v| self.value_fits(v, cfg, item))
+            }
+            (Layout::FixedArray(item, len), R::Array(items)) => {
+                items.len() == *len && items.iter().all(|v| self.value_fits(v, cfg, item))
+            }
+            (Layout::Record(fields), R::Unit) if fields.is_empty() => true,
+            (Layout::Record(fields), R::Record(values)) => {
+                values.len() == fields.len()
+                    && fields.iter().all(|(key, item)| {
+                        self.1.fields.resolve(key).is_some_and(|id| {
+                            values
+                                .get(&id)
+                                .is_some_and(|cell| self.value_fits(cell, cfg, item))
+                        })
+                    })
+            }
+            (Layout::Map(item), R::Map(values)) => values
+                .iter()
+                .all(|(k, v)| matches!(k, rt::Key::Int(_)) && self.value_fits(v, cfg, item)),
+            (Layout::RegistryMap(key_ty, item), R::Map(values)) => {
+                matches!(cfg.layouts.get(key_ty), Some(Layout::RegistryId(entries)) if values.iter().all(|(k, v)| {
+                    k.registry_id()
+                        .and_then(|id| self.1.entries.identity(id))
+                        .is_some_and(|name| entries.iter().any(|e| e == name))
+                        && self.value_fits(v, cfg, item)
+                }))
+            }
+            (Layout::Sum(cases), R::Case(tag, payload)) => {
+                self.1.variants.identity(*tag).is_some_and(|name| {
+                    cases
+                        .get(name)
+                        .is_some_and(|item| self.value_fits(payload, cfg, item))
+                })
+            }
+            _ => false,
         }
     }
 }
@@ -1327,5 +1405,14 @@ impl World {
                 rt::Edit::Sort
             },
         )
+    }
+    pub(crate) fn pack_value(&self, value: &Value, cfg: &Config, ty: &str) -> rt::Value {
+        self.symbols.pack(value, cfg, ty)
+    }
+    pub(crate) fn unpack_value(&self, value: &rt::Value, cfg: &Config, ty: &str) -> Value {
+        self.symbols.unpack(value, cfg, ty)
+    }
+    pub(crate) fn value_fits(&self, value: &rt::Value, cfg: &Config, ty: &str) -> bool {
+        self.symbols.value_fits(value, cfg, ty)
     }
 }

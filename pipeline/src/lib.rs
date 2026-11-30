@@ -58,6 +58,23 @@ fn semantic_nodes(nodes: &[Node]) -> Value {
 fn semantic_body(body: Option<&Body>) -> Value {
     body.map_or(Value::Null, |body| json!([body.root, semantic_nodes(&body.nodes)]))
 }
+#[derive(Clone, Debug, Default)]
+pub struct LoadOptions {
+    pub extern_layouts: BTreeMap<String, faux_exec::abi::Layout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaultInfo {
+    pub kind: String,
+    pub frame: u64,
+    pub module: String,
+    pub function: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+    pub is_mod: bool,
+}
+
 pub struct Loaded {
     pub program: Program,
     pub changes: Vec<Change>,
@@ -96,9 +113,24 @@ pub fn load_modules_isolated(artifacts: Vec<Artifact>, hosts: usize, script: &Sc
     Ok((loaded, rejected))
 }
 pub fn load_modules_with_ledger(artifacts: Vec<Artifact>, hosts: usize, script: &Script, ledger: Option<&dyn IdentityLedger>) -> Check<Loaded> {
+    load_modules_with_options(artifacts, hosts, script, ledger, &LoadOptions::default())
+}
+pub fn load_modules_with_options(
+    artifacts: Vec<Artifact>,
+    hosts: usize,
+    script: &Script,
+    ledger: Option<&dyn IdentityLedger>,
+    options: &LoadOptions,
+) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
     let tables = stage::freeze(&mut linked)?;
-    let pool = lower::config(&linked, &tables, script.budget, script.fuel)?;
+    let pool = lower::config(
+        &linked,
+        &tables,
+        script.budget,
+        script.fuel,
+        &options.extern_layouts,
+    )?;
     let mut fallback_uses = BTreeMap::new();
     let program = lower::lower(&linked, &tables, pool, &mut fallback_uses)?;
     let stages = topo(&stage::graph(&linked, Kind::Stage), &BTreeSet::new())?;
@@ -188,6 +220,98 @@ pub fn load_modules_with_ledger(artifacts: Vec<Artifact>, hosts: usize, script: 
     })
 }
 impl Loaded {
+    pub fn systems(&self) -> &[String] {
+        &self.systems
+    }
+
+    pub fn views(&self) -> &[String] {
+        &self.views
+    }
+
+    pub fn mods(&self) -> Vec<String> {
+        self.linked.mods.clone()
+    }
+
+    pub fn resolve_fault_info(&self, fault: &ExecutionFault) -> FaultInfo {
+        let kind = if fault.kind == faux_exec::model::Fault::OverlappingInout {
+            "Overlap".into()
+        } else {
+            format!("{:?}", fault.kind)
+        };
+        let parsed: Result<(String, String, Vec<Value>), _> =
+            serde_json::from_str(&fault.site.node);
+        let Ok((owner, raw_key, _path)) = parsed else {
+            return FaultInfo {
+                kind,
+                frame: fault.frame,
+                module: String::new(),
+                function: fault.site.node.clone(),
+                file: None,
+                line: None,
+                col: None,
+                is_mod: false,
+            };
+        };
+        let (pkg, name) = owner
+            .split_once("::")
+            .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
+        let anchor_key = raw_key
+            .split_once("$callFn:")
+            .map_or(raw_key.as_str(), |(source, _)| source);
+        fn find_in_body<'a>(body: &'a Body, anchor_key: &str) -> Option<&'a faux::core::Source> {
+            body.nodes
+                .iter()
+                .find(|node| node.key == anchor_key)
+                .or_else(|| {
+                    body.nodes
+                        .iter()
+                        .find(|node| node.key == body.root)
+                        .or_else(|| body.nodes.first())
+                })
+                .map(|node| &node.site)
+        }
+        let source = if let Some(decl) = self.linked.decls.get(&owner) {
+            decl.body
+                .as_ref()
+                .and_then(|body| body.nodes.iter().find(|node| node.key == anchor_key))
+                .or_else(|| {
+                    decl.default_nodes
+                        .iter()
+                        .find(|node| node.key == anchor_key)
+                })
+                .map(|node| &node.site)
+                .or_else(|| decl.body.as_ref().and_then(|b| find_in_body(b, anchor_key)))
+        } else if let Some(patch) = self.linked.patches.iter().find(|p| key(&p.id) == owner) {
+            patch.body.as_ref().and_then(|b| find_in_body(b, anchor_key))
+        } else {
+            self.linked
+                .decls
+                .values()
+                .flat_map(|decl| &decl.members)
+                .filter_map(|member| member.fallback_tree.as_ref())
+                .find(|tree| key(&tree.decl) == owner)
+                .and_then(|tree| find_in_body(&tree.body, anchor_key))
+        };
+        let (file, line, col) = match source {
+            Some(site) => (
+                (!site.file.is_empty()).then(|| site.file.clone()),
+                u32::try_from(site.line).ok(),
+                u32::try_from(site.column).ok(),
+            ),
+            None => (None, None, None),
+        };
+        FaultInfo {
+            kind,
+            frame: fault.frame,
+            module: pkg.into(),
+            function: name.into(),
+            file,
+            line,
+            col,
+            is_mod: self.linked.mods.iter().any(|m| m == pkg),
+        }
+    }
+
     pub fn backend_plan(&self) -> Option<&SessionPlan> {
         self.backend.as_ref().map(|(plan, _)| plan)
     }
@@ -350,6 +474,7 @@ impl Loaded {
                         }
                         session.output = view.output;
                         session.overlay = view.overlay;
+                        session.host_requests = view.host_requests;
                     }
                 }
                 suspended = session.save_suspended(save)?;

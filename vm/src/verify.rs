@@ -344,6 +344,23 @@ impl Code {
                         after[args[0]] = false;
                     }
                 }
+                ExternCall(dst, name, args, _) => {
+                    if name.is_empty() {
+                        return Err(bad());
+                    }
+                    for &arg in args {
+                        let Ty::Value(ty) = read(arg)? else {
+                            return Err(bad());
+                        };
+                        if self.cfg.layouts.get(ty) == Some(&Layout::SaveTicket) {
+                            return Err(bad());
+                        }
+                    }
+                    let Some(Ty::Value(ty)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    set(*dst, value(ty))?;
+                }
                 Todo => fall = false,
                 Snapshot(dst) => {
                     let Some(Ty::Value(ty)) = func.types.get(*dst) else {

@@ -41,6 +41,7 @@ pub enum Fault {
     FuelExhausted,
     Abandoned,
     Todo,
+    HostError,
 }
 pub type Outcome<T> = Result<T, Fault>;
 #[derive(Clone, Debug, PartialEq)]

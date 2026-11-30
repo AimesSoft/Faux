@@ -102,3 +102,19 @@ extern fn draw_text_2d(
 /// 注册或启用全屏后处理 WGSL 着色器（由外壳经 naga 合法编译为原生 GPU 指令，零 CPU JIT）。
 /// 传入空字符串可关闭后处理。
 extern fn set_post_shader(name: Text, wgsl: Text)
+
+/// 查询外壳是否已为该槽位缓存过贴图（允许无状态表现域避免每帧重复提交 load_texture）。
+extern fn texture_cached(slot: i32) -> bool
+
+/// 查询编号为 mesh_id 的静态 3D 网格是否已按版本号 rev 烘焙并常驻 GPU 显存。
+extern fn mesh_cached(mesh_id: i32, rev: i32) -> bool
+
+/// 开始录制/重建编号为 mesh_id、版本号为 rev 的静态 3D 网格。
+/// 直到 end_mesh() 前提交的 draw_box / draw_box_rotated 均收入该静态网格（不直接作为临时动态盒提交）。
+extern fn begin_mesh(mesh_id: i32, rev: i32)
+
+/// 结束当前静态 3D 网格录制并触发 GPU 常驻顶点缓冲烘焙。
+extern fn end_mesh()
+
+/// 绘制已缓存的常驻 GPU 静态 3D 网格 mesh_id（零逐盒循环、零 CPU 顶点重建与 Buffer 重建）。
+extern fn draw_mesh(mesh_id: i32)

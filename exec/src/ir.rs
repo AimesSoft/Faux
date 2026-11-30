@@ -43,6 +43,7 @@ pub enum Op {
     Numeric(Id, crate::number::NumericOp, Id, Id),
     Convert(Id, Id),
     Builtin(Id, Builtin, Vec<Id>, bool),
+    ExternCall(Id, String, Vec<Id>, bool),
     Equal(Id, Id, Id, bool),
     Mark,
     Charge(Site),
@@ -254,7 +255,7 @@ impl Op {
         match self {
             Self::Charge(_) => &[Charge],
             Self::Call(..) | Self::Next(..) | Self::ChargeNext | Self::GuardInout(_, true)
-            | Self::Builtin(_, _, _, true) => {
+            | Self::Builtin(_, _, _, true) | Self::ExternCall(_, _, _, true) => {
                 &[Disjoint, Charge, Perform]
             }
             Self::GuardInout(_, false) => &[Disjoint],

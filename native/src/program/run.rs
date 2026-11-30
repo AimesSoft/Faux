@@ -657,6 +657,169 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             _ => unreachable!("执行值与布局不符"),
         }
     }
+
+    /// 规范化为外部调用契约使用的 `rt::Value`（有符号窄整数符号扩展到 64 位，零 JSON）。
+    fn normalize_extern_value(&self, id: &str, value: rt::Value) -> rt::Value {
+        match (&self.layouts[id], value) {
+            (layout, rt::Value::Word(word)) => match numeric(layout) {
+                Some(Num::Int(bits, true, _)) if bits < 64 => {
+                    let shift = 64 - bits;
+                    rt::Value::Word((((word << shift) as i64) >> shift) as u64)
+                }
+                _ => rt::Value::Word(word),
+            },
+            (Layout::Record(fields), rt::Value::Record(mut items)) => {
+                for (key, ty) in fields {
+                    let fid = self.field(key);
+                    if let Some(cell) = items.remove(&fid) {
+                        items.insert(fid, self.normalize_extern_value(ty, cell));
+                    }
+                }
+                rt::Value::Record(items)
+            }
+            (Layout::Sum(cases), rt::Value::Case(tag, inner)) => {
+                let name = self.ids.borrow().variants.identity(tag).unwrap();
+                let inner = self.normalize_extern_value(&cases[name], *inner);
+                rt::Value::Case(tag, Box::new(inner))
+            }
+            (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(items)) => {
+                rt::Value::Array(
+                    items
+                        .into_iter()
+                        .map(|item| self.normalize_extern_value(ty, item))
+                        .collect(),
+                )
+            }
+            (Layout::Map(ty) | Layout::RegistryMap(_, ty), rt::Value::Map(items)) => {
+                rt::Value::Map(
+                    items
+                        .into_iter()
+                        .map(|(k, v)| (k, self.normalize_extern_value(ty, v)))
+                        .collect(),
+                )
+            }
+            (_, other) => other,
+        }
+    }
+
+    /// 将宿主返回的 `rt::Value` 转为原生字槽表示（窄整数掩码、空记录支持 `Unit`）。
+    fn denormalize_for_native(&self, id: &str, value: rt::Value) -> rt::Value {
+        match (&self.layouts[id], value) {
+            (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {
+                rt::Value::Record(BTreeMap::new())
+            }
+            (Layout::Bool, rt::Value::Word(word)) => rt::Value::Word(u64::from(word != 0)),
+            (layout, rt::Value::Word(word)) => match numeric(layout) {
+                Some(Num::Int(bits, ..)) if bits < 64 => {
+                    rt::Value::Word(word & (u64::MAX >> (64 - bits)))
+                }
+                _ => rt::Value::Word(word),
+            },
+            (Layout::Record(fields), rt::Value::Record(mut items)) => {
+                for (key, ty) in fields {
+                    let fid = self.field(key);
+                    if let Some(cell) = items.remove(&fid) {
+                        items.insert(fid, self.denormalize_for_native(ty, cell));
+                    }
+                }
+                rt::Value::Record(items)
+            }
+            (Layout::Sum(cases), rt::Value::Case(tag, inner)) => {
+                let name = self.ids.borrow().variants.identity(tag).unwrap();
+                let inner = self.denormalize_for_native(&cases[name], *inner);
+                rt::Value::Case(tag, Box::new(inner))
+            }
+            (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(items)) => {
+                rt::Value::Array(
+                    items
+                        .into_iter()
+                        .map(|item| self.denormalize_for_native(ty, item))
+                        .collect(),
+                )
+            }
+            (Layout::Map(ty) | Layout::RegistryMap(_, ty), rt::Value::Map(items)) => {
+                rt::Value::Map(
+                    items
+                        .into_iter()
+                        .map(|(k, v)| (k, self.denormalize_for_native(ty, v)))
+                        .collect(),
+                )
+            }
+            (_, other) => other,
+        }
+    }
+
+    fn rt_value_fits(&self, id: &str, value: &rt::Value) -> bool {
+        use rt::Value as R;
+        let Some(layout) = self.layouts.get(id) else {
+            return false;
+        };
+        let ids = self.ids.borrow();
+        match (layout, value) {
+            (Layout::I32, R::Word(bits)) => {
+                i32::try_from(*bits as i64).is_ok() || *bits <= u32::MAX as u64
+            }
+            (Layout::I64 | Layout::Entity | Layout::Snapshot, R::Word(_)) => true,
+            (Layout::Number(Number::Fix | Number::F64), R::Word(_)) => true,
+            (Layout::Number(Number::F32), R::Word(bits)) => *bits <= u32::MAX as u64,
+            (Layout::Number(Number::Integer { bits, signed: false, .. }), R::Word(raw)) => {
+                *bits == 64 || *raw < (1u64 << *bits)
+            }
+            (Layout::Number(Number::Integer { bits, signed: true, .. }), R::Word(raw)) => {
+                if *bits == 64 {
+                    true
+                } else {
+                    let signed = *raw as i64;
+                    let min = -(1i64 << (*bits - 1));
+                    let max = (1i64 << (*bits - 1)) - 1;
+                    (signed >= min && signed <= max) || *raw < (1u64 << *bits)
+                }
+            }
+            (Layout::Bool, R::Word(bits)) => *bits <= 1,
+            (Layout::Text, R::Text(_)) => true,
+            (Layout::RegistryId(entries), R::Word(bits)) => u32::try_from(*bits)
+                .ok()
+                .and_then(|id| ids.entries.identity(id))
+                .is_some_and(|name| entries.iter().any(|entry| entry == name)),
+            (Layout::SaveTicket, _) => false,
+            (Layout::Array(item), R::Array(items)) => {
+                items.iter().all(|v| self.rt_value_fits(item, v))
+            }
+            (Layout::FixedArray(item, len), R::Array(items)) => {
+                items.len() == *len && items.iter().all(|v| self.rt_value_fits(item, v))
+            }
+            (Layout::Record(fields), R::Unit) if fields.is_empty() => true,
+            (Layout::Record(fields), R::Record(values)) => {
+                values.len() == fields.len()
+                    && fields.iter().all(|(key, item)| {
+                        ids.fields.resolve(key).is_some_and(|fid| {
+                            values
+                                .get(&fid)
+                                .is_some_and(|cell| self.rt_value_fits(item, cell))
+                        })
+                    })
+            }
+            (Layout::Map(item), R::Map(values)) => values
+                .iter()
+                .all(|(k, v)| matches!(k, rt::Key::Int(_)) && self.rt_value_fits(item, v)),
+            (Layout::RegistryMap(key_ty, item), R::Map(values)) => {
+                matches!(self.layouts.get(key_ty), Some(Layout::RegistryId(entries)) if values.iter().all(|(k, v)| {
+                    k.registry_id()
+                        .and_then(|id| ids.entries.identity(id))
+                        .is_some_and(|name| entries.iter().any(|e| e == name))
+                        && self.rt_value_fits(item, v)
+                }))
+            }
+            (Layout::Sum(cases), R::Case(tag, payload)) => {
+                ids.variants.identity(*tag).is_some_and(|name| {
+                    cases
+                        .get(name)
+                        .is_some_and(|item| self.rt_value_fits(item, payload))
+                })
+            }
+            _ => false,
+        }
+    }
 }
 
 fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> bool {
@@ -853,6 +1016,8 @@ struct Context<'a> {
     output: Vec<String>,
     log: Vec<String>,
     overlay: Vec<Value>,
+    host_requests: Vec<faux_vm::HostRequest>,
+    extern_handler: Option<faux_vm::ExternHandler>,
     inputs: Vec<(Vec<Value>, usize)>,
     frame_inputs: Vec<Event>,
 }
@@ -1248,6 +1413,7 @@ impl Context<'_> {
         self.output.clear();
         self.log.clear();
         self.overlay.clear();
+        self.host_requests.clear();
     }
     fn open_query(&mut self, query: rt::Query) -> Result<Option<u64>, u32> {
         let cursor = self.world.open(&query);
@@ -1749,6 +1915,52 @@ impl Context<'_> {
                             }
                         }
                         _ => unreachable!("内建未降级"),
+                    };
+                    Some(value)
+                }
+                Op::ExternCall(dst, name, args, _) => {
+                    let mut arg_values = Vec::with_capacity(args.len());
+                    for (index, arg) in args.iter().enumerate() {
+                        let raw_word = unsafe { *extra.add(index) };
+                        let arg_ty = ty(arg);
+                        let raw = self.raw(arg_ty, raw_word);
+                        arg_values.push(self.codec.normalize_extern_value(arg_ty, raw));
+                    }
+                    let handled = self
+                        .extern_handler
+                        .as_ref()
+                        .and_then(|handler| handler(name, &arg_values));
+                    let dst_ty = ty(dst);
+                    let value = match handled {
+                        Some(Ok(val)) => {
+                            if !self.codec.rt_value_fits(dst_ty, &val) {
+                                return Err(super::HOST_ERROR);
+                            }
+                            let native_val = self.codec.denormalize_for_native(dst_ty, val);
+                            if scalar(&self.codec.layouts[dst_ty]) {
+                                let rt::Value::Word(bits) = native_val else {
+                                    return Err(super::HOST_ERROR);
+                                };
+                                bits
+                            } else {
+                                self.value(native_val)
+                            }
+                        }
+                        Some(Err(_)) => return Err(super::HOST_ERROR),
+                        None => {
+                            if matches!(
+                                self.codec.layouts.get(dst_ty),
+                                Some(Layout::Record(fields)) if fields.is_empty()
+                            ) {
+                                self.host_requests.push(faux_vm::HostRequest {
+                                    call: name.clone(),
+                                    args: arg_values,
+                                });
+                                self.value(rt::Value::Record(BTreeMap::new()))
+                            } else {
+                                return Err(super::HOST_ERROR);
+                            }
+                        }
                     };
                     Some(value)
                 }
@@ -2280,6 +2492,7 @@ pub struct Session<'a, E = DynamicEntries<'a>> {
     pub output: Vec<String>,
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
+    pub host_requests: Vec<faux_vm::HostRequest>,
     last_segments: u64,
 }
 impl<'a> Session<'a> {
@@ -2581,6 +2794,8 @@ impl<'a, E: Entries> Session<'a, E> {
             output: vec![],
             log: vec![],
             overlay: vec![],
+            host_requests: vec![],
+            extern_handler: None,
         };
         Ok(Self {
             program,
@@ -2597,8 +2812,18 @@ impl<'a, E: Entries> Session<'a, E> {
             output: vec![],
             log: vec![],
             overlay: vec![],
+            host_requests: vec![],
             last_segments: 0,
         })
+    }
+    pub fn set_extern_handler(&mut self, handler: Option<faux_vm::ExternHandler>) {
+        self.context.extern_handler = handler;
+    }
+    pub fn take_host_requests(&mut self) -> Vec<faux_vm::HostRequest> {
+        std::mem::take(&mut self.host_requests)
+    }
+    pub fn runtime_ids(&self) -> &rt::RuntimeIds {
+        &self.context.codec.ids
     }
     pub fn frame(&self) -> u64 {
         self.frame
@@ -2828,6 +3053,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 6 => Fault::AlreadyInstalled,
                 7 => Fault::OverlappingInout,
                 9 => Fault::Todo,
+                super::HOST_ERROR => Fault::HostError,
                 super::STACK_INDEX_BOUNDS => Fault::OutOfBounds,
                 _ => unreachable!("原生退出状态未知"),
             };
@@ -2874,6 +3100,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 Ok(()) => {
                     self.overlay.append(&mut self.context.overlay);
                     self.output.append(&mut self.context.output);
+                    self.host_requests.append(&mut self.context.host_requests);
                 }
                 Err(failure) => failures.push(failure),
             }
@@ -2909,6 +3136,7 @@ impl<'a, E: Entries> Session<'a, E> {
         let mut sleeping = vec![];
         let mut output = vec![];
         let mut log = vec![];
+        let mut host_requests = vec![];
         self.context.world.begin();
         self.context.frame = self.frame;
         if advance {
@@ -2953,12 +3181,14 @@ impl<'a, E: Entries> Session<'a, E> {
             );
             output.append(&mut self.context.output);
             log.append(&mut self.context.log);
+            host_requests.append(&mut self.context.host_requests);
             self.context.reset();
             segment += 1;
         }
         if advance {
             self.events = published.iter().map(|(_, event)| event.clone()).collect();
             self.overlay.clear();
+            self.host_requests.clear();
             self.published = published;
             self.queued = sleeping;
         } else {
@@ -2969,6 +3199,7 @@ impl<'a, E: Entries> Session<'a, E> {
         }
         self.output.extend(output);
         self.log.extend(log);
+        self.host_requests.extend(host_requests);
         self.context.world.finish(false);
         self.frame += u64::from(advance);
         self.last_segments = segment;

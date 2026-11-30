@@ -111,6 +111,7 @@ pub(crate) enum Ins {
     ChargeNext,
     GuardInout(Vec<Reg>, bool),
     Builtin(Reg, Builtin, Vec<Reg>, bool),
+    ExternCall(Reg, String, Vec<Reg>, bool),
     Todo,
     Snapshot(Reg),
     PackSum(Reg, String, Reg),
@@ -418,7 +419,11 @@ pub fn compile_text(text: &str) -> Result<Code, String> {
     for func in &code.funcs {
         for (site, op) in func.sites.iter().zip(&func.ops) {
             let phases = match op {
-                Ins::Enter { .. } | Ins::ChargeNext | Ins::GuardInout(_, true) | Ins::Builtin(_, _, _, true) => 3,
+                Ins::Enter { .. }
+                | Ins::ChargeNext
+                | Ins::GuardInout(_, true)
+                | Ins::Builtin(_, _, _, true)
+                | Ins::ExternCall(_, _, _, true) => 3,
                 Ins::Start { .. }
                 | Ins::Queue(_, _, None)
                 | Ins::Spawn(..)
@@ -556,7 +561,7 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         | DestroyRow(dst) => *dst == reg,
         Mark | Todo | Charge | ChargeNext => false,
         GuardInout(slots, _) => slots.contains(&reg),
-        Builtin(dst, _, args, _) => *dst == reg || args.contains(&reg),
+        Builtin(dst, _, args, _) | ExternCall(dst, _, args, _) => *dst == reg || args.contains(&reg),
         SpawnEntity(dst)
         | DestroyEntity(dst)
         | DetachEntity(dst, _)
@@ -877,6 +882,12 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
                 Builtin(dst, kind, args, charge) => {
                     Ins::Builtin(reg(dst), *kind, args.iter().map(&reg).collect(), *charge)
                 }
+                ExternCall(dst, name, args, charge) => Ins::ExternCall(
+                    reg(dst),
+                    name.clone(),
+                    args.iter().map(&reg).collect(),
+                    *charge,
+                ),
                 Start(target, args) | Schedule(target, args, _) => {
                     let delay = if let Schedule(_, _, delay) = &step.op {
                         Some(reg(delay))

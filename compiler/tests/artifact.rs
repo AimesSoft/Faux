@@ -107,3 +107,28 @@ fn lean_samples_round_trip() {
     }
     assert!(count > 0);
 }
+
+#[test]
+fn emit_artifacts_matches_disk_emission_in_memory() {
+    let dir = std::env::temp_dir().join(format!("faux-mem-artifacts-{}", std::process::id()));
+    let sources = [
+        faux::SourceFile {
+            path: "host.fx".into(),
+            is_mod: false,
+            text: "module host : sim\nphase p\nresource counter { n: i32 }\nfn step_val(a: i32, b: i32 = 2) -> i32 { a + b }\nsystem tick in p { world.counter.n = step_val(world.counter.n) }".into(),
+        },
+        faux::SourceFile {
+            path: "addon.fx".into(),
+            is_mod: true,
+            text: "module addon : sim\npatch bump on host.step_val { around(a, b) { next(a, b) + 1 } }".into(),
+        },
+    ];
+    let in_memory = faux::emit_artifacts(&sources).unwrap();
+    faux::emit::write(&sources, &dir).unwrap();
+    let from_disk = [
+        decode(&fs::read_to_string(dir.join("host.json")).unwrap()).unwrap(),
+        decode(&fs::read_to_string(dir.join("addon.json")).unwrap()).unwrap(),
+    ];
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(in_memory, from_disk);
+}

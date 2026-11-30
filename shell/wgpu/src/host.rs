@@ -2,12 +2,16 @@
 //! 负责装载/重开会话、推进与故障捕获、原样重试、停用故障模组并重开、增量输出/日志提取，
 //! 以及生成终端诊断文本与原生 8×8 ASCII 故障覆盖层。
 
-use crate::protocol::{self, FrameCommands, Rect2DCmd, Text2DCmd};
+use crate::protocol::{
+    self, FrameCommands, HostInput, Rect2DCmd, RenderCacheScope, RenderCacheState, Text2DCmd,
+};
+use crate::tier2::{EngineBackend, StepTimingTotals, Tier2Session, parse_host_input_json};
 use faux::code::Value;
 use faux::run::{Record, Session};
 use faux::save::{LoadReport, SAVE_FILE_EXTENSION};
 use faux::{SourceFile, build};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// 传入 `SessionHost` 的单个源码条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,43 +62,122 @@ pub enum RetryOutcome {
     StillFaulted(FaultBanner),
 }
 
-/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主。
+enum SessionBackend {
+    Interp(Session),
+    Tier2(Tier2Session),
+}
+
+/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主（统一封装一档解释器与二档 VM / Native AOT）。
 pub struct SessionHost {
     sources: Vec<SourceEntry>,
     setup_call: Option<String>,
+    backend: EngineBackend,
+    aot_cache: Option<PathBuf>,
     disabled_mods: Vec<String>,
     save_dir: Option<PathBuf>,
-    session: Session,
+    render_cache: Arc<Mutex<RenderCacheState>>,
+    inner: SessionBackend,
     printed_output: usize,
     printed_log: usize,
     fault_banner: Option<FaultBanner>,
 }
 
 impl SessionHost {
-    /// 构建并启动一个新的会话宿主。
+    /// 构建并启动一个新的会话宿主（默认使用一档 `Interp` 后端，保持 100% 向后兼容）。
+    #[allow(dead_code)]
     pub fn start(sources: Vec<SourceEntry>, setup_call: Option<String>) -> Result<Self, String> {
+        Self::start_with_backend(sources, setup_call, EngineBackend::Interp, None)
+    }
+
+    /// 按指定后端（`Interp` / `Vm` / `Native`）与可选 AOT 缓存目录构建并启动会话宿主。
+    pub fn start_with_backend(
+        sources: Vec<SourceEntry>,
+        setup_call: Option<String>,
+        backend: EngineBackend,
+        aot_cache: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let disabled_mods = Vec::new();
         let save_dir = None;
-        let session = Self::build_session(&sources, &disabled_mods, setup_call.as_deref(), save_dir.clone())?;
+        let render_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let inner = Self::build_backend(
+            &sources,
+            &disabled_mods,
+            setup_call.as_deref(),
+            save_dir.clone(),
+            backend,
+            aot_cache.as_deref(),
+            Arc::clone(&render_cache),
+        )?;
         Ok(Self {
             sources,
             setup_call,
+            backend,
+            aot_cache,
             disabled_mods,
             save_dir,
-            session,
+            render_cache,
+            inner,
             printed_output: 0,
             printed_log: 0,
             fault_banner: None,
         })
     }
 
+    pub fn backend(&self) -> EngineBackend {
+        self.backend
+    }
+
+    pub fn tier2_step_timing(&self) -> Option<StepTimingTotals> {
+        match &self.inner {
+            SessionBackend::Interp(_) => None,
+            SessionBackend::Tier2(tier2) => Some(tier2.step_timing()),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn frame(&self) -> u64 {
+        match &self.inner {
+            SessionBackend::Interp(session) => session.frame(),
+            SessionBackend::Tier2(tier2) => tier2.frame(),
+        }
+    }
+
+    pub fn supports_disk_save(&self) -> bool {
+        matches!(self.backend, EngineBackend::Interp) && self.save_dir.is_some()
+    }
+
+    /// 取得一档解释器会话引用（仅 `--backend interp` 可用）。
+    #[allow(dead_code)]
     pub fn session(&self) -> &Session {
-        &self.session
+        match &self.inner {
+            SessionBackend::Interp(session) => session,
+            SessionBackend::Tier2(_) => {
+                panic!("SessionHost::session() 仅适用于 Interp 后端，当前后端为 {}", self.backend)
+            }
+        }
+    }
+
+    /// 统一提取当前已提交帧的绘制命令清单（自动区分一档 `overlay` 与二档零 JSON `host_requests`），
+    /// 并同步更新本会话的贴图/静态网格缓存记录（稳态无新上传时零锁开销）。
+    pub fn collect_frame(&self) -> FrameCommands {
+        let frame = match &self.inner {
+            SessionBackend::Interp(session) => protocol::collect_frame(&session.overlay),
+            SessionBackend::Tier2(tier2) => tier2.collect_frame(),
+        };
+        if !frame.textures.is_empty() || !frame.mesh_uploads.is_empty() {
+            self.render_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_frame(&frame);
+        }
+        frame
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
         self.save_dir = dir.clone();
-        self.session.set_save_dir(dir);
+        if let SessionBackend::Interp(session) = &mut self.inner {
+            session.set_save_dir(dir);
+        }
     }
 
     pub fn save_dir(&self) -> Option<&Path> {
@@ -102,11 +185,23 @@ impl SessionHost {
     }
 
     pub fn save_slot(&self, slot: &str) -> Result<PathBuf, String> {
-        self.session.save_slot_to_disk(slot)
+        match &self.inner {
+            SessionBackend::Interp(session) => session.save_slot_to_disk(slot),
+            SessionBackend::Tier2(_) => Err(format!(
+                "第二档后端（{}）暂未接入磁盘存档，如需使用存档功能请改用 --backend interp",
+                self.backend
+            )),
+        }
     }
 
     /// 从存档槽名或存档文件路径恢复会话状态（读档成功同时清除故障态）。
     pub fn load_save(&mut self, slot_or_path: &str) -> Result<LoadReport, String> {
+        let SessionBackend::Interp(session) = &mut self.inner else {
+            return Err(format!(
+                "第二档后端（{}）暂未接入磁盘存档，如需使用存档功能请改用 --backend interp",
+                self.backend
+            ));
+        };
         let target_path = Path::new(slot_or_path);
         let is_slot_name = self.save_dir.is_some()
             && !target_path.is_file()
@@ -115,13 +210,17 @@ impl SessionHost {
             && !slot_or_path.ends_with(SAVE_FILE_EXTENSION)
             && !slot_or_path.starts_with('.');
         let report = if is_slot_name {
-            self.session.load_slot_from_disk(slot_or_path)?
+            session.load_slot_from_disk(slot_or_path)?
         } else {
-            self.session.load_save_file(target_path)?
+            session.load_save_file(target_path)?
         };
+        self.render_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.fault_banner = None;
-        self.printed_output = self.session.output.len();
-        self.printed_log = self.session.log.len();
+        self.printed_output = session.output.len();
+        self.printed_log = session.log.len();
         Ok(report)
     }
 
@@ -137,12 +236,40 @@ impl SessionHost {
         &self.disabled_mods
     }
 
-    /// 推进一帧；已处于故障态时直接返回 `AlreadyFaulted`。
+    /// 推进一帧（兼容一档直接传入 `faux::code::Value`）；已处于故障态时直接返回 `AlreadyFaulted`。
+    #[allow(dead_code)]
     pub fn step(&mut self, inputs: Vec<Value>) -> StepOutcome {
         if self.fault_banner.is_some() {
             return StepOutcome::AlreadyFaulted;
         }
-        if self.session.step(inputs) {
+        let ok = match &mut self.inner {
+            SessionBackend::Interp(session) => {
+                let _cache_guard = RenderCacheScope::enter(&self.render_cache);
+                session.step(inputs)
+            }
+            SessionBackend::Tier2(tier2) => {
+                if !inputs.is_empty() {
+                    let banner = FaultBanner {
+                        frame: tier2.frame(),
+                        kind: "Internal",
+                        message: "第二档后端请通过 step_host_inputs 传入 HostInput 事件".into(),
+                        module: String::new(),
+                        file: String::new(),
+                        line: 0,
+                        col: 0,
+                        function: String::new(),
+                        is_mod: false,
+                        disableable_mod_path: None,
+                        retry_count: 0,
+                        last_notice: None,
+                    };
+                    self.fault_banner = Some(banner.clone());
+                    return StepOutcome::Faulted(banner);
+                }
+                tier2.step(Vec::new())
+            }
+        };
+        if ok {
             let (new_output, new_log, view_errors) = self.take_incremental();
             StepOutcome::Advanced { new_output, new_log, view_errors }
         } else {
@@ -152,12 +279,124 @@ impl SessionHost {
         }
     }
 
+    /// 使用强类型 `HostInput` 推进一帧（自动适配 `Interp` / `Vm` / `Native` 三种后端）。
+    pub fn step_host_inputs(&mut self, inputs: &[HostInput]) -> StepOutcome {
+        if self.fault_banner.is_some() {
+            return StepOutcome::AlreadyFaulted;
+        }
+        let ok = match &mut self.inner {
+            SessionBackend::Interp(session) => {
+                let mut decoded = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    if let Ok(v) = protocol::encode_input(session, input) {
+                        decoded.push(v);
+                    }
+                }
+                let _cache_guard = RenderCacheScope::enter(&self.render_cache);
+                session.step(decoded)
+            }
+            SessionBackend::Tier2(tier2) => {
+                let mut events = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    if let Ok(ev) = tier2.encode_host_input(input) {
+                        events.push(ev);
+                    }
+                }
+                tier2.step(events)
+            }
+        };
+        if ok {
+            let (new_output, new_log, view_errors) = self.take_incremental();
+            StepOutcome::Advanced { new_output, new_log, view_errors }
+        } else {
+            let banner = self.banner_from_session(0, None);
+            self.fault_banner = Some(banner.clone());
+            StepOutcome::Faulted(banner)
+        }
+    }
+
+    /// 供无头离屏模式推进一帧：合并宿主自动生成的 `HostInput`（Resize/Tick）与 CLI `--send-input <JSON>`。
+    pub fn step_headless_inputs(
+        &mut self,
+        prefix_inputs: &[HostInput],
+        raw_json_inputs: &[String],
+        suffix_inputs: &[HostInput],
+    ) -> Result<StepOutcome, String> {
+        if self.fault_banner.is_some() {
+            return Ok(StepOutcome::AlreadyFaulted);
+        }
+        let ok = match &mut self.inner {
+            SessionBackend::Interp(session) => {
+                let mut decoded = Vec::with_capacity(
+                    prefix_inputs.len() + raw_json_inputs.len() + suffix_inputs.len(),
+                );
+                for input in prefix_inputs {
+                    if let Ok(v) = protocol::encode_input(session, input) {
+                        decoded.push(v);
+                    }
+                }
+                for raw in raw_json_inputs {
+                    let ev = session
+                        .input("InputEvent", raw)
+                        .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
+                    decoded.push(ev);
+                }
+                for input in suffix_inputs {
+                    if let Ok(v) = protocol::encode_input(session, input) {
+                        decoded.push(v);
+                    }
+                }
+                let _cache_guard = RenderCacheScope::enter(&self.render_cache);
+                session.step(decoded)
+            }
+            SessionBackend::Tier2(tier2) => {
+                let mut events = Vec::with_capacity(
+                    prefix_inputs.len() + raw_json_inputs.len() + suffix_inputs.len(),
+                );
+                for input in prefix_inputs {
+                    if let Ok(ev) = tier2.encode_host_input(input) {
+                        events.push(ev);
+                    }
+                }
+                for raw in raw_json_inputs {
+                    let parsed = parse_host_input_json(raw)
+                        .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
+                    let ev = tier2
+                        .encode_host_input(&parsed)
+                        .map_err(|e| format!("编码 --send-input `{raw}` 失败: {e}"))?;
+                    events.push(ev);
+                }
+                for input in suffix_inputs {
+                    if let Ok(ev) = tier2.encode_host_input(input) {
+                        events.push(ev);
+                    }
+                }
+                tier2.step(events)
+            }
+        };
+        if ok {
+            let (new_output, new_log, view_errors) = self.take_incremental();
+            Ok(StepOutcome::Advanced { new_output, new_log, view_errors })
+        } else {
+            let banner = self.banner_from_session(0, None);
+            self.fault_banner = Some(banner.clone());
+            Ok(StepOutcome::Faulted(banner))
+        }
+    }
+
     /// 原样重试当前故障帧。
     pub fn retry(&mut self) -> RetryOutcome {
         let Some(prev) = self.fault_banner.clone() else {
             return RetryOutcome::NotFaulted;
         };
-        if self.session.retry() {
+        let recovered = match &mut self.inner {
+            SessionBackend::Interp(session) => {
+                let _cache_guard = RenderCacheScope::enter(&self.render_cache);
+                session.retry()
+            }
+            SessionBackend::Tier2(tier2) => tier2.retry(),
+        };
+        if recovered {
             self.fault_banner = None;
             let (new_output, new_log, view_errors) = self.take_incremental();
             RetryOutcome::Recovered { new_output, new_log, view_errors }
@@ -192,16 +431,21 @@ impl SessionHost {
         if !next_disabled.iter().any(|p| p == &mod_path) {
             next_disabled.push(mod_path.clone());
         }
-        let new_session = Self::build_session(
+        let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let new_inner = Self::build_backend(
             &self.sources,
             &next_disabled,
             self.setup_call.as_deref(),
             self.save_dir.clone(),
+            self.backend,
+            self.aot_cache.as_deref(),
+            Arc::clone(&new_cache),
         )
-            .map_err(|err| format!("停用模组 `{mod_path}` 后重建会话失败：{err}"))?;
+        .map_err(|err| format!("停用模组 `{mod_path}` 后重建会话失败：{err}"))?;
 
         self.disabled_mods = next_disabled;
-        self.session = new_session;
+        self.render_cache = new_cache;
+        self.inner = new_inner;
         self.printed_output = 0;
         self.printed_log = 0;
         self.fault_banner = None;
@@ -210,87 +454,134 @@ impl SessionHost {
 
     /// 使用当前启用的源码列表重建会话。
     pub fn restart(&mut self) -> Result<(), String> {
-        let new_session = Self::build_session(
+        let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let new_inner = Self::build_backend(
             &self.sources,
             &self.disabled_mods,
             self.setup_call.as_deref(),
             self.save_dir.clone(),
+            self.backend,
+            self.aot_cache.as_deref(),
+            Arc::clone(&new_cache),
         )?;
-        self.session = new_session;
+        self.render_cache = new_cache;
+        self.inner = new_inner;
         self.printed_output = 0;
         self.printed_log = 0;
         self.fault_banner = None;
         Ok(())
     }
 
-    fn build_session(
+    fn build_backend(
         sources: &[SourceEntry],
         disabled_mods: &[String],
         setup_call: Option<&str>,
         save_dir: Option<PathBuf>,
-    ) -> Result<Session, String> {
-        let files: Vec<SourceFile> = sources
-            .iter()
-            .filter(|entry| !(entry.is_mod && disabled_mods.iter().any(|d| d == &entry.path)))
-            .map(|entry| SourceFile {
-                path: entry.path.clone(),
-                text: entry.text.clone(),
-                is_mod: entry.is_mod,
-            })
-            .collect();
-        let built = build(&files).map_err(|errs| errs.join("\n"))?;
-        let mut session = Session::new(built.code, protocol::NATIVES)
-            .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
-        session.set_save_dir(save_dir);
-        if let Some(setup) = setup_call {
-            session
-                .call(setup, vec![])
-                .map_err(|r| format!("开局故障：{} ({}:{})", r.message, r.file, r.line))?;
+        backend: EngineBackend,
+        aot_cache: Option<&Path>,
+        render_cache: Arc<Mutex<RenderCacheState>>,
+    ) -> Result<SessionBackend, String> {
+        match backend {
+            EngineBackend::Interp => {
+                let files: Vec<SourceFile> = sources
+                    .iter()
+                    .filter(|entry| !(entry.is_mod && disabled_mods.iter().any(|d| d == &entry.path)))
+                    .map(|entry| SourceFile {
+                        path: entry.path.clone(),
+                        text: entry.text.clone(),
+                        is_mod: entry.is_mod,
+                    })
+                    .collect();
+                let built = build(&files).map_err(|errs| errs.join("\n"))?;
+                let _cache_guard = RenderCacheScope::enter(&render_cache);
+                let mut session = Session::new(built.code, protocol::NATIVES)
+                    .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
+                session.set_save_dir(save_dir);
+                if let Some(setup) = setup_call {
+                    session
+                        .call(setup, vec![])
+                        .map_err(|r| format!("开局故障：{} ({}:{})", r.message, r.file, r.line))?;
+                }
+                Ok(SessionBackend::Interp(session))
+            }
+            EngineBackend::Vm | EngineBackend::Native => {
+                let tier2 = Tier2Session::build(
+                    sources,
+                    disabled_mods,
+                    setup_call,
+                    backend,
+                    aot_cache,
+                    render_cache,
+                )?;
+                Ok(SessionBackend::Tier2(tier2))
+            }
         }
-        Ok(session)
     }
 
     fn take_incremental(&mut self) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let new_output = self.session.output[self.printed_output..].to_vec();
-        self.printed_output = self.session.output.len();
-        let new_log = self.session.log[self.printed_log..].to_vec();
-        self.printed_log = self.session.log.len();
-        let view_errors = self.session.view_errors.iter().map(format_view_error).collect();
-        (new_output, new_log, view_errors)
+        match &self.inner {
+            SessionBackend::Interp(session) => {
+                let new_output = session.output[self.printed_output..].to_vec();
+                self.printed_output = session.output.len();
+                let new_log = session.log[self.printed_log..].to_vec();
+                self.printed_log = session.log.len();
+                let view_errors = session.view_errors.iter().map(format_view_error).collect();
+                (new_output, new_log, view_errors)
+            }
+            SessionBackend::Tier2(tier2) => {
+                let output = tier2.output();
+                let new_output = output[self.printed_output..].to_vec();
+                self.printed_output = output.len();
+                let log = tier2.log();
+                let new_log = log[self.printed_log..].to_vec();
+                self.printed_log = log.len();
+                let view_errors = tier2.view_errors().to_vec();
+                (new_output, new_log, view_errors)
+            }
+        }
     }
 
     fn banner_from_session(&self, retry_count: u32, last_notice: Option<String>) -> FaultBanner {
-        if let Some(record) = self.session.fault() {
-            let disableable_mod_path = self.find_disableable_mod_path(record);
-            FaultBanner {
-                frame: record.frame,
-                kind: record.kind,
-                message: record.message.clone(),
-                module: record.module.clone(),
-                file: record.file.clone(),
-                line: record.line,
-                col: record.col,
-                function: record.function.clone(),
-                is_mod: record.is_mod,
-                disableable_mod_path,
+        match &self.inner {
+            SessionBackend::Interp(session) => {
+                if let Some(record) = session.fault() {
+                    let disableable_mod_path = self.find_disableable_mod_path(record);
+                    FaultBanner {
+                        frame: record.frame,
+                        kind: record.kind,
+                        message: record.message.clone(),
+                        module: record.module.clone(),
+                        file: record.file.clone(),
+                        line: record.line,
+                        col: record.col,
+                        function: record.function.clone(),
+                        is_mod: record.is_mod,
+                        disableable_mod_path,
+                        retry_count,
+                        last_notice,
+                    }
+                } else {
+                    FaultBanner {
+                        frame: session.frame(),
+                        kind: "Internal",
+                        message: "会话进入故障态但未提供详细记录".into(),
+                        module: String::new(),
+                        file: String::new(),
+                        line: 0,
+                        col: 0,
+                        function: String::new(),
+                        is_mod: false,
+                        disableable_mod_path: None,
+                        retry_count,
+                        last_notice,
+                    }
+                }
+            }
+            SessionBackend::Tier2(tier2) => tier2.build_banner(
+                |is_mod, file, module| self.find_disableable_mod_path_for(is_mod, file, module),
                 retry_count,
                 last_notice,
-            }
-        } else {
-            FaultBanner {
-                frame: self.session.frame(),
-                kind: "Internal",
-                message: "会话进入故障态但未提供详细记录".into(),
-                module: String::new(),
-                file: String::new(),
-                line: 0,
-                col: 0,
-                function: String::new(),
-                is_mod: false,
-                disableable_mod_path: None,
-                retry_count,
-                last_notice,
-            }
+            ),
         }
     }
 

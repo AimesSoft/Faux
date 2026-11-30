@@ -5,17 +5,19 @@ mod font8x8;
 mod host;
 mod protocol;
 mod renderer;
+mod tier2;
 
 use host::{
     RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr,
     format_fault_stderr_with_options,
 };
-use protocol::{HostInput, collect_frame, encode_input, filter_text_input};
+use protocol::{HostInput, filter_text_input};
 use renderer::GpuRenderer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
+use tier2::EngineBackend;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -23,9 +25,53 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum PresentModeArg {
+    #[default]
+    Vsync,
+    Mailbox,
+    Immediate,
+}
+
+impl PresentModeArg {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vsync" => Ok(Self::Vsync),
+            "mailbox" => Ok(Self::Mailbox),
+            "immediate" => Ok(Self::Immediate),
+            other => Err(format!(
+                "无效的 --present-mode 值 `{other}`，仅支持 vsync / mailbox / immediate"
+            )),
+        }
+    }
+
+    fn resolve(self, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+        match self {
+            Self::Vsync => wgpu::PresentMode::AutoVsync,
+            Self::Mailbox => {
+                if supported.contains(&wgpu::PresentMode::Mailbox) {
+                    wgpu::PresentMode::Mailbox
+                } else {
+                    wgpu::PresentMode::AutoNoVsync
+                }
+            }
+            Self::Immediate => {
+                if supported.contains(&wgpu::PresentMode::Immediate) {
+                    wgpu::PresentMode::Immediate
+                } else {
+                    wgpu::PresentMode::AutoNoVsync
+                }
+            }
+        }
+    }
+}
+
 struct CliArgs {
     sources: Vec<(String, bool)>,
     setup: Option<String>,
+    backend: EngineBackend,
+    aot_cache: Option<PathBuf>,
+    present_mode: PresentModeArg,
     title: String,
     width: u32,
     height: u32,
@@ -40,23 +86,29 @@ struct CliArgs {
 
 const USAGE: &str = "用法：
     faux-wgpu <源文件>… [--mod <模组.fx>]… [选项]
-        --call <模块.函数>       开局先调用的函数
-        --title <标题>           窗口标题（默认 Faux）
-        --width <像素>           窗口或输出宽度（默认 960）
-        --height <像素>          窗口或输出高度（默认 600）
-        --asset-root <目录>      资源根目录，贴图只能从这里面读（默认当前目录）
-        --save-dir <目录>        磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档）
-        --load-save <槽名或文件> 开局从槽名或存档文件恢复状态
-        --fps-cursor             启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
-        --headless-png <文件>    不弹窗，用真实 GPU 离屏推进并导出 PNG
-        --frames <帧数>          离屏模式推进的帧数（默认 10）
-        --send-input <JSON>      离屏模式第 0 帧注入的 InputEvent（可重复）";
+        --call <模块.函数>            开局先调用的函数
+        --backend <interp|vm|native>  执行引擎后端（默认 interp）
+        --aot-cache <目录>            native 后端 AOT 动态库缓存目录（默认系统临时目录 faux-wgpu-aot-cache）
+        --present-mode <模式>         窗口呈现模式：vsync（默认）/ mailbox / immediate
+        --title <标题>                窗口标题（默认 Faux）
+        --width <像素>                窗口或输出宽度（默认 960）
+        --height <像素>               窗口或输出高度（默认 600）
+        --asset-root <目录>           资源根目录，贴图只能从这里面读（默认当前目录）
+        --save-dir <目录>             磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档，仅 interp）
+        --load-save <槽名或文件>      开局从槽名或存档文件恢复状态（仅 interp）
+        --fps-cursor                  启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
+        --headless-png <文件>         不弹窗，用真实 GPU 离屏推进并导出 PNG
+        --frames <帧数>               离屏模式推进的帧数（默认 10）
+        --send-input <JSON>           离屏模式第 0 帧注入的 InputEvent（可重复）";
 
 fn parse_args() -> Result<CliArgs, String> {
     let mut args = std::env::args().skip(1);
     let mut cli = CliArgs {
         sources: Vec::new(),
         setup: None,
+        backend: EngineBackend::Interp,
+        aot_cache: None,
+        present_mode: PresentModeArg::Vsync,
         title: "Faux".into(),
         width: 960,
         height: 600,
@@ -76,6 +128,19 @@ fn parse_args() -> Result<CliArgs, String> {
                 cli.sources.push((p, true));
             }
             "--call" => cli.setup = Some(args.next().ok_or("--call 缺少函数名")?),
+            "--backend" => {
+                let raw = args.next().ok_or("--backend 缺少后端名称（interp/vm/native）")?;
+                cli.backend = EngineBackend::parse(&raw)?;
+            }
+            "--aot-cache" => {
+                cli.aot_cache = Some(PathBuf::from(args.next().ok_or("--aot-cache 缺少目录路径")?));
+            }
+            "--present-mode" => {
+                let raw = args
+                    .next()
+                    .ok_or("--present-mode 缺少模式名称（vsync/mailbox/immediate）")?;
+                cli.present_mode = PresentModeArg::parse(&raw)?;
+            }
             "--title" => cli.title = args.next().ok_or("--title 缺少标题")?,
             "--width" => cli.width = args.next().ok_or("--width 缺少数值")?.parse().map_err(|_| "无效 width")?,
             "--height" => cli.height = args.next().ok_or("--height 缺少数值")?.parse().map_err(|_| "无效 height")?,
@@ -101,7 +166,12 @@ fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         entries.push(SourceEntry { path: path.clone(), text, is_mod: *is_mod });
     }
-    let mut host = SessionHost::start(entries, cli.setup.clone())?;
+    let mut host = SessionHost::start_with_backend(
+        entries,
+        cli.setup.clone(),
+        cli.backend,
+        cli.aot_cache.clone(),
+    )?;
     if let Some(dir) = &cli.save_dir {
         host.set_save_dir(Some(dir.clone()));
     }
@@ -149,42 +219,10 @@ fn request_adapter_with_fallback(
 }
 
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
+    let total_start = Instant::now();
     let mut host = load_host(cli)?;
-    for frame_idx in 0..cli.frames.max(1) {
-        let mut inputs = Vec::new();
-        if frame_idx == 0 {
-            if let Ok(resize) = encode_input(host.session(), &HostInput::Resize(cli.width as i32, cli.height as i32)) {
-                inputs.push(resize);
-            }
-            for raw in &cli.send_inputs {
-                let ev = host
-                    .session()
-                    .input("InputEvent", raw)
-                    .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
-                inputs.push(ev);
-            }
-        }
-        if let Ok(tick) = encode_input(host.session(), &HostInput::Tick(0.05)) {
-            inputs.push(tick);
-        }
-        match host.step(inputs) {
-            StepOutcome::Advanced { new_output, new_log, view_errors } => {
-                flush_step_logs(&new_output, &new_log, &view_errors);
-            }
-            StepOutcome::Faulted(banner) => {
-                eprintln!("{}", format_fault_stderr(&banner));
-                return Err(format!(
-                    "第 {} 帧模拟域运行故障：{} ({}:{})",
-                    banner.frame, banner.message, banner.file, banner.line
-                ));
-            }
-            StepOutcome::AlreadyFaulted => {
-                return Err("会话已处于故障状态".into());
-            }
-        }
-    }
+    let total_frames = cli.frames.max(1);
 
-    let frame_cmds = collect_frame(&host.session().overlay);
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = request_adapter_with_fallback(&instance, None)
         .ok_or("未找到可用的 GPU 适配器（Metal / Vulkan / DX12 及软件回退均不可用）")?;
@@ -200,13 +238,88 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
         cli.width as f32,
         cli.height as f32,
     );
-    gpu.render_to_png(&frame_cmds, &cli.asset_root, out_path)?;
+    let (offscreen_tex, offscreen_view) = gpu.create_offscreen_target();
+
+    let mut step_total_ns: u128 = 0;
+    let mut collect_total_ns: u128 = 0;
+    let mut gpu_total_ns: u128 = 0;
+    let mut last_frame_cmds = protocol::FrameCommands::default();
+
+    let empty_raw: &[String] = &[];
+    for frame_idx in 0..total_frames {
+        let prefix = if frame_idx == 0 {
+            vec![HostInput::Resize(cli.width as i32, cli.height as i32)]
+        } else {
+            Vec::new()
+        };
+        let raw_inputs = if frame_idx == 0 { cli.send_inputs.as_slice() } else { empty_raw };
+        let suffix = [HostInput::Tick(0.05)];
+
+        let t_step = Instant::now();
+        let outcome = host.step_headless_inputs(&prefix, raw_inputs, &suffix)?;
+        step_total_ns += t_step.elapsed().as_nanos();
+
+        match outcome {
+            StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                flush_step_logs(&new_output, &new_log, &view_errors);
+            }
+            StepOutcome::Faulted(banner) => {
+                eprintln!("{}", format_fault_stderr(&banner));
+                return Err(format!(
+                    "第 {} 帧模拟域运行故障：{} ({}:{})",
+                    banner.frame, banner.message, banner.file, banner.line
+                ));
+            }
+            StepOutcome::AlreadyFaulted => {
+                return Err("会话已处于故障状态".into());
+            }
+        }
+
+        let t_collect = Instant::now();
+        let frame_cmds = host.collect_frame();
+        collect_total_ns += t_collect.elapsed().as_nanos();
+
+        let t_gpu = Instant::now();
+        gpu.render_to_view(&offscreen_view, &frame_cmds, &cli.asset_root);
+        gpu.device.poll(wgpu::Maintain::Poll);
+        gpu_total_ns += t_gpu.elapsed().as_nanos();
+
+        last_frame_cmds = frame_cmds;
+    }
+
+    gpu.readback_texture_to_png(&offscreen_tex, out_path)?;
+    let total_elapsed_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    let frames_f = total_frames as f64;
+    let step_avg_ms = (step_total_ns as f64 / 1e6) / frames_f;
+    let collect_avg_ms = (collect_total_ns as f64 / 1e6) / frames_f;
+    let gpu_avg_ms = (gpu_total_ns as f64 / 1e6) / frames_f;
+    let frame_avg_ms = step_avg_ms + collect_avg_ms + gpu_avg_ms;
+
+    let timing_summary = if let Some(t2) = host.tier2_step_timing()
+        && t2.frames > 0
+    {
+        let t2_f = t2.frames as f64;
+        let sim_avg_ms = (t2.sim_ns as f64 / 1e6) / t2_f;
+        let view_avg_ms = (t2.view_ns as f64 / 1e6) / t2_f;
+        format!(
+            "sim={sim_avg_ms:.2}ms/f, view={view_avg_ms:.2}ms/f, collect={collect_avg_ms:.2}ms/f, gpu={gpu_avg_ms:.2}ms/f, 合计={frame_avg_ms:.2}ms/f"
+        )
+    } else {
+        format!(
+            "step_sim+view={step_avg_ms:.2}ms/f, collect={collect_avg_ms:.2}ms/f, gpu={gpu_avg_ms:.2}ms/f, 合计={frame_avg_ms:.2}ms/f"
+        )
+    };
+
     println!(
-        "faux-wgpu headless: {} 帧, {} 个 3D 盒体, {} 个 2D 矩形, 后处理={} -> {}",
-        cli.frames.max(1),
-        frame_cmds.boxes.len(),
-        frame_cmds.rects_2d.len(),
-        frame_cmds.post_shader.as_ref().map(|p| p.name.as_str()).unwrap_or("none"),
+        "faux-wgpu headless [{}]: {} 帧, {} 个动态 3D 盒体, {} 个静态网格, {} 个 2D 矩形, 后处理={}, 分项耗时({}), 总耗时 {:.2}ms -> {}",
+        host.backend(),
+        total_frames,
+        last_frame_cmds.boxes.len(),
+        last_frame_cmds.draw_meshes.len(),
+        last_frame_cmds.rects_2d.len(),
+        last_frame_cmds.post_shader.as_ref().map(|p| p.name.as_str()).unwrap_or("none"),
+        timing_summary,
+        total_elapsed_ms,
         out_path.display()
     );
     Ok(())
@@ -255,6 +368,9 @@ impl WindowedApp {
     fn quick_load(&mut self) {
         match self.host.load_save("quicksave") {
             Ok(report) => {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.clear_mesh_cache();
+                }
                 self.game_wants_lock = None;
                 self.pending_inputs.clear();
                 let (lw, lh) = self.current_logical_dims();
@@ -358,12 +474,13 @@ impl ApplicationHandler for WindowedApp {
             .copied()
             .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
+        let present_mode = self.cli.present_mode.resolve(&caps.present_modes);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: phys_w,
             height: phys_h,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -459,6 +576,9 @@ impl ApplicationHandler for WindowedApp {
                         match code {
                             KeyCode::KeyR if self.modifiers.shift_key() => match self.host.restart() {
                                 Ok(()) => {
+                                    if let Some(gpu) = &mut self.gpu {
+                                        gpu.clear_mesh_cache();
+                                    }
                                     self.game_wants_lock = None;
                                     self.pending_inputs.clear();
                                     let (lw, lh) = self.current_logical_dims();
@@ -500,6 +620,9 @@ impl ApplicationHandler for WindowedApp {
                                 {
                                     match self.host.disable_faulting_mod_and_restart() {
                                         Ok(mod_path) => {
+                                            if let Some(gpu) = &mut self.gpu {
+                                                gpu.clear_mesh_cache();
+                                            }
                                             self.game_wants_lock = None;
                                             self.pending_inputs.clear();
                                             let (lw, lh) = self.current_logical_dims();
@@ -514,7 +637,10 @@ impl ApplicationHandler for WindowedApp {
                                     }
                                 }
                             }
-                            KeyCode::F9 if self.host.save_dir().is_some() => {
+                            KeyCode::F9
+                                if self.host.save_dir().is_some()
+                                    || self.host.backend() != EngineBackend::Interp =>
+                            {
                                 self.quick_load();
                             }
                             KeyCode::Escape => event_loop.exit(),
@@ -524,7 +650,10 @@ impl ApplicationHandler for WindowedApp {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if self.host.save_dir().is_some() && code == KeyCode::F5 {
+                    if code == KeyCode::F5
+                        && (self.host.save_dir().is_some()
+                            || self.host.backend() != EngineBackend::Interp)
+                    {
                         if down && !event.repeat {
                             match self.host.save_slot("quicksave") {
                                 Ok(path) => {
@@ -537,7 +666,10 @@ impl ApplicationHandler for WindowedApp {
                         }
                         return;
                     }
-                    if self.host.save_dir().is_some() && code == KeyCode::F9 {
+                    if code == KeyCode::F9
+                        && (self.host.save_dir().is_some()
+                            || self.host.backend() != EngineBackend::Interp)
+                    {
                         if down && !event.repeat {
                             self.quick_load();
                         }
@@ -647,16 +779,9 @@ impl ApplicationHandler for WindowedApp {
                 self.last_frame = now;
 
                 if !self.host.is_faulted() {
-                    let mut decoded = Vec::new();
-                    for input in self.pending_inputs.drain(..) {
-                        if let Ok(v) = encode_input(self.host.session(), &input) {
-                            decoded.push(v);
-                        }
-                    }
-                    if let Ok(tick) = encode_input(self.host.session(), &HostInput::Tick(dt)) {
-                        decoded.push(tick);
-                    }
-                    match self.host.step(decoded) {
+                    let mut batch: Vec<HostInput> = self.pending_inputs.drain(..).collect();
+                    batch.push(HostInput::Tick(dt));
+                    match self.host.step_host_inputs(&batch) {
                         StepOutcome::Advanced { new_output, new_log, view_errors } => {
                             flush_step_logs(&new_output, &new_log, &view_errors);
                         }
@@ -666,14 +791,17 @@ impl ApplicationHandler for WindowedApp {
                             self.pending_inputs.clear();
                             eprintln!(
                                 "{}",
-                                format_fault_stderr_with_options(&banner, self.host.save_dir().is_some())
+                                format_fault_stderr_with_options(
+                                    &banner,
+                                    self.host.supports_disk_save()
+                                )
                             );
                         }
                         StepOutcome::AlreadyFaulted => {}
                     }
                 }
 
-                let mut frame_cmds = collect_frame(&self.host.session().overlay);
+                let mut frame_cmds = self.host.collect_frame();
                 if let Some(banner) = self.host.fault() {
                     let (lw, lh) = self.current_logical_dims();
                     append_fault_overlay(&mut frame_cmds, lw as f32, lh as f32, banner);
@@ -751,4 +879,38 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn present_mode_arg_parse_and_resolve() {
+        assert_eq!(PresentModeArg::parse("vsync").unwrap(), PresentModeArg::Vsync);
+        assert_eq!(PresentModeArg::parse("MAILBOX").unwrap(), PresentModeArg::Mailbox);
+        assert_eq!(PresentModeArg::parse(" immediate ").unwrap(), PresentModeArg::Immediate);
+        assert!(PresentModeArg::parse("fifo").is_err());
+
+        assert_eq!(
+            PresentModeArg::Vsync.resolve(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::AutoVsync
+        );
+        assert_eq!(
+            PresentModeArg::Mailbox.resolve(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox]),
+            wgpu::PresentMode::Mailbox
+        );
+        assert_eq!(
+            PresentModeArg::Mailbox.resolve(&[wgpu::PresentMode::Fifo]),
+            wgpu::PresentMode::AutoNoVsync
+        );
+        assert_eq!(
+            PresentModeArg::Immediate.resolve(&[wgpu::PresentMode::Fifo, wgpu::PresentMode::Immediate]),
+            wgpu::PresentMode::Immediate
+        );
+        assert_eq!(
+            PresentModeArg::Immediate.resolve(&[wgpu::PresentMode::Fifo]),
+            wgpu::PresentMode::AutoNoVsync
+        );
+    }
 }

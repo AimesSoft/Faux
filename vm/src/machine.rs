@@ -20,6 +20,21 @@ mod numeric;
 mod simulation;
 pub use simulation::Simulation;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// 通用强类型宿主请求（无返回值外部函数未注册同步回调时产生，零 JSON 分配）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostRequest {
+    pub call: String,
+    pub args: Vec<faux_runtime::Value>,
+}
+
+/// 通用同步外部函数回调（按全限定函数名分发，返回 `None` 表示未拦截）。
+pub type ExternHandler = Arc<
+    dyn Fn(&str, &[faux_runtime::Value]) -> Option<Result<faux_runtime::Value, String>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
@@ -521,11 +536,13 @@ struct Driver<'a> {
     launches: Vec<(Option<u64>, Launch)>,
     launch_windows: Vec<Vec<Slot>>,
     effects: Vec<Effect>,
+    extern_handler: Option<ExternHandler>,
 }
 enum Effect {
     Print(String),
     Save(String, String),
     Overlay(Value),
+    HostRequest(HostRequest),
 }
 enum SegmentExit {
     Returned(Slot, usize, Reg),
@@ -1315,6 +1332,112 @@ impl Driver<'_> {
                             _ => unreachable!(),
                         };
                         store!(dst, Slot::data(value, &func.types[*dst]));
+                    }
+                    ExternCall(dst, name, args, charged) => {
+                        if *charged {
+                            mark!("Disjoint");
+                            emit!();
+                            phase += 1;
+                            mark!("ExternCall");
+                            self.budget = self.budget.checked_sub(1).ok_or(Fault::Abandoned)?;
+                            if frame.owner.is_some() {
+                                self.fuel =
+                                    self.fuel.checked_sub(1).ok_or(Fault::FuelExhausted)?;
+                            }
+                            mark!("Charge");
+                            emit!();
+                            phase += 1;
+                            mark!("ExternCall");
+                        }
+                        let mut arg_values = Vec::with_capacity(args.len());
+                        for &arg in args {
+                            let val = match regs.layout.entries[arg] {
+                                Register::Word(_, word_layout) => {
+                                    let bits = regs.word(arg);
+                                    let canonical = match word_layout {
+                                        WordLayout::Int | WordLayout::Signed32 => {
+                                            (bits as i32) as i64 as u64
+                                        }
+                                        WordLayout::Bool | WordLayout::BoolObject => {
+                                            u64::from(bits != 0)
+                                        }
+                                        WordLayout::Signed | WordLayout::Unsigned => bits,
+                                    };
+                                    faux_runtime::Value::Word(canonical)
+                                }
+                                Register::Side(_) => {
+                                    let arg_layout = layout(arg);
+                                    if cfg.layouts[arg_layout] == Layout::Text
+                                        && let Some(Value::String(text)) = regs.borrowed(arg)
+                                    {
+                                        faux_runtime::Value::Text(text.clone())
+                                    } else {
+                                        self.world.pack_value(&val!(&arg), cfg, arg_layout)
+                                    }
+                                }
+                            };
+                            arg_values.push(val);
+                        }
+                        let handled = self
+                            .extern_handler
+                            .as_ref()
+                            .and_then(|handler| handler(name, &arg_values));
+                        let dst_layout = layout(*dst);
+                        match handled {
+                            Some(Ok(value)) => {
+                                if !self.world.value_fits(&value, cfg, dst_layout) {
+                                    return Err(Fault::HostError);
+                                }
+                                match (regs.layout.entries[*dst], &value) {
+                                    (
+                                        Register::Word(_, word_layout),
+                                        faux_runtime::Value::Word(bits),
+                                    ) => {
+                                        let stored = match word_layout {
+                                            WordLayout::Int | WordLayout::Signed32 => {
+                                                (*bits as i32) as i64 as u64
+                                            }
+                                            WordLayout::Bool | WordLayout::BoolObject => {
+                                                u64::from(*bits != 0)
+                                            }
+                                            WordLayout::Signed => match faux_exec::number::Number::of(
+                                                &cfg.layouts[dst_layout],
+                                            ) {
+                                                Some(faux_exec::number::Number::Integer {
+                                                    bits: width,
+                                                    signed: true,
+                                                    ..
+                                                }) if width < 64 => {
+                                                    let shift = 64 - width;
+                                                    (((*bits << shift) as i64) >> shift) as u64
+                                                }
+                                                _ => *bits,
+                                            },
+                                            WordLayout::Unsigned => *bits,
+                                        };
+                                        store_word!(dst, stored);
+                                    }
+                                    _ => {
+                                        let unpacked =
+                                            self.world.unpack_value(&value, cfg, dst_layout);
+                                        store!(dst, Slot::data(unpacked, &func.types[*dst]));
+                                    }
+                                }
+                            }
+                            Some(Err(_)) => return Err(Fault::HostError),
+                            None => {
+                                if matches!(cfg.layouts.get(dst_layout), Some(Layout::Record(fields)) if fields.is_empty())
+                                {
+                                    self.effects.push(Effect::HostRequest(HostRequest {
+                                        call: name.clone(),
+                                        args: arg_values,
+                                    }));
+                                    store!(dst, Slot::object(Value::Object(Default::default())));
+                                } else {
+                                    return Err(Fault::HostError);
+                                }
+                            }
+                        }
                     }
                     Charge => {
                         self.budget = self.budget.checked_sub(1).ok_or(Fault::Abandoned)?;
@@ -2503,6 +2626,7 @@ impl Code {
             launches: vec![],
             launch_windows: vec![],
             effects: vec![],
+            extern_handler: None,
         }
     }
     pub fn batch<const FAST: bool>(&self, count: usize) -> Result<(u128, i32, [u64; 4]), Failure> {

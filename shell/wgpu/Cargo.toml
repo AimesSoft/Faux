@@ -6,6 +6,12 @@ description = "Cross-platform native GPU shell (Metal / DX12 / Vulkan / WebGPU) 
 
 [dependencies]
 faux = { path = "../../compiler" }
+faux-exec = { path = "../../exec" }
+faux-pipeline = { path = "../../pipeline" }
+faux-runtime = { path = "../../runtime" }
+faux-vm = { path = "../../vm" }
+faux-native = { path = "../../native" }
+serde_json = "1"
 wgpu = "24.0"
 winit = "0.30"
 pollster = "0.4"

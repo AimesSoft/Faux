@@ -2,7 +2,9 @@
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
 use crate::font8x8;
-use crate::protocol::{BoxCmd, Draw2DCmd, FrameCommands, Rect2DCmd, Text2DCmd, WireframeBoxCmd};
+use crate::protocol::{
+    BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
+};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -168,7 +170,7 @@ struct Uniforms3D {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 struct Vertex3D {
     pos: [f32; 3],
     normal: [f32; 3],
@@ -194,6 +196,44 @@ struct Vertex2D {
 struct CachedPost {
     key: String,
     pipeline: wgpu::RenderPipeline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TranslucentFace {
+    center: [f32; 3],
+    slot: i32,
+    verts: [Vertex3D; 6],
+}
+
+impl TranslucentFace {
+    #[inline]
+    fn from_face(slot: i32, verts: [Vertex3D; 6]) -> Self {
+        let center = [
+            0.5 * (verts[0].pos[0] + verts[2].pos[0]),
+            0.5 * (verts[0].pos[1] + verts[2].pos[1]),
+            0.5 * (verts[0].pos[2] + verts[2].pos[2]),
+        ];
+        Self { center, slot, verts }
+    }
+
+    #[inline]
+    fn dist_sq_to(&self, eye: [f32; 3]) -> f32 {
+        let dx = self.center[0] - eye[0];
+        let dy = self.center[1] - eye[1];
+        let dz = self.center[2] - eye[2];
+        dx * dx + dy * dy + dz * dz
+    }
+}
+
+struct GpuStaticMesh {
+    rev: i32,
+    opaque_batches: Vec<(i32, wgpu::Buffer, u32)>,
+    translucent_faces: Vec<TranslucentFace>,
+}
+
+struct BakedBoxes {
+    opaque_batches: Vec<(i32, Vec<Vertex3D>)>,
+    translucent_faces: Vec<TranslucentFace>,
 }
 
 pub struct GpuRenderer {
@@ -227,6 +267,7 @@ pub struct GpuRenderer {
 
     textures: HashMap<i32, wgpu::BindGroup>,
     loaded_paths: HashMap<i32, String>,
+    cached_meshes: HashMap<i32, GpuStaticMesh>,
 }
 
 impl GpuRenderer {
@@ -533,7 +574,13 @@ impl GpuRenderer {
             depth_view,
             textures,
             loaded_paths: HashMap::new(),
+            cached_meshes: HashMap::new(),
         }
+    }
+
+    /// 清空已烘焙的常驻静态 3D 网格缓存（会话重开或读档时调用，避免同版本号命中旧世界网格）。
+    pub fn clear_mesh_cache(&mut self) {
+        self.cached_meshes.clear();
     }
 
     pub fn resize(&mut self, width: u32, height: u32, logical_width: f32, logical_height: f32) {
@@ -752,8 +799,35 @@ impl GpuRenderer {
         }
     }
 
+    fn upload_static_meshes(&mut self, uploads: &[MeshUploadCmd]) {
+        for upload in uploads {
+            if self.cached_meshes.get(&upload.id).is_some_and(|m| m.rev == upload.rev) {
+                continue;
+            }
+            let baked = bake_boxes(&upload.boxes);
+            let mut opaque_batches = Vec::with_capacity(baked.opaque_batches.len());
+            for (slot, verts) in baked.opaque_batches {
+                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("faux_static_mesh_3d_opaque"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                opaque_batches.push((slot, buf, verts.len() as u32));
+            }
+            self.cached_meshes.insert(
+                upload.id,
+                GpuStaticMesh {
+                    rev: upload.rev,
+                    opaque_batches,
+                    translucent_faces: baked.translucent_faces,
+                },
+            );
+        }
+    }
+
     pub fn render_to_view(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path) {
         self.sync_resources(frame, asset_root);
+        self.upload_static_meshes(&frame.mesh_uploads);
 
         let aspect = self.width as f32 / self.height as f32;
         let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
@@ -765,21 +839,11 @@ impl GpuRenderer {
         };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
-        // 分离不透明与半透明 3D 盒体：不透明先按贴图槽位合批并写入深度；半透明按距相机由远到近排序且关闭深度写入。
-        let mut batches_3d_opaque: HashMap<i32, Vec<Vertex3D>> = HashMap::new();
-        let mut translucent_boxes: Vec<&BoxCmd> = Vec::new();
-        for b in &frame.boxes {
-            if b.color[3] >= 0.99 {
-                emit_box(&mut batches_3d_opaque, b);
-            } else {
-                translucent_boxes.push(b);
-            }
-        }
-        let mut gpu_3d_opaque: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
-        for (slot, verts) in batches_3d_opaque {
-            if verts.is_empty() {
-                continue;
-            }
+        // 仅在存在动态 3D 盒体时构建临时不透明批次，避免稳态全缓存帧的无用 HashMap 与空缓冲分配。
+        let dyn_baked = bake_boxes(&frame.boxes);
+        let mut gpu_3d_opaque: Vec<(i32, wgpu::Buffer, u32)> =
+            Vec::with_capacity(dyn_baked.opaque_batches.len());
+        for (slot, verts) in dyn_baked.opaque_batches {
             let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("faux_batch_3d_opaque"),
                 contents: bytemuck::cast_slice(&verts),
@@ -788,55 +852,56 @@ impl GpuRenderer {
             gpu_3d_opaque.push((slot, buf, verts.len() as u32));
         }
 
+        // 半透明阶段：合并常驻静态网格的半透明面与动态半透明面，按距相机由远到近排序后合批上传。
         let eye = frame.camera.eye;
-        let mut translucent_faces: Vec<(f32, i32, [Vertex3D; 6])> = Vec::new();
-        for b in translucent_boxes {
-            for (slot, face_verts) in box_face_vertices(b) {
-                let cx = 0.5 * (face_verts[0].pos[0] + face_verts[2].pos[0]);
-                let cy = 0.5 * (face_verts[0].pos[1] + face_verts[2].pos[1]);
-                let cz = 0.5 * (face_verts[0].pos[2] + face_verts[2].pos[2]);
-                let dist_sq = (cx - eye[0]).powi(2) + (cy - eye[1]).powi(2) + (cz - eye[2]).powi(2);
-                translucent_faces.push((dist_sq, slot, face_verts));
+        let mut translucent_refs: Vec<(f32, &TranslucentFace)> = Vec::new();
+        for mesh_id in &frame.draw_meshes {
+            if let Some(mesh) = self.cached_meshes.get(mesh_id)
+                && !mesh.translucent_faces.is_empty()
+            {
+                translucent_refs.reserve(mesh.translucent_faces.len());
+                for face in &mesh.translucent_faces {
+                    translucent_refs.push((face.dist_sq_to(eye), face));
+                }
             }
         }
-        translucent_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if !dyn_baked.translucent_faces.is_empty() {
+            translucent_refs.reserve(dyn_baked.translucent_faces.len());
+            for face in &dyn_baked.translucent_faces {
+                translucent_refs.push((face.dist_sq_to(eye), face));
+            }
+        }
         let mut gpu_3d_translucent: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
-        let mut cur_t_slot: Option<i32> = None;
-        let mut cur_t_verts: Vec<Vertex3D> = Vec::new();
-        for (_, slot, face_verts) in translucent_faces {
-            if cur_t_slot.is_some() && cur_t_slot != Some(slot) {
+        if !translucent_refs.is_empty() {
+            translucent_refs.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let cpu_t_batches = build_translucent_batches(&translucent_refs);
+            gpu_3d_translucent.reserve(cpu_t_batches.len());
+            for (slot, verts) in cpu_t_batches {
                 let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("faux_batch_3d_translucent"),
-                    contents: bytemuck::cast_slice(&cur_t_verts),
+                    contents: bytemuck::cast_slice(&verts),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                gpu_3d_translucent.push((cur_t_slot.unwrap(), buf, cur_t_verts.len() as u32));
-                cur_t_verts.clear();
+                gpu_3d_translucent.push((slot, buf, verts.len() as u32));
             }
-            cur_t_slot = Some(slot);
-            cur_t_verts.extend_from_slice(&face_verts);
-        }
-        if let Some(slot) = cur_t_slot && !cur_t_verts.is_empty() {
-            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("faux_batch_3d_translucent"),
-                contents: bytemuck::cast_slice(&cur_t_verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            gpu_3d_translucent.push((slot, buf, cur_t_verts.len() as u32));
         }
 
         // 3D 线框盒批次（紧接在不透明与半透明盒体之后绘制，支持深度测试但不写深度）
-        let mut wireframe_verts: Vec<VertexLine3D> = Vec::with_capacity(frame.wireframes.len() * 24);
-        for wf in &frame.wireframes {
-            emit_wireframe_box_lines(wf, &mut wireframe_verts);
-        }
-        let gpu_3d_lines = if !wireframe_verts.is_empty() {
-            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("faux_batch_3d_lines"),
-                contents: bytemuck::cast_slice(&wireframe_verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            Some((buf, wireframe_verts.len() as u32))
+        let gpu_3d_lines = if !frame.wireframes.is_empty() {
+            let mut wireframe_verts: Vec<VertexLine3D> = Vec::with_capacity(frame.wireframes.len() * 24);
+            for wf in &frame.wireframes {
+                emit_wireframe_box_lines(wf, &mut wireframe_verts);
+            }
+            if !wireframe_verts.is_empty() {
+                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("faux_batch_3d_lines"),
+                    contents: bytemuck::cast_slice(&wireframe_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                Some((buf, wireframe_verts.len() as u32))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -858,7 +923,7 @@ impl GpuRenderer {
             label: Some("faux_frame_encoder"),
         });
 
-        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先不透明、后半透明、再 3D 线框）
+        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先常驻静态不透明、再动态不透明、后半透明、再 3D 线框）
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_3d"),
@@ -885,18 +950,39 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline_3d);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
+            let mut last_opaque_slot: Option<i32> = None;
+            for mesh_id in &frame.draw_meshes {
+                if let Some(mesh) = self.cached_meshes.get(mesh_id) {
+                    for (slot, buf, count) in &mesh.opaque_batches {
+                        if last_opaque_slot != Some(*slot) {
+                            let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
+                            pass.set_bind_group(1, bg, &[]);
+                            last_opaque_slot = Some(*slot);
+                        }
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..*count, 0..1);
+                    }
+                }
+            }
             for (slot, buf, count) in &gpu_3d_opaque {
-                let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                pass.set_bind_group(1, bg, &[]);
+                if last_opaque_slot != Some(*slot) {
+                    let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
+                    pass.set_bind_group(1, bg, &[]);
+                    last_opaque_slot = Some(*slot);
+                }
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
             }
             if !gpu_3d_translucent.is_empty() {
                 pass.set_pipeline(&self.pipeline_3d_translucent);
                 pass.set_bind_group(0, &self.uniform_bg, &[]);
+                let mut last_t_slot: Option<i32> = None;
                 for (slot, buf, count) in &gpu_3d_translucent {
-                    let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                    pass.set_bind_group(1, bg, &[]);
+                    if last_t_slot != Some(*slot) {
+                        let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
+                        pass.set_bind_group(1, bg, &[]);
+                        last_t_slot = Some(*slot);
+                    }
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..*count, 0..1);
                 }
@@ -953,8 +1039,8 @@ impl GpuRenderer {
         self.queue.submit(Some(encoder.finish()));
     }
 
-    /// 无头 GPU 离屏渲染并保存为 PNG（用于真机/CI 视觉验证）。
-    pub fn render_to_png(&mut self, frame: &FrameCommands, asset_root: &Path, out_path: &Path) -> Result<(), String> {
+    /// 创建可复用的无头离屏渲染目标纹理与视图（支持多帧连续 GPU 渲染计时与最终回读）。
+    pub fn create_offscreen_target(&self) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("faux_headless_out"),
             size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
@@ -966,8 +1052,11 @@ impl GpuRenderer {
             view_formats: &[],
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        self.render_to_view(&view, frame, asset_root);
+        (tex, view)
+    }
 
+    /// 将离屏渲染目标纹理回读并保存为 PNG。
+    pub fn readback_texture_to_png(&self, tex: &wgpu::Texture, out_path: &Path) -> Result<(), String> {
         let bytes_per_pixel = 4u32;
         let unpadded_bpr = self.width * bytes_per_pixel;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -985,7 +1074,7 @@ impl GpuRenderer {
         });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &tex,
+                texture: tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1027,6 +1116,14 @@ impl GpuRenderer {
         image::save_buffer(out_path, &pixels, self.width, self.height, image::ColorType::Rgba8)
             .map_err(|e| format!("保存 PNG 失败: {e}"))?;
         Ok(())
+    }
+
+    /// 无头 GPU 离屏渲染并保存为 PNG（用于真机/CI 视觉验证）。
+    #[allow(dead_code)]
+    pub fn render_to_png(&mut self, frame: &FrameCommands, asset_root: &Path, out_path: &Path) -> Result<(), String> {
+        let (tex, view) = self.create_offscreen_target();
+        self.render_to_view(&view, frame, asset_root);
+        self.readback_texture_to_png(&tex, out_path)
     }
 }
 
@@ -1168,6 +1265,53 @@ fn emit_box(batches: &mut HashMap<i32, Vec<Vertex3D>>, b: &BoxCmd) {
     for (slot, verts) in box_face_vertices(b) {
         batches.entry(slot).or_default().extend_from_slice(&verts);
     }
+}
+
+/// 将一组 3D 盒体烘焙为按贴图槽位排序的不透明顶点批次与半透明面列表（供静态网格与动态盒体共用）。
+fn bake_boxes(boxes: &[BoxCmd]) -> BakedBoxes {
+    if boxes.is_empty() {
+        return BakedBoxes {
+            opaque_batches: Vec::new(),
+            translucent_faces: Vec::new(),
+        };
+    }
+    let mut opaque_map: HashMap<i32, Vec<Vertex3D>> = HashMap::new();
+    let mut translucent_faces: Vec<TranslucentFace> = Vec::new();
+    for b in boxes {
+        if b.color[3] >= 0.99 {
+            emit_box(&mut opaque_map, b);
+        } else {
+            for (slot, face_verts) in box_face_vertices(b) {
+                translucent_faces.push(TranslucentFace::from_face(slot, face_verts));
+            }
+        }
+    }
+    let mut opaque_batches: Vec<(i32, Vec<Vertex3D>)> = opaque_map
+        .into_iter()
+        .filter(|(_, verts)| !verts.is_empty())
+        .collect();
+    opaque_batches.sort_by_key(|(slot, _)| *slot);
+    BakedBoxes { opaque_batches, translucent_faces }
+}
+
+/// 将已按距相机由远到近排序的半透明面合并为连续同槽位顶点批次。
+fn build_translucent_batches(sorted_faces: &[(f32, &TranslucentFace)]) -> Vec<(i32, Vec<Vertex3D>)> {
+    let mut out: Vec<(i32, Vec<Vertex3D>)> = Vec::new();
+    let mut cur_slot: Option<i32> = None;
+    let mut cur_verts: Vec<Vertex3D> = Vec::new();
+    for (_, face) in sorted_faces {
+        if cur_slot.is_some() && cur_slot != Some(face.slot) {
+            out.push((cur_slot.unwrap(), std::mem::take(&mut cur_verts)));
+        }
+        cur_slot = Some(face.slot);
+        cur_verts.extend_from_slice(&face.verts);
+    }
+    if let Some(slot) = cur_slot
+        && !cur_verts.is_empty()
+    {
+        out.push((slot, cur_verts));
+    }
+    out
 }
 
 fn emit_wireframe_box_lines(cmd: &WireframeBoxCmd, out: &mut Vec<VertexLine3D>) {
@@ -1737,5 +1881,127 @@ mod tests {
         assert_eq!(legacy_batches.len(), 2);
         assert_eq!((legacy_batches[0].0, legacy_batches[0].1.len()), (-1, 6));
         assert_eq!((legacy_batches[1].0, legacy_batches[1].1.len()), (BUILTIN_FONT_SLOT, 12));
+    }
+
+    #[test]
+    fn static_mesh_baking_matches_direct_draw_box_for_opaque_and_translucent() {
+        let static_boxes = vec![
+            BoxCmd {
+                pos: [0.0, 0.0, -5.0],
+                size: [1.0, 1.0, 1.0],
+                rot: [0.0, 0.0, 0.0],
+                color: [0.8, 0.9, 0.7, 1.0],
+                tex_top: 2,
+                tex_side: 1,
+                tex_bottom: 3,
+                face_mask: 0x3F,
+            },
+            BoxCmd {
+                pos: [3.0, 1.0, -10.0],
+                size: [2.0, 1.0, 1.0],
+                rot: [0.1, 0.4, -0.2],
+                color: [0.5, 0.6, 0.7, 1.0],
+                tex_top: 1,
+                tex_side: 2,
+                tex_bottom: 1,
+                face_mask: 0x15,
+            },
+            // 静态半透明水块（较远）
+            BoxCmd {
+                pos: [0.0, 0.0, -12.0],
+                size: [1.0, 1.0, 1.0],
+                rot: [0.0, 0.0, 0.0],
+                color: [0.2, 0.5, 0.95, 0.6],
+                tex_top: 5,
+                tex_side: 5,
+                tex_bottom: 5,
+                face_mask: 0x05,
+            },
+            // 静态半透明玻璃（较近）
+            BoxCmd {
+                pos: [0.0, 0.0, -4.0],
+                size: [1.0, 1.0, 1.0],
+                rot: [0.0, 0.0, 0.0],
+                color: [0.9, 0.95, 1.0, 0.5],
+                tex_top: 6,
+                tex_side: 6,
+                tex_bottom: 6,
+                face_mask: 0x04,
+            },
+        ];
+        let dynamic_boxes = vec![
+            BoxCmd {
+                pos: [1.0, 2.0, -3.0],
+                size: [0.5, 0.5, 0.5],
+                rot: [0.0, 0.0, 0.0],
+                color: [1.0, 0.8, 0.2, 1.0],
+                tex_top: 2,
+                tex_side: 2,
+                tex_bottom: 2,
+                face_mask: 0x3F,
+            },
+            // 动态半透明粒子（介于两个静态半透明方块之间）
+            BoxCmd {
+                pos: [0.0, 0.0, -8.0],
+                size: [0.8, 0.8, 0.8],
+                rot: [0.0, 0.3, 0.0],
+                color: [1.0, 0.4, 0.4, 0.4],
+                tex_top: 7,
+                tex_side: 7,
+                tex_bottom: 7,
+                face_mask: 0x04,
+            },
+        ];
+
+        // 1. 直接绘制对照：所有盒体一次烘焙
+        let mut all_boxes = static_boxes.clone();
+        all_boxes.extend_from_slice(&dynamic_boxes);
+        let direct = bake_boxes(&all_boxes);
+
+        // 2. 静态网格 + 动态盒拆分烘焙
+        let static_baked = bake_boxes(&static_boxes);
+        let dyn_baked = bake_boxes(&dynamic_boxes);
+
+        // 验证静态网格不透明批次按 slot 严格升序
+        let static_slots: Vec<i32> = static_baked.opaque_batches.iter().map(|(s, _)| *s).collect();
+        let mut sorted_slots = static_slots.clone();
+        sorted_slots.sort();
+        assert_eq!(static_slots, sorted_slots);
+
+        // 合并静态与动态不透明批次，验证每个槽位的顶点列表与直接 draw_box 完全一致
+        let mut merged_opaque: HashMap<i32, Vec<Vertex3D>> = HashMap::new();
+        for (slot, verts) in &static_baked.opaque_batches {
+            merged_opaque.entry(*slot).or_default().extend_from_slice(verts);
+        }
+        for (slot, verts) in &dyn_baked.opaque_batches {
+            merged_opaque.entry(*slot).or_default().extend_from_slice(verts);
+        }
+        let mut merged_opaque_vec: Vec<(i32, Vec<Vertex3D>)> = merged_opaque.into_iter().collect();
+        merged_opaque_vec.sort_by_key(|(s, _)| *s);
+        assert_eq!(merged_opaque_vec, direct.opaque_batches);
+
+        // 合并静态与动态半透明面并按相机距离由远到近排序，验证与直接 draw_box 排序合批逐顶点一致
+        let eye = [0.0, 0.0, 0.0];
+        let mut direct_refs: Vec<(f32, &TranslucentFace)> = direct
+            .translucent_faces
+            .iter()
+            .map(|f| (f.dist_sq_to(eye), f))
+            .collect();
+        direct_refs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let direct_t_batches = build_translucent_batches(&direct_refs);
+
+        let mut split_refs: Vec<(f32, &TranslucentFace)> = static_baked
+            .translucent_faces
+            .iter()
+            .chain(dyn_baked.translucent_faces.iter())
+            .map(|f| (f.dist_sq_to(eye), f))
+            .collect();
+        split_refs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let split_t_batches = build_translucent_batches(&split_refs);
+
+        assert_eq!(split_t_batches, direct_t_batches);
+        // 距离顺序：z=-12 (slot 5) -> z=-8 (slot 7) -> z=-4 (slot 6)
+        let t_slots: Vec<i32> = split_t_batches.iter().map(|(s, _)| *s).collect();
+        assert_eq!(t_slots, vec![5, 7, 6]);
     }
 }

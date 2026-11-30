@@ -13,8 +13,9 @@
 
 - `api/`：外壳声明给 Faux 的接口（`gfx.fx` 为 `wgpu.gfx`，`input.fx` 为 `wgpu.input`）。
 - `src/main.rs`：命令行入口、交互窗口事件循环与无头离屏驱动。
-- `src/host.rs`：与窗口解耦的 `SessionHost`，负责模拟域故障捕获、原样重试、停用故障模组重开、输出/日志增量转发与原生故障覆盖层。
-- `src/protocol.rs`：`Color` 等有返回值函数的实现（创建会话时登记）、`HostInput` 编码与 `Session.overlay` 请求解析。
+- `src/host.rs`：与窗口解耦的 `SessionHost`，统一封装 `interp` / `vm` / `native` 三种后端，负责模拟域故障捕获、原样重试、停用故障模组重开、输出/日志增量转发与原生故障覆盖层。
+- `src/tier2.rs`：第二档执行引擎（`faux-vm` 字节码虚拟机与 `faux-native` LLVM AOT 动态库）的外壳适配层，包含零 JSON `Color` 外部函数、`HostInput` 编码与 `HostRequest` 绘制指令转译。
+- `src/protocol.rs`：一档 `Color` 等有返回值函数的实现（创建会话时登记）、`HostInput` 编码与 `Session.overlay` 请求解析。
 - `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
 - `src/renderer.rs`：基于 `wgpu` 的 3D 深度缓冲渲染（旋转盒体、3D 线框盒）、2D 正交 HUD/文本与动态 WGSL 后处理管线。
 - `examples/voxel/`：全部用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
@@ -31,6 +32,35 @@
   - `draw_box_wireframe(...)`：12 条边的 3D 轴对齐线框盒，用于选框、碰撞箱与调试边界。
   - `draw_text_2d(x, y, text, color, scale = 2.0)`：基于内置 8×8 等宽 ASCII 位图字体的 2D 文本绘制，支持 `\n` 换行。
   - `draw_rect_2d` 与 `draw_text_2d` 严格按提交顺序混合绘制（相邻同贴图槽位自动合批），先提交的底层文字会被后提交的弹窗或遮罩正确覆盖。
+  - `texture_cached(slot)`：查询当前会话是否已加载过指定贴图槽位，便于无状态表现域跳过重复 `load_texture` 提交。
+  - `mesh_cached(mesh_id, rev)` / `begin_mesh(mesh_id, rev)` / `end_mesh()` / `draw_mesh(mesh_id)`：按版本号常驻 GPU 显存的静态 3D 网格缓存，支持不透明分槽零拷贝直绘与静态/动态半透明面统一深度排序。
+
+## 呈现模式与无头性能分项计时
+
+- `--present-mode <vsync|mailbox|immediate>`：设置窗口模式 GPU 交换链呈现模式（默认 `vsync` 即 `AutoVsync`；`mailbox` 优先选 `Mailbox`、不支持时回退 `AutoNoVsync`；`immediate` 优先选 `Immediate`、不支持时回退 `AutoNoVsync`）。
+- `--headless-png <文件> --frames <帧数>`：逐帧执行模拟、视图、命令采集与真实 GPU 渲染，并在结束时输出精确分项平均耗时（第二档打印 `sim` / `view` / `collect` / `gpu` 与总计 ms/帧；第一档打印 `step_sim+view` / `collect` / `gpu` 与总计 ms/帧）。
+
+## 执行引擎后端（`--backend` 与 `--aot-cache`）
+
+外壳支持三档执行引擎，可通过命令行切换（默认 `interp`，保持完全向后兼容）：
+
+- `--backend interp`（默认）：第一档树解释器，支持磁盘存档（`--save-dir` / `--load-save` / `F5` / `F9`）。
+- `--backend vm`：第二档寄存器字节码虚拟机（`faux-vm`），零 JSON 强类型 `HostRequest` 绘制通信。
+- `--backend native`：第二档 LLVM AOT 原生动态库（`faux-native` + `clang -O3`），按内容 SHA-256 复用磁盘缓存；无模组时将开局入口、模拟系统与表现视图整编为原生机器码，挂载模组时自动执行「本体缓存 AOT + 模组共享世界 VM」混合模式。
+- `--aot-cache <目录>`：指定 `native` 后端的 AOT 动态库缓存目录（默认使用系统临时目录下的 `faux-wgpu-aot-cache`）。
+
+> 注：第二档（`vm` / `native`）暂未接入磁盘存档；若在 `vm` / `native` 模式下使用 `--load-save` 或 `F5`/`F9`，外壳会输出中文提示并建议切回 `--backend interp`。
+
+使用 `native` AOT 后端运行体素示例：
+
+```sh
+./target/release/faux-wgpu \
+  --backend native \
+  ../../std/core.fx ../../std/shell.fx api/input.fx api/gfx.fx \
+  examples/voxel/world.fx examples/voxel/view.fx \
+  --call voxel.world.setup \
+  --title "Faux Native Voxel (AOT)"
+```
 
 ## 磁盘存档读写与快捷键
 
