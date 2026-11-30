@@ -14,6 +14,8 @@ const USAGE: &str = "用法：
         --call <函数>     开局先调用这个函数，如 tidegarden.setup.new_game
         --frames <帧数>   推进多少帧（默认 60）
         --input <帧>:<类型>:<JSON>   在某一帧送入一条输入
+        --save-dir <目录> 磁盘存档沙盒目录
+        --load-save <槽名或文件路径> 开局从槽名或存档文件恢复状态
         --dump            结束时打印整个状态";
 
 fn main() -> ExitCode {
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
     }
 
     let (mut paths, mut call, mut frames, mut inputs, mut dump) = (vec![], None, 60u64, vec![], false);
+    let (mut save_dir, mut load_save): (Option<std::path::PathBuf>, Option<String>) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -67,6 +70,14 @@ fn main() -> ExitCode {
             "--call" => call = args.next(),
             "--frames" => frames = args.next().and_then(|n| n.parse().ok()).unwrap_or(frames),
             "--input" => inputs.extend(args.next()),
+            "--save-dir" => {
+                let Some(dir) = args.next() else { eprintln!("--save-dir 需要目录路径"); return ExitCode::FAILURE; };
+                save_dir = Some(std::path::PathBuf::from(dir));
+            }
+            "--load-save" => {
+                let Some(target) = args.next() else { eprintln!("--load-save 需要槽名或文件路径"); return ExitCode::FAILURE; };
+                load_save = Some(target);
+            }
             "--dump" => dump = true,
             _ => paths.push((arg, false)),
         }
@@ -114,6 +125,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(dir) = save_dir {
+        session.set_save_dir(Some(dir));
+    }
     let mut printed = 0;
     let print_output = |session: &Session, printed: &mut usize| {
         for line in &session.output[*printed..] { println!("{line}"); }
@@ -128,6 +142,26 @@ fn main() -> ExitCode {
             }
             Err(record) => {
                 eprintln!("`{name}` 出了故障：{}（{}:{}:{}）", record.message, record.file, record.line, record.col);
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if let Some(target) = load_save {
+        let target_path = std::path::Path::new(&target);
+        let has_sep = target.contains('/') || target.contains('\\');
+        let loaded = if session.save_dir().is_some() && !has_sep && !target_path.exists() {
+            session.load_slot_from_disk(&target)
+        } else {
+            session.load_save_file(target_path)
+        };
+        match loaded {
+            Ok(report) => {
+                for warning in report.warnings {
+                    eprintln!("读档告警：{warning}");
+                }
+            }
+            Err(message) => {
+                eprintln!("读档失败：{message}");
                 return ExitCode::FAILURE;
             }
         }

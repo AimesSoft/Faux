@@ -167,6 +167,12 @@ pub struct Text2DCmd {
 }
 
 #[derive(Clone, Debug)]
+pub enum Draw2DCmd {
+    Rect(Rect2DCmd),
+    Text(Text2DCmd),
+}
+
+#[derive(Clone, Debug)]
 pub struct TextureLoadCmd {
     pub slot: i32,
     pub path: String,
@@ -188,6 +194,7 @@ pub struct FrameCommands {
     pub wireframes: Vec<WireframeBoxCmd>,
     pub rects_2d: Vec<Rect2DCmd>,
     pub texts_2d: Vec<Text2DCmd>,
+    pub draw_2d: Vec<Draw2DCmd>,
     pub post_shader: Option<PostShaderCmd>,
     pub cursor_locked: Option<bool>,
 }
@@ -203,9 +210,22 @@ impl Default for FrameCommands {
             wireframes: Vec::new(),
             rects_2d: Vec::new(),
             texts_2d: Vec::new(),
+            draw_2d: Vec::new(),
             post_shader: None,
             cursor_locked: None,
         }
+    }
+}
+
+impl FrameCommands {
+    pub fn push_rect_2d(&mut self, cmd: Rect2DCmd) {
+        self.rects_2d.push(cmd);
+        self.draw_2d.push(Draw2DCmd::Rect(cmd));
+    }
+
+    pub fn push_text_2d(&mut self, cmd: Text2DCmd) {
+        self.texts_2d.push(cmd.clone());
+        self.draw_2d.push(Draw2DCmd::Text(cmd));
     }
 }
 
@@ -334,7 +354,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 cmd.cursor_locked = Some(*locked);
             }
             ("wgpu.gfx.draw_rect_2d", [x, y, w, h, color, tex]) => {
-                cmd.rects_2d.push(Rect2DCmd {
+                cmd.push_rect_2d(Rect2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
                     w: as_f32(w),
@@ -345,7 +365,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 });
             }
             ("wgpu.gfx.draw_rect_2d", [x, y, w, h, color, tex, u0, v0, u1, v1]) => {
-                cmd.rects_2d.push(Rect2DCmd {
+                cmd.push_rect_2d(Rect2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
                     w: as_f32(w),
@@ -356,7 +376,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 });
             }
             ("wgpu.gfx.draw_text_2d", [x, y, text, color]) => {
-                cmd.texts_2d.push(Text2DCmd {
+                cmd.push_text_2d(Text2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
                     text: as_text(text),
@@ -365,7 +385,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 });
             }
             ("wgpu.gfx.draw_text_2d", [x, y, text, color, scale]) => {
-                cmd.texts_2d.push(Text2DCmd {
+                cmd.push_text_2d(Text2DCmd {
                     x: as_f32(x),
                     y: as_f32(y),
                     text: as_text(text),

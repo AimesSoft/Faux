@@ -5,8 +5,9 @@
 use crate::protocol::{self, FrameCommands, Rect2DCmd, Text2DCmd};
 use faux::code::Value;
 use faux::run::{Record, Session};
+use faux::save::{LoadReport, SAVE_FILE_EXTENSION};
 use faux::{SourceFile, build};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 传入 `SessionHost` 的单个源码条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ pub struct SessionHost {
     sources: Vec<SourceEntry>,
     setup_call: Option<String>,
     disabled_mods: Vec<String>,
+    save_dir: Option<PathBuf>,
     session: Session,
     printed_output: usize,
     printed_log: usize,
@@ -72,11 +74,13 @@ impl SessionHost {
     /// 构建并启动一个新的会话宿主。
     pub fn start(sources: Vec<SourceEntry>, setup_call: Option<String>) -> Result<Self, String> {
         let disabled_mods = Vec::new();
-        let session = Self::build_session(&sources, &disabled_mods, setup_call.as_deref())?;
+        let save_dir = None;
+        let session = Self::build_session(&sources, &disabled_mods, setup_call.as_deref(), save_dir.clone())?;
         Ok(Self {
             sources,
             setup_call,
             disabled_mods,
+            save_dir,
             session,
             printed_output: 0,
             printed_log: 0,
@@ -86,6 +90,39 @@ impl SessionHost {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.save_dir = dir.clone();
+        self.session.set_save_dir(dir);
+    }
+
+    pub fn save_dir(&self) -> Option<&Path> {
+        self.save_dir.as_deref()
+    }
+
+    pub fn save_slot(&self, slot: &str) -> Result<PathBuf, String> {
+        self.session.save_slot_to_disk(slot)
+    }
+
+    /// 从存档槽名或存档文件路径恢复会话状态（读档成功同时清除故障态）。
+    pub fn load_save(&mut self, slot_or_path: &str) -> Result<LoadReport, String> {
+        let target_path = Path::new(slot_or_path);
+        let is_slot_name = self.save_dir.is_some()
+            && !target_path.is_file()
+            && !target_path.is_absolute()
+            && !slot_or_path.contains('\\')
+            && !slot_or_path.ends_with(SAVE_FILE_EXTENSION)
+            && !slot_or_path.starts_with('.');
+        let report = if is_slot_name {
+            self.session.load_slot_from_disk(slot_or_path)?
+        } else {
+            self.session.load_save_file(target_path)?
+        };
+        self.fault_banner = None;
+        self.printed_output = self.session.output.len();
+        self.printed_log = self.session.log.len();
+        Ok(report)
     }
 
     pub fn fault(&self) -> Option<&FaultBanner> {
@@ -155,7 +192,12 @@ impl SessionHost {
         if !next_disabled.iter().any(|p| p == &mod_path) {
             next_disabled.push(mod_path.clone());
         }
-        let new_session = Self::build_session(&self.sources, &next_disabled, self.setup_call.as_deref())
+        let new_session = Self::build_session(
+            &self.sources,
+            &next_disabled,
+            self.setup_call.as_deref(),
+            self.save_dir.clone(),
+        )
             .map_err(|err| format!("停用模组 `{mod_path}` 后重建会话失败：{err}"))?;
 
         self.disabled_mods = next_disabled;
@@ -168,7 +210,12 @@ impl SessionHost {
 
     /// 使用当前启用的源码列表重建会话。
     pub fn restart(&mut self) -> Result<(), String> {
-        let new_session = Self::build_session(&self.sources, &self.disabled_mods, self.setup_call.as_deref())?;
+        let new_session = Self::build_session(
+            &self.sources,
+            &self.disabled_mods,
+            self.setup_call.as_deref(),
+            self.save_dir.clone(),
+        )?;
         self.session = new_session;
         self.printed_output = 0;
         self.printed_log = 0;
@@ -180,6 +227,7 @@ impl SessionHost {
         sources: &[SourceEntry],
         disabled_mods: &[String],
         setup_call: Option<&str>,
+        save_dir: Option<PathBuf>,
     ) -> Result<Session, String> {
         let files: Vec<SourceFile> = sources
             .iter()
@@ -193,6 +241,7 @@ impl SessionHost {
         let built = build(&files).map_err(|errs| errs.join("\n"))?;
         let mut session = Session::new(built.code, protocol::NATIVES)
             .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;
+        session.set_save_dir(save_dir);
         if let Some(setup) = setup_call {
             session
                 .call(setup, vec![])
@@ -299,6 +348,11 @@ fn format_view_error(err: &Record) -> String {
 
 /// 生成面向终端（stderr）的简体中文故障诊断报告。
 pub fn format_fault_stderr(banner: &FaultBanner) -> String {
+    format_fault_stderr_with_options(banner, false)
+}
+
+/// 生成面向终端（stderr）的简体中文故障诊断报告，按需包含快速读档快捷键提示。
+pub fn format_fault_stderr_with_options(banner: &FaultBanner, has_save_dir: bool) -> String {
     let source_label = if banner.is_mod { "模组" } else { "本体" };
     let module_name = if banner.module.is_empty() { "<未知模块>" } else { &banner.module };
     let func_name = if banner.function.is_empty() { "<未知函数>" } else { &banner.function };
@@ -324,14 +378,16 @@ pub fn format_fault_stderr(banner: &FaultBanner) -> String {
             lines.push(format!("重试：已原样重试 {} 次仍停在同一处。", banner.retry_count));
         }
     }
+    let mut shortcuts = vec!["[R] 原样重试"];
     if banner.disableable_mod_path.is_some() {
-        lines.push(
-            "快捷键：[R] 原样重试  |  [D] 停用故障模组并重开  |  [Shift+R] 重开会话  |  [Esc] 退出"
-                .to_string(),
-        );
-    } else {
-        lines.push("快捷键：[R] 原样重试  |  [Shift+R] 重开会话  |  [Esc] 退出".to_string());
+        shortcuts.push("[D] 停用故障模组并重开");
     }
+    if has_save_dir {
+        shortcuts.push("[F9] 读取 quicksave");
+    }
+    shortcuts.push("[Shift+R] 重开会话");
+    shortcuts.push("[Esc] 退出");
+    lines.push(format!("快捷键：{}", shortcuts.join("  |  ")));
     lines.push("================================================".to_string());
     lines.join("\n")
 }
@@ -347,7 +403,7 @@ pub fn append_fault_overlay(
     let lh = if logical_h.is_finite() && logical_h > 1.0 { logical_h } else { 1.0 };
 
     // 1. 全屏暗色半透明遮罩
-    frame.rects_2d.push(Rect2DCmd {
+    frame.push_rect_2d(Rect2DCmd {
         x: 0.0,
         y: 0.0,
         w: lw,
@@ -463,7 +519,7 @@ pub fn append_fault_overlay(
     let card_y = ((lh - card_h) * 0.5).clamp(0.0, (lh - card_h).max(0.0));
 
     // 3. 卡片背景与红色顶边栏
-    frame.rects_2d.push(Rect2DCmd {
+    frame.push_rect_2d(Rect2DCmd {
         x: card_x,
         y: card_y,
         w: card_w,
@@ -473,7 +529,7 @@ pub fn append_fault_overlay(
         uv: [0.0, 0.0, 1.0, 1.0],
     });
     let top_bar_h = bar_h.min(card_h);
-    frame.rects_2d.push(Rect2DCmd {
+    frame.push_rect_2d(Rect2DCmd {
         x: card_x,
         y: card_y,
         w: card_w,
@@ -489,7 +545,7 @@ pub fn append_fault_overlay(
     let mut cursor_y = card_y + top_bar_h + pad_top;
 
     if cursor_y + 8.0 * title_scale <= card_bottom {
-        frame.texts_2d.push(Text2DCmd {
+        frame.push_text_2d(Text2DCmd {
             x: text_x,
             y: cursor_y,
             text: title_text,
@@ -503,7 +559,7 @@ pub fn append_fault_overlay(
         if cursor_y + 8.0 * body_scale > card_bottom {
             break;
         }
-        frame.texts_2d.push(Text2DCmd {
+        frame.push_text_2d(Text2DCmd {
             x: text_x,
             y: cursor_y,
             text: line,
@@ -515,7 +571,7 @@ pub fn append_fault_overlay(
 
     let sep_y = cursor_y + sep_gap * 0.5;
     if sep_y + 1.0 <= card_bottom {
-        frame.rects_2d.push(Rect2DCmd {
+        frame.push_rect_2d(Rect2DCmd {
             x: text_x,
             y: sep_y,
             w: inner_w.min((card_x + card_w - text_x).max(0.0)),
@@ -531,7 +587,7 @@ pub fn append_fault_overlay(
         if cursor_y + 8.0 * body_scale > card_bottom {
             break;
         }
-        frame.texts_2d.push(Text2DCmd {
+        frame.push_text_2d(Text2DCmd {
             x: text_x,
             y: cursor_y,
             text: action,
@@ -897,5 +953,160 @@ system emit in update {
             host.find_disableable_mod_path_for(false, "mods/actual_path.fx", "demo.fallback_mod"),
             None
         );
+    }
+
+    #[test]
+    fn disk_save_load_restores_resources_entities_and_preserves_save_dir_on_restart() {
+        let sim = r#"
+module demo.disk_save : sim
+use std.shell
+use std.shell.SaveSlot
+
+component Hero { hp: i32, name: Text }
+resource state { score: i32, hero_hp: i32, hero_count: i32, crash_next: bool }
+phase update
+
+fn setup() {
+    let _hero = spawn(Hero { hp: 100, name: "Aoi" })
+    world.state.score = 10
+}
+
+system step_world in update {
+    if world.state.crash_next {
+        let zero = 0
+        let _boom = 1 / zero
+    }
+    world.state.score += 5
+    var count = 0
+    var last_hp = 0
+    for (_, h) in query(&Hero) {
+        h.hp -= 3
+        last_hp = h.hp
+        count += 1
+    }
+    world.state.hero_hp = last_hp
+    world.state.hero_count = count
+    if world.state.score == 20 {
+        let slot = SaveSlot.custom("main")
+        with ticket = shell.save_ticket(slot) {
+            shell.write_save(move ticket, slot, world.snapshot())
+        }
+    }
+}
+"#;
+        let mut sources = std_entries();
+        sources.push(SourceEntry { path: "game/disk_save.fx".into(), text: sim.into(), is_mod: false });
+
+        let save_dir = std::env::temp_dir().join(format!(
+            "faux-wgpu-host-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let mut host = SessionHost::start(sources.clone(), Some("demo.disk_save.setup".into()))
+            .expect("start host");
+        host.set_save_dir(Some(save_dir.clone()));
+        assert_eq!(host.save_dir(), Some(save_dir.as_path()));
+        assert_eq!(host.session().save_dir(), Some(save_dir.as_path()));
+
+        // 第 0 帧：score=15, hp=97；第 1 帧：score=20, hp=94 并通过 write_save 落盘到 main
+        assert!(matches!(host.step(vec![]), StepOutcome::Advanced { .. }));
+        match host.step(vec![]) {
+            StepOutcome::Advanced { new_log, .. } => {
+                assert_eq!(new_log.len(), 1);
+                assert!(new_log[0].contains("已存档到「main」"), "log={:?}", new_log);
+            }
+            other => panic!("expected Advanced, got {other:?}"),
+        }
+
+        let main_file = save_dir.join(format!("main{SAVE_FILE_EXTENSION}"));
+        assert!(main_file.is_file(), "expected save file at {}", main_file.display());
+        let saved_state = host.session().resource("state").unwrap().clone();
+        let saved_data_after_step = host.session().export_save().expect("export save after step");
+        assert_eq!(host.session().frame(), 2);
+
+        // 新建 SessionHost 并按槽名加载 main（world.snapshot() 在第 1 帧系统内拍摄），验证资源与实体完全一致
+        let mut restored = SessionHost::start(sources.clone(), Some("demo.disk_save.setup".into()))
+            .expect("start restored host");
+        restored.set_save_dir(Some(save_dir.clone()));
+        let report = restored.load_save("main").expect("load slot main");
+        assert_eq!(report.frame, 1);
+        assert!(report.warnings.is_empty(), "warnings={:?}", report.warnings);
+        assert_eq!(restored.session().frame(), 1);
+        assert_eq!(restored.session().resource("state"), Some(&saved_state));
+        let restored_snapshot = restored.session().snapshot();
+        assert!(restored_snapshot.contains("\"hp\":94"), "snapshot={restored_snapshot}");
+        assert!(restored_snapshot.contains("\"name\":\"Aoi\""), "snapshot={restored_snapshot}");
+
+        // 推进一帧，验证实体组件与资源在读档后连续推进
+        assert!(matches!(restored.step(vec![]), StepOutcome::Advanced { .. }));
+        let state_json = restored.session().value_json(restored.session().resource("state").unwrap());
+        assert!(state_json.contains("\"score\":25"), "state={state_json}");
+        assert!(state_json.contains("\"hero_hp\":91"), "state={state_json}");
+        assert!(state_json.contains("\"hero_count\":1"), "state={state_json}");
+
+        // 通过 save_slot("snap2") 写出帧提交后的完整状态，并按文件路径直接读档验证 SaveData 完全一致
+        let snap2_file = host.save_slot("snap2").expect("save_slot snap2");
+        assert!(snap2_file.is_file());
+        let mut by_path = SessionHost::start(sources.clone(), Some("demo.disk_save.setup".into()))
+            .expect("start by_path host");
+        let report_path = by_path
+            .load_save(snap2_file.to_str().unwrap())
+            .expect("load by file path");
+        assert_eq!(report_path.frame, 2);
+        assert_eq!(
+            by_path.session().export_save().expect("export restored save"),
+            saved_data_after_step
+        );
+
+        // restart() 后应保留 save_dir，且可继续 save_slot / load_save
+        restored.restart().expect("restart host");
+        assert_eq!(restored.save_dir(), Some(save_dir.as_path()));
+        assert_eq!(restored.session().save_dir(), Some(save_dir.as_path()));
+        assert_eq!(restored.session().frame(), 0);
+        let quick_path = restored.save_slot("quicksave").expect("save_slot after restart");
+        assert!(quick_path.is_file());
+
+        // 验证故障态下读档可清空 fault_banner 并恢复运行，且 stderr 故障说明带 [F9] 提示
+        let crash_sim = r#"
+module demo.disk_save_fault : sim
+resource state { ticks: i32 }
+phase update
+system step_it in update {
+    world.state.ticks += 1
+    if world.state.ticks == 2 {
+        let z = world.state.ticks - 2
+        let _x = 1 / z
+    }
+}
+"#;
+        let mut fault_sources = std_entries();
+        fault_sources.push(SourceEntry {
+            path: "game/fault.fx".into(),
+            text: crash_sim.into(),
+            is_mod: false,
+        });
+        let mut fault_host = SessionHost::start(fault_sources, None).expect("start fault host");
+        fault_host.set_save_dir(Some(save_dir.clone()));
+        assert!(matches!(fault_host.step(vec![]), StepOutcome::Advanced { .. }));
+        fault_host.save_slot("quicksave").expect("save quicksave before fault");
+        let banner = match fault_host.step(vec![]) {
+            StepOutcome::Faulted(b) => b,
+            other => panic!("expected Faulted, got {other:?}"),
+        };
+        assert!(fault_host.is_faulted());
+        let with_f9 = format_fault_stderr_with_options(&banner, true);
+        let without_f9 = format_fault_stderr_with_options(&banner, false);
+        assert!(with_f9.contains("[F9] 读取 quicksave"), "stderr={with_f9}");
+        assert!(!without_f9.contains("[F9]"), "stderr={without_f9}");
+
+        let recovered = fault_host.load_save("quicksave").expect("load quicksave from fault");
+        assert_eq!(recovered.frame, 1);
+        assert!(!fault_host.is_faulted());
+
+        let _ = std::fs::remove_dir_all(&save_dir);
     }
 }

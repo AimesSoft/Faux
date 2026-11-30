@@ -230,6 +230,7 @@ impl<'a> Lower<'a> {
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
                 DeclKind::Record { flavor, .. } => {
+                    self.out.qualified_names.insert(id, self.qualified(id));
                     let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
                     let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component };
                     self.out.records.insert(id, info);
@@ -240,12 +241,16 @@ impl<'a> Lower<'a> {
                     }
                 }
                 DeclKind::Enum { .. } => {
+                    self.out.qualified_names.insert(id, self.qualified(id));
                     let variants = self.sigs.variants[&id].iter().map(|v| v.name.clone()).collect();
                     self.out.enums.insert(id, (symbol.name.clone(), variants));
                     let payloads = self.sigs.variants[&id].iter().map(|v| v.payload.clone()).collect();
                     self.out.payload_types.insert(id, payloads);
                 }
-                DeclKind::Registry { .. } => self.out.registries.push((id, symbol.name.clone())),
+                DeclKind::Registry { .. } => {
+                    self.out.qualified_names.insert(id, self.qualified(id));
+                    self.out.registries.push((id, symbol.name.clone()));
+                }
                 _ => {}
             }
         }

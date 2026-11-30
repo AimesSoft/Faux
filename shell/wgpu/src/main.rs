@@ -6,7 +6,10 @@ mod host;
 mod protocol;
 mod renderer;
 
-use host::{RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr};
+use host::{
+    RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr,
+    format_fault_stderr_with_options,
+};
 use protocol::{HostInput, collect_frame, encode_input, filter_text_input};
 use renderer::GpuRenderer;
 use std::path::{Path, PathBuf};
@@ -29,6 +32,8 @@ struct CliArgs {
     frames: u64,
     headless_png: Option<PathBuf>,
     asset_root: PathBuf,
+    save_dir: Option<PathBuf>,
+    load_save: Option<String>,
     fps_cursor: bool,
     send_inputs: Vec<String>,
 }
@@ -40,6 +45,8 @@ const USAGE: &str = "用法：
         --width <像素>           窗口或输出宽度（默认 960）
         --height <像素>          窗口或输出高度（默认 600）
         --asset-root <目录>      资源根目录，贴图只能从这里面读（默认当前目录）
+        --save-dir <目录>        磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档）
+        --load-save <槽名或文件> 开局从槽名或存档文件恢复状态
         --fps-cursor             启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
         --headless-png <文件>    不弹窗，用真实 GPU 离屏推进并导出 PNG
         --frames <帧数>          离屏模式推进的帧数（默认 10）
@@ -56,6 +63,8 @@ fn parse_args() -> Result<CliArgs, String> {
         frames: 10,
         headless_png: None,
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        save_dir: None,
+        load_save: None,
         fps_cursor: false,
         send_inputs: Vec::new(),
     };
@@ -72,6 +81,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--height" => cli.height = args.next().ok_or("--height 缺少数值")?.parse().map_err(|_| "无效 height")?,
             "--frames" => cli.frames = args.next().ok_or("--frames 缺少数值")?.parse().map_err(|_| "无效 frames")?,
             "--asset-root" => cli.asset_root = PathBuf::from(args.next().ok_or("--asset-root 缺少路径")?),
+            "--save-dir" => cli.save_dir = Some(PathBuf::from(args.next().ok_or("--save-dir 缺少目录路径")?)),
+            "--load-save" => cli.load_save = Some(args.next().ok_or("--load-save 缺少槽名或文件路径")?),
             "--fps-cursor" => cli.fps_cursor = true,
             "--headless-png" => cli.headless_png = Some(PathBuf::from(args.next().ok_or("--headless-png 缺少路径")?)),
             "--send-input" => cli.send_inputs.push(args.next().ok_or("--send-input 缺少 JSON 事件")?),
@@ -90,7 +101,20 @@ fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         entries.push(SourceEntry { path: path.clone(), text, is_mod: *is_mod });
     }
-    SessionHost::start(entries, cli.setup.clone())
+    let mut host = SessionHost::start(entries, cli.setup.clone())?;
+    if let Some(dir) = &cli.save_dir {
+        host.set_save_dir(Some(dir.clone()));
+    }
+    if let Some(target) = &cli.load_save {
+        let report = host
+            .load_save(target)
+            .map_err(|err| format!("读取存档 `{target}` 失败：{err}"))?;
+        eprintln!("faux-wgpu: 已读取存档 `{target}`（恢复到第 {} 帧）。", report.frame);
+        for warning in &report.warnings {
+            eprintln!("faux-wgpu: 读档告警：{warning}");
+        }
+    }
+    Ok(host)
 }
 
 fn flush_step_logs(new_output: &[String], new_log: &[String], view_errors: &[String]) {
@@ -207,6 +231,48 @@ struct WindowedApp {
 }
 
 impl WindowedApp {
+    fn new(cli: CliArgs) -> Result<Self, String> {
+        let host = load_host(&cli)?;
+        Ok(Self {
+            cli,
+            host,
+            window: None,
+            surface: None,
+            surface_config: None,
+            gpu: None,
+            pending_inputs: Vec::new(),
+            last_frame: Instant::now(),
+            last_cursor: None,
+            dragging: false,
+            scale_factor: 1.0,
+            cursor_locked: false,
+            game_wants_lock: None,
+            minimized: false,
+            modifiers: ModifiersState::empty(),
+        })
+    }
+
+    fn quick_load(&mut self) {
+        match self.host.load_save("quicksave") {
+            Ok(report) => {
+                self.game_wants_lock = None;
+                self.pending_inputs.clear();
+                let (lw, lh) = self.current_logical_dims();
+                self.push_event(HostInput::Resize(lw, lh));
+                eprintln!(
+                    "faux-wgpu: 已读取存档 `quicksave`（恢复到第 {} 帧）。",
+                    report.frame
+                );
+                for warning in &report.warnings {
+                    eprintln!("faux-wgpu: 读档告警：{warning}");
+                }
+            }
+            Err(err) => {
+                eprintln!("faux-wgpu: 读取存档 `quicksave` 失败：{err}");
+            }
+        }
+    }
+
     fn push_event(&mut self, event: HostInput) {
         self.pending_inputs.push(event);
     }
@@ -448,6 +514,9 @@ impl ApplicationHandler for WindowedApp {
                                     }
                                 }
                             }
+                            KeyCode::F9 if self.host.save_dir().is_some() => {
+                                self.quick_load();
+                            }
                             KeyCode::Escape => event_loop.exit(),
                             _ => {}
                         }
@@ -455,6 +524,25 @@ impl ApplicationHandler for WindowedApp {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if self.host.save_dir().is_some() && code == KeyCode::F5 {
+                        if down && !event.repeat {
+                            match self.host.save_slot("quicksave") {
+                                Ok(path) => {
+                                    eprintln!("faux-wgpu: 已写入快速存档 -> {}", path.display());
+                                }
+                                Err(err) => {
+                                    eprintln!("faux-wgpu: 写入快速存档失败：{err}");
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if self.host.save_dir().is_some() && code == KeyCode::F9 {
+                        if down && !event.repeat {
+                            self.quick_load();
+                        }
+                        return;
+                    }
                     if code == KeyCode::Escape && down {
                         if self.game_wants_lock == Some(false) {
                             self.push_event(HostInput::Key("Escape".into(), true));
@@ -576,7 +664,10 @@ impl ApplicationHandler for WindowedApp {
                             self.unlock_cursor();
                             self.dragging = false;
                             self.pending_inputs.clear();
-                            eprintln!("{}", format_fault_stderr(&banner));
+                            eprintln!(
+                                "{}",
+                                format_fault_stderr_with_options(&banner, self.host.save_dir().is_some())
+                            );
                         }
                         StepOutcome::AlreadyFaulted => {}
                     }
@@ -647,31 +738,14 @@ fn main() -> ExitCode {
         };
     }
 
-    let host = match load_host(&cli) {
-        Ok(h) => h,
+    let mut app = match WindowedApp::new(cli) {
+        Ok(app) => app,
         Err(err) => {
             eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
     let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = WindowedApp {
-        cli,
-        host,
-        window: None,
-        surface: None,
-        surface_config: None,
-        gpu: None,
-        pending_inputs: Vec::new(),
-        last_frame: Instant::now(),
-        last_cursor: None,
-        dragging: false,
-        scale_factor: 1.0,
-        cursor_locked: false,
-        game_wants_lock: None,
-        minimized: false,
-        modifiers: ModifiersState::empty(),
-    };
     if let Err(err) = event_loop.run_app(&mut app) {
         eprintln!("窗口事件循环异常: {err}");
         return ExitCode::FAILURE;

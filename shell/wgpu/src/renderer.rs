@@ -2,7 +2,7 @@
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
 use crate::font8x8;
-use crate::protocol::{BoxCmd, FrameCommands, Rect2DCmd, Text2DCmd, WireframeBoxCmd};
+use crate::protocol::{BoxCmd, Draw2DCmd, FrameCommands, Rect2DCmd, Text2DCmd, WireframeBoxCmd};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -841,46 +841,17 @@ impl GpuRenderer {
             None
         };
 
-        // 按贴图槽位合批 2D HUD 矩形（保持提交顺序以保留层级，使用逻辑分辨率消除 HiDPI 缩放偏差）
-        let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
-        let mut cur_slot: Option<i32> = None;
-        let mut cur_verts: Vec<Vertex2D> = Vec::new();
-        for r in &frame.rects_2d {
-            if cur_slot.is_some() && cur_slot != Some(r.tex) {
-                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("faux_batch_2d"),
-                    contents: bytemuck::cast_slice(&cur_verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                gpu_2d.push((cur_slot.unwrap(), buf, cur_verts.len() as u32));
-                cur_verts.clear();
-            }
-            cur_slot = Some(r.tex);
-            emit_rect_2d(&mut cur_verts, r, self.logical_width, self.logical_height);
-        }
-        if let Some(slot) = cur_slot && !cur_verts.is_empty() {
+        // 按真实提交顺序合批 2D 矩形与文本（相邻同贴图槽位自动合批，避免底层文字穿透盖在后提交遮罩之上）
+        let cpu_2d_batches = build_2d_batches(frame, self.logical_width, self.logical_height);
+        let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::with_capacity(cpu_2d_batches.len());
+        for (slot, verts) in cpu_2d_batches {
+            let label = if slot == BUILTIN_FONT_SLOT { "faux_batch_2d_text" } else { "faux_batch_2d" };
             let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("faux_batch_2d"),
-                contents: bytemuck::cast_slice(&cur_verts),
+                label: Some(label),
+                contents: bytemuck::cast_slice(&verts),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            gpu_2d.push((slot, buf, cur_verts.len() as u32));
-        }
-
-        // 在 2D 矩形之后合批绘制内置 8×8 等宽像素字体文本（支持故障覆盖层直接追加 rects_2d + texts_2d）
-        if !frame.texts_2d.is_empty() {
-            let mut text_verts: Vec<Vertex2D> = Vec::new();
-            for text in &frame.texts_2d {
-                emit_text_2d(&mut text_verts, text, self.logical_width, self.logical_height);
-            }
-            if !text_verts.is_empty() {
-                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("faux_batch_2d_text"),
-                    contents: bytemuck::cast_slice(&text_verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                gpu_2d.push((BUILTIN_FONT_SLOT, buf, text_verts.len() as u32));
-            }
+            gpu_2d.push((slot, buf, verts.len() as u32));
         }
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1223,6 +1194,55 @@ fn emit_wireframe_box_lines(cmd: &WireframeBoxCmd, out: &mut Vec<VertexLine3D>) 
         out.push(VertexLine3D { pos: c[a], color: cmd.color });
         out.push(VertexLine3D { pos: c[b], color: cmd.color });
     }
+}
+
+fn push_rect_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, r: &Rect2DCmd, vw: f32, vh: f32) {
+    let slot = r.tex;
+    if batches.last().is_some_and(|(s, _)| *s == slot) {
+        let (_, verts) = batches.last_mut().unwrap();
+        emit_rect_2d(verts, r, vw, vh);
+    } else {
+        let mut verts = Vec::with_capacity(6);
+        emit_rect_2d(&mut verts, r, vw, vh);
+        if !verts.is_empty() {
+            batches.push((slot, verts));
+        }
+    }
+}
+
+fn push_text_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, cmd: &Text2DCmd, vw: f32, vh: f32) {
+    if batches.last().is_some_and(|(s, _)| *s == BUILTIN_FONT_SLOT) {
+        let (_, verts) = batches.last_mut().unwrap();
+        emit_text_2d(verts, cmd, vw, vh);
+    } else {
+        let mut verts = Vec::new();
+        emit_text_2d(&mut verts, cmd, vw, vh);
+        if !verts.is_empty() {
+            batches.push((BUILTIN_FONT_SLOT, verts));
+        }
+    }
+}
+
+/// 按真实提交顺序构建 2D 顶点批次（连续相同贴图槽位合并，保证 `draw_rect_2d` 与 `draw_text_2d` 严格遵守 Z-order）。
+/// 若 `frame.draw_2d` 为空但 `rects_2d`/`texts_2d` 非空，兼容回退为先画 `rects_2d` 再画 `texts_2d`。
+fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Vertex2D>)> {
+    let mut batches: Vec<(i32, Vec<Vertex2D>)> = Vec::new();
+    if !frame.draw_2d.is_empty() {
+        for item in &frame.draw_2d {
+            match item {
+                Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh),
+                Draw2DCmd::Text(t) => push_text_2d_batch(&mut batches, t, vw, vh),
+            }
+        }
+    } else {
+        for r in &frame.rects_2d {
+            push_rect_2d_batch(&mut batches, r, vw, vh);
+        }
+        for t in &frame.texts_2d {
+            push_text_2d_batch(&mut batches, t, vw, vh);
+        }
+    }
+    batches
 }
 
 fn emit_rect_2d(out: &mut Vec<Vertex2D>, r: &Rect2DCmd, vw: f32, vh: f32) {
@@ -1577,5 +1597,145 @@ mod tests {
         }
         assert!(!asset_path(&root, "missing.png").unwrap_err().starts_with("拒绝"));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn interleaved_2d_rects_and_texts_preserve_submission_order() {
+        let bg_color = [0.1, 0.2, 0.3, 1.0];
+        let low_color = [0.9, 0.9, 0.1, 1.0];
+        let modal_color = [0.0, 0.0, 0.0, 0.8];
+        let top_color = [1.0, 1.0, 1.0, 1.0];
+
+        let mut frame = FrameCommands::default();
+        frame.push_rect_2d(Rect2DCmd {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+            color: bg_color,
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        frame.push_text_2d(Text2DCmd {
+            x: 20.0,
+            y: 20.0,
+            text: "LOW".into(),
+            color: low_color,
+            scale: 2.0,
+        });
+        frame.push_rect_2d(Rect2DCmd {
+            x: 100.0,
+            y: 100.0,
+            w: 600.0,
+            h: 400.0,
+            color: modal_color,
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        frame.push_text_2d(Text2DCmd {
+            x: 140.0,
+            y: 140.0,
+            text: "TOP".into(),
+            color: top_color,
+            scale: 2.0,
+        });
+
+        let batches = build_2d_batches(&frame, 800.0, 600.0);
+        assert_eq!(batches.len(), 4, "交错提交的 4 条 2D 命令必须生成 4 个严格有序批次");
+
+        assert_eq!(batches[0].0, -1);
+        assert_eq!(batches[0].1.len(), 6);
+        assert_eq!(batches[0].1[0].color, bg_color);
+
+        assert_eq!(batches[1].0, BUILTIN_FONT_SLOT);
+        assert_eq!(batches[1].1.len(), 3 * 6);
+        assert_eq!(batches[1].1[0].color, low_color);
+
+        assert_eq!(batches[2].0, -1);
+        assert_eq!(batches[2].1.len(), 6);
+        assert_eq!(batches[2].1[0].color, modal_color);
+
+        assert_eq!(batches[3].0, BUILTIN_FONT_SLOT);
+        assert_eq!(batches[3].1.len(), 3 * 6);
+        assert_eq!(batches[3].1[0].color, top_color);
+
+        // 相邻相同贴图槽位（含空文本不打断合批）自动合并
+        let mut merged = FrameCommands::default();
+        merged.push_rect_2d(Rect2DCmd {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            color: bg_color,
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        merged.push_text_2d(Text2DCmd {
+            x: 0.0,
+            y: 0.0,
+            text: "   ".into(),
+            color: low_color,
+            scale: 2.0,
+        });
+        merged.push_rect_2d(Rect2DCmd {
+            x: 20.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            color: modal_color,
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        merged.push_rect_2d(Rect2DCmd {
+            x: 30.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            color: top_color,
+            tex: 3,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        merged.push_text_2d(Text2DCmd {
+            x: 10.0,
+            y: 10.0,
+            text: "A".into(),
+            color: low_color,
+            scale: 1.0,
+        });
+        merged.push_text_2d(Text2DCmd {
+            x: 20.0,
+            y: 10.0,
+            text: "B".into(),
+            color: top_color,
+            scale: 1.0,
+        });
+        let merged_batches = build_2d_batches(&merged, 800.0, 600.0);
+        assert_eq!(merged_batches.len(), 3);
+        assert_eq!((merged_batches[0].0, merged_batches[0].1.len()), (-1, 12));
+        assert_eq!((merged_batches[1].0, merged_batches[1].1.len()), (3, 6));
+        assert_eq!((merged_batches[2].0, merged_batches[2].1.len()), (BUILTIN_FONT_SLOT, 12));
+
+        // 兼容回退：直接填 rects_2d / texts_2d 而 draw_2d 为空时先矩形后文本
+        let mut legacy = FrameCommands::default();
+        legacy.rects_2d.push(Rect2DCmd {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            color: bg_color,
+            tex: -1,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+        legacy.texts_2d.push(Text2DCmd {
+            x: 0.0,
+            y: 0.0,
+            text: "OK".into(),
+            color: top_color,
+            scale: 1.0,
+        });
+        let legacy_batches = build_2d_batches(&legacy, 800.0, 600.0);
+        assert_eq!(legacy_batches.len(), 2);
+        assert_eq!((legacy_batches[0].0, legacy_batches[0].1.len()), (-1, 6));
+        assert_eq!((legacy_batches[1].0, legacy_batches[1].1.len()), (BUILTIN_FONT_SLOT, 12));
     }
 }

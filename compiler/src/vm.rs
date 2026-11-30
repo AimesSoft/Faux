@@ -855,7 +855,11 @@ impl Machine {
                     let name = self.registries[&registry][index as usize].0.clone();
                     self.set(*dst, Value::Text(name));
                 }
-                Instr::Snapshot(dst) => self.set(*dst, Value::Int(self.state.frame as i128)),
+                Instr::Snapshot(dst) => {
+                    let data = crate::save::capture_snapshot(&self.code, &self.registries, &self.state)
+                        .map_err(Trouble::Internal)?;
+                    self.set(*dst, Value::Snapshot(Box::new(data)));
+                }
                 Instr::Todo => return Err(Trouble::Todo),
             }
         }

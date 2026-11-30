@@ -193,6 +193,8 @@ pub struct Program {
     pub closures: BTreeMap<crate::core::Id, usize>,
     /// 源文件的路径和所属模块，供故障记录用。
     pub files: Vec<(String, String)>,
+    /// 记录、枚举、注册表和资源的模块全限定名（`模块.符号名`），供存档双向稳定映射。
+    pub qualified_names: HashMap<SymId, String>,
     pub records: HashMap<SymId, RecordInfo>,
     /// 枚举的名字和各变体的名字。
     pub enums: HashMap<SymId, (String, Vec<String>)>,
@@ -272,6 +274,8 @@ pub enum Value {
     Set(BTreeSet<Value>),
     Range(i128, i128),
     Function { target: crate::core::Id, types: FunctionTypes, captures: Vec<Value> },
+    /// `world.snapshot()` 在调用时刻捕获的完整世界快照。
+    Snapshot(Box<crate::save::SaveData>),
     // 下面这些只在槽里出现，不是语言里的值。
     Place(Place),
     Iter(Box<Iter>),

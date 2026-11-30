@@ -8,10 +8,12 @@ use crate::code::{Float, Program, Tag, Value};
 use crate::code::Num;
 use crate::number::{fixed, integer, num};
 use crate::resolve::SymId;
+use crate::save::{LoadReport, SaveData};
 use crate::types::Ty;
 use crate::vm::{Fault, Machine, Native, Outcome, Request, State, Task, Trouble, fix_to_f64};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// 模组的代码每帧最多做这么多次调用和循环。
@@ -45,6 +47,7 @@ pub struct Session {
     segment_index: usize,
     machine: Machine,
     status: Status,
+    save_dir: Option<PathBuf>,
     /// 上一个提交的帧里发出的事件。
     pub events: Vec<Value>,
     published: Vec<(usize, Value)>,
@@ -64,8 +67,18 @@ impl Session {
         for (id, _, zero) in &code.resources {
             machine.state.world.resources.insert(*id, zero.clone());
         }
-        let mut session =
-            Session { machine, segment_index: 0, status: Status::Ready, events: vec![], published: vec![], log: vec![], output: vec![], overlay: vec![], view_errors: vec![] };
+        let mut session = Session {
+            machine,
+            segment_index: 0,
+            status: Status::Ready,
+            save_dir: None,
+            events: vec![],
+            published: vec![],
+            log: vec![],
+            output: vec![],
+            overlay: vec![],
+            view_errors: vec![],
+        };
         session.machine.budget = BUDGET_PER_FRAME;
         let load = |session: &mut Session, task: Task, func: usize| -> Result<Value, Box<Record>> {
             match session.machine.run(task) {
@@ -102,6 +115,65 @@ impl Session {
 
     pub fn frame(&self) -> u64 {
         self.machine.state.frame
+    }
+
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.save_dir = dir;
+    }
+
+    pub fn save_dir(&self) -> Option<&Path> {
+        self.save_dir.as_deref()
+    }
+
+    pub fn export_save(&self) -> Result<SaveData, String> {
+        crate::save::capture_snapshot(&self.machine.code, &self.machine.registries, &self.machine.state)
+    }
+
+    /// 原子读档（R-6）：全部解码与校验通过后才替换会话状态并刷新表现层，任何失败都不改变当前会话。
+    pub fn import_save(&mut self, save: &SaveData) -> Result<LoadReport, String> {
+        let (new_state, report) =
+            crate::save::restore_state(&self.machine.code, &self.machine.registries, save)?;
+        self.machine.state = new_state;
+        self.machine.events.clear();
+        self.machine.started.clear();
+        self.machine.requests.clear();
+        self.machine.inputs.clear();
+        self.machine.visible_events.clear();
+        self.status = Status::Ready;
+        self.events.clear();
+        self.published.clear();
+        self.view_errors.clear();
+        self.segment_index = 0;
+        self.view();
+        Ok(report)
+    }
+
+    pub fn save_slot_to_disk(&self, slot: &str) -> Result<PathBuf, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        let save = self.export_save()?;
+        crate::save::write_slot_to_dir(dir, slot, &save)
+    }
+
+    pub fn load_slot_from_disk(&mut self, slot: &str) -> Result<LoadReport, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        if !dir.exists() {
+            // 即使目录不存在，仍校验槽名并返回明确错误。
+            let _ = crate::save::resolve_save_path(dir, slot)?;
+            return Err(format!("存档不存在：{}", dir.display()));
+        }
+        let path = crate::save::resolve_save_path(dir, slot)?;
+        self.load_save_file(&path)
+    }
+
+    pub fn load_save_file(&mut self, path: &Path) -> Result<LoadReport, String> {
+        let save = crate::save::read_save_file(path)?;
+        self.import_save(&save)
     }
 
     fn record(&self, fault: &Fault) -> Record {
@@ -307,10 +379,22 @@ impl Session {
             if let ("std.core.print", [Value::Text(line)]) = (request.name.as_str(), request.args.as_slice()) {
                 self.output.push(line.clone());
             }
-            if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), _]) = (request.name.as_str(), request.args.as_slice()) {
+            if let ("std.shell.write_save", [Value::Tuple(ticket), Value::Text(slot), snapshot]) = (request.name.as_str(), request.args.as_slice()) {
                 let frame = self.machine.state.frame;
                 self.log.push(match ticket.first() {
-                    Some(Value::Text(issued)) if issued == slot => format!("第 {frame} 帧：已存档到「{slot}」"),
+                    Some(Value::Text(issued)) if issued == slot => {
+                        if let Some(dir) = &self.save_dir {
+                            match snapshot {
+                                Value::Snapshot(data) => match crate::save::write_slot_to_dir(dir, slot, data) {
+                                    Ok(_) => format!("第 {frame} 帧：已存档到「{slot}」"),
+                                    Err(err) => format!("第 {frame} 帧：拒绝存档。无法写入「{slot}」：{err}"),
+                                },
+                                _ => format!("第 {frame} 帧：拒绝存档。无法写入「{slot}」：存档载荷不是有效的世界快照"),
+                            }
+                        } else {
+                            format!("第 {frame} 帧：已存档到「{slot}」")
+                        }
+                    }
                     Some(Value::Text(issued)) => format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"),
                     _ => format!("第 {frame} 帧：拒绝存档。没有有效的票"),
                 });
@@ -527,6 +611,10 @@ impl Session {
                 }
                 out.push_str("}}");
             }
+            Value::Snapshot(data) => match serde_json::to_string(data) {
+                Ok(json) => out.push_str(&json),
+                Err(_) => out.push_str("null"),
+            },
         }
     }
 
