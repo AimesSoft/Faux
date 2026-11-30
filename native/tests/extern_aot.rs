@@ -710,3 +710,330 @@ patch lift on wgpu.gfx.draw_box_rotated {
     drop(aot);
     let _ = fs::remove_dir_all(cache_dir);
 }
+
+#[test]
+fn view_domain_pure_fn_enters_shared_hosted_and_matches_all_engines() {
+    let mut base_sources = base_wgpu_sources();
+    base_sources.push(SourceFile {
+        path: "vh/sim.fx".into(),
+        is_mod: false,
+        text: r#"module vh.sim : sim
+phase update
+resource st {
+    tick: i32,
+    yaw: fix,
+    items: [i32],
+}
+system rebuild_visible in update {
+    world.st.tick += 1
+    world.st.yaw += 0.25
+    world.st.items.clear()
+    for i in 0..5 {
+        world.st.items.push(i + world.st.tick)
+    }
+    let popped = world.st.items.pop()
+    if let v = popped {
+        world.st.items.push(v * 2)
+    }
+}
+"#
+        .into(),
+    });
+    base_sources.push(SourceFile {
+        path: "vh/view.fx".into(),
+        is_mod: false,
+        text: r#"module vh.view : view
+use vh.sim.*
+use wgpu.gfx.*
+
+fn calc_height(x: f32, bias: f32) -> f32 {
+    let count = f32(world.st.items.len())
+    let first = f32(world.st.items[0])
+    let yaw = f32(world.st.yaw)
+    let raw = abs(x * 0.5 - bias) + (yaw % 1.5) + first * 0.1 + count * 0.05
+    clamp(raw, 0.25, 10.0)
+}
+
+fn tint() -> Color {
+    Color.rgb(0.25, 0.5, 0.75)
+}
+
+system draw in render {
+    let h = calc_height(f32(world.st.tick), 0.75)
+    draw_box(0.0, h, 0.0, 1.0, h, 1.0, tint())
+}
+"#
+        .into(),
+    });
+    let hosts = base_sources.len();
+
+    let mut modded_sources = base_sources.clone();
+    modded_sources.push(SourceFile {
+        path: "vh/mods/warm.fx".into(),
+        is_mod: true,
+        text: r#"module vh.mod_warm : view
+use wgpu.gfx.*
+use vh.view.tint
+
+patch warm on tint {
+    around() -> Color {
+        Color.mix(next(), Color.rgb(1.0, 0.4, 0.2), ratio: 0.5)
+    }
+}
+"#
+        .into(),
+    });
+
+    let script: Script = serde_json::from_value(json!({"frames": 4})).unwrap();
+    let options = wgpu_load_options();
+    let base_artifacts = faux::emit_artifacts(&base_sources).unwrap();
+    let baseline =
+        load_modules_with_options(base_artifacts, hosts, &script, None, &options).unwrap();
+    let modded_artifacts = faux::emit_artifacts(&modded_sources).unwrap();
+    let mut loaded =
+        load_modules_with_options(modded_artifacts, hosts, &script, None, &options).unwrap();
+    faux_exec::check::check(&loaded.program).unwrap();
+
+    let meter = || FrameMeter {
+        budget: script.budget,
+        fuel: script.fuel,
+    };
+
+    let cache_dir = unique_cache_dir("view-hosted");
+    let all_roots: Vec<String> = loaded
+        .systems()
+        .iter()
+        .chain(loaded.views())
+        .cloned()
+        .collect();
+    let aot_full =
+        AotModule::compile_program(&loaded.program, &all_roots, loaded.views(), &cache_dir)
+            .unwrap();
+    assert!(
+        aot_full.hosted_entries().contains(&"vh.view::calc_height"),
+        "Domain::View 纯函数 calc_height 应进入 hosted_entries，实际为：{:?}",
+        aot_full.hosted_entries()
+    );
+    assert!(
+        aot_full.hosted_entries().contains(&"vh.sim::rebuild_visible"),
+        "含数组 clear/push/pop/len 的模拟系统 rebuild_visible 应进入 hosted_entries，实际为：{:?}",
+        aot_full.hosted_entries()
+    );
+
+    let domains = infer_domains(&loaded);
+    let (aot_mixed, _audit) = AotModule::compile_with_mods(
+        &baseline,
+        &mut loaded,
+        None,
+        &domains,
+        &BTreeMap::new(),
+        &cache_dir,
+    )
+    .unwrap();
+    assert!(
+        aot_mixed.hosted_entries().contains(&"vh.view::calc_height"),
+        "带模组混合会话中未改动的 Domain::View 纯函数 calc_height 也应进入 hosted_entries，实际为：{:?}",
+        aot_mixed.hosted_entries()
+    );
+    assert!(
+        aot_mixed.hosted_entries().contains(&"vh.sim::rebuild_visible"),
+        "带模组混合会话中未改动的模拟系统 rebuild_visible 也应进入 hosted_entries，实际为：{:?}",
+        aot_mixed.hosted_entries()
+    );
+
+    let mut oracle = Oracle::new(&loaded.program).unwrap();
+    register_oracle_wgpu_externs(&mut oracle);
+
+    let vm_code = faux_vm::compile(&loaded.program).unwrap();
+    let mut vm_sim = vm_code.simulation();
+    vm_sim.set_extern_handler(Some(make_rt_color_handler(vm_sim.runtime_ids())));
+
+    let mut aot_session = aot_full.session(None).unwrap();
+    aot_session.set_extern_handler(Some(make_rt_color_handler(aot_session.runtime_ids())));
+
+    let mut mixed_session = aot_mixed.session(None).unwrap();
+    mixed_session.set_extern_handler(Some(make_rt_color_handler(mixed_session.runtime_ids())));
+
+    for frame in 0..4 {
+        let seg = oracle
+            .step(loaded.systems(), vec![], meter())
+            .unwrap()
+            .unwrap();
+        let mut oracle_view = oracle.clone();
+        oracle_view.frame -= 1;
+        for (idx, id) in loaded.views().iter().enumerate() {
+            oracle_view
+                .root(id, seg + idx as u64, true, meter())
+                .unwrap()
+                .unwrap();
+        }
+
+        let vm_seg = vm_sim
+            .step::<true>(loaded.systems(), vec![], meter())
+            .unwrap()
+            .unwrap();
+        assert_eq!(vm_seg, seg);
+        assert!(vm_sim.present::<true>(loaded.views(), vm_seg, meter()).unwrap().is_empty());
+
+        let aot_seg = aot_session
+            .step(loaded.systems(), vec![], meter())
+            .unwrap()
+            .unwrap();
+        assert_eq!(aot_seg, seg);
+        assert!(aot_session.present(loaded.views(), &[], meter).unwrap().is_empty());
+
+        let mixed_seg = mixed_session
+            .step(loaded.systems(), vec![], meter())
+            .unwrap()
+            .unwrap();
+        assert_eq!(mixed_seg, seg);
+        assert!(mixed_session.present(loaded.views(), &[], meter).unwrap().is_empty());
+
+        assert_eq!(aot_session.host_requests.len(), 1);
+        assert_eq!(aot_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 AOT vs VM");
+        assert_eq!(mixed_session.host_requests, vm_sim.host_requests, "第 {frame} 帧 Mixed vs VM");
+        assert_eq!(
+            requests_to_oracle(&aot_session.host_requests, aot_session.runtime_ids()),
+            oracle_view.host_requests,
+            "第 {frame} 帧 AOT vs Oracle"
+        );
+        assert_eq!(aot_session.snapshot().resources, vm_sim.resources());
+        assert_eq!(mixed_session.snapshot().resources, vm_sim.resources());
+    }
+
+    drop(mixed_session);
+    drop(aot_session);
+    drop(aot_mixed);
+    drop(aot_full);
+    let _ = fs::remove_dir_all(cache_dir);
+}
+
+#[test]
+fn voxel_and_mc_render_trees_enter_hosted() {
+    let options = wgpu_load_options();
+    let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
+
+    // 1. examples/voxel (无模组基线)
+    let mut voxel_sources = base_wgpu_sources();
+    voxel_sources.push(SourceFile {
+        path: "examples/voxel/world.fx".into(),
+        text: include_str!("../../shell/wgpu/examples/voxel/world.fx").into(),
+        is_mod: false,
+    });
+    voxel_sources.push(SourceFile {
+        path: "examples/voxel/view.fx".into(),
+        text: include_str!("../../shell/wgpu/examples/voxel/view.fx").into(),
+        is_mod: false,
+    });
+    let voxel_hosts = voxel_sources.len();
+    let voxel_loaded = load_modules_with_options(
+        faux::emit_artifacts(&voxel_sources).unwrap(),
+        voxel_hosts,
+        &script,
+        None,
+        &options,
+    )
+    .unwrap();
+    let mut voxel_roots: Vec<String> = voxel_loaded
+        .systems()
+        .iter()
+        .chain(voxel_loaded.views())
+        .cloned()
+        .collect();
+    voxel_roots.push("voxel.world::setup".into());
+    let voxel_cache = unique_cache_dir("voxel-hosted-check");
+    let voxel_aot = AotModule::compile_program(
+        &voxel_loaded.program,
+        &voxel_roots,
+        voxel_loaded.views(),
+        &voxel_cache,
+    )
+    .unwrap();
+    let voxel_hosted = voxel_aot.hosted_entries();
+    eprintln!("voxel hosted_entries ({}): {:?}", voxel_hosted.len(), voxel_hosted);
+    assert!(
+        voxel_hosted.contains(&"voxel.view::render_world"),
+        "voxel.view::render_world 应进入 hosted，实际：{voxel_hosted:?}"
+    );
+    assert!(
+        voxel_hosted.contains(&"voxel.view::render_hud"),
+        "voxel.view::render_hud 应进入 hosted，实际：{voxel_hosted:?}"
+    );
+    drop(voxel_aot);
+    let _ = fs::remove_dir_all(voxel_cache);
+
+    // 2. /Library/Afolder/学习/faux-mc-native (如路径存在；debug 构建下大文件递归解析需较大栈)
+    let mc_dir = PathBuf::from("/Library/Afolder/学习/faux-mc-native");
+    let mc_world = mc_dir.join("world.fx");
+    let mc_view = mc_dir.join("view.fx");
+    if mc_world.exists() && mc_view.exists() {
+        std::thread::Builder::new()
+            .name("mc-hosted-check".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let options = wgpu_load_options();
+                let script: Script = serde_json::from_value(json!({"frames": 1})).unwrap();
+                let mut mc_sources = base_wgpu_sources();
+                mc_sources.push(SourceFile {
+                    path: "faux-mc-native/world.fx".into(),
+                    text: fs::read_to_string(&mc_world).unwrap(),
+                    is_mod: false,
+                });
+                mc_sources.push(SourceFile {
+                    path: "faux-mc-native/view.fx".into(),
+                    text: fs::read_to_string(&mc_view).unwrap(),
+                    is_mod: false,
+                });
+                let mc_hosts = mc_sources.len();
+                let mc_loaded = load_modules_with_options(
+                    faux::emit_artifacts(&mc_sources).unwrap(),
+                    mc_hosts,
+                    &script,
+                    None,
+                    &options,
+                )
+                .unwrap();
+                let mut mc_roots: Vec<String> = mc_loaded
+                    .systems()
+                    .iter()
+                    .chain(mc_loaded.views())
+                    .cloned()
+                    .collect();
+                if mc_loaded.program.regions.contains_key("mc.world::setup") {
+                    mc_roots.push("mc.world::setup".into());
+                }
+                let selection = faux_native::program::select_hosted(&mc_loaded.program, &mc_roots);
+                eprintln!("mc select_hosted legacy ({}):", selection.legacy.len());
+                for (name, reason) in &selection.legacy {
+                    eprintln!("  LEGACY {name}: {reason}");
+                }
+                let mc_cache = unique_cache_dir("mc-hosted-check");
+                let mc_aot = AotModule::compile_program(
+                    &mc_loaded.program,
+                    &mc_roots,
+                    mc_loaded.views(),
+                    &mc_cache,
+                )
+                .unwrap();
+                let mc_hosted = mc_aot.hosted_entries();
+                eprintln!("mc hosted_entries ({}): {:?}", mc_hosted.len(), mc_hosted);
+                assert!(
+                    mc_hosted.contains(&"mc.world::rebuild_visible"),
+                    "mc.world::rebuild_visible 应进入 hosted"
+                );
+                assert!(
+                    mc_hosted.contains(&"mc.view::render_world"),
+                    "mc.view::render_world 应进入 hosted"
+                );
+                assert!(
+                    mc_hosted.contains(&"mc.view::render_hud"),
+                    "mc.view::render_hud 应进入 hosted"
+                );
+                drop(mc_aot);
+                let _ = fs::remove_dir_all(mc_cache);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

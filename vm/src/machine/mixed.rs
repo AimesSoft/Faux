@@ -246,6 +246,33 @@ impl MixedEntities<'_> {
     }
 }
 
+/// 同步区域内可用的宿主回调与副作用入口；只借用外部处理器与副作用列表，与世界和账本互不重叠。
+pub struct MixedRegionHost<'a> {
+    extern_handler: Option<&'a ExternHandler>,
+    effects: &'a mut Vec<Effect>,
+}
+
+impl MixedRegionHost<'_> {
+    pub fn call_extern(
+        &self,
+        name: &str,
+        args: &[faux_runtime::Value],
+    ) -> Option<Result<faux_runtime::Value, String>> {
+        self.extern_handler
+            .as_ref()
+            .and_then(|handler| handler(name, args))
+    }
+
+    pub fn effect(&mut self, effect: MixedEffect) {
+        self.effects.push(match effect {
+            MixedEffect::Print(text) => Effect::Print(text),
+            MixedEffect::Save(issued, slot) => Effect::Save(issued, slot),
+            MixedEffect::Overlay(value) => Effect::Overlay(value),
+            MixedEffect::HostRequest(request) => Effect::HostRequest(request),
+        });
+    }
+}
+
 /// 只借用当前帧的世界和账本；返回、故障和挂起由 VM 外层统一处理。
 pub struct MixedNativeContext<'frame, 'code> {
     pub(super) driver: &'frame mut Driver<'code>,
@@ -340,6 +367,26 @@ impl MixedNativeContext<'_, '_> {
         let (fast, directory) = driver.world.split_native();
         let mut entities = MixedEntities { directory, cfg: &driver.code.cfg };
         run(fast, &mut entities, &mut driver.budget, &mut driver.fuel)
+    }
+    /// 与 `with_native_region` 相同，同时借出外部调用处理器与副作用列表，供原生区域直接分派 `ExternCall`。
+    pub fn with_native_region_extern<T>(
+        &mut self,
+        run: impl FnOnce(
+            &mut faux_runtime::Fast,
+            &mut MixedEntities<'_>,
+            &mut MixedRegionHost<'_>,
+            &mut u64,
+            &mut u64,
+        ) -> T,
+    ) -> T {
+        let driver = &mut *self.driver;
+        let (fast, directory) = driver.world.split_native();
+        let mut entities = MixedEntities { directory, cfg: &driver.code.cfg };
+        let mut host = MixedRegionHost {
+            extern_handler: driver.extern_handler.as_ref(),
+            effects: &mut driver.effects,
+        };
+        run(fast, &mut entities, &mut host, &mut driver.budget, &mut driver.fuel)
     }
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }

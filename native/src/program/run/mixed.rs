@@ -1013,10 +1013,10 @@ impl SharedHosted {
         if !context.direct_entities() {
             return linked.invoke(context, Window::Fresh(args), dispatch);
         }
-        let value = self.run(context, |codec, params| {
+        let value = self.run(context, |codec, params, texts| {
             for (layout, arg) in self.lowering.params.iter().zip(args) {
                 let MixedArgument::Value(value) = arg else { unreachable!("区域调用入口的实参须为值") };
-                codec.flatten(layout, &codec.to_value(layout, &value), params);
+                codec.flatten(layout, &codec.to_value(layout, &value), params, texts);
             }
         })?;
         let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
@@ -1025,30 +1025,40 @@ impl SharedHosted {
 
     /// 在共享世界上跑一次区域入口；`params` 按会话布局填实参字。
     fn run(&self, context: &mut MixedNativeContext<'_, '_>,
-        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &mut Vec<u64>)) -> Result<rt::Value, Failure>
+        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &mut Vec<u64>, &mut TextPool<'_>)) -> Result<rt::Value, Failure>
     {
         let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
         let mut entry = self.entry.get().unwrap().borrow_mut();
         let entry = &mut *entry;
+        entry.dynamic_texts.clear();
         entry.params.clear();
-        params(&codec, &mut entry.params);
+        {
+            let mut texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
+            params(&codec, &mut entry.params, &mut texts);
+        }
         let metered = context.metered();
-        let outcome = context.with_native_region(|world, entities, budget, fuel| {
+        let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
             let mut meter = [*budget, *fuel];
-            let outcome = entry.invoke(world, &mut SharedStructure { entities, codec: &codec }, &mut meter, metered);
+            let outcome = entry.invoke(world, &mut SharedStructure { entities, host, codec: &codec }, &mut meter, metered);
             [*budget, *fuel] = meter;
             outcome
         });
-        match outcome {
-            Ok(()) => Ok(codec.unflatten(&self.lowering.result, &mut entry.result.iter().copied())),
+        let result = match outcome {
+            Ok(()) => {
+                let texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
+                Ok(codec.unflatten(&self.lowering.result, &mut entry.result.iter().copied(), &texts))
+            }
             Err((kind, site)) => Err(context.failure(kind, site)),
-        }
+        };
+        entry.dynamic_texts.clear();
+        result
     }
 }
 
-/// 共享世界里区域回调的结构修改，交给 VM 的实体目录；实体号与世界出生号一致。
-struct SharedStructure<'a, 'b, 'c> {
+/// 共享世界里区域回调的结构修改与外部调用，交给 VM 的实体目录和宿主通道；实体号与世界出生号一致。
+struct SharedStructure<'a, 'b, 'c, 'd> {
     entities: &'a mut faux_vm::MixedEntities<'b>,
+    host: &'a mut faux_vm::MixedRegionHost<'d>,
     codec: &'a Codec<'c, &'c rt::RuntimeIds>,
 }
 
@@ -1061,8 +1071,34 @@ fn exec_status(fault: Fault) -> u32 {
     }
 }
 
-impl Structure for SharedStructure<'_, '_, '_> {
+impl Structure for SharedStructure<'_, '_, '_, '_> {
     fn births(&self) -> &[u64] { &[] }
+    fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
+    fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {
+        let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
+        self.codec.unflatten(layout, &mut words.iter().copied(), texts)
+    }
+    fn flatten(&self, layout: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>) {
+        self.codec.flatten_into(layout, value, out, texts);
+    }
+    fn format_word(&self, layout: &str, word: u64, digits: u64, budget: u64) -> Result<String, u32> {
+        self.codec.format_word(layout, word, digits, budget)
+    }
+    fn normalize_extern(&self, layout: &str, value: rt::Value) -> rt::Value {
+        self.codec.normalize_extern_value(layout, value)
+    }
+    fn rt_value_fits(&self, layout: &str, value: &rt::Value) -> bool {
+        self.codec.rt_value_fits(layout, value)
+    }
+    fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
+        self.codec.denormalize_for_native(layout, value)
+    }
+    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.host.call_extern(name, args)
+    }
+    fn push_host_request(&mut self, request: faux_vm::HostRequest) {
+        self.host.effect(MixedEffect::HostRequest(request));
+    }
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
         let entity = self.entities.spawn(world).map_err(exec_status)?;
         assert!(self.entities.direct(), "区域内出生的实体号与世界出生号失去对应");
@@ -1072,11 +1108,11 @@ impl Structure for SharedStructure<'_, '_, '_> {
         self.entities.destroy(world, entity);
         Ok(())
     }
-    fn attach(&mut self, world: &mut rt::Fast, entity: u64, _: u32, name: &str, layout: &str, words: *const u64)
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, _: u32, name: &str, layout: &str, words: *const u64, texts: &TextPool<'_>)
         -> Result<(), u32>
     {
         let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
-        let value = self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied()));
+        let value = self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
         self.entities.attach(world, entity, name, &value).map_err(exec_status)
     }
 }
@@ -1185,11 +1221,11 @@ unsafe extern "C" fn bridge(
             let outcome = match linked.hosted.get().unwrap() {
                 Some(hosted) if call.context.direct_entities() => {
                     let values = &call.values;
-                    let outcome = hosted.run(call.context, |codec, params| {
+                    let outcome = hosted.run(call.context, |codec, params, texts| {
                         for ((ty, word), layout) in linked.params.iter().zip(window).zip(&hosted.lowering.params) {
                             match ty {
                                 Operand::Word(_) => params.push(*word),
-                                Operand::Composite(_) => codec.flatten(layout, &values[*word as usize], params),
+                                Operand::Composite(_) => codec.flatten(layout, &values[*word as usize], params, texts),
                                 Operand::Place => unreachable!("区域调用入口的实参须为值"),
                             }
                         }

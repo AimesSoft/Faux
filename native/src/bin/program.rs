@@ -741,10 +741,11 @@ fn run() -> Result<(), String> {
     } else {
         clang.arg("-fPIC");
     }
+    clang.arg(ll).arg("-o").arg(&dylib);
+    if cfg!(target_os = "linux") && image.hosted_source().is_some() {
+        clang.arg("-lm");
+    }
     if !clang
-        .arg(ll)
-        .arg("-o")
-        .arg(&dylib)
         .status()
         .map_err(|error| format!("无法启动 clang：{error}"))?
         .success()

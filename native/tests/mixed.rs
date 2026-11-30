@@ -33,11 +33,48 @@ fn native_child_interpreted_parent_rollback() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let output = root.join("generated/program/mixed");
     fs::create_dir_all(&output).unwrap();
-    let image = output.join("probe.dylib");
+    let image = output.join(format!("probe.{}", std::env::consts::DLL_EXTENSION));
+    let clang_bin = faux_native::aot::find_clang().unwrap();
+    let version_out = Command::new(&clang_bin)
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let coro_end_void = version_out
+        .split_whitespace()
+        .skip_while(|t| *t != "version")
+        .nth(1)
+        .and_then(|v| v.split('.').next())
+        .and_then(|m| m.parse::<u32>().ok())
+        .is_some_and(|major| !version_out.contains("Apple clang") && major >= 21);
+    let mut probe_ll = fs::read_to_string(root.join("probe/mixed.ll")).unwrap();
+    if coro_end_void {
+        probe_ll = probe_ll
+            .replace(
+                "declare i1 @llvm.coro.end(ptr, i1, token)",
+                "declare void @llvm.coro.end(ptr, i1, token)",
+            )
+            .replace(
+                "%end = call i1 @llvm.coro.end(ptr null, i1 false, token none)",
+                "call void @llvm.coro.end(ptr null, i1 false, token none)",
+            );
+    }
+    let ll_path = output.join("mixed.ll");
+    fs::write(&ll_path, probe_ll).unwrap();
+    let mut clang = Command::new(&clang_bin);
+    clang.args([
+        "-O2",
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        clang.args(["-Xlinker", "/EXPORT:mixed_park", "-Xlinker", "/EXPORT:mixed_resume"]);
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "clang" })
-            .args(["-O2", "-dynamiclib", "-Wno-override-module"])
-            .arg(root.join("probe/mixed.ll"))
+        clang
+            .arg(&ll_path)
             .arg("-o")
             .arg(&image)
             .status()

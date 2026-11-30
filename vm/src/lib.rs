@@ -8,7 +8,8 @@ pub use machine::{
     BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,
     MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedOutcome,
-    MixedQuery, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome, MixedWorld, Run,
+    MixedQuery, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,
+    MixedWorld, Run,
     Session, Simulation,
 };
 pub use runtime::World;

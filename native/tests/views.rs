@@ -29,11 +29,26 @@ screen:3 - Return "one"
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("generated/test-views");
     fs::create_dir_all(&path).unwrap();
     let source = path.join("view.ll");
-    let library = path.join("view.dylib");
+    let library = path.join(format!("view.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        "-O3",
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args(["-O3", "-dynamiclib", "-Wno-override-module"])
+        clang
             .arg(source)
             .arg("-o")
             .arg(&library)

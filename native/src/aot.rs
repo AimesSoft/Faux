@@ -180,10 +180,11 @@ pub fn compile_image(
         } else {
             clang.arg("-fPIC");
         }
+        clang.arg(&ll).arg("-o").arg(&tmp_dylib);
+        if cfg!(target_os = "linux") && hosted.is_some() {
+            clang.arg("-lm");
+        }
         let output = clang
-            .arg(&ll)
-            .arg("-o")
-            .arg(&tmp_dylib)
             .output()
             .map_err(|err| format!("无法启动 clang ({}): {err}", clang_bin.display()))?;
         if !output.status.success() {

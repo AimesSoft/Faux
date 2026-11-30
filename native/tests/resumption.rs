@@ -14,11 +14,26 @@ fn compile(image: &faux_native::program::Image, name: &str) -> Library {
         .join(name);
     fs::create_dir_all(&directory).unwrap();
     let ir = directory.join("program.ll");
-    let object = directory.join("program.dylib");
+    let object = directory.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&ir, &image.ll).unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        "-O3",
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args(["-O3", "-dynamiclib", "-Wno-override-module"])
+        clang
             .arg(ir)
             .arg("-o")
             .arg(&object)

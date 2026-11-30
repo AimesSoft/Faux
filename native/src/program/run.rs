@@ -449,6 +449,32 @@ impl Entries for LinkedEntries {
     }
 }
 
+/// 区域执行期间的 1 字宽文本句柄池：静态字面量表（0 号固定为 `""`）+ 本次调用动态分配区。
+struct TextPool<'a> {
+    statics: &'a [String],
+    dynamic: &'a mut Vec<String>,
+}
+
+impl TextPool<'_> {
+    fn get(&self, handle: u64) -> &str {
+        let index = handle as usize;
+        if index < self.statics.len() {
+            &self.statics[index]
+        } else {
+            &self.dynamic[index - self.statics.len()]
+        }
+    }
+
+    fn intern(&mut self, text: String) -> u64 {
+        if text.is_empty() && self.statics.first().is_some_and(|s| s.is_empty()) {
+            return 0;
+        }
+        let handle = (self.statics.len() + self.dynamic.len()) as u64;
+        self.dynamic.push(text);
+        handle
+    }
+}
+
 struct Codec<'a, I = rt::RuntimeIds> {
     layouts: &'a Names<Layout>,
     ids: I,
@@ -564,38 +590,93 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             _ => 1,
         }
     }
-    fn flatten(&self, id: &str, value: &rt::Value, out: &mut Vec<u64>) {
+    fn flatten(&self, id: &str, value: &rt::Value, out: &mut Vec<u64>, texts: &mut TextPool<'_>) {
         match (&self.layouts[id], value) {
             (Layout::Record(fields), rt::Value::Record(items)) => {
                 for (key, ty) in fields {
-                    self.flatten(ty, &items[&self.field(key)], out);
+                    self.flatten(ty, &items[&self.field(key)], out, texts);
                 }
             }
             (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
                 let end = out.len() + self.words(id);
                 out.push((*tag).into());
-                self.flatten(&cases[self.ids.borrow().variants.identity(*tag).unwrap()], item, out);
+                self.flatten(&cases[self.ids.borrow().variants.identity(*tag).unwrap()], item, out, texts);
                 out.resize(end, 0);
             }
+            (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {}
+            (Layout::Text, rt::Value::Text(text)) => out.push(texts.intern(text.clone())),
             (_, rt::Value::Word(word)) => out.push(*word),
             _ => unreachable!("区域入口值与布局不符"),
         }
     }
-    fn unflatten(&self, id: &str, words: &mut impl Iterator<Item = u64>) -> rt::Value {
+    fn flatten_into(&self, id: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>) {
+        match (&self.layouts[id], value) {
+            (Layout::Record(fields), rt::Value::Record(items)) => {
+                let mut offset = 0;
+                for (key, ty) in fields {
+                    let width = self.words(ty);
+                    self.flatten_into(ty, &items[&self.field(key)], &mut out[offset..offset + width], texts);
+                    offset += width;
+                }
+            }
+            (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {}
+            (Layout::Sum(cases), rt::Value::Case(tag, item)) => {
+                let arm = &cases[self.ids.borrow().variants.identity(*tag).unwrap()];
+                let payload = self.words(arm);
+                out[0] = (*tag).into();
+                self.flatten_into(arm, item, &mut out[1..1 + payload], texts);
+                out[1 + payload..].fill(0);
+            }
+            (Layout::Text, rt::Value::Text(text)) => out[0] = texts.intern(text.clone()),
+            (_, rt::Value::Word(word)) => out[0] = *word,
+            _ => unreachable!("区域入口值与布局不符"),
+        }
+    }
+    fn unflatten(&self, id: &str, words: &mut impl Iterator<Item = u64>, texts: &TextPool<'_>) -> rt::Value {
         match &self.layouts[id] {
             Layout::Record(fields) => rt::Value::Record(
-                fields.iter().map(|(key, ty)| (self.field(key), self.unflatten(ty, words))).collect(),
+                fields.iter().map(|(key, ty)| (self.field(key), self.unflatten(ty, words, texts))).collect(),
             ),
             Layout::Sum(cases) => {
                 let tag = words.next().unwrap() as u32;
                 let arm = &cases[self.ids.borrow().variants.identity(tag).unwrap()];
-                let item = self.unflatten(arm, words);
+                let item = self.unflatten(arm, words, texts);
                 for _ in 1 + self.words(arm)..self.words(id) {
                     words.next();
                 }
                 rt::Value::Case(tag, Box::new(item))
             }
+            Layout::Text => rt::Value::Text(texts.get(words.next().unwrap()).to_owned()),
             _ => rt::Value::Word(words.next().unwrap()),
+        }
+    }
+    fn format_word(&self, id: &str, word: u64, digits: u64, budget: u64) -> Result<String, u32> {
+        let layout = &self.layouts[id];
+        match Number::of(layout) {
+            Some(Number::Integer { bits, signed, .. }) => {
+                if signed {
+                    let shift = 64 - bits;
+                    Ok((((word << shift) as i64) >> shift).to_string())
+                } else {
+                    let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                    Ok((word & mask).to_string())
+                }
+            }
+            Some(number) => {
+                let digits = usize::try_from(digits as i32).map_err(|_| 16u32)?;
+                if digits as u64 > budget {
+                    return Err(18u32);
+                }
+                let raw = match number {
+                    Number::Fix => (word as i64) as f64 / (1u64 << 32) as f64,
+                    Number::F32 => f32::from_bits(word as u32) as f64,
+                    Number::F64 => f64::from_bits(word),
+                    Number::Integer { .. } => unreachable!(),
+                };
+                Ok(format!("{raw:.digits$}"))
+            }
+            None if *layout == Layout::Bool => Ok((word != 0).to_string()),
+            _ => unreachable!("格式化值布局不符：{id}"),
         }
     }
     fn decode(&self, id: &str, value: &rt::Value) -> Value {
@@ -1029,10 +1110,19 @@ struct Births(Vec<u64>);
 trait Structure {
     /// 区域内逻辑号与物理行的对照表（见 `n6_row`）；空表表示两者相同。
     fn births(&self) -> &[u64];
+    fn words(&self, layout: &str) -> usize;
+    fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value;
+    fn flatten(&self, layout: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>);
+    fn format_word(&self, layout: &str, word: u64, digits: u64, budget: u64) -> Result<String, u32>;
+    fn normalize_extern(&self, layout: &str, value: rt::Value) -> rt::Value;
+    fn rt_value_fits(&self, layout: &str, value: &rt::Value) -> bool;
+    fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value;
+    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
+    fn push_host_request(&mut self, request: faux_vm::HostRequest);
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32>;
     fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32>;
     /// `words` 是会话布局 `layout` 的字槽；已装同种组件时按 exec 语义整体替换。
-    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64)
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64, texts: &TextPool<'_>)
         -> Result<(), u32>;
 }
 
@@ -1044,15 +1134,43 @@ fn region_status(fault: rt::Fault) -> u32 {
     }
 }
 
-/// 封闭会话的结构修改，与旧路径的 Spawn/Destroy/Attach 同语义。
+/// 封闭会话的结构修改，与旧路径的 Spawn/Destroy/Attach/ExternCall 同语义。
 struct SealedStructure<'a, 'b> {
     births: &'a Births,
     entities: &'a mut BTreeMap<u64, BTreeSet<String>>,
     codec: &'a Codec<'b>,
+    extern_handler: Option<&'a faux_vm::ExternHandler>,
+    host_requests: &'a mut Vec<faux_vm::HostRequest>,
 }
 
 impl Structure for SealedStructure<'_, '_> {
     fn births(&self) -> &[u64] { &self.births.0 }
+    fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
+    fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {
+        let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
+        self.codec.unflatten(layout, &mut words.iter().copied(), texts)
+    }
+    fn flatten(&self, layout: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>) {
+        self.codec.flatten_into(layout, value, out, texts);
+    }
+    fn format_word(&self, layout: &str, word: u64, digits: u64, budget: u64) -> Result<String, u32> {
+        self.codec.format_word(layout, word, digits, budget)
+    }
+    fn normalize_extern(&self, layout: &str, value: rt::Value) -> rt::Value {
+        self.codec.normalize_extern_value(layout, value)
+    }
+    fn rt_value_fits(&self, layout: &str, value: &rt::Value) -> bool {
+        self.codec.rt_value_fits(layout, value)
+    }
+    fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value {
+        self.codec.denormalize_for_native(layout, value)
+    }
+    fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>> {
+        self.extern_handler.as_ref().and_then(|handler| handler(name, args))
+    }
+    fn push_host_request(&mut self, request: faux_vm::HostRequest) {
+        self.host_requests.push(request);
+    }
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
         let born = self.births.logical(world.spawn()).map_err(|_| 16u32)?;
         self.entities.insert(born, BTreeSet::new());
@@ -1064,11 +1182,11 @@ impl Structure for SealedStructure<'_, '_> {
         }
         Ok(())
     }
-    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64)
+    fn attach(&mut self, world: &mut rt::Fast, entity: u64, component: u32, name: &str, layout: &str, words: *const u64, texts: &TextPool<'_>)
         -> Result<(), u32>
     {
         let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
-        let value = self.codec.unflatten(layout, &mut words.iter().copied());
+        let value = self.codec.unflatten(layout, &mut words.iter().copied(), texts);
         let row = self.births.row(entity).map_err(|_| 1u32)?;
         if world.component(row, component).is_ok() {
             world.detach(row, component).map_err(region_status)?;
@@ -1089,6 +1207,9 @@ struct HostedEntry {
     entry: rt::RegionEntryV2,
     params: Vec<u64>,
     result: Vec<u64>,
+    /// 静态文本常量表（装载时填好，0 号为空串 `""`）与本次调用动态文本池（每次调用后清空）。
+    strings: Vec<String>,
+    dynamic_texts: Vec<String>,
     /// 帧内动态数组的字存储与交给生成代码的描述符；跨入口复用容量。
     storage: Vec<Vec<u64>>,
     buffers: Vec<super::hosted::Buffer>,
@@ -1103,7 +1224,7 @@ impl HostedEntry {
         program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
     {
         let target = lowering.target.clone();
-        let tables = lowering.fill(program, ids).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
+        let (tables, strings) = lowering.fill(program, ids).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
         let table_words = tables.iter().map(|table| table.as_ptr()).collect();
         let mut plan = world.region_plan_v2();
         let mut fields = Vec::new();
@@ -1128,7 +1249,10 @@ impl HostedEntry {
         let mut storage = vec![Vec::new(); lowering.buffers.len()];
         let buffers = storage.iter_mut().map(|words: &mut Vec<u64>| super::hosted::Buffer { words: words.as_mut_ptr(), len: 0, cap: 0 }).collect();
         let (params, result) = (Vec::with_capacity(lowering.param_words), vec![0; lowering.result_words]);
-        Ok(Self { lowering, plan, fields, sums, arrays, components, entry, params, result, storage, buffers, _tables: tables, table_words })
+        Ok(Self {
+            lowering, plan, fields, sums, arrays, components, entry, params, result,
+            strings, dynamic_texts: Vec::new(), storage, buffers, _tables: tables, table_words,
+        })
     }
 
     /// 参数取自 `self.params`，返回值写入 `self.result`。`world` 是本次借给区域的世界，
@@ -1139,6 +1263,8 @@ impl HostedEntry {
         // 生成代码与扩容回调都只经这一个裸指针访问描述符。
         let buffers = self.buffers.as_mut_ptr();
         let storage = &mut self.storage;
+        let static_strings = &self.strings;
+        let dynamic_texts = &mut self.dynamic_texts;
         let births = structure.births();
         let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
             arrays: self.arrays.as_ptr(), births: births.as_ptr(), births_len: births.len(),
@@ -1150,10 +1276,11 @@ impl HostedEntry {
         let mut active = None::<usize>;
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
-        let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, _: &mut u64, _: &mut u64,
+        let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _: &mut u64,
             _: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let args = unsafe { &mut *data.cast::<Operands>() };
-            // 返回区域故障码：1 位置失效、2 重复安装、16 溢出。
+            let mut texts = TextPool { statics: static_strings, dynamic: dynamic_texts };
+            // 返回区域故障码：1 位置失效、2 重复安装、16 溢出、18 预算耗尽、22 宿主错误。
             let mut execute = || -> Result<(), u32> {
                 match operation {
                     1 | 2 => {
@@ -1168,7 +1295,7 @@ impl HostedEntry {
                     }
                     9 => {
                         let (id, name, layout) = &self.lowering.installs[args.index];
-                        structure.attach(world, args.born, *id, name, layout, args.output)?;
+                        structure.attach(world, args.born, *id, name, layout, args.output, &texts)?;
                     }
                     10 => {
                         // 扩容帧内数组：至少翻倍，换掉描述符里的字地址；生成代码回调后重取。
@@ -1227,6 +1354,134 @@ impl HostedEntry {
                             }
                         }
                     }
+                    11..=16 => {
+                        let resolve_place = |world: &rt::Fast, kind: rt::Kind, path: &[u32]| -> Result<rt::Place, u32> {
+                            let root = match kind {
+                                rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
+                                rt::Kind::Resource(id) => rt::Root::Resource(id),
+                                rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
+                            };
+                            path.iter()
+                                .try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
+                                .map_err(region_status)
+                        };
+                        match operation {
+                            11 => {
+                                let (kind, path) = &self.lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let len = world.collection_len(&place).map_err(region_status)?;
+                                unsafe { args.output.write(u64::from(len as u32)) };
+                            }
+                            12 => {
+                                let (kind, path) = &self.lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                world.edit(&place, &rt::Edit::Clear).map_err(region_status)?;
+                            }
+                            13 => {
+                                let (kind, path, elem_layout) = &self.lowering.array_ops[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let item = structure.unflatten(elem_layout, args.input, &texts);
+                                world.array_push(&place, item).map_err(region_status)?;
+                            }
+                            14 => {
+                                let (kind, path, elem_layout) = &self.lowering.array_ops[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let [some, none] = self.lowering.optional_tags.expect("区域可选字槽缺分支编号");
+                                let width = structure.words(elem_layout);
+                                let output = unsafe { std::slice::from_raw_parts_mut(args.output, 1 + width) };
+                                match world.array_pop(&place).map_err(region_status)? {
+                                    Some(item) => {
+                                        output[0] = some.into();
+                                        structure.flatten(elem_layout, &item, &mut output[1..], &mut texts);
+                                    }
+                                    None => {
+                                        output.fill(0);
+                                        output[0] = none.into();
+                                    }
+                                }
+                            }
+                            15 => {
+                                let (kind, path) = &self.lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let rt::Value::Text(text) = world.read(&place).map_err(region_status)? else {
+                                    unreachable!("区域文本字段不是文本")
+                                };
+                                let handle = texts.intern(text);
+                                unsafe { args.output.write(handle) };
+                            }
+                            16 => {
+                                let (kind, path) = &self.lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let text = texts.get(args.value).to_owned();
+                                world.edit(&place, &rt::Edit::Write(rt::Value::Text(text))).map_err(region_status)?;
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    17 => {
+                        let eq = u64::from(texts.get(args.key) == texts.get(args.value));
+                        unsafe { args.output.write(eq) };
+                    }
+                    18 => {
+                        let left = texts.get(args.key);
+                        let right = texts.get(args.value);
+                        let handle = if left.is_empty() {
+                            args.value
+                        } else if right.is_empty() {
+                            args.key
+                        } else {
+                            let mut combined = String::with_capacity(left.len() + right.len());
+                            combined.push_str(left);
+                            combined.push_str(right);
+                            texts.intern(combined)
+                        };
+                        unsafe { args.output.write(handle) };
+                    }
+                    19 => {
+                        let layout = &self.lowering.formats[args.index];
+                        let formatted = structure.format_word(layout, args.key, args.value, *live_budget)?;
+                        let handle = texts.intern(formatted);
+                        unsafe { args.output.write(handle) };
+                    }
+                    20 => {
+                        let plan = &self.lowering.externs[args.index];
+                        let total_words = args.key as usize;
+                        let input = if total_words == 0 {
+                            &[][..]
+                        } else {
+                            unsafe { std::slice::from_raw_parts(args.input, total_words) }
+                        };
+                        let mut arg_values = Vec::with_capacity(plan.arg_layouts.len());
+                        let mut offset = 0usize;
+                        for (arg_layout, arg_width) in &plan.arg_layouts {
+                            let raw = structure.unflatten(arg_layout, input[offset..offset + *arg_width].as_ptr(), &texts);
+                            arg_values.push(structure.normalize_extern(arg_layout, raw));
+                            offset += *arg_width;
+                        }
+                        match structure.call_extern(&plan.name, &arg_values) {
+                            Some(Ok(val)) => {
+                                if !structure.rt_value_fits(&plan.ret_layout, &val) {
+                                    return Err(22);
+                                }
+                                let native_val = structure.denormalize_for_native(&plan.ret_layout, val);
+                                if plan.ret_width > 0 {
+                                    let out = unsafe { std::slice::from_raw_parts_mut(args.output, plan.ret_width) };
+                                    structure.flatten(&plan.ret_layout, &native_val, out, &mut texts);
+                                }
+                            }
+                            Some(Err(_)) => return Err(22),
+                            None => {
+                                if plan.is_unit {
+                                    structure.push_host_request(faux_vm::HostRequest {
+                                        call: plan.name.clone(),
+                                        args: arg_values,
+                                    });
+                                } else {
+                                    return Err(22);
+                                }
+                            }
+                        }
+                    }
                     _ => unreachable!("未知区域宿主操作"),
                 }
                 Ok(())
@@ -1236,6 +1491,7 @@ impl HostedEntry {
         let status = unsafe { world.with_region_v2_host(&mut self.plan, &mut cursor, budget, fuel, &mut fault,
             self.entry, ptr::from_mut(&mut args).cast(), callback) }.expect("托管区域计划不属于当前世界");
         if status == 0 { return Ok(()); }
+        self.dynamic_texts.clear();
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         let kind = match fault.kind {
             1 => Fault::InvalidLocation,
@@ -1246,6 +1502,7 @@ impl HostedEntry {
             19 => Fault::FuelExhausted,
             20 => Fault::OutOfBounds,
             21 => Fault::OverlappingInout,
+            22 => Fault::HostError,
             _ => unreachable!("未知托管区域故障种类"),
         };
         let site = self.lowering.sites[fault.site as usize].clone();
@@ -1282,21 +1539,36 @@ impl Context<'_> {
     /// 旧路径调用者经桩进入区域调用入口：参数按会话布局平铺成字槽，返回值按布局装回旧表示。
     /// 调用费已由调用者扣过；故障经 `table_fault` 原样交给外壳。
     fn hosted_call(&mut self, index: usize, metered: bool, meter: &mut [u64; 2], window: *const u64, out: *mut u64) -> u32 {
-        let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, .. } = self;
+        let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, extern_handler, host_requests, .. } = self;
         let entry = &mut hosted[index];
         let lowering = entry.lowering.clone();
+        entry.dynamic_texts.clear();
         entry.params.clear();
-        for (offset, layout) in lowering.params.iter().enumerate() {
-            let word = unsafe { *window.add(offset) };
-            if scalar(&codec.layouts[layout]) {
-                entry.params.push(word);
-            } else {
-                codec.flatten(layout, &values[word as usize], &mut entry.params);
+        {
+            let mut texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
+            for (offset, layout) in lowering.params.iter().enumerate() {
+                let word = unsafe { *window.add(offset) };
+                if scalar(&codec.layouts[layout]) {
+                    entry.params.push(word);
+                } else {
+                    codec.flatten(layout, &values[word as usize], &mut entry.params, &mut texts);
+                }
             }
         }
-        match entry.invoke(world.fast_mut(), &mut SealedStructure { births, entities, codec }, meter, metered) {
+        let mut structure = SealedStructure {
+            births,
+            entities,
+            codec,
+            extern_handler: extern_handler.as_ref(),
+            host_requests,
+        };
+        let status = match entry.invoke(world.fast_mut(), &mut structure, meter, metered) {
             Ok(()) => {
-                let word = match codec.unflatten(&lowering.result, &mut entry.result.iter().copied()) {
+                let value = {
+                    let texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
+                    codec.unflatten(&lowering.result, &mut entry.result.iter().copied(), &texts)
+                };
+                let word = match value {
                     rt::Value::Word(word) => word,
                     value => {
                         values.push(value);
@@ -1310,7 +1582,9 @@ impl Context<'_> {
                 *table_fault = Some(ExecutionFault { kind, frame: *frame, segment: *segment, site });
                 11
             }
-        }
+        };
+        entry.dynamic_texts.clear();
+        status
     }
     fn capture_interpreted(
         &mut self,
@@ -2887,9 +3161,18 @@ impl<'a, E: Entries> Session<'a, E> {
         self.context.segment = segment;
         if let Some(hosted) = self.context.hosted.iter_mut().find(|entry| entry.lowering.root && entry.lowering.target == launch.target) {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
-            let mut structure = SealedStructure { births: &self.context.births, entities: &mut self.context.entities, codec: &self.context.codec };
-            return hosted.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
+            hosted.dynamic_texts.clear();
+            let mut structure = SealedStructure {
+                births: &self.context.births,
+                entities: &mut self.context.entities,
+                codec: &self.context.codec,
+                extern_handler: self.context.extern_handler.as_ref(),
+                host_requests: &mut self.context.host_requests,
+            };
+            let result = hosted.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
                 .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site });
+            hosted.dynamic_texts.clear();
+            return result;
         }
         let mut parents = std::mem::take(&mut launch.parents);
         loop {

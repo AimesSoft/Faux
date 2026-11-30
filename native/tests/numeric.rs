@@ -121,6 +121,7 @@ fn compare_vm() {
     }
     let mut module = Module::default();
     let mut cases = vec![];
+    let mut func_to = std::collections::HashMap::<String, Num>::new();
     let mut serial = 0;
     for &from in &types {
         let mut operations = vec![
@@ -140,6 +141,7 @@ fn compare_vm() {
         work.extend(types.iter().map(|&to| ("convert", None, to)));
         for (op, vm_op, to) in work {
             let name = format!("numeric{serial}");
+            func_to.insert(name.clone(), to);
             serial += 1;
             let word = Ty::I(64);
             let ptr = Ty::Ptr;
@@ -240,30 +242,111 @@ fn compare_vm() {
     }
     let dir = std::path::Path::new("generated/numeric");
     fs::create_dir_all(dir).unwrap();
-    fs::write(dir.join("numeric.ll"), module.finish()).unwrap();
+    let ll_path = dir.join("numeric.ll");
+    let lib_path = dir.join(format!("numeric.{}", std::env::consts::DLL_EXTENSION));
+    fs::write(&ll_path, module.finish()).unwrap();
     fs::write(
         dir.join("vectors.json"),
         serde_json::to_vec(&cases).unwrap(),
     )
     .unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        "-O2",
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        let def_path = dir.join("numeric.def");
+        let mut def = String::from("EXPORTS\n");
+        for i in 0..serial {
+            def.push_str(&format!("  numeric{i}\n"));
+        }
+        fs::write(&def_path, def).unwrap();
+        clang.arg("-Xlinker").arg(format!("/DEF:{}", def_path.display()));
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args([
-                "-O2",
-                "-dynamiclib",
-                "generated/numeric/numeric.ll",
-                "-o",
-                "generated/numeric/numeric.dylib"
-            ])
+        clang
+            .arg(&ll_path)
+            .arg("-o")
+            .arg(&lib_path)
             .status()
             .unwrap()
             .success()
     );
-    assert!(
-        Command::new("python3")
-            .arg("tests/numeric.py")
-            .status()
-            .unwrap()
-            .success()
-    );
+    type NumericFn = unsafe extern "C" fn(
+        u64,
+        u64,
+        *mut u64,
+        u64,
+        u64,
+        *mut u64,
+        *mut u64,
+        *mut u64,
+        *mut u64,
+    ) -> u32;
+    let library = unsafe { faux_native::program::run::Library::open(&lib_path).unwrap() };
+    let mut funcs = std::collections::HashMap::<String, NumericFn>::new();
+    for row in &cases {
+        let arr = row.as_array().unwrap();
+        let name = arr[0].as_str().unwrap();
+        let left = arr[1].as_u64().unwrap();
+        let right = arr[2].as_u64().unwrap();
+        let frame = arr[3].as_u64().unwrap();
+        let segment = arr[4].as_u64().unwrap();
+        let expected = arr[5].as_array().unwrap();
+        let exp_status = expected[0].as_u64().unwrap() as u32;
+        let exp_out = expected[1].as_u64().unwrap();
+        let exp_fault = expected[2].as_array().map(|f| {
+            [
+                f[0].as_u64().unwrap(),
+                f[1].as_u64().unwrap(),
+                f[2].as_u64().unwrap(),
+                f[3].as_u64().unwrap(),
+            ]
+        });
+        let func = *funcs.entry(name.to_string()).or_insert_with(|| unsafe {
+            std::mem::transmute::<*mut std::ffi::c_void, NumericFn>(library.symbol(name).unwrap())
+        });
+        let mut result = 0xfeedfaceu64;
+        let mut fields = [u64::MAX; 4];
+        let status = unsafe {
+            func(
+                left,
+                right,
+                &mut result,
+                frame,
+                segment,
+                &mut fields[0],
+                &mut fields[1],
+                &mut fields[2],
+                &mut fields[3],
+            )
+        };
+        let fault = if status == 0 {
+            assert_eq!(fields, [u64::MAX; 4], "{name} ({left}, {right})");
+            None
+        } else {
+            Some(fields)
+        };
+        let same_out = result == exp_out
+            || (status == 0
+                && match func_to[name] {
+                    Num::F32 => {
+                        f32::from_bits(result as u32).is_nan()
+                            && f32::from_bits(exp_out as u32).is_nan()
+                    }
+                    Num::F64 => f64::from_bits(result).is_nan() && f64::from_bits(exp_out).is_nan(),
+                    _ => false,
+                });
+        assert!(
+            status == exp_status && same_out && fault == exp_fault,
+            "{name} ({left}, {right}): got ({status}, {result}, {fault:?}), expected ({exp_status}, {exp_out}, {exp_fault:?})"
+        );
+    }
 }

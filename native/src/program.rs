@@ -357,7 +357,7 @@ impl Image {
     }
 
     /// 共享世界会话按发布结果从构建时编好的区域入口里挑选，不生成代码。入口自己和它展开的每个被调者，
-    /// 其全部模拟入口都必须绑定在同一个本体原生符号上：`sealed` 里的全速版，或 `table` 里的读表版；
+    /// 其全部模拟/表现入口都必须绑定在同一个本体原生符号上：`sealed` 里的全速版，或 `table` 里的读表版；
     /// 有读表版参与时用该函数的读表版入口，常量、字面量和冻结表在装载时从会话程序填表。
     /// 入口代码依赖的布局形状须在会话程序里未变。`program` 是本会话装载后的程序。
     /// 返回未挑中的函数及原因。
@@ -368,7 +368,7 @@ impl Image {
         let Some(shared) = &mut self.shared else { return vec![] };
         // Some(false) 全速版，Some(true) 读表版，None 其余（VM、桥接或各入口不一致）。
         let version = |name: &str| -> Option<bool> {
-            let mut symbols = plan.entries.iter().filter(|(key, _)| key.region == name && key.domain == Domain::Sim)
+            let mut symbols = plan.entries.iter().filter(|(key, _)| key.region == name && matches!(key.domain, Domain::Sim | Domain::View))
                 .map(|(_, binding)| match binding { Binding::Signed(symbol) => Some(symbol.as_str()), _ => None });
             let first = symbols.next()??;
             if !symbols.all(|symbol| symbol == Some(first)) { return None; }
@@ -377,7 +377,7 @@ impl Image {
         };
         let sleeping = sleepers(program);
         let candidates = plan.entries.iter()
-            .filter(|(key, _)| key.domain == Domain::Sim && matches!(key.kind, EntryKind::Root | EntryKind::Call))
+            .filter(|(key, _)| matches!(key.domain, Domain::Sim | Domain::View) && matches!(key.kind, EntryKind::Root | EntryKind::Call))
             .map(|(key, _)| key.region.clone()).collect::<BTreeSet<_>>();
         shared.enabled.clear();
         let mut rejected = Vec::new();

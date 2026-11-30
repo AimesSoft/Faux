@@ -108,7 +108,7 @@ end:0 - Return "result"
         let output = root.join("generated/test-region-v2");
         fs::create_dir_all(&output).unwrap();
         let library = output.join(format!("pair.{}", std::env::consts::DLL_EXTENSION));
-        let mut clang = Command::new("clang");
+        let mut clang = Command::new(crate::aot::find_clang().unwrap());
         clang.arg(if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" });
         if cfg!(windows) { clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]); }
         assert!(clang.arg("-O3").arg("-I").arg(root.join("../runtime/include"))

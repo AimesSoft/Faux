@@ -189,11 +189,35 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
                 && matches!(binding, Binding::Signed(_)))
     );
     let source = dir.join("program.ll");
-    let library = dir.join("program.dylib");
+    let library = dir.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+        for shared in [
+            "n6_region_load",
+            "n6_region_store",
+            "n6_region_read4",
+            "n6_region_distance",
+        ] {
+            if image.ll.contains(&format!("@{shared}(")) {
+                clang.arg("-Xlinker").arg(format!("/EXPORT:{shared}"));
+            }
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args(["-shared", "-fPIC", "-Wno-override-module"])
+        clang
             .arg(&source)
             .arg("-o")
             .arg(&library)
@@ -328,11 +352,35 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     }
     image.append_table(table.image);
     let source = dir.join("program.ll");
-    let library = dir.join("program.dylib");
+    let library = dir.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+        for shared in [
+            "n6_region_load",
+            "n6_region_store",
+            "n6_region_read4",
+            "n6_region_distance",
+        ] {
+            if image.ll.contains(&format!("@{shared}(")) {
+                clang.arg("-Xlinker").arg(format!("/EXPORT:{shared}"));
+            }
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args(["-shared", "-fPIC", "-Wno-override-module"])
+        clang
             .arg(&source)
             .arg("-o")
             .arg(&library)

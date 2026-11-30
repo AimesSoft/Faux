@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 use faux_exec::{ir::Program, reference::{FrameMeter, Session as Oracle}};
 use faux_native::program::{Image, lower_all_native_hosted, run::{Library, Session}};
 use std::{fs, path::PathBuf, process::Command};
@@ -357,12 +358,1099 @@ b:10 - Return "u"
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn hosted_float_ops_conversions_and_edge_cases_match_reference() {
+    let f32_bits = |v: f32| u64::from(v.to_bits());
+    let f64_bits = |v: f64| v.to_bits();
+    // (1i64 << 53) + (1i64 << 29) + 1：直接转 f32 向上舍入到 2^53 + 2^30，经 f64 二次舍入则会错成 2^53。
+    let single_round_i64: i64 = (1i64 << 53) + (1i64 << 29) + 1;
+    let large_u64: u64 = u64::MAX - 1024;
+    let fma_a = f64::from_bits(0x3ff0_0000_0000_0001); // 1.0 + 2^-52
+    let fma_c = -(1.0f64 + f64::from_bits(0x3cb0_0000_0000_0000) * 2.0); // -(1.0 + 2^-51)
+    let f32_a = f32_bits(1.0000001_f32);
+    let f32_b = f32_bits(3.25_f32);
+    let f32_neg = f32_bits(-5.5_f32);
+    let f32_two = f32_bits(2.0_f32);
+    let f32_neg_zero = f32_bits(-0.0_f32);
+    let f32_pos_zero = f32_bits(0.0_f32);
+    let f32_nan = f32_bits(f32::NAN);
+    let f32_inf = f32_bits(f32::INFINITY);
+    let f32_ninf = f32_bits(f32::NEG_INFINITY);
+    let f64_neg = f64_bits(-5.5_f64);
+    let f64_two = f64_bits(2.0_f64);
+    let f64_neg_zero = f64_bits(-0.0_f64);
+    let f64_pos_zero = f64_bits(0.0_f64);
+    let f64_nan = f64_bits(f64::NAN);
+    let f64_neg_nan = f64_bits(-f64::NAN);
+    let f64_inf = f64_bits(f64::INFINITY);
+    let f64_ninf = f64_bits(f64::NEG_INFINITY);
+    let f64_huge = f64_bits(1e300_f64);
+    let f64_nhuge = f64_bits(-1e300_f64);
+    let f64_neg_frac = f64_bits(-3.75_f64);
+    let f64_half = f64_bits(0.5_f64);
+    let f64_nhalf = f64_bits(-0.5_f64);
+    let fix_sample: i64 = -((3i64 << 32) + (1i64 << 30)); // -3.25 in Q32.32
+
+    let mut resources = serde_json::Map::new();
+    for (k, v) in [
+        ("unit", serde_json::json!(["unit", {}])),
+        ("in_f32_a", serde_json::json!(["f32", f32_a])),
+        ("in_f32_b", serde_json::json!(["f32", f32_b])),
+        ("in_f32_neg", serde_json::json!(["f32", f32_neg])),
+        ("in_f32_two", serde_json::json!(["f32", f32_two])),
+        ("in_f32_nz", serde_json::json!(["f32", f32_neg_zero])),
+        ("in_f32_pz", serde_json::json!(["f32", f32_pos_zero])),
+        ("in_f32_nan", serde_json::json!(["f32", f32_nan])),
+        ("in_f32_inf", serde_json::json!(["f32", f32_inf])),
+        ("in_f32_ninf", serde_json::json!(["f32", f32_ninf])),
+        ("in_f64_fma_a", serde_json::json!(["f64", f64_bits(fma_a)])),
+        ("in_f64_fma_c", serde_json::json!(["f64", f64_bits(fma_c)])),
+        ("in_f64_neg", serde_json::json!(["f64", f64_neg])),
+        ("in_f64_two", serde_json::json!(["f64", f64_two])),
+        ("in_f64_nz", serde_json::json!(["f64", f64_neg_zero])),
+        ("in_f64_pz", serde_json::json!(["f64", f64_pos_zero])),
+        ("in_f64_nan", serde_json::json!(["f64", f64_nan])),
+        ("in_f64_nnan", serde_json::json!(["f64", f64_neg_nan])),
+        ("in_f64_inf", serde_json::json!(["f64", f64_inf])),
+        ("in_f64_ninf", serde_json::json!(["f64", f64_ninf])),
+        ("in_f64_huge", serde_json::json!(["f64", f64_huge])),
+        ("in_f64_nhuge", serde_json::json!(["f64", f64_nhuge])),
+        ("in_f64_nfrac", serde_json::json!(["f64", f64_neg_frac])),
+        ("in_f64_half", serde_json::json!(["f64", f64_half])),
+        ("in_f64_nhalf", serde_json::json!(["f64", f64_nhalf])),
+        ("in_i32", serde_json::json!(["i32", -12345])),
+        ("in_i64_sr", serde_json::json!(["i64", single_round_i64])),
+        ("in_u64", serde_json::json!(["u64", large_u64])),
+        ("in_fix", serde_json::json!(["fix", fix_sample])),
+    ] {
+        resources.insert(k.into(), v);
+    }
+    for (k, ty) in [
+        ("out_f32_add", "f32"),
+        ("out_f32_sub", "f32"),
+        ("out_f32_mul", "f32"),
+        ("out_f32_div", "f32"),
+        ("out_f32_rem", "f32"),
+        ("out_f32_abs_nz", "f32"),
+        ("out_f32_min_z", "f32"),
+        ("out_f32_max_z", "f32"),
+        ("out_f32_clamp", "f32"),
+        ("out_f32_from_i64", "f32"),
+        ("out_f32_from_u64", "f32"),
+        ("out_f32_from_fix", "f32"),
+        ("out_f32_from_f64", "f32"),
+        ("out_f64_fma", "f64"),
+        ("out_f64_rem", "f64"),
+        ("out_f64_abs_nz", "f64"),
+        ("out_f64_min_nan", "f64"),
+        ("out_f64_max_nan", "f64"),
+        ("out_f64_min_nnan", "f64"),
+        ("out_f64_clamp_z", "f64"),
+        ("out_f64_from_i32", "f64"),
+        ("out_f64_from_u64", "f64"),
+        ("out_f64_from_fix", "f64"),
+        ("out_f64_from_f32", "f64"),
+        ("out_fix_half", "fix"),
+        ("out_fix_nhalf", "fix"),
+        ("out_fix_inf", "fix"),
+        ("out_fix_ninf", "fix"),
+        ("out_fix_nan", "fix"),
+        ("out_fix_from_f32", "fix"),
+        ("out_i32_trunc", "i32"),
+        ("out_i32_nan", "i32"),
+        ("out_i32_sat_hi", "i32_sat"),
+        ("out_i32_sat_lo", "i32_sat"),
+        ("out_i32_wrap_inf", "i32_wrap"),
+        ("out_u64_sat_neg", "u64_sat"),
+        ("out_u64_sat_inf", "u64_sat"),
+        ("out_cmp_mask", "i32"),
+    ] {
+        resources.insert(k.into(), serde_json::json!([ty, 0]));
+    }
+    let header = serde_json::json!({
+        "session": "native.floats",
+        "entry": "run_all",
+        "layouts": {
+            "bool": "Bool",
+            "i32": "I32",
+            "i64": "I64",
+            "i32_sat": {"Number": {"Integer": {"bits": 32, "signed": true, "overflow": "Saturate"}}},
+            "i32_wrap": {"Number": {"Integer": {"bits": 32, "signed": true, "overflow": "Wrap"}}},
+            "u64": {"Number": {"Integer": {"bits": 64, "signed": false, "overflow": "Check"}}},
+            "u64_sat": {"Number": {"Integer": {"bits": 64, "signed": false, "overflow": "Saturate"}}},
+            "fix": {"Number": "Fix"},
+            "f32": {"Number": "F32"},
+            "f64": {"Number": "F64"},
+            "pair_f": {"Record": {"a": "f32", "b": "f64"}},
+            "unit": {"Record": {}}
+        },
+        "resources": resources,
+        "components": {},
+        "installed": [],
+        "before_resume": null,
+        "budget": 256,
+        "fuel": 256
+    });
+
+    let body = r#"
+region run_all {"signature":{"params":[],"result":"unit"},"slots":{"p0":{"Inout":"f32"},"p1":{"Inout":"f32"},"p2":{"Inout":"f32"},"p3":{"Inout":"f32"},"p4":{"Inout":"f32"},"p5":{"Inout":"f32"},"p6":{"Inout":"f32"},"p7":{"Inout":"f32"},"p8":{"Inout":"f32"},"q0":{"Inout":"f64"},"q1":{"Inout":"f64"},"q2":{"Inout":"f64"},"q3":{"Inout":"f64"},"q4":{"Inout":"f64"},"q5":{"Inout":"f64"},"q6":{"Inout":"f64"},"q7":{"Inout":"f64"},"q8":{"Inout":"f64"},"q9":{"Inout":"f64"},"q10":{"Inout":"f64"},"q11":{"Inout":"f64"},"q12":{"Inout":"f64"},"q13":{"Inout":"f64"},"q14":{"Inout":"f64"},"pi32":{"Inout":"i32"},"pi64":{"Inout":"i64"},"pu64":{"Inout":"u64"},"pfix":{"Inout":"fix"},"fa":{"Value":"f32"},"fb":{"Value":"f32"},"fneg":{"Value":"f32"},"ftwo":{"Value":"f32"},"fnz":{"Value":"f32"},"fpz":{"Value":"f32"},"fnan":{"Value":"f32"},"finf":{"Value":"f32"},"fninf":{"Value":"f32"},"da":{"Value":"f64"},"dc":{"Value":"f64"},"dneg":{"Value":"f64"},"dtwo":{"Value":"f64"},"dnz":{"Value":"f64"},"dpz":{"Value":"f64"},"dnan":{"Value":"f64"},"dnnan":{"Value":"f64"},"dinf":{"Value":"f64"},"dninf":{"Value":"f64"},"dhuge":{"Value":"f64"},"dnhuge":{"Value":"f64"},"dnfrac":{"Value":"f64"},"dhalf":{"Value":"f64"},"dnhalf":{"Value":"f64"},"vi32":{"Value":"i32"},"vi64":{"Value":"i64"},"vu64":{"Value":"u64"},"vfix":{"Value":"fix"},"r_f32":{"Value":"f32"},"r_f64":{"Value":"f64"},"r_f64_2":{"Value":"f64"},"r_fix":{"Value":"fix"},"r_i32":{"Value":"i32"},"r_i32_sat":{"Value":"i32_sat"},"r_i32_wrap":{"Value":"i32_wrap"},"r_u64_sat":{"Value":"u64_sat"},"out_f32":{"Inout":"f32"},"out_f64":{"Inout":"f64"},"out_fix":{"Inout":"fix"},"out_i32":{"Inout":"i32"},"out_i32_sat":{"Inout":"i32_sat"},"out_i32_wrap":{"Inout":"i32_wrap"},"out_u64_sat":{"Inout":"u64_sat"},"b0":{"Value":"bool"},"b1":{"Value":"bool"},"b2":{"Value":"bool"},"b3":{"Value":"bool"},"b4":{"Value":"bool"},"b5":{"Value":"bool"},"b6":{"Value":"bool"},"b7":{"Value":"bool"},"b8":{"Value":"bool"},"b9":{"Value":"bool"},"rec1":{"Value":"pair_f"},"rec2":{"Value":"pair_f"},"mask":{"Inout":"i32"},"m0":{"Value":"i32"},"m1":{"Value":"i32"},"bit":{"Value":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+f:0 - Resource ["p0","in_f32_a"]
+f:1 ! Read ["fa","p0"]
+f:2 - Resource ["p1","in_f32_b"]
+f:3 ! Read ["fb","p1"]
+f:4 - Resource ["p2","in_f32_neg"]
+f:5 ! Read ["fneg","p2"]
+f:6 - Resource ["p3","in_f32_two"]
+f:7 ! Read ["ftwo","p3"]
+f:8 - Resource ["p4","in_f32_nz"]
+f:9 ! Read ["fnz","p4"]
+f:10 - Resource ["p5","in_f32_pz"]
+f:11 ! Read ["fpz","p5"]
+f:12 - Resource ["p6","in_f32_nan"]
+f:13 ! Read ["fnan","p6"]
+f:14 - Resource ["p7","in_f32_inf"]
+f:15 ! Read ["finf","p7"]
+f:16 - Resource ["p8","in_f32_ninf"]
+f:17 ! Read ["fninf","p8"]
+f:18 - Resource ["q0","in_f64_fma_a"]
+f:19 ! Read ["da","q0"]
+f:20 - Resource ["q1","in_f64_fma_c"]
+f:21 ! Read ["dc","q1"]
+f:22 - Resource ["q2","in_f64_neg"]
+f:23 ! Read ["dneg","q2"]
+f:24 - Resource ["q3","in_f64_two"]
+f:25 ! Read ["dtwo","q3"]
+f:26 - Resource ["q4","in_f64_nz"]
+f:27 ! Read ["dnz","q4"]
+f:28 - Resource ["q5","in_f64_pz"]
+f:29 ! Read ["dpz","q5"]
+f:30 - Resource ["q6","in_f64_nan"]
+f:31 ! Read ["dnan","q6"]
+f:32 - Resource ["q7","in_f64_nnan"]
+f:33 ! Read ["dnnan","q7"]
+f:34 - Resource ["q8","in_f64_inf"]
+f:35 ! Read ["dinf","q8"]
+f:36 - Resource ["q9","in_f64_ninf"]
+f:37 ! Read ["dninf","q9"]
+f:38 - Resource ["q10","in_f64_huge"]
+f:39 ! Read ["dhuge","q10"]
+f:40 - Resource ["q11","in_f64_nhuge"]
+f:41 ! Read ["dnhuge","q11"]
+f:42 - Resource ["q12","in_f64_nfrac"]
+f:43 ! Read ["dnfrac","q12"]
+f:44 - Resource ["q13","in_f64_half"]
+f:45 ! Read ["dhalf","q13"]
+f:46 - Resource ["q14","in_f64_nhalf"]
+f:47 ! Read ["dnhalf","q14"]
+f:48 - Resource ["pi32","in_i32"]
+f:49 ! Read ["vi32","pi32"]
+f:50 - Resource ["pi64","in_i64_sr"]
+f:51 ! Read ["vi64","pi64"]
+f:52 - Resource ["pu64","in_u64"]
+f:53 ! Read ["vu64","pu64"]
+f:54 - Resource ["pfix","in_fix"]
+f:55 ! Read ["vfix","pfix"]
+f:56 ! Numeric ["r_f32","Add","fa","fb"]
+f:57 - Resource ["out_f32","out_f32_add"]
+f:58 ! Write ["out_f32","r_f32"]
+f:59 ! Numeric ["r_f32","Sub","fa","fb"]
+f:60 - Resource ["out_f32","out_f32_sub"]
+f:61 ! Write ["out_f32","r_f32"]
+f:62 ! Numeric ["r_f32","Mul","fa","fb"]
+f:63 - Resource ["out_f32","out_f32_mul"]
+f:64 ! Write ["out_f32","r_f32"]
+f:65 ! Numeric ["r_f32","Div","fa","fb"]
+f:66 - Resource ["out_f32","out_f32_div"]
+f:67 ! Write ["out_f32","r_f32"]
+f:68 ! Numeric ["r_f32","Rem","fneg","ftwo"]
+f:69 - Resource ["out_f32","out_f32_rem"]
+f:70 ! Write ["out_f32","r_f32"]
+f:71 ! Builtin ["r_f32","Abs",["fnz"],false]
+f:72 - Resource ["out_f32","out_f32_abs_nz"]
+f:73 ! Write ["out_f32","r_f32"]
+f:74 ! Builtin ["r_f32","Min",["fpz","fnz"],false]
+f:75 - Resource ["out_f32","out_f32_min_z"]
+f:76 ! Write ["out_f32","r_f32"]
+f:77 ! Builtin ["r_f32","Max",["fnz","fpz"],false]
+f:78 - Resource ["out_f32","out_f32_max_z"]
+f:79 ! Write ["out_f32","r_f32"]
+f:80 ! Builtin ["r_f32","Clamp",["fb","fneg","fa"],false]
+f:81 - Resource ["out_f32","out_f32_clamp"]
+f:82 ! Write ["out_f32","r_f32"]
+f:83 ! Convert ["r_f32","vi64"]
+f:84 - Resource ["out_f32","out_f32_from_i64"]
+f:85 ! Write ["out_f32","r_f32"]
+f:86 ! Convert ["r_f32","vu64"]
+f:87 - Resource ["out_f32","out_f32_from_u64"]
+f:88 ! Write ["out_f32","r_f32"]
+f:89 ! Convert ["r_f32","vfix"]
+f:90 - Resource ["out_f32","out_f32_from_fix"]
+f:91 ! Write ["out_f32","r_f32"]
+f:92 ! Convert ["r_f32","dnfrac"]
+f:93 - Resource ["out_f32","out_f32_from_f64"]
+f:94 ! Write ["out_f32","r_f32"]
+f:95 ! Numeric ["r_f64","Mul","da","da"]
+f:96 ! Numeric ["r_f64_2","Add","r_f64","dc"]
+f:97 - Resource ["out_f64","out_f64_fma"]
+f:98 ! Write ["out_f64","r_f64_2"]
+f:99 ! Numeric ["r_f64","Rem","dneg","dtwo"]
+f:100 - Resource ["out_f64","out_f64_rem"]
+f:101 ! Write ["out_f64","r_f64"]
+f:102 ! Builtin ["r_f64","Abs",["dnz"],false]
+f:103 - Resource ["out_f64","out_f64_abs_nz"]
+f:104 ! Write ["out_f64","r_f64"]
+f:105 ! Builtin ["r_f64","Min",["da","dnan"],false]
+f:106 - Resource ["out_f64","out_f64_min_nan"]
+f:107 ! Write ["out_f64","r_f64"]
+f:108 ! Builtin ["r_f64","Max",["da","dnan"],false]
+f:109 - Resource ["out_f64","out_f64_max_nan"]
+f:110 ! Write ["out_f64","r_f64"]
+f:111 ! Builtin ["r_f64","Min",["dninf","dnnan"],false]
+f:112 - Resource ["out_f64","out_f64_min_nnan"]
+f:113 ! Write ["out_f64","r_f64"]
+f:114 ! Builtin ["r_f64","Clamp",["dnz","dpz","dtwo"],false]
+f:115 - Resource ["out_f64","out_f64_clamp_z"]
+f:116 ! Write ["out_f64","r_f64"]
+f:117 ! Convert ["r_f64","vi32"]
+f:118 - Resource ["out_f64","out_f64_from_i32"]
+f:119 ! Write ["out_f64","r_f64"]
+f:120 ! Convert ["r_f64","vu64"]
+f:121 - Resource ["out_f64","out_f64_from_u64"]
+f:122 ! Write ["out_f64","r_f64"]
+f:123 ! Convert ["r_f64","vfix"]
+f:124 - Resource ["out_f64","out_f64_from_fix"]
+f:125 ! Write ["out_f64","r_f64"]
+f:126 ! Convert ["r_f64","fa"]
+f:127 - Resource ["out_f64","out_f64_from_f32"]
+f:128 ! Write ["out_f64","r_f64"]
+f:129 ! Convert ["r_fix","dhalf"]
+f:130 - Resource ["out_fix","out_fix_half"]
+f:131 ! Write ["out_fix","r_fix"]
+f:132 ! Convert ["r_fix","dnhalf"]
+f:133 - Resource ["out_fix","out_fix_nhalf"]
+f:134 ! Write ["out_fix","r_fix"]
+f:135 ! Convert ["r_fix","dinf"]
+f:136 - Resource ["out_fix","out_fix_inf"]
+f:137 ! Write ["out_fix","r_fix"]
+f:138 ! Convert ["r_fix","dninf"]
+f:139 - Resource ["out_fix","out_fix_ninf"]
+f:140 ! Write ["out_fix","r_fix"]
+f:141 ! Convert ["r_fix","dnan"]
+f:142 - Resource ["out_fix","out_fix_nan"]
+f:143 ! Write ["out_fix","r_fix"]
+f:144 ! Convert ["r_fix","fneg"]
+f:145 - Resource ["out_fix","out_fix_from_f32"]
+f:146 ! Write ["out_fix","r_fix"]
+f:147 ! Convert ["r_i32","dnfrac"]
+f:148 - Resource ["out_i32","out_i32_trunc"]
+f:149 ! Write ["out_i32","r_i32"]
+f:150 ! Convert ["r_i32","fnan"]
+f:151 - Resource ["out_i32","out_i32_nan"]
+f:152 ! Write ["out_i32","r_i32"]
+f:153 ! Convert ["r_i32_sat","dhuge"]
+f:154 - Resource ["out_i32_sat","out_i32_sat_hi"]
+f:155 ! Write ["out_i32_sat","r_i32_sat"]
+f:156 ! Convert ["r_i32_sat","dnhuge"]
+f:157 - Resource ["out_i32_sat","out_i32_sat_lo"]
+f:158 ! Write ["out_i32_sat","r_i32_sat"]
+f:159 ! Convert ["r_i32_wrap","dinf"]
+f:160 - Resource ["out_i32_wrap","out_i32_wrap_inf"]
+f:161 ! Write ["out_i32_wrap","r_i32_wrap"]
+f:162 ! Convert ["r_u64_sat","dneg"]
+f:163 - Resource ["out_u64_sat","out_u64_sat_neg"]
+f:164 ! Write ["out_u64_sat","r_u64_sat"]
+f:165 ! Convert ["r_u64_sat","dinf"]
+f:166 - Resource ["out_u64_sat","out_u64_sat_inf"]
+f:167 ! Write ["out_u64_sat","r_u64_sat"]
+f:168 ! Numeric ["b0","Eq","fnz","fpz"]
+f:169 - Equal ["b1","fnz","fpz",false]
+f:170 ! Numeric ["b2","Eq","dnan","dnan"]
+f:171 ! Numeric ["b3","Ne","dnan","dnan"]
+f:172 - Equal ["b4","dnan","dnan",false]
+f:173 ! Numeric ["b5","Lt","dnan","dtwo"]
+f:174 ! Numeric ["b6","Ge","finf","fa"]
+f:175 ! Numeric ["b7","Le","fninf","fneg"]
+f:176 - PackRecord ["rec1",{"a":"fnz","b":"dnan"}]
+f:177 - PackRecord ["rec2",{"a":"fnz","b":"dnan"}]
+f:178 - Equal ["b8","rec1","rec2",false]
+f:179 - Equal ["b9","fnz","fpz",true]
+f:180 - Int ["m0",0]
+f:181 - Local ["mask","m0"]
+f:182 - Branch ["b0","f:183","f:187"]
+f:183 ! Read ["m1","mask"]
+f:184 - Int ["bit",1]
+f:185 ! Numeric ["m1","Add","m1","bit"]
+f:186 ! Write ["mask","m1"]
+f:187 - Branch ["b1","f:188","f:192"]
+f:188 ! Read ["m1","mask"]
+f:189 - Int ["bit",2]
+f:190 ! Numeric ["m1","Add","m1","bit"]
+f:191 ! Write ["mask","m1"]
+f:192 - Branch ["b2","f:193","f:197"]
+f:193 ! Read ["m1","mask"]
+f:194 - Int ["bit",4]
+f:195 ! Numeric ["m1","Add","m1","bit"]
+f:196 ! Write ["mask","m1"]
+f:197 - Branch ["b3","f:198","f:202"]
+f:198 ! Read ["m1","mask"]
+f:199 - Int ["bit",8]
+f:200 ! Numeric ["m1","Add","m1","bit"]
+f:201 ! Write ["mask","m1"]
+f:202 - Branch ["b4","f:203","f:207"]
+f:203 ! Read ["m1","mask"]
+f:204 - Int ["bit",16]
+f:205 ! Numeric ["m1","Add","m1","bit"]
+f:206 ! Write ["mask","m1"]
+f:207 - Branch ["b5","f:208","f:212"]
+f:208 ! Read ["m1","mask"]
+f:209 - Int ["bit",32]
+f:210 ! Numeric ["m1","Add","m1","bit"]
+f:211 ! Write ["mask","m1"]
+f:212 - Branch ["b6","f:213","f:217"]
+f:213 ! Read ["m1","mask"]
+f:214 - Int ["bit",64]
+f:215 ! Numeric ["m1","Add","m1","bit"]
+f:216 ! Write ["mask","m1"]
+f:217 - Branch ["b7","f:218","f:222"]
+f:218 ! Read ["m1","mask"]
+f:219 - Int ["bit",128]
+f:220 ! Numeric ["m1","Add","m1","bit"]
+f:221 ! Write ["mask","m1"]
+f:222 - Branch ["b8","f:223","f:227"]
+f:223 ! Read ["m1","mask"]
+f:224 - Int ["bit",256]
+f:225 ! Numeric ["m1","Add","m1","bit"]
+f:226 ! Write ["mask","m1"]
+f:227 - Branch ["b9","f:228","f:232"]
+f:228 ! Read ["m1","mask"]
+f:229 - Int ["bit",512]
+f:230 ! Numeric ["m1","Add","m1","bit"]
+f:231 ! Write ["mask","m1"]
+f:232 ! Read ["m1","mask"]
+f:233 - Resource ["out_i32","out_cmp_mask"]
+f:234 ! Write ["out_i32","m1"]
+f:235 - Resource ["up","unit"]
+f:236 ! Read ["u","up"]
+f:237 - Return "u"
+region overflow_inf {"signature":{"params":[],"result":"unit"},"slots":{"q":{"Inout":"f64"},"d":{"Value":"f64"},"x":{"Value":"i64"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+ov:0 - Resource ["q","in_f64_inf"]
+ov:1 ! Read ["d","q"]
+ov:2 ! Convert ["x","d"]
+ov:3 - Resource ["up","unit"]
+ov:4 ! Read ["u","up"]
+ov:5 - Return "u"
+"#;
+
+    let program: Program = format!("{header}{body}").parse().unwrap();
+    let roots = ["run_all".into(), "overflow_inf".into()];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let legacy = faux_native::program::lower_all_native(&program, &roots).unwrap();
+    let (hosted_lib, hosted_dir) = compile(&hosted, "floats");
+    let (legacy_lib, legacy_dir) = compile(&legacy, "floats-legacy");
+
+    let mut native = unsafe { Session::new(&program, &hosted, &hosted_lib).unwrap() };
+    let mut reference = unsafe { Session::new(&program, &legacy, &legacy_lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    assert!(
+        oracle
+            .step(&["run_all".into()], vec![], FrameMeter { budget: 256, fuel: 256 })
+            .unwrap()
+            .is_ok()
+    );
+    native.step(&["run_all".into()], vec![], 256, 256).unwrap();
+    reference.step(&["run_all".into()], vec![], 256, 256).unwrap();
+
+    for name in program.config.resources.keys() {
+        let expected = oracle
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource(name.clone()),
+                path: vec![],
+            })
+            .unwrap();
+        assert_eq!(native.resource(name), expected, "hosted vs oracle: {name}");
+        assert_eq!(native.resource(name), reference.resource(name), "hosted vs legacy: {name}");
+    }
+    // 明确断言单次舍入与 FP_CONTRACT OFF 结果：
+    assert_eq!(
+        native.resource("out_f32_from_i64"),
+        serde_json::json!(u64::from((single_round_i64 as f32).to_bits()))
+    );
+    assert_eq!(
+        native.resource("out_f64_fma"),
+        serde_json::json!(0.0f64.to_bits()),
+        "禁止 FMA 收缩：((1+2^-52)*(1+2^-52)) + (-(1+2^-51)) 须精确等于 0.0"
+    );
+    // 比较掩码：b0(1) + b3(8) + b4(16) + b6(64) + b7(128) + b8(256) + b9(512) = 985
+    assert_eq!(native.resource("out_cmp_mask"), serde_json::json!(1 + 8 + 16 + 64 + 128 + 256 + 512));
+
+    // +Inf -> i64 (Check) 必须触发完全一致的 Overflow 故障及位点
+    let expected_fault = oracle
+        .step(&["overflow_inf".into()], vec![], FrameMeter { budget: 256, fuel: 256 })
+        .unwrap()
+        .unwrap_err();
+    let actual_fault = native.step(&["overflow_inf".into()], vec![], 256, 256).unwrap_err();
+    assert_eq!(actual_fault, expected_fault);
+    assert_eq!(actual_fault.site.to_string(), "ov:2");
+
+    drop(native);
+    drop(reference);
+    drop(hosted_lib);
+    drop(legacy_lib);
+    fs::remove_dir_all(hosted_dir).unwrap();
+    fs::remove_dir_all(legacy_dir).unwrap();
+}
+
+#[test]
+fn hosted_world_array_len_clear_push_pop_match_reference() {
+    // 模拟 rebuild_visible：clear + 跨页 push(70 项) + 内联 len + 下标读写 + pop(some/none) + 记录数组 + 越界整帧回滚
+    let program: Program = r#"{"session":"native.world_array","entry":"rebuild_visible","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"opt_i32":{"Sum":{"none":"unit","some":"i32"}},"pair":{"Record":{"x":"i32","y":"i32"}},"opt_pair":{"Sum":{"none":"unit","some":"pair"}},"arr_i32":{"Array":"i32"},"arr_pair":{"Array":"pair"},"vis":{"Record":{"xs":"arr_i32","pairs":"arr_pair","tick":"i32","last_len":"i32","popped":"i32","empty_none":"bool","popped_pair":"pair"}}},"resources":{"vis":["vis",{"xs":[101,102,103],"pairs":[{"x":1,"y":2}],"tick":0,"last_len":0,"popped":0,"empty_none":false,"popped_pair":{"x":0,"y":0}}],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":512,"fuel":512}
+region rebuild_visible {"signature":{"params":[],"result":"unit"},"slots":{"vp":{"Inout":"vis"},"xs":{"Inout":"arr_i32"},"xs_ro":{"ReadOnly":"arr_i32"},"pairs":{"Inout":"arr_pair"},"pairs_ro":{"ReadOnly":"arr_pair"},"tp":{"Inout":"i32"},"tick":{"Value":"i32"},"one":{"Value":"i32"},"next_tick":{"Value":"i32"},"zero":{"Value":"i32"},"limit":{"Value":"i32"},"i_loc":{"Inout":"i32"},"i":{"Value":"i32"},"cond":{"Value":"bool"},"val":{"Value":"i32"},"unit_tmp":{"Value":"unit"},"len":{"Value":"i32"},"idx65":{"Value":"i32"},"e65":{"Inout":"i32"},"v65":{"Value":"i32"},"ten":{"Value":"i32"},"v65_new":{"Value":"i32"},"pop1":{"Value":"opt_i32"},"pop1_loc":{"Inout":"opt_i32"},"pop1_in":{"Inout":"i32"},"pop1_val":{"Value":"i32"},"lp":{"Inout":"i32"},"pp":{"Inout":"i32"},"pair_v":{"Value":"pair"},"pop_p":{"Value":"opt_pair"},"pop_p_loc":{"Inout":"opt_pair"},"pop_p_in":{"Inout":"pair"},"pop_p_val":{"Value":"pair"},"pop_empty":{"Value":"opt_pair"},"is_none":{"Value":"bool"},"ep":{"Inout":"bool"},"ppp":{"Inout":"pair"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+r:0 - Resource ["vp","vis"]
+r:1 ! Field ["tp","vp","tick"]
+r:2 ! Read ["tick","tp"]
+r:3 - Int ["one",1]
+r:4 ! Numeric ["next_tick","Add","tick","one"]
+r:5 ! Write ["tp","next_tick"]
+r:6 ! Field ["xs","vp","xs"]
+r:7 ! Builtin ["unit_tmp","ArrayClear",["xs"],true]
+r:10 - Int ["zero",0]
+r:11 - Int ["limit",70]
+r:12 - Local ["i_loc","zero"]
+r:13 - Mark
+r:14 ! Read ["i","i_loc"]
+r:15 ! Numeric ["cond","Lt","i","limit"]
+r:16 - Branch ["cond","r:17","r:25"]
+r:17 ! Numeric ["val","Add","i","next_tick"]
+r:18 ! Builtin ["unit_tmp","ArrayPush",["xs","val"],true]
+r:21 ! Numeric ["i","Add","i","one"]
+r:22 ! Write ["i_loc","i"]
+r:23 ! Back "r:13"
+r:25 - Int ["idx65",65]
+r:26 ! Index ["e65","xs","idx65"]
+r:27 ! Read ["v65","e65"]
+r:28 - Int ["ten",10]
+r:29 ! Numeric ["v65_new","Add","v65","ten"]
+r:30 ! Write ["e65","v65_new"]
+r:31 ! Builtin ["pop1","ArrayPop",["xs"],true]
+r:34 - Local ["pop1_loc","pop1"]
+r:35 ! Case ["pop1_in","pop1_loc","some"]
+r:36 ! Read ["pop1_val","pop1_in"]
+r:37 - BorrowRead ["xs_ro","xs"]
+r:38 ! Builtin ["len","ArrayLength",["xs_ro"],true]
+r:41 ! Field ["lp","vp","last_len"]
+r:42 ! Write ["lp","len"]
+r:43 ! Field ["pp","vp","popped"]
+r:44 ! Write ["pp","pop1_val"]
+r:45 ! Field ["pairs","vp","pairs"]
+r:46 ! Builtin ["unit_tmp","ArrayClear",["pairs"],true]
+r:49 - PackRecord ["pair_v",{"x":"next_tick","y":"len"}]
+r:50 ! Builtin ["unit_tmp","ArrayPush",["pairs","pair_v"],true]
+r:53 ! Builtin ["pop_p","ArrayPop",["pairs"],true]
+r:56 - Local ["pop_p_loc","pop_p"]
+r:57 ! Case ["pop_p_in","pop_p_loc","some"]
+r:58 ! Read ["pop_p_val","pop_p_in"]
+r:59 ! Field ["ppp","vp","popped_pair"]
+r:60 ! Write ["ppp","pop_p_val"]
+r:61 ! Builtin ["pop_empty","ArrayPop",["pairs"],true]
+r:64 - IsCase ["is_none","pop_empty","none"]
+r:65 ! Field ["ep","vp","empty_none"]
+r:66 ! Write ["ep","is_none"]
+r:67 - BorrowRead ["pairs_ro","pairs"]
+r:68 ! Builtin ["len","ArrayLength",["pairs_ro"],true]
+r:71 - Resource ["up","unit"]
+r:72 ! Read ["u","up"]
+r:73 - Return "u"
+region fault_after_edits {"signature":{"params":[],"result":"unit"},"slots":{"vp":{"Inout":"vis"},"xs":{"Inout":"arr_i32"},"unit_tmp":{"Value":"unit"},"v999":{"Value":"i32"},"bad_idx":{"Value":"i32"},"el":{"Inout":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+e:0 - Resource ["vp","vis"]
+e:1 ! Field ["xs","vp","xs"]
+e:2 ! Builtin ["unit_tmp","ArrayClear",["xs"],true]
+e:5 - Int ["v999",999]
+e:6 ! Builtin ["unit_tmp","ArrayPush",["xs","v999"],true]
+e:9 - Int ["bad_idx",5]
+e:10 ! Index ["el","xs","bad_idx"]
+e:11 - Resource ["up","unit"]
+e:12 ! Read ["u","up"]
+e:13 - Return "u"
+"#
+    .parse()
+    .unwrap();
+
+    let roots = ["rebuild_visible".into(), "fault_after_edits".into()];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = hosted.hosted_source().unwrap();
+    // 平铺资源数组的 ArrayLength 必须直接内联读 ctx->arrays[...].len，不发 N6_HOST(11, ...)
+    assert!(
+        source.contains("ctx->arrays[entry->arrays["),
+        "平铺资源数组 ArrayLength 应直接内联读取 ctx->arrays[...].len"
+    );
+    assert!(
+        !source.contains("N6_HOST(11,"),
+        "平铺资源数组 ArrayLength 不应回退 N6_HOST(11)"
+    );
+    assert!(source.contains("N6_HOST(12,") && source.contains("N6_HOST_IN(13,") && source.contains("N6_HOST(14,"));
+
+    let (library, dir) = compile(&hosted, "world-array");
+    let mut native = unsafe { Session::new(&program, &hosted, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    for frame in 0..3 {
+        assert!(
+            oracle
+                .step(&["rebuild_visible".into()], vec![], FrameMeter { budget: 512, fuel: 512 })
+                .unwrap()
+                .is_ok()
+        );
+        native.step(&["rebuild_visible".into()], vec![], 512, 512).unwrap();
+        let expected = oracle
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource("vis".into()),
+                path: vec![],
+            })
+            .unwrap();
+        assert_eq!(native.resource("vis"), expected, "第 {frame} 帧资源状态不一致");
+    }
+    let before_fault = native.resource("vis");
+    assert_eq!(before_fault["last_len"], serde_json::json!(69));
+    assert_eq!(before_fault["popped"], serde_json::json!(72));
+    assert_eq!(before_fault["empty_none"], serde_json::json!(true));
+    assert_eq!(before_fault["popped_pair"], serde_json::json!({"x": 3, "y": 69}));
+    assert_eq!(before_fault["xs"].as_array().unwrap().len(), 69);
+    assert_eq!(before_fault["xs"][65], serde_json::json!(65 + 3 + 10));
+
+    // 本帧先 clear + push 再越界，故障位点须一致且整个数组长度与元素完整回滚！
+    let expected_fault = oracle
+        .step(&["fault_after_edits".into()], vec![], FrameMeter { budget: 512, fuel: 512 })
+        .unwrap()
+        .unwrap_err();
+    let actual_fault = native.step(&["fault_after_edits".into()], vec![], 512, 512).unwrap_err();
+    assert_eq!(actual_fault, expected_fault);
+    assert_eq!(actual_fault.site.to_string(), "e:10");
+    assert_eq!(native.resource("vis"), before_fault, "故障回滚后数组长度与元素必须完全恢复");
+
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_text_handles_concat_format_equal_and_world_field_match_reference() {
+    let f32_val = u64::from(1.25f32.to_bits());
+    let f64_val = (-3.5f64).to_bits();
+    let fix_val: i64 = (1i64 << 32) + (1i64 << 30); // 1.25
+    let header = serde_json::json!({
+        "session": "native.text",
+        "entry": "run_text",
+        "layouts": {
+            "bool": "Bool",
+            "i32": "I32",
+            "i64": "I64",
+            "u64": {"Number": {"Integer": {"bits": 64, "signed": false, "overflow": "Wrap"}}},
+            "fix": {"Number": "Fix"},
+            "f32": {"Number": "F32"},
+            "f64": {"Number": "F64"},
+            "text": "Text",
+            "unit": {"Record": {}},
+            "opt_text": {"Sum": {"none": "unit", "some": "text"}},
+            "pair_text": {"Record": {"label": "text", "n": "i32"}},
+            "ui": {"Record": {
+                "chat_input": "text",
+                "chat_msg": "text",
+                "out_line": "text",
+                "eq_mask": "i32",
+                "tick": "i32"
+            }}
+        },
+        "resources": {
+            "ui": ["ui", {
+                "chat_input": "hello",
+                "chat_msg": "",
+                "out_line": "",
+                "eq_mask": 0,
+                "tick": 0
+            }],
+            "in_i64": ["i64", -9000000000i64],
+            "in_u64": ["u64", 123456789012u64],
+            "in_fix": ["fix", fix_val],
+            "in_f32": ["f32", f32_val],
+            "in_f64": ["f64", f64_val],
+            "unit": ["unit", {}],
+            "$literal:[\"text\",\"\"]": ["text", ""],
+            "$literal:[\"text\",\"> \"]": ["text", "> "],
+            "$literal:[\"text\",\"_\"]": ["text", "_"],
+            "$literal:[\"text\",\"hello\"]": ["text", "hello"],
+            "$literal:[\"text\",\"world\"]": ["text", "world"],
+            "$literal:[\"text\",\" | \"]": ["text", " | "],
+            "$literal:[\"bool\",true]": ["bool", true],
+            "$literal:[\"unit\",{}]": ["unit", {}]
+        },
+        "components": {},
+        "installed": [],
+        "before_resume": null,
+        "budget": 512,
+        "fuel": 512
+    });
+    let body = r#"
+region wrap_text {"signature":{"params":[["s",{"Value":"text"}]],"result":"text"},"slots":{"p1":{"Inout":"text"},"p2":{"Inout":"text"},"pre":{"Value":"text"},"suf":{"Value":"text"},"t1":{"Value":"text"},"t2":{"Value":"text"}},"owner":null,"lower":null}
+w:0 - Resource ["p1","$literal:[\"text\",\"> \"]"]
+w:1 ! Read ["pre","p1"]
+w:2 - Resource ["p2","$literal:[\"text\",\"_\"]"]
+w:3 ! Read ["suf","p2"]
+w:4 ! Builtin ["t1","TextConcat",["pre","s"],true]
+w:7 ! Builtin ["t2","TextConcat",["t1","suf"],true]
+w:10 - Return "t2"
+region run_text {"signature":{"params":[],"result":"unit"},"slots":{"uip":{"Inout":"ui"},"cinp":{"Inout":"text"},"cmsgp":{"Inout":"text"},"outp":{"Inout":"text"},"maskp":{"Inout":"i32"},"cin":{"Value":"text"},"cmsg":{"Value":"text"},"emptyp":{"Inout":"text"},"empty":{"Value":"text"},"hellop":{"Inout":"text"},"hello":{"Value":"text"},"worldp":{"Inout":"text"},"world_s":{"Value":"text"},"sepp":{"Inout":"text"},"sep":{"Value":"text"},"wrapped":{"Value":"text"},"neg_i32":{"Value":"i32"},"zero":{"Value":"i32"},"one":{"Value":"i32"},"two":{"Value":"i32"},"i64p":{"Inout":"i64"},"i64v":{"Value":"i64"},"u64p":{"Inout":"u64"},"u64v":{"Value":"u64"},"fixp":{"Inout":"fix"},"fixv":{"Value":"fix"},"f32p":{"Inout":"f32"},"f32v":{"Value":"f32"},"f64p":{"Inout":"f64"},"f64v":{"Value":"f64"},"boolp":{"Inout":"bool"},"boolv":{"Value":"bool"},"fi32":{"Value":"text"},"fi64":{"Value":"text"},"fu64":{"Value":"text"},"ffix1":{"Value":"text"},"ffix2":{"Value":"text"},"ff32":{"Value":"text"},"ff64":{"Value":"text"},"fbool":{"Value":"text"},"ftext":{"Value":"text"},"acc":{"Value":"text"},"b0":{"Value":"bool"},"b1":{"Value":"bool"},"b2":{"Value":"bool"},"b3":{"Value":"bool"},"b4":{"Value":"bool"},"b5":{"Value":"bool"},"opt1":{"Value":"opt_text"},"opt2":{"Value":"opt_text"},"optn":{"Value":"opt_text"},"rec1":{"Value":"pair_text"},"rec2":{"Value":"pair_text"},"mask":{"Inout":"i32"},"m":{"Value":"i32"},"bit":{"Value":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+r:0 - Resource ["uip","ui"]
+r:1 ! Field ["cinp","uip","chat_input"]
+r:2 ! Read ["cin","cinp"]
+r:3 ! Field ["cmsgp","uip","chat_msg"]
+r:4 ! Read ["cmsg","cmsgp"]
+r:5 - Resource ["emptyp","$literal:[\"text\",\"\"]"]
+r:6 ! Read ["empty","emptyp"]
+r:7 - Resource ["hellop","$literal:[\"text\",\"hello\"]"]
+r:8 ! Read ["hello","hellop"]
+r:9 - Resource ["worldp","$literal:[\"text\",\"world\"]"]
+r:10 ! Read ["world_s","worldp"]
+r:11 - Resource ["sepp","$literal:[\"text\",\" | \"]"]
+r:12 ! Read ["sep","sepp"]
+r:13 ! Call ["wrapped","wrap_text",{"s":"cin"}]
+r:16 ! Write ["cmsgp","wrapped"]
+r:17 - Int ["neg_i32",-42]
+r:18 - Int ["zero",0]
+r:19 - Int ["one",1]
+r:20 - Int ["two",2]
+r:21 - Resource ["i64p","in_i64"]
+r:22 ! Read ["i64v","i64p"]
+r:23 - Resource ["u64p","in_u64"]
+r:24 ! Read ["u64v","u64p"]
+r:25 - Resource ["fixp","in_fix"]
+r:26 ! Read ["fixv","fixp"]
+r:27 - Resource ["f32p","in_f32"]
+r:28 ! Read ["f32v","f32p"]
+r:29 - Resource ["f64p","in_f64"]
+r:30 ! Read ["f64v","f64p"]
+r:31 - Resource ["boolp","$literal:[\"bool\",true]"]
+r:32 ! Read ["boolv","boolp"]
+r:33 ! Builtin ["fi32","Format",["neg_i32","zero"],true]
+r:36 ! Builtin ["fi64","Format",["i64v","zero"],true]
+r:39 ! Builtin ["fu64","Format",["u64v","zero"],true]
+r:42 ! Builtin ["ffix1","Format",["fixv","one"],true]
+r:45 ! Builtin ["ffix2","Format",["fixv","two"],true]
+r:48 ! Builtin ["ff32","Format",["f32v","two"],true]
+r:51 ! Builtin ["ff64","Format",["f64v","one"],true]
+r:54 ! Builtin ["fbool","Format",["boolv","zero"],true]
+r:57 ! Builtin ["ftext","Format",["hello","zero"],true]
+r:60 ! Builtin ["acc","TextConcat",["fi32","sep"],true]
+r:63 ! Builtin ["acc","TextConcat",["acc","fi64"],true]
+r:66 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:69 ! Builtin ["acc","TextConcat",["acc","fu64"],true]
+r:72 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:75 ! Builtin ["acc","TextConcat",["acc","ffix1"],true]
+r:78 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:81 ! Builtin ["acc","TextConcat",["acc","ffix2"],true]
+r:84 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:87 ! Builtin ["acc","TextConcat",["acc","ff32"],true]
+r:90 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:93 ! Builtin ["acc","TextConcat",["acc","ff64"],true]
+r:96 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:99 ! Builtin ["acc","TextConcat",["acc","fbool"],true]
+r:102 ! Builtin ["acc","TextConcat",["acc","sep"],true]
+r:105 ! Builtin ["acc","TextConcat",["acc","ftext"],true]
+r:108 ! Field ["outp","uip","out_line"]
+r:109 ! Write ["outp","acc"]
+r:110 - Equal ["b0","cin","hello",false]
+r:111 - Equal ["b1","cmsg","empty",false]
+r:112 - Equal ["b2","cin","world_s",true]
+r:113 - PackSum ["opt1","some","cin"]
+r:114 - PackSum ["opt2","some","hello"]
+r:115 - Resource ["up","unit"]
+r:116 ! Read ["u","up"]
+r:117 - PackSum ["optn","none","u"]
+r:118 - Equal ["b3","opt1","opt2",false]
+r:119 - Equal ["b4","opt1","optn",false]
+r:120 - PackRecord ["rec1",{"label":"cin","n":"one"}]
+r:121 - PackRecord ["rec2",{"label":"hello","n":"one"}]
+r:122 - Equal ["b5","rec1","rec2",false]
+r:123 - Local ["mask","zero"]
+r:124 - Branch ["b0","r:125","r:129"]
+r:125 ! Read ["m","mask"]
+r:126 - Int ["bit",1]
+r:127 ! Numeric ["m","Add","m","bit"]
+r:128 ! Write ["mask","m"]
+r:129 - Branch ["b1","r:130","r:134"]
+r:130 ! Read ["m","mask"]
+r:131 - Int ["bit",2]
+r:132 ! Numeric ["m","Add","m","bit"]
+r:133 ! Write ["mask","m"]
+r:134 - Branch ["b2","r:135","r:139"]
+r:135 ! Read ["m","mask"]
+r:136 - Int ["bit",4]
+r:137 ! Numeric ["m","Add","m","bit"]
+r:138 ! Write ["mask","m"]
+r:139 - Branch ["b3","r:140","r:144"]
+r:140 ! Read ["m","mask"]
+r:141 - Int ["bit",8]
+r:142 ! Numeric ["m","Add","m","bit"]
+r:143 ! Write ["mask","m"]
+r:144 - Branch ["b4","r:145","r:149"]
+r:145 ! Read ["m","mask"]
+r:146 - Int ["bit",16]
+r:147 ! Numeric ["m","Add","m","bit"]
+r:148 ! Write ["mask","m"]
+r:149 - Branch ["b5","r:150","r:154"]
+r:150 ! Read ["m","mask"]
+r:151 - Int ["bit",32]
+r:152 ! Numeric ["m","Add","m","bit"]
+r:153 ! Write ["mask","m"]
+r:154 ! Read ["m","mask"]
+r:155 ! Field ["maskp","uip","eq_mask"]
+r:156 ! Write ["maskp","m"]
+r:157 - Return "u"
+region fmt_neg_digits {"signature":{"params":[],"result":"unit"},"slots":{"uip":{"Inout":"ui"},"cmsgp":{"Inout":"text"},"hellop":{"Inout":"text"},"hello":{"Value":"text"},"fixp":{"Inout":"fix"},"fixv":{"Value":"fix"},"neg":{"Value":"i32"},"out":{"Value":"text"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+fn:0 - Resource ["uip","ui"]
+fn:1 ! Field ["cmsgp","uip","chat_msg"]
+fn:2 - Resource ["hellop","$literal:[\"text\",\"hello\"]"]
+fn:3 ! Read ["hello","hellop"]
+fn:4 ! Write ["cmsgp","hello"]
+fn:5 - Resource ["fixp","in_fix"]
+fn:6 ! Read ["fixv","fixp"]
+fn:7 - Int ["neg",-1]
+fn:8 ! Builtin ["out","Format",["fixv","neg"],true]
+fn:11 - Resource ["up","unit"]
+fn:12 ! Read ["u","up"]
+fn:13 - Return "u"
+region fmt_huge_digits {"signature":{"params":[],"result":"unit"},"slots":{"fixp":{"Inout":"fix"},"fixv":{"Value":"fix"},"huge":{"Value":"i32"},"out":{"Value":"text"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+fh:0 - Resource ["fixp","in_fix"]
+fh:1 ! Read ["fixv","fixp"]
+fh:2 - Int ["huge",1000]
+fh:3 ! Builtin ["out","Format",["fixv","huge"],true]
+fh:6 - Resource ["up","unit"]
+fh:7 ! Read ["u","up"]
+fh:8 - Return "u"
+"#;
+
+    let program: Program = format!("{header}{body}").parse().unwrap();
+    let roots = [
+        "run_text".into(),
+        "fmt_neg_digits".into(),
+        "fmt_huge_digits".into(),
+    ];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let legacy = faux_native::program::lower_all_native(&program, &roots).unwrap();
+    let (_, source) = hosted.hosted_source().unwrap();
+    assert!(source.contains("N6_HOST(15,"), "世界 Text 读应走 N6_HOST(15)");
+    assert!(source.contains("N6_HOST(16,"), "世界 Text 写应走 N6_HOST(16)");
+    assert!(source.contains("N6_HOST(17,"), "Text Equal 应走 N6_HOST(17)");
+    assert!(source.contains("N6_HOST(18,"), "TextConcat 应走 N6_HOST(18)");
+    assert!(source.contains("N6_HOST(19,"), "Format 应走 N6_HOST(19)");
+
+    let (hosted_lib, hosted_dir) = compile(&hosted, "text-handles");
+    let (legacy_lib, legacy_dir) = compile(&legacy, "text-handles-legacy");
+    let mut native = unsafe { Session::new(&program, &hosted, &hosted_lib).unwrap() };
+    let mut reference = unsafe { Session::new(&program, &legacy, &legacy_lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    // 1. 正常执行：静态字面量、世界 Text 读写、跨函数 Text 传参/返回、Concat、Format、Equal
+    assert!(
+        oracle
+            .step(&["run_text".into()], vec![], FrameMeter { budget: 512, fuel: 512 })
+            .unwrap()
+            .is_ok()
+    );
+    native.step(&["run_text".into()], vec![], 512, 512).unwrap();
+    reference.step(&["run_text".into()], vec![], 512, 512).unwrap();
+
+    let expected_ui = oracle
+        .world
+        .read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource("ui".into()),
+            path: vec![],
+        })
+        .unwrap();
+    assert_eq!(native.resource("ui"), expected_ui);
+    assert_eq!(native.resource("ui"), reference.resource("ui"));
+    assert_eq!(native.resource("ui")["chat_msg"], serde_json::json!("> hello_"));
+    assert_eq!(
+        native.resource("ui")["out_line"],
+        serde_json::json!("-42 | -9000000000 | 123456789012 | 1.2 | 1.25 | 1.25 | -3.5 | true | hello")
+    );
+    // b0(1) + b1(2) + b2(4) + b3(8) + b5(32) = 47 (b4 为 false)
+    assert_eq!(native.resource("ui")["eq_mask"], serde_json::json!(1 + 2 + 4 + 8 + 32));
+
+    // 2. Format 负精度故障（Overflow）且先前世界 Text 写入必须完整回滚
+    let before_fault = native.resource("ui");
+    let expected_neg = oracle
+        .step(&["fmt_neg_digits".into()], vec![], FrameMeter { budget: 512, fuel: 512 })
+        .unwrap()
+        .unwrap_err();
+    let got_neg = native.step(&["fmt_neg_digits".into()], vec![], 512, 512).unwrap_err();
+    assert_eq!(got_neg, expected_neg);
+    assert_eq!(got_neg.site.to_string(), "fn:10");
+    assert_eq!(native.resource("ui"), before_fault, "故障后世界 Text 写入必须回滚");
+
+    // 3. Format digits > budget 故障（Abandoned）
+    let expected_huge = oracle
+        .step(&["fmt_huge_digits".into()], vec![], FrameMeter { budget: 100, fuel: 100 })
+        .unwrap()
+        .unwrap_err();
+    let got_huge = native.step(&["fmt_huge_digits".into()], vec![], 100, 100).unwrap_err();
+    assert_eq!(got_huge, expected_huge);
+    assert_eq!(got_huge.site.to_string(), "fh:5");
+
+    drop(native);
+    drop(reference);
+    drop(hosted_lib);
+    drop(legacy_lib);
+    fs::remove_dir_all(hosted_dir).unwrap();
+    fs::remove_dir_all(legacy_dir).unwrap();
+}
+
+#[test]
+fn hosted_extern_call_sync_host_requests_and_error_match_reference() {
+    let header = serde_json::json!({
+        "session": "native.extern",
+        "entry": "run_extern",
+        "layouts": {
+            "bool": "Bool",
+            "i32": "I32",
+            "f32": {"Number": "F32"},
+            "f64": {"Number": "F64"},
+            "text": "Text",
+            "unit": {"Record": {}},
+            "color": {"Record": {"0": "f64", "1": "f64", "2": "f64", "3": "f64"}}
+        },
+        "resources": {
+            "out_sum": ["i32", 0],
+            "out_text": ["text", ""],
+            "out_color": ["color", {"0": 0, "1": 0, "2": 0, "3": 0}],
+            "in_f1": ["f32", u64::from(1.5f32.to_bits())],
+            "in_f2": ["f32", u64::from(0.25f32.to_bits())],
+            "in_f3": ["f32", u64::from(0.5f32.to_bits())],
+            "in_f4": ["f32", u64::from(0.75f32.to_bits())],
+            "$literal:[\"text\",\"HUD: \"]": ["text", "HUD: "],
+            "$literal:[\"unit\",{}]": ["unit", {}]
+        },
+        "components": {},
+        "installed": [],
+        "before_resume": null,
+        "budget": 256,
+        "fuel": 256
+    });
+    let body = r#"
+region run_extern {"signature":{"params":[],"result":"unit"},"slots":{"f1p":{"Inout":"f32"},"f2p":{"Inout":"f32"},"f3p":{"Inout":"f32"},"f4p":{"Inout":"f32"},"f1":{"Value":"f32"},"f2":{"Value":"f32"},"f3":{"Value":"f32"},"f4":{"Value":"f32"},"col":{"Value":"color"},"colp":{"Inout":"color"},"a":{"Value":"i32"},"b":{"Value":"i32"},"sum":{"Value":"i32"},"sump":{"Inout":"i32"},"tp":{"Inout":"text"},"t":{"Value":"text"},"echoed":{"Value":"text"},"outtp":{"Inout":"text"},"u":{"Value":"unit"},"up":{"Inout":"unit"}},"owner":null,"lower":null}
+e:0 - Resource ["f1p","in_f1"]
+e:1 ! Read ["f1","f1p"]
+e:2 - Resource ["f2p","in_f2"]
+e:3 ! Read ["f2","f2p"]
+e:4 - Resource ["f3p","in_f3"]
+e:5 ! Read ["f3","f3p"]
+e:6 - Resource ["f4p","in_f4"]
+e:7 ! Read ["f4","f4p"]
+e:8 ! ExternCall ["col","test.rgba",["f1","f2","f3","f4"],true]
+e:11 - Resource ["colp","out_color"]
+e:12 ! Write ["colp","col"]
+e:13 - Int ["a",-7]
+e:14 - Int ["b",20]
+e:15 ! ExternCall ["sum","test.add_i32",["a","b"],true]
+e:18 - Resource ["sump","out_sum"]
+e:19 ! Write ["sump","sum"]
+e:20 - Resource ["tp","$literal:[\"text\",\"HUD: \"]"]
+e:21 ! Read ["t","tp"]
+e:22 ! ExternCall ["echoed","test.echo_text",["t","sum"],true]
+e:25 - Resource ["outtp","out_text"]
+e:26 ! Write ["outtp","echoed"]
+e:27 ! ExternCall ["u","test.draw_box_rotated",["f1","f2","f3","f4","f1","f2","f3","f4","f1","col","a","b","sum","a"],true]
+e:30 ! ExternCall ["u","test.draw_text_2d",["f1","f2","echoed","col","f4"],true]
+e:33 - Resource ["up","$literal:[\"unit\",{}]"]
+e:34 ! Read ["u","up"]
+e:35 - Return "u"
+region extern_err {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Value":"i32"},"r":{"Value":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+x:0 - Int ["a",1]
+x:1 ! ExternCall ["r","test.fail",["a"],true]
+x:4 - Resource ["up","$literal:[\"unit\",{}]"]
+x:5 ! Read ["u","up"]
+x:6 - Return "u"
+region extern_unhandled {"signature":{"params":[],"result":"unit"},"slots":{"r":{"Value":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+y:0 ! ExternCall ["r","test.missing",[],true]
+y:3 - Resource ["up","$literal:[\"unit\",{}]"]
+y:4 ! Read ["u","up"]
+y:5 - Return "u"
+"#;
+
+    let program: Program = format!("{header}{body}").parse().unwrap();
+    let roots = [
+        "run_extern".into(),
+        "extern_err".into(),
+        "extern_unhandled".into(),
+    ];
+    let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let legacy = faux_native::program::lower_all_native(&program, &roots).unwrap();
+    let (_, source) = hosted.hosted_source().unwrap();
+    assert!(source.contains("N6_HOST_IN(20,"), "带参 ExternCall 应走 N6_HOST_IN(20)");
+    assert!(source.contains("N6_HOST(20,"), "零参 ExternCall 应走 N6_HOST(20)");
+
+    let (hosted_lib, hosted_dir) = compile(&hosted, "extern-call");
+    let (legacy_lib, legacy_dir) = compile(&legacy, "extern-call-legacy");
+    let mut native = unsafe { Session::new(&program, &hosted, &hosted_lib).unwrap() };
+    let mut reference = unsafe { Session::new(&program, &legacy, &legacy_lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    // Oracle 外部处理器
+    let oracle_rgba: faux_exec::reference::ExternFn = |args| {
+        let [r, g, b, a] = args else { return Err("bad args".into()) };
+        let f = |v: &serde_json::Value| f32::from_bits(v.as_u64().unwrap() as u32) as f64;
+        Ok(serde_json::json!({
+            "0": f(r).to_bits(),
+            "1": f(g).to_bits(),
+            "2": f(b).to_bits(),
+            "3": f(a).to_bits(),
+        }))
+    };
+    let oracle_add: faux_exec::reference::ExternFn = |args| {
+        let [a, b] = args else { return Err("bad args".into()) };
+        Ok(serde_json::json!(a.as_i64().unwrap() + b.as_i64().unwrap()))
+    };
+    let oracle_echo: faux_exec::reference::ExternFn = |args| {
+        let [t, n] = args else { return Err("bad args".into()) };
+        Ok(serde_json::json!(format!("{}{}", t.as_str().unwrap(), n.as_i64().unwrap())))
+    };
+    let oracle_fail: faux_exec::reference::ExternFn = |_| Err("boom".into());
+    oracle.register_extern("test.rgba", oracle_rgba);
+    oracle.register_extern("test.add_i32", oracle_add);
+    oracle.register_extern("test.echo_text", oracle_echo);
+    oracle.register_extern("test.fail", oracle_fail);
+
+    // RuntimeIds-based 外部处理器（同时挂到 hosted 与 legacy Session）
+    let make_handler = |ids: &faux_runtime::RuntimeIds| -> faux_vm::ExternHandler {
+        let f0 = ids.fields.resolve("0").unwrap();
+        let f1 = ids.fields.resolve("1").unwrap();
+        let f2 = ids.fields.resolve("2").unwrap();
+        let f3 = ids.fields.resolve("3").unwrap();
+        std::sync::Arc::new(move |name, args| match name {
+            "test.rgba" => {
+                let [
+                    faux_runtime::Value::Word(r),
+                    faux_runtime::Value::Word(g),
+                    faux_runtime::Value::Word(b),
+                    faux_runtime::Value::Word(a),
+                ] = args else {
+                    return Some(Err("bad rgba args".into()));
+                };
+                let w = |bits: u64| faux_runtime::Value::Word((f32::from_bits(bits as u32) as f64).to_bits());
+                Some(Ok(faux_runtime::Value::Record(std::collections::BTreeMap::from([
+                    (f0, w(*r)),
+                    (f1, w(*g)),
+                    (f2, w(*b)),
+                    (f3, w(*a)),
+                ]))))
+            }
+            "test.add_i32" => {
+                let [faux_runtime::Value::Word(a), faux_runtime::Value::Word(b)] = args else {
+                    return Some(Err("bad add args".into()));
+                };
+                let sum = (*a as i64) + (*b as i64);
+                Some(Ok(faux_runtime::Value::Word(sum as u64)))
+            }
+            "test.echo_text" => {
+                let [faux_runtime::Value::Text(t), faux_runtime::Value::Word(n)] = args else {
+                    return Some(Err("bad echo args".into()));
+                };
+                Some(Ok(faux_runtime::Value::Text(format!("{t}{}", *n as i64))))
+            }
+            "test.fail" => Some(Err("boom".into())),
+            _ => None,
+        })
+    };
+    native.set_extern_handler(Some(make_handler(native.runtime_ids())));
+    reference.set_extern_handler(Some(make_handler(reference.runtime_ids())));
+
+    // 1. 正常执行：Color 返回值 + i32 负数参数/返回值 + Text 参数/返回值 + 14 参 HostRequest + 含 Text/Color HostRequest
+    assert!(
+        oracle
+            .step(&["run_extern".into()], vec![], FrameMeter { budget: 256, fuel: 256 })
+            .unwrap()
+            .is_ok()
+    );
+    native.step(&["run_extern".into()], vec![], 256, 256).unwrap();
+    reference.step(&["run_extern".into()], vec![], 256, 256).unwrap();
+
+    for res in ["out_sum", "out_text", "out_color"] {
+        let expected = oracle
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource(res.into()),
+                path: vec![],
+            })
+            .unwrap();
+        assert_eq!(native.resource(res), expected, "hosted vs oracle: {res}");
+        assert_eq!(native.resource(res), reference.resource(res), "hosted vs legacy: {res}");
+    }
+    assert_eq!(native.resource("out_sum"), serde_json::json!(13));
+    assert_eq!(native.resource("out_text"), serde_json::json!("HUD: 13"));
+    assert_eq!(native.host_requests, reference.host_requests, "HostRequest 须与旧路径逐位一致");
+    assert_eq!(native.host_requests.len(), 2);
+    assert_eq!(native.host_requests[0].call, "test.draw_box_rotated");
+    assert_eq!(native.host_requests[0].args.len(), 14);
+    assert_eq!(native.host_requests[1].call, "test.draw_text_2d");
+    assert_eq!(native.host_requests[1].args.len(), 5);
+    assert_eq!(
+        native.host_requests[1].args[2],
+        faux_runtime::Value::Text("HUD: 13".into())
+    );
+    assert_eq!(oracle.host_requests.len(), 2);
+    assert_eq!(oracle.host_requests[0].call, "test.draw_box_rotated");
+    assert_eq!(oracle.host_requests[1].call, "test.draw_text_2d");
+
+    // 2. 外部回调返回 Err -> Fault::HostError，位点须与 Oracle/Legacy 一致（ordinal + 2 = x:3）
+    let expected_err = oracle
+        .step(&["extern_err".into()], vec![], FrameMeter { budget: 256, fuel: 256 })
+        .unwrap()
+        .unwrap_err();
+    let got_err = native.step(&["extern_err".into()], vec![], 256, 256).unwrap_err();
+    let ref_err = reference.step(&["extern_err".into()], vec![], 256, 256).unwrap_err();
+    assert_eq!(got_err, expected_err);
+    assert_eq!(got_err, ref_err);
+    assert_eq!(got_err.kind, faux_exec::model::Fault::HostError);
+    assert_eq!(got_err.site.to_string(), "x:3");
+
+    // 3. 未拦截的非 unit 外部调用 -> Fault::HostError（位点 y:2）
+    let expected_missing = oracle
+        .step(&["extern_unhandled".into()], vec![], FrameMeter { budget: 256, fuel: 256 })
+        .unwrap()
+        .unwrap_err();
+    let got_missing = native.step(&["extern_unhandled".into()], vec![], 256, 256).unwrap_err();
+    let ref_missing = reference.step(&["extern_unhandled".into()], vec![], 256, 256).unwrap_err();
+    assert_eq!(got_missing, expected_missing);
+    assert_eq!(got_missing, ref_missing);
+    assert_eq!(got_missing.kind, faux_exec::model::Fault::HostError);
+    assert_eq!(got_missing.site.to_string(), "y:2");
+
+    // 4. metered ExternCall 预算耗尽 -> Fault::Abandoned 在 phase 1（位点 y:1）
+    let expected_budget = oracle
+        .step(&["extern_unhandled".into()], vec![], FrameMeter { budget: 0, fuel: 0 })
+        .unwrap()
+        .unwrap_err();
+    let got_budget = native.step(&["extern_unhandled".into()], vec![], 0, 0).unwrap_err();
+    assert_eq!(got_budget, expected_budget);
+    assert_eq!(got_budget.kind, faux_exec::model::Fault::Abandoned);
+    assert_eq!(got_budget.site.to_string(), "y:1");
+
+    drop(native);
+    drop(reference);
+    drop(hosted_lib);
+    drop(legacy_lib);
+    fs::remove_dir_all(hosted_dir).unwrap();
+    fs::remove_dir_all(legacy_dir).unwrap();
+}
+
 fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     let dir = std::env::temp_dir().join(format!("nat-hosted-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let library_path = dir.join(format!("hosted.{}", std::env::consts::DLL_EXTENSION));
     fs::write(dir.join("program.ll"), &image.ll).unwrap();
-    let mut clang = Command::new("clang");
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
     clang.current_dir(&dir).args(["-O3", "-Wno-override-module", "program.ll"]);
     if let Some((header, source)) = image.hosted_source() {
         fs::write(dir.join("n3.h"), header).unwrap();
@@ -371,11 +1459,18 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     }
     if cfg!(target_vendor = "apple") { clang.arg("-dynamiclib"); } else { clang.arg("-shared"); }
     if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
         for index in image.symbols.values() {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
     } else { clang.arg("-fPIC"); }
-    assert!(clang.arg("-o").arg(&library_path).status().unwrap().success());
+    clang.arg("-o").arg(&library_path);
+    if cfg!(target_os = "linux") && image.hosted_source().is_some() {
+        clang.arg("-lm");
+    }
+    assert!(clang.status().unwrap().success());
     let library = unsafe { Library::open(&library_path).unwrap() };
     (library, dir)
 }

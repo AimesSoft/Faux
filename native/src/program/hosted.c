@@ -1,4 +1,6 @@
+#pragma STDC FP_CONTRACT OFF
 #include "n3.h"
+#include <math.h>
 
 #if defined(_WIN32)
 #define N6_EXPORT __declspec(dllexport)
@@ -31,9 +33,10 @@ typedef struct {
     size_t index;
     uint64_t born, install, key, value;
     uint64_t *output;
+    const uint64_t *input;
 } N6Operands;
 
-enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS, N6_OVERLAPPING };
+enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS, N6_OVERLAPPING, N6_HOST_ERROR };
 
 #define N6_STATUS(expr, site, ordinal) do { \
     uint32_t status = (expr); \
@@ -56,7 +59,12 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
 } while (0)
 
 #define N6_HOST(op, index, born, install, key, value, out, site, ordinal) do { \
-    N6Operands operands = {index, born, install, key, value, out}; \
+    N6Operands operands = {index, born, install, key, value, out, NULL}; \
+    N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
+} while (0)
+
+#define N6_HOST_IN(op, index, born, install, key, value, out, in, site, ordinal) do { \
+    N6Operands operands = {index, born, install, key, value, out, in}; \
     N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
 } while (0)
 
@@ -119,4 +127,62 @@ static inline uint64_t n6_sin_turns(uint64_t turns) {
         sum += term;
     }
     return (uint64_t)(int64_t)(quadrant >= 2 ? -sum : sum);
+}
+
+/* 零 UB 浮点位转换与精确排序/饱和转换，与 exec/src/number.rs 逐位一致。 */
+static inline float n6_u64_to_f32(uint64_t bits) {
+    uint32_t low = (uint32_t)bits;
+    float value;
+    memcpy(&value, &low, sizeof(value));
+    return value;
+}
+
+static inline uint64_t n6_f32_to_u64(float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return (uint64_t)bits;
+}
+
+static inline double n6_u64_to_f64(uint64_t bits) {
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static inline uint64_t n6_f64_to_u64(double value) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static inline double n6_f32_to_f64(uint64_t bits) {
+    return (double)n6_u64_to_f32(bits);
+}
+
+static inline uint64_t n6_f64_to_f32_u64(double value) {
+    return n6_f32_to_u64((float)value);
+}
+
+static inline int n6_eq(uint64_t a, uint64_t b) {
+    return a == b;
+}
+
+static inline int64_t n6_f64_order_key(uint64_t bits) {
+    return (int64_t)(bits ^ ((uint64_t)((int64_t)bits >> 63) >> 1));
+}
+
+static inline int64_t n6_f64_to_i64_sat(double d) {
+    if (isnan(d)) return 0;
+    if (d >= 9223372036854775808.0) return INT64_MAX;
+    if (d <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)d;
+}
+
+static inline __int128 n6_f64_to_i128_sat(double d) {
+    const __int128 i128_max = (__int128)((~(unsigned __int128)0) >> 1);
+    const __int128 i128_min = -i128_max - 1;
+    if (isnan(d)) return 0;
+    if (d >= 170141183460469231731687303715884105728.0) return i128_max;
+    if (d <= -170141183460469231731687303715884105728.0) return i128_min;
+    return (__int128)d;
 }

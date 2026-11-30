@@ -18,11 +18,26 @@ fn inherited_fuel_and_fault_order() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("generated/test-layers");
     fs::create_dir_all(&directory).unwrap();
     let source = directory.join("layers.ll");
-    let library = directory.join("layers.dylib");
+    let library = directory.join(format!("layers.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
+    clang.args([
+        "-O3",
+        if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" },
+        "-Wno-override-module",
+    ]);
+    if cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.arg("-rtlib=compiler-rt");
+        }
+        for index in image.symbols.values() {
+            clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
+        }
+    } else {
+        clang.arg("-fPIC");
+    }
     assert!(
-        Command::new("clang")
-            .args(["-O3", "-dynamiclib", "-Wno-override-module"])
+        clang
             .arg(source)
             .arg("-o")
             .arg(&library)

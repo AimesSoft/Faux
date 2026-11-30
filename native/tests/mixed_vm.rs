@@ -37,7 +37,7 @@ worker.return:0 - Return "n"
     let binary = directory.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
     fs::write(&source, &image.ll).unwrap();
     let symbol = format!("region{}", image.symbols["worker"]);
-    let mut clang = Command::new("clang");
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
     clang.args(["-O3", "-shared", "-Wno-override-module"]);
     if cfg!(windows) {
         for name in [&*symbol, "n6_region_load", "n6_region_store", "n6_region_read4"] {
@@ -137,7 +137,7 @@ find.empty:0 ! Todo
     fs::write(&source, &image.ll).unwrap();
     let symbol = format!("region{}", image.symbols["pair"]);
     let find_symbol = format!("region{}", image.symbols["find"]);
-    let mut clang = Command::new("clang");
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
     clang.args(["-O3", "-shared", "-Wno-override-module"]);
     if cfg!(windows) {
         for name in [
@@ -262,7 +262,7 @@ access:1 - Return "value"
         "fields.dylib"
     });
     fs::write(&source, field_image()).unwrap();
-    let mut clang = Command::new("clang");
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
     clang.args(["-O3", "-shared", "-Wno-override-module"]);
     if cfg!(windows) {
         clang.args([
@@ -502,7 +502,7 @@ fn frozen_llvm_entry_calls_back_into_vm_and_rolls_back() {
     let symbol = format!("region{}", image.symbols["increment"]);
     let update = format!("region{}", image.symbols["update_cell"]);
     let record = format!("region{}", image.symbols["update_record"]);
-    let mut clang = Command::new("clang");
+    let mut clang = Command::new(faux_native::aot::find_clang().unwrap());
     clang.args(["-O3", "-shared", "-Wno-override-module"]);
     if cfg!(windows) {
         clang.arg("-Xlinker").arg(format!("/EXPORT:{symbol}"));
