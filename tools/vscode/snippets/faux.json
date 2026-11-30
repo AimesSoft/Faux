@@ -151,5 +151,100 @@
       "}"
     ],
     "description": "补丁：at_most"
+  },
+  "声明接口": {
+    "prefix": "interface",
+    "body": [
+      "interface ${1:Name} {",
+      "\ttype ${2:Output}",
+      "\tfn ${3:method}(self: ref Self) -> ${4:Self.Output}",
+      "}"
+    ],
+    "description": "声明接口与关联类型/方法"
+  },
+  "实现接口": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:Interface} for ${2:Type} {",
+      "\ttype ${3:Output} = ${4:Text}",
+      "\tfn ${5:method}(self: ref Self) -> ${6:Text} {",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ],
+    "description": "为类型实现接口"
+  },
+  "声明结构体": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "\t${2:field}: ${3:i32}",
+      "}"
+    ],
+    "description": "声明结构体"
+  },
+  "声明组件": {
+    "prefix": "component",
+    "body": [
+      "component ${1:Name} {",
+      "\t${2:field}: ${3:i32}",
+      "}"
+    ],
+    "description": "声明实体组件"
+  },
+  "声明资源": {
+    "prefix": "resource",
+    "body": [
+      "resource ${1:Name} {",
+      "\t${2:field}: ${3:i32}",
+      "}"
+    ],
+    "description": "声明世界资源"
+  },
+  "声明事件": {
+    "prefix": "event",
+    "body": [
+      "event ${1:Name} {",
+      "\t${2:reason}: ${3:Text}",
+      "}"
+    ],
+    "description": "声明事件"
+  },
+  "声明枚举": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Name} {",
+      "\t${2:Variant}",
+      "\t$0",
+      "}"
+    ],
+    "description": "声明枚举类型"
+  },
+  "声明函数": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:x}: ${3:i32}) -> ${4:i32} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "声明函数"
+  },
+  "补丁：linear around": {
+    "prefix": "patch-linear",
+    "body": [
+      "patch ${1:change} on ${2:target} {",
+      "\tlinear around(${3:value}) -> ${4:i32} {",
+      "\t\tnext(${3:value})",
+      "\t}",
+      "}"
+    ],
+    "description": "补丁：线性 around（保证恰好调用一次 next）"
+  },
+  "闭包表达式": {
+    "prefix": "lambda",
+    "body": [
+      "fn(${1:x}: ${2:i32}) -> ${3:i32} { $0 }"
+    ],
+    "description": "块体闭包表达式 fn(x: Type) -> Ret { ... }"
   }
 }

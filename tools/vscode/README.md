@@ -1,10 +1,17 @@
 # Faux 语言支持（VS Code 扩展）
 
-本目录是 Faux（`.fx`）的 VS Code 扩展，提供 TextMate 语法高亮、括号与换行缩进、行注释、常用代码片段以及保存时调用 `fauxc` 的全项目诊断。
+本目录是 Faux（`.fx`）的零外部 npm 依赖 VS Code 扩展，内置轻量实时语言服务，提供：
+
+- **语法高亮与代码片段**：完整覆盖 `interface`、`impl`、`type`、`was`、`as`、`linear around`、`escaping`、`self`/`Self`、结构选择器与 `@line:col` 位置选择器、`::`/`@` 运算符、内建值与词法别名，提供 28 个常用代码片段。
+- **未保存实时诊断 + 保存即时检查**：基于 `fauxc` 的全项目诊断；输入时按防抖延迟将未保存的脏缓冲区写入临时隔离目录校验，并将诊断精准映射回真实源文件与 UTF-16 列号（兼容 Unix 与 Windows 路径），自动取消过期进程且不改动磁盘文件；保存时立即触发检查。
+- **文档符号大纲（Outline / Breadcrumbs）**：容错解析全部 13 类顶层声明（`struct`/`unique struct`/`component`/`resource`/`event`/`enum`/`interface`/`impl`/`registry`/`stage`/`phase`/`define`/`generate`/`const`/`fn`/`task`/`action`/`system`/`extend`/`patch`）及字段、枚举变体、关联类型、方法与 `#anchor` 锚点。
+- **跳转定义（Go to Definition）**：支持同模块符号、`use` 导入符号（含 `use a.b.Sym`、`use a.b.{X, Y}`、`use a.b.*`）、限定路径 `a.b.Sym`、`Type.method` / `Enum.Variant`、结构体字段、`patch ... on target` 目标以及 `#anchor` 锚点。
+- **悬停文档（Hover）**：展示 `fx` 代码签名块、所属模块/域、`was` 旧名与 `///` 文档注释，并为 Faux 内建类型（`i32`/`fix`/`Entity`/`Array`/`Map` 等）与内建值/函数（`world`/`spawn`/`destroy`/`query`/`pairs`/`inputs`/`events`/`schedule`）提供中文说明。
+- **上下文感知补全（Completion）**：`.` 后补全结构体字段、类型方法、枚举变体与模块导出；`#` 后补全锚点；`at ` / `>` 后补全结构选择器步骤；普通位置补全关键字、内建类型/值及同模块与已导入符号。
 
 ## 安装与打包
 
-在 VS Code 的「扩展」视图中选择「从 VSIX 安装」，指向本目录生成的 `faux-language-0.1.0.vsix`，打开 `.fx` 文件即可生效。
+在 VS Code 的「扩展」视图中选择「从 VSIX 安装」，指向本目录生成的 `faux-language-0.2.0.vsix`，打开 `.fx` 文件即可生效。
 
 重新打包 VSIX 不需要 npm，在本目录运行：
 
@@ -12,9 +19,14 @@
 python3 package.py
 ```
 
-代码片段前缀包括 `system`、`task`、`extend`、`extend-case`、`define`、`generate` 以及 `patch-` 系列（`patch-around`、`patch-before`、`patch-after`、`patch-map`、`patch-replace`、`patch-case`、`patch-init`、`patch-anchor`、`patch-add`、`patch-scale`、`patch-at_least`、`patch-at_most`）。
+也可指定输出路径：`python3 package.py -o /path/to/out.vsix`。
 
-## 保存时检查整个项目
+常用代码片段前缀：
+
+- 声明类：`struct`、`component`、`resource`、`event`、`enum`、`interface`、`impl`、`fn`、`lambda`、`system`、`task`、`extend`、`extend-case`、`define`、`generate`
+- 补丁类：`patch-around`、`patch-linear`、`patch-before`、`patch-after`、`patch-map`、`patch-replace`、`patch-case`、`patch-init`、`patch-anchor`、`patch-add`、`patch-scale`、`patch-at_least`、`patch-at_most`
+
+## 实时与保存项目诊断
 
 在打开的工作区文件夹根目录创建 `faux.json`（多根工作区下每个文件夹各自生效）：
 
@@ -29,17 +41,29 @@ python3 package.py
 
 - `base` 和 `mods` 两个数组都必须填写，没有模组时写 `[]`。
 - 需逐个列出所有参与编译的 `.fx` 文件（包括用到的标准库 `std/core.fx`、`std/shell.fx` 以及外壳接口文件）；不展开通配符，路径相对清单所在目录解析，不能重复。
-- 保存工作区内任意 `.fx` 文件或 `faux.json` 时，扩展按顺序传入 `base` 里的文件路径，再为 `mods` 里的每个路径附加 `--mod <路径>`，调用 `fauxc` 做只检查不运行的校验。检查读取磁盘文件，不包含未保存的缓冲区修改。
-- 没有 `faux.json` 时，扩展只启用语法高亮、缩进与代码片段。
+- 编辑 `.fx` 或 `faux.json` 时，如开启 `faux.checkOnType`，扩展会在防抖延迟后将未保存的脏文件写入系统临时目录副本（未修改文件仍直接引用原路径）调用 `fauxc` 检查，并将报错位置映射回真实文件；保存时立即运行检查。
+- 工作区没有 `faux.json` 时，扩展静默跳过外部编译器检查（不产生报错诊断），文档大纲、跳转定义、悬停文档、补全、语法高亮与片段仍完整可用。
 
-默认从 `PATH` 查找 `fauxc`，也可在工作区设置中配置 `"faux.compilerPath": "./bin/fauxc"` 或绝对路径（相对路径相对工作区根目录解析；该项是单个可执行文件路径，不经过 shell）。编译诊断标在编译器报告的文件和字符位置；清单格式错误、进程启动失败或文件读取错误标在 `faux.json` 上。扩展仅在受信任的工作区激活。
+## 配置项
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `faux.compilerPath` | `string` | `"fauxc"` | 检查器命令名或路径；相对路径从工作区根目录解析，不经过 shell。 |
+| `faux.checkOnType` | `boolean` | `true` | 是否在编辑未保存缓冲区时自动防抖运行项目级实时诊断。 |
+| `faux.checkDebounceMs` | `integer` | `350` | 输入触发实时诊断的防抖延迟（毫秒，范围 `50`–`5000`）。 |
+
+扩展仅在受信任的工作区激活。
 
 ## 开发测试
 
-语法高亮测试脚本 `test.cjs` 依赖 `vscode-textmate` 与 `vscode-oniguruma`。这两个包未写入扩展运行依赖，需在开发环境中手动安装后再运行：
+零依赖核心语言服务与端到端诊断测试（仅使用 Node.js 内置模块与 Python 标准库）：
+
+```sh
+node test_lsp.cjs
+```
+
+TextMate 语法高亮引擎测试脚本 `test.cjs` 需要本地开发环境中的 `vscode-textmate` 与 `vscode-oniguruma`（未写入扩展运行依赖，可通过 `FAUX_TEST_MODULES` 指定 `node_modules` 目录）：
 
 ```sh
 node test.cjs
 ```
-
-也可以设置环境变量 `FAUX_TEST_MODULES` 指向已安装这两个包的 `node_modules` 目录。测试会用真实的 TextMate 引擎扫描仓库中的 `std/` 与 `demo/src/` 并核对代表性记号的作用域。使用扩展本身不需要安装这些 npm 包。

@@ -1,13 +1,76 @@
 {
-  "name": "faux-language", "displayName": "Faux 语言支持", "version": "0.1.0",
-  "publisher": "faux-tools", "description": "Faux 高亮、代码片段与保存诊断",
-  "engines": {"vscode": "^1.80.0"}, "categories": ["Programming Languages"],
-  "capabilities": {"untrustedWorkspaces": {"supported": false}},
-  "activationEvents": ["onLanguage:faux", "workspaceContains:faux.json"], "main": "./extension.js",
+  "name": "faux-language",
+  "displayName": "Faux 语言支持",
+  "version": "0.2.0",
+  "publisher": "faux-tools",
+  "description": "Faux 语法高亮、代码片段、实时诊断与轻量语言服务（大纲、跳转定义、悬停文档、上下文补全）",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onLanguage:faux",
+    "workspaceContains:faux.json",
+    "workspaceContains:**/*.fx"
+  ],
+  "main": "./extension.js",
   "contributes": {
-    "languages": [{"id": "faux", "aliases": ["Faux"], "extensions": [".fx"], "configuration": "./language-configuration.json"}],
-    "grammars": [{"language": "faux", "scopeName": "source.faux", "path": "./syntaxes/faux.tmLanguage.json"}],
-    "snippets": [{"language": "faux", "path": "./snippets/faux.json"}],
-    "configuration": {"title": "Faux", "properties": {"faux.compilerPath": {"type": "string", "default": "fauxc", "scope": "resource", "description": "检查器命令名或路径；相对路径从工作区根目录解析。"}}}
+    "languages": [
+      {
+        "id": "faux",
+        "aliases": [
+          "Faux"
+        ],
+        "extensions": [
+          ".fx"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "faux",
+        "scopeName": "source.faux",
+        "path": "./syntaxes/faux.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "faux",
+        "path": "./snippets/faux.json"
+      }
+    ],
+    "configuration": {
+      "title": "Faux",
+      "properties": {
+        "faux.compilerPath": {
+          "type": "string",
+          "default": "fauxc",
+          "scope": "resource",
+          "description": "检查器命令名或路径；相对路径从工作区根目录解析。"
+        },
+        "faux.checkOnType": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "是否在编辑未保存的 .fx 文件时自动防抖运行项目级实时诊断。"
+        },
+        "faux.checkDebounceMs": {
+          "type": "integer",
+          "default": 350,
+          "minimum": 50,
+          "maximum": 5000,
+          "scope": "resource",
+          "description": "输入时触发实时诊断的防抖延迟（毫秒）。"
+        }
+      }
+    }
   }
 }

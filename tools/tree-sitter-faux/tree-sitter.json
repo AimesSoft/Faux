@@ -1,1 +1,17 @@
-{"grammars":[{"name":"faux","scope":"source.faux","path":".","file-types":["fx"],"highlights":"queries/highlights.scm"}],"metadata":{"version":"0.1.0","description":"Faux 编辑器文法"}}
+{
+  "grammars": [
+    {
+      "name": "faux",
+      "scope": "source.faux",
+      "path": ".",
+      "file-types": ["fx"],
+      "highlights": "queries/highlights.scm",
+      "tags": "queries/tags.scm",
+      "indents": "queries/indents.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.2.0",
+    "description": "Faux 编辑器文法"
+  }
+}

@@ -1,0 +1,79 @@
+==================
+接口、关联类型、was 与 self 接收者
+==================
+module traits : sim
+was legacy.Show interface Show {
+  type Output
+  fn show(self) -> Self.Output
+  fn render(self: ref Self, width: i32) -> Text
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (was_clause (path (identifier) (identifier)))
+  (interface_decl (identifier)
+    (assoc_type_decl (identifier))
+    (interface_method (identifier)
+      (parameters (parameter (self)))
+      (type (path (identifier) (identifier))))
+    (interface_method (identifier)
+      (parameters
+        (parameter (self) (parameter_mode) (type (path (identifier))))
+        (parameter (identifier) (type (path (identifier)))))
+      (type (path (identifier))))))
+
+==================
+泛型约束、常量泛型与实现块
+==================
+module traits : sim
+impl<T: Show + Clone, const N: i32> Show for [T; N] as show_array {
+  type Output = Text
+  fn show(self) -> Text {
+    return "ok"
+  }
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (impl_decl
+    (generics
+      (generic_param (identifier) (type_bounds (path (identifier)) (path (identifier))))
+      (generic_param (identifier) (type (path (identifier)))))
+    (path (identifier))
+    (type (type (path (identifier))) (expression (identifier)))
+    (identifier)
+    (assoc_type_binding (identifier) (type (path (identifier))))
+    (routine
+      (signature (path (identifier)) (parameters (parameter (self))) (type (path (identifier))))
+      (block (return_statement (expression (string)))))))
+
+==================
+字段迁移标注与常量泛型显式调用
+==================
+module migrate : sim
+struct Bag {
+  count was legacy.amount: i32 = 0
+}
+fn sample(width: i32 = 80) -> i32 {
+  return make::<4, N>(width)
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (record (identifier)
+    (record_field (identifier)
+      (was_clause (path (identifier) (identifier)))
+      (type (path (identifier)))
+      (expression (number))))
+  (routine
+    (signature
+      (path (identifier))
+      (parameters (parameter (identifier) (type (path (identifier))) (expression (number))))
+      (type (path (identifier))))
+    (block
+      (return_statement
+        (expression
+          (call_expression
+            (expression (identifier))
+            (const_arguments (number) (path (identifier)))
+            (parentheses (identifier))))))))

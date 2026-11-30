@@ -1,0 +1,123 @@
+==================
+函数类型与闭包表达式
+==================
+module closures : sim
+fn apply(cb: escaping sim fn(inout i32, ref bool) -> i32) -> i32 {
+  let f: escaping fn(i32) -> i32 = fn(x: i32) -> i32 {
+    return x + 1
+  }
+  return f(2)
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (routine
+    (signature
+      (path (identifier))
+      (parameters
+        (parameter (identifier)
+          (type
+            (function_type
+              (function_type_param (parameter_mode) (type (path (identifier))))
+              (function_type_param (parameter_mode) (type (path (identifier))))
+              (type (path (identifier)))))))
+      (type (path (identifier))))
+    (block
+      (binding
+        (pattern (path (identifier)))
+        (type
+          (function_type
+            (function_type_param (type (path (identifier))))
+            (type (path (identifier)))))
+        (expression
+          (lambda
+            (parameters (parameter (identifier) (type (path (identifier)))))
+            (type (path (identifier)))
+            (block (return_statement (expression (expression (identifier)) (expression (number))))))))
+      (return_statement
+        (expression
+          (call_expression
+            (expression (identifier))
+            (parentheses (number))))))))
+
+==================
+结构选择器与 linear around
+==================
+module weave : sim
+patch clamp_arg on absorb at if > then > call max#2 > arg 2 {
+  linear around(v) -> i32 {
+    next(v)
+  }
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (patch (identifier) (path (identifier))
+    (selector
+      (selector_step)
+      (selector_step)
+      (selector_step (path (identifier)) (selector_index (number)))
+      (selector_step (number)))
+    (advice
+      (parentheses (identifier))
+      (type (path (identifier)))
+      (block
+        (expression
+          (call_expression
+            (expression (identifier))
+            (parentheses (identifier))))))))
+
+==================
+位置选择器与语句级锚点
+==================
+module anchors : sim
+fn run() -> i32 {
+  #bind: let value = 4
+  #change: return value
+}
+patch at_pos on run at @12:5 {
+  before {
+    #mark: world.out.n += 1
+  }
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (routine
+    (signature (path (identifier)) (parameters) (type (path (identifier))))
+    (block
+      (labeled_statement (anchor (identifier))
+        (binding (pattern (path (identifier))) (expression (number))))
+      (labeled_statement (anchor (identifier))
+        (return_statement (expression (identifier))))))
+  (patch (identifier) (path (identifier))
+    (selector (selector_position (number) (number)))
+    (advice
+      (block
+        (labeled_statement (anchor (identifier))
+          (assignment
+            (expression
+              (field_expression
+                (expression
+                  (field_expression
+                    (expression (identifier))
+                    (identifier)))
+                (identifier)))
+            (expression (number))))))))
+
+==================
+通配结构选择器、二元运算符与字面量步骤
+==================
+module selectors : sim
+patch tweak on calc at .. > binary + > lit -1 {
+  scale 2
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (patch (identifier) (path (identifier))
+    (selector
+      (selector_step)
+      (selector_step (selector_binary_op))
+      (selector_step (selector_literal (number))))
+    (advice (expression (number)))))
