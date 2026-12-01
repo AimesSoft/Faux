@@ -2,6 +2,7 @@
 mod code;
 mod machine;
 mod runtime;
+pub mod save;
 mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
 pub use machine::{

@@ -313,6 +313,7 @@ fn adjacent_projection<'a>(
     Some((base, offset))
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Image {
     pub ll: String,
     pub symbols: BTreeMap<String, usize>,
@@ -326,6 +327,7 @@ pub struct Image {
 
 /// 共享世界镜像的区域入口。区域代码全部在构建时从本体程序编出，本体编号烘成常量，
 /// 和给 iOS 出的目标文件同一来源；会话装载时只核对编号、按发布结果挑入口，不生成机器码。
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct SharedRegions {
     /// 构建时用的本体编号；会话编号表的本体段须与它逐项一致。
     base: faux_runtime::RuntimeIds,
@@ -431,6 +433,17 @@ impl Image {
 
     pub fn has_region_fields(&self) -> bool {
         self.region_fields
+    }
+
+    /// 构造用于 AOT 预编译制品包导出的精简副本：剥离仅编译期使用的 LLVM IR (`ll`)
+    /// 与每个区域入口的 C 源码 (`hosted[i].source`)，避免在 `bundle.json` 中携带数 MB 冗余文本。
+    pub fn stripped_for_bundle(&self) -> Self {
+        let mut copy = self.clone();
+        copy.ll.clear();
+        for entry in &mut copy.hosted {
+            entry.source.clear();
+        }
+        copy
     }
 }
 
@@ -1369,6 +1382,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::ArrayFirst
                             | crate::program::Builtin::ArrayContains
                             | crate::program::Builtin::MapRemove
+                            | crate::program::Builtin::MapLength
                             | crate::program::Builtin::Abs
                             | crate::program::Builtin::EntryName
                             | crate::program::Builtin::SaveSlot

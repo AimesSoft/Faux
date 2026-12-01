@@ -1007,6 +1007,29 @@ impl Tree<'_> {
                     &kids,
                 )
             }
+            Update { base, fields } => {
+                let init = self.expr(base, false)?;
+                if fields.is_empty() {
+                    init
+                } else {
+                    let Type::Record(id) = ctx.checked.types[&key] else { unreachable!() };
+                    let ty = ty.unwrap();
+                    let slot = self.slot("update", ty.clone(), Mode::Inout);
+                    let mut kids = vec![];
+                    for (name, expr) in fields {
+                        let val = self.expr(expr, false)?;
+                        let field = ctx.sigs.fields[&id].iter().find(|field| &field.name == name).unwrap();
+                        let field_ty = ctx.ty(&field.ty);
+                        let val = self.lift(val, &field_ty, expr.pos);
+                        let root = self.local(&slot, expr.pos, true);
+                        let target = self.node(Op::Field { name: name.clone() }, field_ty, Access::Write, expr.pos, &[root]);
+                        kids.push(self.val(Op::Store, unit(), expr.pos, &[target, val]));
+                    }
+                    kids.push(self.local(&slot, pos, false));
+                    let block = self.val(Op::Block, ty, pos, &kids);
+                    self.scope(slot, init, block, pos, false)
+                }
+            }
             Binary { op, left, right } => {
                 let left = self.expr(left, false)?;
                 let right = self.expr(right, false)?;
@@ -1589,6 +1612,23 @@ impl Tree<'_> {
                     let body = self.source_block(body, &unit())?;
                     self.val(Op::Loop, unit(), pos, &[body])
                 }
+                StmtKind::While { conds, body } if matches!(conds.as_slice(), [ast::Cond::Test(_)]) => {
+                    let [ast::Cond::Test(test)] = conds.as_slice() else {
+                        unreachable!()
+                    };
+                    let test = self.expr(test, false)?;
+                    let body = self.source_block(body, &unit())?;
+                    let done = self.val(Op::Brk { depth: 0 }, unit(), pos, &[]);
+                    let branch = self.val(Op::Branch, unit(), pos, &[test, body, done]);
+                    self.val(Op::Loop, unit(), pos, &[branch])
+                }
+                StmtKind::While { conds, body } => {
+                    let (checks, mut kids) = self.checks(conds)?;
+                    kids.push(self.source_block(body, &unit())?);
+                    kids.push(self.val(Op::Brk { depth: 0 }, unit(), pos, &[]));
+                    let cond = self.val(Op::Conditions { checks }, unit(), pos, &kids);
+                    self.val(Op::Loop, unit(), pos, &[cond])
+                }
                 StmtKind::For { pattern, iter, body } => {
                     let start = self.nodes.len();
                     let result = self.iteration(pattern, iter, body, pos)?;
@@ -1671,7 +1711,7 @@ impl Tree<'_> {
                 }
                 _ => return Err(format!("{}:{} 的语句尚未实现核心形发射", pos.line, pos.col)),
             };
-            if matches!(stmt.kind, StmtKind::Assign { op: None, .. } | StmtKind::Loop(_)) {
+            if matches!(stmt.kind, StmtKind::Assign { op: None, .. } | StmtKind::Loop(_) | StmtKind::While { .. }) {
                 self.nodes[index].key = format!("s{}", stmt.id.0);
             }
             let anchor = stmt.label.clone().or_else(|| {

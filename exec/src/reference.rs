@@ -873,6 +873,11 @@ impl Driver<'_, '_> {
                             } else {
                                 state.world.take_key(&place(map), int(key))?
                             }),
+                            (MapLength, [map]) => {
+                                let entries = state.world.read(&place(map))?;
+                                let entries = entries.as_object().unwrap();
+                                json!(i32::try_from(entries.len()).map_err(|_| Fault::Overflow)?)
+                            }
                             (Print, [src]) => {
                                 self.outbox
                                     .output

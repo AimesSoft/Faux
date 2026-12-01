@@ -567,3 +567,43 @@ main:10 - Return "u""#;
         }]
     );
 }
+
+#[test]
+fn map_length_builtin_and_program_serde_round_trip() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let text = r#"{"session":"s","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"id":{"RegistryId":["apple","pear"]},"m":{"Map":"i32"},"rm":{"RegistryMap":["id","unit"]}},"resources":{"m":["m",{"1":10,"2":20,"5":50}],"rm":["rm",{"apple":{},"pear":{}}],"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":100,"fuel":100}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"mp":{"Inout":"m"},"rmp":{"Inout":"rm"},"op":{"Inout":"i32"},"a":{"Value":"i32"},"b":{"Value":"i32"},"sum":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+n:0 - Resource ["mp","m"]
+n:1 ! Builtin ["a","MapLength",["mp"],false]
+n:2 - Resource ["rmp","rm"]
+n:3 ! Builtin ["b","MapLength",["rmp"],false]
+n:4 ! Add ["sum","a","b"]
+n:5 - Resource ["op","out"]
+n:6 ! Write ["op","sum"]
+n:7 - PackRecord ["u",{}]
+n:8 - Return "u""#;
+    let program: Program = text.parse().unwrap();
+    program.check().unwrap();
+
+    // 验证 Program 的 serde 往返序列化完全保真
+    let encoded = serde_json::to_string(&program).unwrap();
+    let decoded: Program = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, program);
+    decoded.check().unwrap();
+
+    let mut session = Session::new(&decoded).unwrap();
+    session
+        .root("main", 0, false, FrameMeter { budget: 100, fuel: 100 })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session
+            .world
+            .read(&Place {
+                root: Root::Resource("out".into()),
+                path: vec![]
+            })
+            .unwrap(),
+        json!(5)
+    );
+}

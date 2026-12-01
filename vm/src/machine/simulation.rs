@@ -1,6 +1,8 @@
 use super::*;
+use crate::save::{LoadReport, SaveData, SaveMeta};
 use faux_exec::reference::{Event, FrameMeter};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
 pub struct Simulation<'a> {
     driver: Driver<'a>,
@@ -11,6 +13,7 @@ pub struct Simulation<'a> {
     scheduled: Vec<(u64, Launch)>,
     roots: VecDeque<Launch>,
     root_events: Option<Vec<Event>>,
+    save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
@@ -30,6 +33,7 @@ impl Code {
             scheduled: vec![],
             roots: VecDeque::new(),
             root_events: None,
+            save_dir: None,
             output: vec![],
             log: vec![],
             overlay: vec![],
@@ -41,6 +45,130 @@ impl Code {
 impl Simulation<'_> {
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.driver.extern_handler = handler;
+    }
+
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.save_dir = dir;
+    }
+
+    pub fn save_dir(&self) -> Option<&Path> {
+        self.save_dir.as_deref()
+    }
+
+    pub fn set_save_meta(&mut self, meta: SaveMeta) {
+        self.driver.save_meta = meta;
+    }
+
+    pub fn export_save(&self) -> Result<SaveData, String> {
+        let mut timers = Vec::with_capacity(self.timers.len());
+        for (due_frame, launch) in &self.timers {
+            timers.push(self.driver.encode_launch_timer(*due_frame, launch)?);
+        }
+        crate::save::capture_world_with_dropped(
+            self.driver.code,
+            &self.driver.world,
+            self.frame,
+            &timers,
+            self.sleeping.len(),
+            &self.driver.save_meta,
+        )
+    }
+
+    /// 原子读档（R-6）：全部解码与校验通过后才替换世界状态，任何失败都不改变当前会话。
+    pub fn import_save(&mut self, save: &SaveData) -> Result<LoadReport, String> {
+        let decoded = crate::save::decode_world_for_restore(
+            self.driver.code,
+            self.driver.world.runtime_ids(),
+            save,
+            &self.driver.save_meta,
+        )?;
+        let mut restored_timers = Vec::with_capacity(decoded.timers.len());
+        for timer in &decoded.timers {
+            let func = &self.driver.code.funcs[timer.target];
+            let mut args = Vec::with_capacity(timer.args.len());
+            for (idx, (rt_val, layout_name)) in
+                timer.args.iter().zip(&timer.arg_layouts).enumerate()
+            {
+                let json_val =
+                    self.driver
+                        .world
+                        .unpack_value(rt_val, &self.driver.code.cfg, layout_name);
+                args.push(Slot::data(json_val, &func.types[idx]));
+            }
+            let owner = timer.metered.then_some(timer.target);
+            restored_timers.push((
+                timer.due_frame,
+                Launch {
+                    target: timer.target,
+                    owner,
+                    args,
+                },
+            ));
+        }
+
+        self.driver.world.restore_from_decoded(
+            decoded.frame,
+            decoded.born,
+            decoded.installs,
+            decoded.tags,
+            decoded.resources,
+            decoded.entities,
+        )?;
+        self.driver
+            .hot
+            .refresh_after_restore(self.driver.code, &self.driver.world);
+
+        self.frame = decoded.frame;
+        self.driver.frame = decoded.frame;
+        self.driver.segment = 0;
+        self.driver.serial = decoded.born.max(1);
+        self.sleeping.clear();
+        self.next_sleeping.clear();
+        self.timers = restored_timers;
+        self.scheduled.clear();
+        self.roots.clear();
+        self.root_events = None;
+        self.driver.ready.clear();
+        self.driver.started.clear();
+        self.driver.suspended.clear();
+        self.driver.inputs.clear();
+        self.driver.visible_events = None;
+        self.driver.event_pending = false;
+        self.driver.recycle_launches();
+        self.driver.effects.clear();
+        self.driver.snapshots.clear();
+        self.driver.active_timers.clear();
+        self.driver.dropped_tasks = 0;
+        self.overlay.clear();
+        self.host_requests.clear();
+        Ok(decoded.report)
+    }
+
+    pub fn save_slot_to_disk(&self, slot: &str) -> Result<PathBuf, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        let save = self.export_save()?;
+        crate::save::write_slot_to_dir(dir, slot, &save)
+    }
+
+    pub fn load_slot_from_disk(&mut self, slot: &str) -> Result<LoadReport, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        if !dir.exists() {
+            let _ = crate::save::resolve_save_path(dir, slot)?;
+            return Err(format!("存档不存在：{}", dir.display()));
+        }
+        let path = crate::save::resolve_save_path(dir, slot)?;
+        self.load_save_file(&path)
+    }
+
+    pub fn load_save_file(&mut self, path: &Path) -> Result<LoadReport, String> {
+        let save = crate::save::read_save_file(path)?;
+        self.import_save(&save)
     }
 
     pub fn take_host_requests(&mut self) -> Vec<HostRequest> {
@@ -100,20 +228,45 @@ impl Simulation<'_> {
         self.driver.recycle_launches();
         self.driver.started.clear();
         self.driver.effects.clear();
+        self.driver.snapshots.clear();
+        self.driver.active_timers.clear();
+        self.driver.dropped_tasks = 0;
     }
 
     fn commit_effects(&mut self, view: bool) {
-        for effect in self.driver.effects.drain(..) {
+        let effects = std::mem::take(&mut self.driver.effects);
+        self.driver.snapshots.clear();
+        self.driver.active_timers.clear();
+        self.driver.dropped_tasks = 0;
+        for effect in effects {
             match effect {
                 Effect::Print(text) => self.output.push(text),
-                Effect::Save(issued, slot) => self.log.push(if issued == slot {
-                    format!("第 {} 帧：已存档到「{slot}」", self.frame)
-                } else {
-                    format!(
-                        "第 {} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」",
-                        self.frame
-                    )
-                }),
+                Effect::Save(issued, slot, snap) => {
+                    let frame = self.frame;
+                    let message = if issued == slot {
+                        if let Some(dir) = &self.save_dir {
+                            let data = match snap {
+                                Some(data) => Ok(*data),
+                                None => self.export_save(),
+                            };
+                            match data
+                                .and_then(|save| crate::save::write_slot_to_dir(dir, &slot, &save))
+                            {
+                                Ok(_) => format!("第 {frame} 帧：已存档到「{slot}」"),
+                                Err(err) => {
+                                    format!("第 {frame} 帧：拒绝存档。无法写入「{slot}」：{err}")
+                                }
+                            }
+                        } else {
+                            format!("第 {frame} 帧：已存档到「{slot}」")
+                        }
+                    } else {
+                        format!(
+                            "第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"
+                        )
+                    };
+                    self.log.push(message);
+                }
                 Effect::Overlay(value) if view => self.overlay.push(value),
                 Effect::Overlay(_) => (),
                 Effect::HostRequest(request) => self.host_requests.push(request),
@@ -253,6 +406,15 @@ impl Simulation<'_> {
         }));
         let mut timers = std::mem::take(&mut self.timers);
         let frame = self.frame;
+        self.driver.active_timers.clear();
+        if !timers.is_empty() {
+            for (due, launch) in timers.iter().filter(|(due, _)| *due > frame) {
+                if let Ok(encoded) = self.driver.encode_launch_timer(*due, launch) {
+                    self.driver.active_timers.push(encoded);
+                }
+            }
+        }
+        self.driver.dropped_tasks = self.sleeping.len();
         let mut due = timers.iter().filter(|(due, _)| *due <= frame);
         while let Some(stack) = due.next().map(|(_, launch)| self.driver.launch_borrowed(launch))
             .or_else(|| roots
@@ -284,12 +446,16 @@ impl Simulation<'_> {
             let mut launches = std::mem::take(&mut self.driver.launches);
             for (due, launch) in launches.drain(..) {
                 if let Some(due) = due {
+                    if let Ok(encoded) = self.driver.encode_launch_timer(due, &launch) {
+                        self.driver.active_timers.push(encoded);
+                    }
                     self.scheduled.push((due, launch));
                 } else {
                     queue.push_back(self.driver.launch(launch));
                 }
             }
             self.driver.launches = launches;
+            self.driver.dropped_tasks = self.next_sleeping.len() + queue.len();
             self.driver.segment += 1;
         }
         self.driver.inputs.clear();

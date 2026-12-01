@@ -536,11 +536,15 @@ struct Driver<'a> {
     launches: Vec<(Option<u64>, Launch)>,
     launch_windows: Vec<Vec<Slot>>,
     effects: Vec<Effect>,
+    snapshots: Vec<crate::save::SaveData>,
+    save_meta: crate::save::SaveMeta,
+    active_timers: Vec<crate::save::SavedTimer>,
+    dropped_tasks: usize,
     extern_handler: Option<ExternHandler>,
 }
 enum Effect {
     Print(String),
-    Save(String, String),
+    Save(String, String, Option<Box<crate::save::SaveData>>),
     Overlay(Value),
     HostRequest(HostRequest),
 }
@@ -658,6 +662,60 @@ impl Code {
     }
 }
 impl Driver<'_> {
+    fn encode_launch_timer(
+        &self,
+        due_frame: u64,
+        launch: &Launch,
+    ) -> Result<crate::save::SavedTimer, String> {
+        let func = &self.code.funcs[launch.target];
+        let mut args = Vec::with_capacity(launch.args.len());
+        for (idx, slot) in launch.args.iter().enumerate() {
+            let ty = &func.types[idx];
+            let Ty::Value(layout_name) = ty else {
+                return Err(format!("定时函数 `{}` 的第 {idx} 个参数不是值类型", func.name));
+            };
+            let json_val = slot.value(ty);
+            let rt_val = self.world.pack_value(&json_val, &self.code.cfg, layout_name);
+            args.push(crate::save::encode_rt_value(
+                &self.code.cfg,
+                self.world.runtime_ids(),
+                layout_name,
+                &rt_val,
+                &self.save_meta,
+            )?);
+        }
+        Ok(crate::save::SavedTimer {
+            due_frame,
+            func: crate::save::to_dot_name(&func.name),
+            args,
+            metered: launch.owner.is_some(),
+        })
+    }
+
+    fn capture_snapshot(&mut self) -> Result<u64, String> {
+        let mut timers = self.active_timers.clone();
+        for (due, launch) in &self.launches {
+            if let Some(due_frame) = due {
+                timers.push(self.encode_launch_timer(*due_frame, launch)?);
+            }
+        }
+        let save = crate::save::capture_world_with_dropped(
+            self.code,
+            &self.world,
+            self.frame.saturating_sub(1),
+            &timers,
+            self.dropped_tasks,
+            &self.save_meta,
+        )?;
+        let handle = self.snapshots.len() as u64;
+        self.snapshots.push(save);
+        Ok(handle)
+    }
+
+    fn take_snapshot(&mut self, handle: u64) -> Option<crate::save::SaveData> {
+        self.snapshots.get(handle as usize).cloned()
+    }
+
     fn resolve_call(&self, target: usize, owner: Option<usize>) -> (usize, Option<mixed::NativeState>) {
         self.routes.as_ref().map_or((target, None), |routes| routes.resolve(target, owner.is_some()))
     }
@@ -813,6 +871,8 @@ impl Driver<'_> {
             self.world.rollback();
             self.started.clear();
             self.suspended.clear();
+            self.effects.clear();
+            self.snapshots.clear();
             if TRACE {
                 self.trace.push(format!("rollback {}", self.frame));
             }
@@ -824,6 +884,7 @@ impl Driver<'_> {
             self.batch_payload.flat_undo += self.world.native_read().flat_undo_bytes() as u64;
         }
         self.world.commit();
+        self.snapshots.clear();
         if TRACE {
             self.trace.push(format!("commit {}", self.frame));
         }
@@ -1255,10 +1316,15 @@ impl Driver<'_> {
                                     .push(Effect::Print(val!(src).as_str().unwrap().to_owned()));
                                 json!({})
                             }
-                            (WriteSave, [ticket, slot, _]) => {
+                            (WriteSave, [ticket, slot, snapshot]) => {
+                                let snap = val!(snapshot)
+                                    .as_u64()
+                                    .and_then(|handle| self.take_snapshot(handle))
+                                    .map(Box::new);
                                 self.effects.push(Effect::Save(
                                     val!(ticket).as_str().unwrap().to_owned(),
                                     val!(slot).as_str().unwrap().to_owned(),
+                                    snap,
                                 ));
                                 regs.set(*ticket, Slot::Empty);
                                 json!({})
@@ -1314,6 +1380,9 @@ impl Driver<'_> {
                                 cfg,
                                 some_type(),
                             )?),
+                            (MapLength, [map]) => {
+                                json!(self.world.collection_len(place!(map))?)
+                            }
                             (ColorRgb, [red, green, blue]) => {
                                 let channel =
                                     |src: &Reg| numeric::real(Number::F32, &val!(src)).to_bits();
@@ -1480,7 +1549,10 @@ impl Driver<'_> {
                         store!(dst, Slot::data(value, &func.types[*dst]));
                     }
                     Todo => return Err(Fault::Todo),
-                    Snapshot(dst) => store!(dst, Slot::Object(json!(self.frame - 1))),
+                    Snapshot(dst) => {
+                        let handle = self.capture_snapshot().map_err(|_| Fault::HostError)?;
+                        store!(dst, Slot::Object(json!(handle)));
+                    }
                     PackSum(dst, tag, src) => store!(dst, Slot::object(json!({tag: val!(src)}))),
                     IsCase(dst, src, tag) => {
                         store!(dst, Slot::Cell(val!(src).get(tag).is_some() as u64))
@@ -2626,6 +2698,10 @@ impl Code {
             launches: vec![],
             launch_windows: vec![],
             effects: vec![],
+            snapshots: vec![],
+            save_meta: crate::save::SaveMeta::default(),
+            active_timers: vec![],
+            dropped_tasks: 0,
             extern_handler: None,
         }
     }

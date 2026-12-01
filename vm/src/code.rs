@@ -214,6 +214,18 @@ impl Code {
     pub fn set_base_ids(&mut self, base: faux_runtime::RuntimeIds) {
         self.base_ids = Some(base);
     }
+    /// 从序列化映像恢复 `Code` 后，重建所有 `#[serde(skip)]` 运行时元数据（直调表、本体编号等）。
+    pub fn finish_deserialize(&mut self, base_ids: Option<faux_runtime::RuntimeIds>) {
+        if let Some(base) = base_ids {
+            self.set_base_ids(base);
+        }
+        #[cfg(feature = "portable")]
+        {
+            self.portable_enabled = true;
+            self.whole.clear();
+        }
+        self.link_direct_calls();
+    }
     /// 关闭生成式标量引擎，让同一份执行形走 Rust 快路径。
     #[cfg(feature = "portable")]
     pub fn disable_portable(&mut self) {

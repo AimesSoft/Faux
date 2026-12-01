@@ -566,6 +566,16 @@ impl Program {
                             };
                             optional(dst, elem)?
                         }
+                        (MapLength, [map]) => {
+                            require(
+                                matches!(
+                                    &cfg.layouts[place(map, false)?],
+                                    Layout::Map(_) | Layout::RegistryMap(..)
+                                ),
+                                "长度需要表",
+                            )?;
+                            value("i32")
+                        }
                         (Print, [line]) => {
                             let Ty::Value(text) = read(line)? else {
                                 return Err("打印需要文本值".into());

@@ -266,7 +266,7 @@ impl MixedRegionHost<'_> {
     pub fn effect(&mut self, effect: MixedEffect) {
         self.effects.push(match effect {
             MixedEffect::Print(text) => Effect::Print(text),
-            MixedEffect::Save(issued, slot) => Effect::Save(issued, slot),
+            MixedEffect::Save(issued, slot, snap) => Effect::Save(issued, slot, snap),
             MixedEffect::Overlay(value) => Effect::Overlay(value),
             MixedEffect::HostRequest(request) => Effect::HostRequest(request),
         });
@@ -299,10 +299,18 @@ impl MixedNativeContext<'_, '_> {
     pub fn effect(&mut self, effect: MixedEffect) {
         self.driver.effects.push(match effect {
             MixedEffect::Print(text) => Effect::Print(text),
-            MixedEffect::Save(issued, slot) => Effect::Save(issued, slot),
+            MixedEffect::Save(issued, slot, snap) => Effect::Save(issued, slot, snap),
             MixedEffect::Overlay(value) => Effect::Overlay(value),
             MixedEffect::HostRequest(request) => Effect::HostRequest(request),
         });
+    }
+
+    pub fn capture_snapshot(&mut self) -> Result<u64, String> {
+        self.driver.capture_snapshot()
+    }
+
+    pub fn take_snapshot(&mut self, handle: u64) -> Option<crate::save::SaveData> {
+        self.driver.take_snapshot(handle)
     }
 
     pub fn call_extern(
@@ -507,7 +515,12 @@ fn arguments_into(driver: &Driver<'_>, entry: &MixedEntry, args: impl ExactSizeI
 
 fn native_local(driver: &mut Driver<'_>, activation: u64, layout: &str, value: &Value) -> Result<Place, String> {
     let cfg = &driver.code.cfg;
-    if !crate::verify::fits(value, layout, &cfg.layouts) {
+    let fits = match cfg.layouts.get(layout) {
+        Some(faux_exec::abi::Layout::SaveTicket) => value.is_string(),
+        Some(faux_exec::abi::Layout::Snapshot) => value.is_u64(),
+        _ => crate::verify::fits(value, layout, &cfg.layouts),
+    };
+    if !fits {
         return Err("原生局部值不合布局".into());
     }
     Ok(driver.world.local(activation, layout, value, cfg))
@@ -546,7 +559,7 @@ pub struct MixedLaunch {
 /// 只有帧提交之后才交付的外壳效果。
 pub enum MixedEffect {
     Print(String),
-    Save(String, String),
+    Save(String, String, Option<Box<crate::save::SaveData>>),
     Overlay(Value),
     HostRequest(HostRequest),
 }
@@ -656,6 +669,140 @@ impl Code {
 impl<'code> MixedSession<'code> {
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.driver.extern_handler = handler;
+    }
+
+    pub fn set_save_meta(&mut self, meta: crate::save::SaveMeta) {
+        self.driver.save_meta = meta;
+    }
+
+    /// 同步本帧尚未到期的定时器与挂起任务数，供帧内 `Snapshot` 捕获完整状态。
+    pub fn set_save_context(
+        &mut self,
+        timers: Vec<crate::save::SavedTimer>,
+        dropped_tasks: usize,
+    ) {
+        self.driver.active_timers = timers;
+        self.driver.dropped_tasks = dropped_tasks;
+    }
+
+    pub fn encode_timer(
+        &self,
+        due_frame: u64,
+        launch: &MixedLaunch,
+    ) -> Result<crate::save::SavedTimer, String> {
+        if !Rc::ptr_eq(&launch.session, &self.identity) {
+            return Err("定时器任务不属于此会话".into());
+        }
+        self.driver.encode_launch_timer(due_frame, &launch.launch)
+    }
+
+    pub fn decode_timer(&self, timer: &crate::save::SavedTimer) -> Result<MixedLaunch, String> {
+        let target = self.target(&timer.func)?;
+        let func = &self.driver.code.funcs[target];
+        if timer.args.len() != func.params {
+            return Err(format!(
+                "定时器函数 `{}` 参数数量不匹配：需要 {} 项，实际 {} 项",
+                func.name,
+                func.params,
+                timer.args.len()
+            ));
+        }
+        let mut warnings = Vec::new();
+        let mut max_tag = 0;
+        let mut args = Vec::with_capacity(func.params);
+        for (idx, encoded) in timer.args.iter().enumerate() {
+            let Ty::Value(layout_name) = &func.types[idx] else {
+                return Err(format!(
+                    "定时器函数 `{}` 的第 {idx} 个参数不是值类型",
+                    func.name
+                ));
+            };
+            let rt_val = crate::save::decode_rt_value(
+                &self.driver.code.cfg,
+                self.driver.world.runtime_ids(),
+                layout_name,
+                encoded,
+                &self.driver.save_meta,
+                &mut warnings,
+                &mut max_tag,
+            )?;
+            let json_val =
+                self.driver
+                    .world
+                    .unpack_value(&rt_val, &self.driver.code.cfg, layout_name);
+            args.push(Slot::data(json_val, &func.types[idx]));
+        }
+        Ok(MixedLaunch {
+            session: self.identity.clone(),
+            committed: Rc::new(Cell::new(true)),
+            due: Some(timer.due_frame),
+            launch: Launch {
+                target,
+                owner: timer.metered.then_some(target),
+                args,
+            },
+        })
+    }
+
+    pub fn export_save(
+        &self,
+        frame: u64,
+        timers: &[crate::save::SavedTimer],
+    ) -> Result<crate::save::SaveData, String> {
+        self.export_save_with_dropped(frame, timers, 0)
+    }
+
+    pub fn export_save_with_dropped(
+        &self,
+        frame: u64,
+        timers: &[crate::save::SavedTimer],
+        dropped_tasks: usize,
+    ) -> Result<crate::save::SaveData, String> {
+        crate::save::capture_world_with_dropped(
+            self.driver.code,
+            &self.driver.world,
+            frame,
+            timers,
+            dropped_tasks,
+            &self.driver.save_meta,
+        )
+    }
+
+    /// 原子读档（R-6）：全部解码与校验通过后才替换世界状态，返回读档报告与规范化后的有效定时器列表。
+    pub fn import_save(
+        &mut self,
+        save: &crate::save::SaveData,
+    ) -> Result<(crate::save::LoadReport, Vec<crate::save::SavedTimer>), String> {
+        let decoded = crate::save::decode_world_for_restore(
+            self.driver.code,
+            self.driver.world.runtime_ids(),
+            save,
+            &self.driver.save_meta,
+        )?;
+        self.driver.world.restore_from_decoded(
+            decoded.frame,
+            decoded.born,
+            decoded.installs,
+            decoded.tags,
+            decoded.resources,
+            decoded.entities,
+        )?;
+        self.driver
+            .hot
+            .refresh_after_restore(self.driver.code, &self.driver.world);
+        self.driver.frame = decoded.frame;
+        self.driver.segment = 0;
+        self.driver.serial = decoded.born.max(1);
+        self.driver.inputs.clear();
+        self.driver.visible_events = None;
+        self.driver.event_pending = false;
+        self.driver.recycle_launches();
+        self.driver.effects.clear();
+        self.driver.snapshots.clear();
+        self.driver.active_timers.clear();
+        self.driver.dropped_tasks = 0;
+        self.kickoff_events.clear();
+        Ok((decoded.report, decoded.valid_timers))
     }
 
     /// 帧提交或回滚后的只读逻辑世界，不暴露物理槽、安装号或待发表事件。
@@ -883,6 +1030,25 @@ impl MixedFrame<'_, '_> {
         }).collect()
     }
 
+    /// 将调度器中的待触发定时器编码为持久化条目，供帧内 `Snapshot` 同步使用。
+    pub fn encode_timer(
+        &self,
+        due_frame: u64,
+        launch: &MixedLaunch,
+    ) -> Result<crate::save::SavedTimer, String> {
+        self.session.encode_timer(due_frame, launch)
+    }
+
+    /// 在帧内同步尚未到期的定时器与挂起任务数，供后续段内的 `Snapshot` 捕获。
+    pub fn set_save_context(
+        &mut self,
+        timers: Vec<crate::save::SavedTimer>,
+        dropped_tasks: usize,
+    ) {
+        self.session.driver.active_timers = timers;
+        self.session.driver.dropped_tasks = dropped_tasks;
+    }
+
     pub fn commit(mut self) -> Result<Vec<MixedEffect>, String> {
         if self.view { return Err("表现根不能提交世界".into()); }
         if self.faulted || !self.session.driver.launches.is_empty() {
@@ -896,6 +1062,9 @@ impl MixedFrame<'_, '_> {
         }
         driver.world.commit();
         driver.event_pending = false;
+        driver.snapshots.clear();
+        driver.active_timers.clear();
+        driver.dropped_tasks = 0;
         self.committed.set(true);
         self.finished = true;
         Ok(Self::take_effects(driver))
@@ -910,13 +1079,16 @@ impl MixedFrame<'_, '_> {
         let driver = &mut self.session.driver;
         let mut events = driver.visible_events.take().ok_or("表现根缺事件视图")?;
         events.extend(driver.world.pending_events(&driver.code.cfg));
+        driver.snapshots.clear();
+        driver.active_timers.clear();
+        driver.dropped_tasks = 0;
         Ok((Self::take_effects(driver), events))
     }
 
     fn take_effects(driver: &mut Driver<'_>) -> Vec<MixedEffect> {
         driver.effects.drain(..).map(|effect| match effect {
             Effect::Print(text) => MixedEffect::Print(text),
-            Effect::Save(key, value) => MixedEffect::Save(key, value),
+            Effect::Save(key, value, snap) => MixedEffect::Save(key, value, snap),
             Effect::Overlay(value) => MixedEffect::Overlay(value),
             Effect::HostRequest(request) => MixedEffect::HostRequest(request),
         }).collect()
@@ -1004,5 +1176,8 @@ impl Drop for MixedFrame<'_, '_> {
         driver.visible_events = None;
         driver.recycle_launches();
         driver.effects.clear();
+        driver.snapshots.clear();
+        driver.active_timers.clear();
+        driver.dropped_tasks = 0;
     }
 }

@@ -179,6 +179,7 @@ pub enum Builtin {
     ArrayPush,
     ArrayPop,
     MapRemove,
+    MapLength,
     Abs,
     Floor,
     Print,
@@ -203,7 +204,7 @@ pub enum Builtin {
     EntryName,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub site: Site,
     pub failure: bool,
@@ -217,7 +218,7 @@ pub struct Header {
     pub owner: Option<Id>,
     pub lower: Option<Id>,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Region {
     pub header: Header,
     pub steps: Vec<Step>,
@@ -236,7 +237,7 @@ pub struct Config {
     pub budget: u64,
     pub fuel: u64,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     pub config: Config,
     pub regions: Names<Region>,

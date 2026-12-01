@@ -20,6 +20,14 @@ pub fn layout(ty: &c::Ty) -> Check<String> {
             return Ok(format!("{kind}<{},{}>", layout(key)?, layout(item)?));
         }
     }
+    if let Some(key) = set_item(ty) {
+        if matches!(key, c::Ty::Prim { name } if name == "i32") {
+            return Ok("set<i32>".into());
+        }
+        if registry_type(key).is_some() {
+            return Ok(format!("set<{}>", layout(key)?));
+        }
+    }
     if let Some(items) = tuple_items(ty) {
         return Ok(format!(
             "tuple<{}>",
@@ -79,6 +87,12 @@ fn map_parts(ty: &c::Ty) -> Option<(&str, &c::Ty, &c::Ty)> {
         return None;
     };
     matches!(name.as_str(), "map" | "orderedMap").then_some((name, key, item))
+}
+fn set_item(ty: &c::Ty) -> Option<&c::Ty> {
+    let c::Ty::App { head, arg } = ty else {
+        return None;
+    };
+    matches!(&**head, c::Ty::Prim { name } if name == "set").then_some(arg)
 }
 fn registry_type(ty: &c::Ty) -> Option<&c::Id> {
     let c::Ty::App { head, arg } = ty else {
@@ -338,6 +352,13 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
             Layout::Map(item)
         };
         layouts.insert(id.clone(), shape);
+    } else if let Some(key) = set_item(ty) {
+        let shape = if registry_type(key).is_some() {
+            Layout::RegistryMap(add_layout(key, layouts)?, "unit".into())
+        } else {
+            Layout::Map("unit".into())
+        };
+        layouts.insert(id.clone(), shape);
     } else if let Some((item, size)) = fixed_array(ty) {
         let item = add_layout(item, layouts)?;
         layouts.insert(id.clone(), Layout::FixedArray(item, size));
@@ -503,7 +524,8 @@ fn builtin(id: &c::Id) -> Option<Builtin> {
         "Array.first" => Builtin::ArrayFirst,
         "Array.contains" => Builtin::ArrayContains,
         "Array.clear" => Builtin::ArrayClear,
-        "Map.remove" => Builtin::MapRemove,
+        "Map.remove" | "OrderedMap.remove" => Builtin::MapRemove,
+        "Map.len" | "OrderedMap.len" | "Set.len" => Builtin::MapLength,
         _ => return None,
     })
 }
@@ -608,6 +630,49 @@ pub fn transform(
             }
         }
         return Ok(Value::Object(object));
+    }
+    if let Some(key_ty) = set_item(ty) {
+        layout(ty)?;
+        if let Some(registry) = registry_type(key_ty) {
+            let rows = tables.get(&key(registry)).ok_or("集合键的注册表不存在")?;
+            if dump {
+                let object = value.as_object().ok_or("集合布局错误")?;
+                return Ok(json!(
+                    rows.iter()
+                        .filter_map(|(name, _)| object.contains_key(name).then_some(name))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            let mut object = serde_json::Map::new();
+            for item in value.as_array().ok_or("集合初值格式错误")? {
+                let name = item
+                    .as_str()
+                    .filter(|name| rows.get(name).is_some())
+                    .ok_or("集合键不是已登记的标识")?;
+                if object.insert(name.to_owned(), json!({})).is_some() {
+                    return Err("集合初值键重复".into());
+                }
+            }
+            return Ok(Value::Object(object));
+        }
+        if dump {
+            let mut keys = vec![];
+            for key in value.as_object().ok_or("集合布局错误")?.keys() {
+                keys.push(key.parse::<i32>().map_err(|_| "集合键不合法")?);
+            }
+            keys.sort();
+            return Ok(json!(keys));
+        }
+        let mut rows = serde_json::Map::new();
+        for item in value.as_array().ok_or("集合初值格式错误")? {
+            let key = item
+                .as_i64()
+                .and_then(|key| i32::try_from(key).ok())
+                .ok_or("集合键非 i32")?
+                .to_string();
+            rows.insert(key, json!({}));
+        }
+        return Ok(Value::Object(rows));
     }
     if let Some((item, size)) = fixed_array(ty) {
         let values = value
@@ -1005,6 +1070,95 @@ impl Builder<'_> {
     fn unit(&mut self, id: &str) -> Check<String> {
         self.literal(id, "unit", json!({}))
     }
+    fn emit_collection_intrinsic(
+        &mut self,
+        id: &str,
+        target: &c::Id,
+        dst: &str,
+        args: &[String],
+        charge: bool,
+    ) -> Check<bool> {
+        if target.pkg != "std.core" {
+            return Ok(false);
+        }
+        match (target.name.as_str(), args) {
+            ("Map.has" | "OrderedMap.has" | "Set.has", [table, key]) => {
+                let table_layout = match self.slot(table)? {
+                    Ty::Inout(name) | Ty::ReadOnly(name) => name,
+                    _ => return Err("成员查询需要表位置".into()),
+                };
+                let item = match self.pool.layouts.get(&table_layout) {
+                    Some(Layout::Map(elem) | Layout::RegistryMap(_, elem)) => elem.clone(),
+                    _ => return Err("成员查询需要表或集合布局".into()),
+                };
+                let optional = format!("optional<{item}>");
+                self.pool.layouts.entry(optional.clone()).or_insert_with(|| {
+                    Layout::Sum(Names::from([
+                        ("some".into(), item),
+                        ("none".into(), "unit".into()),
+                    ]))
+                });
+                if charge {
+                    self.emit_at(json!([self.source, id, self.path]).to_string(), |site| {
+                        Op::Charge(site.clone())
+                    });
+                }
+                let found = self.temp(Ty::Value(optional));
+                self.emit(id, Op::ProbeIndex(found.clone(), table.clone(), key.clone()));
+                self.emit(id, Op::IsCase(dst.into(), found, "some".into()));
+                Ok(true)
+            }
+            ("Set.insert", [table, item]) => {
+                let optional = "optional<unit>".to_owned();
+                self.pool.layouts.entry(optional.clone()).or_insert_with(|| {
+                    Layout::Sum(Names::from([
+                        ("some".into(), "unit".into()),
+                        ("none".into(), "unit".into()),
+                    ]))
+                });
+                if charge {
+                    self.emit_at(json!([self.source, id, self.path]).to_string(), |site| {
+                        Op::Charge(site.clone())
+                    });
+                }
+                let probe = format!("{id}$setInsert");
+                let found = self.temp(Ty::Value(optional));
+                self.emit(&probe, Op::ProbeIndex(found.clone(), table.clone(), item.clone()));
+                let present = self.temp(Ty::Value("bool".into()));
+                self.emit(&probe, Op::IsCase(present.clone(), found, "some".into()));
+                let result = self.choose(
+                    &probe,
+                    present,
+                    Ty::Value("bool".into()),
+                    |builder| builder.literal(&probe, "bool", json!(false)),
+                    |builder| {
+                        let unit = builder.unit(&probe)?;
+                        builder.emit(id, Op::Put(table.clone(), item.clone(), unit));
+                        builder.literal(&probe, "bool", json!(true))
+                    },
+                )?;
+                self.emit(&probe, Op::Copy(dst.into(), result));
+                Ok(true)
+            }
+            ("Set.remove", [_, _]) => {
+                let optional = "optional<unit>".to_owned();
+                self.pool.layouts.entry(optional.clone()).or_insert_with(|| {
+                    Layout::Sum(Names::from([
+                        ("some".into(), "unit".into()),
+                        ("none".into(), "unit".into()),
+                    ]))
+                });
+                let removed = self.temp(Ty::Value(optional));
+                self.emit(
+                    id,
+                    Op::Builtin(removed.clone(), Builtin::MapRemove, args.to_vec(), charge),
+                );
+                self.emit(id, Op::IsCase(dst.into(), removed, "some".into()));
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
     fn probe_place(
         &mut self,
         nodes: &[c::Node],
@@ -1285,7 +1439,7 @@ impl Builder<'_> {
                             patch.target.decl == target.id && patch.target.key == "$entry"
                         })
                     {
-                        let args = target
+                        let args: Vec<String> = target
                             .api
                             .params
                             .iter()
@@ -1293,7 +1447,7 @@ impl Builder<'_> {
                             .collect();
                         if let Some(intrinsic) = builtin(&target.id) {
                             self.emit(id, Op::Builtin(dst.clone(), intrinsic, args, true));
-                        } else {
+                        } else if !self.emit_collection_intrinsic(id, &target.id, &dst, &args, true)? {
                             self.emit(
                                 id,
                                 Op::ExternCall(dst.clone(), key(&target.id), args, true),
@@ -2537,7 +2691,7 @@ impl Builder<'_> {
                 self.emit(id, Op::Read(dst.clone(), place));
                 Ok(dst)
             }
-            C::Construct { form, .. } if matches!(form.as_str(), "map" | "orderedmap") => {
+            C::Construct { form, .. } if matches!(form.as_str(), "map" | "orderedmap" | "set") => {
                 let ty = add_layout(&n.ty, &mut self.pool.layouts)?;
                 if !kids.is_empty() {
                     return Err("未支持有实参的表构造".into());
@@ -2612,7 +2766,18 @@ impl Builder<'_> {
             self.bind_tuple(anchor, pattern, &input.ty, value, &mut bound)?;
             return self.expr(nodes, &selection.edges[1].child, &bound);
         }
-        if ordered_total && (tuple_items(&input.ty).is_some() || refutable_payload)
+        if ordered_total
+            && (tuple_items(&input.ty).is_some()
+                || refutable_payload
+                || number(&input.ty).is_some()
+                || matches!(
+                    &input.ty,
+                    c::Ty::Prim { name } if matches!(name.as_str(), "text" | "bool")
+                )
+                || matches!(
+                    &input.ty,
+                    c::Ty::App { head, .. } if matches!(&**head, c::Ty::Prim { name } if name == "optional")
+                ))
         {
             let result_layout = add_layout(&selection.ty, &mut self.pool.layouts)?;
             let result = self.temp(Ty::Value(result_layout));
@@ -2791,15 +2956,19 @@ impl Builder<'_> {
                 self.source = owner;
                 result
             };
-            self.emit(anchor, Op::Copy(dst.clone(), result));
+            if !self.returned() {
+                self.emit(anchor, Op::Copy(dst.clone(), result));
+                exits.push(self.region.steps.len());
+                self.emit(anchor, Op::Jump(String::new()));
+            }
             labels.insert(arm.to_string(), self.region.steps[start].site.to_string());
-            exits.push(self.region.steps.len());
-            self.emit(anchor, Op::Jump(String::new()));
         }
-        self.emit(anchor, Op::Copy(dst.clone(), dst.clone()));
-        let join = self.region.steps.last().unwrap().site.to_string();
-        for exit in exits {
-            self.region.steps[exit].op = Op::Jump(join.clone())
+        if !exits.is_empty() {
+            self.emit(anchor, Op::Copy(dst.clone(), dst.clone()));
+            let join = self.region.steps.last().unwrap().site.to_string();
+            for exit in exits {
+                self.region.steps[exit].op = Op::Jump(join.clone())
+            }
         }
         for (index, arm) in jumps {
             let target = labels[&arm.to_string()].clone();
@@ -3612,7 +3781,7 @@ pub fn lower(
             } else if let Some(body) = &body {
                 builder.expr(&body.nodes, &body.root, &env)?
             } else {
-                let args = signature
+                let args: Vec<String> = signature
                     .params
                     .iter()
                     .map(|(param, _)| param.clone())
@@ -3620,7 +3789,7 @@ pub fn lower(
                 let dst = builder.temp(Ty::Value(signature.result.clone()));
                 if let Some(intrinsic) = builtin(&d.id) {
                     builder.emit("$entry", Op::Builtin(dst.clone(), intrinsic, args, false));
-                } else {
+                } else if !builder.emit_collection_intrinsic("$entry", &d.id, &dst, &args, false)? {
                     builder.emit(
                         "$entry",
                         Op::ExternCall(dst.clone(), key(&d.id), args, false),

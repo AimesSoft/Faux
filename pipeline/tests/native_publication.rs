@@ -1,11 +1,11 @@
 use faux_exec::abi::{
     Binding, Domain, EntryKey, EntryKind, Fact, Meter, Names, SessionPlan, Version,
 };
-use faux_native::program::{
-    lower,
-    run::{Library, Session},
+use faux_native::{
+    aot::compile_image,
+    program::{lower, run::Session},
 };
-use std::{fs, process::Command};
+use std::fs;
 
 #[test]
 fn published_direct_edge_runs_in_native_image() {
@@ -80,20 +80,8 @@ fn published_direct_edge_runs_in_native_image() {
             .is_err()
     );
 
-    let source = directory.join("program.ll");
-    let binary = directory.join("program.so");
-    fs::write(&source, &image.ll).unwrap();
-    assert!(
-        Command::new("clang")
-            .args(["-shared", "-fPIC", "-Wno-override-module"])
-            .arg(source)
-            .arg("-o")
-            .arg(&binary)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let library = unsafe { Library::open(&binary).unwrap() };
+    let export_indices: Vec<usize> = image.symbols.values().copied().collect();
+    let artifact = compile_image(&image, &directory, &export_indices, false).unwrap();
     let (published, facts) = loaded.published_backend().unwrap();
     let exports: Names<_> = image
         .symbols
@@ -108,10 +96,10 @@ fn published_direct_edge_runs_in_native_image() {
             (key.region.clone(), exports[target])
         })
         .collect();
-    let mut session = unsafe { Session::new(&loaded.program, &image, &library).unwrap() };
+    let mut session = unsafe { Session::new(&loaded.program, &image, &artifact.library).unwrap() };
     session.root(&root.region, 100, 100).unwrap();
     assert_eq!(session.resource("base::out"), serde_json::json!({"n":3}));
     drop(session);
-    drop(library);
+    drop(artifact);
     fs::remove_dir_all(directory).unwrap();
 }

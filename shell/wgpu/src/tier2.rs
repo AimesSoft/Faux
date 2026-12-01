@@ -18,10 +18,16 @@ use faux_exec::{
     model::Fault,
     reference::{Event, ExecutionFault, FrameMeter},
 };
-use faux_native::aot::{AotModule, AotSession, find_clang, infer_domains};
-use faux_pipeline::{FaultInfo, LoadOptions, Loaded, Script, load_modules_with_options};
+use faux_native::{
+    aot::{AotModule, AotSession, find_clang, infer_domains},
+    bundle::{BundleMeta, BundleMode},
+};
+use faux_pipeline::{FaultInfo, FaultMap, LoadOptions, Loaded, Script, load_modules_with_options};
 use faux_runtime::{RuntimeIds, Value as RtValue};
-use faux_vm::{Code, ExternHandler, Failure, HostRequest, Simulation};
+use faux_vm::{
+    Code, ExternHandler, Failure, HostRequest, Simulation,
+    save::{LoadReport as Tier2LoadReport, SAVE_FILE_EXTENSION as TIER2_SAVE_FILE_EXTENSION, SaveMeta},
+};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -205,15 +211,53 @@ fn encode_fix_q32(v: f64) -> Result<i64, String> {
     Ok(scaled as i64)
 }
 
-fn find_input_event_layout(loaded: &Loaded) -> Result<(&str, &Names<String>), String> {
-    if let Some((name, Layout::Sum(cases))) =
-        loaded.program.config.layouts.get_key_value("wgpu.input::InputEvent")
-    {
+/// 第二档会话所需的轻量元数据（与前端 `Loaded` 解耦，可由 `Loaded` 或 AOT 制品包 `BundleMeta` 构造）。
+#[derive(Clone, Debug)]
+pub struct Tier2Meta {
+    pub systems: Vec<String>,
+    pub views: Vec<String>,
+    pub layouts: BTreeMap<String, Layout>,
+    pub fault_map: FaultMap,
+    pub unit_enums: BTreeMap<String, Vec<String>>,
+    pub mods: Vec<String>,
+}
+
+impl Tier2Meta {
+    pub fn from_loaded(loaded: &Loaded) -> Self {
+        Self {
+            systems: loaded.systems().to_vec(),
+            views: loaded.views().to_vec(),
+            layouts: loaded.program.config.layouts.clone(),
+            fault_map: loaded.fault_map(),
+            unit_enums: loaded.unit_enums(),
+            mods: loaded.mods(),
+        }
+    }
+
+    pub fn from_bundle(meta: &BundleMeta, program: &Program) -> Self {
+        Self {
+            systems: meta.systems.clone(),
+            views: meta.views.clone(),
+            layouts: program.config.layouts.clone(),
+            fault_map: meta.fault_map.clone(),
+            unit_enums: meta.unit_enums.clone(),
+            mods: meta.mods.clone(),
+        }
+    }
+
+    pub fn save_meta(&self) -> SaveMeta {
+        SaveMeta {
+            mods: self.mods.clone(),
+            unit_enums: self.unit_enums.clone(),
+        }
+    }
+}
+
+fn find_input_event_layout(meta: &Tier2Meta) -> Result<(&str, &Names<String>), String> {
+    if let Some((name, Layout::Sum(cases))) = meta.layouts.get_key_value("wgpu.input::InputEvent") {
         return Ok((name.as_str(), cases));
     }
-    if let Some((name, Layout::Sum(cases))) = loaded
-        .program
-        .config
+    if let Some((name, Layout::Sum(cases))) = meta
         .layouts
         .iter()
         .find(|(k, v)| k.ends_with("::InputEvent") && matches!(v, Layout::Sum(_)))
@@ -224,7 +268,7 @@ fn find_input_event_layout(loaded: &Loaded) -> Result<(&str, &Names<String>), St
 }
 
 fn pack_variant_payload(
-    loaded: &Loaded,
+    meta: &Tier2Meta,
     cases: &Names<String>,
     variant: &str,
     fields: Vec<JsonValue>,
@@ -232,9 +276,7 @@ fn pack_variant_payload(
     let payload_ty = cases
         .get(variant)
         .ok_or_else(|| format!("InputEvent 缺少变体 `{variant}`"))?;
-    let payload_layout = loaded
-        .program
-        .config
+    let payload_layout = meta
         .layouts
         .get(payload_ty)
         .ok_or_else(|| format!("InputEvent 变体 `{variant}` 缺少载荷布局 `{payload_ty}`"))?;
@@ -269,8 +311,8 @@ fn pack_variant_payload(
 }
 
 /// 将 9 种强类型 `HostInput` 精确编码为第二档 `faux_exec::reference::Event`（校验 `Layout::Sum` 与 Q32.32 `fix` 编码）。
-pub fn encode_tier2_input(loaded: &Loaded, input: &HostInput) -> Result<Event, String> {
-    let (layout_name, cases) = find_input_event_layout(loaded)?;
+pub fn encode_tier2_input(meta: &Tier2Meta, input: &HostInput) -> Result<Event, String> {
+    let (layout_name, cases) = find_input_event_layout(meta)?;
     let (variant, fields) = match input {
         HostInput::Key(code, down) => ("Key", vec![json!(code), json!(down)]),
         HostInput::PointerDelta(dx, dy) => (
@@ -296,7 +338,7 @@ pub fn encode_tier2_input(loaded: &Loaded, input: &HostInput) -> Result<Event, S
         HostInput::Tick(dt) => ("Tick", vec![json!(encode_fix_q32(*dt)?)]),
         HostInput::Resize(w, h) => ("Resize", vec![json!(w), json!(h)]),
     };
-    let value = pack_variant_payload(loaded, cases, variant, fields)?;
+    let value = pack_variant_payload(meta, cases, variant, fields)?;
     Ok(Event {
         layout: layout_name.to_owned(),
         value,
@@ -658,7 +700,12 @@ struct OwnedVmSession {
 }
 
 impl OwnedVmSession {
-    fn new(code: Code, render_cache: Arc<Mutex<RenderCacheState>>) -> Self {
+    fn new(
+        code: Code,
+        render_cache: Arc<Mutex<RenderCacheState>>,
+        save_meta: SaveMeta,
+        save_dir: Option<PathBuf>,
+    ) -> Self {
         let code_ptr = Box::into_raw(Box::new(code));
         // SAFETY: `code_ptr` 指向堆上有效且不再移动的 `Code`，直到 `Drop` 中
         // 先销毁 `self.sim` 后才会通过 `Box::from_raw` 回收。
@@ -666,6 +713,8 @@ impl OwnedVmSession {
         let mut sim = code_ref.simulation();
         let handler = wgpu_extern_handler(sim.runtime_ids(), render_cache);
         sim.set_extern_handler(Some(handler));
+        sim.set_save_meta(save_meta);
+        sim.set_save_dir(save_dir);
         Self {
             sim: ManuallyDrop::new(sim),
             code_ptr,
@@ -692,6 +741,8 @@ impl OwnedAotSession {
     fn new(
         module: AotModule,
         render_cache: Arc<Mutex<RenderCacheState>>,
+        save_meta: SaveMeta,
+        save_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
         let module_ptr = Box::into_raw(Box::new(module));
         // SAFETY: `module_ptr` 指向堆上固定地址的 `AotModule`；若 `session()` 返回 Err，
@@ -701,6 +752,8 @@ impl OwnedAotSession {
             Ok(mut session) => {
                 let handler = wgpu_extern_handler(session.runtime_ids(), render_cache);
                 session.set_extern_handler(Some(handler));
+                session.set_save_meta(save_meta);
+                session.set_save_dir(save_dir);
                 Ok(Self {
                     session: ManuallyDrop::new(session),
                     module_ptr,
@@ -737,10 +790,11 @@ pub struct StepTimingTotals {
     pub frames: u64,
 }
 
-/// 第二档会话封装：承载 `Loaded` 符号信息与 `Vm` / `Native` 运行实例，支持故障定位、重试与帧请求采集。
+/// 第二档会话封装：承载轻量 `Tier2Meta` 与 `Vm` / `Native` 运行实例，支持磁盘存档互通、AOT 制品包直载、故障定位、重试与帧请求采集。
 pub struct Tier2Session {
-    loaded: Loaded,
+    meta: Tier2Meta,
     runtime: Tier2Runtime,
+    render_cache: Arc<Mutex<RenderCacheState>>,
     last_inputs: Vec<Event>,
     last_fault: Option<ResolvedTier2Fault>,
     last_view_errors: Vec<String>,
@@ -802,21 +856,21 @@ fn tier2_meter() -> FrameMeter {
     }
 }
 
-fn format_tier2_fault_short(loaded: &Loaded, failure: &Failure, frame: u64) -> String {
-    let resolved = resolve_failure(loaded, failure, frame);
+fn format_tier2_fault_short(fault_map: &FaultMap, failure: &Failure, frame: u64) -> String {
+    let resolved = resolve_failure(fault_map, failure, frame);
     let file = resolved.info.file.as_deref().unwrap_or("<unknown>");
     let line = resolved.info.line.unwrap_or(0);
     format!("{} ({file}:{line})", resolved.message)
 }
 
-fn resolve_failure(loaded: &Loaded, failure: &Failure, frame: u64) -> ResolvedTier2Fault {
+fn resolve_failure(fault_map: &FaultMap, failure: &Failure, frame: u64) -> ResolvedTier2Fault {
     let exec_fault = ExecutionFault {
         kind: failure.kind,
         frame,
         segment: failure.segment,
         site: failure.site.clone(),
     };
-    let info = loaded.resolve_fault_info(&exec_fault);
+    let info = fault_map.resolve_fault_info(&exec_fault);
     let (kind, msg) = fault_label_and_message(failure.kind);
     ResolvedTier2Fault {
         frame,
@@ -826,8 +880,8 @@ fn resolve_failure(loaded: &Loaded, failure: &Failure, frame: u64) -> ResolvedTi
     }
 }
 
-fn format_view_failure(loaded: &Loaded, failure: &Failure, frame: u64) -> String {
-    let resolved = resolve_failure(loaded, failure, frame);
+fn format_view_failure(fault_map: &FaultMap, failure: &Failure, frame: u64) -> String {
+    let resolved = resolve_failure(fault_map, failure, frame);
     let file = resolved.info.file.as_deref().unwrap_or("<unknown>");
     let line = resolved.info.line.unwrap_or(0);
     let col = resolved.info.col.unwrap_or(0);
@@ -842,6 +896,88 @@ fn format_view_failure(loaded: &Loaded, failure: &Failure, frame: u64) -> String
     )
 }
 
+/// 将源码（含可选模组）编译并导出为零源码、零 `clang` 直载的 AOT 预编译制品包目录。
+pub fn export_aot_bundle(
+    sources: &[SourceEntry],
+    setup_call: Option<&str>,
+    aot_cache: &Path,
+    out_dir: &Path,
+) -> Result<PathBuf, String> {
+    let mut base_files = Vec::new();
+    let mut mod_files = Vec::new();
+    for entry in sources {
+        let sf = SourceFile {
+            path: entry.path.clone(),
+            text: entry.text.clone(),
+            is_mod: entry.is_mod,
+        };
+        if entry.is_mod {
+            mod_files.push(sf);
+        } else {
+            base_files.push(sf);
+        }
+    }
+    if base_files.is_empty() {
+        return Err("缺少本体源文件，无法导出 AOT 预编译制品包".into());
+    }
+    let hosts = base_files.len();
+    let has_mods = !mod_files.is_empty();
+    let mut all_files = base_files.clone();
+    all_files.extend(mod_files);
+
+    let script = tier2_script();
+    let options = wgpu_load_options();
+
+    let all_artifacts = faux::emit_artifacts(&all_files).map_err(|errs| errs.join("\n"))?;
+    let mut loaded = load_modules_with_options(all_artifacts, hosts, &script, None, &options)?;
+    faux_exec::check::check(&loaded.program)?;
+
+    let setup_entry = setup_call
+        .map(|raw| resolve_entry_name(&loaded.program, raw))
+        .transpose()?;
+
+    let module = if has_mods {
+        let base_artifacts =
+            faux::emit_artifacts(&base_files).map_err(|errs| errs.join("\n"))?;
+        let baseline =
+            load_modules_with_options(base_artifacts, hosts, &script, None, &options)?;
+        let domains = infer_domains(&loaded);
+        let (module, _audit) = AotModule::compile_with_mods(
+            &baseline,
+            &mut loaded,
+            setup_entry.as_deref(),
+            &domains,
+            &BTreeMap::new(),
+            aot_cache,
+        )?;
+        module
+    } else {
+        let mut root_set = BTreeSet::new();
+        let mut roots = Vec::new();
+        for name in loaded
+            .systems()
+            .iter()
+            .chain(loaded.views())
+            .chain(setup_entry.iter())
+        {
+            if root_set.insert(name.clone()) {
+                roots.push(name.clone());
+            }
+        }
+        AotModule::compile_program(&loaded.program, &roots, loaded.views(), aot_cache)?
+    };
+
+    let bundle_meta = BundleMeta {
+        systems: loaded.systems().to_vec(),
+        views: loaded.views().to_vec(),
+        call_entry: setup_entry,
+        mods: loaded.mods(),
+        unit_enums: loaded.unit_enums(),
+        fault_map: loaded.fault_map(),
+    };
+    module.export_bundle(out_dir, &bundle_meta)
+}
+
 impl Tier2Session {
     pub fn build(
         sources: &[SourceEntry],
@@ -850,6 +986,7 @@ impl Tier2Session {
         backend: EngineBackend,
         aot_cache_dir: Option<&Path>,
         render_cache: Arc<Mutex<RenderCacheState>>,
+        save_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
         let mut base_files = Vec::new();
         let mut mod_files = Vec::new();
@@ -888,17 +1025,23 @@ impl Tier2Session {
             .map(|raw| resolve_entry_name(&loaded.program, raw))
             .transpose()?;
 
-        let runtime = match backend {
+        let (runtime, meta) = match backend {
             EngineBackend::Vm => {
+                let meta = Tier2Meta::from_loaded(&loaded);
                 let code = faux_vm::compile(&loaded.program)?;
-                let mut vm = OwnedVmSession::new(code, render_cache);
+                let mut vm = OwnedVmSession::new(
+                    code,
+                    Arc::clone(&render_cache),
+                    meta.save_meta(),
+                    save_dir,
+                );
                 if let Some(entry) = setup_entry.as_deref() {
                     match vm.sim.root::<true>(entry, tier2_meter())? {
                         Ok(()) => {}
                         Err(failure) => {
                             return Err(format!(
                                 "开局故障：{}",
-                                format_tier2_fault_short(&loaded, &failure, 0)
+                                format_tier2_fault_short(&meta.fault_map, &failure, 0)
                             ));
                         }
                     }
@@ -907,7 +1050,7 @@ impl Tier2Session {
                     "faux-wgpu: backend=vm, ready={:.1}ms",
                     t0.elapsed().as_secs_f64() * 1000.0
                 );
-                Tier2Runtime::Vm(vm)
+                (Tier2Runtime::Vm(vm), meta)
             }
             EngineBackend::Native => {
                 let cache_dir = aot_cache_dir
@@ -955,6 +1098,7 @@ impl Tier2Session {
                     (module, "Full AOT".to_owned())
                 };
 
+                let meta = Tier2Meta::from_loaded(&loaded);
                 let artifact = module.artifact();
                 let cache_tag = if artifact.cache_hit { "hit" } else { "miss" };
                 let clang_info = if artifact.cache_hit {
@@ -975,19 +1119,24 @@ impl Tier2Session {
                     t0.elapsed().as_secs_f64() * 1000.0,
                 );
 
-                let mut native = OwnedAotSession::new(module, render_cache)?;
+                let mut native = OwnedAotSession::new(
+                    module,
+                    Arc::clone(&render_cache),
+                    meta.save_meta(),
+                    save_dir,
+                )?;
                 if let Some(entry) = setup_entry.as_deref() {
                     match native.session.root(entry, tier2_meter())? {
                         Ok(()) => {}
                         Err(failure) => {
                             return Err(format!(
                                 "开局故障：{}",
-                                format_tier2_fault_short(&loaded, &failure, 0)
+                                format_tier2_fault_short(&meta.fault_map, &failure, 0)
                             ));
                         }
                     }
                 }
-                Tier2Runtime::Native(native)
+                (Tier2Runtime::Native(native), meta)
             }
             EngineBackend::Interp => {
                 return Err("内部错误：Tier2Session 不支持 Interp 后端".into());
@@ -995,8 +1144,9 @@ impl Tier2Session {
         };
 
         Ok(Self {
-            loaded,
+            meta,
             runtime,
+            render_cache,
             last_inputs: Vec::new(),
             last_fault: None,
             last_view_errors: Vec::new(),
@@ -1004,13 +1154,165 @@ impl Tier2Session {
         })
     }
 
+    /// 零源码、零 `pipeline`、零 `clang` 直接加载 AOT 预编译制品包并创建原生会话。
+    pub fn from_bundle(
+        bundle_dir: &Path,
+        setup_override: Option<&str>,
+        skip_setup_call: bool,
+        render_cache: Arc<Mutex<RenderCacheState>>,
+        save_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let t0 = Instant::now();
+        let (module, bundle_meta) = AotModule::load_bundle(bundle_dir)?;
+        let meta = Tier2Meta::from_bundle(&bundle_meta, module.program());
+        let mode_label = match module.mode() {
+            BundleMode::FullAot => "Full AOT",
+            BundleMode::BaseAotWithModVm => "Base AOT + Mod VM",
+        };
+        let raw_setup = setup_override.or(bundle_meta.call_entry.as_deref());
+        let setup_entry = raw_setup
+            .map(|raw| resolve_entry_name(module.program(), raw))
+            .transpose()?;
+
+        let mut native = OwnedAotSession::new(
+            module,
+            Arc::clone(&render_cache),
+            meta.save_meta(),
+            save_dir,
+        )?;
+        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if !skip_setup_call
+            && let Some(entry) = setup_entry.as_deref()
+        {
+            match native.session.root(entry, tier2_meter())? {
+                Ok(()) => {}
+                Err(failure) => {
+                    return Err(format!(
+                        "开局故障：{}",
+                        format_tier2_fault_short(&meta.fault_map, &failure, 0)
+                    ));
+                }
+            }
+        }
+        eprintln!(
+            "faux-wgpu: backend=native (AOT Bundle), load={load_ms:.1}ms, mode={mode_label}, bundle={}",
+            bundle_dir.display(),
+        );
+
+        Ok(Self {
+            meta,
+            runtime: Tier2Runtime::Native(native),
+            render_cache,
+            last_inputs: Vec::new(),
+            last_fault: None,
+            last_view_errors: Vec::new(),
+            timing: StepTimingTotals::default(),
+        })
+    }
+
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        match &mut self.runtime {
+            Tier2Runtime::Vm(vm) => vm.sim.set_save_dir(dir),
+            Tier2Runtime::Native(native) => native.session.set_save_dir(dir),
+        }
+    }
+
+    pub fn save_dir(&self) -> Option<&Path> {
+        match &self.runtime {
+            Tier2Runtime::Vm(vm) => vm.sim.save_dir(),
+            Tier2Runtime::Native(native) => native.session.save_dir(),
+        }
+    }
+
+    pub fn save_slot(&self, slot: &str) -> Result<PathBuf, String> {
+        match &self.runtime {
+            Tier2Runtime::Vm(vm) => vm.sim.save_slot_to_disk(slot),
+            Tier2Runtime::Native(native) => native.session.save_slot_to_disk(slot),
+        }
+    }
+
+    /// 从存档槽名或存档文件路径原子恢复第二档会话，成功后自动清空渲染缓存并立刻刷新一次表现域 `present`。
+    pub fn load_save(&mut self, slot_or_path: &str) -> Result<Tier2LoadReport, String> {
+        let target_path = Path::new(slot_or_path);
+        let is_slot_name = self.save_dir().is_some()
+            && !target_path.is_file()
+            && !target_path.is_absolute()
+            && !slot_or_path.contains('\\')
+            && !slot_or_path.ends_with(TIER2_SAVE_FILE_EXTENSION)
+            && !slot_or_path.starts_with('.');
+        let report = match &mut self.runtime {
+            Tier2Runtime::Vm(vm) => {
+                if is_slot_name {
+                    vm.sim.load_slot_from_disk(slot_or_path)?
+                } else {
+                    vm.sim.load_save_file(target_path)?
+                }
+            }
+            Tier2Runtime::Native(native) => {
+                if is_slot_name {
+                    native.session.load_slot_from_disk(slot_or_path)?
+                } else {
+                    native.session.load_save_file(target_path)?
+                }
+            }
+        };
+
+        // 读档成功后立刻清空贴图/静态网格缓存并刷新表现域，保持与一档读档后画面立即可见一致。
+        self.render_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.last_fault = None;
+        self.last_view_errors.clear();
+        let restored_frame = self.frame();
+        if !self.meta.views.is_empty() && restored_frame > 0 {
+            let view_frame = restored_frame.saturating_sub(1);
+            let views = &self.meta.views;
+            match &mut self.runtime {
+                Tier2Runtime::Vm(vm) => match vm.sim.present::<true>(views, 0, tier2_meter()) {
+                    Ok(faults) => {
+                        for f in &faults {
+                            self.last_view_errors.push(format_view_failure(
+                                &self.meta.fault_map,
+                                f,
+                                view_frame,
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        self.last_view_errors
+                            .push(format!("表现域执行失败：{err}"));
+                    }
+                },
+                Tier2Runtime::Native(native) => {
+                    match native.session.present(views, &[], tier2_meter) {
+                        Ok(faults) => {
+                            for f in &faults {
+                                self.last_view_errors.push(format_view_failure(
+                                    &self.meta.fault_map,
+                                    f,
+                                    view_frame,
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.last_view_errors
+                                .push(format!("表现域执行失败：{err}"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(report)
+    }
+
     pub fn step_timing(&self) -> StepTimingTotals {
         self.timing
     }
 
     #[cfg(test)]
-    pub fn loaded(&self) -> &Loaded {
-        &self.loaded
+    pub fn meta(&self) -> &Tier2Meta {
+        &self.meta
     }
 
     pub fn frame(&self) -> u64 {
@@ -1057,7 +1359,7 @@ impl Tier2Session {
     }
 
     pub fn encode_host_input(&self, input: &HostInput) -> Result<Event, String> {
-        encode_tier2_input(&self.loaded, input)
+        encode_tier2_input(&self.meta, input)
     }
 
     /// 推进一帧模拟域并执行表现域视图；返回 `true` 表示帧已提交，`false` 表示模拟域故障回滚。
@@ -1075,8 +1377,8 @@ impl Tier2Session {
     fn run_step_with(&mut self, inputs: Vec<Event>) -> bool {
         self.last_view_errors.clear();
         let current_frame = self.frame();
-        let systems = self.loaded.systems();
-        let views = self.loaded.views();
+        let systems = &self.meta.systems;
+        let views = &self.meta.views;
         match &mut self.runtime {
             Tier2Runtime::Vm(vm) => {
                 let t_sim = Instant::now();
@@ -1090,7 +1392,7 @@ impl Tier2Session {
                                 Ok(faults) => {
                                     for f in &faults {
                                         self.last_view_errors.push(format_view_failure(
-                                            &self.loaded,
+                                            &self.meta.fault_map,
                                             f,
                                             current_frame,
                                         ));
@@ -1107,7 +1409,8 @@ impl Tier2Session {
                         true
                     }
                     Ok(Err(failure)) => {
-                        self.last_fault = Some(resolve_failure(&self.loaded, &failure, current_frame));
+                        self.last_fault =
+                            Some(resolve_failure(&self.meta.fault_map, &failure, current_frame));
                         false
                     }
                     Err(err) => {
@@ -1128,7 +1431,7 @@ impl Tier2Session {
                                 Ok(faults) => {
                                     for f in &faults {
                                         self.last_view_errors.push(format_view_failure(
-                                            &self.loaded,
+                                            &self.meta.fault_map,
                                             f,
                                             current_frame,
                                         ));
@@ -1146,7 +1449,7 @@ impl Tier2Session {
                     }
                     Ok(Err(failure)) => {
                         self.last_fault =
-                            Some(resolve_failure(&self.loaded, &failure, current_frame));
+                            Some(resolve_failure(&self.meta.fault_map, &failure, current_frame));
                         false
                     }
                     Err(err) => {
@@ -1535,11 +1838,12 @@ system handle in input {
             EngineBackend::Vm,
             None,
             Arc::new(Mutex::new(RenderCacheState::default())),
+            None,
         )
         .expect("build vm session");
-        assert!(encode_tier2_input(tier2_check.loaded(), &HostInput::PointerPos(f64::NAN, 1.0)).is_err());
-        assert!(encode_tier2_input(tier2_check.loaded(), &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
-        assert!(encode_tier2_input(tier2_check.loaded(), &HostInput::Tick(f64::NEG_INFINITY)).is_err());
+        assert!(encode_tier2_input(tier2_check.meta(), &HostInput::PointerPos(f64::NAN, 1.0)).is_err());
+        assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Touch(1, 0, f64::INFINITY, 2.0)).is_err());
+        assert!(encode_tier2_input(tier2_check.meta(), &HostInput::Tick(f64::NEG_INFINITY)).is_err());
 
         // 验证 CLI JSON 解析覆盖 9 种变体
         assert_eq!(parse_host_input_json(r#"{"Key":["KeyA",true]}"#).unwrap(), HostInput::Key("KeyA".into(), true));
@@ -1636,9 +1940,10 @@ system boom in update {
             )
             .unwrap_or_else(|e| panic!("start {backend} failed: {e}"));
 
-            // 二档磁盘存档应返回清晰中文提示，不崩溃
-            assert!(host.save_slot("quicksave").unwrap_err().contains("--backend interp"));
-            assert!(host.load_save("quicksave").unwrap_err().contains("--backend interp"));
+            // 二档已支持磁盘存档；未配置 save_dir 时应返回清晰中文提示且不崩溃
+            assert!(host.supports_disk_save());
+            assert!(host.save_slot("quicksave").unwrap_err().contains("未配置磁盘存档目录"));
+            assert!(host.load_save("quicksave").is_err());
 
             // 第 0 帧：正常推进
             assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Advanced { .. }));
@@ -1841,5 +2146,377 @@ system draw_scene in render {
         }
 
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn interp_and_native_disk_save_interoperability() {
+        let sim = r#"
+module demo.save_interop : sim
+use std.shell
+use std.shell.SaveSlot
+use wgpu.input.*
+
+enum Mood { Calm, Alert, Excited }
+component Hero { hp: i32, name: Text, mood: Mood }
+resource state { score: i32, rev: i32 }
+
+phase update
+
+fn setup() {
+    let _hero = spawn(Hero { hp: 100, name: "Mio", mood: Mood.Calm })
+    world.state.score = 10
+    world.state.rev = 1
+}
+
+system advance in update {
+    world.state.score += 5
+    var do_save = false
+    for ev in inputs(InputEvent) {
+        match ev {
+            InputEvent.Key(k, down) => {
+                if k == "F6" and down {
+                    do_save = true
+                }
+            }
+            _ => {}
+        }
+    }
+    var last_hp = 0
+    for (_, h) in query(&Hero) {
+        h.hp -= 2
+        if h.hp <= 94 {
+            h.mood = Mood.Excited
+        } else if h.hp <= 96 {
+            h.mood = Mood.Alert
+        }
+        last_hp = h.hp
+    }
+    print("s=" + format(world.state.score) + ",hp=" + format(last_hp))
+    if do_save {
+        let slot = SaveSlot.custom("via_shell")
+        with ticket = shell.save_ticket(slot) {
+            shell.write_save(move ticket, slot, world.snapshot())
+        }
+    }
+}
+"#;
+        let view = r#"
+module demo.save_interop_view : view
+use demo.save_interop.*
+use wgpu.gfx.*
+
+system render_it in render {
+    clear(Color.rgb(0.1, 0.2, 0.3))
+    let rev = world.state.rev
+    if not mesh_cached(0, rev) {
+        begin_mesh(0, rev)
+        draw_box(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.7, 0.4))
+        end_mesh()
+    }
+    draw_mesh(0)
+    for (_, h) in query(Hero) {
+        draw_box(
+            f32(world.state.score),
+            f32(h.hp),
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            Color.rgb(0.9, 0.5, 0.2),
+        )
+    }
+}
+"#;
+        let mut sources = base_api_entries();
+        sources.push(SourceEntry {
+            path: "game/save_interop.fx".into(),
+            text: sim.into(),
+            is_mod: false,
+        });
+        sources.push(SourceEntry {
+            path: "game/save_interop_view.fx".into(),
+            text: view.into(),
+            is_mod: false,
+        });
+
+        let cache_dir = unique_aot_cache("save_interop_aot");
+        let save_dir = unique_aot_cache("save_interop_saves");
+
+        // 1. 一档 Interp 推进 2 帧并保存槽位 from_interp
+        let mut h_interp = SessionHost::start_with_backend(
+            sources.clone(),
+            Some("demo.save_interop.setup".into()),
+            EngineBackend::Interp,
+            None,
+        )
+        .expect("start interp");
+        assert!(h_interp.supports_disk_save());
+        h_interp.set_save_dir(Some(save_dir.clone()));
+
+        assert!(matches!(
+            h_interp.step_host_inputs(&[HostInput::Tick(0.05)]),
+            StepOutcome::Advanced { .. }
+        ));
+        assert!(matches!(
+            h_interp.step_host_inputs(&[HostInput::Tick(0.05)]),
+            StepOutcome::Advanced { .. }
+        ));
+        let interp_frame_before_save = h_interp.collect_frame();
+        assert_eq!(h_interp.frame(), 2);
+        let interp_save_path = h_interp.save_slot("from_interp").expect("interp save_slot");
+        assert!(interp_save_path.is_file());
+
+        // 2. Native 与 Vm 分别读取 Interp 写出的存档，校验帧号、立即可见的 FrameCommands 与后续步进输出完全一致
+        let StepOutcome::Advanced {
+            new_output: expected_next_output,
+            ..
+        } = h_interp.step_host_inputs(&[HostInput::Tick(0.05)])
+        else {
+            panic!("interp next step failed");
+        };
+        let expected_next_frame = h_interp.collect_frame();
+
+        for backend in [EngineBackend::Native, EngineBackend::Vm] {
+            let mut h_t2 = SessionHost::start_with_backend(
+                sources.clone(),
+                Some("demo.save_interop.setup".into()),
+                backend,
+                Some(cache_dir.clone()),
+            )
+            .expect("start tier2");
+            assert!(h_t2.supports_disk_save());
+            h_t2.set_save_dir(Some(save_dir.clone()));
+            // 先推进 1 帧让渲染缓存热起来，再读档验证读档后缓存清空并立刻刷新 present
+            assert!(matches!(
+                h_t2.step_host_inputs(&[HostInput::Tick(0.05)]),
+                StepOutcome::Advanced { .. }
+            ));
+            let _ = h_t2.collect_frame();
+
+            let report = h_t2.load_save("from_interp").expect("tier2 load from_interp");
+            assert_eq!(report.frame, 2);
+            assert!(report.warnings.is_empty(), "{backend} warnings={:?}", report.warnings);
+            assert_eq!(h_t2.frame(), 2);
+
+            let restored_frame = h_t2.collect_frame();
+            assert_eq!(
+                restored_frame.mesh_uploads.len(),
+                1,
+                "{backend} 读档后应清空网格缓存并立刻重录静态网格"
+            );
+            assert_eq!(
+                restored_frame.boxes.len(),
+                interp_frame_before_save.boxes.len(),
+                "{backend} 读档后应立即可见实体 3D 盒体"
+            );
+            assert_arr3_close(
+                restored_frame.boxes[0].pos,
+                interp_frame_before_save.boxes[0].pos,
+                &format!("{backend}.restored.box0.pos"),
+            );
+
+            // 继续推进 1 帧，输出和画面与一档完全一致
+            let StepOutcome::Advanced { new_output, .. } =
+                h_t2.step_host_inputs(&[HostInput::Tick(0.05)])
+            else {
+                panic!("{backend} step after load failed");
+            };
+            assert_eq!(new_output, expected_next_output, "{backend} 读档后继续推进输出应与一档一致");
+            let next_frame = h_t2.collect_frame();
+            assert_frame_commands_eq(
+                &expected_next_frame,
+                &next_frame,
+                &format!("{backend}.after_load_next_frame"),
+            );
+        }
+
+        // 3. Native 推进（含 write_save 落盘与 save_slot 落盘）-> 一档 Interp 读取并继续推进验证完全一致
+        let mut h_native = SessionHost::start_with_backend(
+            sources.clone(),
+            Some("demo.save_interop.setup".into()),
+            EngineBackend::Native,
+            Some(cache_dir.clone()),
+        )
+        .expect("start native writer");
+        h_native.set_save_dir(Some(save_dir.clone()));
+
+        assert!(matches!(
+            h_native.step_host_inputs(&[HostInput::Tick(0.05)]),
+            StepOutcome::Advanced { .. }
+        ));
+        match h_native.step_host_inputs(&[HostInput::Key("F6".into(), true), HostInput::Tick(0.05)])
+        {
+            StepOutcome::Advanced { new_log, .. } => {
+                assert_eq!(new_log.len(), 1);
+                assert!(
+                    new_log[0].contains("已存档到「via_shell」"),
+                    "native write_save log={new_log:?}"
+                );
+            }
+            other => panic!("native write_save step failed: {other:?}"),
+        }
+        assert!(save_dir.join("via_shell.fauxsave.json").is_file());
+        let native_save_path = h_native.save_slot("from_native").expect("native save_slot");
+        assert!(native_save_path.is_file());
+        assert_eq!(h_native.frame(), 2);
+
+        let StepOutcome::Advanced {
+            new_output: native_next_out,
+            ..
+        } = h_native.step_host_inputs(&[HostInput::Tick(0.05)])
+        else {
+            panic!("native next step failed");
+        };
+        let native_next_frame = h_native.collect_frame();
+
+        let mut h_interp_load = SessionHost::start_with_backend(
+            sources,
+            Some("demo.save_interop.setup".into()),
+            EngineBackend::Interp,
+            None,
+        )
+        .expect("start interp reader");
+        h_interp_load.set_save_dir(Some(save_dir.clone()));
+        let report_from_native = h_interp_load
+            .load_save("from_native")
+            .expect("interp load from_native");
+        assert_eq!(report_from_native.frame, 2);
+        assert!(
+            report_from_native.warnings.is_empty(),
+            "warnings={:?}",
+            report_from_native.warnings
+        );
+        let StepOutcome::Advanced {
+            new_output: interp_after_native_out,
+            ..
+        } = h_interp_load.step_host_inputs(&[HostInput::Tick(0.05)])
+        else {
+            panic!("interp step after loading native save failed");
+        };
+        assert_eq!(interp_after_native_out, native_next_out);
+        let interp_after_native_frame = h_interp_load.collect_frame();
+        assert_eq!(interp_after_native_frame.boxes.len(), native_next_frame.boxes.len());
+        assert_arr3_close(
+            interp_after_native_frame.boxes[0].pos,
+            native_next_frame.boxes[0].pos,
+            "interp_after_native.box0.pos",
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::remove_dir_all(&save_dir);
+    }
+
+    #[test]
+    fn aot_bundle_export_and_zero_source_load_match_direct_native() {
+        let mut base_sources = base_api_entries();
+        base_sources.push(SourceEntry {
+            path: "examples/voxel/world.fx".into(),
+            text: include_str!("../examples/voxel/world.fx").into(),
+            is_mod: false,
+        });
+        base_sources.push(SourceEntry {
+            path: "examples/voxel/view.fx".into(),
+            text: include_str!("../examples/voxel/view.fx").into(),
+            is_mod: false,
+        });
+
+        let mut modded_sources = base_sources.clone();
+        modded_sources.push(SourceEntry {
+            path: "examples/voxel/mods/sunset_retro.fx".into(),
+            text: include_str!("../examples/voxel/mods/sunset_retro.fx").into(),
+            is_mod: true,
+        });
+
+        let cache_dir = unique_aot_cache("bundle_aot_cache");
+        let bundle_root = unique_aot_cache("bundle_out");
+
+        let script = [
+            vec![
+                HostInput::Resize(960, 600),
+                HostInput::Key("KeyW".into(), true),
+                HostInput::Tick(0.05),
+            ],
+            vec![
+                HostInput::PointerDelta(0.15, -0.05),
+                HostInput::Wheel(1),
+                HostInput::Tick(0.05),
+            ],
+            vec![
+                HostInput::Key("KeyW".into(), false),
+                HostInput::Key("Space".into(), true),
+                HostInput::Tick(0.05),
+            ],
+        ];
+
+        for (label, sources) in [("base", base_sources), ("modded", modded_sources)] {
+            let bundle_dir = bundle_root.join(label);
+            let manifest_path = export_aot_bundle(
+                &sources,
+                Some("voxel.world.setup"),
+                &cache_dir,
+                &bundle_dir,
+            )
+            .unwrap_or_else(|e| panic!("export_aot_bundle {label} failed: {e}"));
+            assert!(manifest_path.is_file(), "bundle.json should exist");
+            assert!(
+                bundle_dir
+                    .join(format!("program.{}", std::env::consts::DLL_EXTENSION))
+                    .is_file(),
+                "compiled dylib should exist in bundle dir"
+            );
+
+            let mut h_direct = SessionHost::start_with_backend(
+                sources,
+                Some("voxel.world.setup".into()),
+                EngineBackend::Native,
+                Some(cache_dir.clone()),
+            )
+            .unwrap_or_else(|e| panic!("direct native {label} failed: {e}"));
+
+            let mut h_bundle = SessionHost::start_from_bundle(bundle_dir, None, None)
+                .unwrap_or_else(|e| panic!("start_from_bundle {label} failed: {e}"));
+            assert_eq!(h_bundle.backend(), EngineBackend::Native);
+            assert!(h_bundle.supports_disk_save());
+
+            let mut first_frame_bundle = None;
+            for (idx, inputs) in script.iter().enumerate() {
+                assert!(matches!(
+                    h_direct.step_host_inputs(inputs),
+                    StepOutcome::Advanced { .. }
+                ));
+                assert!(matches!(
+                    h_bundle.step_host_inputs(inputs),
+                    StepOutcome::Advanced { .. }
+                ));
+                let f_direct = h_direct.collect_frame();
+                let f_bundle = h_bundle.collect_frame();
+                assert!(!f_bundle.boxes.is_empty(), "{label} bundle 应生成 3D 盒体");
+                assert_frame_commands_eq(
+                    &f_direct,
+                    &f_bundle,
+                    &format!("bundle_{label}.f{idx}.direct_vs_bundle"),
+                );
+                if idx == 0 {
+                    first_frame_bundle = Some(f_bundle);
+                }
+            }
+
+            // 验证 restart() 直接从同一 bundle_dir 重建会话并完全复现首帧
+            h_bundle.restart().expect("restart bundle session");
+            assert_eq!(h_bundle.frame(), 0);
+            assert!(matches!(
+                h_bundle.step_host_inputs(&script[0]),
+                StepOutcome::Advanced { .. }
+            ));
+            let restarted_f0 = h_bundle.collect_frame();
+            assert_frame_commands_eq(
+                first_frame_bundle.as_ref().unwrap(),
+                &restarted_f0,
+                &format!("bundle_{label}.restarted_f0"),
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::remove_dir_all(&bundle_root);
     }
 }

@@ -314,6 +314,12 @@ impl Code {
                                 };
                             optional(*dst, item)?
                         }
+                        (MapLength, [map]) => {
+                            match self.cfg.layouts.get(place(*map, false)?).ok_or_else(bad)? {
+                                Layout::Map(_) | Layout::RegistryMap(..) => value("i32"),
+                                _ => return Err(bad()),
+                            }
+                        }
                         (ColorRgb | ColorMix, [first, second, ratio]) => {
                             let ty = destination()?;
                             let Some(Layout::Record(fields)) = self.cfg.layouts.get(ty) else {

@@ -2160,6 +2160,14 @@ impl Context<'_> {
                             let value = self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                             self.optional(ty(dst), value)
                         }
+                        MapLength => {
+                            let len = self
+                                .world
+                                .fast()
+                                .collection_len(&self.places[left as usize])
+                                .map_err(world_fault)?;
+                            u64::from(u32::try_from(len).map_err(|_| 1u32)?)
+                        }
                         ArrayClear => {
                             self.world.fast_mut().edit(&self.places[left as usize], &rt::Edit::Clear).map_err(world_fault)?;
                             self.value(rt::Value::Record(BTreeMap::new()))

@@ -1150,6 +1150,37 @@ impl Engine {
         }).collect();
         engine
     }
+    pub(super) fn refresh_after_restore(&mut self, code: &Code, world: &World) {
+        for (func, reads) in code.funcs.iter().zip(&mut self.constant_reads) {
+            for (pc, entry) in reads.iter_mut().enumerate() {
+                if let Some((dst, slot)) = entry
+                    && let Ins::Resource(_, key) = &func.ops[pc]
+                    && !key.starts_with("$literal:")
+                {
+                    let ty = &code.cfg.resources[key].0;
+                    let res_id = world.resource_id(key);
+                    if let Ok(raw) = world.native_read().read_resource(res_id) {
+                        let value = world.unpack_value(&raw, &code.cfg, ty);
+                        *slot = match &func.types[*dst] {
+                            Ty::Value(id)
+                                if matches!(code.cfg.layouts.get(id), Some(Layout::Sum(arms)) if arms.get("some").is_some_and(|ty| matches!(code.cfg.layouts[ty], Layout::Entity)))
+                                    && value
+                                        .get("none")
+                                        .and_then(Value::as_object)
+                                        .is_some_and(|unit| unit.is_empty()) =>
+                            {
+                                Slot::MaybeEntity(None)
+                            }
+                            _ => Slot::data(value, &func.types[*dst]),
+                        };
+                    }
+                }
+            }
+        }
+        for table in self.memo.iter_mut().flatten() {
+            table.fill(None);
+        }
+    }
     pub(super) fn active(&self, func: usize, pc: usize) -> bool {
         matches!(self.ops[func][pc], WordOp::Less(..))
             && matches!(

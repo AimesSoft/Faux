@@ -15,7 +15,7 @@ use faux_exec::{
     reference::{Event, ExecutionFault, FrameMeter, Session},
 };
 use link::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,6 +73,71 @@ pub struct FaultInfo {
     pub line: Option<u32>,
     pub col: Option<u32>,
     pub is_mod: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLoc {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaultMap {
+    pub mods: Vec<String>,
+    pub sources: BTreeMap<String, BTreeMap<String, SourceLoc>>,
+}
+
+impl FaultMap {
+    pub fn resolve_fault_info(&self, fault: &ExecutionFault) -> FaultInfo {
+        let kind = if fault.kind == faux_exec::model::Fault::OverlappingInout {
+            "Overlap".into()
+        } else {
+            format!("{:?}", fault.kind)
+        };
+        let parsed: Result<(String, String, Vec<Value>), _> =
+            serde_json::from_str(&fault.site.node);
+        let Ok((owner, raw_key, _path)) = parsed else {
+            return FaultInfo {
+                kind,
+                frame: fault.frame,
+                module: String::new(),
+                function: fault.site.node.clone(),
+                file: None,
+                line: None,
+                col: None,
+                is_mod: false,
+            };
+        };
+        let (pkg, name) = owner
+            .split_once("::")
+            .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
+        let anchor_key = raw_key
+            .split_once("$callFn:")
+            .map_or(raw_key.as_str(), |(source, _)| source);
+        let (file, line, col) = match self
+            .sources
+            .get(&owner)
+            .and_then(|anchors| anchors.get(anchor_key))
+        {
+            Some(loc) => (
+                (!loc.file.is_empty()).then(|| loc.file.clone()),
+                Some(loc.line),
+                Some(loc.col),
+            ),
+            None => (None, None, None),
+        };
+        FaultInfo {
+            kind,
+            frame: fault.frame,
+            module: pkg.into(),
+            function: name.into(),
+            file,
+            line,
+            col,
+            is_mod: self.mods.iter().any(|m| m == pkg),
+        }
+    }
 }
 
 pub struct Loaded {
@@ -232,6 +297,101 @@ impl Loaded {
         self.linked.mods.clone()
     }
 
+    fn lookup_source(&self, owner: &str, anchor_key: &str) -> Option<&faux::core::Source> {
+        fn find_in_body<'a>(body: &'a Body, anchor_key: &str) -> Option<&'a faux::core::Source> {
+            body.nodes
+                .iter()
+                .find(|node| node.key == anchor_key)
+                .or_else(|| {
+                    body.nodes
+                        .iter()
+                        .find(|node| node.key == body.root)
+                        .or_else(|| body.nodes.first())
+                })
+                .map(|node| &node.site)
+        }
+        if let Some(decl) = self.linked.decls.get(owner) {
+            decl.body
+                .as_ref()
+                .and_then(|body| body.nodes.iter().find(|node| node.key == anchor_key))
+                .or_else(|| {
+                    decl.default_nodes
+                        .iter()
+                        .find(|node| node.key == anchor_key)
+                })
+                .map(|node| &node.site)
+                .or_else(|| decl.body.as_ref().and_then(|b| find_in_body(b, anchor_key)))
+        } else if let Some(patch) = self.linked.patches.iter().find(|p| key(&p.id) == owner) {
+            patch.body.as_ref().and_then(|b| find_in_body(b, anchor_key))
+        } else {
+            self.linked
+                .decls
+                .values()
+                .flat_map(|decl| &decl.members)
+                .filter_map(|member| member.fallback_tree.as_ref())
+                .find(|tree| key(&tree.decl) == owner)
+                .and_then(|tree| find_in_body(&tree.body, anchor_key))
+        }
+    }
+
+    pub fn fault_map(&self) -> FaultMap {
+        let mut sources: BTreeMap<String, BTreeMap<String, SourceLoc>> = BTreeMap::new();
+        for region in self.program.regions.values() {
+            for step in &region.steps {
+                let Ok((owner, raw_key, _path)) =
+                    serde_json::from_str::<(String, String, Vec<Value>)>(&step.site.node)
+                else {
+                    continue;
+                };
+                let anchor_key = raw_key
+                    .split_once("$callFn:")
+                    .map_or(raw_key.as_str(), |(source, _)| source);
+                if sources
+                    .get(&owner)
+                    .is_some_and(|anchors| anchors.contains_key(anchor_key))
+                {
+                    continue;
+                }
+                if let Some(site) = self.lookup_source(&owner, anchor_key)
+                    && let (Ok(line), Ok(col)) =
+                        (u32::try_from(site.line), u32::try_from(site.column))
+                {
+                    sources.entry(owner).or_default().insert(
+                        anchor_key.to_owned(),
+                        SourceLoc {
+                            file: site.file.clone(),
+                            line,
+                            col,
+                        },
+                    );
+                }
+            }
+        }
+        FaultMap {
+            mods: self.linked.mods.clone(),
+            sources,
+        }
+    }
+
+    pub fn unit_enums(&self) -> BTreeMap<String, Vec<String>> {
+        self.linked
+            .decls
+            .iter()
+            .filter(|(_, decl)| {
+                decl.kind == Kind::Variant
+                    && decl.members.iter().all(|member| {
+                        matches!(&member.ty, faux::core::Ty::Prim { name } if name == "unit")
+                    })
+            })
+            .map(|(name, decl)| {
+                (
+                    name.clone(),
+                    decl.members.iter().map(|member| member.name.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
     pub fn resolve_fault_info(&self, fault: &ExecutionFault) -> FaultInfo {
         let kind = if fault.kind == faux_exec::model::Fault::OverlappingInout {
             "Overlap".into()
@@ -258,41 +418,7 @@ impl Loaded {
         let anchor_key = raw_key
             .split_once("$callFn:")
             .map_or(raw_key.as_str(), |(source, _)| source);
-        fn find_in_body<'a>(body: &'a Body, anchor_key: &str) -> Option<&'a faux::core::Source> {
-            body.nodes
-                .iter()
-                .find(|node| node.key == anchor_key)
-                .or_else(|| {
-                    body.nodes
-                        .iter()
-                        .find(|node| node.key == body.root)
-                        .or_else(|| body.nodes.first())
-                })
-                .map(|node| &node.site)
-        }
-        let source = if let Some(decl) = self.linked.decls.get(&owner) {
-            decl.body
-                .as_ref()
-                .and_then(|body| body.nodes.iter().find(|node| node.key == anchor_key))
-                .or_else(|| {
-                    decl.default_nodes
-                        .iter()
-                        .find(|node| node.key == anchor_key)
-                })
-                .map(|node| &node.site)
-                .or_else(|| decl.body.as_ref().and_then(|b| find_in_body(b, anchor_key)))
-        } else if let Some(patch) = self.linked.patches.iter().find(|p| key(&p.id) == owner) {
-            patch.body.as_ref().and_then(|b| find_in_body(b, anchor_key))
-        } else {
-            self.linked
-                .decls
-                .values()
-                .flat_map(|decl| &decl.members)
-                .filter_map(|member| member.fallback_tree.as_ref())
-                .find(|tree| key(&tree.decl) == owner)
-                .and_then(|tree| find_in_body(&tree.body, anchor_key))
-        };
-        let (file, line, col) = match source {
+        let (file, line, col) = match self.lookup_source(&owner, anchor_key) {
             Some(site) => (
                 (!site.file.is_empty()).then(|| site.file.clone()),
                 u32::try_from(site.line).ok(),

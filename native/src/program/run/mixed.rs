@@ -32,14 +32,12 @@ impl Operand {
                         | Layout::Bool
                         | Layout::Entity
                         | Layout::RegistryId(_)
+                        | Layout::Snapshot
                 ) =>
             {
                 Ok(Self::Word(program.config.layouts[id].clone()))
             }
-            Ty::Value(id)
-                if supported(&program.config.layouts, id, &mut BTreeSet::new())
-                    && !matches!(program.config.layouts[id], Layout::Snapshot) =>
-            {
+            Ty::Value(id) if supported(&program.config.layouts, id, &mut BTreeSet::new()) => {
                 Ok(Self::Composite(id.clone()))
             }
             Ty::Inout(_) | Ty::ReadOnly(_) => Ok(Self::Place),
@@ -120,6 +118,7 @@ enum StepPlan {
     AdvanceArray,
     ProbeIndex(Option<MapKey>, Layout),
     Array(Builtin, Option<Operand>),
+    MapRemove(MapKey),
     Emit(String, Operand),
     Events(String, String),
     OpenInputs(String),
@@ -132,7 +131,7 @@ enum StepPlan {
         result: Operand,
         is_unit: bool,
     },
-    TakeLocal(Operand),
+    TakeLocal(String, Operand),
     Snapshot,
     EntityComponent(String, bool),
     ProbeComponent(String),
@@ -557,8 +556,11 @@ impl MixedTable<'_> {
                         let map = matches!(layouts[layout_id(slot_type(region, source))], Layout::Map(_) | Layout::RegistryMap(..));
                         StepPlan::ProbeIndex(if map { Some(MapKey::link(key.clone())?) } else { None }, key)
                     }
-                    Op::Builtin(_, kind @ (Builtin::ArrayPush | Builtin::ArrayPop | Builtin::ArrayLength | Builtin::ArrayClear | Builtin::ArrayFirst | Builtin::ArrayContains), args, _) => {
+                    Op::Builtin(_, kind @ (Builtin::ArrayPush | Builtin::ArrayPop | Builtin::ArrayLength | Builtin::ArrayClear | Builtin::ArrayFirst | Builtin::ArrayContains | Builtin::MapLength), args, _) => {
                         StepPlan::Array(*kind, args.get(1).map(|name| operand(name)).transpose()?)
+                    }
+                    Op::Builtin(_, Builtin::MapRemove, args, _) => {
+                        StepPlan::MapRemove(MapKey::link(typed(&args[1])?)?)
                     }
                     Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp, _, _) => StepPlan::Inline,
                     Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs), args, _) => {
@@ -671,7 +673,10 @@ impl MixedTable<'_> {
                             .collect::<Result<_, String>>()?,
                     ),
                     Op::Read(dst, _) => StepPlan::Read(operand(dst)?),
-                    Op::TakeLocal(dst, _) => StepPlan::TakeLocal(operand(dst)?),
+                    Op::TakeLocal(dst, _) => StepPlan::TakeLocal(
+                        layout_id(slot_type(region, dst)).to_owned(),
+                        operand(dst)?,
+                    ),
                     Op::Snapshot(_) => StepPlan::Snapshot,
                     Op::Write(_, src) => StepPlan::Write(operand(src)?),
                     Op::Put(_, key, src) => StepPlan::Edit(ContainerEdit::Put(
@@ -1361,7 +1366,10 @@ unsafe extern "C" fn bridge(
             return 0;
         }
         StepPlan::Equal(operand, negate) => (call.read_value(operand, left) == call.read_value(operand, right)) as u64 ^ u64::from(*negate),
-        StepPlan::Snapshot => call.context.frame(),
+        StepPlan::Snapshot => match call.context.capture_snapshot() {
+            Ok(handle) => handle,
+            Err(_) => return super::super::HOST_ERROR,
+        },
         StepPlan::OpenArray => {
             let place = left as usize;
             if let Err(fault) = call.context.world().collection_len(&call.places[place]) { return world_fault(fault); }
@@ -1397,7 +1405,9 @@ unsafe extern "C" fn bridge(
                 Print => { call.context.effect(MixedEffect::Print(text(&first))); json!({}) }
                 WriteSave => {
                     let slot = text(&decode(1, right));
-                    call.context.effect(MixedEffect::Save(text(&first), slot));
+                    let handle = unsafe { extra.read() };
+                    let snap = call.context.take_snapshot(handle).map(Box::new);
+                    call.context.effect(MixedEffect::Save(text(&first), slot, snap));
                     json!({})
                 }
                 TextConcat => json!(text(&first) + &text(&decode(1, right))),
@@ -1552,7 +1562,13 @@ unsafe extern "C" fn bridge(
             let place = &call.places[left as usize];
             let mut world = call.context.world();
             let value = match kind {
-                Builtin::ArrayLength => world.collection_len(place).map(|value| (Some(value as u64), None)),
+                Builtin::ArrayLength | Builtin::MapLength => match world.collection_len(place) {
+                    Ok(len) => match u32::try_from(len) {
+                        Ok(len) => Ok((Some(u64::from(len)), None)),
+                        Err(_) => return 1,
+                    },
+                    Err(fault) => Err(fault),
+                },
                 Builtin::ArrayContains => world.array_contains(place, operand.as_ref().unwrap()).map(|value| (Some(u64::from(value)), None)),
                 Builtin::ArrayFirst => world.array_first(place).map(|value| (None, value)),
                 Builtin::ArrayPop => world.array_pop(place).map(|value| (None, value)),
@@ -1564,6 +1580,16 @@ unsafe extern "C" fn bridge(
                 Ok((Some(word), _)) => word,
                 Ok((None, value)) if matches!(kind, Builtin::ArrayFirst | Builtin::ArrayPop) => call.optional(value),
                 Ok((None, _)) => call.value(rt::Value::Record(Default::default())),
+                Err(fault) => return world_fault(fault),
+            }
+        }
+        StepPlan::MapRemove(key) => {
+            let removed = call
+                .context
+                .world()
+                .edit(&call.places[left as usize], &rt::Edit::Remove(key.decode(right)));
+            match removed {
+                Ok(value) => call.optional(value),
                 Err(fault) => return world_fault(fault),
             }
         }
@@ -1703,9 +1729,9 @@ unsafe extern "C" fn bridge(
                 Err(_) => return 5,
             }
         }
-        StepPlan::TakeLocal(Operand::Composite(layout)) => {
+        StepPlan::TakeLocal(layout, operand) => {
             match call.context.take_local(&call.places[left as usize], layout) {
-                Ok(value) => call.value(call.codec().to_value(layout, &value)),
+                Ok(value) => call.encode(operand, &value),
                 Err(fault) => return bridge_fault(fault),
             }
         }

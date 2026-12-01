@@ -9,6 +9,8 @@ mod region;
 mod region_v2;
 mod slots;
 #[cfg(test)]
+mod snapshot_tests;
+#[cfg(test)]
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
@@ -211,6 +213,7 @@ struct PageDirectory<S> {
     idle: Vec<IdlePages<S>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
     region: Option<region_v2::RegionCache>,
+    region_epoch: u64,
 }
 impl<S> PageDirectory<S> {
     fn get(&self, key: PageKey) -> Option<&ResidentPage<S>> {
@@ -827,7 +830,7 @@ impl<S: Storage> Default for World<S> {
             windows: FrameWindows::default(),
             pages: Pages {
                 now: PageDirectory { components: Vec::new(), flat: Vec::new(), scalar_resources: Vec::new(),
-                    idle: Vec::new(), other: BTreeMap::new(), region: None },
+                    idle: Vec::new(), other: BTreeMap::new(), region: None, region_epoch: 0 },
                 column_ids: BTreeMap::new(),
                 undo: PageUndo { pages: Vec::new(), words: Vec::new(), rows: Vec::new() },
                 active: false, copies: 0,
@@ -1540,6 +1543,206 @@ impl<S: Storage> World<S> {
         };
         Ok(task)
     }
+
+    /// 返回世界当前核心计数器 `(frame, born, install, witness)`。
+    pub fn counters(&self) -> (u64, u64, u64, u64) {
+        (
+            self.numbers.frame,
+            self.numbers.born,
+            self.numbers.install,
+            self.numbers.witness,
+        )
+    }
+
+    /// 按 `born` 升序返回全部存活实体 ID。
+    pub fn live_entities(&self) -> Vec<u64> {
+        self.alive.iter().collect()
+    }
+
+    /// 按组件 `Id` 升序读取实体 `born` 已安装的全部组件 `(component_id, install_serial, Value)`。
+    pub fn entity_components(&self, born: u64) -> Result<Vec<(Id, Serial, Value)>> {
+        let row = self.slots.slot(born).ok_or(InvalidLocation)?;
+        let mut ids: SmallVec<[Id; 4]> = self.slots.components_at(row).iter().copied().collect();
+        ids.sort_unstable();
+        let mut out = Vec::with_capacity(ids.len());
+        for comp_id in ids {
+            let root = self.component(born, comp_id)?;
+            let Root::Component(_, _, install) = root else {
+                unreachable!()
+            };
+            let value = self.read(&Place { root, path: vec![] })?;
+            out.push((comp_id, install, value));
+        }
+        Ok(out)
+    }
+
+    /// 读取全局资源 `id` 的当前值。
+    pub fn read_resource(&self, id: Id) -> Result<Value> {
+        if !self.columns.contains_key(&Kind::Resource(id)) {
+            return Err(InvalidLocation);
+        }
+        self.read(&Place {
+            root: Root::Resource(id),
+            path: vec![],
+        })
+    }
+
+    /// 原子恢复完整世界快照。先校验全部输入，发现任何非法数据直接返回 `Err` 且不破坏原世界状态。
+    pub fn restore_snapshot(
+        &mut self,
+        frame: u64,
+        born: u64,
+        installs: u64,
+        witness: u64,
+        resources: Vec<(Id, Value)>,
+        entities: Vec<(u64, Vec<(Id, Serial, Value)>)>,
+    ) -> Result<()> {
+        if self.start.is_some() {
+            return Err(InvalidLocation);
+        }
+        usize::try_from(born).map_err(|_| InvalidLocation)?;
+        u32::try_from(entities.len()).map_err(|_| InvalidLocation)?;
+
+        let mut seen_resources = BTreeSet::new();
+        for (res_id, value) in &resources {
+            if !seen_resources.insert(*res_id) {
+                return Err(InvalidLocation);
+            }
+            let cols = self
+                .columns
+                .get(&Kind::Resource(*res_id))
+                .ok_or(InvalidLocation)?;
+            if !matches_columns(cols, value) {
+                return Err(InvalidLocation);
+            }
+        }
+
+        let mut seen_entities = BTreeSet::new();
+        for (id, comps) in &entities {
+            if *id == 0 || *id > born || !seen_entities.insert(*id) {
+                return Err(InvalidLocation);
+            }
+            let mut seen_comps = BTreeSet::new();
+            for (comp_id, install, value) in comps {
+                if !seen_comps.insert(*comp_id) {
+                    return Err(AlreadyInstalled);
+                }
+                if *install == 0 || *install > installs {
+                    return Err(InvalidLocation);
+                }
+                let cols = self
+                    .columns
+                    .get(&Kind::Component(*comp_id))
+                    .ok_or(InvalidLocation)?;
+                if !matches_columns(cols, value) {
+                    return Err(InvalidLocation);
+                }
+            }
+        }
+
+        for column in &mut self.pages.now.components {
+            column.clear();
+        }
+        for idle in &mut self.pages.now.idle {
+            idle.clear();
+        }
+        self.pages.now.other.clear();
+        self.pages.now.region = None;
+        self.pages.now.region_epoch = self.pages.now.region_epoch.wrapping_add(1);
+        self.pages.undo.pages.clear();
+        self.pages.undo.words.clear();
+        self.pages.undo.rows.clear();
+        self.pages.active = false;
+
+        self.alive.pages.clear();
+        self.alive.undo.clear();
+        self.locals.now.clear();
+        self.locals.undo.clear();
+        self.locals.active = false;
+        self.mail.now.clear();
+        self.mail.undo.clear();
+        self.mail.active = false;
+        self.cache.clear();
+        self.windows = FrameWindows::default();
+
+        let live_entities: Vec<u64> = seen_entities.into_iter().collect();
+        self.slots.restore(born, &live_entities);
+        for &id in &live_entities {
+            self.alive.set(id, true);
+        }
+
+        self.numbers.witness = 0;
+        for (id, comps) in entities {
+            let slot = self.slots.slot(id).unwrap();
+            for (comp_id, install, value) in comps {
+                let root = Root::Component(id, comp_id, install);
+                self.create(root, &value);
+                self.slots.install_at(slot, comp_id, false);
+            }
+        }
+        for (res_id, value) in resources {
+            self.create(Root::Resource(res_id), &value);
+        }
+
+        self.numbers = Counters {
+            born,
+            install: installs,
+            witness: witness.max(self.numbers.witness),
+            queue: 0,
+            frame,
+            random: 0,
+            input: 0,
+        };
+        self.invalidate();
+        Ok(())
+    }
+}
+
+fn matches_shape(shape: &AbiShape, value: &Value) -> bool {
+    match (&shape.plan, value) {
+        (Plan::Unit, Value::Unit) => true,
+        (Plan::Word, Value::Word(_)) => true,
+        (Plan::Fields(fields), Value::Record(values)) => {
+            values.len() == fields.len()
+                && fields.iter().all(|(id, (_, ty))| {
+                    values.get(id).is_some_and(|val| matches_shape(ty, val))
+                })
+        }
+        (Plan::Arms(arms), Value::Case(tag, payload)) => {
+            arms.get(tag).is_some_and(|ty| matches_shape(ty, payload))
+        }
+        (Plan::Array(ty), Value::Array(items)) => {
+            items.iter().all(|item| matches_shape(ty, item))
+        }
+        (Plan::Map(ty, _), Value::Map(items)) => {
+            items.values().all(|item| matches_shape(ty, item))
+        }
+        (Plan::Set, Value::Set(_)) => true,
+        (Plan::Text, Value::Text(_)) => true,
+        (Plan::Large(ty), value) => matches_shape(ty, value),
+        _ => false,
+    }
+}
+
+fn matches_columns(cols: &Columns, value: &Value) -> bool {
+    if cols.sides.is_empty() {
+        return matches_shape(&cols.base, value);
+    }
+    let (Plan::Fields(base_fields), Value::Record(values)) = (&cols.base.plan, value) else {
+        return false;
+    };
+    base_fields
+        .iter()
+        .all(|(id, (_, ty))| values.get(id).is_some_and(|val| matches_shape(ty, val)))
+        && values.iter().all(|(id, val)| {
+            if base_fields.contains_key(id) {
+                true
+            } else if let Some((ty, _)) = cols.sides.get(id) {
+                matches_shape(ty, val)
+            } else {
+                false
+            }
+        })
 }
 impl Fast {
     /// 在装载时解析组件根列；既可绑定定长记录，也可绑定含动态字段的记录。

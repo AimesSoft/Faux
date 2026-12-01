@@ -235,6 +235,7 @@ fn value_op(op: &Op, has_literals: bool) -> bool {
                 | ValueBuiltin::Format
                 | ValueBuiltin::TextConcat
                 | ValueBuiltin::ArrayLength
+                | ValueBuiltin::MapLength
                 | ValueBuiltin::ArrayFirst
                 | ValueBuiltin::ArrayContains
                 | ValueBuiltin::ColorRgb

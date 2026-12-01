@@ -1,4 +1,5 @@
 use super::Id;
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -8,11 +9,46 @@ use std::sync::Arc;
 /// 所以 AOT 编好的本体镜像可以把本体编号当常量，装载时只核对会话表的本体段与镜像记录的一致。
 /// 没有模组时只有本体段。编号只在当前已链接会话内有意义；
 /// `resolve` 仅用于装载或跨表示转换，执行形和原生区域只保存解析后的整数。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DenseIds {
     names: Arc<[String]>,
     /// 本体段的长度；`names[..base]` 与 `names[base..]` 各自有序。
     base: usize,
+}
+
+impl<'de> Deserialize<'de> for DenseIds {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "DenseIds")]
+        struct Raw {
+            names: Arc<[String]>,
+            base: usize,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        if raw.base > raw.names.len() {
+            return Err(de::Error::custom(format!(
+                "DenseIds base ({}) exceeds names.len() ({})",
+                raw.base,
+                raw.names.len()
+            )));
+        }
+        if raw.names.len().saturating_sub(1) > Id::MAX as usize {
+            return Err(de::Error::custom("DenseIds length exceeds Id::MAX"));
+        }
+        let (core, added) = raw.names.split_at(raw.base);
+        if !core.windows(2).all(|pair| pair[0] < pair[1])
+            || !added.windows(2).all(|pair| pair[0] < pair[1])
+            || added.iter().any(|name| core.binary_search(name).is_ok())
+        {
+            return Err(de::Error::custom(
+                "DenseIds segments must be strictly sorted and disjoint",
+            ));
+        }
+        Ok(Self {
+            names: raw.names,
+            base: raw.base,
+        })
+    }
 }
 
 impl FromIterator<String> for DenseIds {
@@ -52,7 +88,7 @@ impl DenseIds {
 /// 装载器用会话借出的 `&RuntimeIds` 解析符号；若须在入口闭包中持有，克隆本值即可，
 /// 五个身份域都只增加引用计数，不重新编号或复制字符串。内容相等可用于拒绝编号不符的镜像，
 /// 不能以内容相等代替装载、布局或执行形版本检查。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeIds {
     pub components: DenseIds,
     pub resources: DenseIds,
@@ -142,5 +178,69 @@ mod tests {
         };
         assert!(!flat.keeps(&base));
         assert!(base.keeps(&base));
+    }
+
+    #[test]
+    fn serde_json_roundtrip_for_dense_and_runtime_ids() {
+        let base = RuntimeIds {
+            components: ["core::Pos".to_owned(), "core::Vel".to_owned()].into_iter().collect(),
+            resources: ["core::Clock".to_owned()].into_iter().collect(),
+            fields: ["x".to_owned(), "y".to_owned()].into_iter().collect(),
+            entries: ["glowweed".to_owned(), "salt".to_owned()].into_iter().collect(),
+            variants: ["None".to_owned(), "Some".to_owned()].into_iter().collect(),
+        };
+        let session = RuntimeIds {
+            components: ["core::Pos".to_owned(), "core::Vel".to_owned(), "mod::Aura".to_owned()]
+                .into_iter()
+                .collect(),
+            resources: ["core::Clock".to_owned(), "mod::Weather".to_owned()].into_iter().collect(),
+            fields: ["x".to_owned(), "y".to_owned(), "alpha".to_owned()].into_iter().collect(),
+            entries: [
+                "salt".to_owned(),
+                "inkweed".to_owned(),
+                "glowweed".to_owned(),
+                "dew".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
+            variants: ["None".to_owned(), "Some".to_owned(), "Extra".to_owned()]
+                .into_iter()
+                .collect(),
+        }
+        .layered(&base);
+
+        let empty_json = serde_json::to_string(&DenseIds::default()).unwrap();
+        let empty_back: DenseIds = serde_json::from_str(&empty_json).unwrap();
+        assert_eq!(empty_back, DenseIds::default());
+
+        let json = serde_json::to_string(&session).unwrap();
+        let decoded: RuntimeIds = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, session);
+        assert!(decoded.keeps(&base));
+        assert_eq!(decoded.entries.resolve("glowweed"), Some(0));
+        assert_eq!(decoded.entries.resolve("salt"), Some(1));
+        assert_eq!(decoded.entries.resolve("dew"), Some(2));
+        assert_eq!(decoded.entries.resolve("inkweed"), Some(3));
+        assert_eq!(decoded.entries.identity(2), Some("dew"));
+        assert_eq!(decoded.fields.resolve("alpha"), Some(2));
+    }
+
+    #[test]
+    fn serde_json_rejects_corrupted_dense_ids() {
+        let base_oob = r#"{"names":["a","b"],"base":3}"#;
+        let err = serde_json::from_str::<DenseIds>(base_oob).unwrap_err();
+        assert!(err.to_string().contains("base"));
+
+        let empty_base_oob = r#"{"names":[],"base":1}"#;
+        assert!(serde_json::from_str::<DenseIds>(empty_base_oob).is_err());
+
+        let unsorted_core = r#"{"names":["b","a"],"base":2}"#;
+        assert!(serde_json::from_str::<DenseIds>(unsorted_core).is_err());
+
+        let unsorted_added = r#"{"names":["a","z","m"],"base":1}"#;
+        assert!(serde_json::from_str::<DenseIds>(unsorted_added).is_err());
+
+        let duplicate_across_segments = r#"{"names":["a","b","a"],"base":2}"#;
+        assert!(serde_json::from_str::<DenseIds>(duplicate_across_segments).is_err());
     }
 }

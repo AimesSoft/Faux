@@ -40,16 +40,16 @@
 - `--present-mode <vsync|mailbox|immediate>`：设置窗口模式 GPU 交换链呈现模式（默认 `vsync` 即 `AutoVsync`；`mailbox` 优先选 `Mailbox`、不支持时回退 `AutoNoVsync`；`immediate` 优先选 `Immediate`、不支持时回退 `AutoNoVsync`）。
 - `--headless-png <文件> --frames <帧数>`：逐帧执行模拟、视图、命令采集与真实 GPU 渲染，并在结束时输出精确分项平均耗时（第二档打印 `sim` / `view` / `collect` / `gpu` 与总计 ms/帧；第一档打印 `step_sim+view` / `collect` / `gpu` 与总计 ms/帧）。
 
-## 执行引擎后端（`--backend` 与 `--aot-cache`）
+## 执行引擎后端（`--backend`、`--aot-cache` 与 AOT 预编译制品包）
 
-外壳支持三档执行引擎，可通过命令行切换（默认 `interp`，保持完全向后兼容）：
+外壳支持三档执行引擎与零源码 AOT 预编译制品包，可通过命令行切换（默认 `interp`，保持完全向后兼容）：
 
-- `--backend interp`（默认）：第一档树解释器，支持磁盘存档（`--save-dir` / `--load-save` / `F5` / `F9`）。
-- `--backend vm`：第二档寄存器字节码虚拟机（`faux-vm`），零 JSON 强类型 `HostRequest` 绘制通信。
-- `--backend native`：第二档 LLVM AOT 原生动态库（`faux-native` + `clang -O3`），按内容 SHA-256 复用磁盘缓存；无模组时将开局入口、模拟系统与表现视图整编为原生机器码，挂载模组时自动执行「本体缓存 AOT + 模组共享世界 VM」混合模式。
-- `--aot-cache <目录>`：指定 `native` 后端的 AOT 动态库缓存目录（默认使用系统临时目录下的 `faux-wgpu-aot-cache`）。
-
-> 注：第二档（`vm` / `native`）暂未接入磁盘存档；若在 `vm` / `native` 模式下使用 `--load-save` 或 `F5`/`F9`，外壳会输出中文提示并建议切回 `--backend interp`。
+- `--backend interp`（默认）：第一档树解释器，支持磁盘存档互通（`--save-dir` / `--load-save` / `F5` / `F9` / `write_save`）。
+- `--backend vm`：第二档寄存器字节码虚拟机（`faux-vm`），零 JSON 强类型 `HostRequest` 绘制通信，完整支持与一档互通的 `.fauxsave.json` 磁盘存档读写。
+- `--backend native`：第二档 LLVM AOT 原生动态库（`faux-native` + `clang -O3`），按内容 SHA-256 复用磁盘缓存；无模组时将开局入口、模拟系统与表现视图整编为原生机器码，挂载模组时自动执行「本体缓存 AOT + 模组共享世界 VM」混合模式，同样完整支持磁盘存档互通。
+- `--aot-cache <目录>`：指定 `native` 后端与导出制品包时使用的 AOT 动态库缓存目录（默认使用系统临时目录下的 `faux-wgpu-aot-cache`）。
+- `--export-aot-bundle <目录>`：将源码（含可选 `--mod` 与 `--call` 开局入口）编译并导出为包含预编译动态库与紧凑清单 `bundle.json` 的制品包目录后退出。
+- `--aot-bundle <目录>`：零源码、零 `clang` 直接加载预编译 AOT 制品包运行（无需传入 `.fx` 源文件；完整支持窗口模式、无头离屏 `--headless-png`、`--send-input`、`--save-dir`、`--load-save`、`F5`/`F9` 与 `Shift+R` 重开）。
 
 使用 `native` AOT 后端运行体素示例：
 
@@ -62,7 +62,26 @@
   --title "Faux Native Voxel (AOT)"
 ```
 
+导出并零源码、零 `clang` 直载 AOT 预编译制品包：
+
+```sh
+# 1. 构建并导出制品包（记录开局入口、视图与故障源码映射）
+./target/release/faux-wgpu \
+  --export-aot-bundle out/voxel-bundle \
+  ../../std/core.fx ../../std/shell.fx api/input.fx api/gfx.fx \
+  examples/voxel/world.fx examples/voxel/view.fx \
+  --call voxel.world.setup
+
+# 2. 无需 .fx 源码与 clang，直接加载制品包运行（支持窗口与 --headless-png / --save-dir / --load-save）
+./target/release/faux-wgpu \
+  --aot-bundle out/voxel-bundle \
+  --save-dir out/saves \
+  --title "Faux Native Voxel (AOT Bundle)"
+```
+
 ## 磁盘存档读写与快捷键
+
+所有后端（`interp` / `vm` / `native` / `--aot-bundle`）统一使用相同的 `.fauxsave.json` 格式并可双向互通：
 
 - `--save-dir <目录>`：指定磁盘存档沙盒目录。启用后，模拟域通过 `std.shell.write_save` 验票提交的快照会原子写入该目录下的 `<槽名>.fauxsave.json`（拒绝绝对路径、`..` 与符号链接逃逸），窗口模式同步开启以下快捷键：
   - `F5`（正常态）：将当前世界状态写入快速存档槽 `quicksave`。

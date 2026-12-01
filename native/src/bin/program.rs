@@ -111,7 +111,7 @@ impl Effects {
         for effect in effects {
             match effect {
                 faux_vm::MixedEffect::Print(text) => self.output.push(text),
-                faux_vm::MixedEffect::Save(issued, slot) => self.log.push(if issued == slot {
+                faux_vm::MixedEffect::Save(issued, slot, _) => self.log.push(if issued == slot {
                     format!("第 {frame} 帧：已存档到「{slot}」")
                 } else {
                     format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")

@@ -1,0 +1,1223 @@
+use faux_exec::{
+    abi::{Layout, Names, Signature, Ty},
+    ir::{Builtin, Config, Header, Op, Program, Region, Site, Step},
+    number::{Number, Overflow},
+    reference::FrameMeter,
+};
+use faux_vm::{
+    Code, MixedEffect, MixedNativeOutcome, compile,
+    save::{
+        EncodedValue, SAVE_FILE_EXTENSION, SAVE_FORMAT_VERSION, SaveData, SaveMeta,
+        SavedComponent, SavedResource, SavedTimer, read_save_file,
+        resolve_save_path, write_save_file,
+    },
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn fresh_temp_dir(tag: &str) -> PathBuf {
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "faux_vm_save_test_{}_{}_{}",
+        tag,
+        std::process::id(),
+        seq
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn meter() -> FrameMeter {
+    FrameMeter {
+        budget: 100_000,
+        fuel: 100_000,
+    }
+}
+
+fn site(node: &str, ordinal: u32) -> Site {
+    Site {
+        node: node.to_owned(),
+        ordinal,
+    }
+}
+
+fn step(node: &str, ordinal: u32, op: Op) -> Step {
+    let failure = op.can_fail();
+    Step {
+        site: site(node, ordinal),
+        failure,
+        op,
+    }
+}
+
+/// 构造包含几乎全部二档布局的程序：
+/// - i32 / i64 / i8 / u16 / fix / f32 / f64 / bool / text / entity / unit
+/// - Id<game::Item> / array<i32> / fixedArray<i32,2> / map<i32> / registryMap<Id<game::Item>,i32>
+/// - set<i32> / set<Id<game::Item>> / tuple<i32,text> / optional<i32>
+/// - 纯无参枚举 game::Season ($tag: i32)
+/// - 带空/单/多载荷枚举 game::Action
+/// - $literal: 常量池伪资源
+fn rich_program() -> Program {
+    let mut layouts = Names::new();
+    layouts.insert("i32".into(), Layout::I32);
+    layouts.insert("i64".into(), Layout::I64);
+    layouts.insert(
+        "i8".into(),
+        Layout::Number(Number::integer(8, true, Overflow::Check)),
+    );
+    layouts.insert(
+        "u16".into(),
+        Layout::Number(Number::integer(16, false, Overflow::Check)),
+    );
+    layouts.insert("fix".into(), Layout::Number(Number::Fix));
+    layouts.insert("f32".into(), Layout::Number(Number::F32));
+    layouts.insert("f64".into(), Layout::Number(Number::F64));
+    layouts.insert("bool".into(), Layout::Bool);
+    layouts.insert("text".into(), Layout::Text);
+    layouts.insert("entity".into(), Layout::Entity);
+    layouts.insert("unit".into(), Layout::Record(Names::new()));
+    layouts.insert("std.shell::SaveTicket".into(), Layout::SaveTicket);
+    layouts.insert("std.shell::WorldSnapshot".into(), Layout::Snapshot);
+    layouts.insert(
+        "Id<game::Item>".into(),
+        Layout::RegistryId(vec!["apple".into(), "gem".into(), "wood".into()]),
+    );
+    layouts.insert("array<i32>".into(), Layout::Array("i32".into()));
+    layouts.insert("fixedArray<i32,2>".into(), Layout::FixedArray("i32".into(), 2));
+    layouts.insert("map<i32>".into(), Layout::Map("i32".into()));
+    layouts.insert(
+        "orderedMap<Id<game::Item>,i32>".into(),
+        Layout::RegistryMap("Id<game::Item>".into(), "i32".into()),
+    );
+    layouts.insert("set<i32>".into(), Layout::Map("unit".into()));
+    layouts.insert(
+        "set<Id<game::Item>>".into(),
+        Layout::RegistryMap("Id<game::Item>".into(), "unit".into()),
+    );
+    layouts.insert(
+        "tuple<i32,text>".into(),
+        Layout::Record(Names::from([
+            ("0".into(), "i32".into()),
+            ("1".into(), "text".into()),
+        ])),
+    );
+    layouts.insert(
+        "optional<i32>".into(),
+        Layout::Sum(Names::from([
+            ("some".into(), "i32".into()),
+            ("none".into(), "unit".into()),
+        ])),
+    );
+    layouts.insert(
+        "game::Season".into(),
+        Layout::Record(Names::from([("$tag".into(), "i32".into())])),
+    );
+    layouts.insert(
+        "tuple<i32,i32>".into(),
+        Layout::Record(Names::from([
+            ("0".into(), "i32".into()),
+            ("1".into(), "i32".into()),
+        ])),
+    );
+    layouts.insert(
+        "game::Action".into(),
+        Layout::Sum(Names::from([
+            ("Idle".into(), "unit".into()),
+            ("Heal".into(), "i32".into()),
+            ("Move".into(), "tuple<i32,i32>".into()),
+        ])),
+    );
+    layouts.insert(
+        "game::State".into(),
+        Layout::Record(Names::from([
+            ("score".into(), "i32".into()),
+            ("big".into(), "i64".into()),
+            ("tiny".into(), "i8".into()),
+            ("port".into(), "u16".into()),
+            ("fx".into(), "fix".into()),
+            ("ratio".into(), "f32".into()),
+            ("precise".into(), "f64".into()),
+            ("flag".into(), "bool".into()),
+            ("label".into(), "text".into()),
+            ("hero".into(), "entity".into()),
+            ("item".into(), "Id<game::Item>".into()),
+            ("arr".into(), "array<i32>".into()),
+            ("pair".into(), "fixedArray<i32,2>".into()),
+            ("imap".into(), "map<i32>".into()),
+            ("rmap".into(), "orderedMap<Id<game::Item>,i32>".into()),
+            ("iset".into(), "set<i32>".into()),
+            ("rset".into(), "set<Id<game::Item>>".into()),
+            ("tup".into(), "tuple<i32,text>".into()),
+            ("opt_some".into(), "optional<i32>".into()),
+            ("opt_none".into(), "optional<i32>".into()),
+            ("season".into(), "game::Season".into()),
+            ("act_idle".into(), "game::Action".into()),
+            ("act_heal".into(), "game::Action".into()),
+            ("act_move".into(), "game::Action".into()),
+            ("u".into(), "unit".into()),
+        ])),
+    );
+    layouts.insert(
+        "game::Pos".into(),
+        Layout::Record(Names::from([
+            ("x".into(), "i32".into()),
+            ("y".into(), "i32".into()),
+        ])),
+    );
+    layouts.insert("game::Marker".into(), Layout::Record(Names::new()));
+
+    let f32_bits = 1.25f32.to_bits() as u64;
+    let f64_bits = std::f64::consts::PI.to_bits();
+    let initial_state = json!({
+        "score": 42,
+        "big": -9000000000_i64,
+        "tiny": -12,
+        "port": 65500_u64,
+        "fx": (3_i64 << 32) + (1_i64 << 31),
+        "ratio": f32_bits,
+        "precise": f64_bits,
+        "flag": true,
+        "label": "你好Faux",
+        "hero": 0_u64,
+        "item": "gem",
+        "arr": [10, 20, 30],
+        "pair": [7, 8],
+        "imap": {"-5": 100, "2": 200},
+        "rmap": {"apple": 3, "wood": 9},
+        "iset": {"1": {}, "9": {}},
+        "rset": {"gem": {}},
+        "tup": {"0": 77, "1": "ok"},
+        "opt_some": {"some": 123},
+        "opt_none": {"none": {}},
+        "season": {"$tag": 1},
+        "act_idle": {"Idle": {}},
+        "act_heal": {"Heal": 55},
+        "act_move": {"Move": {"0": -3, "1": 4}},
+        "u": {}
+    });
+
+    let mut resources = Names::new();
+    resources.insert("game::state".into(), ("game::State".into(), initial_state));
+    resources.insert("$literal:[\"unit\",{}]".into(), ("unit".into(), json!({})));
+    resources.insert(
+        "$literal:[\"text\",\"slot_early\"]".into(),
+        ("text".into(), json!("slot_early")),
+    );
+    resources.insert(
+        "$literal:[\"text\",\"slot_other\"]".into(),
+        ("text".into(), json!("slot_other")),
+    );
+    resources.insert(
+        "$literal:[\"text\",\"../escape\"]".into(),
+        ("text".into(), json!("../escape")),
+    );
+
+    let mut components = Names::new();
+    components.insert("game::Pos".into(), "game::Pos".into());
+    components.insert("game::Marker".into(), "game::Marker".into());
+
+    let mut regions = Names::new();
+
+    // 1. game::setup：生成实体 1, 2, 3，挂载组件，销毁实体 2，记录 hero = 3，调度定时器到 2 帧后
+    regions.insert(
+        "game::setup".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("e1".into(), Ty::Value("entity".into())),
+                    ("e2".into(), Ty::Value("entity".into())),
+                    ("e3".into(), Ty::Value("entity".into())),
+                    ("x1".into(), Ty::Value("i32".into())),
+                    ("y1".into(), Ty::Value("i32".into())),
+                    ("p1".into(), Ty::Value("game::Pos".into())),
+                    ("x3".into(), Ty::Value("i32".into())),
+                    ("y3".into(), Ty::Value("i32".into())),
+                    ("p3".into(), Ty::Value("game::Pos".into())),
+                    ("mk".into(), Ty::Value("game::Marker".into())),
+                    ("st".into(), Ty::Inout("game::State".into())),
+                    ("hero_f".into(), Ty::Inout("entity".into())),
+                    ("delta".into(), Ty::Value("i32".into())),
+                    ("delay".into(), Ty::Value("i32".into())),
+                    ("u_res".into(), Ty::Inout("unit".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("s", 0, Op::Spawn("e1".into())),
+                step("s", 2, Op::Spawn("e2".into())),
+                step("s", 4, Op::Spawn("e3".into())),
+                step("s", 6, Op::Int("x1".into(), 10)),
+                step("s", 7, Op::Int("y1".into(), 20)),
+                step(
+                    "s",
+                    8,
+                    Op::PackRecord(
+                        "p1".into(),
+                        Names::from([("x".into(), "x1".into()), ("y".into(), "y1".into())]),
+                    ),
+                ),
+                step("s", 9, Op::Attach("e1".into(), "game::Pos".into(), "p1".into())),
+                step("s", 10, Op::Attach("e2".into(), "game::Pos".into(), "p1".into())),
+                step("s", 11, Op::Int("x3".into(), 30)),
+                step("s", 12, Op::Int("y3".into(), 40)),
+                step(
+                    "s",
+                    13,
+                    Op::PackRecord(
+                        "p3".into(),
+                        Names::from([("x".into(), "x3".into()), ("y".into(), "y3".into())]),
+                    ),
+                ),
+                step("s", 14, Op::Attach("e3".into(), "game::Pos".into(), "p3".into())),
+                step("s", 15, Op::PackRecord("mk".into(), Names::new())),
+                step("s", 16, Op::Attach("e3".into(), "game::Marker".into(), "mk".into())),
+                step("s", 17, Op::Destroy("e2".into())),
+                step("s", 18, Op::Resource("st".into(), "game::state".into())),
+                step("s", 19, Op::Field("hero_f".into(), "st".into(), "hero".into())),
+                step("s", 20, Op::Write("hero_f".into(), "e3".into())),
+                step("s", 21, Op::Int("delta".into(), 100)),
+                step("s", 22, Op::Int("delay".into(), 2)),
+                step(
+                    "s",
+                    23,
+                    Op::Schedule(
+                        "game::on_timer".into(),
+                        Names::from([("delta".into(), "delta".into())]),
+                        "delay".into(),
+                    ),
+                ),
+                step(
+                    "s",
+                    24,
+                    Op::Resource("u_res".into(), "$literal:[\"unit\",{}]".into()),
+                ),
+                step("s", 25, Op::Read("u".into(), "u_res".into())),
+                step("s", 26, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 2. game::on_timer(delta: i32)：将 score 增加 delta，顺便验证 $literal 可读
+    regions.insert(
+        "game::on_timer".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![("delta".into(), Ty::Value("i32".into()))],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("st".into(), Ty::Inout("game::State".into())),
+                    ("sf".into(), Ty::Inout("i32".into())),
+                    ("cur".into(), Ty::Value("i32".into())),
+                    ("next".into(), Ty::Value("i32".into())),
+                    ("u_res".into(), Ty::Inout("unit".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("t", 0, Op::Resource("st".into(), "game::state".into())),
+                step("t", 1, Op::Field("sf".into(), "st".into(), "score".into())),
+                step("t", 2, Op::Read("cur".into(), "sf".into())),
+                step("t", 3, Op::Add("next".into(), "cur".into(), "delta".into())),
+                step("t", 4, Op::Write("sf".into(), "next".into())),
+                step(
+                    "t",
+                    5,
+                    Op::Resource("u_res".into(), "$literal:[\"unit\",{}]".into()),
+                ),
+                step("t", 6, Op::Read("u".into(), "u_res".into())),
+                step("t", 7, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 3. game::spawn_one：再生成一个实体并把其出生号存进 hero
+    regions.insert(
+        "game::spawn_one".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("e".into(), Ty::Value("entity".into())),
+                    ("st".into(), Ty::Inout("game::State".into())),
+                    ("hf".into(), Ty::Inout("entity".into())),
+                    ("u_res".into(), Ty::Inout("unit".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("sp", 0, Op::Spawn("e".into())),
+                step("sp", 2, Op::Resource("st".into(), "game::state".into())),
+                step("sp", 3, Op::Field("hf".into(), "st".into(), "hero".into())),
+                step("sp", 4, Op::Write("hf".into(), "e".into())),
+                step(
+                    "sp",
+                    5,
+                    Op::Resource("u_res".into(), "$literal:[\"unit\",{}]".into()),
+                ),
+                step("sp", 6, Op::Read("u".into(), "u_res".into())),
+                step("sp", 7, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 4. game::early_snapshot_save：帧内把 score 改 10 -> Snapshot -> 再改 score 99 -> WriteSave
+    regions.insert(
+        "game::early_snapshot_save".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("st".into(), Ty::Inout("game::State".into())),
+                    ("sf".into(), Ty::Inout("i32".into())),
+                    ("ten".into(), Ty::Value("i32".into())),
+                    ("ninety9".into(), Ty::Value("i32".into())),
+                    ("snap".into(), Ty::Value("std.shell::WorldSnapshot".into())),
+                    ("slot_r".into(), Ty::Inout("text".into())),
+                    ("slot".into(), Ty::Value("text".into())),
+                    ("ticket".into(), Ty::Value("std.shell::SaveTicket".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("es", 0, Op::Resource("st".into(), "game::state".into())),
+                step("es", 1, Op::Field("sf".into(), "st".into(), "score".into())),
+                step("es", 2, Op::Int("ten".into(), 10)),
+                step("es", 3, Op::Write("sf".into(), "ten".into())),
+                step("es", 4, Op::Snapshot("snap".into())),
+                step("es", 5, Op::Int("ninety9".into(), 99)),
+                step("es", 6, Op::Write("sf".into(), "ninety9".into())),
+                step(
+                    "es",
+                    7,
+                    Op::Resource(
+                        "slot_r".into(),
+                        "$literal:[\"text\",\"slot_early\"]".into(),
+                    ),
+                ),
+                step("es", 8, Op::Read("slot".into(), "slot_r".into())),
+                step(
+                    "es",
+                    9,
+                    Op::Builtin(
+                        "ticket".into(),
+                        Builtin::IssueTicket,
+                        vec!["slot".into()],
+                        false,
+                    ),
+                ),
+                step(
+                    "es",
+                    10,
+                    Op::Builtin(
+                        "u".into(),
+                        Builtin::WriteSave,
+                        vec!["ticket".into(), "slot".into(), "snap".into()],
+                        false,
+                    ),
+                ),
+                step("es", 11, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 5. game::save_then_fault：写档后故障回滚，不得落盘
+    regions.insert(
+        "game::save_then_fault".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("snap".into(), Ty::Value("std.shell::WorldSnapshot".into())),
+                    ("slot_r".into(), Ty::Inout("text".into())),
+                    ("slot".into(), Ty::Value("text".into())),
+                    ("ticket".into(), Ty::Value("std.shell::SaveTicket".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("sf", 0, Op::Snapshot("snap".into())),
+                step(
+                    "sf",
+                    1,
+                    Op::Resource(
+                        "slot_r".into(),
+                        "$literal:[\"text\",\"slot_other\"]".into(),
+                    ),
+                ),
+                step("sf", 2, Op::Read("slot".into(), "slot_r".into())),
+                step(
+                    "sf",
+                    3,
+                    Op::Builtin(
+                        "ticket".into(),
+                        Builtin::IssueTicket,
+                        vec!["slot".into()],
+                        false,
+                    ),
+                ),
+                step(
+                    "sf",
+                    4,
+                    Op::Builtin(
+                        "u".into(),
+                        Builtin::WriteSave,
+                        vec!["ticket".into(), "slot".into(), "snap".into()],
+                        false,
+                    ),
+                ),
+                step("sf", 5, Op::Todo),
+            ],
+        },
+    );
+
+    // 6. game::save_wrong_ticket：票据发给 slot_early 但写 slot_other
+    regions.insert(
+        "game::save_wrong_ticket".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("snap".into(), Ty::Value("std.shell::WorldSnapshot".into())),
+                    ("r1".into(), Ty::Inout("text".into())),
+                    ("s1".into(), Ty::Value("text".into())),
+                    ("r2".into(), Ty::Inout("text".into())),
+                    ("s2".into(), Ty::Value("text".into())),
+                    ("ticket".into(), Ty::Value("std.shell::SaveTicket".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("wt", 0, Op::Snapshot("snap".into())),
+                step(
+                    "wt",
+                    1,
+                    Op::Resource("r1".into(), "$literal:[\"text\",\"slot_early\"]".into()),
+                ),
+                step("wt", 2, Op::Read("s1".into(), "r1".into())),
+                step(
+                    "wt",
+                    3,
+                    Op::Resource("r2".into(), "$literal:[\"text\",\"slot_other\"]".into()),
+                ),
+                step("wt", 4, Op::Read("s2".into(), "r2".into())),
+                step(
+                    "wt",
+                    5,
+                    Op::Builtin(
+                        "ticket".into(),
+                        Builtin::IssueTicket,
+                        vec!["s1".into()],
+                        false,
+                    ),
+                ),
+                step(
+                    "wt",
+                    6,
+                    Op::Builtin(
+                        "u".into(),
+                        Builtin::WriteSave,
+                        vec!["ticket".into(), "s2".into(), "snap".into()],
+                        false,
+                    ),
+                ),
+                step("wt", 7, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 7. game::save_escape：票据与槽名都为 "../escape"，修改 score=777 后提交，
+    // 验证路径逃逸被拦截记拒绝日志，但已提交帧不回滚 (R-9)
+    regions.insert(
+        "game::save_escape".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("st".into(), Ty::Inout("game::State".into())),
+                    ("sf".into(), Ty::Inout("i32".into())),
+                    ("v".into(), Ty::Value("i32".into())),
+                    ("snap".into(), Ty::Value("std.shell::WorldSnapshot".into())),
+                    ("r".into(), Ty::Inout("text".into())),
+                    ("s".into(), Ty::Value("text".into())),
+                    ("ticket".into(), Ty::Value("std.shell::SaveTicket".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step("se", 0, Op::Resource("st".into(), "game::state".into())),
+                step("se", 1, Op::Field("sf".into(), "st".into(), "score".into())),
+                step("se", 2, Op::Int("v".into(), 777)),
+                step("se", 3, Op::Write("sf".into(), "v".into())),
+                step("se", 4, Op::Snapshot("snap".into())),
+                step(
+                    "se",
+                    5,
+                    Op::Resource("r".into(), "$literal:[\"text\",\"../escape\"]".into()),
+                ),
+                step("se", 6, Op::Read("s".into(), "r".into())),
+                step(
+                    "se",
+                    7,
+                    Op::Builtin(
+                        "ticket".into(),
+                        Builtin::IssueTicket,
+                        vec!["s".into()],
+                        false,
+                    ),
+                ),
+                step(
+                    "se",
+                    8,
+                    Op::Builtin(
+                        "u".into(),
+                        Builtin::WriteSave,
+                        vec!["ticket".into(), "s".into(), "snap".into()],
+                        false,
+                    ),
+                ),
+                step("se", 9, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    // 8. game::noop：空转一帧（用于推进定时器和验证帧前进）
+    regions.insert(
+        "game::noop".into(),
+        Region {
+            header: Header {
+                signature: Signature {
+                    params: vec![],
+                    result: "unit".into(),
+                },
+                slots: Names::from([
+                    ("u_res".into(), Ty::Inout("unit".into())),
+                    ("u".into(), Ty::Value("unit".into())),
+                ]),
+                lower: None,
+                owner: None,
+            },
+            steps: vec![
+                step(
+                    "np",
+                    0,
+                    Op::Resource("u_res".into(), "$literal:[\"unit\",{}]".into()),
+                ),
+                step("np", 1, Op::Read("u".into(), "u_res".into())),
+                step("np", 2, Op::Return("u".into())),
+            ],
+        },
+    );
+
+    Program {
+        config: Config {
+            session: "save_test".into(),
+            entry: "game::setup".into(),
+            layouts,
+            resources,
+            components,
+            installed: vec![],
+            before_resume: None,
+            budget: 100_000,
+            fuel: 100_000,
+        },
+        regions,
+    }
+}
+
+fn rich_meta() -> SaveMeta {
+    SaveMeta {
+        mods: vec!["mod_weather".into()],
+        unit_enums: BTreeMap::from([(
+            "game::Season".into(),
+            vec![
+                "Spring".into(),
+                "Summer".into(),
+                "Autumn".into(),
+                "Winter".into(),
+            ],
+        )]),
+    }
+}
+
+#[test]
+fn map_length_builtin_and_code_finish_deserialize() {
+    let source = r#"
+{"session":"maplen","entry":"main","layouts":{"i32":"I32","bool":"Bool","unit":{"Record":{}},"Id<Item>":{"RegistryId":["a","b","c"]},"imap":{"Map":"i32"},"rmap":{"RegistryMap":["Id<Item>","i32"]}},"resources":{"mp":["imap",{"1":10,"2":20}],"rmp":["rmap",{"a":7,"b":8,"c":9}]},"components":{},"installed":[],"before_resume":null,"budget":100,"fuel":100}
+region helper {"signature":{"params":[["x",{"Value":"i32"}],["y",{"Value":"i32"}]],"result":"i32"},"slots":{"out":{"Value":"i32"}},"owner":null,"lower":null}
+h:0 ! Add ["out","x","y"]
+h:1 - Return "out"
+region main {"signature":{"params":[],"result":"i32"},"slots":{"mp":{"Inout":"imap"},"rmp":{"Inout":"rmap"},"a":{"Value":"i32"},"b":{"Value":"i32"},"res":{"Value":"i32"}},"owner":null,"lower":null}
+m:0 - Resource ["mp","mp"]
+m:1 ! Builtin ["a","MapLength",["mp"],false]
+m:2 - Resource ["rmp","rmp"]
+m:3 ! Builtin ["b","MapLength",["rmp"],false]
+m:4 ! Call ["res","helper",{"x":"a","y":"b"}]
+m:7 - Return "res"
+"#;
+    let program: Program = source.parse().unwrap();
+    let code = compile(&program).unwrap();
+
+    // 验证 MapLength 与参考解释器一致
+    let expected = program.run().unwrap();
+    let fast = code.run_fast();
+    let safe = code.run_safe();
+    assert_eq!(fast.status, expected.1);
+    assert_eq!(safe.status, expected.1);
+    assert_eq!(fast.status, faux_exec::reference::Status::Done(json!(5)));
+
+    // 验证 Code 反序列化 + finish_deserialize 重建直调表和 base_ids
+    let bytes = code.bytes();
+    let mut restored: Code = serde_json::from_slice(&bytes).unwrap();
+    let base_ids = code.simulation().runtime_ids().clone();
+    restored.finish_deserialize(Some(base_ids.clone()));
+    let after = restored.run_fast();
+    assert_eq!(after.status, faux_exec::reference::Status::Done(json!(5)));
+    assert_eq!(restored.simulation().runtime_ids(), &base_ids);
+}
+
+#[test]
+fn simulation_full_roundtrip_types_entities_timers_and_birthkey_monotonicity() {
+    let program = rich_program();
+    program.check().unwrap();
+    let code = compile(&program).unwrap();
+    let dir = fresh_temp_dir("roundtrip");
+
+    let mut sim = code.simulation();
+    sim.set_save_dir(Some(dir.clone()));
+    sim.set_save_meta(rich_meta());
+
+    // 帧 0：setup（spawn 1,2,3 -> destroy 2 -> schedule on_timer at due=2）
+    assert!(sim.step::<true>(&["game::setup".into()], vec![], meter()).unwrap().is_ok());
+    assert_eq!(sim.frame(), 1);
+    assert_eq!(sim.resources()["game::state"]["hero"], json!(3));
+
+    // 落盘到槽位
+    let saved_path = sim.save_slot_to_disk("slot1").unwrap();
+    assert!(saved_path.ends_with(format!("slot1{SAVE_FILE_EXTENSION}")));
+    let raw_save = read_save_file(&saved_path).unwrap();
+    assert_eq!(raw_save.version, SAVE_FORMAT_VERSION);
+    assert_eq!(raw_save.frame, 1);
+    assert_eq!(raw_save.born, 3);
+    assert_eq!(raw_save.mods, vec!["mod_weather".to_string()]);
+    assert_eq!(raw_save.resources.len(), 1);
+    assert_eq!(raw_save.resources[0].name, "game.state");
+    assert_eq!(raw_save.entities.len(), 2);
+    assert_eq!(raw_save.entities[0].id, 1);
+    assert_eq!(raw_save.entities[1].id, 3);
+    assert_eq!(raw_save.timers.len(), 1);
+    assert_eq!(raw_save.timers[0].due_frame, 2);
+    assert_eq!(raw_save.timers[0].func, "game.on_timer");
+
+    // 恢复到一个全新 Simulation
+    let mut restored = code.simulation();
+    restored.set_save_dir(Some(dir.clone()));
+    restored.set_save_meta(rich_meta());
+    let report = restored.load_slot_from_disk("slot1").unwrap();
+    assert_eq!(report.frame, 1);
+    assert_eq!(report.saved_mods, vec!["mod_weather".to_string()]);
+    assert!(report.warnings.is_empty());
+    assert_eq!(restored.frame(), 1);
+    assert_eq!(restored.resources()["game::state"], sim.resources()["game::state"]);
+    assert_eq!(restored.entities(), sim.entities());
+
+    // 帧 1：spawn_one -> 新实体 BirthKey 必须为 4（绝不复用被销毁的 2）
+    assert!(
+        restored
+            .step::<true>(&["game::spawn_one".into()], vec![], meter())
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(restored.frame(), 2);
+    assert_eq!(restored.resources()["game::state"]["hero"], json!(4));
+    assert!(!restored.entities().contains_key(&2));
+    assert!(restored.entities().contains_key(&4));
+    // 定时器尚未到期（due == 2，刚跑完帧 1）
+    assert_eq!(restored.resources()["game::state"]["score"], json!(42));
+
+    // 帧 2：noop -> 到期定时器 game::on_timer(100) 触发，score 42 -> 142
+    assert!(
+        restored
+            .step::<true>(&["game::noop".into()], vec![], meter())
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(restored.frame(), 3);
+    assert_eq!(restored.resources()["game::state"]["score"], json!(142));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn early_snapshot_rollback_ticket_mismatch_escape_and_atomic_overwrite() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+    let dir = fresh_temp_dir("semantics");
+
+    let mut sim = code.simulation();
+    sim.set_save_dir(Some(dir.clone()));
+    sim.set_save_meta(rich_meta());
+
+    // 1. 帧内早拍快照：先 score=10 -> Snapshot -> 再 score=99 -> WriteSave("slot_early")
+    assert!(
+        sim.step::<true>(&["game::early_snapshot_save".into()], vec![], meter())
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(sim.resources()["game::state"]["score"], json!(99));
+    assert_eq!(sim.log.last().unwrap(), "第 0 帧：已存档到「slot_early」");
+
+    let mut check = code.simulation();
+    check.set_save_dir(Some(dir.clone()));
+    check.set_save_meta(rich_meta());
+    check.load_slot_from_disk("slot_early").unwrap();
+    // 磁盘里落盘的是早拍快照 score=10，不是帧末的 99！
+    assert_eq!(check.resources()["game::state"]["score"], json!(10));
+    assert_eq!(check.frame(), 0);
+
+    // 2. 故障回滚不落盘
+    let fault = sim
+        .step::<true>(&["game::save_then_fault".into()], vec![], meter())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(fault.kind, faux_exec::model::Fault::Todo);
+    assert!(!dir.join(format!("slot_other{SAVE_FILE_EXTENSION}")).exists());
+    assert_eq!(sim.frame(), 1);
+
+    // 3. 票据错槽拒写
+    assert!(
+        sim.step::<true>(&["game::save_wrong_ticket".into()], vec![], meter())
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(
+        sim.log.last().unwrap(),
+        "第 1 帧：拒绝存档。票是发给「slot_early」的，请求写的是「slot_other」"
+    );
+    assert!(!dir.join(format!("slot_other{SAVE_FILE_EXTENSION}")).exists());
+
+    // 4. 路径逃逸拦截，且不回滚已提交帧 (R-9)
+    assert!(
+        sim.step::<true>(&["game::save_escape".into()], vec![], meter())
+            .unwrap()
+            .is_ok()
+    );
+    assert_eq!(sim.frame(), 3);
+    assert_eq!(sim.resources()["game::state"]["score"], json!(777));
+    assert!(sim.log.last().unwrap().contains("拒绝存档。无法写入「../escape」"));
+    assert!(!dir.parent().unwrap().join(format!("escape{SAVE_FILE_EXTENSION}")).exists());
+
+    // 5. 沙盒路径校验覆盖各类非法槽名
+    for bad in [
+        "",
+        "/abs",
+        "dir/",
+        "../outside",
+        "a/../b",
+        "a\\b",
+        "C:drive",
+        ".hidden",
+        "sub/.dot",
+        "bad\0name",
+        "bad\nname",
+    ] {
+        assert!(
+            resolve_save_path(&dir, bad).is_err(),
+            "应当拒绝非法槽名 `{bad}`"
+        );
+    }
+
+    // 6. 原子覆盖同一槽位无临时文件残留
+    let p1 = sim.save_slot_to_disk("slot_early").unwrap();
+    let p2 = sim.save_slot_to_disk("slot_early").unwrap();
+    assert_eq!(p1, p2);
+    let entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        entries.iter().all(|name| !name.contains(".tmp.") && !name.contains(".bak.")),
+        "不应残留临时文件：{entries:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupted_save_preserves_world_and_unloaded_mod_warnings_work() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+    let dir = fresh_temp_dir("atomic_load");
+
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    sim.step::<true>(&["game::setup".into()], vec![], meter()).unwrap().unwrap();
+    let snapshot_before = sim.export_save().unwrap();
+
+    // 1. 损坏 JSON 文件不破坏原世界
+    let bad_json = dir.join("broken.fauxsave.json");
+    std::fs::write(&bad_json, "{ not valid json").unwrap();
+    assert!(sim.load_save_file(&bad_json).is_err());
+    assert_eq!(sim.export_save().unwrap(), snapshot_before);
+
+    // 2. 版本号错误不破坏原世界
+    let mut bad_ver = snapshot_before.clone();
+    bad_ver.version = 999;
+    assert!(sim.import_save(&bad_ver).is_err());
+    assert_eq!(sim.export_save().unwrap(), snapshot_before);
+
+    // 3. 实体 id 超出 born 范围不破坏原世界
+    let mut bad_born = snapshot_before.clone();
+    bad_born.born = 1;
+    assert!(sim.import_save(&bad_born).is_err());
+    assert_eq!(sim.export_save().unwrap(), snapshot_before);
+
+    // 4. 缺少必需资源不破坏原世界
+    let mut missing_res = snapshot_before.clone();
+    missing_res.resources.clear();
+    assert!(sim.import_save(&missing_res).is_err());
+    assert_eq!(sim.export_save().unwrap(), snapshot_before);
+
+    // 5. 整数超出窄位宽 i8 范围不破坏原世界
+    let mut bad_i8 = snapshot_before.clone();
+    if let EncodedValue::Record { fields, .. } = &mut bad_i8.resources[0].value {
+        for (k, v) in fields {
+            if k == "tiny" {
+                *v = EncodedValue::Int("500".into());
+            }
+        }
+    }
+    assert!(sim.import_save(&bad_i8).is_err());
+    assert_eq!(sim.export_save().unwrap(), snapshot_before);
+
+    // 6. 模组卸载兼容：多余资源、多余组件、记录多余扩展字段、缺失定时器函数、dropped_tasks
+    let mut mod_unloaded = snapshot_before.clone();
+    mod_unloaded.dropped_tasks = 2;
+    mod_unloaded.resources.push(SavedResource {
+        name: "removed_mod.ExtraRes".into(),
+        value: EncodedValue::Int("1".into()),
+    });
+    mod_unloaded.entities[0].components.push(SavedComponent {
+        name: "removed_mod.ExtraComp".into(),
+        install: 1,
+        value: EncodedValue::Record {
+            name: "removed_mod.ExtraComp".into(),
+            fields: vec![],
+        },
+    });
+    if let EncodedValue::Record { fields, .. } = &mut mod_unloaded.resources[0].value {
+        fields.push(("removed_ext_field".into(), EncodedValue::Bool(true)));
+    }
+    mod_unloaded.timers.push(SavedTimer {
+        due_frame: 10,
+        func: "removed_mod.gone_timer".into(),
+        args: vec![],
+        metered: true,
+    });
+
+    let report = sim.import_save(&mod_unloaded).unwrap();
+    assert_eq!(report.dropped_tasks, 2);
+    assert!(
+        report.warnings.len() >= 5,
+        "应收集全部兼容告警：{:?}",
+        report.warnings
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tier1_compiler_save_json_bidirectional_interop() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+
+    // 构造一份严格按 compiler/src/save.rs v1 格式编码的 JSON 文本（全点号名、f32 升宽为 f64 bits、
+    // Set/Map/Array 带非零 gen/tag、无参枚举为 Variant、多参枚举展开 args、短名定时器）
+    let f32_as_f64: f64 = (-2.5f32) as f64;
+    let f64_val: f64 = 123.456789;
+    let state_fields = json!([
+        ["score", { "Int": "314" }],
+        ["big", { "Int": "-123456789012" }],
+        ["tiny", { "Int": "-128" }],
+        ["port", { "Int": "8080" }],
+        ["fx", { "Fix": 6442450944_i64 }],
+        ["ratio", { "Float": { "bits": f32_as_f64.to_bits(), "approx": f32_as_f64 } }],
+        ["precise", { "Float": { "bits": f64_val.to_bits(), "approx": f64_val } }],
+        ["flag", { "Bool": false }],
+        ["label", { "Text": "from_tier1" }],
+        ["hero", { "Entity": 9 }],
+        ["item", { "Id": { "registry": "game.Item", "entry": "wood" } }],
+        ["arr", { "Array": { "gen": 4, "items": [[5, { "Int": "11" }], [6, { "Int": "22" }]] } }],
+        ["pair", { "Array": { "gen": 0, "items": [[0, { "Int": "3" }], [0, { "Int": "4" }]] } }],
+        ["imap", { "Map": { "gen": 7, "entries": [[{ "Int": "-1" }, { "Int": "99" }]] } }],
+        ["rmap", { "Map": { "gen": 8, "entries": [[{ "Id": { "registry": "game.Item", "entry": "gem" } }, { "Int": "5" }]] } }],
+        ["iset", { "Set": { "gen": 9, "items": [{ "Int": "7" }, { "Int": "8" }] } }],
+        ["rset", { "Set": { "gen": 10, "items": [{ "Id": { "registry": "game.Item", "entry": "apple" } }] } }],
+        ["tup", { "Tuple": [{ "Int": "5" }, { "Text": "tuple_hi" }] }],
+        ["opt_some", { "Optional": { "Int": "88" } }],
+        ["opt_none", { "Optional": null }],
+        ["season", { "Variant": { "enum_name": "game.Season", "variant": "Winter", "args": [] } }],
+        ["act_idle", { "Variant": { "enum_name": "game.Action", "variant": "Idle", "args": [] } }],
+        ["act_heal", { "Variant": { "enum_name": "game.Action", "variant": "Heal", "args": [{ "Int": "66" }] } }],
+        ["act_move", { "Variant": { "enum_name": "game.Action", "variant": "Move", "args": [{ "Int": "12" }, { "Int": "-34" }] } }],
+        ["u", "Unit"]
+    ]);
+    let tier1_json = json!({
+        "version": 1,
+        "frame": 7,
+        "mods": ["dlc_a"],
+        "born": 10,
+        "installs": 12,
+        "tags": 50,
+        "dropped_tasks": 0,
+        "resources": [
+            {
+                "name": "game.state",
+                "value": {
+                    "Record": {
+                        "name": "game.State",
+                        "fields": state_fields
+                    }
+                }
+            }
+        ],
+        "entities": [
+            {
+                "id": 9,
+                "components": [
+                    {
+                        "name": "game.Marker",
+                        "install": 11,
+                        "value": { "Record": { "name": "game.Marker", "fields": [] } }
+                    },
+                    {
+                        "name": "game.Pos",
+                        "install": 12,
+                        "value": { "Record": { "name": "game.Pos", "fields": [["x", { "Int": "-9" }], ["y", { "Int": "18" }]] } }
+                    }
+                ]
+            }
+        ],
+        "timers": [
+            {
+                "due_frame": 8,
+                "func": "on_timer",
+                "args": [{ "Int": "10" }],
+                "metered": false
+            }
+        ]
+    });
+
+    let save_in: SaveData = serde_json::from_value(tier1_json).unwrap();
+
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    let report = sim.import_save(&save_in).unwrap();
+    assert!(report.warnings.is_empty(), "不应有告警：{:?}", report.warnings);
+    assert_eq!(sim.frame(), 7);
+
+    // 验证二档内部表示无损还原
+    let st = &sim.resources()["game::state"];
+    assert_eq!(st["score"], json!(314));
+    assert_eq!(st["tiny"], json!(-128));
+    assert_eq!(st["port"], json!(8080));
+    assert_eq!(st["ratio"], json!((-2.5f32).to_bits() as u64));
+    assert_eq!(st["precise"], json!(f64_val.to_bits()));
+    assert_eq!(st["season"], json!({"$tag": 3}));
+    assert_eq!(st["act_move"], json!({"Move": {"0": 12, "1": -34}}));
+    assert_eq!(st["opt_some"], json!({"some": 88}));
+    assert_eq!(st["opt_none"], json!({"none": {}}));
+    assert_eq!(st["iset"], json!({"7": {}, "8": {}}));
+    assert_eq!(st["rset"], json!({"apple": {}}));
+
+    // 二档再导出为 JSON，验证所有一档规范全部满足
+    let exported = sim.export_save().unwrap();
+    let exported_json = serde_json::to_value(&exported).unwrap();
+    assert_eq!(exported_json["version"], json!(1));
+    assert_eq!(exported_json["frame"], json!(7));
+    assert_eq!(exported_json["born"], json!(10));
+    assert_eq!(exported_json["resources"][0]["name"], json!("game.state"));
+    assert_eq!(exported_json["entities"][0]["components"][0]["name"], json!("game.Marker"));
+    assert_eq!(exported_json["entities"][0]["components"][1]["name"], json!("game.Pos"));
+    assert_eq!(exported_json["timers"][0]["func"], json!("game.on_timer"));
+
+    // 校验无参枚举导出为 Variant、f32 导出为 f64 bits、Set 导出为 Set、多参枚举展开 args
+    let fields = exported_json["resources"][0]["value"]["Record"]["fields"]
+        .as_array()
+        .unwrap();
+    let field_val = |key: &str| -> &Value {
+        &fields
+            .iter()
+            .find(|pair| pair[0] == key)
+            .unwrap_or_else(|| panic!("缺少字段 {key}"))[1]
+    };
+    assert_eq!(
+        field_val("season"),
+        &json!({"Variant": {"enum_name": "game.Season", "variant": "Winter", "args": []}})
+    );
+    assert_eq!(
+        field_val("ratio")["Float"]["bits"],
+        json!(f32_as_f64.to_bits())
+    );
+    assert_eq!(
+        field_val("iset"),
+        &json!({"Set": {"gen": 0, "items": [{"Int": "7"}, {"Int": "8"}]}})
+    );
+    assert_eq!(
+        field_val("rset"),
+        &json!({"Set": {"gen": 0, "items": [{"Id": {"registry": "game.Item", "entry": "apple"}}]}})
+    );
+    assert_eq!(
+        field_val("act_move"),
+        &json!({"Variant": {"enum_name": "game.Action", "variant": "Move", "args": [{"Int": "12"}, {"Int": "-34"}]}})
+    );
+    assert_eq!(field_val("u"), &json!("Unit"));
+
+    // 再写盘读盘并推进两帧验证定时器触发（due=8 -> 帧 7 不触发，帧 8 触发 score 314 -> 324）
+    let dir = fresh_temp_dir("interop");
+    let file_path = dir.join("interop.fauxsave.json");
+    write_save_file(&file_path, &exported).unwrap();
+    let reloaded = read_save_file(&file_path).unwrap();
+    let mut sim2 = code.simulation();
+    sim2.set_save_meta(rich_meta());
+    sim2.import_save(&reloaded).unwrap();
+    sim2.step::<true>(&["game::noop".into()], vec![], meter()).unwrap().unwrap();
+    assert_eq!(sim2.resources()["game::state"]["score"], json!(314));
+    sim2.step::<true>(&["game::noop".into()], vec![], meter()).unwrap().unwrap();
+    assert_eq!(sim2.resources()["game::state"]["score"], json!(324));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mixed_session_snapshot_capture_export_and_import() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+
+    let mut plan = faux_exec::abi::SessionPlan {
+        session: program.config.session.clone(),
+        entries: vec![],
+    };
+    plan.entries.push((
+        faux_exec::abi::EntryKey {
+            region: "game::noop".into(),
+            instance: vec![],
+            domain: faux_exec::abi::Domain::Sim,
+            meter: faux_exec::abi::Meter::Base,
+            kind: faux_exec::abi::EntryKind::Root,
+        },
+        faux_exec::abi::Binding::Bridge("native_snap".into()),
+    ));
+
+    let mut session = code
+        .mixed_session_with_backend(&plan, |binding| match binding {
+            faux_exec::abi::Binding::Bridge(name) if name == "native_snap" => {
+                Some(Rc::new(|ctx, _args| {
+                    let handle = ctx.capture_snapshot().unwrap();
+                    let snap = ctx.take_snapshot(handle).unwrap();
+                    ctx.effect(MixedEffect::Save(
+                        "mixed_slot".into(),
+                        "mixed_slot".into(),
+                        Some(Box::new(snap)),
+                    ));
+                    Ok(MixedNativeOutcome::Returned(json!({})))
+                }))
+            }
+            _ => None,
+        })
+        .unwrap();
+    session.set_save_meta(rich_meta());
+
+    let setup = session.link("game::setup").unwrap();
+    let noop = session.link("game::noop").unwrap();
+
+    // 帧 0 执行 setup（含定时调度，提交前须移交新增任务）
+    let mut m = meter();
+    {
+        let mut frame = session.begin(0, vec![], &mut m).unwrap();
+        assert!(frame.enter_root(&setup).unwrap().is_ok());
+        let launches = frame.take_launches();
+        assert_eq!(launches.len(), 1);
+        frame.commit().unwrap();
+    }
+
+    // 帧 1 执行原生桥接捕获快照并发出 MixedEffect::Save
+    let effects = {
+        let mut frame = session.begin(1, vec![], &mut m).unwrap();
+        assert!(frame.enter_root(&noop).unwrap().is_ok());
+        frame.commit().unwrap()
+    };
+    assert_eq!(effects.len(), 1);
+    let captured = match &effects[0] {
+        MixedEffect::Save(issued, slot, Some(data)) => {
+            assert_eq!(issued, "mixed_slot");
+            assert_eq!(slot, "mixed_slot");
+            (**data).clone()
+        }
+        _ => panic!("期望带快照载荷的 MixedEffect::Save"),
+    };
+    assert_eq!(captured.frame, 1);
+    assert_eq!(captured.born, 3);
+
+    // 通过 MixedSession::export_save / import_save 往返另一个会话，验证返回有效定时器与 direct_entities
+    let exported = session
+        .export_save(
+            2,
+            &[SavedTimer {
+                due_frame: 5,
+                func: "game::on_timer".into(),
+                args: vec![EncodedValue::Int("50".into())],
+                metered: false,
+            }],
+        )
+        .unwrap();
+    let mut restored = code.mixed_session();
+    restored.set_save_meta(rich_meta());
+    let (report, valid_timers) = restored.import_save(&exported).unwrap();
+    assert_eq!(report.frame, 2);
+    assert!(report.warnings.is_empty());
+    assert_eq!(valid_timers.len(), 1);
+    assert_eq!(valid_timers[0].func, "game::on_timer");
+    assert_eq!(restored.snapshot().entities, session.snapshot().entities);
+    assert_eq!(restored.snapshot().resources, session.snapshot().resources);
+}

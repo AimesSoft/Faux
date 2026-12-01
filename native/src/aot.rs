@@ -3,6 +3,10 @@
 //! 面向宿主（例如 `shell/wgpu`），将 `clang -O3` 编译（带内容哈希缓存、Windows `/EXPORT:`
 //! 与 LLVM 默认安装路径探测）及共享世界 `MixedTable` / `MixedScheduler` 封装为几行即可接入的高层句柄。
 
+use crate::bundle::{BundleMode};
+pub use crate::bundle::{
+    BUNDLE_ABI_VERSION, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta,
+};
 use crate::program::{
     Image, interpreted_tasks, lower_shared_hosted,
     publication::{Audit, audit_session_tables_with_regions, lower_session_tables},
@@ -15,7 +19,10 @@ use faux_exec::{
     reference::{Event, FrameMeter},
 };
 use faux_pipeline::Loaded;
-use faux_vm::{ExternHandler, Failure, HostRequest, MixedEffect, MixedEntry, MixedSnapshot};
+use faux_vm::{
+    ExternHandler, Failure, HostRequest, MixedEffect, MixedEntry, MixedSnapshot,
+    save::{LoadReport, SaveData, SaveMeta},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -266,6 +273,7 @@ pub struct AotModule {
     artifact: AotArtifact,
     code: faux_vm::Code,
     plan: SessionPlan,
+    mode: BundleMode,
 }
 
 impl AotModule {
@@ -350,6 +358,7 @@ impl AotModule {
             artifact,
             code,
             plan,
+            mode: BundleMode::FullAot,
         })
     }
 
@@ -422,9 +431,40 @@ impl AotModule {
                 artifact,
                 code,
                 plan: audit.plan.clone(),
+                mode: BundleMode::BaseAotWithModVm,
             },
             audit,
         ))
+    }
+
+    pub(crate) fn from_bundle_parts(
+        program: Program,
+        image: Image,
+        artifact: AotArtifact,
+        code: faux_vm::Code,
+        plan: SessionPlan,
+        mode: BundleMode,
+    ) -> Self {
+        Self {
+            program,
+            image,
+            artifact,
+            code,
+            plan,
+            mode,
+        }
+    }
+
+    pub(crate) fn image(&self) -> &Image {
+        &self.image
+    }
+
+    pub(crate) fn code(&self) -> &faux_vm::Code {
+        &self.code
+    }
+
+    pub fn mode(&self) -> BundleMode {
+        self.mode
     }
 
     pub fn artifact(&self) -> &AotArtifact {
@@ -456,6 +496,7 @@ impl AotModule {
         Ok(AotSession {
             scheduler: MixedScheduler::new(session),
             entries: BTreeMap::new(),
+            save_dir: None,
             output: Vec::new(),
             log: Vec::new(),
             overlay: Vec::new(),
@@ -469,6 +510,7 @@ impl AotModule {
 pub struct AotSession<'a> {
     scheduler: MixedScheduler<'a>,
     entries: BTreeMap<String, MixedEntry>,
+    save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
@@ -479,6 +521,58 @@ pub struct AotSession<'a> {
 impl<'a> AotSession<'a> {
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.scheduler.session_mut().set_extern_handler(handler);
+    }
+
+    pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.save_dir = dir;
+    }
+
+    pub fn save_dir(&self) -> Option<&Path> {
+        self.save_dir.as_deref()
+    }
+
+    pub fn set_save_meta(&mut self, meta: SaveMeta) {
+        self.scheduler.session_mut().set_save_meta(meta);
+    }
+
+    pub fn export_save(&self) -> Result<SaveData, String> {
+        self.scheduler.export_save()
+    }
+
+    /// 原子读档（R-6）：校验并恢复世界与定时器队列，成功后同步清空挂起任务、覆盖层与宿主请求。
+    pub fn import_save(&mut self, save: &SaveData) -> Result<LoadReport, String> {
+        let report = self.scheduler.import_save(save)?;
+        self.overlay.clear();
+        self.host_requests.clear();
+        self.last_segments = 0;
+        Ok(report)
+    }
+
+    pub fn save_slot_to_disk(&self, slot: &str) -> Result<PathBuf, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        let save = self.export_save()?;
+        faux_vm::save::write_slot_to_dir(dir, slot, &save)
+    }
+
+    pub fn load_slot_from_disk(&mut self, slot: &str) -> Result<LoadReport, String> {
+        let dir = self
+            .save_dir
+            .as_deref()
+            .ok_or_else(|| "未配置磁盘存档目录".to_string())?;
+        if !dir.exists() {
+            let _ = faux_vm::save::resolve_save_path(dir, slot)?;
+            return Err(format!("存档不存在：{}", dir.display()));
+        }
+        let path = faux_vm::save::resolve_save_path(dir, slot)?;
+        self.load_save_file(&path)
+    }
+
+    pub fn load_save_file(&mut self, path: &Path) -> Result<LoadReport, String> {
+        let save = faux_vm::save::read_save_file(path)?;
+        self.import_save(&save)
     }
 
     pub fn take_host_requests(&mut self) -> Vec<HostRequest> {
@@ -517,13 +611,31 @@ impl<'a> AotSession<'a> {
         for effect in effects {
             match effect {
                 MixedEffect::Print(text) => self.output.push(text),
-                MixedEffect::Save(issued, slot) => self.log.push(if issued == slot {
-                    format!("第 {frame} 帧：已存档到「{slot}」")
-                } else {
-                    format!(
-                        "第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"
-                    )
-                }),
+                MixedEffect::Save(issued, slot, snap) => {
+                    let message = if issued == slot {
+                        if let Some(dir) = &self.save_dir {
+                            let data = match snap {
+                                Some(data) => Ok(*data),
+                                None => self.export_save(),
+                            };
+                            match data.and_then(|save| {
+                                faux_vm::save::write_slot_to_dir(dir, &slot, &save)
+                            }) {
+                                Ok(_) => format!("第 {frame} 帧：已存档到「{slot}」"),
+                                Err(err) => {
+                                    format!("第 {frame} 帧：拒绝存档。无法写入「{slot}」：{err}")
+                                }
+                            }
+                        } else {
+                            format!("第 {frame} 帧：已存档到「{slot}」")
+                        }
+                    } else {
+                        format!(
+                            "第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"
+                        )
+                    };
+                    self.log.push(message);
+                }
                 MixedEffect::Overlay(value) if view => self.overlay.push(value),
                 MixedEffect::Overlay(_) => (),
                 MixedEffect::HostRequest(request) => self.host_requests.push(request),

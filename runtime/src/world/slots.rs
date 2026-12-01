@@ -45,6 +45,28 @@ impl Slots {
         (slot != 0).then_some(u64::from(slot))
     }
     pub(super) fn owner(&self, slot: u64) -> u64 { self.owners[slot as usize - 1] }
+    pub(super) fn components_at(&self, row: u64) -> &[Id] {
+        &self.components[row as usize - 1]
+    }
+    pub(crate) fn restore(&mut self, born: u64, live_entities: &[u64]) {
+        let len = usize::try_from(born).expect("实体出生号超出地址空间");
+        self.rows.clear();
+        self.rows.resize(len, 0);
+        self.owners.clear();
+        self.owners.reserve(live_entities.len());
+        self.components.clear();
+        self.components.reserve(live_entities.len());
+        self.free.clear();
+        self.undo.clear();
+        for (index, &id) in live_entities.iter().enumerate() {
+            debug_assert!(id >= 1 && id <= born);
+            debug_assert!(index == 0 || live_entities[index - 1] < id);
+            let slot = u32::try_from(index + 1).expect("实体槽号耗尽");
+            self.rows[id as usize - 1] = slot;
+            self.owners.push(id);
+            self.components.push(SmallVec::new());
+        }
+    }
     pub(super) fn contains(&self, entity: EntitySlot) -> bool {
         entity.generation != 0
             && self.owners.get((entity.slot as usize).wrapping_sub(1)) == Some(&entity.generation)

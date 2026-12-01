@@ -71,6 +71,8 @@ struct CliArgs {
     setup: Option<String>,
     backend: EngineBackend,
     aot_cache: Option<PathBuf>,
+    export_aot_bundle: Option<PathBuf>,
+    aot_bundle: Option<PathBuf>,
     present_mode: PresentModeArg,
     title: String,
     width: u32,
@@ -86,28 +88,37 @@ struct CliArgs {
 
 const USAGE: &str = "用法：
     faux-wgpu <源文件>… [--mod <模组.fx>]… [选项]
-        --call <模块.函数>            开局先调用的函数
-        --backend <interp|vm|native>  执行引擎后端（默认 interp）
-        --aot-cache <目录>            native 后端 AOT 动态库缓存目录（默认系统临时目录 faux-wgpu-aot-cache）
-        --present-mode <模式>         窗口呈现模式：vsync（默认）/ mailbox / immediate
-        --title <标题>                窗口标题（默认 Faux）
-        --width <像素>                窗口或输出宽度（默认 960）
-        --height <像素>               窗口或输出高度（默认 600）
-        --asset-root <目录>           资源根目录，贴图只能从这里面读（默认当前目录）
-        --save-dir <目录>             磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档，仅 interp）
-        --load-save <槽名或文件>      开局从槽名或存档文件恢复状态（仅 interp）
-        --fps-cursor                  启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
-        --headless-png <文件>         不弹窗，用真实 GPU 离屏推进并导出 PNG
-        --frames <帧数>               离屏模式推进的帧数（默认 10）
-        --send-input <JSON>           离屏模式第 0 帧注入的 InputEvent（可重复）";
+    faux-wgpu --aot-bundle <目录> [选项]
+        --call <模块.函数>              开局先调用的函数
+        --backend <interp|vm|native>    执行引擎后端（默认 interp）
+        --aot-cache <目录>              native 后端 AOT 动态库缓存目录（默认系统临时目录 faux-wgpu-aot-cache）
+        --export-aot-bundle <目录>      编译并导出零源码、零 clang 的 AOT 预编译制品包后退出
+        --aot-bundle <目录>             零源码、零 clang 直接加载 AOT 预编译制品包运行
+        --present-mode <模式>           窗口呈现模式：vsync（默认）/ mailbox / immediate
+        --title <标题>                  窗口标题（默认 Faux）
+        --width <像素>                  窗口或输出宽度（默认 960）
+        --height <像素>                 窗口或输出高度（默认 600）
+        --asset-root <目录>             资源根目录，贴图只能从这里面读（默认当前目录）
+        --save-dir <目录>               磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档，支持所有后端）
+        --load-save <槽名或文件>        开局从槽名或存档文件恢复状态（支持所有后端）
+        --fps-cursor                    启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
+        --headless-png <文件>           不弹窗，用真实 GPU 离屏推进并导出 PNG
+        --frames <帧数>                 离屏模式推进的帧数（默认 10）
+        --send-input <JSON>             离屏模式第 0 帧注入的 InputEvent（可重复）";
 
 fn parse_args() -> Result<CliArgs, String> {
-    let mut args = std::env::args().skip(1);
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String> {
+    let mut args = args.into_iter();
     let mut cli = CliArgs {
         sources: Vec::new(),
         setup: None,
         backend: EngineBackend::Interp,
         aot_cache: None,
+        export_aot_bundle: None,
+        aot_bundle: None,
         present_mode: PresentModeArg::Vsync,
         title: "Faux".into(),
         width: 960,
@@ -135,6 +146,16 @@ fn parse_args() -> Result<CliArgs, String> {
             "--aot-cache" => {
                 cli.aot_cache = Some(PathBuf::from(args.next().ok_or("--aot-cache 缺少目录路径")?));
             }
+            "--export-aot-bundle" => {
+                cli.export_aot_bundle = Some(PathBuf::from(
+                    args.next().ok_or("--export-aot-bundle 缺少输出目录路径")?,
+                ));
+            }
+            "--aot-bundle" => {
+                cli.aot_bundle = Some(PathBuf::from(
+                    args.next().ok_or("--aot-bundle 缺少制品包目录路径")?,
+                ));
+            }
             "--present-mode" => {
                 let raw = args
                     .next()
@@ -154,27 +175,57 @@ fn parse_args() -> Result<CliArgs, String> {
             other => cli.sources.push((other.into(), false)),
         }
     }
-    if cli.sources.is_empty() {
+    if cli.export_aot_bundle.is_some() && cli.aot_bundle.is_some() {
+        return Err("不能同时指定 --export-aot-bundle 与 --aot-bundle".into());
+    }
+    if cli.aot_bundle.is_some() {
+        if !cli.sources.is_empty() {
+            return Err("--aot-bundle 模式直接加载预编译制品包，不需要传入 .fx 源文件".into());
+        }
+    } else if cli.sources.is_empty() {
         return Err(USAGE.into());
     }
     Ok(cli)
 }
 
-fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
-    let mut entries = Vec::with_capacity(cli.sources.len());
-    for (path, is_mod) in &cli.sources {
+fn read_source_entries(sources: &[(String, bool)]) -> Result<Vec<SourceEntry>, String> {
+    let mut entries = Vec::with_capacity(sources.len());
+    for (path, is_mod) in sources {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         entries.push(SourceEntry { path: path.clone(), text, is_mod: *is_mod });
     }
-    let mut host = SessionHost::start_with_backend(
-        entries,
-        cli.setup.clone(),
-        cli.backend,
-        cli.aot_cache.clone(),
-    )?;
-    if let Some(dir) = &cli.save_dir {
-        host.set_save_dir(Some(dir.clone()));
-    }
+    Ok(entries)
+}
+
+fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
+    let mut host = if let Some(bundle_dir) = &cli.aot_bundle {
+        if cli.load_save.is_some() && cli.setup.is_none() {
+            SessionHost::start_from_bundle_with_options(
+                bundle_dir.clone(),
+                cli.setup.clone(),
+                cli.save_dir.clone(),
+                true,
+            )?
+        } else {
+            SessionHost::start_from_bundle(
+                bundle_dir.clone(),
+                cli.setup.clone(),
+                cli.save_dir.clone(),
+            )?
+        }
+    } else {
+        let entries = read_source_entries(&cli.sources)?;
+        let mut host = SessionHost::start_with_backend(
+            entries,
+            cli.setup.clone(),
+            cli.backend,
+            cli.aot_cache.clone(),
+        )?;
+        if let Some(dir) = &cli.save_dir {
+            host.set_save_dir(Some(dir.clone()));
+        }
+        host
+    };
     if let Some(target) = &cli.load_save {
         let report = host
             .load_save(target)
@@ -637,10 +688,7 @@ impl ApplicationHandler for WindowedApp {
                                     }
                                 }
                             }
-                            KeyCode::F9
-                                if self.host.save_dir().is_some()
-                                    || self.host.backend() != EngineBackend::Interp =>
-                            {
+                            KeyCode::F9 if self.host.save_dir().is_some() => {
                                 self.quick_load();
                             }
                             KeyCode::Escape => event_loop.exit(),
@@ -650,10 +698,7 @@ impl ApplicationHandler for WindowedApp {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if code == KeyCode::F5
-                        && (self.host.save_dir().is_some()
-                            || self.host.backend() != EngineBackend::Interp)
-                    {
+                    if code == KeyCode::F5 && self.host.save_dir().is_some() {
                         if down && !event.repeat {
                             match self.host.save_slot("quicksave") {
                                 Ok(path) => {
@@ -666,10 +711,7 @@ impl ApplicationHandler for WindowedApp {
                         }
                         return;
                     }
-                    if code == KeyCode::F9
-                        && (self.host.save_dir().is_some()
-                            || self.host.backend() != EngineBackend::Interp)
-                    {
+                    if code == KeyCode::F9 && self.host.save_dir().is_some() {
                         if down && !event.repeat {
                             self.quick_load();
                         }
@@ -793,7 +835,7 @@ impl ApplicationHandler for WindowedApp {
                                 "{}",
                                 format_fault_stderr_with_options(
                                     &banner,
-                                    self.host.supports_disk_save()
+                                    self.host.supports_disk_save() && self.host.save_dir().is_some()
                                 )
                             );
                         }
@@ -856,6 +898,35 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(out_dir) = &cli.export_aot_bundle {
+        let t0 = Instant::now();
+        let entries = match read_source_entries(&cli.sources) {
+            Ok(entries) => entries,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let cache_dir = cli
+            .aot_cache
+            .clone()
+            .unwrap_or_else(tier2::default_aot_cache_dir);
+        return match tier2::export_aot_bundle(&entries, cli.setup.as_deref(), &cache_dir, out_dir) {
+            Ok(manifest_path) => {
+                eprintln!(
+                    "faux-wgpu: 已导出 AOT 预编译制品包 -> {} (清单: {}, 耗时 {:.1}ms)",
+                    out_dir.display(),
+                    manifest_path.display(),
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("导出 AOT 预编译制品包失败：{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(out_path) = cli.headless_png.clone() {
         return match run_headless(&cli, &out_path) {
             Ok(()) => ExitCode::SUCCESS,
@@ -911,6 +982,54 @@ mod tests {
         assert_eq!(
             PresentModeArg::Immediate.resolve(&[wgpu::PresentMode::Fifo]),
             wgpu::PresentMode::AutoNoVsync
+        );
+    }
+
+    #[test]
+    fn cli_aot_bundle_args_parse_and_validate() {
+        let cli = parse_args_from(
+            ["--aot-bundle", "/tmp/demo-bundle", "--frames", "30"]
+                .into_iter()
+                .map(String::from),
+        )
+        .expect("aot-bundle allows zero source files");
+        assert_eq!(cli.aot_bundle.as_deref(), Some(Path::new("/tmp/demo-bundle")));
+        assert!(cli.sources.is_empty());
+        assert_eq!(cli.frames, 30);
+
+        let cli_export = parse_args_from(
+            [
+                "--export-aot-bundle",
+                "/tmp/out-bundle",
+                "--call",
+                "voxel.world.setup",
+                "world.fx",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .expect("export-aot-bundle parses with sources");
+        assert_eq!(
+            cli_export.export_aot_bundle.as_deref(),
+            Some(Path::new("/tmp/out-bundle"))
+        );
+        assert_eq!(cli_export.sources.len(), 1);
+
+        assert!(
+            parse_args_from(
+                ["--aot-bundle", "/tmp/a", "--export-aot-bundle", "/tmp/b"]
+                    .into_iter()
+                    .map(String::from),
+            )
+            .is_err()
+        );
+        assert!(
+            parse_args_from(
+                ["--aot-bundle", "/tmp/a", "world.fx"]
+                    .into_iter()
+                    .map(String::from),
+            )
+            .is_err()
         );
     }
 }

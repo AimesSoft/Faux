@@ -1415,4 +1415,43 @@ impl World {
     pub(crate) fn value_fits(&self, value: &rt::Value, cfg: &Config, ty: &str) -> bool {
         self.symbols.value_fits(value, cfg, ty)
     }
+    pub(crate) fn live_entity_pairs(&self) -> Vec<(u64, u64)> {
+        self.entities.iter().map(|(&logical, &data)| (logical, data)).collect()
+    }
+    pub(crate) fn born_counter(&self) -> u64 {
+        self.born
+    }
+    /// 从完整校验并解码的存档载荷原子恢复运行时世界状态。
+    pub fn restore_from_decoded(
+        &mut self,
+        frame: u64,
+        born: u64,
+        installs: u64,
+        witness: u64,
+        resources: Vec<(rt::Id, rt::Value)>,
+        entities: Vec<(u64, Vec<(rt::Id, rt::Serial, rt::Value)>)>,
+    ) -> Result<(), String> {
+        let entity_ids: Vec<u64> = entities.iter().map(|(id, _)| *id).collect();
+        self.data
+            .restore_snapshot(
+                frame.saturating_add(1),
+                born,
+                installs,
+                witness,
+                resources,
+                entities,
+            )
+            .map_err(|err| format!("恢复运行时世界状态失败：{err:?}"))?;
+        self.born = born;
+        self.entities = Rc::new(entity_ids.into_iter().map(|id| (id, id)).collect());
+        self.direct_entities = true;
+        self.fixed.clear();
+        self.names.clear();
+        self.ordered = false;
+        self.serial = 0;
+        self.checkpoint = None;
+        self.inserted.clear();
+        self.invalidate_entities();
+        Ok(())
+    }
 }

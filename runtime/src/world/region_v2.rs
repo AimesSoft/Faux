@@ -193,6 +193,7 @@ pub struct RegionPlanV2 {
     world: Rc<()>,
     linked: BTreeMap<usize, ColumnAccess>,
     linked_pending: bool,
+    cache_epoch: Option<u64>,
     query: Option<Rc<Query>>,
     query_recheck: bool,
     query_columns: usize,
@@ -243,8 +244,8 @@ impl Fast {
     /// 新建区域列计划。只在本会话的装载和同步区域入口使用。
     pub fn region_plan_v2(&self) -> RegionPlanV2 {
         RegionPlanV2 { world: self.query_world.clone(), linked: BTreeMap::new(), linked_pending: false,
-            query: None, query_recheck: false, query_columns: 0, required: Vec::new(), without: Vec::new(), optional: Vec::new(),
-            arrays: Vec::new(), array_views: Vec::new() }
+            cache_epoch: None, query: None, query_recheck: false, query_columns: 0, required: Vec::new(),
+            without: Vec::new(), optional: Vec::new(), arrays: Vec::new(), array_views: Vec::new() }
     }
 
     /// 链接组件根的安装号列；即使组件没有可内联的定长字段，也可在区域内探测。
@@ -516,6 +517,12 @@ impl RegionState<'_> {
         cache.shape(count);
         cache.publish_pending(&mut now.components);
         let stride = |column: usize| now.flat[column].as_ref().map_or(0, |shape| shape.cells);
+        if plan.cache_epoch != Some(now.region_epoch) {
+            plan.linked_pending = true;
+            plan.query = None;
+            plan.query_recheck = false;
+            plan.cache_epoch = Some(now.region_epoch);
+        }
         if plan.linked_pending {
             for (&column, &access) in &plan.linked {
                 cache.register(column, access, &mut now.components[column], stride(column));
@@ -1088,5 +1095,151 @@ mod tests {
         assert_eq!(world.read(&element), Err(InvalidLocation));
         world.finish(true);
         assert_eq!(world.read(&element), Ok(Value::Word(64)));
+    }
+
+    #[test]
+    fn restore_snapshot_clears_region_v2_cache_and_serves_components_and_i32_array() {
+        let mut world = Fast::default();
+        let comp_kind = Kind::Component(0);
+        let res_kind = Kind::Resource(0);
+        world.declare(comp_kind, &Declaration {
+            base: Layout::Record(vec![
+                (0, Layout::Scalar(Scalar::I32)),
+                (1, Layout::Scalar(Scalar::I32)),
+            ]),
+            extensions: vec![],
+        });
+        world.declare(res_kind, &Declaration {
+            base: Layout::Record(vec![
+                (0, Layout::Array(Box::new(Layout::Scalar(Scalar::I32)))),
+                (1, Layout::Scalar(Scalar::I32)),
+            ]),
+            extensions: vec![],
+        });
+
+        let e1 = world.spawn();
+        let e2 = world.spawn();
+        let e3 = world.spawn();
+        let e4 = world.spawn();
+        let r1 = world.install(e1, 0, &Value::Record([(0, Value::Word(10)), (1, Value::Word(11))].into())).unwrap();
+        world.install(e2, 0, &Value::Record([(0, Value::Word(20)), (1, Value::Word(21))].into())).unwrap();
+        let r3 = world.install(e3, 0, &Value::Record([(0, Value::Word(30)), (1, Value::Word(31))].into())).unwrap();
+        let r4 = world.install(e4, 0, &Value::Record([(0, Value::Word(40)), (1, Value::Word(41))].into())).unwrap();
+        world.destroy(e2).unwrap();
+        let initial_array: Vec<Value> = (0..70).map(|i| Value::Word(1000 + i)).collect();
+        world.resource(0, &Value::Record([
+            (0, Value::Array(initial_array.clone())),
+            (1, Value::Word(42)),
+        ].into()));
+
+        // 在恢复前先构造并执行旧的 RegionPlanV2，让 world.pages.now.region 缓存旧页指针。
+        let mut reused_plan = world.region_plan_v2();
+        let comp_x = world.link_region_field_v2(&mut reused_plan, comp_kind, &[0]).unwrap();
+        let comp_y = world.link_region_field_v2(&mut reused_plan, comp_kind, &[1]).unwrap();
+        let res_arr = world.link_region_array_v2(&mut reused_plan, 0, &[0]).unwrap();
+        let res_scalar = world.link_region_field_v2(&mut reused_plan, res_kind, &[1]).unwrap();
+        let (mut budget, mut fuel, mut fault) = (100, 100, RegionFaultV2::default());
+        world.run_region_v2(&mut reused_plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(res_arr.index);
+                assert_eq!(view.len, 70);
+                assert_eq!(*(*view.pages.add(1)).values.add(5), 1069);
+            }
+            0
+        }).unwrap();
+        assert!(world.pages.now.region.is_some());
+
+        // 导出快照
+        let (frame, born, installs, witness) = world.counters();
+        let live = world.live_entities();
+        let entities: Vec<_> = live
+            .iter()
+            .map(|&id| (id, world.entity_components(id).unwrap()))
+            .collect();
+        let resources = vec![(0, world.read_resource(0).unwrap())];
+
+        // 破坏性地改写世界并再次刷新 region cache，确保缓存指向不同页/槽。
+        world.destroy(e1).unwrap();
+        let e5 = world.spawn();
+        world.install(e5, 0, &Value::Record([(0, Value::Word(500)), (1, Value::Word(501))].into())).unwrap();
+        let arr_place = world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap();
+        world.array_push(&arr_place, Value::Word(9999)).unwrap();
+        world.run_region_v2(&mut reused_plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                assert_eq!((*(*ctx).arrays.add(res_arr.index)).len, 71);
+            }
+            0
+        }).unwrap();
+
+        // 原子恢复快照：必须清空 region 缓存。
+        world.restore_snapshot(frame, born, installs, witness, resources, entities).unwrap();
+        assert!(world.pages.now.region.is_none());
+
+        let Root::Component(_, _, i1) = r1 else { unreachable!() };
+        let Root::Component(_, _, i3) = r3 else { unreachable!() };
+        let Root::Component(_, _, i4) = r4 else { unreachable!() };
+
+        // 1) 立刻复用恢复前的 RegionPlanV2：读写组件页与两页 [i32] 资源数组并验证事务回滚。
+        world.begin();
+        world.run_region_v2(&mut reused_plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                assert_eq!((*ctx).births, 4);
+                assert_eq!((*ctx).slots, 3);
+                assert_eq!(std::slice::from_raw_parts((*ctx).rows, 4), &[1, 0, 2, 3]);
+                assert_eq!(std::slice::from_raw_parts((*ctx).owners, 3), &[1, 3, 4]);
+
+                let col = &*(*ctx).columns.add(comp_x.column);
+                assert_eq!(col.count, 1);
+                let page = &*col.pages;
+                assert_eq!(*page.stamps.add(1), i1);
+                assert_eq!(*page.stamps.add(2), i3);
+                assert_eq!(*page.stamps.add(3), i4);
+                assert_eq!(*page.words.add(1 * col.stride + comp_x.offset), 10);
+                assert_eq!(*page.words.add(2 * col.stride + comp_y.offset), 31);
+                assert_eq!(*page.words.add(3 * col.stride + comp_x.offset), 40);
+
+                // 通过回调备份组件页并写入
+                assert_eq!(((*ctx).callbacks.backup)(ctx, comp_x.column, 0), 0);
+                let page = &*(*(*ctx).columns.add(comp_x.column)).pages;
+                assert_eq!(page.dirty, 1);
+                *page.words.add(2 * col.stride + comp_x.offset) = 333;
+
+                // 读写 [i32] 资源数组（含跨页元素）
+                let view = &*(*ctx).arrays.add(res_arr.index);
+                assert_eq!(view.len, 70);
+                assert_eq!(*(*view.pages).values, 1000);
+                assert_eq!(*(*view.pages.add(1)).values.add(5), 1069);
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, res_arr.index, 1), 0);
+                let arr_page = &*(*(*ctx).arrays.add(res_arr.index)).pages.add(1);
+                arr_page.words.add(5).write(2069);
+
+                // 读取标量字段
+                let res_page = (*(*ctx).columns.add(res_scalar.column)).pages;
+                assert_eq!(*(*res_page).rows.read().add(res_scalar.offset), 42);
+            }
+            0
+        }).unwrap();
+        assert_eq!(world.read(&Place { root: r3, path: vec![] }), Ok(Value::Record([(0, Value::Word(333)), (1, Value::Word(31))].into())));
+        let arr_elem = world.project(&world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap(), Step::Index(69)).unwrap();
+        assert_eq!(world.read(&arr_elem), Ok(Value::Word(2069)));
+        world.finish(true);
+        assert_eq!(world.read(&Place { root: r3, path: vec![] }), Ok(Value::Record([(0, Value::Word(30)), (1, Value::Word(31))].into())));
+        assert_eq!(world.read(&arr_elem), Ok(Value::Word(1069)));
+
+        // 2) 新建 RegionPlanV2 提交一次写入，验证恢复后的持久化写入正常。
+        let mut fresh_plan = world.region_plan_v2();
+        let fresh_arr = world.link_region_array_v2(&mut fresh_plan, 0, &[0]).unwrap();
+        world.begin();
+        world.run_region_v2(&mut fresh_plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, fresh_arr.index, 0), 0);
+                let arr_page = &*(*(*ctx).arrays.add(fresh_arr.index)).pages;
+                arr_page.words.write(7777);
+            }
+            0
+        }).unwrap();
+        world.finish(false);
+        let first_elem = world.project(&world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap(), Step::Index(0)).unwrap();
+        assert_eq!(world.read(&first_elem), Ok(Value::Word(7777)));
     }
 }

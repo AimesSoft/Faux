@@ -37,7 +37,7 @@ enum Slot {
 
 /// 读表版的数据来源，都按（函数，步号）在本会话程序的执行形里取，按会话布局平铺成字表。
 /// 生成代码只按表号和下标取字，因此同一份代码适用于数据或常量改过的会话。
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Datum {
     /// `Int` 常量或定长字面量资源的值。
     Constant { function: String, pc: usize, layout: String },
@@ -50,7 +50,7 @@ pub(super) enum Datum {
 }
 
 /// 通用外部调用计划：在宿主桥按布局解包参数、分发回调或发请求并写回返回值。
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ExternPlan {
     pub name: String,
     pub arg_layouts: Vec<(String, usize)>,
@@ -62,7 +62,7 @@ pub(super) struct ExternPlan {
 
 /// 一个区域入口的降级结果。根入口无参数；调用入口由旧路径经宿主桥进入，
 /// 参数与返回值按字槽平铺，实体字为逻辑出生号。
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Lowering {
     pub target: String,
     /// 段根由外壳直接进入；否则是旧路径调用者经桥进入的同步调用入口。

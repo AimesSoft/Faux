@@ -132,3 +132,132 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(in_memory, from_disk);
 }
+
+#[test]
+fn emits_while_and_while_let_loops() {
+    let sources = [
+        faux::SourceFile {
+            path: "core.fx".into(),
+            is_mod: false,
+            text: include_str!("../../std/core.fx").into(),
+        },
+        faux::SourceFile {
+            path: "while_test.fx".into(),
+            is_mod: false,
+            text: r#"
+module t : sim
+fn count(n: inout i32) -> i32 {
+    var sum = 0
+    while n > 0 {
+        sum += n
+        n -= 1
+    }
+    sum
+}
+fn drain(items: inout Array<i32>) -> i32 {
+    var total = 0
+    while let x = items.pop() {
+        total += x
+    }
+    total
+}
+fn bounded(items: inout Array<i32>, limit: inout i32) -> i32 {
+    var total = 0
+    while limit > 0, let x = items.pop() {
+        total += x
+        limit -= 1
+    }
+    total
+}
+"#
+            .into(),
+        },
+    ];
+    let artifacts = faux::emit_artifacts(&sources).unwrap();
+    let artifact = artifacts.iter().find(|a| a.pkg == "t").unwrap();
+    let find_body = |name: &str| {
+        artifact
+            .decls
+            .iter()
+            .find(|decl| decl.id.name == name)
+            .and_then(|decl| decl.body.as_ref())
+            .unwrap()
+    };
+
+    let count_body = find_body("count");
+    let loop_node = count_body
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, faux::core::Op::Loop))
+        .expect("while 应当发射 Op::Loop");
+    assert!(loop_node.key.starts_with('s') && loop_node.key[1..].bytes().all(|b| b.is_ascii_digit()));
+    assert!(count_body.nodes.iter().any(|n| matches!(n.op, faux::core::Op::Branch)));
+    assert!(count_body.nodes.iter().any(|n| matches!(n.op, faux::core::Op::Brk { depth: 0 })));
+
+    let drain_body = find_body("drain");
+    let drain_loop = drain_body
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, faux::core::Op::Loop))
+        .expect("while let 应当发射 Op::Loop");
+    assert!(drain_loop.key.starts_with('s'));
+    assert!(drain_body
+        .nodes
+        .iter()
+        .any(|n| matches!(n.op, faux::core::Op::Conditions { ref checks } if checks.len() == 1)));
+
+    let bounded_body = find_body("bounded");
+    assert!(bounded_body
+        .nodes
+        .iter()
+        .any(|n| matches!(n.op, faux::core::Op::Conditions { ref checks } if checks.len() == 2)));
+}
+
+#[test]
+fn emits_record_update_expression() {
+    let source = faux::SourceFile {
+        path: "update_test.fx".into(),
+        is_mod: false,
+        text: r#"
+module t : sim
+struct Point {
+    x: i32 = 0
+    y: i32 = 0
+    tag: i32? = none
+}
+fn move_point(p: Point) -> Point {
+    p with { x: 10, tag: 7 }
+}
+fn identity_point(p: Point) -> Point {
+    p with {}
+}
+"#
+        .into(),
+    };
+    let artifacts = faux::emit_artifacts(&[source]).unwrap();
+    let artifact = &artifacts[0];
+    let find_body = |name: &str| {
+        artifact
+            .decls
+            .iter()
+            .find(|decl| decl.id.name == name)
+            .and_then(|decl| decl.body.as_ref())
+            .unwrap()
+    };
+
+    let move_body = find_body("move_point");
+    assert!(move_body.nodes.iter().any(|n| matches!(
+        &n.op,
+        faux::core::Op::Bind { slot } if slot.key.starts_with("update$") && slot.mode == faux::core::Mode::Inout
+    )));
+    assert!(move_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Field { name } if name == "x")));
+    assert!(move_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Field { name } if name == "tag")));
+    assert!(move_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Lift)));
+    assert_eq!(
+        move_body.nodes.iter().filter(|n| matches!(&n.op, faux::core::Op::Store)).count(),
+        2
+    );
+
+    let id_body = find_body("identity_point");
+    assert!(!id_body.nodes.iter().any(|n| matches!(&n.op, faux::core::Op::Store)));
+}

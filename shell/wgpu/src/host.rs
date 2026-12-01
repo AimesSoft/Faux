@@ -67,12 +67,13 @@ enum SessionBackend {
     Tier2(Tier2Session),
 }
 
-/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主（统一封装一档解释器与二档 VM / Native AOT）。
+/// 与窗口和 GPU 解耦、可纯 CPU 单测的 Faux 会话宿主（统一封装一档解释器与二档 VM / Native AOT / AOT 预编译制品包）。
 pub struct SessionHost {
     sources: Vec<SourceEntry>,
     setup_call: Option<String>,
     backend: EngineBackend,
     aot_cache: Option<PathBuf>,
+    bundle_dir: Option<PathBuf>,
     disabled_mods: Vec<String>,
     save_dir: Option<PathBuf>,
     render_cache: Arc<Mutex<RenderCacheState>>,
@@ -113,10 +114,50 @@ impl SessionHost {
             setup_call,
             backend,
             aot_cache,
+            bundle_dir: None,
             disabled_mods,
             save_dir,
             render_cache,
             inner,
+            printed_output: 0,
+            printed_log: 0,
+            fault_banner: None,
+        })
+    }
+
+    /// 零源码、零 `clang` 直接从预编译 AOT 制品包目录启动会话宿主（支持 `restart()` 重建）。
+    pub fn start_from_bundle(
+        bundle_dir: PathBuf,
+        setup_call: Option<String>,
+        save_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::start_from_bundle_with_options(bundle_dir, setup_call, save_dir, false)
+    }
+
+    pub(crate) fn start_from_bundle_with_options(
+        bundle_dir: PathBuf,
+        setup_call: Option<String>,
+        save_dir: Option<PathBuf>,
+        skip_setup_call: bool,
+    ) -> Result<Self, String> {
+        let render_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let tier2 = Tier2Session::from_bundle(
+            &bundle_dir,
+            setup_call.as_deref(),
+            skip_setup_call,
+            Arc::clone(&render_cache),
+            save_dir.clone(),
+        )?;
+        Ok(Self {
+            sources: Vec::new(),
+            setup_call,
+            backend: EngineBackend::Native,
+            aot_cache: None,
+            bundle_dir: Some(bundle_dir),
+            disabled_mods: Vec::new(),
+            save_dir,
+            render_cache,
+            inner: SessionBackend::Tier2(tier2),
             printed_output: 0,
             printed_log: 0,
             fault_banner: None,
@@ -143,7 +184,7 @@ impl SessionHost {
     }
 
     pub fn supports_disk_save(&self) -> bool {
-        matches!(self.backend, EngineBackend::Interp) && self.save_dir.is_some()
+        true
     }
 
     /// 取得一档解释器会话引用（仅 `--backend interp` 可用）。
@@ -175,8 +216,9 @@ impl SessionHost {
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
         self.save_dir = dir.clone();
-        if let SessionBackend::Interp(session) = &mut self.inner {
-            session.set_save_dir(dir);
+        match &mut self.inner {
+            SessionBackend::Interp(session) => session.set_save_dir(dir),
+            SessionBackend::Tier2(tier2) => tier2.set_save_dir(dir),
         }
     }
 
@@ -187,41 +229,52 @@ impl SessionHost {
     pub fn save_slot(&self, slot: &str) -> Result<PathBuf, String> {
         match &self.inner {
             SessionBackend::Interp(session) => session.save_slot_to_disk(slot),
-            SessionBackend::Tier2(_) => Err(format!(
-                "第二档后端（{}）暂未接入磁盘存档，如需使用存档功能请改用 --backend interp",
-                self.backend
-            )),
+            SessionBackend::Tier2(tier2) => tier2.save_slot(slot),
         }
     }
 
-    /// 从存档槽名或存档文件路径恢复会话状态（读档成功同时清除故障态）。
+    /// 从存档槽名或存档文件路径恢复会话状态（统一支持一档与二档，读档成功同时清空渲染缓存与故障态）。
     pub fn load_save(&mut self, slot_or_path: &str) -> Result<LoadReport, String> {
-        let SessionBackend::Interp(session) = &mut self.inner else {
-            return Err(format!(
-                "第二档后端（{}）暂未接入磁盘存档，如需使用存档功能请改用 --backend interp",
-                self.backend
-            ));
-        };
-        let target_path = Path::new(slot_or_path);
-        let is_slot_name = self.save_dir.is_some()
-            && !target_path.is_file()
-            && !target_path.is_absolute()
-            && !slot_or_path.contains('\\')
-            && !slot_or_path.ends_with(SAVE_FILE_EXTENSION)
-            && !slot_or_path.starts_with('.');
-        let report = if is_slot_name {
-            session.load_slot_from_disk(slot_or_path)?
-        } else {
-            session.load_save_file(target_path)?
-        };
-        self.render_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.fault_banner = None;
-        self.printed_output = session.output.len();
-        self.printed_log = session.log.len();
-        Ok(report)
+        match &mut self.inner {
+            SessionBackend::Interp(session) => {
+                let target_path = Path::new(slot_or_path);
+                let is_slot_name = self.save_dir.is_some()
+                    && !target_path.is_file()
+                    && !target_path.is_absolute()
+                    && !slot_or_path.contains('\\')
+                    && !slot_or_path.ends_with(SAVE_FILE_EXTENSION)
+                    && !slot_or_path.starts_with('.');
+                let report = if is_slot_name {
+                    session.load_slot_from_disk(slot_or_path)?
+                } else {
+                    session.load_save_file(target_path)?
+                };
+                self.render_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.fault_banner = None;
+                self.printed_output = session.output.len();
+                self.printed_log = session.log.len();
+                Ok(report)
+            }
+            SessionBackend::Tier2(tier2) => {
+                let report = tier2.load_save(slot_or_path)?;
+                self.render_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.fault_banner = None;
+                self.printed_output = tier2.output().len();
+                self.printed_log = tier2.log().len();
+                Ok(LoadReport {
+                    frame: report.frame,
+                    saved_mods: report.saved_mods,
+                    dropped_tasks: report.dropped_tasks,
+                    warnings: report.warnings,
+                })
+            }
+        }
     }
 
     pub fn fault(&self) -> Option<&FaultBanner> {
@@ -452,18 +505,29 @@ impl SessionHost {
         Ok(mod_path)
     }
 
-    /// 使用当前启用的源码列表重建会话。
+    /// 使用当前启用的源码列表或预编译制品包目录重建会话。
     pub fn restart(&mut self) -> Result<(), String> {
         let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
-        let new_inner = Self::build_backend(
-            &self.sources,
-            &self.disabled_mods,
-            self.setup_call.as_deref(),
-            self.save_dir.clone(),
-            self.backend,
-            self.aot_cache.as_deref(),
-            Arc::clone(&new_cache),
-        )?;
+        let new_inner = if let Some(bundle_dir) = &self.bundle_dir {
+            let tier2 = Tier2Session::from_bundle(
+                bundle_dir,
+                self.setup_call.as_deref(),
+                false,
+                Arc::clone(&new_cache),
+                self.save_dir.clone(),
+            )?;
+            SessionBackend::Tier2(tier2)
+        } else {
+            Self::build_backend(
+                &self.sources,
+                &self.disabled_mods,
+                self.setup_call.as_deref(),
+                self.save_dir.clone(),
+                self.backend,
+                self.aot_cache.as_deref(),
+                Arc::clone(&new_cache),
+            )?
+        };
         self.render_cache = new_cache;
         self.inner = new_inner;
         self.printed_output = 0;
@@ -512,6 +576,7 @@ impl SessionHost {
                     backend,
                     aot_cache,
                     render_cache,
+                    save_dir,
                 )?;
                 Ok(SessionBackend::Tier2(tier2))
             }
