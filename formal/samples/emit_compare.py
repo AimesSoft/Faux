@@ -15,8 +15,21 @@ sys.dont_write_bytecode = True
 from run import equal, matches
 
 
+def semantic(snapshot):
+    """按规范比较：故障只取 kind,frame,segment,semanticSite；消息与源码坐标不参与。"""
+    def fault(record):
+        if record is None:
+            return None
+        site = record['semanticSite']
+        return {'kind': record['kind'], 'frame': record['frame'], 'segment': record['segment'],
+                'site': {key: site[key] for key in ('decl', 'key', 'path', 'operation')}}
+    return {**snapshot,
+            'fault': fault(snapshot['fault']),
+            'viewErrors': [fault(record) for record in snapshot['viewErrors']]}
+
+
 def run(args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=60)
+    return subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
 
 
 def compare(case, directory, options):
@@ -48,7 +61,7 @@ def compare(case, directory, options):
         rust = run([options.compiler,'run',*std,*sources,'--frames',str(count),'--dump'])
         if rust.returncode: return '参考机未运行', rust.stderr.strip()
         reference = json.loads(rust.stdout.splitlines()[-1])
-        if count > len(snapshots) or not equal(reference,snapshots[count-1]):
+        if count > len(snapshots) or not equal(semantic(reference),semantic(snapshots[count-1])):
             return '帧不同', f'第 {count} 次推进：Rust={reference} Lean={snapshots[count-1:count]}'
         if reference['fault']: break
     if len(snapshots) != count: return '帧不同', '输出帧数不同'

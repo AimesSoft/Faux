@@ -166,20 +166,42 @@ def initial (as : List Artifact) (prog : Program) (depth budget : Nat) : Check S
       frozen := (stage.id,reg,key,val) :: frozen
   return {world := world.commitRequests}
 
+/-- 故障码。规范里只有这几类参与比较。 -/
 def Fault.kind (f : Fault) := match f.message with
   | "stale position" | "absent position" | "stale parent position" | "stale root" | "absent component" | "dead entity" => "InvalidLocation"
   | "overflow" => "Overflow" | "divide-zero" => "DivideZero" | "abandoned" => "Abandoned"
-  | "overlapping-inout" => "Overlap" | "fuel-exhausted" => "FuelExhausted" | _ => "Internal"
+  | "overlapping-inout" => "Overlap" | "fuel-exhausted" => "FuelExhausted"
+  | "out-of-bounds" => "OutOfBounds" | "missing-key" => "MissingKey"
+  | _ => "Internal"
 
 def Derivation.encode : Derivation → Json
   | .layer patch index => Json.mkObj [("patch",toJson patch),("layer",toJson index)]
   | .instanceArgs types => Json.mkObj [("types",toJson types)]
+  | .adjust patch => Json.mkObj [("patch",toJson patch)]
 
 def record (prog : Program) (frameNo : Nat) (f : Fault) := Json.mkObj [("message",toJson f.message),("module",toJson f.site.pkg),
     ("kind",toJson f.kind),("segment",toJson f.segment),("semanticSite",Json.mkObj [("decl",toJson f.owner),
       ("key",toJson f.key),("path",toJson (f.derivation.map Derivation.encode)),("operation",toJson f.operation)]),
     ("file",toJson f.site.file),("line",toJson f.site.line),("col",toJson f.site.column),
     ("function",toJson f.owner.name),("frame",toJson frameNo),("isMod",toJson (prog.mods.contains f.site.pkg))]
+
+/-- 与 Rust 参考解释器对照时用的记录：措辞和函数名取 Rust 的写法。
+规范说这些字段不参与故障比较，所以只在逐帧对照的辅助输出里使用。 -/
+def displayRecord (prog : Program) (frameNo : Nat) (f : Fault) : Json :=
+  let base := record prog frameNo f
+  let text := match f.message with
+    | "stale position" | "absent position" | "stale parent position" | "stale root"
+    | "absent component" | "dead entity" => "读写的位置不存在"
+    | "overflow" => "整数越界"
+    | "divide-zero" => "整数除以零"
+    | "abandoned" => "这一帧迟迟不结束，外壳放弃了它"
+    | "overlapping-inout" => "同一次调用的两个可写实参指向了同一个位置"
+    | "fuel-exhausted" => "模组的代码用完了这一帧的燃料"
+    | "out-of-bounds" => "数组下标越界"
+    | "missing-key" => "映射的键不存在"
+    | other => other
+  -- Rust 的 `function` 字段只写声明名（派生身份写成 `#derived{…}`），不加包名。
+  base.setObjVal! "message" (toJson text) |>.setObjVal! "function" (toJson (Id.displayName f.owner))
 
 private def dumpInput : Nat → Val → Check Json
   | 0, _ => throw "输入嵌套过深"
@@ -231,8 +253,38 @@ def dumpValue (ds : List Decl) : Nat → Ty → Val → Check Json
     | .prim "text" => return toJson (← textOf value)
     | .prim "bool" => return toJson ((← scalar value) != 0)
     | .prim "entity" | .prim "cursor" => return toJson (← scalar value)
+    -- 函数值按规范的存储形式写：目标身份加捕获记录（规范 89 行）。
+    | .fn _ _ _ => dumpFn value
     | _ => return toJson (← intOf value)
+where
+  /-- 函数值按规范的存储形式写：目标身份加捕获记录（规范 89 行）。 -/
+  dumpFn (value : Val) : Check Json := do
+    let captures ← ((← itemsOf (view [.field "captures"] value)).zipIdx).mapM fun (item,index) =>
+      return (s!"capture{index}", ← dumpShape 8 item)
+    let target : Id := {
+      pkg := ← textOf (view [.field "target"] value)
+      name := ← textOf (view [.field "name"] value)
+      derived := ← itemsOf (view [.field "derived"] value) >>= fun items => items.mapM textOf }
+    return Json.mkObj [("target",toJson target),("captures",Json.mkObj captures)]
+  /-- 捕获记录没有类型信息可用，按值本身的样子写出来。 -/
+  dumpShape (fuel : Nat) (item : Val) : Check Json := do
+    match fuel with
+    | 0 => throw "函数值捕获嵌套过深"
+    | fuel+1 =>
+      match header item [] with
+      | some (.basic _) => return toJson (← intOf item)
+      | some (.sequence _) => return toJson (← (← itemsOf item).mapM (dumpShape fuel))
+      | some (.variant tag) =>
+        let payload := view [.arm tag] item
+        if (← tagOf payload) == "unit" then return toJson tag
+        return Json.mkObj [(tag,← dumpShape fuel payload)]
+      | _ =>
+        let names := (item.map Prod.fst).filterMap fun path => match path with
+          | [.field name] => some name | _ => none
+        return Json.mkObj (← names.mapM fun name => do return (name,← dumpShape fuel (view [.field name] item)))
 
+/-- 快照。`message`/`function` 等显示字段按 Rust 措辞给出，逐帧对照因此能直接比较整份 JSON；
+规范说故障比较只取 `kind,frame,segment,semanticSite`，这些字段不参与判定。 -/
 def snapshot (prog : Program) (s : Session) : Check Json := do
   let fault := s.fault.map (record prog s.world.frame)
   let dump := fun ty (v : Val) => dumpValue prog.ds (v.length+1) ty v

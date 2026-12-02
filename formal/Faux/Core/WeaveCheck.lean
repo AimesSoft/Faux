@@ -29,9 +29,11 @@ private theorem mapRef (change : Refines left right) (message : String → Strin
   | ok val => simpa [change val found, Except.mapError] using (show val = result by simpa [found, Except.mapError] using accepted)
 section
 attribute [local irreducible] Refines
-private theorem forestRef (id : Faux.Core.Id) (checks : ∀ node kids, Refines (before node kids) (after node kids))
+private theorem forestRef (id : Faux.Core.Id) (declarations : List Decl) (assumptions : List Proof)
+    (checks : ∀ node kids, Refines (before node kids) (after node kids))
     (moves : ∀ node key, Refines (old node key) (fresh node key)) :
-    Refines (checkForestWith id result defaults nodes main before old) (checkForestWith id result defaults nodes main after fresh) := by
+    Refines (checkForestWith id result defaults nodes main before old declarations assumptions)
+      (checkForestWith id result defaults nodes main after fresh declarations assumptions) := by
   unfold checkForestWith
   cases main <;> dsimp only
   all_goals repeat' first | (with_reducible apply same) | (with_reducible apply checks) | (with_reducible apply moves) | (with_reducible apply mapRef) | (with_reducible apply loopRef) | (with_reducible apply bindRef) | (intro x) | split
@@ -84,8 +86,9 @@ theorem resolveSlots_extends (window : ScopeExtends old fresh) (keys : List Stri
             simpa [resolveSlots, found, need, tail, Bind.bind, Except.bind, pure, Except.pure] using accepted)
 
 theorem checkNode_extends (params : ScopeExtends old.params fresh.params) (env : ScopeExtends before after)
-    (result : old.result = fresh.result) (accepted : checkNode ds old before patch node kids domain = .ok ()) :
-    checkNode ds fresh after patch node kids domain = .ok () := by
+    (result : old.result = fresh.result) (accepted : checkNode ds old before patch node kids domain
+      types assumptions = .ok ()) :
+    checkNode ds fresh after patch node kids domain types assumptions = .ok () := by
   cases bound : nodeBindings old.params before node.op with
   | error message => simp [checkNode, bound, Bind.bind, Except.bind] at accepted
   | ok slots =>
@@ -115,20 +118,21 @@ theorem forestScopes_extends (root : ScopeExtends (old.params ++ old.captures) (
 theorem checkForest_extends (params : ScopeExtends old.params fresh.params)
     (root : ScopeExtends (old.params ++ old.captures) (fresh.params ++ fresh.captures))
     (before : ∀ slot ∈ old.params, slot.defaultRoot = none) (after : ∀ slot ∈ fresh.params, slot.defaultRoot = none)
-    (result : old.result = fresh.result) (accepted : checkForest ds owner old patch nodes main domain = .ok ()) :
-    checkForest ds owner fresh patch nodes main domain = .ok () := by
+    (result : old.result = fresh.result) (accepted : checkForest ds owner old patch nodes main domain
+      (types := types) (assumptions := assumptions) = .ok ()) :
+    checkForest ds owner fresh patch nodes main domain (types := types) (assumptions := assumptions) = .ok () := by
   have cleared (slots : List Slot) (h : ∀ slot ∈ slots, slot.defaultRoot = none) :
       (slots.filterMap fun slot => slot.defaultRoot.map (·,slot.ty)) = [] := by
     apply List.filterMap_eq_nil_iff.mpr
     intro slot member
     simp [h slot member]
-  unfold checkForest at accepted ⊢
-  rw [cleared _ before, result] at accepted
-  rw [cleared _ after]
-  apply forestRef owner _ _ () accepted
+  -- 两边只在默认值表与结果类型上不同，先把它们归一，再对剩下的渐进展开。
+  simp only [checkForest, cleared _ before, cleared _ after, result] at accepted ⊢
+  apply forestRef owner ds assumptions _ _ () accepted
   · intro node kids value ok
     cases value
-    exact checkNode_extends params (forestScopes_extends root before after node.key) result ok
+    exact checkNode_extends params (forestScopes_extends root before after node.key) result ok (ds := ds)
+      (assumptions := assumptions)
   · intro node key slot found
     have extends_ := forestScopes_extends (nodes := nodes) (main := main) (ds := ds) (storage := true) root before after node
     generalize ((forestScopes old nodes main true ds).lookup node).getD [] = prior at found extends_
@@ -401,18 +405,7 @@ theorem weaveLayers_checked {target : Interface}
   intro layer membership
   obtain ⟨patch,member,rfl⟩ := List.mem_map.mp membership
   obtain ⟨source, sameAnchor⟩ := List.mem_filter.mp member
-  have targetEq : patch.target = anchor := by
-    generalize patch.target = origin at sameAnchor ⊢
-    cases origin with
-    | mk decl key =>
-      cases anchor with
-      | mk otherDecl otherKey =>
-        cases decl with
-        | mk pkg name =>
-          cases otherDecl with
-          | mk otherPkg otherName =>
-            change ((pkg == otherPkg && name == otherName) && key == otherKey) = true at sameAnchor
-            simpa [Bool.and_eq_true] using sameAnchor
+  have targetEq : patch.target = anchor := Anchor.eq_of_beq sameAnchor
   have window := checkPatch_window (targetEq ▸ anchorOK) (checkWeaveInputs_patch_checked accepted source)
   exact wovenLayer_checked window.1 window.2.2.2
 
@@ -429,7 +422,7 @@ theorem anchorApi_entry (found : lookup declarations owner = .ok decl)
   simp [anchorApi, found, entry, require, Bind.bind, Except.bind, pure, Except.pure]
 
 theorem anchorNodeApi_apply (operation : node.op = .apply plan) (access : node.access = .value)
-    (found : lookup declarations plan.target = .ok callee) :
+    (found : resolveTarget declarations plan = .ok callee) :
     anchorNodeApi declarations node captures = .ok { (callee.instanceFor plan).api with captures } := by
   simp [anchorNodeApi, operation, access, found, require, Bind.bind, Except.bind, pure, Except.pure] <;> rfl
 
@@ -556,5 +549,43 @@ theorem checkedWeave_program_checked (accepted : checkedWeave artifacts = .ok pr
           unfold weaveLayers at layers
           obtain ⟨patch,_,found⟩ := mapM_origin layers member
           simp [target, Bind.bind, Except.bind] at found
+
+/-- **织入不破坏检查（一般情形）。**
+
+任意通过 `checkedWeave` 装载的程序，其
+
+* 每个启用的声明体，以及
+* 每个区域上的每一层织入补丁体，
+
+都仍然通过声明体与补丁层的检查。这正是"任意通过检查的补丁层，在任意通过检查的
+程序上织入，结果仍然通过检查"的程序级形式：`checkedWeave` 就是装载时对全部补丁做
+窗口兼容、声明检查、层体检查与区域织入的那一次组合检查；结论说这些检查在织入产物
+上逐项成立。
+
+三个特殊情况与它的关系：
+
+* `weaveLayers_checked_noParams`：目标窗口没有参数，此时兼容窗口强制补丁也没有参数，
+  层体检查与原来逐字相同；
+* `weaveLayers_checked_sameParams`：目标与补丁的参数（去默认根）完全相同，层体检查
+  在换名后逐字相同；
+* `weaveLayers_checked_emptyWindow`：空窗口是 `weaveLayers_checked` 的直接特例。
+
+一般情形由 `weaveLayers_checked` 承担：它只要求补丁窗口与目标窗口兼容，不要求参数
+相同或为空，因此覆盖任意可兼容的补丁层。 -/
+theorem weaving_preserves_checking (accepted : checkedWeave artifacts = .ok program) :
+    (∀ decl ∈ program.ds, checkDeclBody program.ds program.domains decl = .ok ()) ∧
+    (∀ anchor region, (anchor,region) ∈ program.regions → ∀ layer ∈ region.layers,
+      checkLayerBody program.ds program.domains layer = .ok ()) :=
+  checkedWeave_program_checked accepted
+
+/-- 织入只在区域表上加层，不改声明表；因此 `verify` 的结果与织入前相同。 -/
+theorem weaving_preserves_verify (shaped : linkShapes artifacts = .ok shapes)
+    (woven : link artifacts = .ok program) : verify artifacts program = verify artifacts shapes :=
+  link_verify_eq shaped woven
+
+/-- 组合检查通过的程序一定能装载：`prepare` 不失败。 -/
+theorem weaving_preserves_loading (accepted : checkedWeave artifacts = .ok program) :
+    ∃ code, prepare program (artifacts.flatMap Artifact.patches) (fun _ => true) = .ok code :=
+  checkedWeave_prepared accepted
 
 end Faux.Core

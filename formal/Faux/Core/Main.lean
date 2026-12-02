@@ -14,8 +14,9 @@ private structure Running where
 
 private def boot (script : Script) (paths : List String) : IO Running := do
   let artifacts ← paths.mapM fun path => readChecked path decode
-  for artifact in artifacts do
-    unless (decode (encode artifact)).toOption == some artifact do
+  for (path,artifact) in paths.zip artifacts do
+    let ok ← IO.ofExcept ((roundtrips (← IO.FS.readFile path)).mapError (fun e => path ++ ": " ++ e))
+    unless ok do
       throw (IO.userError ("制品编解码往返不一致：" ++ artifact.pkg))
   let shapes ← IO.ofExcept (linkShapes artifacts)
   let prog ← IO.ofExcept (checkedWeave artifacts)

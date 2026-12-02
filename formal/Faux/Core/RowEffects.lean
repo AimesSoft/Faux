@@ -416,9 +416,6 @@ theorem form_column {id : Id} (term : QueryTerm) (required : term = .read ∨ te
 theorem live_column {id : Id} (live : candidateLive state terms candidate = true)
     (column : candidate.2.lookup id = some root) (formed : state.machines.form root [] = some loc) :
     state.components.lookup (candidate.1,id) = some loc.root := by
-  letI : LawfulBEq Id := {
-    rfl := by intro a; cases a; change (_ && _) = true; simp
-    eq_of_beq := by intro a b eqn; cases a; cases b; change (_ && _) = true at eqn; simp at eqn; obtain ⟨rfl,rfl⟩ := eqn; rfl}
   have checks := (Bool.and_eq_true_iff.mp live).2
   obtain ⟨before,after,split,_⟩ := List.lookup_eq_some_iff.mp column
   have member : (id,root) ∈ candidate.2 := by simp [split]

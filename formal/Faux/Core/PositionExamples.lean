@@ -3,7 +3,7 @@ import Faux.Core.RuntimeValue
 namespace Faux.Core.PositionExamples
 
 private def entitySwap : Option Bool := do
-  let key : Id := ⟨"test","C"⟩
+  let key : Id := Id.named "test" "C"
   let first := ({} : Heap).install 1 key (basic 7)
   let (old,_) ← first.perform (.form (← first.components.lookup (1,key)) [])
   let last := first.install 1 key (basic 7)

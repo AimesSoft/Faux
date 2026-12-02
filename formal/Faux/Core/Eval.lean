@@ -39,6 +39,8 @@ structure Work extends Heap where
   deriving Inhabited
 inductive Derivation where
   | layer (patch : Id) (index : Nat) | instanceArgs (types : List Ty)
+  /-- 常量调整层：参与合并的每一层都计一次费用。 -/
+  | adjust (patch : Id)
 
 structure Fault where
   message : String
@@ -106,6 +108,19 @@ def iterations (step : Eval Bool) (exhausted : Eval Datum) : Nat → Work → Se
       | .ok true => .done (.ok (.val unitVal)) after
       | .error signal => .done (.error signal) after)
 
+/-- 类型层的常量值：定点、浮点按位型读，其余取整数。 -/
+def constValue (ty : Ty) (value : ConstValue) : Check Val := do
+  match value with
+  | .bits pattern =>
+    return basic (← match floatWidth ty with
+      | some width => pure (width.bits (width.fromBits pattern))
+      | none => throw "位型常量需要浮点类型")
+  | .num mantissa exponent =>
+    if ty == .prim "fix" then return intVal (← readFixed (.num ⟨mantissa,exponent⟩))
+    if let some width := floatWidth ty then
+      return basic (width.bits (← readBinaryFloat width (.num ⟨mantissa,exponent⟩)))
+    return intVal (← (← numericLiteral ty (.num ⟨mantissa,exponent⟩)).getInt?)
+
 abbrev Down := Env → Bool → Eval Datum
 structure Cursor where
   owner : Id
@@ -115,6 +130,18 @@ structure Cursor where
   downstream : Option Down := none
   addresses : List (String × Loc) := []
   window : List Slot := []
+  /-- 本次实例化的类型实参，按声明泛型形参的名字查。`constParam` 从这里取值。 -/
+  types : List (String × Ty) := []
+
+/-- 当前帧的类型实参上已经成立的约束：调用方泛型形参按 `var` 代入时可以当作已知。 -/
+def callerAssumptions (prog : Loaded) (c : Cursor) : List Proof :=
+  c.types.flatMap fun (_,ty) =>
+    ((prog.ds.find? (fun d => d.generics.any fun g => Generic.name g == tyName ty)).map fun d =>
+      d.generics.flatMap fun g => g.bounds.map fun iface => (iface,ty)).getD []
+where
+  tyName : Ty → String
+    | .var name => name
+    | _ => ""
 
 @[inline] def positionAt (id : Id) (node : Node) (op : PositionOp α) (message : String) : Eval α := fun work =>
   match work.perform op with
@@ -167,10 +194,57 @@ def transferValue (id : Id) (n : Node) (datum : Datum) : Eval Datum := do
   changeWork fun s => {s with toHeap := {s.retire pos.root with cells := s.cells.erase pos.root}}
   return .val val
 
-def adjust (ps : List Patch) (v : Datum) (id : Id) (n : Node) : Eval Datum := do
+/-- 常量调整按载入顺序逐层计费用；实际合并是一次高精度计算。
+`modifier` 带出条件时，调整只在条件成立时才生效。 -/
+def chargeAdjustments (ps : List Patch) (metered : Bool) : Eval Unit := do
+  for p in ps do
+    if (modifier p).isSome then
+      -- 每一层都重新读当前计量；用开头读到的旧值会看不出燃料已用完。
+      let st ← readWork
+      let blame (α : Type) : Eval α := throw (.fault {
+        message := "fuel-exhausted"
+        owner := p.id, site := default, key := "$adjust", derivation := [.adjust p.id] })
+      if st.budget == 0 then blame Unit
+      if metered && st.fuel == 0 then blame Unit
+      changeWork fun s => {s with budget := s.budget-1, fuel := if metered then s.fuel-1 else s.fuel}
+
+def adjust (ps : List Patch) (v : Datum) (id : Id) (n : Node) (metered := false) : Eval Datum := do
   let mods := ps.filterMap modifier
   if mods.isEmpty then return v
+  chargeAdjustments ps (metered || (ps.any fun p => p.id.pkg != id.pkg))
   return .val (← checkedAt id n (v.value >>= adjustValue mods n.ty))
+
+/-- 按 `{:.*}` 的规则写一个小数：固定位数、尾数后面补零。低位用整数
+运算完成，避开了浮点的指数运算。 -/
+def formatDecimal (value : Float) (digits : Nat) : String := Id.run do
+  if value.isNaN then return "NaN"
+  if value.isInf then return if value < 0 then "-inf" else "inf"
+  let negative := value < 0
+  let unit := Float.ofNat (10 ^ digits)
+  let rounded := (value.abs * unit + 0.5).toUInt64.toNat
+  let scale := (10 : Nat) ^ digits
+  let whole := rounded / scale
+  let fraction := rounded % scale
+  let sign := if negative then "-" else ""
+  if digits == 0 then return sign ++ toString whole
+  let padded := String.ofList (List.replicate (digits - (toString fraction).length) '0' ++ (toString fraction).toList)
+  return sign ++ toString whole ++ "." ++ padded
+
+/-- 外部 `std.core.format`：整数直接写，定点按 32.32 小数写，浮点按位型写，文本原样。 -/
+def formatValue (target : Ty) (digits : Nat) (value : Val) : Check String := do
+  if target == .prim "text" then return ← textOf value
+  let code ← intOf value
+  if let some width := floatWidth target then
+    return formatDecimal (width.fromBits code.toNat) digits
+  if target == .prim "fix" then
+    let negative := code < 0
+    let magnitude := if negative then -code else code
+    let whole := magnitude / scale
+    let fraction := magnitude % scale
+    let scaled : Float := Float.ofInt whole + Float.ofInt fraction / Float.ofNat scale.toNat
+    return formatDecimal (if negative then -scaled else scaled) digits
+  if target == .prim "bool" then return if code == 1 then "true" else "false"
+  return toString code
 
 def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eval Datum := do
   let check {α : Type} (result : Check α) := checkedAt caller node result
@@ -189,6 +263,12 @@ def runExternal (caller : Id) (node : Node) (target : Decl) (values : Env) : Eva
     let slot ← check (textOf (← value "slot"))
     changeWork fun state => {state with saves := state.saves ++ [(issued,slot)]}
     return .val unitVal
+  | "std.core","format" =>
+    let argument ← value "value"
+    let digits ← check (intOf (← value "digits"))
+    let text ← check (formatValue (target.api.params.head?.map (fun slot => slot.ty) |>.getD (.prim "text"))
+      digits.toNat argument)
+    return .val (basic (textCode text))
   | "std.core","abs" =>
     let number ← value "x"
     let negative ← check (binaryNumeric "lt" target.api.result number (intVal 0))
@@ -243,6 +323,13 @@ theorem adjustment_order {left right : List Patch} (perm : left.Perm right) (ty 
     adjustValue (left.filterMap modifier) ty value = adjustValue (right.filterMap modifier) ty value :=
   adjustValue_perm (perm.filterMap modifier) ty value
 
+/-- 字面量的值。装载时按声明的类型预先解码；实例化后才具体的字面量
+（比如定长数组里的元素）并不在预先解码的表里，这时按节点类型兜底。 -/
+def literalValue (prog : Loaded) (owner : Id) (node : Node) (raw : Json) : Check Val :=
+  match prog.literals.lookup ⟨owner,node.key⟩ with
+  | some value => pure value
+  | none => scalarLiteral node.ty raw
+
 def layers (ev : Cursor → String → Eval Datum) (id : Id) (node : Node) (hostSlots : List (String × Loc)) (bottom : Down) : List Patch → Nat → Down
   | [], _, args, meter => bottom args meter
   | p::rest, layer, args, meter => do
@@ -252,7 +339,7 @@ def layers (ev : Cursor → String → Eval Datum) (id : Id) (node : Node) (host
       let locals ← addressesFor p.id node p.api.params env
       let captured := hostSlots.map fun (key,pos) => ("host." ++ key,pos)
       derived p.id [.layer p.id layer]
-        (boundary p.id (ev ⟨p.id,b,env,true,some nextLayer,locals ++ captured,p.api.params⟩ b.root))
+        (boundary p.id (ev ⟨p.id,b,env,true,some nextLayer,locals ++ captured,p.api.params,[]⟩ b.root))
     match p.advice with
     | .around | .replace => run args
     | .before => let _ ← run args; nextLayer args meter
@@ -265,12 +352,13 @@ def enter (prog : Loaded) (ev : Cursor → String → Eval Datum) (id : Id) (nod
   let ps := ((prog.regions.lookup ⟨id,node.key⟩).map Woven.layers).getD []
   adjust ps (← layers ev id node hostSlots bottom ps 0 args meter) id node
 
-def call (prog : Loaded) (ev : Cursor → String → Eval Datum) (d : Decl) (b : Body) (args : Env) (meter : Bool) : Eval Datum := do
+def call (prog : Loaded) (ev : Cursor → String → Eval Datum) (d : Decl) (b : Body) (args : Env) (meter : Bool)
+    (types : List (String × Ty) := []) : Eval Datum := do
   let root := (b.get b.root).toOption.getD default
   disjointArgs d.id root d.api.params args
   let run : Down := fun env paid => do
     let locals ← addressesFor d.id root d.api.params env
-    boundary d.id (ev ⟨d.id,b,env,paid || prog.mods.contains d.id.pkg,none,locals,[]⟩ b.root)
+    boundary d.id (ev ⟨d.id,b,env,paid || prog.mods.contains d.id.pkg,none,locals,[],types⟩ b.root)
   enter prog ev d.id {root with key := "$entry"} run args meter (← addressesFor d.id root d.api.params args)
 
 inductive RowItem where
@@ -392,6 +480,9 @@ def enterCursorRow (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : 
   let edge ← checked (need n.edges[1]? "游标缺少行体")
   ev {c with addresses := addresses ++ c.addresses} edge.child
 
+/-- 实例化函数体：类型实参代入类型。常量形参不改写成字面量：运行时
+`.constParam` 直接从游标的类型实参取值，这与把它换成字面值等价，且不依赖
+载入时预先解码的字面量表。 -/
 private def instantiateBody (types : List (String × Ty)) (b : Body) : Body :=
   let sub := specialize types
   let plan := fun (p : Plan) => {p with types := p.types.map sub}
@@ -417,7 +508,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
   let paid := c.metered || prog.mods.contains c.owner.pkg
   let tick := charge c.owner n paid
   match n.op with
-  | .lit _ => return .val (← checked (need (prog.literals.lookup ⟨c.owner,n.key⟩) "缺少已解码的字面量"))
+  | .lit raw => return .val (← checked (literalValue prog c.owner n raw))
   | .local k =>
     if let some pos := c.addresses.lookup k then return .val (← positionAt c.owner n (.read pos) "stale position")
     else checked (need (c.env.lookup k) ("uninitialized " ++ k))
@@ -436,16 +527,26 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
         let ty ← operandTy 0
         let key ← val 1
         if let .app (.app (.prim "map") _) _ := ty then pure [.key (keyCode key),.field "value"]
+        else if let .app (.app (.prim "orderedMap") _) _ := ty then pure [.key (keyCode key),.field "value"]
         else
           let index ← checked (intOf key)
           if index < 0 then abortAt c.owner n "absent position"
           pure [.idx index.toNat]
-    return .loc (← path.foldlM (fun loc step => positionAt c.owner n (.project loc step) "absent position") base)
+    -- 数组下标越界和映射缺键在规范里各有单独的故障类；其余投影仍按位置缺失处理。
+    let operandTy? : Option Ty :=
+      (c.body.get ((n.edges.head?.map Edge.child).getD "")).toOption.map Node.ty
+    let missing := match n.op, operandTy? with
+      | .index, some (.app (.app (.prim "map") _) _) => "missing-key"
+      | .index, some (.app (.app (.prim "orderedMap") _) _) => "missing-key"
+      | .index, _ => "out-of-bounds"
+      | _, _ => "absent position"
+    return .loc (← path.foldlM (fun loc step => positionAt c.owner n (.project loc step) missing) base)
   | .load => do
     if n.edges.head?.any (·.use == .consume) then return ← transferValue c.owner n (← child 0)
     if n.edges.head?.any (·.use == .probe) then
       let loc ← try pure (some (← child 0)) catch
-        | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity"].contains f.message then pure none else throw (.fault f)
+        | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity",
+            "out-of-bounds","missing-key"].contains f.message then pure none else throw (.fault f)
         | other => throw other
       let some loc := loc | return .val noneVal
       let pos ← checked loc.place
@@ -545,6 +646,14 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     let entry := row order key value
     positionAt c.owner n (.putKey pos code entry) "表项赋值失败"
     return .val unitVal
+  | .insertKey =>
+    let pos ← place 0; let key ← val 1; let value ← val 2
+    let code := keyCode key
+    let table ← positionAt c.owner n (.read pos) "stale position"
+    if (header table [.key code]).isSome then return .val (boolVal false)
+    let order ← checked (nextOrder table)
+    positionAt c.owner n (.putKey pos code (row order key value)) "表项插入失败"
+    return .val (boolVal true)
   | .destroy =>
     let ent ← checked (scalar (← val 0))
     unless (← readWork).entities.contains ent do abortAt c.owner n "dead entity"
@@ -584,7 +693,8 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
         scope := {scope with addresses := addresses ++ scope.addresses}
       | .probe slot =>
         let result ← try pure (some (← ev scope edge.child)) catch
-          | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity"].contains f.message then pure none else throw (.fault f)
+          | .fault f => if ["stale parent position","absent position","stale root","absent component","dead entity",
+              "out-of-bounds","missing-key"].contains f.message then pure none else throw (.fault f)
           | other => throw other
         let some item := result | return ← child (checks.length+1)
         let loc ← checked item.place
@@ -648,7 +758,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
   | .lift => return .val (someVal (← val 0))
   | .arguments p =>
     let xs ← children ()
-    let d ← checked (lookup prog.ds p.target)
+    let d ← checked (resolveTarget prog.ds p c.types (callerAssumptions prog c))
     let mut args : Env := []
     for (slot,(_,origin)) in d.api.params.zip (← checked (completePlan d.api.params p)) do
       let v ← match origin with
@@ -658,20 +768,24 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
         let key ← checked (need slot.defaultRoot "缺少默认值根")
         let b ← if d.defaultNodes.isEmpty then checked (need d.body "缺少默认值节点表") else pure ⟨d.defaultNodes,key⟩
         let prior := d.api.params.takeWhile (·.key != slot.key)
-        let body := instantiateBody (d.generics.zip p.types) b
+        let body := instantiateBody ((genericsOf d).zip p.types) b
         derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types])
-          (ev ⟨d.id,body,args,paid,none,← addressesFor d.id n prior args,[]⟩ key)
+          (ev ⟨d.id,body,args,paid,none,← addressesFor d.id n prior args,[],(d.generics.map Generic.name).zip p.types⟩ key)
       args := put args slot.key v
     return .args args
   | .apply p =>
     let args ← checked (← child 0).bundle
-    let d ← checked (lookup prog.ds p.target)
+    let d ← checked (resolveTarget prog.ds p c.types (callerAssumptions prog c))
     disjointArgs c.owner n d.api.params args
     tick
+    let instantiated := (genericsOf d).zip p.types
+    let body ← if let some b := d.body then
+        pure (some (instantiateBody instantiated b))
+      else pure none
     let run : Down := fun window meter => do
-      if let some body := d.body then
-        let body := instantiateBody (d.generics.zip p.types) body
-        return ← derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types]) (call prog ev (d.instanceFor p) body window meter)
+      if let some body := body then
+        return ← derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types])
+          (call prog ev (d.instanceFor p) body window meter instantiated)
       let external : Down := fun values _ => try runExternal c.owner n (d.instanceFor p) values catch
         | .fault f => throw (.fault {f with operation := 2})
         | other => throw other
@@ -685,7 +799,8 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     (← checked (need c.downstream "next outside layer")) args paid
   | .start p | .schedule p =>
     let xs ← children ()
-    let job := Launch.mk p.target (← checked (← checked (need xs.getLast? "缺少实参包")).bundle) paid
+    let d ← checked (resolveTarget prog.ds p c.types (callerAssumptions prog c))
+    let job := Launch.mk d.id (← checked (← checked (need xs.getLast? "缺少实参包")).bundle) paid
     if n.tick == some .start then
       tick; changeWork fun s => {s with started := s.started ++ [job]}
     else
@@ -716,7 +831,7 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
             let b ← checked (need p.body "case body")
             let slots := branch.slots
             let addresses ← addressesFor p.id n slots env
-            return ← boundary p.id (ev ⟨p.id,b,c.env,true,none,addresses ++ c.addresses,[]⟩ b.root)
+            return ← boundary p.id (ev ⟨p.id,b,c.env,true,none,addresses ++ c.addresses,[],[]⟩ b.root)
       let tag ← checked (tagOf value)
       let member ← checked (need (members.find? (·.name == tag)) "变体不存在")
       let payload := view [.arm tag] value
@@ -728,11 +843,65 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
         let env := tree.bindPayload parts
         let .named id := input.ty | abortAt c.owner n "回退需要枚举"
         let addresses ← addressesFor tree.decl n (tree.api id).params env
-        value ← checked (← ev ⟨tree.decl,tree.body,env,paid,none,addresses,[]⟩ tree.body.root).value
+        value ← checked (← ev ⟨tree.decl,tree.body,env,paid,none,addresses,[],[]⟩ tree.body.root).value
       else
         let fallback ← checked (need member.fallback "匹配未穷尽")
         value := variant fallback payload
     abortAt c.owner n "fallback cycle"
+  | .constParam name =>
+    let some ty := c.types.lookup name | abortAt c.owner n ("缺少常量形参 `" ++ name ++ "`")
+    let (base,value) := match ty with
+      | .const base value => (base,value)
+      | _ => (unitTy,.num 0 0)
+    return .val (← checked (constValue base value))
+  | .makeFn target =>
+    let captured ← children ()
+    let values ← captured.mapM fun kid => match kid with
+      | .val value => pure value | .loc loc => positionAt c.owner n (.read loc) "stale position"
+      | .args _ => abortAt c.owner n "函数值不能捕获实参包"
+    -- 存下的函数值带完整的派生身份（派生链不能只存名字，否则调用时找不回原声明）。
+    -- 常量形参在形成时已知，直接把值存进函数值；否则挂起后恢复时就丢了它。
+    let constants := (c.types.filterMap fun (name,ty) => match ty with
+      | .const base value => some (name,base,value) | _ => none)
+    return .val (product [("target",basic (textCode target.pkg)),
+      ("name",basic (textCode target.name)),
+      ("derived",sequence (target.derived.map (basic ∘ textCode))),
+      ("constants",sequence (constants.map fun (name,base,value) =>
+        product [("name",basic (textCode name)),("ty",basic (textCode (toJson base).compress)),
+          ("value",basic (textCode (toJson (ConstValue.encode value)).compress))])),
+      ("captures",sequence values)])
+  | .callFn =>
+    let callee ← checked (← child 0).value
+    let target : Id := {
+      pkg := ← checked (textOf (view [.field "target"] callee))
+      name := ← checked (textOf (view [.field "name"] callee))
+      derived := ← checked (itemsOf (view [.field "derived"] callee) >>= fun items => items.mapM textOf) }
+    let captured ← checked (itemsOf (view [.field "captures"] callee))
+    -- 形成函数值时的常量形参取值；它们不随调用环境变。
+    let constants ← checked (itemsOf (view [.field "constants"] callee) >>= fun items =>
+      items.mapM fun item => do
+        let name ← textOf (view [.field "name"] item)
+        let baseJson ← Json.parse (← textOf (view [.field "ty"] item))
+        let base ← fromJson? (α := Ty) baseJson
+        let valueJson ← Json.parse (← textOf (view [.field "value"] item))
+        let value ← ConstValue.ofJson valueJson
+        return (name,(base,value)))
+    -- 实参按参数方式传：里面可能是值，也可能是要转交的位置。
+    let rest ← ((← children ()).drop 1).mapM fun kid => match kid with
+      | .val value => pure (.val value) | .loc loc => pure (.loc loc)
+      | .args _ => abortAt c.owner n "函数值实参不能是实参包"
+    let d ← checked (lookup prog.ds target)
+    let some b := d.body | abortAt c.owner n "函数值目标没有函数体"
+    tick
+    let values := captured.map (.val) ++ rest
+    let slots := d.api.captures ++ d.api.params
+    let args : Env := slots.zip values |>.map fun (slot,v) => (slot.key,v)
+    -- 常量形参按形成时的值代入；其余类型实参从调用环境继承。
+    let inherited : List (String × Ty) := constants.map fun (name,(base,value)) => (name,.const base value)
+    let run : Down := fun window meter => do
+      let addr ← addressesFor d.id n slots window
+      boundary d.id (ev ⟨d.id,b,window,meter,none,addr,[],inherited⟩ b.root)
+    enter prog ev d.id {n with key := "$entry"} run args paid c.addresses
   | .withScope exits | .deferScope exits =>
     let res ← try pure (.ok (← child 0) : Except Signal Datum) catch e => pure (.error e)
     let exit := match res with | .ok _ => Exit.normal | .error (.returned ..) => .returned | .error (.broken _) => .broken | .error (.continued _) => .continued | _ => .fault

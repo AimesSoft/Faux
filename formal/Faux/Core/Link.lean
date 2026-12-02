@@ -1,13 +1,12 @@
 import Faux.Core.Numeric
+import Faux.Core.Instances
 
 namespace Faux.Core
 open Lean
 
 abbrev Check := Except String
 def require (ok : Bool) (msg : String) : Check Unit := unless ok do throw msg
-def need (x : Option α) (msg : String) : Check α := x.elim (.error msg) .ok
 def distinct [BEq α] (xs : List α) := xs.eraseDups.length == xs.length
-def Id.label (id : Id) := id.pkg ++ "::" ++ id.name
 def lookup (ds : List Decl) (id : Id) := need (ds.find? (·.id == id)) ("unknown declaration " ++ id.label)
 def Body.get (b : Body) (key : String) := need (b.nodes.find? (·.key == key)) ("unknown node " ++ key)
 def unitTy := Ty.prim "unit"
@@ -16,9 +15,24 @@ def boolTy := Ty.prim "bool"
 def arrayTy := Ty.app (.prim "array")
 def optionTy := Ty.app (.prim "optional")
 def entryTy (id : Id) := Ty.app (.prim "Id") (.named id)
+/-- 定长数组的元素类型。长度可以是常量、旧制 `prim "数字"`、或常量形参。 -/
+def fixedArrayElement (ty : Ty) : Option Ty := do
+  let .app (.app (.prim "fixedArray") element) _ := ty | none
+  return element
+
+/-- 定长数组长度已知时取出来：常量形参在按声明正在检查的体里并不已知。 -/
+def arrayLength (ty : Ty) : Option Nat :=
+  match ty with
+  | .prim size => size.toNat?
+  | .const _ (.num mantissa exponent) =>
+    if mantissa < 0 || exponent != 0 then none else some mantissa.toNat
+  | .const (.prim size) _ => none
+  | _ => none
+
 def fixedArray (ty : Ty) : Option (Ty × Nat) := do
-  let .app (.app (.prim "fixedArray") element) (.prim size) := ty | none
-  return (element,← size.toNat?)
+  let element ← fixedArrayElement ty
+  let .app (.app (.prim "fixedArray") _) size := ty | none
+  return (element,← arrayLength size)
 def tupleTy (items : List Ty) := items.foldl Ty.app (.prim "tuple")
 def plainSlot (key : String) := !key.contains '.' && !key.startsWith "$"
 def Pattern.validNames : Pattern → Bool
@@ -26,18 +40,27 @@ def Pattern.validNames : Pattern → Bool
   | .tag _ ps | .tuple ps => ps.all Pattern.validNames
   | _ => true
 def argumentTy (params : List Slot) := Ty.args (params.map fun s => ⟨s.key,s.ty,s.mode⟩)
-def specialize (types : List (String × Ty)) : Ty → Ty
-  | .var k => (types.lookup k).getD (.var k)
-  | .app h t => .app (specialize types h) (specialize types t)
-  | .args slots => .args (slots.map fun s => {s with ty := specialize types s.ty})
-  | t => t
-termination_by t => sizeOf t
-decreasing_by
-  all_goals simp_wf
-  all_goals first | omega | (rename_i member; have := List.sizeOf_lt_of_mem member; cases s; simp_all <;> omega)
-def Decl.instanceFor (d : Decl) (p : Plan) : Decl := Id.run do
-  let sub := specialize (d.generics.zip p.types)
+def specializeFuel (types : List (String × Ty)) : Nat → Ty → Ty
+  | 0, _ => .prim "unit"
+  | fuel+1, ty => match ty with
+    | .var k => (types.lookup k).getD (.var k)
+    | .app h t => .app (specializeFuel types fuel h) (specializeFuel types fuel t)
+    | .args slots => .args (slots.map fun slot => ⟨slot.key,specializeFuel types fuel slot.ty,slot.mode⟩)
+    | .assoc source iface name => .assoc (specializeFuel types fuel source) iface name
+    | .fn params result escaping => .fn (params.map fun (ty,mode) => (specializeFuel types fuel ty,mode))
+        (specializeFuel types fuel result) escaping
+    | t => t
+
+def specialize (types : List (String × Ty)) (ty : Ty) : Ty := specializeFuel types typeBudget ty
+
+def genericsOf (d : Decl) := d.generics.map Generic.name
+
+/-- 按类型实参代入声明的接口。 -/
+def Decl.instanceWith (d : Decl) (subst : List (String × Ty)) : Decl := Id.run do
+  let sub := specialize subst
   return {d with api := {d.api with result := sub d.api.result, params := d.api.params.map fun s => {s with ty := sub s.ty}}}
+
+def Decl.instanceFor (d : Decl) (p : Plan) : Decl := d.instanceWith ((genericsOf d).zip p.types)
 def literalFits (ty : Ty) (v : Json) : Bool := match ty with
   | .prim "unit" => v == .null
   | .prim "bool" => v.getBool?.isOk
@@ -46,7 +69,7 @@ def literalFits (ty : Ty) (v : Json) : Bool := match ty with
   | _ => (numericLiteral ty v).isOk
 
 def expectedTick : Op → Option Tick
-  | .apply _ => some .call | .next _ => some .next | .loop => some .back
+  | .apply _ => some .call | .callFn => some .call | .next _ => some .next | .loop => some .back
   | .spawn => some .spawn | .start _ => some .start | _ => none
 
 def coversAll : Pattern → Bool | .any | .bind _ => true | _ => false
@@ -99,10 +122,53 @@ def completePlan (params : List Slot) (plan : Plan) : Check (List (String × Ori
     require slot.defaultRoot.isSome "新增参数没有默认值"
     return (slot.key,.defaultValue)
 
-def checkPlan (ds : List Decl) (p : Plan) (args : List Node) : Check Decl := do
-  let d ← lookup ds p.target
-  require (p.types.length == d.generics.length) "generic arity"
-  let d := d.instanceFor p
+/-- 装载期已知的实现规则表。 -/
+def rulesOf (ds : List Decl) : List Rule := ds.filterMap fun d =>
+  d.impl.map fun impl => ⟨d.id,d.generics,impl⟩
+
+/-- 把调用计划的静态目标解析成声明及其类型实参。直接目标的实参写在计划里；
+接口方法按（接口，具体类型）选出实现后，实参就是实现的泛型形参到匹配结果的对应。
+`types` 把调用方声明的类型形参代进去；`assumptions` 是这些形参上已经成立的约束。 -/
+def resolveTargetWith (ds : List Decl) (p : Plan) (types : List (String × Ty) := [])
+    (assumptions : List Proof := []) : Check (Decl × List (String × Ty)) := do
+  match p.target with
+  | .decl id =>
+    let d ← lookup ds id
+    return (d,(genericsOf d).zip p.types)
+  | .method iface name selfTy => do
+    let selfTy := specialize types selfTy
+    -- 接取者还是类型变量、而它上的约束已知时，方法签名就是接口里那个（`Self` 换成该变量），
+    -- 不做实例选择：选哪个实现要到具体类型上才知道（规范 85–86 行）。
+    if selfTy.hasVar && assumptions.contains (iface,selfTy) then
+      let owner ← lookup ds iface
+      let member ← need (owner.members.find? (·.name == name)) ("找不到接口方法 `" ++ name ++ "`")
+      let api ← need member.api "接口成员没有方法签名"
+      let sub := specialize [("Self",selfTy)]
+      let signature : Interface :=
+        { api with result := sub api.result
+                   params := api.params.map fun slot => { slot with ty := sub slot.ty } }
+      let signatureDecl : Decl := { id := iface, kind := .function, api := signature }
+      return (signatureDecl,[])
+    let (rule,bindings) ← selectImpl (rulesOf ds) iface selfTy assumptions
+    let id ← need (rule.impl.methods.lookup name) ("找不到接口方法 `" ++ name ++ "`")
+    let d ← lookup ds id
+    -- 实现的泛型形参按匹配结果代入；没被匹配到的保留成类型变量。
+    let subst := d.generics.map fun g => (Generic.name g,(bindings.lookup (Generic.name g)).getD (.var (Generic.name g)))
+    return (d,subst)
+
+def resolveTarget (ds : List Decl) (p : Plan) (types : List (String × Ty) := [])
+    (assumptions : List Proof := []) : Check Decl :=
+  return (← resolveTargetWith ds p types assumptions).1
+
+/-- 调用计划的目标声明（先按 `types` 代入调用方泛型，再做接口选择）。 -/
+def resolveInstance (ds : List Decl) (p : Plan) (types : List (String × Ty) := [])
+    (assumptions : List Proof := []) : Check Decl := resolveTarget ds p types assumptions
+def checkPlan (ds : List Decl) (p : Plan) (args : List Node) (types : List (String × Ty) := [])
+    (assumptions : List Proof := []) : Check Decl := do
+  let (d,subst) ← resolveTargetWith ds p types assumptions
+  -- 直接目标要求类型实参个数与声明一致；接口方法的实参来自实现匹配，不写在计划里。
+  if p.target.isDecl then require (p.types.length == d.generics.length) "generic arity"
+  let d := d.instanceWith subst
   let slots ← completePlan d.api.params p
   let mut used := []
   for (slot, (_, origin)) in d.api.params.zip slots do
@@ -112,7 +178,8 @@ def checkPlan (ds : List Decl) (p : Plan) (args : List Node) : Check Decl := do
     | .arg i => pure (some (i + (if p.receiver then 1 else 0)))
     if let some i := index then
       let arg ← need args[i]? "argument index"
-      require (arg.ty == slot.ty && (match slot.mode with | .val => arg.access == .value | .ref => arg.access != .value | .inout => arg.access == .write | .own => match arg.op with | .localPos _ => true | _ => false)) "argument type/mode"
+      require ((arg.ty == slot.ty || unfoldAssoc assumptions ds arg.ty == slot.ty) &&
+        (match slot.mode with | .val => arg.access == .value | .ref => arg.access != .value | .inout => arg.access == .write | .own => match arg.op with | .localPos _ => true | _ => false)) "argument type/mode"
       used := i :: used
   require (distinct used && used.length == args.length) "arguments not used exactly once"
   return d
@@ -169,9 +236,10 @@ def resolveSlots (scope : List Slot) : List String → Check (List Slot)
 def nodeBindings (params scope : List Slot) : Op → Check (List Slot)
   | .local key | .localPos key => resolveSlots scope [key]
   | .next keys => resolveSlots params keys
+  | .constParam _ => pure []
   | _ => pure []
 
-def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) : Check Unit := do
+def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) (types : List (String × Ty) := []) (assumptions : List Proof := []) : Check Unit := do
   let ts := kids.map Node.ty
   let same := fun (ins : List Ty) (out : Ty) => ts == ins && n.ty == out
   require (n.tick == expectedTick n.op) "fuel annotation"
@@ -184,7 +252,7 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
       | .arguments plan => Id.run do
         let idx := n.edges.idxOf e
         let origin := if plan.receiver && idx == 0 then Origin.receiver else .arg (idx - (if plan.receiver then 1 else 0))
-        return ((lookup ds plan.target).toOption.bind fun d => ((plan.slots.find? (·.2 == origin)).bind fun item => (d.api.params.find? (·.key == item.1)).map Slot.mode))
+        return ((resolveTargetWith ds plan types assumptions).toOption.bind fun (d,_) => ((plan.slots.find? (·.2 == origin)).bind fun item => (d.api.params.find? (·.key == item.1)).map Slot.mode))
       | .next _ => bindings[n.edges.idxOf e]?.map Slot.mode
       | _ => none
     let moving := n.op == .load && e.use == .consume && n.ty == c.ty && c.access != .value
@@ -200,8 +268,9 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
     let d ← lookup ds id
     pure (kids.length == 1 && n.access != .value && d.members.any fun m => m.name == name && m.ty == n.ty)
   | .index => pure (n.access != .value && kids[1]?.any (·.access == .value) && (same [arrayTy n.ty,intTy] n.ty ||
-      ts.head?.any (fun base => (fixedArray base).any fun (element,_) => same [base,intTy] element) ||
-      ts[1]?.any (fun key => same [.app (.app (.prim "map") key) n.ty,key] n.ty)))
+      ts.head?.any (fun base => (fixedArrayElement base).any fun element => same [base,intTy] element) ||
+      ts[1]?.any (fun key => same [.app (.app (.prim "map") key) n.ty,key] n.ty) ||
+      ts[1]?.any (fun key => same [.app (.app (.prim "orderedMap") key) n.ty,key] n.ty)))
   | .inside => pure (n.access != .value && same [optionTy n.ty] n.ty)
   | .spawn => pure (same [] (.prim "entity"))
   | .query required => do
@@ -215,7 +284,7 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
       | .sequence => pure (match ts with
         | [.app (.prim "array") _] | [.app (.prim "set") _]
         | [.app (.app (.prim "map") _) _] | [.app (.app (.prim "orderedMap") _) _] => true
-        | [ty] => (fixedArray ty).isSome
+        | [ty] => (fixedArrayElement ty).isSome
         | _ => false)
       | .rows terms _ =>
         let kinds ← terms.mapM fun (id,_) => return (← lookup ds id).kind
@@ -238,6 +307,11 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
   | .convert => pure ((ts == [intTy] && n.ty == boolTy) || (ts == [boolTy] && n.ty == intTy) || ts == [n.ty] || (ts.length == 1 && ts.all isNumeric && isNumeric n.ty))
   | .insert => pure (match kids with
     | [table,key,v] => table.ty == .app (.app (.prim "map") key.ty) v.ty && table.access == .write && key.access == .value && v.access == .value && n.ty == unitTy | _ => false)
+  | .insertKey => pure (match kids with
+    | [table,key,v] => (match table.ty with
+        | .app (.app (.prim "map") kt) vt | .app (.app (.prim "orderedMap") kt) vt => kt == key.ty && vt == v.ty
+        | _ => false) && table.access == .write && key.access == .value && v.access == .value && n.ty == boolTy
+    | _ => false)
   | .destroy => pure (same [.prim "entity"] unitTy)
   | .component id | .install id | .remove id => do
     let d ← lookup ds id
@@ -278,14 +352,25 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
     | _ => false)
   | .construct "none" [] => pure (match n.ty with | .app (.prim "optional") _ => ts.isEmpty | _ => false)
   | .lift => pure (ts.length == 1 && ts.head?.any (fun t => n.ty == optionTy t))
-  | .arguments plan => do let d ← checkPlan ds plan kids; pure (n.ty == argumentTy d.api.params)
+  | .arguments plan => do let d ← checkPlan ds plan kids types assumptions; pure (n.ty == argumentTy d.api.params)
   | .apply plan | .start plan | .schedule plan => do
-    let d := (← lookup ds plan.target).instanceFor plan
+    let d := (← resolveTargetWith ds plan types assumptions).1.instanceWith
+      (← resolveTargetWith ds plan types assumptions).2
     let kindOk := match n.op with | .start _ => d.kind == .task | .schedule _ => d.kind == .action | _ => d.kind == .function
     let arg := kids.getLast?
-    pure (kindOk && arg.any (·.op == .arguments plan) && (match n.op with
-      | .apply _ => same [argumentTy d.api.params] d.api.result | .start _ => same [argumentTy d.api.params] unitTy
-      | _ => same [intTy,argumentTy d.api.params] unitTy))
+    -- 结果类型可能写成 `T.Item`，而被调声明里的签名是 `[T].Item`。
+    -- 在声明层面只能把能定下来的投影展开，展不开的保留原样再比。
+    let rules := rulesOf ds
+    let result := projectTypeKeep rules assumptions d.api.result
+    let accepted := ts == [argumentTy d.api.params] &&
+      (n.ty == d.api.result || n.ty == result ||
+        projectTypeKeep rules assumptions n.ty == result ||
+        unfoldAssoc assumptions ds n.ty == unfoldAssoc assumptions ds result)
+    pure (kindOk && arg.any (·.op == .arguments plan) &&
+      (match n.op with
+        | .apply _ => accepted
+        | .start _ => same [argumentTy d.api.params] unitTy
+        | _ => same [intTy,argumentTy d.api.params] unitTy))
   | .construct "variant" [tag] => do
     let .named id := n.ty | throw "variant type"
     let d ← lookup ds id
@@ -303,20 +388,45 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
   | .registerValue id => do let d ← lookup ds id; pure (d.kind == .registry && same [.prim "text",d.api.result] (entryTy id))
   | .entryId id _ => do let d ← lookup ds id; pure (d.kind == .registry && same [] (entryTy id))
   | .entryName => pure (match ts with | [.app (.prim "Id") (.named _)] => n.ty == .prim "text" | _ => false)
-  | .snapshot => pure (same [] (.named ⟨"std.shell","WorldSnapshot"⟩))
+  | .snapshot => pure (same [] (.named (Id.named "std.shell" "WorldSnapshot")))
+  | .makeFn target => do
+    let d ← lookup ds target
+    let .fn params result _ := n.ty | throw "函数值类型不符"
+    -- 捕获按顺序给出；函数类型的形参与结果必须和目标声明一致。
+    pure (kids.length == d.api.captures.length && d.api.result == result &&
+      d.api.params.map (·.ty) == params.map Prod.fst)
+  | .callFn => do
+    let some (.fn params result _) := ts.head? | throw "函数值类型不符"
+    -- 实参按函数类型里的方式传：值参数要值，位置参数要位置。
+    let passing : Bool := (kids.drop 1).zip params |>.all fun (kid,param) =>
+      kid.ty == param.1 &&
+        (match param.2 with
+          | .val => kid.access == .value
+          | .ref => kid.access != .value
+          | .inout => kid.access == .write
+          | .own => match kid.op with | .localPos _ => true | _ => false)
+    pure (kids.length == params.length + 1 && n.ty == result && passing)
+  | .constParam name =>
+    -- 常量形参不在局部作用域里，而在声明的类型实参里：按已代入的常量类型校验。
+    let some constant := types.lookup name | throw "常量形参不在作用域"
+    let base := match constant with | .const base _ => base | _ => constant
+    pure (kids.isEmpty && n.ty == base)
   | .withScope _ | .deferScope _ => pure (same [n.ty,unitTy] n.ty)
   | _ => throw ("unsupported instruction " ++ (toJson n.op).compress)
-  unless (match n.op with | .load | .store | .insert | .field _ | .index | .inside | .alias _ | .arguments _ | .next _ | .openCursor .sequence | .conditions _ => true | _ => false) do
+  unless (match n.op with | .load | .store | .insert | .insertKey | .field _ | .index | .inside | .alias _ | .arguments _ | .next _ | .callFn | .openCursor .sequence | .conditions _ => true | _ => false) do
     require (kids.all (·.access == .value)) "position used as value"
   if n.op == .store then require (kids[1]?.any (·.access == .value)) "storing position"
+  if n.op == .insertKey then require (kids[1]?.any (·.access == .value)) "inserting a position"
   require ok "operand/result mismatch"
 
-def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) : Check Unit := do
-  checkBoundNode ds api.result (← nodeBindings api.params scope n.op) patch n kids domain
+def checkNode (ds : List Decl) (api : Interface) (scope : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain)
+    (types : List (String × Ty) := []) (assumptions : List Proof := []) : Check Unit := do
+  checkBoundNode ds api.result (← nodeBindings api.params scope n.op) patch n kids domain types assumptions
 
 def checkForestWith (id : Id) (result : Ty) (defaults : List (String × Ty))
     (nodes : List Node) (main : Option String) (check : Node → List Node → Check Unit)
-    (owned : String → String → Check Slot) : Check Unit := do
+    (owned : String → String → Check Slot) (ds : List Decl := [])
+    (assumptions : List Proof := []) : Check Unit := do
   let mut seen : List Node := []
   let mut used : List String := []
   let getNode := fun key => need (nodes.find? (·.key == key)) ("找不到节点：" ++ key)
@@ -329,7 +439,9 @@ def checkForestWith (id : Id) (result : Ty) (defaults : List (String × Ty))
     used := n.edges.map Edge.child ++ used
   if let some key := main then
     let root ← getNode key
-    require (root.ty == result && root.access == .value) (id.label ++ ": root result")
+    -- 根的类型可能写成与声明结果不同形式的关联类型投影；展开后比。
+    require ((root.ty == result || unfoldAssoc assumptions ds root.ty == unfoldAssoc assumptions ds result) &&
+      root.access == .value) (id.label ++ ": root result")
   let roots := main.toList ++ defaults.map Prod.fst
   require (distinct (roots ++ used) && roots.length + used.length == seen.length && roots.all (fun k => seen.any (·.key == k))) "not a tree/default forest"
   for (key,ty) in defaults do
@@ -358,12 +470,14 @@ def checkForestWith (id : Id) (result : Ty) (defaults : List (String × Ty))
     if n.op == .miss then require (nodes.any fun parent => match parent.op with
       | .matchOn _ => parent.edges.getLast?.any (·.child == n.key) | _ => false) "orphan match miss"
 
-def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nodes : List Node) (main : Option String) (domain : Domain) : Check Unit :=
+def checkForest (ds : List Decl) (id : Id) (api : Interface) (patch : Bool) (nodes : List Node) (main : Option String) (domain : Domain)
+    (types : List (String × Ty) := []) (assumptions : List Proof := []) : Check Unit :=
   let contexts := forestScopes api nodes main false ds
   let ownership := forestScopes api nodes main true ds
   checkForestWith id api.result (api.params.filterMap fun slot => slot.defaultRoot.map (·,slot.ty)) nodes main
-    (fun node kids => checkNode ds api ((contexts.lookup node.key).getD []) patch node kids domain)
+    (fun node kids => checkNode ds api ((contexts.lookup node.key).getD []) patch node kids domain types assumptions)
     (fun node key => need (((ownership.lookup node).getD []).find? (·.key == key)) "move out of scope")
+    ds assumptions
 
 structure Saved where
   point : Anchor
@@ -414,12 +528,16 @@ def topo [BEq κ] (key : α → κ) (after : α → List κ) (xs : List α) : Ch
     done_ := done_ ++ [x]
   return done_
 
-def anchorNodeApi (ds : List Decl) (node : Node) (captures : List Slot) : Check Interface := do
+def anchorNodeApi (ds : List Decl) (node : Node) (captures : List Slot)
+    (types : List (String × Ty) := []) (assumptions : List Proof := []) : Check Interface := do
   require (node.access == .value) "cannot patch a position"
-  if let .apply plan := node.op then return {((← lookup ds plan.target).instanceFor plan).api with captures}
+  if let .apply plan := node.op then
+    return {((← resolveTarget ds plan types assumptions).instanceFor plan).api with captures}
   return {result := node.ty,captures}
 
-def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
+/-- 锚点的接口。`types`/`assumptions` 让泛型方法体里的接口方法调用能按已成立的约束解析。 -/
+def anchorApi (ds : List Decl) (a : Anchor) (types : List (String × Ty) := [])
+    (assumptions : List Proof := []) : Check Interface := do
   let d ← lookup ds a.decl
   if a.key == "$entry" then
     require (d.body.isSome || d.kind == .function || d.kind == .constant) "目标没有入口"
@@ -429,7 +547,7 @@ def anchorApi (ds : List Decl) (a : Anchor) : Check Interface := do
   else do
     let body ← need d.body "目标没有节点表"
     pure (← body.get a.key,forestScopes d.api body.nodes body.root false ds)
-  anchorNodeApi ds n ((contexts.lookup a.key).getD [])
+  anchorNodeApi ds n ((contexts.lookup a.key).getD []) types assumptions
 
 def windowSlots (slots : List Slot) := slots.map fun slot => {slot with defaultRoot := none}
 
@@ -500,9 +618,21 @@ def VariantFallback.api (tree : VariantFallback) (target : Id) : Interface :=
 def fallbackTrees (ds : List Decl) : List (Id × VariantFallback) :=
   ds.flatMap fun decl => decl.members.filterMap fun member => member.fallbackTree.map (decl.id, ·)
 
+/-- 派生声明（提升出来的匿名函数）不记自己的泛型形参：它沿用所属声明的。
+这里把两边对齐，实例化时才知道要带哪些类型实参。 -/
+def inheritDerivedGenerics (ds : List Decl) : List Decl :=
+  ds.map fun d =>
+    match d.id.derived with
+    | [] => d
+    | _ =>
+      let owner := d.id.parent
+      match ds.find? (fun o => o.id == owner) with
+      | some o => {d with generics := o.generics}
+      | none => d
+
 def linkShapes (as : List Artifact) : Check Program := do
   let host ← need as.head? "missing base artifact"
-  let mut ds := as.flatMap Artifact.decls
+  let mut ds := inheritDerivedGenerics (as.flatMap Artifact.decls)
   let ps := as.flatMap Artifact.patches
   require (distinct (as.map Artifact.pkg) && distinct (ds.map Decl.id ++ ps.map Patch.id)) "duplicate package/declaration"
   for a in as do
@@ -546,16 +676,28 @@ def checkFallbackBody (shapes : Program) (target : Id) (tree : VariantFallback) 
   checkForest shapes.ds tree.decl (tree.api target) false tree.body.nodes tree.body.root domain
   require ((← tree.body.get tree.body.root).ty == .named target) "回退结果类型不符"
 
+/-- 在声明自己的泛型形参上做检查时用的替换：类型形参保留成 `var`，
+常量形参换成它声明类型的常量（值取 0，`constParam` 只要看到类型）。 -/
+def genericSubstitution (d : Decl) : List (String × Ty) :=
+  d.generics.map fun g => match g with
+    | .type name _ => (name,.var name)
+    | .const name ty => (name,.const ty (.num 0 0))
+
 def checkDeclBody (ds : List Decl) (domains : List (String × Domain)) (d : Decl) : Check Unit := do
   let domain ← need (domains.lookup d.id.pkg) "缺少声明域"
+  -- 校验在符号层面进行：泛型形参按 `var` 保留，但把静态约束当作已知事实，
+  -- 这样泛型实现的方法体里再调用同一接口方法才是合法的。
+  -- 常量形参按它声明的类型代入；`constParam` 的结果类型就是它。
+  let types := genericSubstitution d
+  let assumptions := d.generics.flatMap fun g => g.bounds.map fun iface => (iface,.var (Generic.name g))
   if d.defaultNodes.isEmpty && d.body.isSome then
-    if let some b := d.body then checkForest ds d.id d.api false b.nodes b.root domain
+    if let some b := d.body then checkForest ds d.id d.api false b.nodes b.root domain types assumptions
   else
-    checkForest ds d.id d.api false d.defaultNodes none domain
+    checkForest ds d.id d.api false d.defaultNodes none domain types assumptions
     if let some b := d.body then
       require (distinct ((d.defaultNodes ++ b.nodes).map Node.key)) "声明内节点身份重复"
       let api := {d.api with params := d.api.params.map fun slot => {slot with defaultRoot := none}}
-      checkForest ds d.id api false b.nodes b.root domain
+      checkForest ds d.id api false b.nodes b.root domain types assumptions
 
 def checkWeaveDecls (shapes : Program) (active : Id → Bool) : Check Unit :=
   (shapes.ds.filter (fun d => active d.id)).forM (checkDeclBody shapes.ds shapes.domains)

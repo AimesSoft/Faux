@@ -5,7 +5,8 @@ root = Path(__file__).resolve().parent
 for expected in sorted(root.glob('*/expected.json')):
     folder = expected.parent
     args = [folder/'script.json', folder/'base.json', *sorted(folder.glob('mod*.json'))]
-    result = subprocess.run(['lake','exe','fauxcore',*args],cwd=root.parent,text=True,stdout=subprocess.PIPE,check=True)
+    result = subprocess.run(['lake','exe','fauxcore',*args],cwd=root.parent,text=True,
+        encoding='utf-8',errors='replace',stdout=subprocess.PIPE,check=True)
     actual = [json.loads(line) for line in result.stdout.splitlines()]
     if json.dumps(actual,sort_keys=True) != json.dumps(json.loads(expected.read_text()),sort_keys=True):
         raise AssertionError((folder.name,actual))
@@ -19,8 +20,9 @@ def probe(case, edit, message=None, fault=None):
     edit(*docs)
     with tempfile.TemporaryDirectory() as tmp:
         files=[Path(tmp)/name for name in names]
-        for path, doc in zip(files,docs): path.write_text(json.dumps(doc))
-        proc=subprocess.run(['lake','exe','fauxcore',*files],cwd=root.parent,text=True,capture_output=True)
+        for path, doc in zip(files,docs): path.write_text(json.dumps(doc), encoding='utf-8')
+        proc=subprocess.run(['lake','exe','fauxcore',*files],cwd=root.parent,text=True,
+            encoding='utf-8',errors='replace',capture_output=True)
         if message:
             if not proc.returncode or proc.stdout or message not in proc.stderr: raise AssertionError((case,proc))
         elif proc.returncode or json.loads(proc.stdout)['fault']['message'] != fault: raise AssertionError((case,proc))
@@ -52,7 +54,8 @@ probe('around', repeated_ownership, 'repeated next with ownership')
 print('rejection, isolation and metering probes ok')
 
 cycle = subprocess.check_output(['lake', 'exe', 'fauxcore', root/'variant/script.json',
-    root/'variant/base.json', root/'weave-fallback-cycle/mod.json'], cwd=root.parent, text=True)
+    root/'variant/base.json', root/'weave-fallback-cycle/mod.json'], cwd=root.parent, text=True,
+    encoding='utf-8', errors='replace')
 fault = json.loads(cycle)['fault']
 assert (fault['message'], fault['semanticSite']['key']) == ('fallback cycle', '4'), fault
 print('回退环反例通过')

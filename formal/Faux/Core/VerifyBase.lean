@@ -3,22 +3,34 @@ import Faux.Core.Link
 namespace Faux.Core
 open Lean
 
+/-- 调用计划的静态目标涉及的声明身份。 -/
+def targetId : PlanTarget → Id
+  | .decl id => id
+  | .method iface _ _ => iface
+
 def Op.refs : Op → List Id
-  | .arguments p | .apply p | .start p | .schedule p => [p.target]
+  | .arguments p | .apply p | .start p | .schedule p => [targetId p.target]
   | .resource id | .component id | .events id | .register id _ | .registryGet id | .constant id
   | .install id | .remove id => [id]
   | .query ids => ids
   | .openCursor (.rows terms _) => terms.map Prod.fst
   | .openCursor (.registry id) | .openCursor (.inputs id) | .registerValue id | .entryId id _ => [id]
+  | .makeFn id => [id]
   | _ => []
-def Ty.refs : Ty → List Id
-  | .named id => [id] | .app h a => h.refs ++ a.refs
-  | .args slots => slots.flatMap fun s => s.ty.refs
-  | _ => []
-termination_by t => sizeOf t
-decreasing_by
-  all_goals simp_wf
-  all_goals first | omega | (rename_i member; have := List.sizeOf_lt_of_mem member; cases s; simp_all <;> omega)
+
+/-- 类型里引用到的声明身份。用显式预算递归，避免为嵌套列表元组写尺寸论证。 -/
+def Ty.refsFuel (fuel : Nat) (ty : Ty) : List Id :=
+  match fuel with
+  | 0 => []
+  | fuel+1 => match ty with
+    | .named id => [id]
+    | .app h a => h.refsFuel fuel ++ a.refsFuel fuel
+    | .args slots => slots.flatMap fun slot => slot.ty.refsFuel fuel
+    | .assoc source iface _ => source.refsFuel fuel ++ [iface]
+    | .fn params result _ => params.flatMap (fun (ty,_) => ty.refsFuel fuel) ++ result.refsFuel fuel
+    | _ => []
+
+def Ty.refs (ty : Ty) : List Id := Ty.refsFuel typeBudget ty
 
 def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
   | 0, _, _ => throw "cyclic default or initial value too deep"
@@ -39,9 +51,12 @@ def initialValue (ds : List Decl) : Nat → Ty → Json → Check Json
         let val ← need ((v.getObjVal? m.name).toOption.orElse (fun _ => m.initial.map Initial.value)) ("missing field " ++ m.name)
         return (m.name,← initialValue ds fuel m.ty val))
     | .app (.prim "array") t => return toJson (← (← v.getArr?).toList.mapM (initialValue ds fuel t))
-    | .app (.app (.prim "fixedArray") t) (.prim size) =>
+    | .app (.app (.prim "fixedArray") t) size =>
       let items ← v.getArr?
-      require (size.toNat? == some items.size) "定长数组项数不符"
+      -- 长度是常量（新制 `const` 或旧制 `prim "数字"`）时按它校验项数；
+      -- 长度是常量形参时在声明层面取不到值，只能看实际项数。
+      if let some length := arrayLength size then
+        require (length == items.size) "定长数组项数不符"
       return toJson (← items.toList.mapM (initialValue ds fuel t))
     | .app (.prim "set") t =>
       let items ← (← v.getArr?).toList.mapM (initialValue ds fuel t)
@@ -91,7 +106,8 @@ private def localWrite (nodes : List Node) : Nat → String → Bool
 
 def effectsOf (ds : List Decl) (ps : List Patch) : List (Id × Effects) := Id.run do
   let bs := bodies ds ps
-  let edges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with | .apply p | .arguments p => some p.target | _ => none) ++
+  let edges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with
+      | .apply p | .arguments p => some (targetId p.target) | _ => none) ++
     (ps.filter (·.target.decl == id)).map Patch.id)
   let own := bs.map fun (id,ns) => (id,ns.foldl (fun effects node =>
     let writesLocal := (node.op == .store || node.op == .insert) && node.edges.head?.any (fun edge => localWrite ns ns.length edge.child)
@@ -127,7 +143,8 @@ def verify (as : List Artifact) (p : Program) : Check Unit := do
   checkAdvice p ps
   let effects := effectsOf p.ds ps
   let bs := bodies p.ds ps
-  let executableEdges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with | .apply plan | .start plan | .schedule plan => some plan.target | _ => none) ++ (ps.filter (·.target.decl == id)).map Patch.id)
+  let executableEdges := bs.map fun (id,ns) => (id,ns.filterMap (fun n => match n.op with
+    | .apply plan | .start plan | .schedule plan => some (targetId plan.target) | _ => none) ++ (ps.filter (·.target.decl == id)).map Patch.id)
   let dataOnly := bs.filterMap fun (id,ns) => if ns.any (fun n => match n.op with | .register .. | .registerValue _ => true | _ => false) then some id else none
   for a in as do
     let interfaces := a.decls.map Decl.api ++ a.imports.map Import.api ++ a.patches.map Patch.api

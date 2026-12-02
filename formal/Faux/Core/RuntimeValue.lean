@@ -100,9 +100,10 @@ def decodeVal (ds : List Decl) : Nat → Ty → Json → Check Val
       if raw == .null then return noneVal else return someVal (← decode element (← raw.getObjVal? "some"))
     | .app (.prim "array") element | .app (.prim "set") element =>
       return sequence (← (← raw.getArr?).toList.mapM (decode element))
-    | .app (.app (.prim "fixedArray") element) (.prim size) =>
+    | .app (.app (.prim "fixedArray") element) size =>
       let items ← raw.getArr?
-      require (size.toNat? == some items.size) "定长数组项数不符"
+      if let some length := arrayLength size then
+        require (length == items.size) "定长数组项数不符"
       return sequence (← items.toList.mapM (decode element))
     | .app (.app (.prim "map") keyTy) element | .app (.app (.prim "orderedMap") keyTy) element =>
       let entries ← fromJson? (α := List (Json × Json)) raw
