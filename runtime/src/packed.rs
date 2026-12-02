@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 mod array;
 use array::Records;
+pub(crate) use array::ArrayTag;
 pub use array::{ArrayBackup, ArrayPage, ARRAY_PAGE_ROWS};
 
 #[derive(Clone)]

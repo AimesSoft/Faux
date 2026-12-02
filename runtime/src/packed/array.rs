@@ -36,13 +36,19 @@ impl AsMut<[u64]> for Grid {
 }
 
 /// 元素按布局共用组件的记录页。堆引用和内部见证以页内字偏移索引。
+/// `revision` 在页地址、页归属或元素排布可能改变时递增；区域只用它判断已发布的
+/// 页描述符是否仍然有效，因此任何改动记录页结构的路径都必须经过这里的方法。
 #[derive(Clone, Default)]
 pub(super) struct Records {
     pages: Vec<Rc<RecordPage<Grid>>>,
     pub(super) len: usize,
+    revision: Serial,
 }
 
 impl Records {
+    #[inline]
+    fn bump(&mut self) { self.revision = self.revision.wrapping_add(1); }
+
     fn window(&self, number: usize, width: usize, epoch: Serial, backup: ArrayBackup)
         -> Result<ArrayPage<'_, &[u64]>>
     {
@@ -55,6 +61,7 @@ impl Records {
     fn prepared_window(&mut self, number: usize, width: usize, epoch: Serial, backup: ArrayBackup)
         -> ArrayPage<'_, &mut [u64]>
     {
+        self.bump();
         let first = number * ROWS;
         let page = Rc::make_mut(&mut self.pages[number]);
         let (witnesses, words) = page.array_parts_mut((self.len - first).min(ROWS));
@@ -62,6 +69,7 @@ impl Records {
     }
 
     fn extend(&mut self, width: usize) {
+        self.bump();
         if self.len % ROWS == 0 {
             let grid = Grid { words: smallvec![0; ROWS * width], ..Default::default() };
             self.pages.push(Rc::new(RecordPage::from_storage(width, grid)));
@@ -73,6 +81,7 @@ impl Records {
     }
     pub(super) fn grid(&self, index: usize) -> &Grid { self.pages[index / ROWS].storage() }
     pub(super) fn grid_mut(&mut self, index: usize) -> &mut Grid {
+        self.bump();
         Rc::make_mut(&mut self.pages[index / ROWS]).storage_mut()
     }
     pub(super) fn offset(index: usize, shape: &AbiShape) -> usize { index % ROWS * shape.cells }
@@ -80,6 +89,7 @@ impl Records {
         self.grid(index).value(Self::offset(index, shape), shape)
     }
     fn put(&mut self, index: usize, stamp: Serial, item: Grid) {
+        self.bump();
         let page = Rc::make_mut(&mut self.pages[index / ROWS]);
         let at = index % ROWS * item.words.len();
         page.replace(index % ROWS, stamp, &item.words);
@@ -110,6 +120,7 @@ impl Records {
                 let index = *index as usize;
                 if index >= self.len { return Err(InvalidLocation); }
                 for from in index + 1..self.len { self.shift(from, from - 1, clock); }
+                self.bump();
                 self.len -= 1;
                 if self.len % ROWS == 0 { self.pages.pop(); }
                 else {
@@ -121,8 +132,9 @@ impl Records {
                     grid.epochs.retain(|slot, _| *slot < at);
                 }
             }
-            Edit::Clear => { self.pages.clear(); self.len = 0; }
+            Edit::Clear => { self.bump(); self.pages.clear(); self.len = 0; }
             Edit::Sort => {
+                self.bump();
                 let mut rows: Vec<_> = (0..self.len).map(|index|
                     self.grid(index).copy_range(Self::offset(index, shape), shape.cells)).collect();
                 rows.sort_by_key(|row| row.words[0] as i32);
@@ -145,7 +157,36 @@ fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
     records
 }
 
+/// 记录数组页描述符的 O(1) 指纹。判据是"描述符不会再变"：`describe_record_array`
+/// 的输出只取决于堆对象、容器代数、记录页布局（页地址、页数与元素数）以及能否就地写。
+/// `revision` 由 [`Records`] 在所有会改这几项的路径上递增，`unique` 另行覆盖引用计数变化；
+/// 两者任一变化都必须重描述，因此这里不依赖"引用计数是否真的变了"的推断。
+/// 区域代数与父页脏位不在这里：它们由 `ArrayLink::cached` 一起比较。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ArrayTag {
+    /// 堆对象地址：整值替换、`Words`→`Records` 转换都会换掉它。
+    heap: usize,
+    /// 容器代数：元素替换、插入、删除、清空、排序都会刷新它。
+    epoch: Serial,
+    /// 记录页结构代数：页地址、页数、元素数任一变化都会递增。
+    revision: Serial,
+    /// 堆是否独占；只有独占时 `describe_record_array` 才可能交付可写页地址。
+    unique: bool,
+}
+
 impl Packed {
+    /// 记录数组的当前指纹。`Heap::Words` 尚未转成记录页，返回 `None` 表示必须重描述。
+    pub(crate) fn record_array_tag(&self, offset: usize) -> Option<ArrayTag> {
+        let heap = self.grid.heaps.get(&offset)?;
+        let Heap::Records(items) = &**heap else { return None; };
+        Some(ArrayTag {
+            heap: Rc::as_ptr(heap) as usize,
+            epoch: self.grid.epochs[&offset],
+            revision: items.revision,
+            unique: Rc::strong_count(heap) == 1,
+        })
+    }
+
     /// 逐页给出（见证、可写字、只读字）。可写字只在本页可就地写时非空；只读字对共享页也有效。
     pub(crate) fn describe_record_array(&mut self, offset: usize, protected: bool,
         mut page: impl FnMut(*const Serial, *mut u64, *const u64)) -> (Serial, usize) {
@@ -185,6 +226,8 @@ impl Packed {
             *heap = Heap::Records(words_to_records(&grid.words, stamps));
         }
         let Heap::Records(items) = heap else { unreachable!() };
+        // 写时复制会换掉这一页的分配，已发布的页地址随之失效。
+        items.bump();
         Rc::make_mut(&mut items.pages[number]);
     }
 }

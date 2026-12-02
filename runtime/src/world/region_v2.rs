@@ -1,5 +1,6 @@
 //! 定长区域 ABI v2；布局与借用协议见 `runtime/include/n3.h`。
 use super::*;
+use crate::packed::ArrayTag;
 use std::{ffi::c_void, ptr};
 
 const ROWS: usize = crate::record_page::ROWS;
@@ -54,6 +55,8 @@ struct ArrayLink {
     offset: usize,
     element: Rc<AbiShape>,
     pages: Vec<ArrayPageView>,
+    /// 上次发布页描述符时的（区域代数、父页是否脏、数组指纹）；判据见 `refresh_arrays`。
+    cached: Option<(u64, bool, ArrayTag)>,
 }
 
 /// 区域返回的逻辑故障引用，由调用方翻译为原语义位点；不计呈现字段。
@@ -169,6 +172,11 @@ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize,
     }
 }
 
+/// 只读操作号：这些宿主操作不碰世界、游标和两本账，回调返回后无需重新发布任何描述符。
+/// 17 = 文本相等比较，18 = 文本拼接，19 = 数值格式化（见 `native/src/program/run.rs`
+/// 的 `callback` 分派与 `n3.h` 的操作表）。新增操作号时必须重新审一遍这里。
+fn reads_only(operation: u32) -> bool { matches!(operation, 17 | 18 | 19) }
+
 #[cold]
 unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, operands: *mut c_void) -> u32 {
     // context 来自同步入口的可写栈对象。入口已丢弃所有借出的地址；仅在这里重借世界、
@@ -179,6 +187,9 @@ unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, 
         let host = state.host.as_mut().unwrap();
         let status = (host.handle)(&mut *state.world, &mut *host.cursor, &mut *(*context).budget,
             &mut *(*context).fuel, &mut *(*context).fault, operation, operands);
+        if reads_only(operation) {
+            return status;
+        }
         let cursor = (&mut *host.cursor).as_mut();
         state.refresh(context, cursor, false);
         status
@@ -306,9 +317,11 @@ impl Fast {
         plan.linked_pending = true;
         let index = plan.arrays.iter().position(|link| link.column == column && link.offset == path.offset)
             .unwrap_or_else(|| {
-                plan.arrays.push(ArrayLink { column, offset: path.offset, element: element.clone(), pages: Vec::new() });
+                plan.arrays.push(ArrayLink { column, offset: path.offset, element: element.clone(), pages: Vec::new(), cached: None });
                 plan.arrays.len() - 1
             });
+        // 重新链接（例如恢复快照后复用计划）必须重描述，旧页地址不再可信。
+        plan.arrays[index].cached = None;
         Ok(RegionArrayV2 { index, root_column, column, width: element.cells })
     }
 
@@ -482,14 +495,39 @@ impl RegionCache {
 impl RegionState<'_> {
     // 运行时独占世界。共享堆或共享记录页只发布见证；先备份并分离才能发布写指针。
     // 重借父行可能使内联字槽的旧裸指针失效，发布数组后同步重发这些父页。
+    //
+    // 跳过判据：`describe_record_array` 交付的只有每页的（见证、可写字、只读字）三个地址、
+    // 数组长度和容器代数，它们的全部输入是：父记录页的行 0 载荷（含堆句柄与容器代数）、
+    // 记录页自己的结构（页地址、页数、元素数）、以及"本页是否可就地写"（由 `active`、
+    // 父页脏位和堆的独占性决定）。`ArrayTag` 正是这几项的指纹，并由 `Records` 在所有
+    // 改结构的路径（push/pop/insert/erase/clear/sort、写时复制换页、`Words`→`Records`
+    // 转换、整值替换）上递增；父页被登记为待发布或区域代数变化时也整体失效。
+    // 因此指纹相同即描述符内容逐字节不变，可整段跳过。
     unsafe fn refresh_arrays(&mut self, context: *mut RegionContextV2, column: Option<usize>) {
         let (world, plan, context) = unsafe { (&mut *self.world, &mut *self.plan, &mut *context) };
         if plan.arrays.is_empty() { return; }
         let active = world.pages.active;
         let now = &mut world.pages.now;
+        let epoch = now.region_epoch;
         plan.array_views.resize_with(plan.arrays.len(), || ArrayView { pages: ptr::null(), len: 0, epoch: 0 });
+        let mut any = false;
         for (link, view) in plan.arrays.iter_mut().zip(&mut plan.array_views) {
             if column.is_some_and(|column| column != link.column) { continue; }
+            let tag = now.components.get(link.column).and_then(|pages| pages.first())
+                .and_then(|page| page.as_deref())
+                .filter(|page| matches!(page.rows, Page::Rows(_)))
+                .and_then(|page| {
+                    let Page::Rows(rows) = &page.rows else { unreachable!() };
+                    // 活动帧里脏位翻转会改变"是否交付可写页"，所以要进指纹；帧外的脏位不影响描述。
+                    let protected = active && page.dirty;
+                    rows[0].as_ref().and_then(|row| row.data.record_array_tag(link.offset))
+                        .map(|tag| (epoch, protected, tag))
+                });
+            if tag.is_some() && link.cached == tag {
+                continue;
+            }
+            link.cached = tag;
+            any = true;
             link.pages.clear();
             let (epoch, len) = match now.component_mut(link.column, 0) {
                 Some(ResidentPage { rows: Page::Rows(rows), dirty, .. }) => {
@@ -501,8 +539,11 @@ impl RegionState<'_> {
             };
             *view = ArrayView { pages: link.pages.as_ptr(), len, epoch };
         }
-        let cache = now.region.as_mut().unwrap();
-        cache.publish_pending(&mut now.components);
+        // 没有任何数组重描述时，页目录也没有新页需要发布：两者由同一批脏页驱动。
+        if any {
+            let cache = now.region.as_mut().unwrap();
+            cache.publish_pending(&mut now.components);
+        }
         context.arrays = plan.array_views.as_ptr();
     }
 
@@ -1241,5 +1282,123 @@ mod tests {
         world.finish(false);
         let first_elem = world.project(&world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap(), Step::Index(0)).unwrap();
         assert_eq!(world.read(&first_elem), Ok(Value::Word(7777)));
+    }
+
+    #[test]
+    fn unchanged_array_keeps_published_descriptors() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        world.resource(0, &Value::Record([(0, Value::Array((0..70).map(Value::Word).collect()))].into()));
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        let (mut budget, mut fuel, mut fault) = (0, 0, RegionFaultV2::default());
+        // 只读操作号不触发刷新：第二次进入必须仍是同一份描述符，而不是空表。
+        let mut first = (ptr::null(), 0, 0);
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(array.index);
+                assert_eq!(view.len, 70);
+                first = (view.pages as *const _, view.len, view.epoch);
+            }
+            0
+        }).unwrap();
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(array.index);
+                assert_eq!((view.pages as *const _, view.len, view.epoch), first);
+                assert_eq!(*(*view.pages.add(1)).values.add(5), 69);
+            }
+            0
+        }).unwrap();
+    }
+
+    #[test]
+    fn array_replacement_republishes_descriptors() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        let array = |items: Vec<Value>| Value::Array(items);
+        world.resource(0, &Value::Record([(0, array((0..3).map(Value::Word).collect()))].into()));
+        let root = Place { root: Root::Resource(0), path: vec![] };
+        let field = world.project(&root, Step::Field(0)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let link = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        let (mut budget, mut fuel, mut fault) = (0, 0, RegionFaultV2::default());
+        let mut seen = vec![];
+        fn probe(world: &mut Fast, plan: &mut RegionPlanV2, index: usize, seen: &mut Vec<usize>) {
+            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
+                unsafe { seen.push((*(*ctx).arrays.add(index)).len); }
+                0
+            }).unwrap();
+        }
+        probe(&mut world, &mut plan, link.index, &mut seen);
+        assert_eq!(seen, [3]);
+        // 整值替换换了堆：必须重描述，长度要跟着变。
+        world.edit(&field, &Edit::Write(array((0..90).map(Value::Word).collect()))).unwrap();
+        probe(&mut world, &mut plan, link.index, &mut seen);
+        assert_eq!(seen, [3, 90]);
+        // 追加元素跨页：页表与长度一起变，描述符里的页地址必须重新签发。
+        let mut page = (ptr::null(), 0, 0);
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(link.index);
+                let last = view.pages.add(1);
+                page = ((*last).values, view.len, view.epoch);
+            }
+            0
+        }).unwrap();
+        world.array_push(&world.project(&root, Step::Field(0)).unwrap(), Value::Word(7)).unwrap();
+        let mut fresh = (ptr::null(), 0);
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(link.index);
+                let last = view.pages.add(1);
+                fresh = ((*last).values, view.len);
+                assert_eq!(*(*last).values.add(25), 89);
+                assert_eq!(*(*last).values.add(26), 7);
+            }
+            0
+        }).unwrap();
+        assert_eq!(fresh.1, 91);
+        assert_eq!(page.1, 90);
+        // 新元素落在同一页内时页地址不变，但描述符的长度与见证必须已重发。
+        assert_ne!(page.2, 0);
+    }
+
+    #[test]
+    fn write_backed_array_becomes_writable_after_backup() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        world.resource(0, &Value::Record([(0, Value::Array((0..70).map(Value::Word).collect()))].into()));
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        let (mut budget, mut fuel, mut fault) = (8, 5, RegionFaultV2::default());
+        world.begin();
+        world.run_region_v2(&mut plan, None, None, &mut budget, &mut fuel, &mut fault, |ctx| {
+            unsafe {
+                // 帧内未备份：共享页只给只读字。
+                let page = (*(*ctx).arrays.add(array.index)).pages;
+                assert!((*page).words.is_null());
+                assert_eq!(*(*page).values, 0);
+                assert_eq!(((*ctx).callbacks.array_backup)(ctx, array.index, 0), 0);
+                // 备份返回后描述符必须已换成可写页。
+                let page = (*(*ctx).arrays.add(array.index)).pages;
+                assert!(!(*page).words.is_null());
+                (*page).words.write(41);
+            }
+            0
+        }).unwrap();
+        let element = world.project(&world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap(), Step::Index(0)).unwrap();
+        assert_eq!(world.read(&element), Ok(Value::Word(41)));
+        world.finish(true);
+        assert_eq!(world.read(&element), Ok(Value::Word(0)));
     }
 }
