@@ -1,0 +1,1518 @@
+//! 构形：把执行形区域翻译成优化形函数。
+//!
+//! 执行形的槽是可以反复赋值的变量。构形把区域的每个槽、连同参数窗口的每一项（进入时的实参，
+//! 之后不变，进入下层和帧状态要用）当作变量，按标准做法建 SSA：
+//!
+//! 1. 在执行形的步上做两遍数据流。前向算每一步之前"所有路径上都在场的槽"，即参考执行器
+//!    `Segment.slots` 在各路径上的交集：写入使槽在场，交出存档票使槽离场。后向算活跃变量；
+//!    挂起点把帧状态里的槽和整个参数窗口算作读，进入下层把没替换的窗口项算作读。
+//! 2. 按控制流切基本块。跳转、分支、返回、调用、进入下层、挂起和带第二个出口的操作在优化形里是
+//!    终结指令，也结束基本块。只有一条入边的块沿用前驱末尾的变量绑定；有多条入边的块为它之前
+//!    活跃的变量开块参数。操作在边上写出的槽（调用结果、原样终结在该出口写的槽）是后继的前几个
+//!    参数；后继是汇合块时另开一个只有跳转的落脚块收下它们。挂起点之后的块只从帧状态取输入：
+//!    落脚处的参数依次是结果、帧状态里的槽、参数窗口，此前的值一个都不沿用。
+//! 3. 按块的逆后序逐块翻译，块号按打印顺序分配。
+//! 4. 去掉汇合块里平凡的参数（各入边给的都是同一个值），再按打印顺序给值编号。
+//!
+//! 建模的只有标量：`Int`、叶全是字的 `Const`、整数与 `fix` 的算术和比较、浮点的算术比较与不会
+//! 失败的转换、整数与浮点的 `Equal`、`Copy`、分支、跳转、返回和计费。可失败的算术拆成报告溢出的
+//! 算术加同位点的检查，除和余先查除零，顺序与 `Number::binary` 一致。调用、进入下层、挂起按
+//! 数据结构保留为终结指令，重叠门禁和计费按微操作拆在前面，位点是原操作的位点加微操作序号。
+//! 其余操作原样包起来：读的槽取当前值作输入，写的槽绑定到原样指令的结果或出口后继的参数，没写的
+//! 槽保持原来的值；原样指令的位点是原操作的位点，微操作序号由求值时按执行形的规则推出。
+//!
+//! 帧状态里的槽取"所有路径上都在场"的槽，不做规范活性分析；它包含规范活槽及其追溯到的局部根。
+
+use crate::ir::*;
+use faux_exec::{
+    abi::{Id, Layout, Names, Ty},
+    ir::{Builtin, IntArithmetic, Op as ExecOp, PlaceProjection, Program, Region, Site},
+    model::Fault,
+    number::{Number, NumericOp, Overflow},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
+
+/// 构形整个会话：先过执行形检查，再逐区域构形。
+pub fn module(program: &Program) -> Result<Module, String> {
+    program.check()?;
+    let suspending = suspending(program);
+    let functions = program
+        .regions
+        .keys()
+        .map(|id| (id.clone(), Shape::new(program, &suspending, id).function()))
+        .collect();
+    Ok(Module {
+        config: program.config.clone(),
+        functions,
+    })
+}
+
+/// 构形一个区域；`program` 须已通过执行形检查。
+pub fn function(program: &Program, id: &str) -> Function {
+    Shape::new(program, &suspending(program), id).function()
+}
+
+/// 可能挂起的区域：含 `Yield`，或调用、进入的下层可能挂起。
+fn suspending(program: &Program) -> BTreeSet<Id> {
+    let mut found = BTreeSet::new();
+    loop {
+        let before = found.len();
+        for (id, region) in &program.regions {
+            let suspends = region.steps.iter().any(|step| match &step.op {
+                ExecOp::Yield => true,
+                ExecOp::Call(_, callee, _) => found.contains(callee),
+                ExecOp::Next(..) => found.contains(region.header.lower.as_ref().unwrap()),
+                _ => false,
+            });
+            if suspends {
+                found.insert(id.clone());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// 构形时的变量：区域的一个槽，或参数窗口的一项。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Var {
+    Slot(Id),
+    Window(Id),
+}
+
+/// 变量当前由哪些值承载（平铺值按叶展开）。
+type Env = BTreeMap<Var, Vec<ValueId>>;
+
+/// 执行形的一条控制流边。
+struct Edge {
+    target: usize,
+    /// 操作在这条边上写出、在后继开头作为块参数到达的槽，按输出顺序。
+    outputs: Vec<Id>,
+    /// 挂起点之后：后继的输入全部取自帧状态。
+    suspend: bool,
+}
+
+/// 原操作读的槽。
+fn reads(op: &ExecOp) -> Vec<&Id> {
+    use ExecOp::*;
+    match op {
+        Int(..) | Const(..) | Mark | Charge(_) | ChargeNext | Snapshot(_) | Events(..)
+        | Spawn(_) | OpenEntities(..) | OpenQuery(..) | OpenInputs(..) | OpenFrozen(..)
+        | Resource(..) | Component(..) | Detach(..) | Open(..) | Yield | Jump(_) | Back(_)
+        | Todo => vec![],
+        Adjust { src, .. }
+        | Convert(_, src)
+        | Emit(_, src)
+        | ProbeComponent(_, src, _)
+        | ProbeComponentPlace(_, src, ..)
+        | Destroy(src)
+        | DetachEntity(src, _)
+        | EntityComponent(_, src, ..)
+        | AdvanceEntity(_, src)
+        | AdvanceQuery(src, ..)
+        | AdvanceInput(src, ..)
+        | AdvanceFrozen(src, ..)
+        | OpenArray(_, src, _)
+        | AdvanceArray(src, ..)
+        | RegistryLookup(_, src, _)
+        | Copy(_, src)
+        | PackSum(_, _, src)
+        | IsCase(_, src, _)
+        | Local(_, src)
+        | ReadOnlyLocal(_, src)
+        | BorrowRead(_, src)
+        | IntegerRepr(_, src)
+        | TakeLocal(_, src)
+        | Field(_, src, _)
+        | Case(_, src, _)
+        | Read(_, src)
+        | TryRead(_, src)
+        | Sort(src)
+        | Clear(src)
+        | Install(_, _, src)
+        | Row(_, src, _)
+        | Return(src)
+        | Branch(src, ..) => vec![src],
+        Add(_, left, right)
+        | Add64(_, left, right)
+        | Arithmetic32(_, _, left, right)
+        | Numeric(_, _, left, right)
+        | Equal(_, left, right, _)
+        | Less(_, left, right)
+        | ProbeIndex(_, left, right)
+        | Attach(left, _, right)
+        | Index(_, left, right)
+        | Key(_, left, right)
+        | Write(left, right)
+        | Remove(left, right)
+        | Erase(left, right) => vec![left, right],
+        Put(dst, key, src) | Insert(dst, key, src) => vec![dst, key, src],
+        Builtin(_, _, args, _) | ExternCall(_, _, args, _) | GuardInout(args, _) => {
+            args.iter().collect()
+        }
+        Start(_, args) | Call(_, _, args) | Next(_, args) => args.values().collect(),
+        Schedule(_, args, delay) => args.values().chain([delay]).collect(),
+        PackRecord(_, fields) => fields.values().collect(),
+        ProbePlace(_, base, projection, _) => match projection {
+            PlaceProjection::Index(index) | PlaceProjection::Key(index) => vec![base, index],
+            _ => vec![base],
+        },
+    }
+}
+
+/// 只有一个出口的操作在块内写的槽，按写入顺序。
+fn writes(op: &ExecOp) -> Vec<&Id> {
+    use ExecOp::*;
+    match op {
+        Int(dst, _)
+        | Const(dst, _)
+        | Adjust { dst, .. }
+        | Add(dst, ..)
+        | Add64(dst, ..)
+        | Arithmetic32(dst, ..)
+        | Numeric(dst, ..)
+        | Convert(dst, _)
+        | Builtin(dst, ..)
+        | ExternCall(dst, ..)
+        | Equal(dst, ..)
+        | Snapshot(dst)
+        | Events(dst, _)
+        | ProbeIndex(dst, ..)
+        | ProbeComponent(dst, ..)
+        | Spawn(dst)
+        | EntityComponent(dst, ..)
+        | OpenEntities(dst, _)
+        | OpenQuery(dst, ..)
+        | OpenInputs(dst, _)
+        | OpenFrozen(dst, ..)
+        | OpenArray(dst, ..)
+        | RegistryLookup(dst, ..)
+        | Less(dst, ..)
+        | Copy(dst, _)
+        | PackRecord(dst, _)
+        | PackSum(dst, ..)
+        | IsCase(dst, ..)
+        | Local(dst, _)
+        | ReadOnlyLocal(dst, _)
+        | BorrowRead(dst, _)
+        | IntegerRepr(dst, _)
+        | TakeLocal(dst, _)
+        | Resource(dst, _)
+        | Component(dst, ..)
+        | Field(dst, ..)
+        | Case(dst, ..)
+        | Index(dst, ..)
+        | Key(dst, ..)
+        | Read(dst, _)
+        | TryRead(dst, _)
+        | Open(dst, _) => vec![dst],
+        AdvanceEntity(dst, cursor) => vec![cursor, dst],
+        _ => vec![],
+    }
+}
+
+/// 在优化形里是终结指令的操作。
+fn terminal(op: &ExecOp) -> bool {
+    use ExecOp::*;
+    matches!(
+        op,
+        Jump(_)
+            | Back(_)
+            | Branch(..)
+            | Return(_)
+            | Todo
+            | Call(..)
+            | Next(..)
+            | Yield
+            | ProbeComponentPlace(..)
+            | ProbePlace(..)
+            | AdvanceArray(..)
+            | AdvanceInput(..)
+            | AdvanceFrozen(..)
+            | AdvanceQuery(..)
+            | Row(..)
+    )
+}
+
+/// 同一节点上第 `ordinal` 个微操作的位点。
+fn micro(site: &Site, ordinal: u32) -> Site {
+    Site {
+        node: site.node.clone(),
+        ordinal: site.ordinal + ordinal,
+    }
+}
+
+fn at(site: Site) -> Option<At> {
+    Some(At {
+        site,
+        frame: FrameId(0),
+    })
+}
+
+fn float(number: Number) -> bool {
+    matches!(number, Number::F32 | Number::F64)
+}
+
+fn word(number: Number) -> Type {
+    Type::Word(Scalar::Number(number))
+}
+
+const BOOL: Type = Type::Word(Scalar::Bool);
+
+fn compare(op: NumericOp) -> Cmp {
+    match op {
+        NumericOp::Eq => Cmp::Eq,
+        NumericOp::Ne => Cmp::Ne,
+        NumericOp::Lt => Cmp::Lt,
+        NumericOp::Le => Cmp::Le,
+        NumericOp::Gt => Cmp::Gt,
+        NumericOp::Ge => Cmp::Ge,
+        _ => unreachable!(),
+    }
+}
+
+fn arithmetic(op: NumericOp) -> ArithOp {
+    match op {
+        NumericOp::Add => ArithOp::Add,
+        NumericOp::Sub => ArithOp::Sub,
+        NumericOp::Mul => ArithOp::Mul,
+        NumericOp::Div => ArithOp::Div,
+        NumericOp::Rem => ArithOp::Rem,
+        NumericOp::Shl => ArithOp::Shl,
+        NumericOp::Shr => ArithOp::Shr,
+        _ => unreachable!(),
+    }
+}
+
+fn float_op(op: NumericOp) -> FloatOp {
+    match op {
+        NumericOp::Add => FloatOp::Add,
+        NumericOp::Sub => FloatOp::Sub,
+        NumericOp::Mul => FloatOp::Mul,
+        NumericOp::Div => FloatOp::Div,
+        NumericOp::Rem => FloatOp::Rem,
+        _ => unreachable!(),
+    }
+}
+
+/// 一个区域的静态形状：控制流、每步的读写、在场的槽、活跃变量、基本块。
+struct Shape<'a> {
+    program: &'a Program,
+    id: &'a str,
+    region: &'a Region,
+    /// 槽和参数的类型。
+    types: Names<Ty>,
+    /// 参数名按名字排序：参数窗口和帧状态都按这个顺序。
+    window: Vec<Id>,
+    /// 位点文本 → 步序，解析跳转目标用。
+    positions: BTreeMap<String, usize>,
+    edges: Vec<Vec<Edge>>,
+    /// 只有一个出口的操作在块内写的槽。
+    writes: Vec<Vec<Id>>,
+    /// 参考执行器从槽表里移走的槽：交出的存档票。
+    removed: Vec<Vec<Id>>,
+    /// 挂起点的帧状态里的槽，按名字排序。
+    saved: Vec<Vec<Id>>,
+    /// 每步之前活跃的变量。
+    live: Vec<BTreeSet<Var>>,
+    /// 各基本块的第一步，按步序。
+    starts: Vec<usize>,
+    /// 每步所在的基本块。
+    block_of: Vec<usize>,
+    /// 各基本块的入边数，不算函数入口。
+    incoming: Vec<usize>,
+    /// 只有一条入边的块：入边来自哪个块的第几个出口。
+    source: BTreeMap<usize, (usize, usize)>,
+}
+
+impl<'a> Shape<'a> {
+    fn new(program: &'a Program, suspending: &BTreeSet<Id>, id: &'a str) -> Self {
+        let region = &program.regions[id];
+        let header = &region.header;
+        let types: Names<Ty> = header
+            .slots
+            .iter()
+            .map(|(slot, ty)| (slot.clone(), ty.clone()))
+            .chain(header.signature.params.iter().cloned())
+            .collect();
+        let window: Vec<Id> = header
+            .signature
+            .params
+            .iter()
+            .map(|(param, _)| param.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut shape = Self {
+            program,
+            id,
+            region,
+            types,
+            window,
+            positions: region
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(pc, step)| (step.site.to_string(), pc))
+                .collect(),
+            edges: vec![],
+            writes: vec![],
+            removed: vec![],
+            saved: vec![],
+            live: vec![],
+            starts: vec![],
+            block_of: vec![],
+            incoming: vec![],
+            source: BTreeMap::new(),
+        };
+        let steps = &region.steps;
+        shape.edges = (0..steps.len())
+            .map(|pc| shape.step_edges(pc, suspending))
+            .collect();
+        shape.writes = steps
+            .iter()
+            .map(|step| writes(&step.op).into_iter().cloned().collect())
+            .collect();
+        shape.removed = steps.iter().map(|step| shape.consumed(&step.op)).collect();
+        shape.analyze();
+        shape.blocks();
+        shape
+    }
+
+    fn layout(&self, slot: &str) -> &str {
+        match &self.types[slot] {
+            Ty::Value(layout) => layout,
+            _ => unreachable!("{slot} 不是值槽"),
+        }
+    }
+
+    fn number(&self, slot: &str) -> Option<Number> {
+        Number::of(&self.program.config.layouts[self.layout(slot)])
+    }
+
+    fn ticket(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Value(layout) if self.program.config.layouts[layout] == Layout::SaveTicket)
+    }
+
+    /// 参考执行器在这一步从槽表里移走的槽。
+    fn consumed(&self, op: &ExecOp) -> Vec<Id> {
+        match op {
+            ExecOp::Builtin(_, Builtin::WriteSave, args, _) => vec![args[0].clone()],
+            ExecOp::Local(_, src) | ExecOp::ReadOnlyLocal(_, src)
+                if self.ticket(&self.types[src]) =>
+            {
+                vec![src.clone()]
+            }
+            ExecOp::Call(_, _, args) | ExecOp::Next(_, args) => {
+                let target = match op {
+                    ExecOp::Call(_, callee, _) => callee,
+                    _ => self.region.header.lower.as_ref().unwrap(),
+                };
+                self.program.regions[target]
+                    .header
+                    .signature
+                    .params
+                    .iter()
+                    .filter(|(_, ty)| self.ticket(ty))
+                    .map(|(param, _)| args[param].clone())
+                    .collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn step_edges(&self, pc: usize, suspending: &BTreeSet<Id>) -> Vec<Edge> {
+        use ExecOp::*;
+        let next = |outputs: Vec<&Id>, suspend| Edge {
+            target: pc + 1,
+            outputs: outputs.into_iter().cloned().collect(),
+            suspend,
+        };
+        let to = |site: &str, outputs: Vec<&Id>| Edge {
+            target: self.positions[site],
+            outputs: outputs.into_iter().cloned().collect(),
+            suspend: false,
+        };
+        match &self.region.steps[pc].op {
+            Jump(site) | Back(site) => vec![to(site, vec![])],
+            Branch(_, yes, no) => vec![to(yes, vec![]), to(no, vec![])],
+            Return(_) | Todo => vec![],
+            Call(dst, callee, _) => vec![next(vec![dst], suspending.contains(callee))],
+            Next(dst, _) => {
+                let lower = self.region.header.lower.as_ref().unwrap();
+                vec![next(vec![dst], suspending.contains(lower))]
+            }
+            Yield => vec![next(vec![], true)],
+            ProbeComponentPlace(dst, .., end) | ProbePlace(dst, _, _, end) => {
+                vec![next(vec![dst], false), to(end, vec![])]
+            }
+            AdvanceArray(cursor, dst, end) => vec![next(vec![cursor, dst], false), to(end, vec![])],
+            AdvanceInput(cursor, dst, end) | AdvanceFrozen(cursor, dst, end) => {
+                vec![
+                    next(iter::once(cursor).chain(dst).collect(), false),
+                    to(end, vec![]),
+                ]
+            }
+            AdvanceQuery(cursor, bindings, end) => {
+                let mut outputs = vec![cursor];
+                for binding in bindings.iter().flatten() {
+                    if !outputs.contains(&binding) {
+                        outputs.push(binding);
+                    }
+                }
+                vec![next(outputs, false), to(end, vec![cursor])]
+            }
+            Row(dst, cursor, end) => vec![next(vec![cursor, dst], false), to(end, vec![cursor])],
+            _ => vec![next(vec![], false)],
+        }
+    }
+
+    /// 在场的槽（前向，取交）、帧状态、活跃变量（后向，取并）。
+    fn analyze(&mut self) {
+        let steps = &self.region.steps;
+        let mut present: Vec<Option<BTreeSet<Id>>> = vec![None; steps.len()];
+        present[0] = Some(self.window.iter().cloned().collect());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for pc in 0..steps.len() {
+                let Some(mut kept) = present[pc].clone() else {
+                    continue;
+                };
+                for slot in &self.removed[pc] {
+                    kept.remove(slot);
+                }
+                kept.extend(self.writes[pc].iter().cloned());
+                for edge in &self.edges[pc] {
+                    let mut out = kept.clone();
+                    out.extend(edge.outputs.iter().cloned());
+                    let merged = match &present[edge.target] {
+                        Some(old) => old.intersection(&out).cloned().collect(),
+                        None => out,
+                    };
+                    if present[edge.target].as_ref() != Some(&merged) {
+                        present[edge.target] = Some(merged);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.saved = (0..steps.len())
+            .map(|pc| {
+                let Some(edge) = self.edges[pc].iter().find(|edge| edge.suspend) else {
+                    return vec![];
+                };
+                let mut saved = present[pc].clone().unwrap();
+                for slot in self.removed[pc].iter().chain(&edge.outputs) {
+                    saved.remove(slot);
+                }
+                saved.into_iter().collect()
+            })
+            .collect();
+        let uses: Vec<BTreeSet<Var>> = (0..steps.len())
+            .map(|pc| {
+                let op = &steps[pc].op;
+                let mut uses: BTreeSet<Var> = reads(op)
+                    .into_iter()
+                    .map(|slot| Var::Slot(slot.clone()))
+                    .collect();
+                if self.edges[pc].iter().any(|edge| edge.suspend) {
+                    uses.extend(self.frame_vars(pc));
+                }
+                if let ExecOp::Next(_, args) = op {
+                    uses.extend(
+                        self.window
+                            .iter()
+                            .filter(|param| !args.contains_key(*param))
+                            .map(|param| Var::Window(param.clone())),
+                    );
+                }
+                uses
+            })
+            .collect();
+        self.live = vec![BTreeSet::new(); steps.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for pc in (0..steps.len()).rev() {
+                let mut live = uses[pc].clone();
+                for edge in &self.edges[pc] {
+                    for var in &self.live[edge.target] {
+                        let written = matches!(var, Var::Slot(slot)
+                            if self.writes[pc].contains(slot) || edge.outputs.contains(slot));
+                        if !written {
+                            live.insert(var.clone());
+                        }
+                    }
+                }
+                if live != self.live[pc] {
+                    self.live[pc] = live;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// 挂起点的帧状态依次承载的变量：帧状态里的槽，然后是整个参数窗口。
+    fn frame_vars(&self, pc: usize) -> impl Iterator<Item = Var> + '_ {
+        self.saved[pc]
+            .iter()
+            .map(|slot| Var::Slot(slot.clone()))
+            .chain(self.window.iter().map(|param| Var::Window(param.clone())))
+    }
+
+    fn blocks(&mut self) {
+        let steps = &self.region.steps;
+        let mut leader = vec![false; steps.len()];
+        leader[0] = true;
+        for pc in 0..steps.len() {
+            if terminal(&steps[pc].op) {
+                if pc + 1 < steps.len() {
+                    leader[pc + 1] = true;
+                }
+                for edge in &self.edges[pc] {
+                    leader[edge.target] = true;
+                }
+            }
+        }
+        self.starts = (0..steps.len()).filter(|&pc| leader[pc]).collect();
+        self.block_of = (0..steps.len())
+            .map(|pc| self.starts.partition_point(|&start| start <= pc) - 1)
+            .collect();
+        self.incoming = vec![0; self.starts.len()];
+        for block in 0..self.starts.len() {
+            for (index, edge) in self.edges[self.last(block)].iter().enumerate() {
+                let target = self.block_of[edge.target];
+                self.incoming[target] += 1;
+                self.source.insert(target, (block, index));
+            }
+        }
+        self.source
+            .retain(|&block, _| block != 0 && self.incoming[block] == 1);
+    }
+
+    fn last(&self, block: usize) -> usize {
+        self.starts
+            .get(block + 1)
+            .map_or(self.region.steps.len(), |&next| next)
+            - 1
+    }
+
+    /// 有多条入边的块；入口块有入边时，函数入口另算一条。
+    fn join(&self, block: usize) -> bool {
+        self.incoming[block] >= 2 || block == 0 && self.incoming[0] >= 1
+    }
+
+    fn ty(&self, var: &Var) -> &Ty {
+        match var {
+            Var::Slot(name) | Var::Window(name) => &self.types[name],
+        }
+    }
+
+    /// 承载一个槽的值的类型：平铺值按叶展开，其余一个。
+    fn leaves(&self, ty: &Ty) -> Vec<Type> {
+        match ty {
+            Ty::Value(layout) => self
+                .words(layout)
+                .unwrap_or_else(|| vec![Type::Opaque(ty.clone())]),
+            Ty::Inout(layout) => vec![Type::Place(Access::Inout, layout.clone())],
+            Ty::ReadOnly(layout) => vec![Type::Place(Access::ReadOnly, layout.clone())],
+            _ => vec![Type::Opaque(ty.clone())],
+        }
+    }
+
+    /// 平铺成字的布局的叶，顺序同原生后端的字平铺：记录按字段名，和型是分支编号加最宽分支那么多
+    /// 个裸字。含数组、表或存档票的布局不平铺。
+    fn words(&self, layout: &str) -> Option<Vec<Type>> {
+        Some(match &self.program.config.layouts[layout] {
+            Layout::Record(fields) => {
+                let mut words = vec![];
+                for ty in fields.values() {
+                    words.extend(self.words(ty)?);
+                }
+                words
+            }
+            Layout::Sum(arms) => {
+                let mut width = 0;
+                for ty in arms.values() {
+                    width = width.max(self.words(ty)?.len());
+                }
+                iter::once(Type::Word(Scalar::Tag(layout.into())))
+                    .chain(iter::repeat_n(Type::Bits, width))
+                    .collect()
+            }
+            Layout::Array(_)
+            | Layout::Map(_)
+            | Layout::FixedArray(..)
+            | Layout::RegistryMap(..)
+            | Layout::SaveTicket => return None,
+            _ => vec![Type::Word(self.scalar(layout))],
+        })
+    }
+
+    fn scalar(&self, layout: &str) -> Scalar {
+        match &self.program.config.layouts[layout] {
+            Layout::Bool => Scalar::Bool,
+            Layout::Entity => Scalar::Entity,
+            Layout::Text => Scalar::Text,
+            Layout::Snapshot => Scalar::Snapshot,
+            Layout::RegistryId(_) => Scalar::Registry(layout.into()),
+            other => Scalar::Number(Number::of(other).unwrap()),
+        }
+    }
+
+    /// 常量拆成各叶的字常量；叶不全是字（含和型或不能平铺）时不拆。
+    fn constant(&self, layout: &str, value: &Value, out: &mut Vec<(Type, Value)>) -> bool {
+        match &self.program.config.layouts[layout] {
+            Layout::Record(fields) => fields
+                .iter()
+                .all(|(field, ty)| self.constant(ty, &value[field], out)),
+            Layout::Sum(_)
+            | Layout::Array(_)
+            | Layout::Map(_)
+            | Layout::FixedArray(..)
+            | Layout::RegistryMap(..)
+            | Layout::SaveTicket => false,
+            _ => {
+                out.push((Type::Word(self.scalar(layout)), value.clone()));
+                true
+            }
+        }
+    }
+
+    /// 本区域的计费类别：区域头有归属时计燃料，否则沿袭入口。
+    fn class(&self) -> ChargeClass {
+        if self.region.header.owner.is_some() {
+            ChargeClass::Owned
+        } else {
+            ChargeClass::Inherited
+        }
+    }
+
+    /// 这条边需要后继另开参数：边上写出的值有叶，或者是挂起点之后。
+    fn special(&self, edge: &Edge) -> bool {
+        edge.suspend
+            || edge
+                .outputs
+                .iter()
+                .any(|slot| !self.leaves(&self.types[slot]).is_empty())
+    }
+
+    /// 第 `block` 块第 `index` 个出口需要落脚块：边上有值到达，而后继是汇合块。
+    fn lands(&self, block: usize, index: usize) -> bool {
+        let edge = &self.edges[self.last(block)][index];
+        self.special(edge) && self.join(self.block_of[edge.target])
+    }
+
+    /// 基本块的逆后序；先走后面的后继，使顺序接近步序。
+    fn order(&self) -> Vec<usize> {
+        let successors = |block: usize| -> Vec<usize> {
+            self.edges[self.last(block)]
+                .iter()
+                .map(|edge| self.block_of[edge.target])
+                .collect()
+        };
+        let mut seen = vec![false; self.starts.len()];
+        let mut post = vec![];
+        let mut stack = vec![(0, successors(0))];
+        seen[0] = true;
+        while let Some((block, rest)) = stack.last_mut() {
+            match rest.pop() {
+                Some(next) if !seen[next] => {
+                    seen[next] = true;
+                    stack.push((next, successors(next)));
+                }
+                Some(_) => {}
+                None => {
+                    post.push(*block);
+                    stack.pop();
+                }
+            }
+        }
+        post.reverse();
+        post
+    }
+
+    fn function(&self) -> Function {
+        let mut pieces = vec![];
+        if self.incoming[0] > 0 {
+            pieces.push(Piece::Entry);
+        }
+        for block in self.order() {
+            pieces.push(Piece::Body(block));
+            for index in 0..self.edges[self.last(block)].len() {
+                if self.lands(block, index) {
+                    pieces.push(Piece::Landing(block, index));
+                }
+            }
+        }
+        if self.region.steps.iter().any(|step| step.op == ExecOp::Todo) {
+            pieces.push(Piece::Stuck);
+        }
+        let ids: BTreeMap<Piece, BlockId> = pieces
+            .iter()
+            .enumerate()
+            .map(|(index, piece)| (*piece, BlockId(index as u32)))
+            .collect();
+        let mut writer = Writer {
+            shape: self,
+            ids,
+            values: 0,
+            ends: vec![None; self.starts.len()],
+        };
+        let mut blocks: Vec<Block> = pieces.iter().map(|piece| writer.piece(*piece)).collect();
+        let joins = pieces
+            .iter()
+            .filter(|piece| matches!(piece, Piece::Body(block) if self.join(*block)))
+            .map(|piece| writer.ids[piece])
+            .collect();
+        prune(&mut blocks, &joins);
+        renumber(&mut blocks);
+        Function {
+            header: self.region.header.clone(),
+            frames: vec![InlineFrame {
+                region: self.id.into(),
+                caller: None,
+                layer: false,
+                owner: self.region.header.owner.clone(),
+            }],
+            blocks,
+        }
+    }
+}
+
+/// 终结指令的各跳转目标。
+fn targets(term: &mut Term) -> Vec<&mut Target> {
+    match term {
+        Term::Br(_, yes, no) => vec![yes, no],
+        Term::Jump(next)
+        | Term::Yield { next, .. }
+        | Term::Call { next, .. }
+        | Term::Next { next, .. } => vec![next],
+        Term::Ret(_) => vec![],
+        Term::RawTerm {
+            normal, exhausted, ..
+        } => vec![&mut normal.target, &mut exhausted.target],
+    }
+}
+
+/// 构形产生的指令里每一处值的使用。
+fn uses(block: &mut Block) -> Vec<&mut ValueId> {
+    let mut found: Vec<&mut ValueId> = vec![];
+    for inst in &mut block.body {
+        match &mut inst.op {
+            Op::Const(_) | Op::Charge(_) => {}
+            Op::Icmp(_, left, right)
+            | Op::OvArith(_, left, right)
+            | Op::Arith(_, _, left, right)
+            | Op::EqBits(left, right)
+            | Op::Fcmp(_, left, right)
+            | Op::Farith(_, left, right) => found.extend([left, right]),
+            Op::Fconvert(value) | Op::Check(_, value) => found.push(value),
+            Op::Disjoint(values) => found.extend(values),
+            Op::RawOp { raw, .. } => found.extend(raw.inputs.values_mut().flatten()),
+            other => unreachable!("构形不产生 {other:?}"),
+        }
+    }
+    fn state(state: &mut FrameState) -> impl Iterator<Item = &mut ValueId> {
+        state
+            .slots
+            .values_mut()
+            .chain(state.window.values_mut())
+            .flatten()
+    }
+    match &mut block.end.term {
+        Term::Br(test, yes, no) => {
+            found.push(test);
+            found.extend(yes.args.iter_mut().chain(&mut no.args));
+        }
+        Term::Jump(next) => found.extend(&mut next.args),
+        Term::Ret(values) => found.extend(values),
+        Term::Yield { state: frame, next } => {
+            found.extend(state(frame));
+            found.extend(&mut next.args);
+        }
+        Term::Call {
+            args: values,
+            state: frame,
+            next,
+            ..
+        }
+        | Term::Next {
+            window: values,
+            state: frame,
+            next,
+            ..
+        } => {
+            found.extend(values.values_mut().flatten());
+            if let Some(frame) = frame {
+                found.extend(state(frame));
+            }
+            found.extend(&mut next.args);
+        }
+        Term::RawTerm {
+            raw,
+            normal,
+            exhausted,
+        } => {
+            found.extend(raw.inputs.values_mut().flatten());
+            found.extend(
+                normal
+                    .target
+                    .args
+                    .iter_mut()
+                    .chain(&mut exhausted.target.args),
+            );
+        }
+    }
+    found
+}
+
+/// 去掉汇合块里平凡的参数：除它自己以外，所有入边给的都是同一个值。逐轮去掉，直到没有。
+/// 汇合块的参数都承载活跃变量，不含边上写出的值，所以入边实参与参数一一对应。
+fn prune(blocks: &mut [Block], joins: &BTreeSet<BlockId>) {
+    loop {
+        let mut incoming: BTreeMap<BlockId, Vec<Vec<ValueId>>> = BTreeMap::new();
+        for block in blocks.iter_mut() {
+            for target in targets(&mut block.end.term) {
+                if joins.contains(&target.block) {
+                    incoming
+                        .entry(target.block)
+                        .or_default()
+                        .push(target.args.clone());
+                }
+            }
+        }
+        let mut removed: BTreeMap<BlockId, BTreeSet<usize>> = BTreeMap::new();
+        let mut replaced: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        for block in blocks.iter() {
+            let Some(edges) = incoming.get(&block.id) else {
+                continue;
+            };
+            for (index, (param, _)) in block.params.iter().enumerate() {
+                let mut others = edges
+                    .iter()
+                    .map(|args| args[index])
+                    .filter(|arg| arg != param);
+                let first = others.next().unwrap();
+                if others.all(|arg| arg == first) {
+                    removed.entry(block.id).or_default().insert(index);
+                    replaced.insert(*param, first);
+                }
+            }
+        }
+        if replaced.is_empty() {
+            return;
+        }
+        let resolve = |mut value: ValueId| {
+            while let Some(&next) = replaced.get(&value) {
+                value = next;
+            }
+            value
+        };
+        for block in blocks.iter_mut() {
+            if let Some(indices) = removed.get(&block.id) {
+                let mut index = 0;
+                block.params.retain(|_| {
+                    index += 1;
+                    !indices.contains(&(index - 1))
+                });
+            }
+            for target in targets(&mut block.end.term) {
+                if let Some(indices) = removed.get(&target.block) {
+                    let mut index = 0;
+                    target.args.retain(|_| {
+                        index += 1;
+                        !indices.contains(&(index - 1))
+                    });
+                }
+            }
+            for value in uses(block) {
+                *value = resolve(*value);
+            }
+        }
+    }
+}
+
+/// 按打印顺序重新给值编号。
+fn renumber(blocks: &mut [Block]) {
+    let mut numbers = BTreeMap::new();
+    for block in blocks.iter_mut() {
+        let defined = block
+            .params
+            .iter_mut()
+            .chain(block.body.iter_mut().flat_map(|inst| &mut inst.results));
+        for (value, _) in defined {
+            let number = ValueId(numbers.len() as u32);
+            numbers.insert(*value, number);
+            *value = number;
+        }
+    }
+    for block in blocks.iter_mut() {
+        for value in uses(block) {
+            *value = numbers[value];
+        }
+    }
+}
+
+/// 优化形里的一个块：单独的函数入口、一个执行形基本块、某条边的落脚块，或 `Todo` 之后的死块。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Piece {
+    Entry,
+    Body(usize),
+    Landing(usize, usize),
+    /// 执行形的 `Todo` 总是失败、没有后继；块必须以终结指令结束，就跳进这个只跳回自己的块。
+    Stuck,
+}
+
+/// 正在翻译的块。
+struct Open {
+    params: Vec<(ValueId, Type)>,
+    env: Env,
+    body: Vec<Inst>,
+}
+
+struct Writer<'s, 'a> {
+    shape: &'s Shape<'a>,
+    ids: BTreeMap<Piece, BlockId>,
+    /// 已分配的值的个数。
+    values: u32,
+    /// 各执行形基本块末尾（终结指令写出之前）的变量绑定。
+    ends: Vec<Option<Env>>,
+}
+
+impl Writer<'_, '_> {
+    fn fresh(&mut self) -> ValueId {
+        self.values += 1;
+        ValueId(self.values - 1)
+    }
+
+    /// 为变量开块参数。
+    fn param(&mut self, open: &mut Open, var: Var) {
+        let shape = self.shape;
+        let values = shape
+            .leaves(shape.ty(&var))
+            .into_iter()
+            .map(|ty| {
+                let value = self.fresh();
+                open.params.push((value, ty));
+                value
+            })
+            .collect();
+        open.env.insert(var, values);
+    }
+
+    fn emit(&mut self, open: &mut Open, types: Vec<Type>, op: Op, at: Option<At>) -> Vec<ValueId> {
+        let results: Vec<(ValueId, Type)> =
+            types.into_iter().map(|ty| (self.fresh(), ty)).collect();
+        let values = results.iter().map(|(value, _)| *value).collect();
+        open.body.push(Inst { results, op, at });
+        values
+    }
+
+    fn pure(&mut self, open: &mut Open, ty: Type, op: Op) -> ValueId {
+        self.emit(open, vec![ty], op, None)[0]
+    }
+
+    fn check(&mut self, open: &mut Open, fault: Fault, test: ValueId, site: Site) {
+        self.emit(open, vec![], Op::Check(fault, test), at(site));
+    }
+
+    fn charge(&mut self, open: &mut Open, class: ChargeClass, site: Site) {
+        self.emit(open, vec![], Op::Charge(class), at(site));
+    }
+
+    fn get(open: &Open, slot: &Id) -> Vec<ValueId> {
+        open.env[&Var::Slot(slot.clone())].clone()
+    }
+
+    /// 单个字的槽。
+    fn scalar(open: &Open, slot: &Id) -> ValueId {
+        let values = &open.env[&Var::Slot(slot.clone())];
+        assert_eq!(values.len(), 1, "{slot} 不是单个字");
+        values[0]
+    }
+
+    fn set(open: &mut Open, slot: &Id, values: Vec<ValueId>) {
+        open.env.insert(Var::Slot(slot.clone()), values);
+    }
+
+    /// 把一列值依次绑定到各槽（平铺值按叶展开）。
+    fn bind(&self, open: &mut Open, slots: &[Id], values: &[ValueId]) {
+        let mut rest = values;
+        for slot in slots {
+            let width = self.shape.leaves(&self.shape.types[slot]).len();
+            let (head, tail) = rest.split_at(width);
+            Self::set(open, slot, head.to_vec());
+            rest = tail;
+        }
+        assert!(rest.is_empty());
+    }
+
+    fn piece(&mut self, piece: Piece) -> Block {
+        let shape = self.shape;
+        let mut open = Open {
+            params: vec![],
+            env: Env::new(),
+            body: vec![],
+        };
+        let end = match piece {
+            Piece::Stuck => Term::Jump(Target {
+                block: self.ids[&piece],
+                args: vec![],
+            }),
+            Piece::Entry => {
+                self.entry(&mut open);
+                Term::Jump(self.join_target(&open.env, 0))
+            }
+            Piece::Landing(block, index) => {
+                self.receive(&mut open, block, index);
+                let edge = &shape.edges[shape.last(block)][index];
+                Term::Jump(self.join_target(&open.env, shape.block_of[edge.target]))
+            }
+            Piece::Body(block) => {
+                if block == 0 && shape.incoming[0] == 0 {
+                    self.entry(&mut open);
+                } else if shape.join(block) {
+                    for var in &shape.live[shape.starts[block]] {
+                        self.param(&mut open, var.clone());
+                    }
+                } else {
+                    let (from, index) = shape.source[&block];
+                    self.receive(&mut open, from, index);
+                }
+                let last = shape.last(block);
+                for pc in shape.starts[block]..last {
+                    self.step(&mut open, pc);
+                }
+                return self.finish(open, piece, block);
+            }
+        };
+        Block {
+            id: self.ids[&piece],
+            params: open.params,
+            body: open.body,
+            end: Terminator {
+                term: end,
+                at: None,
+            },
+        }
+    }
+
+    /// 函数入口：参数按签名顺序，同时是参数槽和参数窗口的值。
+    fn entry(&mut self, open: &mut Open) {
+        for (param, _) in &self.shape.region.header.signature.params {
+            self.param(open, Var::Slot(param.clone()));
+            let values = Self::get(open, param);
+            open.env.insert(Var::Window(param.clone()), values);
+        }
+    }
+
+    /// 收下第 `block` 块第 `index` 个出口带来的值：边上写出的槽，挂起点之后另加帧状态。
+    fn receive(&mut self, open: &mut Open, block: usize, index: usize) {
+        let shape = self.shape;
+        let pc = shape.last(block);
+        let edge = &shape.edges[pc][index];
+        if !edge.suspend {
+            open.env = self.ends[block].clone().unwrap();
+        }
+        for slot in &edge.outputs {
+            self.param(open, Var::Slot(slot.clone()));
+        }
+        if edge.suspend {
+            for var in shape.frame_vars(pc) {
+                self.param(open, var);
+            }
+        }
+    }
+
+    /// 跳进汇合块：依次给它之前活跃的变量。
+    fn join_target(&self, env: &Env, block: usize) -> Target {
+        let shape = self.shape;
+        Target {
+            block: self.ids[&Piece::Body(block)],
+            args: shape.live[shape.starts[block]]
+                .iter()
+                .flat_map(|var| env[var].clone())
+                .collect(),
+        }
+    }
+
+    /// 第 `block` 块第 `index` 个出口的跳转目标。
+    fn target(&self, env: &Env, block: usize, index: usize) -> Target {
+        let shape = self.shape;
+        let pc = shape.last(block);
+        let edge = &shape.edges[pc][index];
+        let to = shape.block_of[edge.target];
+        if !self.ids.contains_key(&Piece::Landing(block, index)) && shape.join(to) {
+            // 没有值到达的边直接进汇合块；边上写出的槽都没有叶。
+            let mut env = env.clone();
+            for slot in &edge.outputs {
+                env.insert(Var::Slot(slot.clone()), vec![]);
+            }
+            return self.join_target(&env, to);
+        }
+        let block_id = self
+            .ids
+            .get(&Piece::Landing(block, index))
+            .copied()
+            .unwrap_or(self.ids[&Piece::Body(to)]);
+        let args = if edge.suspend {
+            shape
+                .frame_vars(pc)
+                .flat_map(|var| env[&var].clone())
+                .collect()
+        } else {
+            vec![]
+        };
+        Target {
+            block: block_id,
+            args,
+        }
+    }
+
+    fn frame_state(&self, env: &Env, pc: usize, result: Option<&Id>) -> FrameState {
+        let shape = self.shape;
+        let steps = &shape.region.steps;
+        FrameState {
+            resume: steps[pc + 1].site.clone(),
+            slots: shape.saved[pc]
+                .iter()
+                .map(|slot| (slot.clone(), env[&Var::Slot(slot.clone())].clone()))
+                .collect(),
+            window: shape
+                .window
+                .iter()
+                .map(|param| (param.clone(), env[&Var::Window(param.clone())].clone()))
+                .collect(),
+            result: result.cloned(),
+            owner: shape.region.header.owner.clone(),
+        }
+    }
+
+    fn inputs(open: &Open, op: &ExecOp) -> Names<Vec<ValueId>> {
+        reads(op)
+            .into_iter()
+            .map(|slot| (slot.clone(), Self::get(open, slot)))
+            .collect()
+    }
+
+    /// 原样包一个只有一个出口的操作。
+    fn raw(&mut self, open: &mut Open, pc: usize) {
+        let shape = self.shape;
+        let step = &shape.region.steps[pc];
+        let raw = Raw {
+            op: step.op.clone(),
+            inputs: Self::inputs(open, &step.op),
+        };
+        for slot in &shape.removed[pc] {
+            open.env.remove(&Var::Slot(slot.clone()));
+        }
+        let outputs = shape.writes[pc].clone();
+        let types = outputs
+            .iter()
+            .flat_map(|slot| shape.leaves(&shape.types[slot]))
+            .collect();
+        let values = self.emit(
+            open,
+            types,
+            Op::RawOp {
+                raw,
+                outputs: outputs.clone(),
+            },
+            at(step.site.clone()),
+        );
+        self.bind(open, &outputs, &values);
+    }
+
+    /// 整数与 `fix` 的算术：除和余先查除零；溢出报错的类型拆成报告溢出的算术加同位点的检查，
+    /// 回绕与饱和的直接算。
+    fn arith(
+        &mut self,
+        open: &mut Open,
+        site: &Site,
+        number: Number,
+        op: ArithOp,
+        left: ValueId,
+        right: ValueId,
+    ) -> ValueId {
+        let ty = word(number);
+        if matches!(op, ArithOp::Div | ArithOp::Rem) {
+            let zero = self.pure(open, ty.clone(), Op::Const(json!(0)));
+            let nonzero = self.pure(open, BOOL, Op::Icmp(Cmp::Ne, right, zero));
+            self.check(open, Fault::DivideZero, nonzero, site.clone());
+        }
+        let policy = match number {
+            Number::Integer {
+                overflow: Overflow::Wrap,
+                ..
+            } => OnOverflow::Wrap,
+            Number::Integer {
+                overflow: Overflow::Saturate,
+                ..
+            } => OnOverflow::Saturate,
+            _ => {
+                let results = self.emit(open, vec![ty, BOOL], Op::OvArith(op, left, right), None);
+                self.check(open, Fault::Overflow, results[1], site.clone());
+                return results[0];
+            }
+        };
+        self.pure(open, ty, Op::Arith(op, policy, left, right))
+    }
+
+    /// 只有一个出口的操作。
+    fn step(&mut self, open: &mut Open, pc: usize) {
+        use ExecOp::*;
+        let shape = self.shape;
+        let step = &shape.region.steps[pc];
+        let site = &step.site;
+        let i32 = Number::integer(32, true, Overflow::Check);
+        let i64 = Number::integer(64, true, Overflow::Check);
+        let value = match &step.op {
+            Mark => return,
+            Copy(dst, src) => {
+                let values = Self::get(open, src);
+                Self::set(open, dst, values);
+                return;
+            }
+            Charge(_) => return self.charge(open, ChargeClass::Forced, site.clone()),
+            ChargeNext => return self.charge(open, ChargeClass::Forced, micro(site, 1)),
+            GuardInout(slots, charge) => {
+                if slots.len() >= 2 {
+                    let places = slots.iter().map(|slot| Self::scalar(open, slot)).collect();
+                    let disjoint = self.pure(open, BOOL, Op::Disjoint(places));
+                    self.check(open, Fault::OverlappingInout, disjoint, site.clone());
+                }
+                if *charge {
+                    self.charge(open, ChargeClass::Forced, micro(site, 1));
+                }
+                return;
+            }
+            Int(dst, number) => (dst, self.pure(open, word(i32), Op::Const(json!(number)))),
+            Const(dst, constant) => {
+                let mut leaves = vec![];
+                if !shape.constant(shape.layout(dst), constant, &mut leaves) {
+                    return self.raw(open, pc);
+                }
+                let values = leaves
+                    .into_iter()
+                    .map(|(ty, leaf)| self.pure(open, ty, Op::Const(leaf)))
+                    .collect();
+                Self::set(open, dst, values);
+                return;
+            }
+            Less(dst, left, right) => {
+                let test = Op::Icmp(Cmp::Lt, Self::scalar(open, left), Self::scalar(open, right));
+                (dst, self.pure(open, BOOL, test))
+            }
+            Add(dst, left, right) | Add64(dst, left, right) => {
+                let number = if matches!(step.op, Add(..)) { i32 } else { i64 };
+                let (left, right) = (Self::scalar(open, left), Self::scalar(open, right));
+                (
+                    dst,
+                    self.arith(open, site, number, ArithOp::Add, left, right),
+                )
+            }
+            Arithmetic32(dst, op, left, right) => {
+                let op = match op {
+                    IntArithmetic::Sub => ArithOp::Sub,
+                    IntArithmetic::Mul => ArithOp::Mul,
+                    IntArithmetic::Div => ArithOp::Div,
+                    IntArithmetic::Rem => ArithOp::Rem,
+                };
+                let (left, right) = (Self::scalar(open, left), Self::scalar(open, right));
+                (dst, self.arith(open, site, i32, op, left, right))
+            }
+            Numeric(dst, op, left_slot, right_slot) => {
+                let number = shape.number(left_slot).unwrap();
+                let (left, right) = (
+                    Self::scalar(open, left_slot),
+                    Self::scalar(open, right_slot),
+                );
+                let value = if op.comparison() {
+                    let test = if float(number) {
+                        Op::Fcmp(compare(*op), left, right)
+                    } else {
+                        Op::Icmp(compare(*op), left, right)
+                    };
+                    self.pure(open, BOOL, test)
+                } else if float(number) {
+                    self.pure(open, word(number), Op::Farith(float_op(*op), left, right))
+                } else {
+                    self.arith(open, site, number, arithmetic(*op), left, right)
+                };
+                (dst, value)
+            }
+            Equal(dst, left_slot, right_slot, negate) => {
+                // 执行形按值相等：整数与 `fix` 即数值相等，浮点即位模式相等。
+                let Some(number) = shape.number(left_slot) else {
+                    return self.raw(open, pc);
+                };
+                if float(number) && *negate {
+                    return self.raw(open, pc);
+                }
+                let (left, right) = (
+                    Self::scalar(open, left_slot),
+                    Self::scalar(open, right_slot),
+                );
+                let test = if float(number) {
+                    Op::EqBits(left, right)
+                } else {
+                    Op::Icmp(if *negate { Cmp::Ne } else { Cmp::Eq }, left, right)
+                };
+                (dst, self.pure(open, BOOL, test))
+            }
+            Convert(dst, src) => {
+                let (from, to) = (shape.number(src).unwrap(), shape.number(dst).unwrap());
+                let checked = matches!(
+                    to,
+                    Number::Integer {
+                        overflow: Overflow::Check,
+                        ..
+                    }
+                );
+                if !(float(to) || float(from) && !checked) {
+                    return self.raw(open, pc);
+                }
+                let value = Self::scalar(open, src);
+                (dst, self.pure(open, word(to), Op::Fconvert(value)))
+            }
+            _ => return self.raw(open, pc),
+        };
+        let (dst, value) = value;
+        Self::set(open, dst, vec![value]);
+    }
+
+    /// 块的最后一步：终结指令，或落到下一块的跳转。
+    fn finish(&mut self, mut open: Open, piece: Piece, block: usize) -> Block {
+        use ExecOp::*;
+        let shape = self.shape;
+        let pc = shape.last(block);
+        let step = &shape.region.steps[pc];
+        let site = &step.site;
+        let mut term_at = None;
+        let term = match &step.op {
+            op if !terminal(op) => {
+                self.step(&mut open, pc);
+                self.ends[block] = Some(open.env.clone());
+                Term::Jump(self.target(&open.env, block, 0))
+            }
+            Jump(_) | Back(_) => {
+                if matches!(step.op, Back(_)) {
+                    self.charge(&mut open, shape.class(), site.clone());
+                }
+                self.ends[block] = Some(open.env.clone());
+                Term::Jump(self.target(&open.env, block, 0))
+            }
+            Branch(test, ..) => {
+                self.ends[block] = Some(open.env.clone());
+                Term::Br(
+                    Self::scalar(&open, test),
+                    self.target(&open.env, block, 0),
+                    self.target(&open.env, block, 1),
+                )
+            }
+            Return(src) => Term::Ret(Self::get(&open, src)),
+            Todo => {
+                self.raw(&mut open, pc);
+                Term::Jump(Target {
+                    block: self.ids[&Piece::Stuck],
+                    args: vec![],
+                })
+            }
+            Yield => {
+                self.ends[block] = Some(open.env.clone());
+                term_at = at(site.clone());
+                Term::Yield {
+                    state: self.frame_state(&open.env, pc, None),
+                    next: self.target(&open.env, block, 0),
+                }
+            }
+            Call(dst, _, args) | Next(dst, args) => {
+                let target = match &step.op {
+                    Call(_, callee, _) => callee,
+                    _ => shape.region.header.lower.as_ref().unwrap(),
+                };
+                let params = &shape.program.regions[target].header.signature.params;
+                // 调用的实参；进入下层时是替换后的完整窗口，没替换的参数取自参数窗口。
+                let mut passed: Names<Vec<ValueId>> = args
+                    .iter()
+                    .map(|(param, slot)| (param.clone(), Self::get(&open, slot)))
+                    .collect();
+                if matches!(step.op, Next(..)) {
+                    for param in &shape.window {
+                        if !args.contains_key(param) {
+                            let values = open.env[&Var::Window(param.clone())].clone();
+                            passed.insert(param.clone(), values);
+                        }
+                    }
+                }
+                let places: Vec<ValueId> = params
+                    .iter()
+                    .filter(|(_, ty)| matches!(ty, Ty::Inout(_)))
+                    .map(|(param, _)| passed[param][0])
+                    .collect();
+                if places.len() >= 2 {
+                    let disjoint = self.pure(&mut open, BOOL, Op::Disjoint(places));
+                    self.check(&mut open, Fault::OverlappingInout, disjoint, site.clone());
+                }
+                self.charge(&mut open, shape.class(), micro(site, 1));
+                for slot in &shape.removed[pc] {
+                    open.env.remove(&Var::Slot(slot.clone()));
+                }
+                self.ends[block] = Some(open.env.clone());
+                let state = shape.edges[pc][0]
+                    .suspend
+                    .then(|| self.frame_state(&open.env, pc, Some(dst)));
+                let next = self.target(&open.env, block, 0);
+                term_at = at(micro(site, 2));
+                match &step.op {
+                    Call(..) => Term::Call {
+                        callee: target.clone(),
+                        args: passed,
+                        state,
+                        next,
+                    },
+                    _ => Term::Next {
+                        lower: target.clone(),
+                        window: passed,
+                        state,
+                        next,
+                    },
+                }
+            }
+            op => {
+                // 带第二个出口的操作：两个出口各带这条边上写的槽。
+                let raw = Raw {
+                    op: op.clone(),
+                    inputs: Self::inputs(&open, op),
+                };
+                self.ends[block] = Some(open.env.clone());
+                let edges = &shape.edges[pc];
+                term_at = at(site.clone());
+                Term::RawTerm {
+                    raw,
+                    normal: Exit {
+                        outputs: edges[0].outputs.clone(),
+                        target: self.target(&open.env, block, 0),
+                    },
+                    exhausted: Exit {
+                        outputs: edges[1].outputs.clone(),
+                        target: self.target(&open.env, block, 1),
+                    },
+                }
+            }
+        };
+        Block {
+            id: self.ids[&piece],
+            params: open.params,
+            body: open.body,
+            end: Terminator { term, at: term_at },
+        }
+    }
+}

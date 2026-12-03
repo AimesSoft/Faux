@@ -5,6 +5,7 @@
 //! 本 crate 只依赖 `faux_exec`，并尽量沿用它的类型：位点是 `faux_exec::ir::Site`，
 //! 常量是 `serde_json::Value`，布局、槽类型、会话头都按名字指向执行形的定义。
 
+pub mod build;
 pub mod effects;
 pub mod ir;
 pub mod kill;

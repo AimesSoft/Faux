@@ -1,0 +1,91 @@
+# vm/loads/math.exec 按测试里的展开规则变成执行形后构形的结果（不含会话头）。
+#
+# 带立即数的乘、余展开成整数常量加 `Arithmetic32`：余数先查除零，再是报告溢出的算术加检查
+# （余数不会溢出，检查留给值域遍去删）。世界访问原样包。
+func finish {"header":{"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{"$imm":{"Value":"i32"},"one":{"Value":"i32"},"ptr":{"Inout":"i32"},"total":{"Value":"i32"},"turn":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"finish","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: inout "i32" = RawOp {"raw":{"op":{"Resource":["ptr","total"]},"inputs":{}},"outputs":["ptr"]} @"finish.0:0" f0
+  v2: i32 = RawOp {"raw":{"op":{"Read":["total","ptr"]},"inputs":{"ptr":["v1"]}},"outputs":["total"]} @"finish.1:0" f0
+  v3: i32, v4: bool = OvArith ["Add","v2","v0"]
+  Check ["Overflow","v4"] @"finish.2:0" f0
+  v5: i32 = Const 1000003
+  v6: i32 = Const 0
+  v7: bool = Icmp ["Ne","v5","v6"]
+  Check ["DivideZero","v7"] @"finish.3:0" f0
+  v8: i32, v9: bool = OvArith ["Rem","v3","v5"]
+  Check ["Overflow","v9"] @"finish.3:0" f0
+  RawOp {"raw":{"op":{"Write":["ptr","total"]},"inputs":{"ptr":["v1"],"total":["v8"]}},"outputs":[]} @"finish.4:0" f0
+  v10: inout "i32" = RawOp {"raw":{"op":{"Resource":["ptr","turn"]},"inputs":{}},"outputs":["ptr"]} @"finish.5:0" f0
+  v11: i32 = RawOp {"raw":{"op":{"Read":["turn","ptr"]},"inputs":{"ptr":["v10"]}},"outputs":["turn"]} @"finish.6:0" f0
+  v12: i32 = Const 1
+  v13: i32, v14: bool = OvArith ["Add","v11","v12"]
+  Check ["Overflow","v14"] @"finish.8:0" f0
+  RawOp {"raw":{"op":{"Write":["ptr","turn"]},"inputs":{"ptr":["v10"],"turn":["v13"]}},"outputs":[]} @"finish.9:0" f0
+  Ret ["v8"]
+func seed {"header":{"signature":{"params":[],"result":"i32"},"slots":{"$imm":{"Value":"i32"},"one":{"Value":"i32"},"ptr":{"Inout":"i32"},"value":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"seed","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: inout "i32" = RawOp {"raw":{"op":{"Resource":["ptr","turn"]},"inputs":{}},"outputs":["ptr"]} @"seed.0:0" f0
+  v1: i32 = RawOp {"raw":{"op":{"Read":["value","ptr"]},"inputs":{"ptr":["v0"]}},"outputs":["value"]} @"seed.1:0" f0
+  v2: i32 = Const 17
+  v3: i32 = Const 0
+  v4: bool = Icmp ["Ne","v2","v3"]
+  Check ["DivideZero","v4"] @"seed.2:0" f0
+  v5: i32, v6: bool = OvArith ["Rem","v1","v2"]
+  Check ["Overflow","v6"] @"seed.2:0" f0
+  v7: i32 = Const 1
+  v8: i32, v9: bool = OvArith ["Add","v5","v7"]
+  Check ["Overflow","v9"] @"seed.4:0" f0
+  Ret ["v8"]
+# 定点进出是整数与 fix 之间的 `Convert`，没有对应指令，原样包；除以四是 fix 的除法，
+# 先查除零再查溢出。两次调用都不会挂起，不带帧状态。
+func tick {"header":{"signature":{"params":[],"result":"i32"},"slots":{"$four":{"Value":"fix"},"$imm":{"Value":"i32"},"a":{"Value":"fix"},"b":{"Value":"fix"},"cells":{"Value":"Ints"},"cursor":{"Cursor":"Motion"},"dead":{"Inout":"Motion"},"discarded":{"Value":"Motion"},"i":{"Value":"i32"},"initialra":{"Inout":"Ints"},"initialrm":{"Inout":"Table"},"initialrow":{"Inout":"Motion"},"initialrr":{"Inout":"Point"},"last":{"Value":"bool"},"limiti":{"Value":"i32"},"limitpass":{"Value":"i32"},"more":{"Value":"bool"},"motion":{"Value":"Motion"},"one":{"Value":"i32"},"pass":{"Value":"i32"},"pending":{"Inout":"bool"},"point":{"Value":"Point"},"ra":{"Inout":"Ints"},"rm":{"Inout":"Table"},"row":{"Inout":"Motion"},"rr":{"Inout":"Point"},"start":{"Value":"i32"},"sum":{"Value":"i32"},"table":{"Value":"Table"},"temp":{"Value":"i32"},"trig":{"Value":"bool"},"x":{"Inout":"i32"},"y":{"Inout":"i32"}},"owner":null,"lower":null},"frames":[{"region":"tick","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: i32 = Const 1
+  Charge "Inherited" @"tick.1:1" f0
+  Call {"callee":"seed","args":{},"state":null,"next":["b1",[]]} @"tick.1:2" f0
+b1(v1: i32):
+  v2: i32 = Const 0
+  v3: fix = RawOp {"raw":{"op":{"Convert":["a","sum"]},"inputs":{"sum":["v2"]}},"outputs":["a"]} @"tick.3:0" f0
+  v4: i32 = Const 3
+  v5: i32 = Const 0
+  v6: i32 = Const 512
+  Jump ["b2",["v3","v5","v1"]]
+# 循环头只为循环里会变的槽开参数：a、i、start。
+b2(v7: fix, v8: i32, v9: i32):
+  v10: bool = Icmp ["Lt","v8","v6"]
+  Br ["v10",["b3",[]],["b4",[]]]
+b3():
+  v11: i32 = Const 17
+  v12: i32, v13: bool = OvArith ["Mul","v9","v11"]
+  Check ["Overflow","v13"] @"tick.9:0" f0
+  v14: i32, v15: bool = OvArith ["Add","v12","v4"]
+  Check ["Overflow","v15"] @"tick.10:0" f0
+  v16: i32 = Const 1009
+  v17: i32 = Const 0
+  v18: bool = Icmp ["Ne","v16","v17"]
+  Check ["DivideZero","v18"] @"tick.11:0" f0
+  v19: i32, v20: bool = OvArith ["Rem","v14","v16"]
+  Check ["Overflow","v20"] @"tick.11:0" f0
+  v21: fix = RawOp {"raw":{"op":{"Convert":["b","start"]},"inputs":{"start":["v19"]}},"outputs":["b"]} @"tick.12:0" f0
+  v22: i32 = Const 4
+  v23: fix = RawOp {"raw":{"op":{"Convert":["$four","$imm"]},"inputs":{"$imm":["v22"]}},"outputs":["$four"]} @"$fix.tick.13:0" f0
+  v24: fix = Const 0
+  v25: bool = Icmp ["Ne","v23","v24"]
+  Check ["DivideZero","v25"] @"tick.13:0" f0
+  v26: fix, v27: bool = OvArith ["Div","v21","v23"]
+  Check ["Overflow","v27"] @"tick.13:0" f0
+  v28: fix, v29: bool = OvArith ["Add","v7","v26"]
+  Check ["Overflow","v29"] @"tick.14:0" f0
+  v30: i32, v31: bool = OvArith ["Add","v8","v0"]
+  Check ["Overflow","v31"] @"tick.15:0" f0
+  Charge "Inherited" @"tick.16:0" f0
+  Jump ["b2",["v28","v30","v19"]]
+# 循环出口直接用循环头的参数。
+b4():
+  v32: i32 = RawOp {"raw":{"op":{"Convert":["sum","a"]},"inputs":{"a":["v7"]}},"outputs":["sum"]} @"tick.17:0" f0
+  v33: i32, v34: bool = OvArith ["Add","v32","v9"]
+  Check ["Overflow","v34"] @"tick.18:0" f0
+  Charge "Inherited" @"tick.19:1" f0
+  Call {"callee":"finish","args":{"value":["v33"]},"state":null,"next":["b5",[]]} @"tick.19:2" f0
+b5(v35: i32):
+  Ret ["v35"]

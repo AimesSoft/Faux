@@ -1,0 +1,77 @@
+# 测试里的纯标量程序构形的结果（不含会话头）。
+#
+# 入口即循环头：函数入口另开一块，跳进带块参数的循环头；只读不写的槽不开参数。
+# 有归属的区域：`Charge(site)` 是强制计费，回边计费按归属计燃料。
+func count {"header":{"signature":{"params":[["n",{"Value":"i32"}],["p",{"Value":"Pair"}]],"result":"Pair"},"slots":{"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":"mod","lower":null},"frames":[{"region":"count","caller":null,"layer":false,"owner":"mod"}]}
+# 参数按签名顺序；记录参数 p 展开成两个叶。
+b0(v0: i32, v1: i32, v2: i32):
+  Jump ["b1",["v0","v1","v2"]]
+b1(v3: i32, v4: i32, v5: i32):
+  v6: i32 = Const 1
+  v7: bool = Icmp ["Lt","v6","v3"]
+  Br ["v7",["b2",[]],["b3",[]]]
+b2():
+  Charge "Forced" @"count.body:0" f0
+  v8: i32, v9: bool = OvArith ["Sub","v3","v6"]
+  Check ["Overflow","v9"] @"count.body:1" f0
+  # 记录常量拆成叶的常量。
+  v10: i32 = Const 7
+  v11: i32 = Const 8
+  # `Back` 拆成计费和不带位点的跳转。
+  Charge "Owned" @"count.again:0" f0
+  Jump ["b1",["v8","v10","v11"]]
+b3():
+  Ret ["v4","v5"]
+func main {"header":{"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"main","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: i32 = Const 0
+  Ret ["v0"]
+func mix {"header":{"signature":{"params":[["a",{"Value":"u8w"}],["b",{"Value":"i16s"}],["c",{"Value":"fix"}],["d",{"Value":"f64"}],["n",{"Value":"i32"}]],"result":"i32"},"slots":{"differ":{"Value":"bool"},"f":{"Value":"f32"},"long":{"Value":"i64"},"lt":{"Value":"bool"},"o":{"Value":"opt"},"p":{"Value":"Pair"},"q":{"Value":"Pair"},"s":{"Value":"i16s"},"same":{"Value":"bool"},"wide":{"Value":"f64"}},"owner":null,"lower":null},"frames":[{"region":"mix","caller":null,"layer":false,"owner":null}]}
+b0(v0: u8.wrap, v1: i16.sat, v2: fix, v3: f64, v4: i32):
+  # 回绕整数：加法和移位不失败；移位的右操作数可以是别的整数类型。
+  v5: u8.wrap = Arith ["Add","Wrap","v0","v0"]
+  v6: u8.wrap = Arith ["Shl","Wrap","v5","v4"]
+  # 饱和整数的除法：先查除零，再按饱和算。
+  v7: i16.sat = Const 0
+  v8: bool = Icmp ["Ne","v1","v7"]
+  Check ["DivideZero","v8"] @"mix:2" f0
+  v9: i16.sat = Arith ["Div","Saturate","v1","v1"]
+  # fix：报告溢出的算术加同位点的检查；余数同样先查除零。
+  v10: fix, v11: bool = OvArith ["Mul","v2","v2"]
+  Check ["Overflow","v11"] @"mix:3" f0
+  v12: fix = Const 0
+  v13: bool = Icmp ["Ne","v10","v12"]
+  Check ["DivideZero","v13"] @"mix:4" f0
+  v14: fix, v15: bool = OvArith ["Rem","v10","v10"]
+  Check ["Overflow","v15"] @"mix:4" f0
+  # 浮点：算术、IEEE 比较、`Equal` 是按位相等；取反的浮点相等没有对应指令，原样包。
+  v16: f64 = Farith ["Add","v3","v3"]
+  v17: bool = Fcmp ["Lt","v16","v16"]
+  v18: bool = EqBits ["v16","v16"]
+  v19: bool = Icmp ["Ne","v4","v4"]
+  v20: bool = RawOp {"raw":{"op":{"Equal":["differ","d","d",true]},"inputs":{"d":["v16"]}},"outputs":["differ"]} @"mix:9" f0
+  # 转换：涉及浮点且不会失败的是 `Fconvert`；整数之间、浮点到溢出报错的整数原样包。
+  v21: f64 = Fconvert "v4"
+  v22: i64 = RawOp {"raw":{"op":{"Convert":["long","n"]},"inputs":{"n":["v4"]}},"outputs":["long"]} @"mix:11" f0
+  v23: f32 = Fconvert "v16"
+  v24: i16.sat = Fconvert "v16"
+  v25: i32 = RawOp {"raw":{"op":{"Convert":["n","d"]},"inputs":{"d":["v16"]}},"outputs":["n"]} @"mix:14" f0
+  # 和型常量原样包，结果是分支编号加裸字；`Copy` 只换绑定，`Mark` 不产生指令。
+  v26: i32 = Const 1
+  v27: i32 = Const 2
+  v28: tag "opt", v29: bits = RawOp {"raw":{"op":{"Const":["o",{"some":3}]},"inputs":{}},"outputs":["o"]} @"mix:16" f0
+  Br ["v17",["b1",[]],["b2",[]]]
+b1():
+  v30: i32, v31: bool = OvArith ["Sub","v25","v25"]
+  Check ["Overflow","v31"] @"mix.yes:0" f0
+  Jump ["b3",["v30"]]
+b2():
+  v32: i32 = Const 0
+  v33: bool = Icmp ["Ne","v25","v32"]
+  Check ["DivideZero","v33"] @"mix.no:0" f0
+  v34: i32, v35: bool = OvArith ["Div","v25","v25"]
+  Check ["Overflow","v35"] @"mix.no:0" f0
+  Jump ["b3",["v34"]]
+# 汇合处只为两边不同的槽开参数。
+b3(v36: i32):
+  Ret ["v36"]

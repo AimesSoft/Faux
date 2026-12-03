@@ -1,0 +1,99 @@
+# 测试里的结构程序构形的结果（不含会话头）。
+#
+# 重叠门禁与计费按微操作拆开：`GuardInout(_, true)` 是 +0 门禁、+1 强制计费；`ChargeNext` 只有 +1
+# 的强制计费；进入下层对替换后的完整窗口发门禁，+1 计费按本区域的归属（这里没有归属，沿袭入口），
+# +2 是 `Next` 本身。没替换的参数取自参数窗口。
+func guard {"header":{"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":"inner"},"frames":[{"region":"guard","caller":null,"layer":false,"owner":null}]}
+b0(v0: inout "i32", v1: inout "i32"):
+  v2: bool = Disjoint ["v0","v1"]
+  Check ["OverlappingInout","v2"] @"guard.in:0" f0
+  Charge "Forced" @"guard.in:1" f0
+  Charge "Forced" @"guard.next:1" f0
+  v3: bool = Disjoint ["v0","v1"]
+  Check ["OverlappingInout","v3"] @"guard.down:0" f0
+  Charge "Inherited" @"guard.down:1" f0
+  Next {"lower":"inner","window":{"a":["v0"],"b":["v1"]},"state":null,"next":["b1",[]]} @"guard.down:2" f0
+b1(v4: i32):
+  Ret ["v4"]
+func inner {"header":{"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"inner","caller":null,"layer":false,"owner":null}]}
+b0(v0: inout "i32", v1: inout "i32"):
+  v2: i32 = RawOp {"raw":{"op":{"Read":["v","a"]},"inputs":{"a":["v0"]}},"outputs":["v"]} @"inner:0" f0
+  Ret ["v2"]
+# 调用两个可写实参发 +0 门禁；没有叶的调用结果（unit）不需要落脚块，直接跳进汇合块。
+func main {"header":{"signature":{"params":[],"result":"i32"},"slots":{"c":{"Value":"bool"},"r":{"Inout":"i32"},"s":{"Inout":"i32"},"u":{"Value":"unit"},"v":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"main","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: inout "i32" = RawOp {"raw":{"op":{"Resource":["r","left"]},"inputs":{}},"outputs":["r"]} @"main.r:0" f0
+  v1: inout "i32" = RawOp {"raw":{"op":{"Resource":["s","right"]},"inputs":{}},"outputs":["s"]} @"main.s:0" f0
+  v2: bool = Disjoint ["v0","v1"]
+  Check ["OverlappingInout","v2"] @"main.call:0" f0
+  Charge "Inherited" @"main.call:1" f0
+  Call {"callee":"guard","args":{"a":["v0"],"b":["v1"]},"state":null,"next":["b1",[]]} @"main.call:2" f0
+b1(v3: i32):
+  v4: bool = Icmp ["Lt","v3","v3"]
+  Br ["v4",["b3",[]],["b2",[]]]
+b2():
+  Charge "Inherited" @"main.noop:1" f0
+  Call {"callee":"noop","args":{},"state":null,"next":["b3",[]]} @"main.noop:2" f0
+b3():
+  Ret ["v3"]
+func noop {"header":{"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":null,"lower":null},"frames":[{"region":"noop","caller":null,"layer":false,"owner":null}]}
+b0():
+  Ret []
+# 组件游标：取行的耗尽出口也写出推进后的游标；它的后继是汇合块，另开落脚块收下游标再跳过去。
+func rows {"header":{"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"q":{"Cursor":"HP"},"skip":{"Value":"bool"},"sum":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"rows","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: i32 = Const 0
+  v1: opaque {"Cursor":"HP"} = RawOp {"raw":{"op":{"Open":["q","HP"]},"inputs":{}},"outputs":["q"]} @"rows:1" f0
+  v2: bool = Icmp ["Lt","v0","v0"]
+  Br ["v2",["b4",["v0"]],["b1",["v1","v0"]]]
+b1(v3: opaque {"Cursor":"HP"}, v4: i32):
+  RawTerm {"raw":{"op":{"Row":["p","q","rows.end:0"]},"inputs":{"q":["v3"]}},"normal":{"outputs":["q","p"],"target":["b3",[]]},"exhausted":{"outputs":["q"],"target":["b2",[]]}} @"rows.each:0" f0
+b2(v5: opaque {"Cursor":"HP"}):
+  Jump ["b4",["v4"]]
+b3(v6: opaque {"Cursor":"HP"}, v7: inout "i32"):
+  v8: i32 = RawOp {"raw":{"op":{"Read":["v","p"]},"inputs":{"p":["v7"]}},"outputs":["v"]} @"rows.each:1" f0
+  v9: i32, v10: bool = OvArith ["Add","v4","v8"]
+  Check ["Overflow","v10"] @"rows.each:2" f0
+  Charge "Inherited" @"rows.again:0" f0
+  Jump ["b1",["v6","v9"]]
+b4(v11: i32):
+  Ret ["v11"]
+# 存档票被 `WriteSave` 交出后离场，不进帧状态；unit 槽在帧状态里没有值。
+func save {"header":{"signature":{"params":[],"result":"unit"},"slots":{"name":{"Value":"text"},"snap":{"Value":"Snap"},"ticket":{"Value":"Ticket"},"u":{"Value":"unit"}},"owner":null,"lower":null},"frames":[{"region":"save","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: text = Const "slot"
+  v1: opaque {"Value":"Ticket"} = RawOp {"raw":{"op":{"Builtin":["ticket","IssueTicket",["name"],false]},"inputs":{"name":["v0"]}},"outputs":["ticket"]} @"save:1" f0
+  v2: snapshot = RawOp {"raw":{"op":{"Snapshot":"snap"},"inputs":{}},"outputs":["snap"]} @"save:2" f0
+  RawOp {"raw":{"op":{"Builtin":["u","WriteSave",["ticket","name","snap"],false]},"inputs":{"name":["v0"],"snap":["v2"],"ticket":["v1"]}},"outputs":["u"]} @"save:3" f0
+  Yield {"state":{"resume":{"node":"save","ordinal":5},"slots":{"name":["v0"],"snap":["v2"],"u":[]},"window":{},"result":null,"owner":null},"next":["b1",["v0","v2"]]} @"save:4" f0
+b1(v3: text, v4: snapshot):
+  Ret []
+# `Todo` 总是失败；块要以终结指令结束，就跳进只跳回自己的死块。
+func todo {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"todo","caller":null,"layer":false,"owner":null}]}
+b0():
+  RawOp {"raw":{"op":"Todo","inputs":{}},"outputs":[]} @"todo:0" f0
+  Jump ["b1",[]]
+b1():
+  Jump ["b1",[]]
+# 循环里挂起：参数窗口和挂起前后都在的槽要走循环头的块参数，不能当作不变量；挂起后继是汇合块，
+# 另开落脚块，它的参数依次承载帧状态里的槽和参数窗口。
+func wait {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"wait","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: i32 = Const 1
+  Jump ["b1",["v0","v1","v0"]]
+b1(v2: i32, v3: i32, v4: i32):
+  v5: bool = Icmp ["Lt","v3","v2"]
+  Br ["v5",["b2",[]],["b6",[]]]
+b2():
+  v6: i32, v7: bool = OvArith ["Sub","v2","v3"]
+  Check ["Overflow","v7"] @"wait.body:0" f0
+  Br ["v5",["b3",[]],["b5",["v6","v3","v4"]]]
+b3():
+  Yield {"state":{"resume":{"node":"wait.again","ordinal":0},"slots":{"more":["v5"],"n":["v6"],"one":["v3"]},"window":{"n":["v4"]},"result":null,"owner":null},"next":["b4",["v5","v6","v3","v4"]]} @"wait.pause:0" f0
+b4(v8: bool, v9: i32, v10: i32, v11: i32):
+  Jump ["b5",["v9","v10","v11"]]
+b5(v12: i32, v13: i32, v14: i32):
+  Charge "Inherited" @"wait.again:0" f0
+  Jump ["b1",["v12","v13","v14"]]
+b6():
+  Ret ["v2"]
