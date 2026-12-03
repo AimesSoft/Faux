@@ -18,7 +18,8 @@ fn main() {
     let tool = |key, default: &str| env::var_os(key).unwrap_or_else(|| default.into());
     let region = env::var_os("CARGO_FEATURE_REGION_V2").is_some();
     let mut generate = Command::new(tool("PORTABLE_PYTHON", "python3"));
-    generate.env("PYTHONDONTWRITEBYTECODE", "1").arg("library_gen.py").arg(ir).arg(&out);
+    // 生成器按 UTF-8 读源码；中文 Windows 上 Python 默认按 GBK 解码。
+    generate.env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONUTF8", "1").arg("library_gen.py").arg(ir).arg(&out);
     if region { generate.arg("--region-v2"); }
     run(&mut generate);
     let obj = out.join("portable.o");

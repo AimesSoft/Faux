@@ -23,6 +23,8 @@ fn main() {
     let python = env::var_os("FAUX_VM_PYTHON").unwrap_or_else(|| "python3".into());
     run(Command::new(python)
         .env("PYTHONDONTWRITEBYTECODE", "1")
+        // 生成器按 UTF-8 读源码；中文 Windows 上 Python 默认按 GBK 解码。
+        .env("PYTHONUTF8", "1")
         .args(["codegen/portable/vm.py", "../exec/src/ir.rs"])
         .arg(&out));
     let object = out.join("portable.o");
