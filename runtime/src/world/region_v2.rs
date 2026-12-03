@@ -55,8 +55,8 @@ struct ArrayLink {
     offset: usize,
     element: Rc<AbiShape>,
     pages: Vec<ArrayPageView>,
-    /// 上次发布页描述符时的（区域代数、父页是否脏、数组指纹）；判据见 `refresh_arrays`。
-    cached: Option<(u64, bool, ArrayTag)>,
+    /// 上次发布页描述符时的（区域代数、父列回滚次数、可否就地写、数组指纹）；判据见 `refresh_arrays`。
+    cached: Option<(u64, u64, bool, ArrayTag)>,
 }
 
 /// 区域返回的逻辑故障引用，由调用方翻译为原语义位点；不计呈现字段。
@@ -222,6 +222,9 @@ pub(super) struct RegionCache {
     directories: Vec<RegionDirectory>,
     pending: Vec<(usize, usize)>,
     slot_epoch: u64,
+    /// 每列被回滚恢复的次数。回滚把父行倒回旧堆，帧序号也随之倒回，同样的编辑可能在
+    /// 同一地址上重建出指纹相同的堆；数组描述符的缓存键带上它，恢复过的列必定重描述。
+    restores: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -457,10 +460,15 @@ impl RegionCache {
 
     pub(super) fn slots_changed(&mut self) { fresh(&mut self.slot_epoch); }
 
+    pub(super) fn restored(&mut self, column: usize) {
+        if let Some(count) = self.restores.get_mut(column) { *count += 1; }
+    }
+
     fn shape(&mut self, len: usize) {
         if len == self.columns.len() { return; }
         self.columns.resize_with(len, || RegionColumnV2 { pages: ptr::null_mut(), count: 0, stride: 0 });
         self.directories.resize_with(len, RegionDirectory::default);
+        self.restores.resize(len, 0);
     }
 
     fn register(&mut self, column: usize, access: ColumnAccess, residents: &mut PageColumn<Packed>, stride: usize) {
@@ -502,7 +510,9 @@ impl RegionState<'_> {
     // 父页脏位和堆的独占性决定）。`ArrayTag` 正是这几项的指纹，并由 `Records` 在所有
     // 改结构的路径（push/pop/insert/erase/clear/sort、写时复制换页、`Words`→`Records`
     // 转换、整值替换）上递增；父页被登记为待发布或区域代数变化时也整体失效。
-    // 因此指纹相同即描述符内容逐字节不变，可整段跳过。
+    // 回滚是例外：它把堆、计数器一起倒回，同样的编辑可能在同一地址上重建出同样的指纹，
+    // 而页已经换过分配；所以键里还带父列被回滚恢复的次数，只让真正恢复过的列重描述。
+    // 除此之外指纹相同即描述符内容逐字节不变，可整段跳过。
     unsafe fn refresh_arrays(&mut self, context: *mut RegionContextV2, column: Option<usize>) {
         let (world, plan, context) = unsafe { (&mut *self.world, &mut *self.plan, &mut *context) };
         if plan.arrays.is_empty() { return; }
@@ -518,10 +528,11 @@ impl RegionState<'_> {
                 .filter(|page| matches!(page.rows, Page::Rows(_)))
                 .and_then(|page| {
                     let Page::Rows(rows) = &page.rows else { unreachable!() };
-                    // 活动帧里脏位翻转会改变"是否交付可写页"，所以要进指纹；帧外的脏位不影响描述。
-                    let protected = active && page.dirty;
+                    // 与下面描述时传入的参数逐字相同：帧外和帧内已备份的页可就地写，帧内未备份的不可。
+                    let writable = !active || page.dirty;
+                    let restores = now.region.as_ref().unwrap().restores[link.column];
                     rows[0].as_ref().and_then(|row| row.data.record_array_tag(link.offset))
-                        .map(|tag| (epoch, protected, tag))
+                        .map(|tag| (epoch, restores, writable, tag))
                 });
             if tag.is_some() && link.cached == tag {
                 continue;
@@ -1282,6 +1293,75 @@ mod tests {
         world.finish(false);
         let first_elem = world.project(&world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap(), Step::Index(0)).unwrap();
         assert_eq!(world.read(&first_elem), Ok(Value::Word(7777)));
+    }
+
+    /// 回滚把堆和计数器一起倒回，重做同样的编辑可能在同一地址上得到同样的指纹；
+    /// 被恢复过的列必须重描述，描述符要和新计划看到的一致。
+    #[test]
+    fn rollback_redescribes_restored_column() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        world.resource(0, &Value::Record([(0, Value::Array((0..70).map(Value::Word).collect()))].into()));
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        fn observe(world: &mut Fast, plan: &mut RegionPlanV2, index: usize) -> (Vec<usize>, usize) {
+            let mut seen = (Vec::new(), 0);
+            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
+                unsafe {
+                    let view = &*(*ctx).arrays.add(index);
+                    seen.1 = view.len;
+                    for page in 0..view.len.div_ceil(ROWS) {
+                        let page = &*view.pages.add(page);
+                        seen.0.extend([page.values.addr(), page.words.addr()]);
+                    }
+                }
+                0
+            }).unwrap();
+            seen
+        }
+        let field = world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap();
+        world.begin();
+        world.array_push(&field, Value::Word(7)).unwrap();
+        observe(&mut world, &mut plan, array.index);
+        let first = plan.arrays[array.index].cached;
+        world.finish(true);
+        world.begin();
+        world.array_push(&field, Value::Word(7)).unwrap();
+        let second = observe(&mut world, &mut plan, array.index);
+        assert_ne!(plan.arrays[array.index].cached, first, "恢复过的列不能沿用回滚前的描述");
+        let mut fresh = world.region_plan_v2();
+        let link = world.link_region_array_v2(&mut fresh, 0, &[0]).unwrap();
+        assert_eq!(second, observe(&mut world, &mut fresh, link.index));
+        world.finish(true);
+    }
+
+    /// 帧外描述的页可以就地写；进帧以后、备份之前不能再交出可写页，否则写入绕过撤销账。
+    #[test]
+    fn entering_frame_revokes_writable_array_pages() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration {
+            base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+            extensions: vec![],
+        });
+        world.resource(0, &Value::Record([(0, Value::Array((0..3).map(Value::Word).collect()))].into()));
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        let writable = |world: &mut Fast, plan: &mut RegionPlanV2| {
+            let mut seen = false;
+            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
+                unsafe { seen = !(*(*(*ctx).arrays.add(array.index)).pages).words.is_null(); }
+                0
+            }).unwrap();
+            seen
+        };
+        assert!(writable(&mut world, &mut plan));
+        world.begin();
+        assert!(!writable(&mut world, &mut plan));
+        world.finish(true);
+        assert!(writable(&mut world, &mut plan));
     }
 
     #[test]

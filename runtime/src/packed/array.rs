@@ -162,7 +162,7 @@ fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
 /// `revision` 由 [`Records`] 在所有会改这几项的路径上递增，`unique` 另行覆盖引用计数变化；
 /// 两者任一变化都必须重描述，因此这里不依赖"引用计数是否真的变了"的推断。
 /// 区域代数与父页脏位不在这里：它们由 `ArrayLink::cached` 一起比较。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArrayTag {
     /// 堆对象地址：整值替换、`Words`→`Records` 转换都会换掉它。
     heap: usize,

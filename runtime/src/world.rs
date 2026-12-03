@@ -389,6 +389,9 @@ impl<S: Storage> Pages<S> {
     }
     fn finish(&mut self, rollback: bool) {
         for (key, saved) in self.undo.pages.drain(..) {
+            if rollback && let PageKey::Column(column, _) = key && let Some(region) = &mut self.now.region {
+                region.restored(column);
+            }
             let page = self.now.get_mut(key).unwrap();
             if rollback {
                 match (&mut page.rows, saved) {
