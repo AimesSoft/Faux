@@ -59,6 +59,28 @@ fn binding_anchor_checks_linear_advice_in_artifact() {
 }
 
 #[test]
+fn early_return_in_node_around_yields_the_node_result() {
+    // 节点通知体里的 `return v` 交回节点结果，不是离开整个函数。
+    let dir = std::env::temp_dir().join(format!("faux-node-return-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sources = [
+        faux::SourceFile { path: "host.fx".into(), is_mod: false,
+            text: include_str!("../../conformance/patches/around-call-early-return/host.fx").into() },
+        faux::SourceFile { path: "mod_1.fx".into(), is_mod: true,
+            text: include_str!("../../conformance/patches/around-call-early-return/mod_1.fx").into() },
+    ];
+    faux::emit::write(&sources, &dir).unwrap();
+    let artifacts: Vec<_> = ["t.json", "m.json"].iter().map(|name| {
+        faux::core::decode(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+    }).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let script = serde_json::from_value(json!({"frames":1})).unwrap();
+    let mut states = vec![];
+    load(artifacts, &script).unwrap().run(&script, |state| states.push(state)).unwrap();
+    assert_eq!(states[0]["resources"]["out"], json!({"n": 2, "calls": 3}));
+}
+
+#[test]
 fn legacy_array_lengths_link_with_typed_imports() {
     fn legacy_lengths(value: &mut serde_json::Value) {
         match value {

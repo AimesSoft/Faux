@@ -876,6 +876,12 @@ struct Builder<'a> {
     downstream: Vec<NodeAdvice>,
     windows: Vec<Names<String>>,
     fallbacks: &'a mut BTreeSet<FallbackUse>,
+    node_exits: Vec<NodeExit>,
+}
+struct NodeExit {
+    result: String,
+    cleanups: usize,
+    jumps: Vec<usize>,
 }
 struct LoopExit {
     header: String,
@@ -1526,7 +1532,26 @@ impl Builder<'_> {
             }
             value
         };
-        match patch.advice {
+        // 节点通知体里的 `return v` 交回节点结果，而不是离开当前区域：先给节点开一个汇合出口，
+        // C::Ret 把 v 写进结果槽再跳到这个出口。没有 return 的通知体保持原样，不增加指令。
+        let exits = matches!(
+            patch.advice,
+            c::Advice::Around | c::Advice::Replace | c::Advice::Map
+        ) && body.nodes.iter().any(|node| node.op == c::Op::Ret);
+        let result = if exits {
+            let ty = add_layout(&node(nodes, id)?.ty, &mut self.pool.layouts)?;
+            Some(self.temp(Ty::Value(ty)))
+        } else {
+            None
+        };
+        if let Some(result) = &result {
+            self.node_exits.push(NodeExit {
+                result: result.clone(),
+                cleanups: self.cleanups.len(),
+                jumps: vec![],
+            });
+        }
+        let produced = match patch.advice {
             c::Advice::Around | c::Advice::Replace => advice_body(self, &scope),
             c::Advice::Before => {
                 let value = advice_body(self, &scope)?;
@@ -1555,7 +1580,24 @@ impl Builder<'_> {
                 })
             }
             _ => Err("未支持节点通知种类".into()),
+        };
+        let Some(_) = result else { return produced };
+        let exit = self.node_exits.pop().unwrap();
+        let produced = produced?;
+        let mut jumps = exit.jumps;
+        if !self.returned() {
+            self.emit(id, Op::Copy(exit.result.clone(), produced));
+            jumps.push(self.region.steps.len());
+            self.emit(id, Op::Jump(String::new()));
         }
+        if !jumps.is_empty() {
+            let join = self.region.steps.len();
+            self.emit(id, Op::Mark);
+            for jump in jumps {
+                self.region.steps[jump].op = Op::Jump(self.label(join));
+            }
+        }
+        Ok(exit.result)
     }
     fn base(&mut self, nodes: &[c::Node], id: &str, env: &Env) -> Check<String> {
         use c::Op as C;
@@ -2514,6 +2556,16 @@ impl Builder<'_> {
                 } else {
                     self.expr(nodes, get(0)?, env)?
                 };
+                // 节点通知体里的 return 交回节点结果，不进区域的返回调整。
+                if let Some(exit) = self.node_exits.last() {
+                    let (result, depth) = (exit.result.clone(), exit.cleanups);
+                    self.run_cleanups(depth, c::Exit::Returned, id)?;
+                    self.emit(id, Op::Copy(result.clone(), value));
+                    let jump = self.region.steps.len();
+                    self.emit(id, Op::Jump(String::new()));
+                    self.node_exits.last_mut().unwrap().jumps.push(jump);
+                    return Ok(result);
+                }
                 self.run_cleanups(0, c::Exit::Returned, id)?;
                 let value = self.finish_return(value)?;
                 self.emit(id, Op::Return(value.clone()));
@@ -3740,6 +3792,7 @@ pub fn lower(
                 downstream: vec![],
                 windows: vec![],
                 fallbacks: fallback_uses.entry(key(&decl)).or_default(),
+                node_exits: vec![],
             };
             let mut env = Env::new();
             for (k, ty) in &signature.params {
