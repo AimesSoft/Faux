@@ -1,5 +1,6 @@
 use super::*;
 use crate::record_page::{RecordPage, ROWS};
+use std::cell::Cell;
 
 /// 分页数组每页的最大元素数。
 pub const ARRAY_PAGE_ROWS: usize = ROWS;
@@ -36,18 +37,41 @@ impl AsMut<[u64]> for Grid {
 }
 
 /// 元素按布局共用组件的记录页。堆引用和内部见证以页内字偏移索引。
-/// `revision` 在页地址、页归属或元素排布可能改变时递增；区域只用它判断已发布的
+/// `revision` 在页地址、页归属或元素排布可能改变时换成新值；区域只用它判断已发布的
 /// 页描述符是否仍然有效，因此任何改动记录页结构的路径都必须经过这里的方法。
-#[derive(Clone, Default)]
 pub(super) struct Records {
     pages: Vec<Rc<RecordPage<Grid>>>,
     pub(super) len: usize,
-    revision: Serial,
+    revision: Cell<Serial>,
+}
+
+thread_local! {
+    static REVISIONS: Cell<Serial> = const { Cell::new(0) };
+}
+
+/// 结构代数从线程内唯一的计数器取，不按数组各自从零数：同一地址上重建的数组
+/// （回滚后重做、字形态往返）也一定拿到新值，指纹不会与已释放的旧数组撞上。
+/// 记录数组持有 `Rc`，不能跨线程，线程内唯一就够了。
+fn fresh_revision() -> Serial {
+    REVISIONS.with(|next| { next.set(next.get() + 1); next.get() })
+}
+
+impl Default for Records {
+    fn default() -> Self { Self { pages: Vec::new(), len: 0, revision: Cell::new(fresh_revision()) } }
+}
+
+impl Clone for Records {
+    /// 克隆后两份共享全部记录页：原件已发布的可写页从此可能被另一方看见，
+    /// 所以原件也换新代数，持有它的计划下一次刷新必定重描述。
+    fn clone(&self) -> Self {
+        self.revision.set(fresh_revision());
+        Self { pages: self.pages.clone(), len: self.len, revision: Cell::new(fresh_revision()) }
+    }
 }
 
 impl Records {
     #[inline]
-    fn bump(&mut self) { self.revision = self.revision.wrapping_add(1); }
+    fn bump(&mut self) { self.revision.set(fresh_revision()); }
 
     fn window(&self, number: usize, width: usize, epoch: Serial, backup: ArrayBackup)
         -> Result<ArrayPage<'_, &[u64]>>
@@ -159,16 +183,17 @@ fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
 
 /// 记录数组页描述符的 O(1) 指纹。判据是"描述符不会再变"：`describe_record_array`
 /// 的输出只取决于堆对象、容器代数、记录页布局（页地址、页数与元素数）以及能否就地写。
-/// `revision` 由 [`Records`] 在所有会改这几项的路径上递增，`unique` 另行覆盖引用计数变化；
-/// 两者任一变化都必须重描述，因此这里不依赖"引用计数是否真的变了"的推断。
-/// 区域代数与父页脏位不在这里：它们由 `ArrayLink::cached` 一起比较。
+/// `revision` 由 [`Records`] 在所有会改这几项的路径上、以及被克隆（页从此共享）时换成
+/// 线程内唯一的新值，`unique` 另行覆盖堆的引用计数变化。堆在独占时被原地改写（例如转成
+/// 连续字再转回来），地址和容器代数都不变，只有 `revision` 能区分新旧。
+/// 区域代数、父列回滚次数与可否就地写不在这里：它们由 `ArrayLink::cached` 一起比较。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArrayTag {
-    /// 堆对象地址：整值替换、`Words`→`Records` 转换都会换掉它。
+    /// 堆对象地址：共享时的写时复制和整值替换会换掉它；独占时的原地改写不会。
     heap: usize,
     /// 容器代数：元素替换、插入、删除、清空、排序都会刷新它。
     epoch: Serial,
-    /// 记录页结构代数：页地址、页数、元素数任一变化都会递增。
+    /// 记录页结构代数：页地址、页数、元素数、页的共享任一变化都会换新值，从不重复。
     revision: Serial,
     /// 堆是否独占；只有独占时 `describe_record_array` 才可能交付可写页地址。
     unique: bool,
@@ -182,7 +207,7 @@ impl Packed {
         Some(ArrayTag {
             heap: Rc::as_ptr(heap) as usize,
             epoch: self.grid.epochs[&offset],
-            revision: items.revision,
+            revision: items.revision.get(),
             unique: Rc::strong_count(heap) == 1,
         })
     }

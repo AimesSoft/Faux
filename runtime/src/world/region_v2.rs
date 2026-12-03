@@ -1295,6 +1295,79 @@ mod tests {
         assert_eq!(world.read(&first_elem), Ok(Value::Word(7777)));
     }
 
+    /// 进入一次区域，记下数组视图的长度和每页的（只读、可写）地址。
+    fn observe_pages(world: &mut Fast, plan: &mut RegionPlanV2, index: usize) -> (Vec<usize>, usize) {
+        let mut seen = (Vec::new(), 0);
+        world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
+            unsafe {
+                let view = &*(*ctx).arrays.add(index);
+                seen.1 = view.len;
+                for page in 0..view.len.div_ceil(ROWS) {
+                    let page = &*view.pages.add(page);
+                    seen.0.extend([page.values.addr(), page.words.addr()]);
+                }
+            }
+            0
+        }).unwrap();
+        seen
+    }
+
+    /// 同一计划再次进入时看到的描述，必须和一份新计划看到的一样。
+    fn assert_matches_fresh_plan(world: &mut Fast, plan: &mut RegionPlanV2, index: usize, path: &[Id]) {
+        let cached = observe_pages(world, plan, index);
+        let mut fresh = world.region_plan_v2();
+        let link = world.link_region_array_v2(&mut fresh, 0, path).unwrap();
+        assert_eq!(cached, observe_pages(world, &mut fresh, link.index), "缓存的描述符与当前数组不符");
+    }
+
+    /// 另一个数组经快照共享了同一个堆、随后写入并复制出自己的堆：原堆又回到独占，地址和
+    /// 容器代数都没变，但页仍与对方共享。已发布的可写页必须作废，否则写入会改到对方。
+    #[test]
+    fn heap_shared_then_split_by_another_array_is_redescribed() {
+        let mut world = Fast::default();
+        for id in 0..2 {
+            world.declare(Kind::Resource(id), &Declaration {
+                base: Layout::Record(vec![(0, Layout::Array(Box::new(Layout::Word)))]),
+                extensions: vec![],
+            });
+            world.resource(id, &Value::Record([(0, Value::Array((0..65).map(Value::Word).collect()))].into()));
+        }
+        let field = |world: &Fast, id| world.project(&Place { root: Root::Resource(id), path: vec![] }, Step::Field(0)).unwrap();
+        let (a, b) = (field(&world, 0), field(&world, 1));
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
+        observe_pages(&mut world, &mut plan, array.index);
+        let snapshot = world.snapshot(&a).unwrap();
+        world.write_snapshot(&b, &snapshot).unwrap();
+        drop(snapshot);
+        let b0 = world.project(&b, Step::Index(0)).unwrap();
+        world.store_place_word(&b0, 99).unwrap();
+        assert_matches_fresh_plan(&mut world, &mut plan, array.index, &[0]);
+    }
+
+    /// 独占的堆被原地转成连续字、又转回记录页：地址和容器代数都不变，旧记录页已经释放。
+    #[test]
+    fn words_round_trip_in_place_is_redescribed() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration { base: Layout::Array(Box::new(Layout::Word)), extensions: vec![] });
+        world.resource(0, &Value::Array((0..3).map(Value::Word).collect()));
+        // 先转成连续字，让第一次描述和往返后的描述都由同一种转换建出记录页。
+        world.direct(Root::Resource(0), None).unwrap().array_words_mut();
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[]).unwrap();
+        // 第一次进入时堆还是连续字，没有指纹可记；第二次进入才把转换后的指纹记进缓存。
+        observe_pages(&mut world, &mut plan, array.index);
+        observe_pages(&mut world, &mut plan, array.index);
+        let before = plan.arrays[array.index].cached;
+        world.direct(Root::Resource(0), None).unwrap().array_words_mut();
+        let mut other = world.region_plan_v2();
+        let link = world.link_region_array_v2(&mut other, 0, &[]).unwrap();
+        observe_pages(&mut world, &mut other, link.index);
+        // 新记录页可能恰好分配在旧页的地址上，比地址测不出来；缓存键必须变。
+        assert_matches_fresh_plan(&mut world, &mut plan, array.index, &[]);
+        assert_ne!(plan.arrays[array.index].cached, before, "旧记录页已释放，不能沿用旧指纹");
+    }
+
     /// 回滚把堆和计数器一起倒回，重做同样的编辑可能在同一地址上得到同样的指纹；
     /// 被恢复过的列必须重描述，描述符要和新计划看到的一致。
     #[test]
@@ -1307,21 +1380,7 @@ mod tests {
         world.resource(0, &Value::Record([(0, Value::Array((0..70).map(Value::Word).collect()))].into()));
         let mut plan = world.region_plan_v2();
         let array = world.link_region_array_v2(&mut plan, 0, &[0]).unwrap();
-        fn observe(world: &mut Fast, plan: &mut RegionPlanV2, index: usize) -> (Vec<usize>, usize) {
-            let mut seen = (Vec::new(), 0);
-            world.run_region_v2(plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| {
-                unsafe {
-                    let view = &*(*ctx).arrays.add(index);
-                    seen.1 = view.len;
-                    for page in 0..view.len.div_ceil(ROWS) {
-                        let page = &*view.pages.add(page);
-                        seen.0.extend([page.values.addr(), page.words.addr()]);
-                    }
-                }
-                0
-            }).unwrap();
-            seen
-        }
+        let observe = observe_pages;
         let field = world.project(&Place { root: Root::Resource(0), path: vec![] }, Step::Field(0)).unwrap();
         world.begin();
         world.array_push(&field, Value::Word(7)).unwrap();
