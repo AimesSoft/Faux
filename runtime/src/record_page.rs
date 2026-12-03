@@ -68,6 +68,12 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
         self.occupied == 0
     }
 
+    /// 本页已安装的行位图；查询按支点列枚举命中项时使用。
+    #[inline]
+    pub(crate) fn occupied(&self) -> u64 {
+        self.occupied
+    }
+
     #[inline]
     pub(crate) fn row(&self, index: usize) -> &[u64] {
         let start = index * self.width;

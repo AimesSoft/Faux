@@ -142,6 +142,15 @@ impl<S> Page<S> {
             Self::Flat(page) => page.records.witness(index),
         }
     }
+    /// 本页已安装的行位图；定长记录页直接给出占用位图，行页逐行判断。
+    fn occupied(&self) -> u64 {
+        match self {
+            Self::Rows(rows) => rows.iter().enumerate().fold(0, |mask, (index, row)| {
+                if row.is_some() { mask | (1 << index) } else { mask }
+            }),
+            Self::Flat(page) => page.records.occupied(),
+        }
+    }
     fn is_empty(&self) -> bool {
         match self {
             Self::Rows(rows) => rows.iter().all(Option::is_none),
@@ -192,6 +201,10 @@ impl Life {
                 Some(page * 64 + slot)
             })
         })
+    }
+    /// 当前存活实体数；按列枚举是否值得用来判断。
+    fn len(&self) -> usize {
+        self.pages.values().map(|mask| mask.count_ones() as usize).sum()
     }
     fn finish(&mut self, rollback: bool) {
         if rollback {
@@ -1374,13 +1387,61 @@ impl<S: Storage> World<S> {
         });
     }
 
+    /// 按出生顺序枚举命中项。必需项非空且支点列的已安装行数少于全部存活实体时，
+    /// 只枚举该列已安装的行并按出生号排序，其余必需与排除项逐项核对；
+    /// 否则退回遍历全部存活实体。两种走法产出的顺序与见证相同。
     fn scan_query(alive: &Life, slots: &slots::Slots, pages: &Pages<S>, query: &Query,
         mut visit: impl FnMut(u64, u64, usize, &[Serial]))
     {
+        let mut stamps = SmallVec::<[Serial; 8]>::new();
+        if let Some(column) = Self::pivot_column(pages, alive, query) {
+            let mut borns = SmallVec::<[u64; 64]>::new();
+            // 列页可以被摘除（页内实体全部销毁），因此按页号遍历整个目录并跳过空位，
+            // 不能停在第一个空位，否则会漏掉后面的页。
+            for (row, page) in pages.now.components[column].iter().enumerate() {
+                let Some(page) = page.as_ref() else { continue };
+                let mut mask = page.rows.occupied();
+                while mask != 0 {
+                    let slot = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let born = slots.owner(row as u64 * S::PAGE_ROWS + slot as u64);
+                    if born != 0 && alive.contains(born) {
+                        borns.push(born);
+                    }
+                }
+            }
+            borns.sort_unstable();
+            let mut last_page = None;
+            let mut required = SmallVec::<[_; 8]>::new();
+            let mut without = SmallVec::<[_; 8]>::new();
+            for born in borns {
+                let physical = slots.slot(born).unwrap();
+                let page = physical / S::PAGE_ROWS;
+                let slot = (physical % S::PAGE_ROWS) as usize;
+                if last_page != Some(page) {
+                    let column = |id: &Id| pages.get(pages.key(Kind::Component(*id), None, page));
+                    required.clear();
+                    required.extend(query.required.iter().map(column));
+                    without.clear();
+                    without.extend(query.without.iter().filter_map(column));
+                    last_page = Some(page);
+                }
+                if without.iter().any(|col| col.install(slot).is_some()) {
+                    continue;
+                }
+                stamps.clear();
+                let hit = required.iter().all(|col| {
+                    col.and_then(|page| page.install(slot)).map(|stamp| stamps.push(stamp)).is_some()
+                });
+                if hit {
+                    visit(born, page, slot, &stamps);
+                }
+            }
+            return;
+        }
         let mut last_page = None;
         let mut required = SmallVec::<[_; 8]>::new();
         let mut without = SmallVec::<[_; 8]>::new();
-        let mut stamps = SmallVec::<[Serial; 8]>::new();
         for born in alive.iter() {
             let physical = slots.slot(born).unwrap();
             let page = physical / S::PAGE_ROWS;
@@ -1411,6 +1472,25 @@ impl<S: Storage> World<S> {
                 visit(born, page, slot, &stamps);
             }
         }
+    }
+
+    /// 选出已安装行数最少的必需组件列；只有该列明显稀疏（已安装行数少于存活实体的
+    /// 四分之一）时才按列枚举再排序，否则直接遍历存活实体。
+    fn pivot_column(pages: &Pages<S>, alive: &Life, query: &Query) -> Option<usize> {
+        let total = alive.len() as u64;
+        let mut best: Option<(usize, u64)> = None;
+        for &id in &query.required {
+            let Some(&column) = pages.column_ids.get(&(Kind::Component(id), None)) else { continue };
+            let count = pages.now.components[column]
+                .iter()
+                .filter_map(|page| page.as_ref())
+                .map(|page| u64::from(page.rows.occupied().count_ones()))
+                .sum();
+            if best.is_none_or(|(_, current)| count < current) {
+                best = Some((column, count));
+            }
+        }
+        best.filter(|&(_, count)| count.saturating_mul(4) <= total).map(|(column, _)| column)
     }
     #[inline]
     pub fn next_born(&self, cursor: &mut Cursor) -> Option<u64> {
