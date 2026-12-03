@@ -279,7 +279,7 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
         }
         Schedule { args, delay, .. } => args.values().flatten().copied().chain([*delay]).collect(),
         Start { args, .. } => args.values().flatten().copied().collect(),
-        HostRequest(_, args) | ExternCall(_, args) => args.iter().flatten().copied().collect(),
+        HostRequest(_, args) | ExternCall(_, args, _) => args.iter().flatten().copied().collect(),
         RawOp { raw, .. } => raw.inputs.values().flatten().copied().collect(),
     }
 }
@@ -1151,11 +1151,25 @@ impl<'a> Func<'a> {
                 )?;
                 Self::results(results, &[BOOL])
             }
-            Payload(bits, ..) => {
+            Payload(bits, sum, branch, leaf) => {
                 of(*bits, |ty| *ty == Type::Bits, "裸字")?;
-                require(matches!(results, [Type::Word(_)]), || {
-                    "载荷解释的结果应是一个字".into()
-                })
+                let (Some(Layout::Sum(arms)), true) = (self.layouts.get(sum), self.known(sum))
+                else {
+                    return Err(format!("{sum} 不是和型布局"));
+                };
+                let arm = arms
+                    .get(branch)
+                    .ok_or_else(|| format!("和型 {sum} 没有分支 {branch}"))?;
+                let leaves = self
+                    .flat(arm)
+                    .ok_or_else(|| format!("分支 {branch} 的载荷不平铺"))?;
+                let ty = leaves.get(*leaf as usize).ok_or_else(|| {
+                    format!(
+                        "分支 {branch} 的载荷只有 {} 个叶，没有第 {leaf} 个",
+                        leaves.len()
+                    )
+                })?;
+                Self::results(results, std::slice::from_ref(ty))
             }
             Floor(a) | SinTurns(a) => {
                 of(*a, |ty| number(ty) == Some(Number::Fix), "fix")?;
@@ -1440,19 +1454,16 @@ impl<'a> Func<'a> {
                 of(*text, |ty| *ty == Type::Word(Scalar::Text), "文本")?;
                 none()
             }
-            HostRequest(_, args) | ExternCall(_, args) => {
+            HostRequest(_, args) | ExternCall(_, args, _) => {
                 for value in args.iter().flatten() {
                     require(!matches!(self.ty(*value)?, Type::Place(..)), || {
                         format!("外部调用只收值，{value} 是位置")
                     })?;
                 }
-                if matches!(op, HostRequest(..)) {
-                    return none();
+                match op {
+                    ExternCall(_, _, layout) => Self::results(results, &self.value(layout)?),
+                    _ => none(),
                 }
-                require(
-                    !results.iter().any(|ty| matches!(ty, Type::Place(..))),
-                    || "外部调用的结果不能是位置".into(),
-                )
             }
             RawOp { raw, outputs } => {
                 let usage = self.raw(raw, at, false)?;

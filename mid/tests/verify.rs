@@ -399,10 +399,43 @@ fn cases() -> Vec<Bad> {
         bad(
             "载荷解释的不是裸字",
             "sum",
-            &[("Payload [\"v4\",\"some\",0]", "Payload [\"v5\",\"some\",0]")],
+            &[(
+                "Payload [\"v4\",\"opt\",\"some\",0]",
+                "Payload [\"v5\",\"opt\",\"some\",0]",
+            )],
             "pick",
             inst(2, 0),
             "裸字",
+        ),
+        bad(
+            "载荷按错误的类型解释",
+            "sum",
+            &[(
+                "  v7: i32 = Payload [\"v4\",\"opt\",\"some\",0]\n",
+                "  v7: i32 = Payload [\"v4\",\"opt\",\"some\",0]\n  v8: text = Payload [\"v4\",\"opt\",\"some\",0]\n",
+            )],
+            "pick",
+            inst(2, 1),
+            "结果应为",
+        ),
+        bad(
+            "载荷的叶序号越界",
+            "sum",
+            &[(
+                "Payload [\"v4\",\"opt\",\"some\",0]",
+                "Payload [\"v4\",\"opt\",\"some\",1]",
+            )],
+            "pick",
+            inst(2, 0),
+            "没有第 1 个",
+        ),
+        bad(
+            "外部调用的结果不合返回布局",
+            "extern",
+            &[("[[\"v0\"]],\"i32\"]", "[[\"v0\"]],\"bool\"]")],
+            "ask",
+            inst(0, 1),
+            "结果应为",
         ),
         bad(
             "重叠门禁的操作数不是位置",

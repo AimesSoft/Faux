@@ -257,8 +257,9 @@ pub enum Op {
     Select(ValueId, ValueId, ValueId),
     /// 分支编号是不是这个分支。
     IsCase(ValueId, Id),
-    /// 裸字在已知分支下解释成该分支载荷的第几个叶。
-    Payload(ValueId, Id, u32),
+    /// 裸字在已知分支下解释成该分支载荷的第几个叶：裸字、和型布局、分支、叶序号（从 0 数）。
+    /// 结果类型是该分支布局平铺后的那个叶。
+    Payload(ValueId, Id, Id, u32),
     /// 整数与 `fix` 的最小值。
     Min(ValueId, ValueId),
     /// 整数与 `fix` 的最大值。
@@ -375,8 +376,8 @@ pub enum Op {
     HostRequest(Id, Vec<Vec<ValueId>>),
 
     // —— 外部 ——
-    /// 同步外部调用，不可撤销；结果是返回值。
-    ExternCall(Id, Vec<Vec<ValueId>>),
+    /// 同步外部调用，不可撤销：外部函数名、实参、返回布局。结果是按返回布局展开的返回值。
+    ExternCall(Id, Vec<Vec<ValueId>>, Id),
 
     // —— 快照 ——
     /// 捕获整个世界和定时器出箱；每次得到一个新句柄。

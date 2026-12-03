@@ -3,7 +3,7 @@
 func ask {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"bool"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"ask","caller":null,"layer":false,"owner":null}]}
 b0(v0: i32):
   Charge "Inherited" @"ask:1" f0
-  v1: i32 = ExternCall ["host.square",[["v0"]]] @"ask:2" f0
+  v1: i32 = ExternCall ["host.square",[["v0"]],"i32"] @"ask:2" f0
   v2: snapshot = Snapshot @"ask:3" f0
   Schedule {"target":"later","args":{"n":["v1"]},"delay":"v0"} @"ask:4" f0
   v3: snapshot = Snapshot @"ask:5" f0

@@ -16,7 +16,7 @@ b1(v3: tag "opt", v4: bits, v5: i32):
   v6: bool = IsCase ["v3","some"]
   Br ["v6",["b2",[]],["b3",[]]]
 b2():
-  v7: i32 = Payload ["v4","some",0]
+  v7: i32 = Payload ["v4","opt","some",0]
   Ret ["v7"]
 b3():
   Ret ["v5"]

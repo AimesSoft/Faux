@@ -131,7 +131,7 @@ fn instruction_effects_follow_the_design() {
     assert!(snapshot.fresh && snapshot.fails);
     let schedule = ops.iter().find(|op| name(op) == "Schedule").unwrap();
     assert!(effect(schedule).writes.contains(Parts::TIMERS));
-    let external = effect(&Op::ExternCall("f".into(), vec![]));
+    let external = effect(&Op::ExternCall("f".into(), vec![], "i32".into()));
     assert_eq!(external.writes, Parts::OVERLAY.with(Parts::HOST_REQUESTS));
     assert_eq!(external.kills, Kills::None);
     assert!(effect(&Op::Local(vec![])).fresh && effect(&Op::Spawn).fresh);
@@ -322,7 +322,10 @@ fn edits_follow_the_kill_rule_of_the_table() {
     );
     assert_eq!(edit(Op::Destroy(v(1))), Edit::Destroy(v(1)));
     assert_eq!(edit(Op::Spawn), Edit::Nothing);
-    assert_eq!(edit(Op::ExternCall("f".into(), vec![])), Edit::Nothing);
+    assert_eq!(
+        edit(Op::ExternCall("f".into(), vec![], "i32".into())),
+        Edit::Nothing
+    );
     let raw = |op| Op::RawOp {
         raw: Raw {
             op,
