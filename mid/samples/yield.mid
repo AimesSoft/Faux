@@ -1,0 +1,12 @@
+# 挂起：帧状态记恢复后继的位点、规范活槽、完整参数窗口、计量归属；后继的输入全部取自帧状态。
+{"session":"yield","entry":"tick","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func tick {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"acc":{"Value":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"tick","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: i32 = Const 1
+  v2: i32, v3: bool = OvArith ["Add","v0","v1"]
+  Check ["Overflow","v3"] @"tick:1" f0
+  Yield {"state":{"resume":{"node":"tick","ordinal":3},"slots":{"acc":["v2"]},"window":{"n":["v0"]},"result":null,"owner":null},"next":["b1",["v2","v0"]]} @"tick:2" f0
+b1(v4: i32, v5: i32):
+  v6: i32, v7: bool = OvArith ["Add","v4","v5"]
+  Check ["Overflow","v7"] @"tick:3" f0
+  Ret ["v6"]

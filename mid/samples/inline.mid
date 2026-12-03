@@ -1,0 +1,19 @@
+# 内联与层展开：被调者的补丁层是一个内联帧，展开的下层是层帧（不是新激活，沿袭上层的归属）。
+# 调用计费按调用者帧记；进入下层先对完整窗口做重叠门禁，再强制计费；位点都不改，各带所在帧号。
+{"session":"inline","entry":"outer","layouts":{"Hero":{"Record":{"hp":"i32"}},"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"hero":["Hero",{"hp":3}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func outer {"header":{"signature":{"params":[],"result":"unit"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"outer","caller":null,"layer":false,"owner":null},{"region":"heal.mod-a","caller":{"frame":"f0","site":{"node":"outer.call","ordinal":2}},"layer":false,"owner":"mod-a"},{"region":"heal","caller":{"frame":"f1","site":{"node":"heal.mod-a.next","ordinal":2}},"layer":true,"owner":"mod-a"}]}
+b0():
+  v0: inout "Hero" = Resource "hero"
+  v1: inout "i32" = ProjField ["v0","hp"]
+  Charge "Inherited" @"outer.call:1" f0
+  v2: i32 = Const 5
+  v3: bool = Disjoint ["v1"]
+  Check ["OverlappingInout","v3"] @"heal.mod-a.next:0" f1
+  Charge "Forced" @"heal.mod-a.next:1" f1
+  v4: bool = Valid "v1"
+  Check ["InvalidLocation","v4"] @"heal.read:0" f2
+  v5: i32 = Load "v1"
+  v6: i32, v7: bool = OvArith ["Add","v5","v2"]
+  Check ["Overflow","v7"] @"heal.add:0" f2
+  Store ["v1",["v6"]] @"heal.write:0" f2
+  Ret []

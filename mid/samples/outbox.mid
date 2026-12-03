@@ -1,0 +1,13 @@
+# 出箱：事件、启动任务（先计费）、输出、填格、面板文本、宿主请求。函数本体有静态归属，计费是已归属类。
+{"session":"outbox","entry":"report","layouts":{"Ping":{"Record":{"n":"i32"}},"f64":{"Number":"F64"},"i32":"I32","text":"Text","unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func report {"header":{"signature":{"params":[["msg",{"Value":"text"}],["n",{"Value":"i32"}]],"result":"unit"},"slots":{},"owner":"mod-a","lower":null},"frames":[{"region":"report","caller":null,"layer":false,"owner":"mod-a"}]}
+b0(v0: text, v1: i32):
+  Emit ["Ping",["v1"]] @"report:0" f0
+  Charge "Owned" @"report:1" f0
+  Start {"target":"worker","args":{"n":["v1"]}} @"report:2" f0
+  Print "v0" @"report:3" f0
+  v2: f64 = Const 0
+  FillCell ["v1","v1",["v2","v2","v2"]] @"report:4" f0
+  PanelText ["v1","v0"] @"report:5" f0
+  HostRequest ["host.beep",[["v1"]]] @"report:6" f0
+  Ret []

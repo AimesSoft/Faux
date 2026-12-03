@@ -1,0 +1,17 @@
+# 浮点：按位相等、IEEE 比较、全序比较是三条不同的指令；常量写成位模式。
+{"session":"float","entry":"blend","layouts":{"bool":"Bool","f32":{"Number":"F32"},"f64":{"Number":"F64"}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func blend {"header":{"signature":{"params":[["x",{"Value":"f32"}],["y",{"Value":"f64"}]],"result":"f64"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"blend","caller":null,"layer":false,"owner":null}]}
+b0(v0: f32, v1: f64):
+  v2: f64 = Fconvert "v0"
+  v3: f64 = Const 4607182418800017408
+  v4: f64 = Farith ["Add","v2","v3"]
+  v5: f64 = Farith ["Mul","v4","v1"]
+  v6: bool = Fcmp ["Lt","v5","v1"]
+  # 全序下的最小值：全序比较加选择。
+  v7: bool = TotalCmp ["Gt","v5","v1"]
+  v8: f64 = Select ["v7","v1","v5"]
+  v9: bool = EqBits ["v8","v5"]
+  v10: f64 = Select ["v6","v8","v2"]
+  Br ["v9",["b1",["v10"]],["b1",["v1"]]]
+b1(v11: f64):
+  Ret ["v11"]

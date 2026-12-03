@@ -1,0 +1,20 @@
+# 实体与组件：新建实体（带位点、可失败）、查安装、装上、取组件根、卸下、销毁。
+{"session":"entity","entry":"breed","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{"Health":"i32"},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func breed {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"breed","caller":null,"layer":false,"owner":null}]}
+b0():
+  Charge "Inherited" @"breed:0" f0
+  v0: entity = Spawn @"breed:1" f0
+  v1: bool = Installed ["v0","Health"]
+  v2: bool = Const false
+  v3: bool = Const true
+  v4: bool = Select ["v1","v2","v3"]
+  Check ["AlreadyInstalled","v4"] @"breed:2" f0
+  v5: i32 = Const 10
+  Attach ["v0","Health",["v5"]] @"breed:2" f0
+  v6: bool = Installed ["v0","Health"]
+  Check ["InvalidLocation","v6"] @"breed:3" f0
+  v7: inout "i32" = Component ["v0","Health"]
+  v8: i32 = Load "v7"
+  Detach ["v0","Health"] @"breed:4" f0
+  Destroy "v0" @"breed:5" f0
+  Ret ["v8"]

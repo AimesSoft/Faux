@@ -1,0 +1,22 @@
+# 数组游标第一轮不建模：打开走原样指令，推进走原样终结指令。
+# 推进的正常出口写出推进后的游标和元素位置，它们依次是正常后继的前两个参数，后面接跳转里给的累计值；
+# 耗尽出口不带输出。
+{"session":"cursor","entry":"total","layouts":{"Ints":{"Array":"i32"},"bool":"Bool","i32":"I32"},"resources":{"items":["Ints",[2,3]]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+func total {"header":{"signature":{"params":[],"result":"i32"},"slots":{"e":{"Inout":"i32"},"it":{"ArrayCursor":["Ints",false]},"items":{"Inout":"Ints"}},"owner":null,"lower":null},"frames":[{"region":"total","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: inout "Ints" = Resource "items"
+  v1: opaque {"ArrayCursor":["Ints",false]} = RawOp {"op":{"OpenArray":["it","items",false]},"inputs":{"items":["v0"]},"outputs":["it"]} @"total:1" f0
+  v2: i32 = Const 0
+  Jump ["b1",["v1","v2"]]
+b1(v3: opaque {"ArrayCursor":["Ints",false]}, v4: i32):
+  RawTerm {"raw":{"op":{"AdvanceArray":["it","e","total.done:0"]},"inputs":{"it":["v3"]},"outputs":["it","e"]},"normal":["b2",["v4"]],"exhausted":["b3",["v4"]]} @"total.next:0" f0
+b2(v5: opaque {"ArrayCursor":["Ints",false]}, v6: inout "i32", v7: i32):
+  v8: bool = Valid "v6"
+  Check ["InvalidLocation","v8"] @"total.read:0" f0
+  v9: i32 = Load "v6"
+  v10: i32, v11: bool = OvArith ["Add","v7","v9"]
+  Check ["Overflow","v11"] @"total.add:0" f0
+  Charge "Inherited" @"total.back:0" f0
+  Jump ["b1",["v5","v10"]]
+b3(v12: i32):
+  Ret ["v12"]

@@ -1,0 +1,21 @@
+# 计数循环：块参数承载循环变量，回边先计费再跳转。
+{"session":"loop","entry":"count","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+func count {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"count","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: i32 = Const 0
+  v2: i32 = Const 1
+  Jump ["b1",["v1","v1"]]
+# 循环头：累计和、下标。
+b1(v3: i32, v4: i32):
+  v5: bool = Icmp ["Lt","v4","v0"]
+  Br ["v5",["b2",[]],["b3",[]]]
+b2():
+  v6: i32, v7: bool = OvArith ["Add","v3","v4"]
+  Check ["Overflow","v7"] @"loop:2" f0
+  v8: i32, v9: bool = OvArith ["Add","v4","v2"]
+  Check ["Overflow","v9"] @"loop:3" f0
+  # 执行形的 `Back` 拆成计费和跳转，跳转不带位点。
+  Charge "Inherited" @"again:0" f0
+  Jump ["b1",["v6","v8"]]
+b3():
+  Ret ["v3"]

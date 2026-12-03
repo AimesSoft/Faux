@@ -1,0 +1,14 @@
+# fix 的除法：先查除零，再查溢出，同一位点内顺序固定；取整、正弦、乘法。
+{"session":"fix","entry":"wave","layouts":{"bool":"Bool","fix":{"Number":"Fix"}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func wave {"header":{"signature":{"params":[["t",{"Value":"fix"}],["k",{"Value":"fix"}]],"result":"fix"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"wave","caller":null,"layer":false,"owner":null}]}
+b0(v0: fix, v1: fix):
+  v2: fix = Const 0
+  v3: bool = Icmp ["Ne","v1","v2"]
+  Check ["DivideZero","v3"] @"wave:0" f0
+  v4: fix, v5: bool = OvArith ["Div","v0","v1"]
+  Check ["Overflow","v5"] @"wave:0" f0
+  v6: fix = Floor "v4"
+  v7: fix = SinTurns "v6"
+  v8: fix, v9: bool = OvArith ["Mul","v7","v1"]
+  Check ["Overflow","v9"] @"wave:1" f0
+  Ret ["v8"]

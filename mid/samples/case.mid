@@ -1,0 +1,19 @@
+# 和型位置：读分支编号、按分支投影、整值读出再写回（分支编号加裸字载荷）。
+{"session":"case","entry":"peek","layouts":{"Slot":{"Sum":{"empty":"unit","full":"i32"}},"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"slot":["Slot",{"full":3}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func peek {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"peek","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: inout "Slot" = Resource "slot"
+  v1: tag "Slot", v2: bits = Load "v0"
+  Store ["v0",["v1","v2"]] @"peek:1" f0
+  v3: tag "Slot" = Tag "v0"
+  v4: bool = IsCase ["v3","full"]
+  Br ["v4",["b1",[]],["b2",[]]]
+b1():
+  v5: inout "i32" = ProjCase ["v0","full"]
+  v6: bool = Valid "v5"
+  Check ["InvalidLocation","v6"] @"peek:3" f0
+  v7: i32 = Load "v5"
+  Ret ["v7"]
+b2():
+  v8: i32 = Const -1
+  Ret ["v8"]

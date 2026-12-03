@@ -1,0 +1,20 @@
+# 表：按键写入、按键投影、删除并取回被删项的可选值、只删除、长度。
+{"session":"map","entry":"bump","layouts":{"Scores":{"Map":"i32"},"bool":"Bool","i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"unit":{"Record":{}}},"resources":{"scores":["Scores",{"1":10}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func bump {"header":{"signature":{"params":[["k",{"Value":"i32"}],["v",{"Value":"i32"}]],"result":"opt"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"bump","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32, v1: i32):
+  v2: inout "Scores" = Resource "scores"
+  Put ["v2","v0",["v1"]] @"bump:1" f0
+  v3: inout "i32" = ProjKey ["v2","v0"]
+  v4: i32 = Load "v3"
+  v5: tag "opt", v6: bits = Remove ["v2","v0"] @"bump:3" f0
+  Remove ["v2","v4"] @"bump:4" f0
+  v7: i32 = Len "v2"
+  v8: i32 = Const 0
+  v9: bool = Icmp ["Eq","v7","v8"]
+  Br ["v9",["b1",[]],["b2",[]]]
+b1():
+  Ret ["v5","v6"]
+b2():
+  v10: tag "opt" = Const "none"
+  v11: bits = Const 0
+  Ret ["v10","v11"]

@@ -1,0 +1,10 @@
+# 带溢出检查的加法：常量、报告溢出的算术、检查、返回。
+{"session":"scalar","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func main {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"main","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: i32 = Const 2147483646
+  v1: i32 = Const 1
+  # 执行形的 `Add` 拆成报告溢出的加法和同位点的检查。
+  v2: i32, v3: bool = OvArith ["Add","v0","v1"]
+  Check ["Overflow","v3"] @"main:0" f0
+  Ret ["v2"]

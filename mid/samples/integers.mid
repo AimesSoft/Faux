@@ -1,0 +1,17 @@
+# 回绕与饱和算术、整数比较、选择、i32 范围判断、最值与夹取。入口块参数按签名顺序承载参数。
+{"session":"integers","entry":"mix","layouts":{"bool":"Bool","i64":"I64","u8s":{"Number":{"Integer":{"bits":8,"signed":false,"overflow":"Saturate"}}},"u8w":{"Number":{"Integer":{"bits":8,"signed":false,"overflow":"Wrap"}}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func mix {"header":{"signature":{"params":[["a",{"Value":"u8w"}],["b",{"Value":"u8s"}],["n",{"Value":"i64"}]],"result":"i64"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"mix","caller":null,"layer":false,"owner":null}]}
+b0(v0: u8.wrap, v1: u8.sat, v2: i64):
+  v3: u8.wrap = Arith ["Add","Wrap","v0","v0"]
+  v4: u8.sat = Arith ["Mul","Saturate","v1","v1"]
+  v5: u8.wrap = Arith ["Shr","Wrap","v3","v3"]
+  v6: bool = FitI32 "v2"
+  v7: i64 = Const 0
+  v8: i64 = Const 100
+  v9: i64 = Clamp ["v2","v7","v8"]
+  v10: i64 = Min ["v2","v8"]
+  v11: i64 = Max ["v2","v7"]
+  v12: bool = Icmp ["Lt","v10","v11"]
+  v13: i64 = Select ["v12","v9","v10"]
+  v14: i64 = Select ["v6","v13","v7"]
+  Ret ["v14"]

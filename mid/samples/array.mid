@@ -1,0 +1,13 @@
+# 数组的世界写：追加、插入、删除、排序、弹出（得到可选值）、清空。检查已拆出，写本身不失败。
+{"session":"array","entry":"edit","layouts":{"Ints":{"Array":"i32"},"bool":"Bool","i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"unit":{"Record":{}}},"resources":{"items":["Ints",[2,3]]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func edit {"header":{"signature":{"params":[["v",{"Value":"i32"}]],"result":"opt"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"edit","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: inout "Ints" = Resource "items"
+  Push ["v1",["v0"]] @"edit:1" f0
+  v2: i32 = Const 0
+  Insert ["v1","v2",["v0"]] @"edit:2" f0
+  Erase ["v1","v2"] @"edit:3" f0
+  Sort "v1" @"edit:4" f0
+  v3: tag "opt", v4: bits = Pop "v1" @"edit:5" f0
+  Clear "v1" @"edit:6" f0
+  Ret ["v3","v4"]

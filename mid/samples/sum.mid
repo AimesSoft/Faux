@@ -1,0 +1,22 @@
+# 和型拆成分支编号加裸字载荷：判分支、在已知分支下解释载荷、常量的分支编号与裸字。
+{"session":"sum","entry":"pick","layouts":{"bool":"Bool","i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func nothing {"header":{"signature":{"params":[],"result":"opt"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"nothing","caller":null,"layer":false,"owner":null}]}
+b0():
+  # 不活动分支的载荷是填充字，比较时不参与。
+  v0: tag "opt" = Const "none"
+  v1: bits = Const 0
+  Ret ["v0","v1"]
+func pick {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"pick","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: tag "opt" = Const "some"
+  v1: bits = Const 5
+  v2: i32 = Const 0
+  Jump ["b1",["v0","v1","v2"]]
+b1(v3: tag "opt", v4: bits, v5: i32):
+  v6: bool = IsCase ["v3","some"]
+  Br ["v6",["b2",[]],["b3",[]]]
+b2():
+  v7: i32 = Payload ["v4","some",0]
+  Ret ["v7"]
+b3():
+  Ret ["v5"]

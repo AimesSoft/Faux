@@ -1,0 +1,23 @@
+# 下标的检查拆分：i32 范围、父位置有效、下界与长度，都在同一位点；随后投影、读。
+{"session":"index","entry":"pick","layouts":{"Ints":{"Array":"i32"},"Store":{"Record":{"cells":"Ints"}},"bool":"Bool","i32":"I32","i64":"I64"},"resources":{"store":["Store",{"cells":[4,5,6]}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func pick {"header":{"signature":{"params":[["i",{"Value":"i64"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"pick","caller":null,"layer":false,"owner":null}]}
+b0(v0: i64):
+  v1: inout "Store" = Resource "store"
+  v2: bool = Valid "v1"
+  Check ["InvalidLocation","v2"] @"pick:1" f0
+  v3: inout "Ints" = ProjField ["v1","cells"]
+  v4: bool = FitI32 "v0"
+  Check ["OutOfBounds","v4"] @"pick:2" f0
+  v5: bool = Valid "v3"
+  Check ["InvalidLocation","v5"] @"pick:2" f0
+  v6: i64 = Len "v3"
+  v7: i64 = Const 0
+  v8: bool = Icmp ["Ge","v0","v7"]
+  Check ["OutOfBounds","v8"] @"pick:2" f0
+  v9: bool = Icmp ["Lt","v0","v6"]
+  Check ["OutOfBounds","v9"] @"pick:2" f0
+  v10: inout "i32" = ProjIndex ["v3","v0"]
+  v11: bool = Valid "v10"
+  Check ["InvalidLocation","v11"] @"pick:3" f0
+  v12: i32 = Load "v10"
+  Ret ["v12"]

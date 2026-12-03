@@ -1,0 +1,18 @@
+# 未展开的进入下一层：带下层区域和替换后的完整窗口；同一层体里第二次进入仍从本层进入时的窗口出发。
+# 帧状态里的窗口是本层进入时的完整窗口，结果槽名指出下层的返回值落在哪个规范槽。
+{"session":"layer","entry":"greet.mod-a","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+func greet {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"greet","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  Ret ["v0"]
+func greet.mod-a {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"first":{"Value":"i32"},"second":{"Value":"i32"}},"owner":"mod-a","lower":"greet"},"frames":[{"region":"greet.mod-a","caller":null,"layer":false,"owner":"mod-a"}]}
+b0(v0: i32):
+  v1: i32 = Const 1
+  v2: i32 = Arith ["Add","Wrap","v0","v1"]
+  Charge "Forced" @"greet.mod-a.next:1" f0
+  Next {"lower":"greet","window":{"n":["v2"]},"state":{"resume":{"node":"greet.mod-a","ordinal":0},"slots":{},"window":{"n":["v0"]},"result":"first","owner":"mod-a"},"next":["b1",["v0"]]} @"greet.mod-a.next:2" f0
+b1(v3: i32, v4: i32):
+  Charge "Forced" @"greet.mod-a.again:1" f0
+  Next {"lower":"greet","window":{"n":["v4"]},"state":{"resume":{"node":"greet.mod-a","ordinal":1},"slots":{"first":["v3"]},"window":{"n":["v4"]},"result":"second","owner":"mod-a"},"next":["b2",["v3"]]} @"greet.mod-a.again:2" f0
+b2(v5: i32, v6: i32):
+  v7: i32 = Arith ["Add","Wrap","v6","v5"]
+  Ret ["v7"]

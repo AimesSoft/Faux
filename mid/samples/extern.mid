@@ -1,0 +1,11 @@
+# 同步外部调用（计费在回调之前落账）、两次快照各得新句柄、排定时任务。
+{"session":"extern","entry":"ask","layouts":{"bool":"Bool","i32":"I32","snap":"Snapshot"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func ask {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"bool"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"ask","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  Charge "Inherited" @"ask:1" f0
+  v1: i32 = ExternCall ["host.square",[["v0"]]] @"ask:2" f0
+  v2: snapshot = Snapshot @"ask:3" f0
+  Schedule {"target":"later","args":{"n":["v1"]},"delay":"v0"} @"ask:4" f0
+  v3: snapshot = Snapshot @"ask:5" f0
+  v4: bool = EqBits ["v2","v3"]
+  Ret ["v4"]

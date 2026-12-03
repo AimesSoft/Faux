@@ -1,0 +1,9 @@
+#![forbid(unsafe_code)]
+//! 优化形：规范执行形之上的 SSA 表示，原生后端和解释器共用。
+//!
+//! 规范执行形（`faux_exec::ir::Program`）不动，优化形从它构建，各遍只在优化形上做。
+//! 本 crate 只依赖 `faux_exec`，并尽量沿用它的类型：位点是 `faux_exec::ir::Site`，
+//! 常量是 `serde_json::Value`，布局、槽类型、会话头都按名字指向执行形的定义。
+
+pub mod ir;
+mod text;

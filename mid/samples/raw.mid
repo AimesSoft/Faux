@@ -1,0 +1,20 @@
+# 原样指令：尚未建模的执行形操作原样包进来，槽名按所在区域的槽表解释。
+# 输入是槽到承载它的值；输出的值依次承载输出槽，平铺记录展开成叶，和型展开成分支编号加裸字。
+{"session":"raw","entry":"seen","layouts":{"Kind":{"RegistryId":["iron","wood"]},"Ping":{"Record":{"n":"i32"}},"Pings":{"Array":"Ping"},"Row":{"Record":{"cost":"i32","weight":"i32"}},"fix":{"Number":"Fix"},"i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"text":"Text","unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func row {"header":{"signature":{"params":[["kind",{"Value":"Kind"}]],"result":"Row"},"slots":{"kind":{"Value":"Kind"},"row":{"Value":"Row"}},"owner":null,"lower":null},"frames":[{"region":"row","caller":null,"layer":false,"owner":null}]}
+b0(v0: registry "Kind"):
+  v1: i32, v2: i32 = RawOp {"op":{"RegistryLookup":["row","kind",{"iron":{"cost":3,"weight":7},"wood":{"cost":1,"weight":2}}]},"inputs":{"kind":["v0"]},"outputs":["row"]} @"row:0" f0
+  Ret ["v1","v2"]
+func seen {"header":{"signature":{"params":[],"result":"Pings"},"slots":{"seen":{"Value":"Pings"}},"owner":null,"lower":null},"frames":[{"region":"seen","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: opaque {"Value":"Pings"} = RawOp {"op":{"Events":["seen","Ping"]},"inputs":{},"outputs":["seen"]} @"seen:0" f0
+  RawOp {"op":"Todo","inputs":{},"outputs":[]} @"seen:1" f0
+  Ret ["v0"]
+func show {"header":{"signature":{"params":[["n",{"Value":"fix"}],["digits",{"Value":"i32"}]],"result":"text"},"slots":{"digits":{"Value":"i32"},"n":{"Value":"fix"},"text":{"Value":"text"}},"owner":null,"lower":null},"frames":[{"region":"show","caller":null,"layer":false,"owner":null}]}
+b0(v0: fix, v1: i32):
+  v2: text = RawOp {"op":{"Builtin":["text","Format",["n","digits"],false]},"inputs":{"digits":["v1"],"n":["v0"]},"outputs":["text"]} @"show:2" f0
+  Ret ["v2"]
+func wrap {"header":{"signature":{"params":[["x",{"Value":"i32"}]],"result":"opt"},"slots":{"o":{"Value":"opt"},"x":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"wrap","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  v1: tag "opt", v2: bits = RawOp {"op":{"PackSum":["o","some","x"]},"inputs":{"x":["v0"]},"outputs":["o"]} @"wrap:0" f0
+  Ret ["v1","v2"]
