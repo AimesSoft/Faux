@@ -1041,6 +1041,11 @@ impl SharedHosted {
             let mut texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
             params(&codec, &mut entry.params, &mut texts);
         }
+        // 事件按本入口的布局从本帧输入里取；非输入入口不做任何事。
+        if let Some(layout) = &entry.input_layout {
+            let inputs: Vec<rt::Value> = context.inputs(layout).map(|value| codec.to_value(layout, value)).collect();
+            entry.prepare_inputs(&inputs, &codec);
+        }
         let metered = context.metered();
         let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
             let mut meter = [*budget, *fuel];

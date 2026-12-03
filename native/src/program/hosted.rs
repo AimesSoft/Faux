@@ -33,6 +33,8 @@ enum Slot {
     TableRef { key: String, function: String, pc: usize, path: Vec<String> },
     /// 读表版的冻结遍历游标：位置变量与来源。
     FrozenRef(String, String, usize),
+    /// 输入游标：位置变量；事件由宿主按每次会话尝试交给入口，只在本帧内有效。
+    Input(String),
 }
 
 /// 读表版的数据来源，都按（函数，步号）在本会话程序的执行形里取，按会话布局平铺成字表。
@@ -87,6 +89,8 @@ pub(super) struct Lowering {
     pub externs: Vec<ExternPlan>,
     /// 帧内动态数组缓冲的元素字宽。
     pub buffers: Vec<usize>,
+    /// 本入口读取的事件布局；非空时宿主每次调用前按它平铺本帧事件。
+    pub inputs: Option<String>,
     /// 展开进本入口的同步被调者；共享世界里它们都须仍是本体全速版或读表版，入口才可用。
     pub inlined: BTreeSet<String>,
     /// 读表版：常量、字面量和冻结表都从 `data` 的字表取，不烘进代码。
@@ -169,7 +173,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
-                strings: vec![String::new()], formats: vec![], externs: vec![], buffers: vec![],
+                strings: vec![String::new()], formats: vec![], externs: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], sites: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -902,6 +906,35 @@ impl<'a> Emitter<'a> {
                     }
                     writeln!(body, "{position} += 1;").unwrap();
                 }
+                OpenInputs(dst, layout) => {
+                    // 本帧事件表由宿主在进入入口前放好，区域代码只读位置与项数。
+                    // 一个入口只承载一种事件布局；遍历第二种时退回旧路径，免得两个游标读同一张表。
+                    if self.image.inputs.as_ref().is_some_and(|known| known != layout) {
+                        return Err("区域入口只能遍历一种输入布局".into());
+                    }
+                    self.image.inputs = Some(layout.clone());
+                    let position = self.fresh("input");
+                    writeln!(declared, "uint64_t {position};").unwrap();
+                    writeln!(body, "{position} = 0;").unwrap();
+                    slots.insert(dst.clone(), Slot::Input(position));
+                }
+                AdvanceInput(cursor, dst, end) => {
+                    let Slot::Input(position) = get(&slots, cursor)? else { return Err("输入推进需要输入游标".into()); };
+                    writeln!(body, "if ({position} >= entry->inputs_len) goto {};", target(end)).unwrap();
+                    if let Some(dst) = dst {
+                        let output = self.fresh("event");
+                        let width = self.width(layout(dst))?;
+                        // 事件的字宽须与入口平铺时的单项字宽一致，否则取到的字会错位。
+                        if self.image.inputs.as_ref().is_some_and(|layout| self.width(layout).ok() != Some(width)) {
+                            return Err("输入游标目标布局与事件布局不符".into());
+                        }
+                        writeln!(declared, "uint64_t {output}[{}];", width.max(1)).unwrap();
+                        // 事件按会话布局平铺在 `entry->inputs` 里，逐项按本入口布局取字。
+                        writeln!(body, "memmove({output}, entry->inputs + {position} * entry->inputs_item, {width} * sizeof(uint64_t));").unwrap();
+                        slots.insert(dst.clone(), Slot::Words(output));
+                    }
+                    writeln!(body, "{position} += 1;").unwrap();
+                }
                 OpenQuery(dst, terms, pairs) => {
                     let mut query = faux_runtime::Query::default();
                     for (key, access) in terms {
@@ -1535,6 +1568,10 @@ pub(super) struct Entry {
     pub params: *const u64,
     pub result: *mut u64,
     pub buffers: *mut Buffer,
+    /// 本帧事件：按事件布局平铺的字、项数与单项字宽。
+    pub inputs: *const u64,
+    pub inputs_len: usize,
+    pub inputs_item: usize,
     pub tables: *const *const u64,
     pub metered: u32,
 }

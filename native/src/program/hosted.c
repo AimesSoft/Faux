@@ -24,6 +24,9 @@ typedef struct {
     const uint64_t *params;
     uint64_t *result;
     N6Buffer *buffers;
+    /* 本帧事件：按事件布局平铺的字，`inputs_item` 是单个事件的字宽。宿主在进入入口前放好。 */
+    const uint64_t *inputs;
+    size_t inputs_len, inputs_item;
     /* 读表版的常量、字面量与冻结表：装载时按会话程序填好，帧内只读。 */
     const uint64_t *const *tables;
     uint32_t metered;

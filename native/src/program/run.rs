@@ -1216,6 +1216,12 @@ struct HostedEntry {
     /// 读表版的字表及其地址；装载时填好，帧内只读。
     _tables: Vec<Vec<u64>>,
     table_words: Vec<*const u64>,
+    /// 本入口读取的事件布局与本帧平铺后的事件字（每次调用前按它填好）。
+    input_layout: Option<String>,
+    input_words: Vec<u64>,
+    input_item: usize,
+    /// 本帧事件个数；单独记，因为无字段的事件字宽为 0。
+    input_count: usize,
 }
 
 impl HostedEntry {
@@ -1224,6 +1230,7 @@ impl HostedEntry {
         program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
     {
         let target = lowering.target.clone();
+        let widths = Codec { layouts: &program.config.layouts, ids: ids.clone() };
         let (tables, strings) = lowering.fill(program, ids).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
         let table_words = tables.iter().map(|table| table.as_ptr()).collect();
         let mut plan = world.region_plan_v2();
@@ -1249,10 +1256,30 @@ impl HostedEntry {
         let mut storage = vec![Vec::new(); lowering.buffers.len()];
         let buffers = storage.iter_mut().map(|words: &mut Vec<u64>| super::hosted::Buffer { words: words.as_mut_ptr(), len: 0, cap: 0 }).collect();
         let (params, result) = (Vec::with_capacity(lowering.param_words), vec![0; lowering.result_words]);
+        let input_item = lowering.inputs.as_ref().map_or(Ok(0), |layout| {
+            widths.layouts.get(layout).map(|_| widths.words(layout))
+                .ok_or_else(|| format!("区域入口 {target} 的事件布局没有定长字宽"))
+        })?;
+        let input_layout = lowering.inputs.clone();
         Ok(Self {
             lowering, plan, fields, sums, arrays, components, entry, params, result,
             strings, dynamic_texts: Vec::new(), storage, buffers, _tables: tables, table_words,
+            input_layout, input_words: Vec::new(), input_item, input_count: 0,
         })
+    }
+
+    /// 按本入口的事件布局把事件平铺进 `input_words`；非输入入口不做任何事。
+    /// 事件取自本帧：封闭会话直接给事件表，共享世界给已按会话布局转好的值。
+    fn prepare_inputs(&mut self, inputs: &[rt::Value], codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) {
+        let Some(layout) = &self.input_layout else { return };
+        self.input_words.clear();
+        self.input_count = inputs.len();
+        for value in inputs {
+            let mut texts = TextPool { statics: &self.strings, dynamic: &mut self.dynamic_texts };
+            self.input_words.resize(self.input_words.len() + self.input_item, 0);
+            let start = self.input_words.len() - self.input_item;
+            codec.flatten_into(layout, value, &mut self.input_words[start..], &mut texts);
+        }
     }
 
     /// 参数取自 `self.params`，返回值写入 `self.result`。`world` 是本次借给区域的世界，
@@ -1268,8 +1295,9 @@ impl HostedEntry {
         let births = structure.births();
         let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
             arrays: self.arrays.as_ptr(), births: births.as_ptr(), births_len: births.len(),
-            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), buffers, tables: self.table_words.as_ptr(),
-            metered: metered.into() };
+            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), buffers,
+            inputs: self.input_words.as_ptr(), inputs_len: self.input_count,
+            inputs_item: self.input_item, tables: self.table_words.as_ptr(), metered: metered.into() };
         let mut saved = vec![None; self.lowering.queries.len()];
         // 成对查询在宿主侧推进：外层游标，以及当前左行（出生号、左行前的检查点、右游标）。
         let mut pairs = vec![None::<(rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>)>; self.lowering.queries.len()];
@@ -3170,6 +3198,11 @@ impl<'a, E: Entries> Session<'a, E> {
         if let Some(hosted) = self.context.hosted.iter_mut().find(|entry| entry.lowering.root && entry.lowering.target == launch.target) {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
             hosted.dynamic_texts.clear();
+            let inputs = self.context.frame_inputs.iter()
+                .filter(|event| hosted.input_layout.as_deref() == Some(event.layout.as_str()))
+                .map(|event| self.context.codec.to_value(&event.layout, &event.value))
+                .collect::<Vec<_>>();
+            hosted.prepare_inputs(&inputs, &self.context.codec);
             let mut structure = SealedStructure {
                 births: &self.context.births,
                 entities: &mut self.context.entities,
