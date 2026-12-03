@@ -4,6 +4,10 @@
 //! 定义处同时写明类型。平铺记录不是值，构形时拆成叶；和型拆成分支编号加若干裸字载荷；
 //! 叶的顺序与原生后端的字平铺顺序相同。凡是"承载一个执行形槽"的地方（调用实参、
 //! 原样指令的输入、帧状态）都写成槽名到一列值：平铺值按叶展开成多个，其余一个。
+//!
+//! 原样指令的每个出口都列出执行形操作在这条边上实际写的槽：`RawOp` 只有一个出口，写出的值
+//! 是它的结果；`RawTerm` 的正常出口和耗尽出口各自写出的值依次是该出口后继的前几个参数。
+//! 游标推进在耗尽边上也可能推进游标，这时耗尽出口带推进后的游标。
 
 use faux_exec::{
     abi::{Fact, Id, Names, Ty},
@@ -180,8 +184,7 @@ pub struct At {
     pub frame: FrameId,
 }
 
-/// 原样指令：尚未建模的执行形操作，连同它涉及的执行形槽与优化形值的对应。
-/// 槽名按指令所在内联帧的区域的槽表解释。效果按最保守登记。
+/// 原样指令包着的执行形操作及其输入。槽名按指令所在内联帧的区域的槽表解释。效果按最保守登记。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Raw {
@@ -189,9 +192,16 @@ pub struct Raw {
     pub op: ExecOp,
     /// 原操作读的槽 → 承载它的值。
     pub inputs: Names<Vec<ValueId>>,
-    /// 原操作写的槽，按输出顺序；输出的值依次承载这些槽（平铺值按叶展开）。
-    /// 原地推进的游标既是输入也是输出。
+}
+
+/// 原样终结指令的一个出口：原操作在这条边上实际写的槽，及去向。
+/// 写出的值依次承载这些槽（平铺值按叶展开），是后继的前几个参数，后面接跳转里给的值。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exit {
+    /// 这条边上写的槽，按输出顺序；原地推进的游标既是输入也是输出。
     pub outputs: Vec<Id>,
+    pub target: Target,
 }
 
 /// 帧状态：挂起点保存的规范段内容，对应 `faux_exec::reference::Segment`。
@@ -373,12 +383,16 @@ pub enum Op {
     Snapshot,
 
     // —— 原样 ——
-    /// 只有正常出口的原样操作；结果依次承载 `outputs` 列的槽。
-    RawOp(Raw),
+    /// 只有正常出口的原样操作：原操作写的槽按输出顺序列出，结果依次承载它们（平铺值按叶展开）。
+    /// 原地推进的游标既是输入也是输出。
+    RawOp {
+        raw: Raw,
+        outputs: Vec<Id>,
+    },
 }
 
-/// 终结指令。终结指令自己不定义值：调用和原样终结的输出依次是正常后继的前几个参数，
-/// 后继的其余参数取跳转里给的值。
+/// 终结指令。终结指令自己不定义值：调用的结果是正常后继的前几个参数，原样终结每个出口
+/// 写出的值是该出口后继的前几个参数；后继的其余参数取跳转里给的值。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Term {
@@ -407,11 +421,12 @@ pub enum Term {
         state: Option<FrameState>,
         next: Target,
     },
-    /// 带第二个出口的原样操作：正常出口的输出依次是正常后继的前几个参数，耗尽出口不带输出。
+    /// 带第二个出口的原样操作：两个出口各带原操作在该边上实际写的槽。游标推进的正常出口带
+    /// 游标和元素；在耗尽边上也推进游标的（如 `AdvanceQuery`、`Row`），耗尽出口带推进后的游标。
     RawTerm {
         raw: Raw,
-        normal: Target,
-        exhausted: Target,
+        normal: Exit,
+        exhausted: Exit,
     },
 }
 

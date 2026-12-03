@@ -1,15 +1,16 @@
-# 查询第一轮不建模：推进一次写出游标、实体、组件位置三个槽，都成为正常后继的参数。
-# 探测组件位置也有第二个出口，没装时走耗尽后继，并把缺省值作为跳转实参带过去。
+# 查询第一轮不建模：推进一次写出游标、实体、组件位置三个槽，都成为正常后继的参数；
+# 查询推进在耗尽边上也推进了游标，耗尽出口带推进后的游标。
+# 探测组件位置也有第二个出口，没装时走耗尽后继，这条边上不写槽，缺省值作为跳转实参带过去。
 {"session":"query","entry":"heal","layouts":{"bool":"Bool","entity":"Entity","i32":"I32","unit":{"Record":{}}},"resources":{},"components":{"Armor":"i32","Health":"i32"},"installed":[[1,"Health",5],[1,"Armor",2],[2,"Health",7]],"before_resume":null,"budget":64,"fuel":64}
 func heal {"header":{"signature":{"params":[],"result":"unit"},"slots":{"armor":{"Inout":"i32"},"hp":{"Inout":"i32"},"q":{"QueryCursor":[[["Health","Write"]],false]},"who":{"Value":"entity"}},"owner":null,"lower":null},"frames":[{"region":"heal","caller":null,"layer":false,"owner":null}]}
 b0():
-  v0: opaque {"QueryCursor":[[["Health","Write"]],false]} = RawOp {"op":{"OpenQuery":["q",[["Health","Write"]],false]},"inputs":{},"outputs":["q"]} @"heal:0" f0
+  v0: opaque {"QueryCursor":[[["Health","Write"]],false]} = RawOp {"raw":{"op":{"OpenQuery":["q",[["Health","Write"]],false]},"inputs":{}},"outputs":["q"]} @"heal:0" f0
   v1: i32 = Const 1
   Jump ["b1",["v0"]]
 b1(v2: opaque {"QueryCursor":[[["Health","Write"]],false]}):
-  RawTerm {"raw":{"op":{"AdvanceQuery":["q",["who","hp"],"heal.done:0"]},"inputs":{"q":["v2"]},"outputs":["q","who","hp"]},"normal":["b2",[]],"exhausted":["b5",[]]} @"heal.next:0" f0
+  RawTerm {"raw":{"op":{"AdvanceQuery":["q",["who","hp"],"heal.done:0"]},"inputs":{"q":["v2"]}},"normal":{"outputs":["q","who","hp"],"target":["b2",[]]},"exhausted":{"outputs":["q"],"target":["b5",[]]}} @"heal.next:0" f0
 b2(v3: opaque {"QueryCursor":[[["Health","Write"]],false]}, v4: entity, v5: inout "i32"):
-  RawTerm {"raw":{"op":{"ProbeComponentPlace":["armor","who","Armor",false,"heal.bare:0"]},"inputs":{"who":["v4"]},"outputs":["armor"]},"normal":["b3",[]],"exhausted":["b4",["v1"]]} @"heal.probe:0" f0
+  RawTerm {"raw":{"op":{"ProbeComponentPlace":["armor","who","Armor",false,"heal.bare:0"]},"inputs":{"who":["v4"]}},"normal":{"outputs":["armor"],"target":["b3",[]]},"exhausted":{"outputs":[],"target":["b4",["v1"]]}} @"heal.probe:0" f0
 b3(v6: inout "i32"):
   v7: i32 = Load "v6"
   Jump ["b4",["v7"]]
@@ -22,5 +23,5 @@ b4(v8: i32):
   Store ["v5",["v11"]] @"heal.write:0" f0
   Charge "Inherited" @"heal.back:0" f0
   Jump ["b1",["v3"]]
-b5():
+b5(v13: opaque {"QueryCursor":[[["Health","Write"]],false]}):
   Ret []

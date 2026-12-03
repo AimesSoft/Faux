@@ -11,9 +11,18 @@
 //!
 //! 定义的值连同类型写在 `=` 前；指令名和 JSON 操作数按 `Op`、`Term` 的构造写，值写作
 //! `"v3"`，跳转目标写作 `["b1",["v2"]]`；`@` 后是位点（`节点:序号` 的 JSON 字符串）和内联帧号。
-//! 每块以一条终结指令结束。类型写作 `i32`、`u8.wrap`、`i64.sat`、`fix`、`f32`、`f64`、`bool`、
-//! `entity`、`text`、`snapshot`、`bits`，或关键字加 JSON：`registry "布局"`、`tag "布局"`、
-//! `inout "布局"`、`readonly "布局"`、`opaque {执行形槽类型}`。空行及 `#` 开头的行不构成内容。
+//! 每块以一条终结指令结束。
+//!
+//! 原样指令写作 `RawOp {"raw":{"op":执行形操作,"inputs":{槽:[值]}},"outputs":[槽]}`；原样终结的
+//! 正常出口和耗尽出口各写作 `{"outputs":[槽],"target":["b2",[值]]}`，出口写出的值是该后继的前几个参数：
+//!
+//! ```text
+//! RawTerm {"raw":{"op":{"Row":["hp","c","scan.done:0"]},"inputs":{"c":["v2"]}},"normal":{"outputs":["c","hp"],"target":["b2",[]]},"exhausted":{"outputs":["c"],"target":["b3",[]]}} @"scan.next:0" f0
+//! ```
+//!
+//! 类型写作 `i32`、`u8.wrap`、`i64.sat`、`fix`、`f32`、`f64`、`bool`、`entity`、`text`、`snapshot`、
+//! `bits`，或关键字加 JSON：`registry "布局"`、`tag "布局"`、`inout "布局"`、`readonly "布局"`、
+//! `opaque {执行形槽类型}`。空行及 `#` 开头的行不构成内容。
 
 use crate::ir::*;
 use faux_exec::{

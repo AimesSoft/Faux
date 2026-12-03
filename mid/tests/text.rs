@@ -10,7 +10,7 @@ macro_rules! samples {
 }
 samples!(
     scalar, integers, loop, fix, float, sum, index, grid, record, case, map, array, entity, outbox,
-    extern, meter, raw, cursor, query, inline, yield, call, layer,
+    extern, meter, raw, cursor, query, rows, inline, yield, call, layer,
 );
 
 fn parse(name: &str, text: &str) -> Module {
@@ -102,7 +102,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HostRequest(..) => "HostRequest",
         Op::ExternCall(..) => "ExternCall",
         Op::Snapshot => "Snapshot",
-        Op::RawOp(..) => "RawOp",
+        Op::RawOp { .. } => "RawOp",
     }
 }
 #[rustfmt::skip]
@@ -209,8 +209,15 @@ fn samples_cover_every_kind() {
                     Term::Next { state: Some(_), .. } => {
                         seen.insert("进入下层的帧状态");
                     }
-                    Term::RawTerm { raw, .. } if !raw.outputs.is_empty() => {
-                        seen.insert("原样终结的输出");
+                    Term::RawTerm {
+                        normal, exhausted, ..
+                    } => {
+                        if !normal.outputs.is_empty() {
+                            seen.insert("原样终结正常出口的输出");
+                        }
+                        if !exhausted.outputs.is_empty() {
+                            seen.insert("原样终结耗尽出口的输出");
+                        }
                     }
                     _ => (),
                 }
@@ -246,7 +253,8 @@ fn samples_cover_every_kind() {
         "挂起的帧状态",
         "调用的帧状态",
         "进入下层的帧状态",
-        "原样终结的输出",
+        "原样终结正常出口的输出",
+        "原样终结耗尽出口的输出",
     ];
     assert_eq!(seen, all_seen.into_iter().collect(), "结构");
 }

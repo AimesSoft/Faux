@@ -1,0 +1,27 @@
+# 组件游标：取下一行时跳过已卸下的候选，耗尽边上游标也推进了，所以耗尽出口带推进后的游标。
+# 这里耗尽后挂起，推进后的游标进帧状态；恢复后再推进同一个游标，看到的是推进后的位置。
+{"session":"rows","entry":"sweep","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{"Health":"i32"},"installed":[[1,"Health",5],[2,"Health",7]],"before_resume":null,"budget":64,"fuel":64}
+func sweep {"header":{"signature":{"params":[],"result":"i32"},"slots":{"c":{"Cursor":"Health"},"hp":{"Inout":"i32"},"sum":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"sweep","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: opaque {"Cursor":"Health"} = RawOp {"raw":{"op":{"Open":["c","Health"]},"inputs":{}},"outputs":["c"]} @"sweep:0" f0
+  v1: i32 = Const 0
+  Jump ["b1",["v0","v1"]]
+b1(v2: opaque {"Cursor":"Health"}, v3: i32):
+  RawTerm {"raw":{"op":{"Row":["hp","c","sweep.done:0"]},"inputs":{"c":["v2"]}},"normal":{"outputs":["c","hp"],"target":["b2",["v3"]]},"exhausted":{"outputs":["c"],"target":["b3",["v3"]]}} @"sweep.next:0" f0
+b2(v4: opaque {"Cursor":"Health"}, v5: inout "i32", v6: i32):
+  v7: bool = Valid "v5"
+  Check ["InvalidLocation","v7"] @"sweep.read:0" f0
+  v8: i32 = Load "v5"
+  v9: i32, v10: bool = OvArith ["Add","v6","v8"]
+  Check ["Overflow","v10"] @"sweep.add:0" f0
+  Charge "Inherited" @"sweep.back:0" f0
+  Jump ["b1",["v4","v9"]]
+b3(v11: opaque {"Cursor":"Health"}, v12: i32):
+  Yield {"state":{"resume":{"node":"sweep.again","ordinal":0},"slots":{"c":["v11"],"sum":["v12"]},"window":{},"result":null,"owner":null},"next":["b4",["v11","v12"]]} @"sweep.done:0" f0
+b4(v13: opaque {"Cursor":"Health"}, v14: i32):
+  RawTerm {"raw":{"op":{"Row":["hp","c","sweep.end:0"]},"inputs":{"c":["v13"]}},"normal":{"outputs":["c","hp"],"target":["b5",["v14"]]},"exhausted":{"outputs":["c"],"target":["b6",["v14"]]}} @"sweep.again:0" f0
+b5(v15: opaque {"Cursor":"Health"}, v16: inout "i32", v17: i32):
+  v18: i32 = Load "v16"
+  Ret ["v18"]
+b6(v19: opaque {"Cursor":"Health"}, v20: i32):
+  Ret ["v20"]
