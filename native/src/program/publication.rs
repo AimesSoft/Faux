@@ -207,19 +207,74 @@ pub fn audit(
     audit_versions(baseline, current, image, None, domains, folded_constants)
 }
 
+/// 读表版的常量占位：值本身走字表，摘要只保留布局所决定的那一部分。
+/// 与 `Op::Int` 的归零同义——文本换成空串、注册表条目换成首个条目、数值与布尔归零。
+fn placeholder(layouts: &faux_exec::abi::Names<Layout>, layout: &str, value: &Value) -> Value {
+    fn walk(layouts: &faux_exec::abi::Names<Layout>, layout: &str, value: &Value) -> Value {
+        match &layouts[layout] {
+            Layout::Record(fields) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, ty)| (key.clone(), walk(layouts, ty, &value[key])))
+                    .collect(),
+            ),
+            Layout::Sum(arms) => {
+                let (tag, payload) = value
+                    .as_object()
+                    .and_then(|fields| fields.into_iter().next())
+                    .map_or((String::new(), &Value::Null), |(tag, payload)| (tag.clone(), payload));
+                match arms.get(&tag) {
+                    Some(ty) => serde_json::json!({tag: walk(layouts, ty, payload)}),
+                    None => Value::Null,
+                }
+            }
+            Layout::Array(item) | Layout::FixedArray(item, _) => Value::Array(
+                value
+                    .as_array()
+                    .map(|items| items.iter().map(|item_value| walk(layouts, item, item_value)).collect())
+                    .unwrap_or_default(),
+            ),
+            Layout::Map(item) | Layout::RegistryMap(_, item) => Value::Object(
+                value
+                    .as_object()
+                    .map(|map| map.iter().map(|(key, item_value)| (key.clone(), walk(layouts, item, item_value))).collect())
+                    .unwrap_or_default(),
+            ),
+            Layout::RegistryId(entries) => Value::String(entries.first().cloned().unwrap_or_default()),
+            Layout::Text | Layout::SaveTicket => Value::String(String::new()),
+            Layout::Bool => Value::Bool(false),
+            Layout::Snapshot => Value::Null,
+            _ => Value::from(0u64),
+        }
+    }
+    walk(layouts, layout, value)
+}
+
 fn table_shape(program: &Program, name: &str, sleeps: &BTreeSet<String>) -> String {
     let mut region = program.regions[name].clone();
+    let types: BTreeMap<&str, &Ty> = region
+        .header
+        .slots
+        .iter()
+        .map(|(key, ty)| (key.as_str(), ty))
+        .chain(region.header.signature.params.iter().map(|(key, ty)| (key.as_str(), ty)))
+        .collect();
     for step in &mut region.steps {
         match &mut step.op {
             Op::Int(_, value) => *value = 0,
-            Op::Resource(_, name) if name.starts_with("$literal:") => {
-                *name = program.config.resources[name].0.clone();
+            // 读表版把常量值取成占位，形状与具体值无关；值本身由字表承担。
+            Op::Const(dst, value) => {
+                if let Some(Ty::Value(layout)) = types.get(dst.as_str()) {
+                    let replacement = placeholder(&program.config.layouts, layout, value);
+                    *value = replacement;
+                }
             }
             Op::OpenFrozen(_, _, items) => items.clear(),
             Op::RegistryLookup(_, _, rows) => rows.clear(),
             _ => (),
         }
     }
+
     let representations: BTreeMap<_, _> = region
         .header
         .slots
@@ -391,7 +446,11 @@ fn audit_candidates(
         let symbol = format!("region{index}");
         let used = premises(&baseline.program, region);
         let mut semantic = body_facts(region, name).to_vec();
+        // 折叠常量的位点映射挂在 `Const` 的位点上（字面量不是伪资源）。
         for step in &region.steps {
+            if !matches!(step.op, Op::Const(..)) {
+                continue;
+            }
             if let Ok((decl, node, _)) =
                 serde_json::from_str::<(String, String, Vec<Value>)>(&step.site.node)
                 && let Some((constant, value)) = folded_constants.get(&(decl, node))

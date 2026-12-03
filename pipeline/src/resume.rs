@@ -7,7 +7,7 @@ use faux_exec::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const LOWERING_VERSION: &str = "faux-pipeline.12";
+pub const LOWERING_VERSION: &str = "faux-pipeline.13";
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

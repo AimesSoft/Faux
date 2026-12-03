@@ -51,7 +51,7 @@ pub(crate) fn data(ty: &Ty) -> &str {
         }
     }
 }
-pub(crate) fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
+pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
     match &layouts[ty] {
         Layout::I32 => value.as_i64().and_then(|n| i32::try_from(n).ok()).is_some(),
         Layout::I64 => value.as_i64().is_some(),
@@ -338,6 +338,18 @@ impl Program {
             };
             match &step.op {
                 Int(dst, _) => write(dst, value("i32"))?,
+                Const(dst, constant) => {
+                    // 类型取槽的布局；值必须按布局检查通过（对象内字段顺序不敏感）。
+                    let Some(Ty::Value(ty)) = types.get(dst) else {
+                        return Err("常量需要值槽".into());
+                    };
+                    let ty = ty.clone();
+                    require(
+                        fits(constant, &ty, &cfg.layouts),
+                        &format!("{} 的常量值不合布局", step.site),
+                    )?;
+                    write(dst, value(&ty))?;
+                }
                 Mark | Charge(_) | ChargeNext => (),
                 GuardInout(slots, _) => {
                     for slot in slots {

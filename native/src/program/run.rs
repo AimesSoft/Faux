@@ -1815,6 +1815,19 @@ impl Context<'_> {
             }
             _ => match &region.steps[pc as usize].op {
                 Op::Int(_, value) => Some(*value as u32 as u64),
+                Op::Const(dst, constant) => {
+                    // 常量无位点、不会失败：标量直接给字，复合值放值堆并给句柄。
+                    let layout = ty(dst);
+                    let value = self.codec.to_value(layout, constant);
+                    if scalar(&self.codec.layouts[layout]) {
+                        let rt::Value::Word(bits) = value else {
+                            return Err(super::HOST_ERROR);
+                        };
+                        Some(bits)
+                    } else {
+                        Some(self.value(value))
+                    }
+                }
                 Op::Yield | Op::Call(..) | Op::Next(..) => {
                     let target = self.program.regions.keys().nth(index).unwrap().clone();
                     let capture = |index, ty: Ty| {

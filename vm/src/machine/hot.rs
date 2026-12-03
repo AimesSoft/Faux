@@ -321,7 +321,7 @@ fn unused(func: &Function, entry: usize, reg: Reg) -> bool {
         seen[pc] = true;
         let op = &func.ops[pc];
         match op {
-            Open(dst, _) | Int(dst, _) | Resource(dst, _) if *dst == reg => continue,
+            Open(dst, _) | Int(dst, _) | Const(dst, _) | Resource(dst, _) if *dst == reg => continue,
             Add(dst, left, right) if *dst == reg && *left != reg && *right != reg => continue,
             Field(dst, src, _) | Case(dst, src, _) | Read(dst, src) if *dst == reg && *src != reg => continue,
             Record(dst, inputs) if *dst == reg && inputs.iter().all(|(_, src)| *src != reg) => continue,

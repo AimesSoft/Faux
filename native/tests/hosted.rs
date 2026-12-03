@@ -72,7 +72,7 @@ entry:13 - Return "result"
 
 #[test]
 fn hosted_call_entry_converts_logical_entities_and_sums() {
-    let program: Program = r#"{"session":"native.call","entry":"main","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"mood":{"Sum":{"Feed":"entity","Idle":"unit"}},"ray":{"Record":{"fed":"i32","mood":"mood"}},"optional<ray>":{"Sum":{"none":"unit","some":"ray"}}},"resources":{"picked":["mood",{"Idle":{}}],"$literal:[\"entity\",7]":["entity",7],"$literal:[\"unit\",{}]":["unit",{}]},"components":{"ray":"ray"},"installed":[[5,"ray",{"fed":3,"mood":{"Idle":{}}}],[7,"ray",{"fed":4,"mood":{"Feed":5}}]],"before_resume":null,"budget":16,"fuel":16}
+    let program: Program = r#"{"session":"native.call","entry":"main","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"mood":{"Sum":{"Feed":"entity","Idle":"unit"}},"ray":{"Record":{"fed":"i32","mood":"mood"}},"optional<ray>":{"Sum":{"none":"unit","some":"ray"}}},"resources":{"picked":["mood",{"Idle":{}}]},"components":{"ray":"ray"},"installed":[[5,"ray",{"fed":3,"mood":{"Idle":{}}}],[7,"ray",{"fed":4,"mood":{"Feed":5}}]],"before_resume":null,"budget":16,"fuel":16}
 region probe {"signature":{"params":[["id",{"Value":"entity"}]],"result":"mood"},"slots":{"idv":{"Inout":"entity"},"idw":{"Value":"entity"},"found":{"Value":"optional<ray>"},"foundl":{"Inout":"optional<ray>"},"rayp":{"Inout":"ray"},"moodp":{"Inout":"mood"},"moodv":{"Value":"mood"}},"owner":null,"lower":null}
 p:0 - Local ["idv","id"]
 p:1 ! Read ["idw","idv"]
@@ -83,13 +83,11 @@ p:5 ! Field ["moodp","rayp","mood"]
 p:6 ! Read ["moodv","moodp"]
 p:7 - Return "moodv"
 region main {"signature":{"params":[],"result":"unit"},"slots":{"ep":{"Inout":"entity"},"e":{"Value":"entity"},"mood":{"Value":"mood"},"pp":{"Inout":"mood"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
-m:0 - Resource ["ep","$literal:[\"entity\",7]"]
-m:1 ! Read ["e","ep"]
+m:0 - Const ["e",7]
 m:2 ! Call ["mood","probe",{"id":"e"}]
 m:5 - Resource ["pp","picked"]
 m:6 ! Write ["pp","mood"]
-m:7 - Resource ["up","$literal:[\"unit\",{}]"]
-m:8 ! Read ["u","up"]
+m:7 - Const ["u",{}]
 m:9 - Return "u"
 "#.parse().unwrap();
     let roots = ["main".into()];
@@ -106,42 +104,34 @@ m:9 - Return "u"
     fs::remove_dir_all(dir).unwrap();
 }
 
-const NUMERIC: &str = r#"{"session":"native.numeric","entry":"tide","layouts":{"bool":"Bool","i32":"I32","fix":{"Number":"Fix"},"unit":{"Record":{}},"flow":{"Record":{"dx":"fix","dy":"fix"}},"flows":{"FixedArray":["flow",4]},"field":{"Record":{"flows":"flows"}}},"resources":{"field":["field",{"flows":[{"dx":0,"dy":0},{"dx":0,"dy":0},{"dx":0,"dy":0},{"dx":0,"dy":0}]}],"$literal:[\"fix\",12884901888]":["fix",12884901888],"$literal:[\"fix\",2147483648]":["fix",2147483648],"$literal:[\"fix\",536870912]":["fix",536870912],"$literal:[\"fix\",4611686018427387904]":["fix",4611686018427387904],"$literal:[\"unit\",{}]":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+const NUMERIC: &str = r#"{"session":"native.numeric","entry":"tide","layouts":{"bool":"Bool","i32":"I32","fix":{"Number":"Fix"},"unit":{"Record":{}},"flow":{"Record":{"dx":"fix","dy":"fix"}},"flows":{"FixedArray":["flow",4]},"field":{"Record":{"flows":"flows"}}},"resources":{"field":["field",{"flows":[{"dx":0,"dy":0},{"dx":0,"dy":0},{"dx":0,"dy":0},{"dx":0,"dy":0}]}]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
 region tide {"signature":{"params":[],"result":"unit"},"slots":{"fp":{"Inout":"field"},"arr":{"Inout":"flows"},"ip":{"Inout":"fix"},"iv":{"Value":"fix"},"hp":{"Inout":"fix"},"hv":{"Value":"fix"},"qp":{"Inout":"fix"},"qv":{"Value":"fix"},"prod":{"Value":"fix"},"idx":{"Value":"i32"},"el":{"Inout":"flow"},"s":{"Value":"fix"},"flow":{"Value":"flow"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 t:0 - Resource ["fp","field"]
 t:1 ! Field ["arr","fp","flows"]
-t:2 - Resource ["ip","$literal:[\"fix\",12884901888]"]
-t:3 ! Read ["iv","ip"]
-t:4 - Resource ["hp","$literal:[\"fix\",2147483648]"]
-t:5 ! Read ["hv","hp"]
+t:2 - Const ["iv",12884901888]
+t:4 - Const ["hv",2147483648]
 t:6 ! Numeric ["prod","Mul","iv","hv"]
 t:7 ! Convert ["idx","prod"]
 t:8 ! Index ["el","arr","idx"]
-t:9 - Resource ["qp","$literal:[\"fix\",536870912]"]
-t:10 ! Read ["qv","qp"]
+t:9 - Const ["qv",536870912]
 t:11 ! Builtin ["s","CosTurns",["qv"],true]
 t:14 - PackRecord ["flow",{"dx":"prod","dy":"s"}]
 t:15 ! Write ["el","flow"]
-t:16 - Resource ["up","$literal:[\"unit\",{}]"]
-t:17 ! Read ["u","up"]
+t:16 - Const ["u",{}]
 t:18 - Return "u"
 region bounds {"signature":{"params":[],"result":"unit"},"slots":{"fp":{"Inout":"field"},"arr":{"Inout":"flows"},"ip":{"Inout":"fix"},"iv":{"Value":"fix"},"prod":{"Value":"fix"},"idx":{"Value":"i32"},"el":{"Inout":"flow"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 b:0 - Resource ["fp","field"]
 b:1 ! Field ["arr","fp","flows"]
-b:2 - Resource ["ip","$literal:[\"fix\",12884901888]"]
-b:3 ! Read ["iv","ip"]
+b:2 - Const ["iv",12884901888]
 b:4 ! Numeric ["prod","Mul","iv","iv"]
 b:5 ! Convert ["idx","prod"]
 b:6 ! Index ["el","arr","idx"]
-b:7 - Resource ["up","$literal:[\"unit\",{}]"]
-b:8 ! Read ["u","up"]
+b:7 - Const ["u",{}]
 b:9 - Return "u"
 region square {"signature":{"params":[],"result":"unit"},"slots":{"gp":{"Inout":"fix"},"gv":{"Value":"fix"},"sq":{"Value":"fix"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
-o:0 - Resource ["gp","$literal:[\"fix\",4611686018427387904]"]
-o:1 ! Read ["gv","gp"]
+o:0 - Const ["gv",4611686018427387904]
 o:2 ! Numeric ["sq","Mul","gv","gv"]
-o:3 - Resource ["up","$literal:[\"unit\",{}]"]
-o:4 ! Read ["u","up"]
+o:3 - Const ["u",{}]
 o:5 - Return "u"
 "#;
 
@@ -173,14 +163,13 @@ fn hosted_fixed_point_and_array_writes_match_exec() {
 
 #[test]
 fn hosted_pairs_and_overlap_match_exec() {
-    let program: Program = r#"{"session":"native.pairs","entry":"count","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"cell":{"Record":{"n":"i32"}}},"resources":{"total":["i32",0],"$literal:[\"unit\",{}]":["unit",{}]},"components":{"cell":"cell","skip":"i32"},"installed":[[3,"cell",{"n":1}],[5,"cell",{"n":10}],[8,"cell",{"n":100}],[8,"skip",0],[9,"cell",{"n":1000}]],"before_resume":null,"budget":64,"fuel":64}
+    let program: Program = r#"{"session":"native.pairs","entry":"count","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"cell":{"Record":{"n":"i32"}}},"resources":{"total":["i32",0]},"components":{"cell":"cell","skip":"i32"},"installed":[[3,"cell",{"n":1}],[5,"cell",{"n":10}],[8,"cell",{"n":100}],[8,"skip",0],[9,"cell",{"n":1000}]],"before_resume":null,"budget":64,"fuel":64}
 region add {"signature":{"params":[["to",{"Inout":"i32"}],["from",{"Inout":"i32"}]],"result":"unit"},"slots":{"t":{"Value":"i32"},"f":{"Value":"i32"},"sum":{"Value":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 a:0 ! Read ["t","to"]
 a:1 ! Read ["f","from"]
 a:2 ! Numeric ["sum","Add","t","f"]
 a:3 ! Write ["to","sum"]
-a:4 - Resource ["up","$literal:[\"unit\",{}]"]
-a:5 ! Read ["u","up"]
+a:4 - Const ["u",{}]
 a:6 - Return "u"
 region count {"signature":{"params":[],"result":"unit"},"slots":{"query":{"QueryCursor":[[["cell","Write"],["skip","Without"]],true]},"left":{"Value":"entity"},"lp":{"Inout":"cell"},"rp":{"Inout":"cell"},"tp":{"Inout":"i32"},"np":{"Inout":"i32"},"done":{"Value":"unit"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 c:0 - OpenQuery ["query",[["cell","Write"],["skip","Without"]],true]
@@ -190,14 +179,12 @@ c:3 - Resource ["tp","total"]
 c:4 ! Field ["np","rp","n"]
 c:5 ! Call ["done","add",{"to":"tp","from":"np"}]
 c:8 ! Back "c:1"
-c:10 - Resource ["up","$literal:[\"unit\",{}]"]
-c:11 ! Read ["u","up"]
+c:10 - Const ["u",{}]
 c:12 - Return "u"
 region twice {"signature":{"params":[],"result":"unit"},"slots":{"tp":{"Inout":"i32"},"done":{"Value":"unit"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 w:0 - Resource ["tp","total"]
 w:1 ! Call ["done","add",{"to":"tp","from":"tp"}]
-w:4 - Resource ["up","$literal:[\"unit\",{}]"]
-w:5 ! Read ["u","up"]
+w:4 - Const ["u",{}]
 w:6 - Return "u"
 "#.parse().unwrap();
     let roots = ["count".into(), "twice".into()];
@@ -222,10 +209,9 @@ w:6 - Return "u"
 
 #[test]
 fn hosted_spawn_attach_and_frame_arrays_match_legacy() {
-    let program: Program = r#"{"session":"native.grow","entry":"grow","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"array<i32>":{"Array":"i32"},"mote":{"Record":{"n":"i32"}},"flow":{"Record":{"dx":"i32","dy":"i32"}},"flows":{"FixedArray":["flow",2]},"field":{"Record":{"flows":"flows"}}},"resources":{"field":["field",{"flows":[{"dx":5,"dy":7},{"dx":11,"dy":13}]}],"out":["i32",0],"$literal:[\"array<i32>\",[]]":["array<i32>",[]],"$literal:[\"unit\",{}]":["unit",{}]},"components":{"mote":"mote"},"installed":[[4,"mote",{"n":1}]],"before_resume":null,"budget":64,"fuel":64}
+    let program: Program = r#"{"session":"native.grow","entry":"grow","layouts":{"bool":"Bool","i32":"I32","entity":"Entity","unit":{"Record":{}},"array<i32>":{"Array":"i32"},"mote":{"Record":{"n":"i32"}},"flow":{"Record":{"dx":"i32","dy":"i32"}},"flows":{"FixedArray":["flow",2]},"field":{"Record":{"flows":"flows"}}},"resources":{"field":["field",{"flows":[{"dx":5,"dy":7},{"dx":11,"dy":13}]}],"out":["i32",0]},"components":{"mote":"mote"},"installed":[[4,"mote",{"n":1}]],"before_resume":null,"budget":64,"fuel":64}
 region grow {"signature":{"params":[],"result":"unit"},"slots":{"lp":{"Inout":"array<i32>"},"lv":{"Value":"array<i32>"},"arr":{"Inout":"array<i32>"},"fz":{"FrozenCursor":"i32"},"item":{"Value":"i32"},"pushed":{"Value":"unit"},"view":{"ReadOnly":"array<i32>"},"len":{"Value":"i32"},"one":{"Value":"i32"},"el":{"Inout":"i32"},"second":{"Value":"i32"},"fp":{"Inout":"field"},"flows":{"Inout":"flows"},"fe":{"Inout":"flow"},"flow":{"Value":"flow"},"fl":{"Inout":"flow"},"dyp":{"Inout":"i32"},"dy":{"Value":"i32"},"s1":{"Value":"i32"},"s2":{"Value":"i32"},"mv":{"Value":"mote"},"e":{"Value":"entity"},"op":{"Inout":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
-g:0 - Resource ["lp","$literal:[\"array<i32>\",[]]"]
-g:1 ! Read ["lv","lp"]
+g:0 - Const ["lv",[]]
 g:2 - Local ["arr","lv"]
 g:3 - OpenFrozen ["fz","i32",[3,4,5]]
 g:4 - Mark
@@ -251,8 +237,7 @@ g:29 ! Spawn "e"
 g:31 ! Attach ["e","mote","mv"]
 g:32 - Resource ["op","out"]
 g:33 ! Write ["op","s2"]
-g:34 - Resource ["up","$literal:[\"unit\",{}]"]
-g:35 ! Read ["u","up"]
+g:34 - Const ["u",{}]
 g:36 - Return "u"
 "#.parse().unwrap();
     let roots = ["grow".into()];

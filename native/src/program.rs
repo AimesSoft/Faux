@@ -51,6 +51,7 @@ pub(crate) fn interpreted_tasks(program: &Program) -> BTreeSet<String> {
                         | Op::Back(_)
                         | Op::Branch(..)
                         | Op::Int(..)
+                        | Op::Const(..)
                         | Op::Copy(..)
                         | Op::Numeric(..)
                         | Op::Local(..)
@@ -1036,6 +1037,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             match &step.op {
                 Op::Read(dst, _)
                 | Op::Int(dst, _)
+                | Op::Const(dst, _)
                 | Op::Copy(dst, _)
                 | Op::Convert(dst, _)
                 | Op::Add(dst, ..)
@@ -1296,6 +1298,11 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     body.bridge(pc as i128, &word(0), &word(0), Some(&out));
                 }
                 Int(dst, value) => body.put(dst, &int(64, i128::from(*value as u32))),
+                // 常量由桥按布局平铺：标量与聚合走同一条 `dispatch`，不会失败。
+                Const(dst, _) => {
+                    let out = body.slots[dst].clone();
+                    body.bridge(pc as i128, &word(0), &word(0), Some(&out));
+                }
                 Copy(dst, src) => {
                     let value = body.get(src);
                     body.put(dst, &value);

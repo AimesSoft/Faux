@@ -100,6 +100,8 @@ enum StepPlan {
     Inline,
     Yield,
     Constant(u64),
+    /// 执行形常量：标量按字放，聚合值与注册表条目平铺成值堆句柄。布局名用于取会话布局。
+    Const { layout: String, value: Value },
     Resource(u32),
     OpenQuery { required: Vec<String>, without: Vec<String>, pairs: bool },
     AdvanceEntity,
@@ -521,6 +523,10 @@ impl MixedTable<'_> {
             .map(|step| {
                 Ok(match &step.op {
                     Op::Int(_, value) => StepPlan::Constant(*value as u32 as u64),
+                    Op::Const(dst, value) => StepPlan::Const {
+                        layout: layout_id(slot_type(region, dst)).to_owned(),
+                        value: value.clone(),
+                    },
                     Op::Resource(_, key) => StepPlan::Resource(
                         ids.resources
                             .resolve(key)
@@ -1331,6 +1337,12 @@ unsafe extern "C" fn bridge(
             return 0;
         }
         StepPlan::Constant(value) => *value,
+        StepPlan::Const { layout, value } => match &call.linked.layouts[layout] {
+            // 注册表条目编号要在会话编号表里解析；标量按语义位宽截断。
+            Layout::RegistryId(_) => call.codec().entry(value.as_str().unwrap()).into(),
+            layout if scalar(layout) => encode_word(layout, value),
+            _ => call.value(call.codec().to_value(layout, value)),
+        },
         StepPlan::Resource(id) => call.place(rt::Place {
             root: rt::Root::Resource(*id),
             path: vec![],

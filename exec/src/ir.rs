@@ -29,6 +29,8 @@ impl std::str::FromStr for Site {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Op {
     Int(Id, i32),
+    /// 常量值：类型取目标槽的布局，值须满足该布局。不失败、无副作用。
+    Const(Id, Value),
     Adjust {
         dst: Id,
         src: Id,
@@ -117,6 +119,7 @@ impl Op {
         !matches!(
             self,
             Self::Int(..)
+                | Self::Const(..)
                 | Self::Less(..)
                 | Self::Equal(..)
                 | Self::Mark

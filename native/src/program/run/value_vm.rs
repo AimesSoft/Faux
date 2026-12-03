@@ -158,23 +158,16 @@ impl ValueVmCode {
 }
 
 fn value_region(program: &Program, region: &Region) -> bool {
-    let has_literals = region
-        .steps
-        .iter()
-        .any(|step| matches!(step.op, Op::Resource(..)));
-    region.steps.iter().all(|step| match &step.op {
-        Op::Resource(_, key) => program.config.resources.get(key).is_some_and(|literal| {
-            key.strip_prefix("$literal:")
-                .is_some_and(|encoded| serde_json::to_string(literal).unwrap() == encoded)
-        }),
-        op => value_op(op, has_literals),
-    })
+    // 纯值闭包不碰世界：真实资源的位置、局部位置都不该出现；常量一律走 `Const`。
+    let _ = program;
+    region.steps.iter().all(|step| value_op(&step.op))
 }
 
-fn value_op(op: &Op, has_literals: bool) -> bool {
+fn value_op(op: &Op) -> bool {
     use Op::*;
     match op {
         Int(..)
+        | Const(..)
         | Adjust { .. }
         | Add(..)
         | Add64(..)
@@ -214,7 +207,7 @@ fn value_op(op: &Op, has_literals: bool) -> bool {
         | Branch(..)
         | Todo => true,
         TakeLocal(..) | Write(..) | Put(..) | Remove(..) | Insert(..) | Erase(..) | Sort(..)
-        | Clear(..) => !has_literals,
+        | Clear(..) => true,
         Builtin(
             _,
             ValueBuiltin::ArrayPush
@@ -222,7 +215,7 @@ fn value_op(op: &Op, has_literals: bool) -> bool {
             | ValueBuiltin::ArrayClear
             | ValueBuiltin::MapRemove,
             ..,
-        ) => !has_literals,
+        ) => true,
         Builtin(_, builtin, ..) => matches!(
             builtin,
             ValueBuiltin::Abs
@@ -330,26 +323,17 @@ mod tests {
     use faux_exec::abi::{Domain, EntryKey, EntryKind, Meter};
 
     #[test]
-    fn literal_pool_is_not_a_game_resource() {
-        let mut program: Program = r#"{"session":"literal.vm.test","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{"$literal:[\"i32\",7]":["i32",7]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
-region root {"signature":{"params":[],"result":"i32"},"slots":{"pos":{"Inout":"i32"},"out":{"Value":"i32"}},"owner":null,"lower":null}
-root.pos:0 - Resource ["pos","$literal:[\"i32\",7]"]
-root.read:0 ! Read ["out","pos"]
+    fn constants_are_value_ops_and_world_roots_are_not() {
+        let program: Program = r#"{"session":"literal.vm.test","entry":"root","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region root {"signature":{"params":[],"result":"i32"},"slots":{"out":{"Value":"i32"}},"owner":null,"lower":null}
+root.value:0 - Const ["out",7]
 root.end:0 - Return "out""#.parse().unwrap();
         assert!(value_region(&program, &program.regions["root"]));
-        program.config.resources.values_mut().next().unwrap().1 = json!(8);
-        assert!(!value_region(&program, &program.regions["root"]));
-        program.config.resources.values_mut().next().unwrap().1 = json!(7);
-        let mut write = program.regions["root"].clone();
-        write.steps.insert(
-            2,
-            Step {
-                site: "root.write:0".parse().unwrap(),
-                failure: true,
-                op: Op::Write("pos".into(), "out".into()),
-            },
-        );
-        assert!(!value_region(&program, &write));
+        assert!(value_op(&Op::Const("out".into(), json!(7))));
+        // 世界资源根不是纯值操作：纯值闭包里不该出现。
+        assert!(!value_op(&Op::Resource("pos".into(), "state".into())));
+        // 写局部是纯值闭包允许的（内容全在会话世界里，不进游戏世界）。
+        assert!(value_op(&Op::Write("pos".into(), "out".into())));
     }
 
     #[test]

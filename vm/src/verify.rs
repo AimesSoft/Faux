@@ -963,6 +963,15 @@ impl Code {
                     }
                     set(*dst, value(ty))?
                 }
+                Const(dst, constant) => {
+                    let Some(Ty::Value(ty)) = func.types.get(*dst) else {
+                        return Err(bad());
+                    };
+                    if !faux_exec::check::fits(constant, ty, &self.cfg.layouts) {
+                        return Err(bad());
+                    }
+                    set(*dst, value(ty))?
+                }
                 Record(dst, args) => {
                     let Some(Ty::Value(ty)) = func.types.get(*dst) else {
                         return Err(bad());

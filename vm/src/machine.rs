@@ -1728,6 +1728,10 @@ impl Driver<'_> {
                         self.copied += crate::runtime::payload(value);
                         store!(dst, Slot::data(value.clone(), &func.types[*dst]));
                     }
+                    Const(dst, value) => {
+                        self.copied += crate::runtime::payload(value);
+                        store!(dst, Slot::data(value.clone(), &func.types[*dst]));
+                    }
                     Record(dst, args) if FAST && !TRACE && self.hot.pairs[frame.func][*dst].is_some() => {
                         let part = |reg| match &*regs.get(reg) {
                             Slot::Cell(bits) => *bits as u32,

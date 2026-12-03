@@ -99,6 +99,8 @@ pub(crate) enum Ins {
     },
     Queue(usize, Vec<(Reg, Reg)>, Option<Reg>),
     Int(Reg, i32),
+    /// 执行形常量：值按目标槽的布局解释，装载时已由执行形校验检查过。
+    Const(Reg, serde_json::Value),
     Add(Reg, Reg, Reg),
     Add64(Reg, Reg, Reg),
     Adjust(Reg, Reg, [Option<String>; 4]),
@@ -564,6 +566,7 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         Literal(dst, _) => *dst == reg,
         Record(dst, args) => *dst == reg || args.iter().any(|(_, src)| *src == reg),
         Int(dst, _)
+        | Const(dst, _)
         | Resource(dst, _)
         | Component(dst, ..)
         | Open(dst, _)
@@ -735,6 +738,7 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             let addr = |key: &String| targets[key];
             let ins = match &step.op {
                 Int(dst, num) => Ins::Int(reg(dst), *num),
+                Const(dst, value) => Ins::Const(reg(dst), value.clone()),
                 Add(dst, left, right) => Ins::Add(reg(dst), reg(left), reg(right)),
                 Add64(dst, left, right) => Ins::Add64(reg(dst), reg(left), reg(right)),
                 Adjust {

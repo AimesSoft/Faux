@@ -4,6 +4,7 @@ pub(super) fn supports(op: &Op) -> bool {
     matches!(
         op,
         Op::Int(..)
+            | Op::Const(..)
             | Op::Copy(..)
             | Op::Local(..)
             | Op::ReadOnlyLocal(..)
@@ -187,6 +188,7 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                 |left, right| world(left, right).map_err(|status| fault(status_kind(status), 0));
             let value = match &step.op {
                 Op::Int(dst, value) => Some((dst, *value as u32 as u64)),
+                Op::Const(dst, _) => Some((dst, dispatch(0, 0)?.unwrap())),
                 Op::Copy(dst, src) | Op::BorrowRead(dst, src) => Some((dst, slots[src])),
                 Op::Local(dst, src)
                 | Op::ReadOnlyLocal(dst, src)

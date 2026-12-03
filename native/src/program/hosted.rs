@@ -14,7 +14,6 @@ struct WorldPlace {
 enum Slot {
     Words(String),
     World(WorldPlace),
-    Literal(serde_json::Value),
     /// 冻结表的一行：运行时键与各键对应的字面量行，字段投影按键分派。
     Table(String, Vec<(u64, serde_json::Value)>),
     Cursor(usize),
@@ -27,8 +26,6 @@ enum Slot {
     Buffer(usize),
     /// 帧内动态数组的元素：缓冲序号、下标变量与投影时的缓冲代数见证。
     BufferElement(usize, String, String),
-    /// 读表版的字面量资源：值在装载时从会话执行形的（函数，步号）取。
-    LiteralRef(String, usize),
     /// 读表版的冻结表行（注册表查找或冻结遍历的当前项）：运行时键、来源（函数，步号）和已投影的字段路径。
     TableRef { key: String, function: String, pc: usize, path: Vec<String> },
     /// 读表版的冻结遍历游标：位置变量与来源。
@@ -220,17 +217,15 @@ impl Lowering {
     pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds) -> Lowered<(Vec<Vec<u64>>, Vec<String>)> {
         let mut strings = self.strings.clone();
         let op = |function: &str, pc: usize| &program.regions[function].steps[pc].op;
-        let literal = |function: &str, pc: usize| match op(function, pc) {
-            Op::Resource(_, name) => name.strip_prefix("$literal:")
-                .and_then(|text| serde_json::from_str::<(String, serde_json::Value)>(text).ok())
-                .map(|(_, value)| value).ok_or_else(|| format!("{function} 第 {pc} 步不是字面量")),
-            _ => Err(format!("{function} 第 {pc} 步不是字面量")),
+        let constant = |function: &str, pc: usize| match op(function, pc) {
+            Op::Const(_, value) => Ok(value.clone()),
+            _ => Err(format!("{function} 第 {pc} 步不是常量")),
         };
         let at = |row: &serde_json::Value, path: &[String]| path.iter().fold(row.clone(), |value, name| value[name].clone());
         let tables = self.data.iter().map(|datum| Ok(match datum {
             Datum::Constant { function, pc, layout } => match op(function, *pc) {
                 Op::Int(_, value) => vec![u64::from(*value as u32)],
-                _ => words(program, ids, layout, &literal(function, *pc)?, &mut strings)?,
+                _ => words(program, ids, layout, &constant(function, *pc)?, &mut strings)?,
             },
             Datum::Rows { function, pc, path, layout } => {
                 let width = width(program, layout)?;
@@ -254,7 +249,7 @@ impl Lowering {
                 _ => return Err(format!("{function} 第 {pc} 步不是冻结遍历")),
             },
             Datum::Array { function, pc, layout } => {
-                let items = literal(function, *pc)?;
+                let items = constant(function, *pc)?;
                 let items = items.as_array().ok_or("数组字面量不是数组")?;
                 let mut table = vec![items.len() as u64];
                 for item in items { table.extend(words(program, ids, layout, item, &mut strings)?); }
@@ -580,6 +575,30 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{}[0] = entry->tables[{table}][0];", val(&slots, dst)?).unwrap();
                 }
                 Int(dst, number) => writeln!(body, "{}[0] = UINT32_C({});", val(&slots, dst)?, *number as u32).unwrap(),
+                Const(dst, constant) => {
+                    // 常量按会话布局平铺；定长值烘成立即数（读表版取字表），动态数组直接建帧内缓冲。
+                    if self.width(layout(dst)).is_ok() {
+                        if self.image.tabled {
+                            let table = self.datum(Datum::Constant { function: function.into(), pc, layout: layout(dst).into() });
+                            let width = self.width(layout(dst))?;
+                            copy(body, &val(&slots, dst)?, &format!("entry->tables[{table}]"), width);
+                        } else {
+                            assign(body, &val(&slots, dst)?, self.words(layout(dst), constant)?);
+                        }
+                    } else {
+                        let target = self.buffer(layout(dst))?;
+                        let Layout::Array(element) = self.layout(layout(dst)).clone() else { unreachable!() };
+                        let items = constant.as_array().ok_or("数组常量不是数组")?;
+                        writeln!(body, "N6_RESERVE({target}, {}, {site}, {ordinal});", items.len()).unwrap();
+                        let width = self.image.buffers[target];
+                        for (index, item) in items.iter().enumerate() {
+                            let encoded = self.words(&element, item)?;
+                            assign(body, &format!("(entry->buffers[{target}].words + {})", index * width), encoded);
+                        }
+                        writeln!(body, "entry->buffers[{target}].len = {};", items.len()).unwrap();
+                        slots.insert(dst.clone(), Slot::Buffer(target));
+                    }
+                }
                 Copy(dst, src) => copy(body, &val(&slots, dst)?, &val(&slots, src)?, self.width(layout(dst))?),
                 Local(dst, src) | ReadOnlyLocal(dst, src) => {
                     let place = match get(&slots, src)? {
@@ -613,12 +632,7 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "N6_HOST(9, {install}, {}[0], 0, 0, 0, {}, {site}, {ordinal});", val(&slots, entity)?, val(&slots, src)?).unwrap();
                 }
                 Resource(dst, name) => {
-                    let place = if let Some(literal) = name.strip_prefix("$literal:") {
-                        let (_, value) = serde_json::from_str::<(String, _)>(literal).map_err(|_| "字面量格式错误")?;
-                        if self.image.tabled { Slot::LiteralRef(function.into(), pc) } else { Slot::Literal(value) }
-                    } else {
-                        Slot::World(WorldPlace { kind: Kind::Resource(self.ids.resources.resolve(name).ok_or("资源未编号")?), path: vec![], entity: "0".into(), install: "1".into() })
-                    };
+                    let place = Slot::World(WorldPlace { kind: Kind::Resource(self.ids.resources.resolve(name).ok_or("资源未编号")?), path: vec![], entity: "0".into(), install: "1".into() });
                     slots.insert(dst.clone(), place);
                 }
                 EntityComponent(dst, src, kind, _) => {
@@ -740,36 +754,10 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{}[0] = {}[0] == {tag};", val(&slots, dst)?, val(&slots, src)?).unwrap();
                 }
                 Read(dst, src) => {
-                    let array = matches!(self.layout(layout(src)), Layout::Array(_));
                     match get(&slots, src)? {
                         Slot::Buffer(source) => {
                             let target = self.buffer(layout(src))?;
                             writeln!(body, "N6_COPY_BUFFER({target}, {source}, {}, {site}, {ordinal});", self.image.buffers[target]).unwrap();
-                            slots.insert(dst.clone(), Slot::Buffer(target));
-                            continue;
-                        }
-                        Slot::Literal(value) if array => {
-                            let target = self.buffer(layout(src))?;
-                            let Layout::Array(element) = self.layout(layout(src)).clone() else { unreachable!() };
-                            let items = value.as_array().ok_or("数组字面量不是数组")?;
-                            writeln!(body, "N6_RESERVE({target}, {}, {site}, {ordinal});", items.len()).unwrap();
-                            let width = self.image.buffers[target];
-                            for (index, item) in items.iter().enumerate() {
-                                let encoded = self.words(&element, item)?;
-                                assign(body, &format!("(entry->buffers[{target}].words + {})", index * width), encoded);
-                            }
-                            writeln!(body, "entry->buffers[{target}].len = {};", items.len()).unwrap();
-                            slots.insert(dst.clone(), Slot::Buffer(target));
-                            continue;
-                        }
-                        Slot::LiteralRef(function, pc) if array => {
-                            let target = self.buffer(layout(src))?;
-                            let Layout::Array(element) = self.layout(layout(src)) else { unreachable!() };
-                            let table = self.datum(Datum::Array { function, pc, layout: element.clone() });
-                            let width = self.image.buffers[target];
-                            writeln!(body, "N6_RESERVE({target}, entry->tables[{table}][0], {site}, {ordinal});").unwrap();
-                            writeln!(body, "if (entry->tables[{table}][0]) memmove(entry->buffers[{target}].words, entry->tables[{table}] + 1, entry->tables[{table}][0] * {width} * sizeof(uint64_t));").unwrap();
-                            writeln!(body, "entry->buffers[{target}].len = entry->tables[{table}][0];").unwrap();
                             slots.insert(dst.clone(), Slot::Buffer(target));
                             continue;
                         }
@@ -784,13 +772,8 @@ impl<'a> Emitter<'a> {
                     let width = self.width(layout(src))?;
                     match get(&slots, src)? {
                         Slot::Words(src) => copy(body, &dst, &src, width),
-                        Slot::Literal(value) => assign(body, &dst, self.words(layout(src), &value)?),
                         Slot::World(place) => self.read_world(body, &place, layout(src), &dst, site, ordinal)?,
                         Slot::Table(key, rows) => self.select(body, &key, &rows, layout(src), &dst)?,
-                        Slot::LiteralRef(function, pc) => {
-                            let table = self.datum(Datum::Constant { function, pc, layout: layout(src).into() });
-                            copy(body, &dst, &format!("entry->tables[{table}]"), width);
-                        }
                         Slot::TableRef { key, function, pc, path } => self.table_row(body, &key, &function, pc, &path, layout(src), &dst)?,
                         Slot::Element(array, element) => {
                             writeln!(body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_array_read(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();

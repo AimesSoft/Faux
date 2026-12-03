@@ -1065,11 +1065,7 @@ impl Builder<'_> {
                 ),
             );
         } else {
-            let constant = format!("$literal:{}", json!([ty, v]));
-            self.pool.resources.insert(constant.clone(), (ty.into(), v));
-            let pos = self.temp(Ty::Inout(ty.into()));
-            self.emit(id, Op::Resource(pos.clone(), constant));
-            self.emit(id, Op::Read(dst.clone(), pos));
+            self.emit(id, Op::Const(dst.clone(), v));
         }
         Ok(dst)
     }

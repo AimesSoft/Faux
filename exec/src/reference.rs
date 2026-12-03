@@ -688,6 +688,7 @@ impl Driver<'_, '_> {
                         write = Some((dst, Operand::Data(json!({tag: val(src)}))))
                     }
                     Int(dst, n) => write = Some((dst, Operand::Data(json!(n)))),
+                    Const(dst, constant) => write = Some((dst, Operand::Data(constant.clone()))),
                     Mark => (),
                     Charge(_) => self.charge(true)?,
                     Snapshot(dst) => write = Some((dst, Operand::Data(json!(state.frame - 1)))),

@@ -9,7 +9,7 @@ HOST = {
     'Adjust Builtin': 'numeric_host',
     'Snapshot Start Schedule Emit Events Spawn Destroy Attach DetachEntity ExternCall': 'session',
     'OpenEntities AdvanceEntity OpenQuery AdvanceQuery Open Row': 'cursor',
-    'RegistryLookup PackRecord PackSum IsCase Local ReadOnlyLocal BorrowRead IntegerRepr TakeLocal Resource Component Case Key TryRead ProbeIndex ProbeComponent ProbeComponentPlace ProbePlace EntityComponent Put Remove Insert Erase Sort Clear Install Detach': 'storage',
+    'RegistryLookup PackRecord PackSum IsCase Local ReadOnlyLocal BorrowRead IntegerRepr TakeLocal Resource Component Case Key TryRead ProbeIndex ProbeComponent ProbeComponentPlace ProbePlace EntityComponent Put Remove Insert Erase Sort Clear Install Detach Const': 'storage',
 }
 INLINE = {
     'Int': 'frame[ins->dst]=ins->imm;',

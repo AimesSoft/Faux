@@ -549,6 +549,22 @@ impl Linker {
             targets.insert(site.clone(), self.pc());
             let handler = match &step.op {
                 Op::Int(dst, value) => { ins.dst = loc(dst); ins.imm = *value as u64; ins.flags = 1; "Int".into() }
+                Op::Const(dst, value) => {
+                    // 常量值按目标格布局平铺成字：每个字发一条 `Int`。空布局只需一个 `Mark`。
+                    let target = shape(dst).clone();
+                    if matches!(target, Shape::Array | Shape::PlaceOnly) {
+                        return Err(reject(format!("{name}:{site} 常量不支持数组或纯位置布局")));
+                    }
+                    if target.width() == 0 { "Mark".into() } else {
+                        let mut words = vec![0; target.width() as usize];
+                        encode_value(&target, value, &mut words, &self.image.registry, Some(&mut self.image.texts))
+                            .ok_or_else(|| reject(format!("{name}:{site} 常量值不合布局")))?;
+                        for (offset, word) in words.into_iter().enumerate() {
+                            self.emit("Int", site, Instruction { dst: loc(dst) + offset as u32, imm: word, flags: 1, ..Default::default() }, None)?;
+                        }
+                        continue;
+                    }
+                }
                 Op::Add(dst, left, right) | Op::Add64(dst, left, right) | Op::Less(dst, left, right) => {
                     ins.dst = loc(dst); ins.left = loc(left); ins.right = loc(right);
                     match step.op { Op::Add(..) => "Add", Op::Add64(..) => "Add64", _ => "Less" }.into()
