@@ -9,3 +9,4 @@ pub mod effects;
 pub mod ir;
 pub mod kill;
 mod text;
+pub mod verify;

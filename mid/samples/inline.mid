@@ -1,6 +1,24 @@
 # 内联与层展开：被调者的补丁层是一个内联帧，展开的下层是层帧（不是新激活，沿袭上层的归属）。
 # 调用计费按调用者帧记；进入下层先对完整窗口做重叠门禁，再强制计费；位点都不改，各带所在帧号。
 {"session":"inline","entry":"outer","layouts":{"Hero":{"Record":{"hp":"i32"}},"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"hero":["Hero",{"hp":3}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+func heal {"header":{"signature":{"params":[["hp",{"Inout":"i32"}],["by",{"Value":"i32"}]],"result":"unit"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"heal","caller":null,"layer":false,"owner":null}]}
+b0(v0: inout "i32", v1: i32):
+  v2: bool = Valid "v0"
+  Check ["InvalidLocation","v2"] @"heal.read:0" f0
+  v3: i32 = Load "v0"
+  v4: i32, v5: bool = OvArith ["Add","v3","v1"]
+  Check ["Overflow","v5"] @"heal.add:0" f0
+  Store ["v0",["v4"]] @"heal.write:0" f0
+  Ret []
+# 补丁层：下层是 heal。
+func heal.mod-a {"header":{"signature":{"params":[["hp",{"Inout":"i32"}],["by",{"Value":"i32"}]],"result":"unit"},"slots":{},"owner":"mod-a","lower":"heal"},"frames":[{"region":"heal.mod-a","caller":null,"layer":false,"owner":"mod-a"}]}
+b0(v0: inout "i32", v1: i32):
+  v2: bool = Disjoint ["v0"]
+  Check ["OverlappingInout","v2"] @"heal.mod-a.next:0" f0
+  Charge "Forced" @"heal.mod-a.next:1" f0
+  Next {"lower":"heal","window":{"by":["v1"],"hp":["v0"]},"state":null,"next":["b1",[]]} @"heal.mod-a.next:2" f0
+b1():
+  Ret []
 func outer {"header":{"signature":{"params":[],"result":"unit"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"outer","caller":null,"layer":false,"owner":null},{"region":"heal.mod-a","caller":{"frame":"f0","site":{"node":"outer.call","ordinal":2}},"layer":false,"owner":"mod-a"},{"region":"heal","caller":{"frame":"f1","site":{"node":"heal.mod-a.next","ordinal":2}},"layer":true,"owner":"mod-a"}]}
 b0():
   v0: inout "Hero" = Resource "hero"

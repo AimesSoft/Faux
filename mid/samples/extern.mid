@@ -9,3 +9,6 @@ b0(v0: i32):
   v3: snapshot = Snapshot @"ask:5" f0
   v4: bool = EqBits ["v2","v3"]
   Ret ["v4"]
+func later {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"later","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  Ret ["v0"]

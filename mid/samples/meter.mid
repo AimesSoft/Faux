@@ -53,3 +53,10 @@ b4():
   Jump ["b3",["v18"]]
 b5():
   Ret ["v0"]
+func step.mod-b {"header":{"signature":{"params":[["i",{"Value":"u64"}]],"result":"u64"},"slots":{},"owner":"mod-b","lower":null},"frames":[{"region":"step.mod-b","caller":null,"layer":false,"owner":"mod-b"}]}
+b0(v0: u64):
+  Charge "Forced" @"step.mod-b:0" f0
+  v1: u64 = Const 1
+  v2: u64, v3: bool = OvArith ["Add","v0","v1"]
+  Check ["Overflow","v3"] @"step.mod-b:1" f0
+  Ret ["v2"]

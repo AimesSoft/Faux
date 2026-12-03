@@ -11,3 +11,6 @@ b0(v0: text, v1: i32):
   PanelText ["v1","v0"] @"report:5" f0
   HostRequest ["host.beep",[["v1"]]] @"report:6" f0
   Ret []
+func worker {"header":{"signature":{"params":[["n",{"Value":"i32"}]],"result":"unit"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"worker","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32):
+  Ret []

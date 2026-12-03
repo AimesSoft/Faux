@@ -42,3 +42,13 @@ b2():
   v30: inout "i32" = ProjIndex ["v25","v23"]
   v31: i32 = Load "v30"
   Ret ["v31"]
+# 被内联的两个区域本身；内联帧的槽表和归属都按它们查。
+func inside {"header":{"signature":{"params":[["x",{"Value":"i32"}],["y",{"Value":"i32"}],["z",{"Value":"i32"}]],"result":"bool"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"inside","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32, v1: i32, v2: i32):
+  v3: i32 = Const 0
+  v4: bool = Icmp ["Ge","v0","v3"]
+  Ret ["v4"]
+func offset {"header":{"signature":{"params":[["x",{"Value":"i32"}],["y",{"Value":"i32"}],["z",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"offset","caller":null,"layer":false,"owner":null}]}
+b0(v0: i32, v1: i32, v2: i32):
+  v3: i32 = Arith ["Add","Wrap","v0","v1"]
+  Ret ["v3"]
