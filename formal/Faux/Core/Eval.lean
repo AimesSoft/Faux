@@ -36,6 +36,9 @@ structure Work extends Heap where
   output : List String := []
   saves : List (String × String) := []
   log : List String := []
+  /-- `bind`/`alias` 整句锚点：层把"建立绑定"这一步包在里面，建立出来的位置
+  经这里交回给 `evalNode`（层的返回值是层体自己的结果，不能用来带出位置）。 -/
+  established : List (String × Loc) := []
   deriving Inhabited
 inductive Derivation where
   | layer (patch : Id) (index : Nat) | instanceArgs (types : List Ty)
@@ -347,10 +350,26 @@ def layers (ev : Cursor → String → Eval Datum) (id : Id) (node : Node) (host
     | .map => let v ← nextLayer args meter; run (put args "$result" v)
     | _ => nextLayer args meter
 
+/-- 整句锚点的层补丁。`bind`/`alias` 的整句锚点只包住"求初值并建立绑定"这一步
+（规范第 91 行），作用域在层外执行；所以 `eval` 对这两种节点不再套外层的层，
+由节点自己的分支在"建立绑定"这一步外面套。其它节点照常返回本锚点上的层。 -/
+def anchorLayers (prog : Loaded) (id : Id) (node : Node) : List Patch :=
+  match node.op with
+  | .bind _ | .alias _ => []
+  | _ => ((prog.regions.lookup ⟨id,node.key⟩).map Woven.layers).getD []
+
 def enter (prog : Loaded) (ev : Cursor → String → Eval Datum) (id : Id) (node : Node)
     (bottom : Down) (args : Env) (meter : Bool) (hostSlots : List (String × Loc)) : Eval Datum := do
-  let ps := ((prog.regions.lookup ⟨id,node.key⟩).map Woven.layers).getD []
+  let ps := anchorLayers prog id node
   adjust ps (← layers ev id node hostSlots bottom ps 0 args meter) id node
+
+/-- 只用"建立绑定"这一步作为最底层，把本锚点上的层（若有）套在外面。
+`bind`/`alias` 的层补丁就是在这里生效的；`next()` 因此只重求初值并重新建立绑定，
+不会重跑作用域。层体在自己的补丁声明里求值，所以这里用 `enter` 同一套 `layers`。 -/
+def enterBinding (prog : Loaded) (ev : Cursor → String → Eval Datum) (layerHost : Id) (node : Node)
+    (bottom : Down) (hostSlots : List (String × Loc)) (args : Env) (meter : Bool) : Eval Datum := do
+  let ps := ((prog.regions.lookup ⟨layerHost,node.key⟩).map Woven.layers).getD []
+  adjust ps (← layers ev layerHost node hostSlots bottom ps 0 args meter) layerHost node
 
 def call (prog : Loaded) (ev : Cursor → String → Eval Datum) (d : Decl) (b : Body) (args : Env) (meter : Bool)
     (types : List (String × Ty) := []) : Eval Datum := do
@@ -514,8 +533,26 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     else checked (need (c.env.lookup k) ("uninitialized " ++ k))
   | .localPos k => return .loc (← checked (need (c.addresses.lookup k) "unbound position"))
   | .bind slot | .alias slot =>
-    let pos ← if n.op == .alias slot then place 0 else allocate c.owner n (← val 0)
-    ev {c with addresses := put c.addresses slot.key pos} ((n.edges[1]?.map Edge.child).getD "")
+    -- 规范第 91 行：整句锚点只包住"求初值并建立绑定"这一步，不包住作用域。
+    -- 层的最底层是"求初值 + 建立绑定"；作用域在层全部正常返回后用已建立的绑定执行。
+    let initKey := (n.edges[0]?.map Edge.child).getD ""
+    let scopeKey := (n.edges[1]?.map Edge.child).getD ""
+    let establish : Down := fun _ _ => do
+      let pos ← match n.op with
+        | .alias _ => place 0
+        | .bind _ => do
+          let datum ← ev c initKey
+          let v ← checked datum.value
+          allocate c.owner n v
+        | _ => abortAt c.owner n "非绑定节点"
+      -- 位置经工作状态交回；层体的返回值只表示层自己的结果。
+      changeWork fun s => {s with established := (slot.key,pos) :: s.established}
+      return .val unitVal
+    let _ ← enterBinding prog ev c.owner n establish c.addresses c.env c.metered
+    let pos ← match (← readWork).established.lookup slot.key with
+      | some pos => pure pos
+      | none => abortAt c.owner n "绑定层没有建立绑定"
+    ev {c with addresses := put c.addresses slot.key pos} scopeKey
   | .block => return (← children ()).getLast?.getD (.val unitVal)
   | .mark _ => child 0
   | .resource id => return .loc (← form (← checked (need ((← readWork).resources.lookup id) "stale root")))
@@ -775,17 +812,24 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     return .args args
   | .apply p =>
     let args ← checked (← child 0).bundle
-    let d ← checked (resolveTarget prog.ds p c.types (callerAssumptions prog c))
+    let assumptions := callerAssumptions prog c
+    let (d,subst) ← checked (resolveTargetWith prog.ds p c.types assumptions)
     disjointArgs c.owner n d.api.params args
     tick
     let instantiated := (genericsOf d).zip p.types
+    -- 被调帧的类型实参（Rust `vm.rs`）：直接目标用计划里的类型实参，接口方法用实现匹配的
+    -- 绑定；两者都是 `resolveTargetWith` 给出的替换。再按 Rust 的做法把关联类型投影化开
+    -- （`code.project(ty.instance(top.types))`）后记录，故障站点的 `path` 用它。
+    let rules := rulesOf prog.ds
+    let frameTypes := subst.map fun (name,ty) => (name,projectTypeKeep rules assumptions ty)
+    let derivation := frameTypes.map Prod.snd
     let body ← if let some b := d.body then
         pure (some (instantiateBody instantiated b))
       else pure none
     let run : Down := fun window meter => do
       if let some body := body then
-        return ← derived d.id (if p.types.isEmpty then [] else [.instanceArgs p.types])
-          (call prog ev (d.instanceFor p) body window meter instantiated)
+        return ← derived d.id (if derivation.isEmpty then [] else [.instanceArgs derivation])
+          (call prog ev (d.instanceFor p) body window meter frameTypes)
       let external : Down := fun values _ => try runExternal c.owner n (d.instanceFor p) values catch
         | .fault f => throw (.fault {f with operation := 2})
         | other => throw other
@@ -863,9 +907,15 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     -- 常量形参在形成时已知，直接把值存进函数值；否则挂起后恢复时就丢了它。
     let constants := (c.types.filterMap fun (name,ty) => match ty with
       | .const base value => some (name,base,value) | _ => none)
+    -- 类型实参按 Rust 的 `MakeFn` 写进函数值：按当前帧的类型实参代入，再把关联类型投影
+    -- 化成具体类型（`vm.rs` 的 `project(ty.instance(top.types))`）。`path`/`types` 的
+    -- 转储形状由 `Runner.lean` 决定，这里只负责把值带上。
+    let projections := c.types.map fun (_,ty) =>
+      projectTypeKeep (rulesOf prog.ds) (callerAssumptions prog c) ty
     return .val (product [("target",basic (textCode target.pkg)),
       ("name",basic (textCode target.name)),
       ("derived",sequence (target.derived.map (basic ∘ textCode))),
+      ("types",sequence (projections.map fun ty => basic (textCode (toJson ty).compress))),
       ("constants",sequence (constants.map fun (name,base,value) =>
         product [("name",basic (textCode name)),("ty",basic (textCode (toJson base).compress)),
           ("value",basic (textCode (toJson (ConstValue.encode value)).compress))])),
@@ -877,6 +927,12 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
       name := ← checked (textOf (view [.field "name"] callee))
       derived := ← checked (itemsOf (view [.field "derived"] callee) >>= fun items => items.mapM textOf) }
     let captured ← checked (itemsOf (view [.field "captures"] callee))
+    -- 形成函数值时的类型实参（Rust 的 `MakeFn.types`）。类型可能是常量，必须随函数值存下来，
+    -- 否则挂起后恢复、或经装载期就冻结的注册表回来时就读不到。
+    let stored ← checked (itemsOf (view [.field "types"] callee) >>= fun items => items.mapM fun item => do
+      let encoded ← textOf item
+      let parsed ← Json.parse encoded
+      fromJson? (α := Ty) parsed)
     -- 形成函数值时的常量形参取值；它们不随调用环境变。
     let constants ← checked (itemsOf (view [.field "constants"] callee) >>= fun items =>
       items.mapM fun item => do
@@ -896,11 +952,16 @@ def evalNode (prog : Loaded) (ev : Cursor → String → Eval Datum) (c : Cursor
     let values := captured.map (.val) ++ rest
     let slots := d.api.captures ++ d.api.params
     let args : Env := slots.zip values |>.map fun (slot,v) => (slot.key,v)
-    -- 常量形参按形成时的值代入；其余类型实参从调用环境继承。
-    let inherited : List (String × Ty) := constants.map fun (name,(base,value)) => (name,.const base value)
+    -- 类型实参按形成时的值传下去（Rust `vm.rs` 的 `CallFn`: `frame.types = types.0`）；
+    -- 旧的制品/样例值里没有 `types` 时退回常量形参表，行为与以前一致。
+    let inherited : List (String × Ty) :=
+      if stored.isEmpty then constants.map fun (name,(base,value)) => (name,.const base value)
+      else (genericsOf d).zip stored
     let run : Down := fun window meter => do
       let addr ← addressesFor d.id n slots window
-      boundary d.id (ev ⟨d.id,b,window,meter,none,addr,[],inherited⟩ b.root)
+      -- 与 Rust `run.rs` 的记录方式一致：故障站点的 `path` 先写当前帧的类型实参。
+      derived d.id (if inherited.isEmpty then [] else [.instanceArgs (inherited.map Prod.snd)])
+        (boundary d.id (ev ⟨d.id,b,window,meter,none,addr,[],inherited⟩ b.root))
     enter prog ev d.id {n with key := "$entry"} run args paid c.addresses
   | .withScope exits | .deferScope exits =>
     let res ← try pure (.ok (← child 0) : Except Signal Datum) catch e => pure (.error e)

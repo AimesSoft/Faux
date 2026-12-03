@@ -575,8 +575,14 @@ theorem checkedWeave_program_checked (accepted : checkedWeave artifacts = .ok pr
 theorem weaving_preserves_checking (accepted : checkedWeave artifacts = .ok program) :
     (∀ decl ∈ program.ds, checkDeclBody program.ds program.domains decl = .ok ()) ∧
     (∀ anchor region, (anchor,region) ∈ program.regions → ∀ layer ∈ region.layers,
-      checkLayerBody program.ds program.domains layer = .ok ()) :=
-  checkedWeave_program_checked accepted
+      checkLayerBody program.ds program.domains layer = .ok ()) ∧
+    -- 装载期的实例闭包检查（受约束形参的断言、按实际实例判定 impl 冲突、
+    -- 多态递归的有限性）在装载前已经通过，且只依赖制品（`artifacts`），
+    -- 因此织入产物同样满足它。规范 85–86 行把这些列为装载错误。
+    validateInstances artifacts = .ok () :=
+  ⟨(checkedWeave_program_checked accepted).1,
+   (checkedWeave_program_checked accepted).2,
+   checkedWeave_instances accepted⟩
 
 /-- 织入只在区域表上加层，不改声明表；因此 `verify` 的结果与织入前相同。 -/
 theorem weaving_preserves_verify (shaped : linkShapes artifacts = .ok shapes)

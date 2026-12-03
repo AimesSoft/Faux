@@ -257,7 +257,10 @@ def dumpValue (ds : List Decl) : Nat → Ty → Val → Check Json
     | .fn _ _ _ => dumpFn value
     | _ => return toJson (← intOf value)
 where
-  /-- 函数值按规范的存储形式写：目标身份加捕获记录（规范 89 行）。 -/
+  /-- 函数值按规范的存储形式写：目标身份加捕获记录（规范 89 行）。
+  类型实参非空时，照 Rust 的 `Id::function_target` 在目标对象里再加 `path`：
+  `{"target":{派生身份,"path":[{"types":[…]}]},"captures":{…}}`。
+  规范 89 行只写了 `target`+`captures`，`path`/`types` 是跟随 Rust 参考机的形状（写进报告）。 -/
   dumpFn (value : Val) : Check Json := do
     let captures ← ((← itemsOf (view [.field "captures"] value)).zipIdx).mapM fun (item,index) =>
       return (s!"capture{index}", ← dumpShape 8 item)
@@ -265,7 +268,15 @@ where
       pkg := ← textOf (view [.field "target"] value)
       name := ← textOf (view [.field "name"] value)
       derived := ← itemsOf (view [.field "derived"] value) >>= fun items => items.mapM textOf }
-    return Json.mkObj [("target",toJson target),("captures",Json.mkObj captures)]
+    -- 形成函数值时的类型实参；旧值没有这个字段时当作空表（不输出 `path`）。
+    let typeArgs ← match header value [.field "types"] with
+      | some _ => (← itemsOf (view [.field "types"] value)).mapM fun item => do
+          let parsed ← Json.parse (← textOf item)
+          fromJson? (α := Ty) parsed
+      | none => pure []
+    let targetJson := if typeArgs.isEmpty then toJson target else
+      (toJson target).setObjVal! "path" (toJson [Json.mkObj [("types",toJson typeArgs)]])
+    return Json.mkObj [("target",targetJson),("captures",Json.mkObj captures)]
   /-- 捕获记录没有类型信息可用，按值本身的样子写出来。 -/
   dumpShape (fuel : Nat) (item : Val) : Check Json := do
     match fuel with

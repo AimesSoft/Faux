@@ -217,6 +217,11 @@ import Faux
 #print axioms Faux.Core.weaving_preserves_verify
 #print axioms Faux.Core.weaving_preserves_loading
 #print axioms Faux.Core.checkedWeave_prepared
+-- 装载期实例闭包检查（规范 85–86 行）：受约束形参的断言、按实际实例判定 impl 冲突、
+-- 多态递归的有限性。这些是装载错误；`weaving_preserves_checking` 的结论已相应加强。
+#print axioms Faux.Core.checkedWeave_instances
+#print axioms Faux.Core.validateInstances
+#print axioms Faux.Core.closureInstances
 #print axioms Faux.Core.anchorApi_entry
 #print axioms Faux.Core.anchorNodeApi_apply
 #print axioms Faux.Core.anchorNodeApi_expression

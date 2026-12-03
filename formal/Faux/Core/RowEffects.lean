@@ -164,9 +164,12 @@ def Scoped (rd wr : Nat → Prop) (scope : Scope) (c : Cursor) :=
   ∀ key flag loc, scope.lookup key = some flag → c.addresses.lookup key = some loc →
     Holds rd wr (.position flag) (.loc loc)
 
-def bare (prog : Loaded) (owner : Id) (node : Node) :=
-  ((prog.regions.lookup ⟨owner,node.key⟩).map Woven.layers).getD []
-
+/-- 锚点上的层（就是 `Faux.Core.anchorLayers`，做成 `abbrev` 以便与 `Eval.eval` 外层
+实际使用的定义在类型层面重合）。`bind`/`alias` 的整句锚点由 `Eval.evalNode` 自己在
+"建立绑定"这一步外面套（规范第 91 行：整句锚点不包住作用域），所以对这两种节点
+`anchorLayers` 返回空表，使 `Eval.eval` 外层不再重复套层。 -/
+abbrev bare (prog : Loaded) (owner : Id) (node : Node) : List Patch :=
+  Faux.Core.anchorLayers prog owner node
 structure Judgment (scope : Scope) (owner : Id) (body : Body) (key : String) where
   sort : RowSort
   effects : Effects
@@ -184,7 +187,7 @@ private theorem wrap {node : Node} (found : c.body.get key = .ok node)
   rintro _ rfl
   split
   · rename_i plan eqn; exact (ordinary plan eqn).elim
-  · unfold enter; unfold bare at plain; rw [plain]; simp only [layers]
+  · simp only [Faux.Core.enter, bare, plain, layers]
     exact .seq inside (fun _ ok => .ret ok)
 
 private theorem node_mem {body : Body} (found : body.get key = .ok node) : node ∈ body.nodes := by

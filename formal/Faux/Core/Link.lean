@@ -241,7 +241,15 @@ def nodeBindings (params scope : List Slot) : Op → Check (List Slot)
 
 def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch : Bool) (n : Node) (kids : List Node) (domain : Domain) (types : List (String × Ty) := []) (assumptions : List Proof := []) : Check Unit := do
   let ts := kids.map Node.ty
-  let same := fun (ins : List Ty) (out : Ty) => ts == ins && n.ty == out
+  -- 关联类型投影归一后再比类型。声明层只把能定下来的投影展开：泛型实现
+  -- `impl<T: Head> Head for [T] { type Item = T.Item }` 让 `[T].Item` 与 `T.Item`
+  -- 是同一种类型，而结点类型两种写法都可能出现（`fauxc run` 不复查制品类型，
+  -- 装载时也不该因为这个拒绝）。
+  let rules := rulesOf ds
+  let normalize := fun (ty : Ty) => projectTypeKeep rules assumptions ty
+  let equalTy := fun (left right : Ty) => left == right || normalize left == normalize right
+  let same := fun (ins : List Ty) (out : Ty) =>
+    ins.length == ts.length && (ins.zip ts).all (fun (expected,actual) => equalTy expected actual) && equalTy n.ty out
   require (n.tick == expectedTick n.op) "fuel annotation"
   require (n.access == (match n.op with
     | .resource _ | .component _ => if domain == .view then .read else .write
@@ -319,10 +327,12 @@ def checkBoundNode (ds : List Decl) (result : Ty) (bindings : List Slot) (patch 
       | .install _ => same [.prim "entity",.named id] unitTy
       | .remove _ => same [.prim "entity"] unitTy | _ => same [.prim "entity"] (.named id)))
   | .load => pure (kids.length == 1 && kids.head?.any (fun c => c.access != .value && (c.ty == n.ty || optionTy c.ty == n.ty)))
-  | .store => pure (ts.length == 2 && ts[0]? == ts[1]? && n.ty == unitTy && kids.head?.any (·.access == .write))
+  | .store => pure (match ts with
+    | [stored,value] => equalTy stored value && n.ty == unitTy && kids.head?.any (·.access == .write)
+    | _ => false)
   | .binary op => pure (match ts with | [left,right] => numericSignature op left right n.ty | _ => false)
   | .branch => pure (same [boolTy,n.ty,n.ty] n.ty)
-  | .block => pure (n.ty == (ts.getLast?.getD unitTy))
+  | .block => pure (equalTy n.ty (ts.getLast?.getD unitTy))
   | .mark label => pure (same [n.ty] n.ty && n.key == label)
   | .next names => pure (patch && distinct names && names.length == kids.length && n.ty == result &&
       (bindings.zip kids).all fun (s,arg) => s.ty == arg.ty &&
@@ -535,13 +545,25 @@ def anchorNodeApi (ds : List Decl) (node : Node) (captures : List Slot)
     return {((← resolveTarget ds plan types assumptions).instanceFor plan).api with captures}
   return {result := node.ty,captures}
 
-/-- 锚点的接口。`types`/`assumptions` 让泛型方法体里的接口方法调用能按已成立的约束解析。 -/
+/-- 锚点的接口。`types`/`assumptions` 让泛型方法体里的接口方法调用能按已成立的约束解析；
+调用方没给时，按锚点所在声明自己的泛型形参在符号层面展开，并把形参上的约束当作已知事实
+（规范 85–86 行：受约束的类型形参上，方法目标按接口签名解析，不做实例选择）。 -/
 def anchorApi (ds : List Decl) (a : Anchor) (types : List (String × Ty) := [])
     (assumptions : List Proof := []) : Check Interface := do
   let d ← lookup ds a.decl
   if a.key == "$entry" then
     require (d.body.isSome || d.kind == .function || d.kind == .constant) "目标没有入口"
     return {d.api with captures := d.api.params}
+  -- 调用方没给类型实参时按声明自己的泛型形参在符号层面展开：类型形参保留成 `var`，
+  -- 常量形参换成它声明类型的常量（与 `checkDeclBody` 用的 `genericSubstitution` 一致）。
+  let types :=
+    if types.isEmpty then
+      d.generics.map fun g => match g with
+        | .type name _ => (name,.var name)
+        | .const name ty => (name,.const ty (.num 0 0))
+    else types
+  let assumptions := assumptions ++ d.generics.flatMap fun g =>
+    g.bounds.map fun iface => (iface,.var (Generic.name g))
   let (n,contexts) ← if let some node := d.defaultNodes.find? (·.key == a.key) then
     pure (node,forestScopes d.api d.defaultNodes none false ds)
   else do
