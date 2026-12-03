@@ -1,4 +1,4 @@
-use crate::{abi::*, check::data, ir::*, model::*};
+use crate::{abi::*, check::data, ir::*, model::*, snapshot::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::{Arc, OnceLock}};
@@ -88,6 +88,10 @@ struct Driver<'a, 'p> {
     segment: u64,
     visible: &'a [Event],
     inputs: &'a [Event],
+    /// 会话里尚未到期（或本帧稍后才到期）的定时动作，快照要带上它们。
+    timers: &'a [(u64, Launch)],
+    /// 本帧的快照表。帧内跨段共享，帧提交时清空（同快速 VM 的 `driver.snapshots`）。
+    snapshots: Snapshots,
     externs: Option<&'a BTreeMap<String, ExternFn>>,
     extern_handler: Option<&'a ExternHandler>,
     outbox: Outbox,
@@ -112,9 +116,20 @@ struct Outbox {
     started: Vec<Launch>,
     timers: Vec<(u64, Launch)>,
     output: Vec<String>,
-    saves: Vec<(String, String)>,
+    saves: Vec<StoredSave>,
     overlay: Vec<Value>,
     host_requests: Vec<HostRequest>,
+}
+
+/// 一次 `WriteSave` 的留痕：票据、槽名和解析到的世界快照。
+///
+/// 与快速 VM 的 `Effect::Save` 一样，句柄在本帧内有效；跨帧的旧句柄解析不到内容，
+/// 记 `None`（VM 此时退化成帧末存档）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredSave {
+    pub issued: String,
+    pub slot: String,
+    pub snapshot: Option<WorldSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,10 +156,13 @@ pub struct Session<'a> {
     pub log: Vec<String>,
     pub overlay: Vec<Value>,
     pub host_requests: Vec<HostRequest>,
+    /// 本帧已发出的存档请求，带解析到的世界快照；帧提交后由外壳处理。
+    pub saves: Vec<StoredSave>,
     externs: Arc<BTreeMap<String, ExternFn>>,
     extern_handler: Option<ExternHandler>,
     queue: Vec<Task>,
     timers: Vec<(u64, Launch)>,
+    snapshots: Snapshots,
     published: Vec<(u64, Event)>,
     serial: u64,
     inputs: Vec<Event>,
@@ -163,10 +181,12 @@ impl<'a> Session<'a> {
             log: vec![],
             overlay: vec![],
             host_requests: vec![],
+            saves: vec![],
             externs: Arc::new(BTreeMap::new()),
             extern_handler: None,
             queue: vec![],
             timers: vec![],
+            snapshots: Snapshots::default(),
             published: vec![],
             serial: 0,
             inputs: vec![],
@@ -175,6 +195,11 @@ impl<'a> Session<'a> {
 
     pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
         Arc::make_mut(&mut self.externs).insert(name.into(), handler);
+    }
+
+    /// 本帧快照表里的条目数。帧提交后归零，用于核对句柄只在一帧内有效。
+    pub fn snapshot_count(&self) -> usize {
+        self.snapshots.len()
     }
 
     pub fn register_externs(
@@ -231,14 +256,22 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn commit_saves(&mut self, saves: Vec<(String, String)>) {
+    /// 提交本帧的存档请求：核对票据与槽名，留痕到 `saves`，并写一行日志。
+    ///
+    /// 与快速 VM 的 `commit_effects` 一致：票据不符拒写；票符合就记下请求。
+    /// exec 不写文件系统（裁判只定义语义），写盘由外壳做。
+    fn commit_saves(&mut self, saves: Vec<StoredSave>) {
         let frame = self.frame;
-        for (issued, slot) in saves {
-            self.log.push(if issued == slot {
-                format!("第 {frame} 帧：已存档到「{slot}」")
+        for save in saves {
+            self.log.push(if save.issued == save.slot {
+                format!("第 {frame} 帧：已存档到「{}」", save.slot)
             } else {
-                format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」")
+                format!(
+                    "第 {frame} 帧：拒绝存档。票是发给「{}」的，请求写的是「{}」",
+                    save.issued, save.slot
+                )
             });
+            self.saves.push(save);
         }
     }
 
@@ -281,6 +314,8 @@ impl<'a> Session<'a> {
             segment: position,
             visible,
             inputs: &self.inputs,
+            timers: &self.timers,
+            snapshots: std::mem::take(&mut self.snapshots),
             externs: Some(&self.externs),
             extern_handler: self.extern_handler.as_ref(),
             outbox: Outbox::default(),
@@ -288,6 +323,7 @@ impl<'a> Session<'a> {
         let status = driver.execute(&mut state);
         self.world = state.world;
         self.serial = state.serial;
+        self.snapshots = driver.snapshots;
         *meter = FrameMeter {
             budget: driver.budget,
             fuel: driver.fuel,
@@ -325,6 +361,8 @@ impl<'a> Session<'a> {
             },
         );
         let visible = if view { pending.events.clone() } else { vec![] };
+        // 根入口不结算到期定时器：快速 VM 的 `Simulation::root` 此时 `active_timers` 为空。
+        let waiting = std::mem::take(&mut pending.timers);
         match pending.run_segment(program, task, position, &mut meter, &visible) {
             Ok((sleeping, outbox)) => {
                 pending.events.extend(outbox.events);
@@ -334,12 +372,15 @@ impl<'a> Session<'a> {
                 }
                 pending.host_requests.extend(outbox.host_requests);
                 pending.commit_saves(outbox.saves);
+                pending.timers = waiting;
                 pending.timers.extend(outbox.timers);
                 for launch in outbox.started {
                     let task = pending.launch(program, launch);
                     pending.queue.push(task);
                 }
                 pending.queue.extend(sleeping);
+                // 帧已提交：句柄只在本帧内有效。
+                pending.snapshots.clear();
                 *self = pending;
                 Ok(Ok(()))
             }
@@ -417,6 +458,8 @@ impl<'a> Session<'a> {
         pending.overlay.clear();
         pending.published = published;
         pending.frame += 1;
+        // 帧已提交：跨帧的旧句柄不再解析得到内容，与快速 VM 的 `commit_effects` 一致。
+        pending.snapshots.clear();
         *self = pending;
         Ok(Ok(position))
     }
@@ -516,6 +559,8 @@ impl State {
             segment,
             visible: &[],
             inputs: &[],
+            timers: &[],
+            snapshots: Snapshots::default(),
             externs: None,
             extern_handler: None,
             outbox: Outbox::default(),
@@ -576,6 +621,39 @@ impl Driver<'_, '_> {
             self.fuel -= 1;
         }
         Ok(())
+    }
+    /// 捕获这个世界的一份快照。
+    ///
+    /// 对应快速 VM 的 `Driver::capture_snapshot`：读整个世界（资源值与全部存活实体的
+    /// 组件），加上尚未到期的定时动作出箱（会话里挂着的，加本段刚排队、还没交给外箱的）。
+    /// 帧号取 `frame - 1`（当前正在执行的帧）。预算/燃料/事务缓冲不是世界状态，不入快照。
+    fn capture(&self, world: &World, frame: u64) -> Outcome<WorldSnapshot> {
+        let mut timers = Vec::with_capacity(self.timers.len() + self.outbox.timers.len());
+        for (due, launch) in self.timers.iter().chain(&self.outbox.timers) {
+            let mut args = Names::new();
+            for (param, operand) in &launch.args {
+                // 检查器只允许值参数排队，所以这里只可能是数据操作数。
+                let Operand::Data(value) = operand else {
+                    return Err(Fault::HostError);
+                };
+                args.insert(param.clone(), value.clone());
+            }
+            timers.push(TimerDump {
+                due: *due,
+                target: launch.target.clone(),
+                args,
+                metered: launch.owner.is_some(),
+            });
+        }
+        Ok(WorldSnapshot {
+            world: WorldDump {
+                frame,
+                born: world.born(),
+                resources: world.resource_snapshot(),
+                entities: world.entity_snapshot(),
+            },
+            timers,
+        })
     }
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
         use Op::*;
@@ -691,7 +769,10 @@ impl Driver<'_, '_> {
                     Const(dst, constant) => write = Some((dst, Operand::Data(constant.clone()))),
                     Mark => (),
                     Charge(_) => self.charge(true)?,
-                    Snapshot(dst) => write = Some((dst, Operand::Data(json!(state.frame - 1)))),
+                    Snapshot(dst) => {
+                        let snapshot = self.capture(&state.world, state.frame - 1)?;
+                        write = Some((dst, Operand::Data(json!(self.snapshots.capture(snapshot)))))
+                    }
                     ChargeNext | GuardInout(_, _) => {
                         if let GuardInout(slots, _) = &step.op {
                             let mut exclusive = Vec::with_capacity(slots.len());
@@ -886,11 +967,21 @@ impl Driver<'_, '_> {
                                 json!({})
                             }
                             (SaveSlot | IssueTicket, [src]) => val(src),
-                            (WriteSave, [ticket, slot, _]) => {
+                            (WriteSave, [ticket, slot, state_id]) => {
                                 let issued = val(ticket).as_str().unwrap().to_owned();
                                 let slot = val(slot).as_str().unwrap().to_owned();
+                                // 句柄在帧内同步解析；解析不到（跨帧的旧句柄）记 None，
+                                // 与快速 VM 的 `Effect::Save(.., None)` 一致。
+                                let snapshot = val(state_id)
+                                    .as_u64()
+                                    .and_then(|handle| self.snapshots.get(handle))
+                                    .cloned();
                                 frame.slots.remove(ticket);
-                                self.outbox.saves.push((issued, slot));
+                                self.outbox.saves.push(StoredSave {
+                                    issued,
+                                    slot,
+                                    snapshot,
+                                });
                                 json!({})
                             }
                             _ => unreachable!(),

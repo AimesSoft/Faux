@@ -7,4 +7,5 @@ pub mod ir;
 pub mod model;
 pub mod number;
 pub mod reference;
+pub mod snapshot;
 mod text;

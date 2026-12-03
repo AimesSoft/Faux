@@ -211,6 +211,19 @@ impl World {
         }
         Ok(())
     }
+    pub fn born(&self) -> u64 {
+        self.born
+    }
+    /// 资源的值转储。
+    pub fn resource_snapshot(&self) -> Names<Value> {
+        self.roots
+            .iter()
+            .filter_map(|(root, cell)| match root {
+                Root::Resource(name) => Some((name.clone(), cell.value())),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn entity_candidates(&self, required: &[Id]) -> Vec<(u64, Vec<Root>)> {
         self.entities
             .iter()

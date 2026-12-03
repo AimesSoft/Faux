@@ -607,3 +607,107 @@ n:8 - Return "u""#;
         json!(5)
     );
 }
+
+/// `Snapshot` 读整个世界、每次给新句柄；`WriteSave` 按句柄取当时捕获的内容。
+///
+/// 与快速 VM 的 `Driver::capture_snapshot` / `Effect::Save` 同一语义（PI 裁决 4）：
+/// - 快照夹在世界写和 `schedule` 之间时，留下的是写之后、`schedule` 之前的世界，定时器未出箱；
+/// - 快照在 `schedule` 之后时，未到期定时动作进快照；
+/// - 同帧两次捕获的句柄用 `Equal` 比较为假；
+/// - 帧提交后旧句柄取不到内容（`snapshot` 为 `None`）。
+#[test]
+fn snapshot_reads_the_world_and_each_capture_yields_a_new_handle() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let text = r#"{"session":"snap","entry":"main","layouts":{"i32":"I32","bool":"Bool","text":"Text","unit":{"Record":{}},"std.shell::SaveTicket":"SaveTicket","std.shell::WorldSnapshot":"Snapshot","State":{"Record":{"score":"i32"}}},"resources":{"state":["State",{"score":0}],"slot_a":["text","slot_a"]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":32}
+region main {"signature":{"params":[],"result":"bool"},"slots":{"st":{"Inout":"State"},"sf":{"Inout":"i32"},"ten":{"Value":"i32"},"ninety9":{"Value":"i32"},"delta":{"Value":"i32"},"delay":{"Value":"i32"},"first":{"Value":"std.shell::WorldSnapshot"},"second":{"Value":"std.shell::WorldSnapshot"},"same":{"Value":"bool"},"different":{"Value":"bool"},"slot_r":{"Inout":"text"},"slot":{"Value":"text"},"ticket":{"Value":"std.shell::SaveTicket"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 - Resource ["st","state"]
+m:1 ! Field ["sf","st","score"]
+m:2 - Int ["ten",10]
+m:3 ! Write ["sf","ten"]
+m:4 ! Snapshot "first"
+m:5 - Int ["delta",5]
+m:6 - Int ["delay",2]
+m:7 ! Schedule ["timer",{"delta":"delta"},"delay"]
+m:8 - Int ["ninety9",99]
+m:9 ! Write ["sf","ninety9"]
+m:10 - Resource ["slot_r","slot_a"]
+m:11 ! Read ["slot","slot_r"]
+m:12 ! Builtin ["ticket","IssueTicket",["slot"],false]
+m:13 ! Builtin ["u","WriteSave",["ticket","slot","first"],false]
+m:14 ! Snapshot "second"
+m:15 - Equal ["same","first","first",false]
+m:16 - Equal ["different","first","second",false]
+m:17 - Return "different"
+region timer {"signature":{"params":[["delta",{"Value":"i32"}]],"result":"i32"},"slots":{"st":{"Inout":"State"},"sf":{"Inout":"i32"},"cur":{"Value":"i32"},"next":{"Value":"i32"}},"owner":null,"lower":null}
+t:0 - Resource ["st","state"]
+t:1 ! Field ["sf","st","score"]
+t:2 ! Read ["cur","sf"]
+t:3 ! Add ["next","cur","delta"]
+t:4 ! Write ["sf","next"]
+t:5 - Return "next""#;
+    let program: Program = text.parse().unwrap();
+    program.check().unwrap();
+
+    // `Snapshot` 现在可失败：`can_fail` 为真，`!` 出口是检查器要求的写法。
+    assert!(program.regions["main"].steps[4].failure);
+    assert!(program.regions["main"].steps[4].op.can_fail());
+
+    let mut session = Session::new(&program).unwrap();
+    session
+        .root("main", 0, false, FrameMeter { budget: 64, fuel: 32 })
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.log.last().unwrap(), "第 0 帧：已存档到「slot_a」");
+
+    // 世界本身是帧末值 99，但存下的快照是拍摄时的 10。
+    let score = session
+        .world
+        .read(&Place {
+            root: Root::Resource("state".into()),
+            path: vec![],
+        })
+        .unwrap();
+    assert_eq!(score["score"], json!(99));
+
+    // 快照夹在世界写和 `schedule` 之间：存下的是 10，定时器还没出箱。
+    let save = &session.saves[0];
+    assert_eq!(save.issued, "slot_a");
+    assert_eq!(save.slot, "slot_a");
+    let snapshot = save.snapshot.as_ref().expect("同帧句柄应解析得到内容");
+    assert_eq!(snapshot.world.frame, 0);
+    assert_eq!(snapshot.world.resources["state"]["score"], json!(10));
+    assert!(snapshot.timers.is_empty());
+    assert!(snapshot.world.entities.is_empty());
+
+    // 每次捕获得到新句柄：`Equal(first, second)`（negate=false）为假，`Equal(first, first)` 为真。
+    // 区域返回 `different`，所以 `Done(false)` 正是「两次捕获不相等」。
+    let (trace, status) = program.run().unwrap();
+    assert_eq!(status, Status::Done(json!(false)));
+    assert!(trace.iter().any(|line| line.ends_with("Snapshot 0")));
+    assert!(trace.iter().any(|line| line.ends_with("Snapshot 1")));
+    assert!(trace.iter().any(|line| line.ends_with("Equal true")));
+}
+
+/// 快照句柄只在一帧内有效：帧提交后旧句柄解析不到内容。
+#[test]
+fn snapshot_handles_expire_when_the_frame_commits() {
+    use faux_exec::reference::{FrameMeter, Session};
+    let text = r#"{"session":"snap2","entry":"main","layouts":{"i32":"I32","bool":"Bool","text":"Text","unit":{"Record":{}},"std.shell::SaveTicket":"SaveTicket","std.shell::WorldSnapshot":"Snapshot"},"resources":{"slot_a":["text","slot_a"]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":32}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"snap":{"Value":"std.shell::WorldSnapshot"},"slot_r":{"Inout":"text"},"slot":{"Value":"text"},"ticket":{"Value":"std.shell::SaveTicket"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 ! Snapshot "snap"
+m:1 - Resource ["slot_r","slot_a"]
+m:2 ! Read ["slot","slot_r"]
+m:3 ! Builtin ["ticket","IssueTicket",["slot"],false]
+m:4 ! Builtin ["u","WriteSave",["ticket","slot","snap"],false]
+m:5 - Return "u""#;
+    let program: Program = text.parse().unwrap();
+    let mut session = Session::new(&program).unwrap();
+    session
+        .root("main", 0, false, FrameMeter { budget: 64, fuel: 32 })
+        .unwrap()
+        .unwrap();
+    // 根入口提交时清表；根入口里排下的存档已带好内容。
+    assert_eq!(session.snapshot_count(), 0);
+    assert!(session.saves[0].snapshot.is_some());
+    assert_eq!(session.saves[0].snapshot.as_ref().unwrap().world.frame, 0);
+}

@@ -87,7 +87,7 @@ noop:1 - Return "u"
 region save {"signature":{"params":[],"result":"unit"},"slots":{"name":{"Value":"text"},"snap":{"Value":"Snap"},"ticket":{"Value":"Ticket"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 save:0 - Const ["name","slot"]
 save:1 ! Builtin ["ticket","IssueTicket",["name"],false]
-save:2 - Snapshot "snap"
+save:2 ! Snapshot "snap"
 save:3 ! Builtin ["u","WriteSave",["ticket","name","snap"],false]
 save:4 - Yield
 save:5 - Return "u"

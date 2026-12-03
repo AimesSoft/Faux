@@ -7,7 +7,8 @@ use faux_exec::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const LOWERING_VERSION: &str = "faux-pipeline.13";
+/// 执行形版本。任何改变 `region_schema` 摘要的内容（操作、失败边、槽类型）都要升版。
+pub const LOWERING_VERSION: &str = "faux-pipeline.14";
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }

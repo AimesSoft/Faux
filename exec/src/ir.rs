@@ -123,7 +123,6 @@ impl Op {
                 | Self::Less(..)
                 | Self::Equal(..)
                 | Self::Mark
-                | Self::Snapshot(..)
                 | Self::Emit(..)
                 | Self::Events(..)
                 | Self::ProbeIndex(..)
