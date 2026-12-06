@@ -1,0 +1,12 @@
+{
+  "charge": 154200,
+  "divide_zero": 307800,
+  "host_call": 0,
+  "invalid_check": 0,
+  "invalid_location": 0,
+  "out_of_bounds": 0,
+  "overflow": 462000,
+  "overlapping": 0,
+  "world_read": 900,
+  "world_write": 600
+}

@@ -29,6 +29,31 @@ fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))
 }
 
+/// 区域 C 替换钩子：指定替换路径时，用该文件的源码替换本次生成的托管区域 C。
+/// 只换源码文本；`n3.h`、入口计划与 LLVM 镜像保持生成时的那一份，替换件必须保持同一 ABI 与语义。
+fn region_source_from(
+    generated: Option<(&'static str, String)>,
+    override_path: Option<&std::ffi::OsStr>,
+) -> Result<Option<(&'static str, String)>, String> {
+    let Some(path) = override_path else {
+        return Ok(generated);
+    };
+    let path = Path::new(path);
+    let Some((header, _)) = generated else {
+        return Err(format!("N6_REGION_C={}：本次镜像没有托管区域入口可替换", path.display()));
+    };
+    Ok(Some((
+        header,
+        read(path).map_err(|error| format!("无法读取替换件：{error}"))?,
+    )))
+}
+
+fn region_source(
+    generated: Option<(&'static str, String)>,
+) -> Result<Option<(&'static str, String)>, String> {
+    region_source_from(generated, std::env::var_os("N6_REGION_C").as_deref())
+}
+
 fn can_suspend(program: &Program, roots: &[String]) -> bool {
     let mut pending = roots.to_vec();
     let mut seen = BTreeSet::new();
@@ -714,7 +739,7 @@ fn run() -> Result<(), String> {
             clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]);
         }
     }
-    if let Some((header, source)) = image.hosted_source() {
+    if let Some((header, source)) = region_source(image.hosted_source())? {
         let helper = output.join("hosted.c");
         fs::write(output.join("n3.h"), header).and_then(|()| fs::write(&helper, source))
             .map_err(|error| format!("无法写入托管区域入口：{error}"))?;
@@ -956,5 +981,46 @@ fn main() -> std::process::ExitCode {
             eprintln!("{error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn region_source_keeps_generated_code_when_unset() {
+        let generated = Some(("/* hdr */", "/* gen */".to_owned()));
+        assert_eq!(region_source_from(generated.clone(), None).unwrap(), generated);
+        assert_eq!(region_source_from(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn region_source_replaces_only_c_body_and_preserves_header() {
+        let path = std::env::temp_dir().join(format!(
+            "faux-region-hook-test-{}.c",
+            std::process::id()
+        ));
+        fs::write(&path, "/* custom probe */").unwrap();
+        let replaced = region_source_from(
+            Some(("/* hdr */", "/* gen */".to_owned())),
+            Some(path.as_os_str()),
+        )
+        .unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(replaced, Some(("/* hdr */", "/* custom probe */".to_owned())));
+    }
+
+    #[test]
+    fn region_source_rejects_override_without_hosted_entries_or_missing_file() {
+        let missing = std::env::temp_dir().join("faux-region-hook-nonexistent.c");
+        let no_hosted = region_source_from(None, Some(missing.as_os_str())).unwrap_err();
+        assert!(no_hosted.contains("没有托管区域入口"), "{no_hosted}");
+        let bad_file = region_source_from(
+            Some(("/* hdr */", "/* gen */".to_owned())),
+            Some(missing.as_os_str()),
+        )
+        .unwrap_err();
+        assert!(bad_file.contains("无法读取替换件"), "{bad_file}");
     }
 }
