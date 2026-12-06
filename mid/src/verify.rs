@@ -1,9 +1,10 @@
-//! 结构校验：SSA 良构、类型、位点与内联帧、终结指令与块结构、帧状态。
+//! 校验 SSA 结构、类型、位点、帧状态和指令依赖的事实。
 //!
-//! 只看优化形自身和会话头里的布局、资源、组件，不重算事实与凭据。凡是"承载一个执行形槽"的
-//! 地方按槽类型展开成值的类型来比：平铺值（标量、平铺记录、平铺和型）按叶展开，和型是分支编号
-//! 加载荷宽度个裸字；可写、只读位置是位置；其余是不透明值。校验对任何输入都不崩溃，把错误
-//! 连同所在函数和位置一起报出来。
+//! 单个函数通过结构校验后，从最终优化形重算事实和凭据。凡是承载执行形槽的地方，平铺值按叶
+//! 展开，和型是分支编号加载荷宽度个裸字。错误连同所在函数和位置一起报出。
+
+mod facts;
+mod range;
 
 use crate::effects::{Family, effect, term_effect};
 use crate::ir::*;
@@ -33,7 +34,7 @@ pub enum Spot {
     End(BlockId),
 }
 
-/// 一处结构错误。
+/// 一处校验错误。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub function: Id,
@@ -65,9 +66,18 @@ impl fmt::Display for Error {
 
 /// 校验整个模块；有错时按函数名、块、指令的顺序报出全部错误。
 pub fn verify(module: &Module) -> Result<(), Vec<Error>> {
+    check_module(module, true)
+}
+
+/// 只校验结构，用于还没有建立事实的中间形或单独核对结构的样例。
+pub fn verify_structure(module: &Module) -> Result<(), Vec<Error>> {
+    check_module(module, false)
+}
+
+fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
     let mut errors = vec![];
     for (name, function) in &module.functions {
-        Func::new(module, name, function, &mut errors).run();
+        Func::new(module, name, function, &mut errors).run(facts);
     }
     if errors.is_empty() {
         Ok(())
@@ -299,7 +309,8 @@ impl<'a> Func<'a> {
         }
     }
 
-    fn run(mut self) {
+    fn run(mut self, facts: bool) {
+        let before = self.errors.len();
         let function = self.function;
         if function.blocks.is_empty() {
             self.report(Spot::Head, "函数没有块".into());
@@ -316,6 +327,11 @@ impl<'a> Func<'a> {
         self.dominators();
         for (index, block) in function.blocks.iter().enumerate() {
             self.block(index, block);
+        }
+        if facts && self.errors.len() == before {
+            for (spot, message) in facts::verify(&self) {
+                self.report(spot, message);
+            }
         }
     }
 
@@ -1033,7 +1049,11 @@ impl<'a> Func<'a> {
                     of(*b, is_integer, "整数")?;
                 } else {
                     same(*a, *b)?;
-                    int_or_fix(ty)?;
+                    if matches!(op, Arith(..)) {
+                        of(*a, is_integer, "整数")?;
+                    } else {
+                        int_or_fix(ty)?;
+                    }
                 }
                 match op {
                     Arith(..) => Self::results(results, std::slice::from_ref(ty)),

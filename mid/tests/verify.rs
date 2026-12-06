@@ -2,7 +2,7 @@
 
 use faux_mid::{
     ir::{BlockId, FrameId, Module},
-    verify::{Spot, verify},
+    verify::{Spot, verify, verify_structure},
 };
 
 macro_rules! samples {
@@ -25,7 +25,7 @@ fn parse(name: &str, text: &str) -> Module {
 fn good_samples_pass() {
     let mut failures = vec![];
     for (name, source) in SAMPLES {
-        if let Err(errors) = verify(&parse(name, source)) {
+        if let Err(errors) = verify_structure(&parse(name, source)) {
             failures.extend(errors.iter().map(|error| format!("{name}：{error}")));
         }
     }
@@ -740,7 +740,7 @@ fn bad_samples_are_rejected_where_they_break() {
             );
             text = text.replacen(from, to, 1);
         }
-        let errors = match verify(&parse(case.name, &text)) {
+        let errors = match verify_structure(&parse(case.name, &text)) {
             Ok(()) => {
                 failures.push(format!("{}：没被拒", case.name));
                 continue;

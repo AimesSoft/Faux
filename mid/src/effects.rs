@@ -142,7 +142,7 @@ pub enum Need {
     Installed(usize),
     /// 该操作数已通过 i32 范围检查。
     FitI32(usize),
-    /// 该操作数是已由对应检查或断言确认的除数：不为零，且不构成除法溢出。
+    /// 除数不为零，纯除法或余数运算还要求输入不构成 MIN/-1。
     Divisor(usize),
 }
 
@@ -263,7 +263,7 @@ const PROJ_CASE: Effect = Effect {
     ..READ
 };
 const PROJ_INDEX: Effect = Effect {
-    pre: Pre::Needs(&[Need::Valid(0), Need::Bounds(0, 1)]),
+    pre: Pre::Needs(&[Need::Valid(0), Need::FitI32(1), Need::Bounds(0, 1)]),
     ..READ
 };
 /// 键是否存在不是五种事实之一，不推测。

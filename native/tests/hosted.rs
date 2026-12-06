@@ -2214,6 +2214,11 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
         for index in image.symbols.values() {
             clang.arg("-Xlinker").arg(format!("/EXPORT:region{index}"));
         }
+        if image.has_region_fields() {
+            for symbol in ["n6_region_load", "n6_region_store", "n6_region_read4", "n6_region_distance"] {
+                clang.arg("-Xlinker").arg(format!("/EXPORT:{symbol}"));
+            }
+        }
     } else { clang.arg("-fPIC"); }
     clang.arg("-o").arg(&library_path);
     if cfg!(target_os = "linux") && image.hosted_source().is_some() {

@@ -11,6 +11,7 @@
 use crate::effects::{Kills, effect, term_effect};
 use crate::ir::{Op, Term, ValueId};
 use faux_exec::abi::{Id, Layout, Names};
+use std::collections::BTreeSet;
 
 /// 投影的一步；动态操作数是下标或键。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -207,22 +208,30 @@ fn values_and_len<D: Clone>(here: &[Pattern<D>]) -> Vec<Area<D>> {
 }
 
 /// K(q, T) 里随布局递归的部分：记录逐字段递归；和型杀分支与一切分支位置；容器杀长度与一切成员位置。
-fn renewed<D: Clone>(
+fn renewed<'a, D: Clone>(
     here: Vec<Pattern<D>>,
-    layout: &str,
-    layouts: &Names<Layout>,
+    layout: &'a str,
+    layouts: &'a Names<Layout>,
     out: &mut Vec<Area<D>>,
+    records: &mut BTreeSet<&'a str>,
 ) {
     match &layouts[layout] {
         Layout::Record(fields) => {
+            // 直接递归的记录没有有限的值。对这样的手写布局保守覆盖整个子树。
+            if !records.insert(layout) {
+                out.push(Area::new(here, Reach::Subtree, Facts::ALL));
+                return;
+            }
             for (field, ty) in fields {
                 renewed(
                     extend(&here, Pattern::Is(Step::Field(field.clone()))),
                     ty,
                     layouts,
                     out,
+                    records,
                 );
             }
+            records.remove(layout);
         }
         Layout::Sum(_) => {
             out.push(Area::new(
@@ -276,7 +285,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
                     Area::new(here.clone(), Reach::Subtree, Facts::VAL),
                     Area::new(here.clone(), Reach::Ancestors, Facts::VAL),
                 ];
-                renewed(here, layout, layouts, &mut areas);
+                renewed(here, layout, layouts, &mut areas, &mut BTreeSet::new());
                 at(q, areas);
             }
             Self::Push(a) => at(a, values_and_len(&a.here())),
@@ -322,6 +331,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
                     item,
                     layouts,
                     &mut areas,
+                    &mut BTreeSet::new(),
                 );
                 at(m, areas);
             }

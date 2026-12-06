@@ -1,0 +1,1379 @@
+//! 正常路径上的必然事实。世界读的结果是 SSA 快照，只有对应的世界事实仍存活时，才能用它
+//! 证明当前位置、长度或分支的性质。
+
+use super::range::{Interval, integer, negate, reverse};
+use super::{Func, Spot, number, op_uses};
+use crate::effects::{Need, Parts, Pre, effect, term_effect};
+use crate::ir::*;
+use crate::kill::{self, Edit, KillSet, PlaceFact, Position, Step};
+use faux_exec::{
+    abi::Id,
+    number::{Number, Overflow},
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum World {
+    Valid(ValueId),
+    WholeLocal(ValueId, FrameId),
+    UpperBound(ValueId, ValueId, bool),
+    Case(ValueId, Id),
+    Key(ValueId, ValueId),
+    Installed(ValueId, Id),
+    Alive(ValueId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fact {
+    World(World, bool),
+    CheckedWorld(World),
+    Checked(ValueId),
+    Branch(ValueId, bool),
+    Boolean(ValueId, bool),
+    FitsI32(ValueId),
+    Nonnegative(ValueId),
+    Excluded(ValueId, i128),
+    Division(ValueId, ValueId),
+}
+
+/// 观察失效后，用该观察算出的间接条件也不能再作当前世界的凭据。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Read {
+    Place(PlaceFact, ValueId),
+    Predicate(World),
+    Opaque,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Observation {
+    Len(ValueId),
+    Tag(ValueId),
+    Test(World),
+    /// 区间检查为假也可能是下标为负，只有为真才能说明上界关系。
+    Bounds(World),
+}
+
+impl Observation {
+    fn predicate(&self, yes: bool) -> Option<&World> {
+        match self {
+            Self::Test(world) => Some(world),
+            Self::Bounds(world) if yes => Some(world),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Current {
+    reads: BTreeSet<Read>,
+    observation: Option<Observation>,
+}
+
+impl Current {
+    fn observe(read: Read, observation: Option<Observation>) -> Self {
+        Self {
+            reads: BTreeSet::from([read]),
+            observation,
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct State {
+    facts: BTreeSet<Fact>,
+    ranges: BTreeMap<ValueId, Interval>,
+    current: BTreeMap<ValueId, Current>,
+}
+
+impl State {
+    fn has(&self, world: World) -> bool {
+        self.facts.contains(&Fact::World(world, true))
+    }
+
+    fn learn(&mut self, world: World, yes: bool) {
+        self.facts.insert(Fact::World(world, yes));
+    }
+
+    fn observe(&self, value: ValueId) -> Option<&Observation> {
+        self.current.get(&value)?.observation.as_ref()
+    }
+
+    /// 汇合处只保留每条入边都成立的事实，区间取包络。
+    fn merge(&mut self, other: &State) {
+        self.facts.retain(|fact| other.facts.contains(fact));
+        self.ranges.retain(|value, old| {
+            let Some(new) = other.ranges.get(value) else {
+                return false;
+            };
+            *old = old.union(*new);
+            true
+        });
+        self.current.retain(|value, old| {
+            let Some(new) = other.current.get(value) else {
+                return false;
+            };
+            old.reads.extend(new.reads.iter().cloned());
+            if old.observation.is_some() && old.observation != new.observation {
+                old.observation = None;
+            }
+            true
+        });
+    }
+}
+
+type Rename<'a> = &'a dyn Fn(ValueId) -> Option<ValueId>;
+
+fn pair_renames<T>(
+    a: ValueId,
+    b: ValueId,
+    choices: &dyn Fn(ValueId) -> Vec<ValueId>,
+    build: impl Fn(ValueId, ValueId) -> T,
+) -> Vec<T> {
+    let left = choices(a);
+    let right = choices(b);
+    let mut out = Vec::with_capacity(left.len() * right.len());
+    for &x in &left {
+        for &y in &right {
+            out.push(build(x, y));
+        }
+    }
+    out
+}
+
+impl World {
+    fn rename(&self, value: Rename<'_>) -> Option<Self> {
+        Some(match self {
+            Self::Valid(p) => Self::Valid(value(*p)?),
+            Self::WholeLocal(p, frame) => Self::WholeLocal(value(*p)?, *frame),
+            Self::UpperBound(p, index, inclusive) => {
+                Self::UpperBound(value(*p)?, value(*index)?, *inclusive)
+            }
+            Self::Case(p, arm) => Self::Case(value(*p)?, arm.clone()),
+            Self::Key(p, key) => Self::Key(value(*p)?, value(*key)?),
+            Self::Installed(e, name) => Self::Installed(value(*e)?, name.clone()),
+            Self::Alive(e) => Self::Alive(value(*e)?),
+        })
+    }
+
+    fn renames(&self, choices: &dyn Fn(ValueId) -> Vec<ValueId>) -> Vec<Self> {
+        let single = |v: ValueId, build: &dyn Fn(ValueId) -> Self| -> Vec<Self> {
+            choices(v).into_iter().map(build).collect()
+        };
+        match self {
+            Self::Valid(p) => single(*p, &Self::Valid),
+            Self::WholeLocal(p, frame) => single(*p, &|p| Self::WholeLocal(p, *frame)),
+            Self::UpperBound(p, index, inclusive) => {
+                pair_renames(*p, *index, choices, |p, index| {
+                    Self::UpperBound(p, index, *inclusive)
+                })
+            }
+            Self::Case(p, arm) => single(*p, &|p| Self::Case(p, arm.clone())),
+            Self::Key(p, key) => pair_renames(*p, *key, choices, Self::Key),
+            Self::Installed(e, name) => single(*e, &|e| Self::Installed(e, name.clone())),
+            Self::Alive(e) => single(*e, &Self::Alive),
+        }
+    }
+}
+
+impl Fact {
+    fn renames(&self, choices: &dyn Fn(ValueId) -> Vec<ValueId>) -> Vec<Self> {
+        let single = |v: ValueId, build: &dyn Fn(ValueId) -> Self| -> Vec<Self> {
+            choices(v).into_iter().map(build).collect()
+        };
+        match self {
+            Self::World(world, yes) => world
+                .renames(choices)
+                .into_iter()
+                .map(|world| Self::World(world, *yes))
+                .collect(),
+            Self::CheckedWorld(world) => world
+                .renames(choices)
+                .into_iter()
+                .map(Self::CheckedWorld)
+                .collect(),
+            Self::Checked(test) => single(*test, &Self::Checked),
+            Self::Branch(test, yes) => single(*test, &|test| Self::Branch(test, *yes)),
+            Self::Boolean(test, yes) => single(*test, &|test| Self::Boolean(test, *yes)),
+            Self::FitsI32(v) => single(*v, &Self::FitsI32),
+            Self::Nonnegative(v) => single(*v, &Self::Nonnegative),
+            Self::Excluded(v, n) => single(*v, &|v| Self::Excluded(v, *n)),
+            Self::Division(left, right) => pair_renames(*left, *right, choices, Self::Division),
+        }
+    }
+}
+
+impl Read {
+    fn renames(&self, choices: &dyn Fn(ValueId) -> Vec<ValueId>) -> Vec<Self> {
+        match self {
+            Self::Place(kind, p) => choices(*p)
+                .into_iter()
+                .map(|p| Self::Place(*kind, p))
+                .collect(),
+            Self::Predicate(world) => world
+                .renames(choices)
+                .into_iter()
+                .map(Self::Predicate)
+                .collect(),
+            Self::Opaque => vec![Self::Opaque],
+        }
+    }
+}
+
+impl Observation {
+    fn rename(&self, value: Rename<'_>) -> Option<Self> {
+        Some(match self {
+            Self::Len(p) => Self::Len(value(*p)?),
+            Self::Tag(p) => Self::Tag(value(*p)?),
+            Self::Test(world) => Self::Test(world.rename(value)?),
+            Self::Bounds(world) => Self::Bounds(world.rename(value)?),
+        })
+    }
+}
+
+impl Current {
+    fn rename(&self, value: Rename<'_>) -> Option<Self> {
+        let reads = self
+            .reads
+            .iter()
+            .map(|read| {
+                Some(match read {
+                    Read::Place(kind, p) => Read::Place(*kind, value(*p)?),
+                    Read::Predicate(world) => Read::Predicate(world.rename(value)?),
+                    Read::Opaque => Read::Opaque,
+                })
+            })
+            .collect::<Option<_>>()?;
+        let observation = self
+            .observation
+            .as_ref()
+            .and_then(|observation| observation.rename(value));
+        Some(Self { reads, observation })
+    }
+
+    fn rename_with(&self, choices: &dyn Fn(ValueId) -> Vec<ValueId>, value: Rename<'_>) -> Self {
+        let mut reads = BTreeSet::new();
+        for read in &self.reads {
+            let expanded = read.renames(choices);
+            if expanded.is_empty() {
+                reads.insert(Read::Opaque);
+            } else {
+                reads.extend(expanded);
+            }
+        }
+        let observation = self
+            .observation
+            .as_ref()
+            .and_then(|observation| observation.rename(value));
+        Self { reads, observation }
+    }
+}
+
+fn loop_headers(function: &Func<'_>) -> Vec<bool> {
+    let blocks = &function.function.blocks;
+    let count = blocks.len();
+    let mut headers = vec![false; count];
+    let mut seen = vec![false; count];
+    let mut active = vec![false; count];
+    let mut stack = vec![(0usize, 0usize)];
+    seen[0] = true;
+    active[0] = true;
+    while let Some((block, edge_idx)) = stack.pop() {
+        let targets = function.successors(&blocks[block]);
+        if let Some(&next) = targets.get(edge_idx) {
+            stack.push((block, edge_idx + 1));
+            if active[next] {
+                headers[next] = true;
+            } else if !seen[next] {
+                seen[next] = true;
+                active[next] = true;
+                stack.push((next, 0));
+            }
+        } else {
+            active[block] = false;
+        }
+    }
+    headers
+}
+
+pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
+    let analysis = Analysis { function };
+    let blocks = &function.function.blocks;
+    let headers = loop_headers(function);
+    let mut entries = vec![None; blocks.len()];
+    let mut incoming_edges: Vec<BTreeMap<(usize, usize), State>> =
+        vec![BTreeMap::new(); blocks.len()];
+    let mut widened: Vec<BTreeSet<ValueId>> = vec![BTreeSet::new(); blocks.len()];
+    let mut entry = State::default();
+    for (value, _) in &blocks[0].params {
+        entry.current.insert(*value, Current::default());
+    }
+    entries[0] = Some(entry);
+    let mut queue = VecDeque::from([0]);
+    let mut pending = BTreeSet::from([0]);
+    let mut changes = vec![0; blocks.len()];
+    while let Some(index) = queue.pop_front() {
+        pending.remove(&index);
+        let block = &blocks[index];
+        let mut state = entries[index].as_ref().unwrap().clone();
+        for (at, inst) in block.body.iter().enumerate() {
+            analysis.step(&mut state, index, at, inst);
+        }
+        let term = &block.end.term;
+        let alias = analysis.alias(index, block.body.len() + 1);
+        analysis.kill(&mut state, Edit::of_term(term), &alias);
+        let edges: Vec<(&Target, Option<(ValueId, bool)>)> = match term {
+            Term::Br(test, yes, no) => vec![(yes, Some((*test, true))), (no, Some((*test, false)))],
+            Term::Jump(next)
+            | Term::Yield { next, .. }
+            | Term::Call { next, .. }
+            | Term::Next { next, .. } => vec![(next, None)],
+            Term::RawTerm {
+                normal, exhausted, ..
+            } => vec![(&normal.target, None), (&exhausted.target, None)],
+            Term::Ret(_) => vec![],
+        };
+        let opaque = term_effect(term)
+            .reads
+            .intersects(Parts::WORLD.with(Parts::STRUCTURE));
+        for (edge_index, (target, branch)) in edges.into_iter().enumerate() {
+            let mut state = state.clone();
+            if let Some((test, yes)) = branch {
+                if state.current.contains_key(&test) {
+                    state.facts.insert(Fact::Branch(test, yes));
+                }
+                analysis.learn(&mut state, test, yes, false);
+            }
+            let to = function.index[&target.block];
+            let incoming = analysis.edge(&state, to, target, opaque);
+            incoming_edges[to].insert((index, edge_index), incoming);
+            let mut joined = {
+                let mut iter = incoming_edges[to].values();
+                let mut acc = iter.next().unwrap().clone();
+                for other in iter {
+                    acc.merge(other);
+                }
+                acc
+            };
+            for value in &widened[to] {
+                joined.ranges.remove(value);
+            }
+            let changed = if let Some(old) = &entries[to] {
+                if headers[to] && changes[to] >= 3 {
+                    let expanded: Vec<ValueId> = joined
+                        .ranges
+                        .iter()
+                        .filter_map(|(&value, &range)| {
+                            old.ranges
+                                .get(&value)
+                                .is_some_and(|&prev| prev != range && prev.union(range) != prev)
+                                .then_some(value)
+                        })
+                        .collect();
+                    for value in expanded {
+                        widened[to].insert(value);
+                        joined.ranges.remove(&value);
+                    }
+                }
+                joined != *old
+            } else {
+                true
+            };
+            if changed {
+                entries[to] = Some(joined);
+                changes[to] += 1;
+                if pending.insert(to) {
+                    queue.push_back(to);
+                }
+            }
+        }
+    }
+
+    // 等回边与汇合都稳定后再报错。只看到首条入边时，事实可能过强。
+    let mut errors = vec![];
+    for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
+        let mut state = entry.unwrap();
+        for (at, inst) in block.body.iter().enumerate() {
+            if let Err(message) = analysis.check(&state, index, at, inst) {
+                errors.push((Spot::Inst(block.id, at), message));
+            }
+            analysis.step(&mut state, index, at, inst);
+        }
+    }
+    errors
+}
+
+struct Analysis<'f, 'a> {
+    function: &'f Func<'a>,
+}
+
+impl Analysis<'_, '_> {
+    fn inst(&self, value: ValueId) -> Option<&Inst> {
+        let def = &self.function.defs[&value];
+        let index = def.position.checked_sub(1)?;
+        Some(&self.function.function.blocks[def.block].body[index])
+    }
+
+    fn literal(&self, value: ValueId) -> Option<&Value> {
+        match &self.inst(value)?.op {
+            Op::Const(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn canonical(&self, mut value: ValueId) -> ValueId {
+        while let Some(Inst {
+            op: Op::BorrowRead(place),
+            ..
+        }) = self.inst(value)
+        {
+            value = *place;
+        }
+        value
+    }
+
+    /// 杀死集按根和投影路径匹配。位置的有效性仍由携带见证的 SSA 值标识。
+    fn position(&self, mut value: ValueId) -> Place {
+        let mut path = vec![];
+        while let Some(inst) = self.inst(value) {
+            let (base, step) = match &inst.op {
+                Op::BorrowRead(place) => {
+                    value = *place;
+                    continue;
+                }
+                Op::ProjField(place, name) => (*place, Step::Field(name.clone())),
+                Op::ProjCase(place, name) => (*place, Step::Case(name.clone())),
+                Op::ProjIndex(place, index) => (*place, Step::Index(*index)),
+                Op::ProjKey(place, key) => (*place, Step::Key(*key)),
+                _ => break,
+            };
+            path.push(step);
+            value = base;
+        }
+        path.reverse();
+        Place { root: value, path }
+    }
+
+    /// 边上的参数是同时赋值的。旧块参数与本块指令的上一圈结果不能留在新一圈。
+    fn edge(&self, state: &State, to: usize, target: &Target, opaque: bool) -> State {
+        let params = &self.function.function.blocks[to].params;
+        let outputs = params.len() - target.args.len();
+        let copies = target.args.iter().copied().zip(&params[outputs..]);
+        let mut names: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+        for (arg, (param, _)) in copies.clone() {
+            names.entry(arg).or_default().push(*param);
+            let root = self.canonical(arg);
+            if root != arg {
+                names.entry(root).or_default().push(*param);
+            }
+        }
+        let keep = |value: ValueId| {
+            let from = self.function.defs[&value].block;
+            (from != to && self.function.dominates(from, to)).then_some(value)
+        };
+        let choices = |value: ValueId| -> Vec<ValueId> {
+            let mut out: Vec<ValueId> = keep(value).into_iter().collect();
+            if let Some(mapped) = names.get(&value) {
+                for &param in mapped {
+                    if !out.contains(&param) {
+                        out.push(param);
+                    }
+                }
+            }
+            out
+        };
+        let rename = |value: ValueId| {
+            names
+                .get(&value)
+                .and_then(|mapped| mapped.first().copied())
+                .or_else(|| keep(value))
+        };
+        let mut next = State::default();
+        for fact in &state.facts {
+            next.facts.extend(fact.renames(&choices));
+        }
+        for (&value, &range) in &state.ranges {
+            if keep(value).is_some() {
+                next.ranges.insert(value, range);
+            }
+        }
+        for (&value, current) in &state.current {
+            if keep(value).is_some()
+                && let Some(current) = current.rename(&keep).or_else(|| current.rename(&rename))
+            {
+                next.current.insert(value, current);
+            }
+        }
+        for (arg, (param, _)) in copies {
+            if let Some(&range) = state.ranges.get(&arg) {
+                next.ranges.insert(*param, range);
+            }
+            let current = state
+                .current
+                .get(&arg)
+                .map(|current| current.rename_with(&choices, &rename))
+                .unwrap_or_default();
+            next.current.insert(*param, current);
+            if self.structural_valid(state, arg) {
+                next.learn(World::Valid(*param), true);
+            }
+        }
+        for (param, _) in &params[..outputs] {
+            let current = if opaque {
+                Current::observe(Read::Opaque, None)
+            } else {
+                Current::default()
+            };
+            next.current.insert(*param, current);
+        }
+        next
+    }
+}
+
+type Place = Position<ValueId, ValueId>;
+type Kills = KillSet<ValueId, ValueId, ValueId>;
+
+enum Root<'a> {
+    Resource(&'a str),
+    Local,
+    Component(ValueId, &'a str),
+    Unknown,
+}
+
+struct Aliases<'b, 'f, 'a> {
+    analysis: &'b Analysis<'f, 'a>,
+    block: usize,
+    position: usize,
+}
+
+impl Analysis<'_, '_> {
+    fn alias(&self, block: usize, position: usize) -> Aliases<'_, '_, '_> {
+        Aliases {
+            analysis: self,
+            block,
+            position,
+        }
+    }
+
+    fn root(&self, value: ValueId) -> Root<'_> {
+        match self.inst(value).map(|inst| &inst.op) {
+            Some(Op::Resource(name)) => Root::Resource(name),
+            Some(Op::Component(entity, name)) => Root::Component(*entity, name),
+            Some(Op::Local(_)) => Root::Local,
+            _ => Root::Unknown,
+        }
+    }
+
+    fn kill(
+        &self,
+        state: &mut State,
+        edit: Edit<ValueId, ValueId, ValueId>,
+        alias: &Aliases<'_, '_, '_>,
+    ) {
+        if matches!(edit, Edit::Nothing) {
+            return;
+        }
+        let set = edit.kills(self.function.layouts);
+        state.facts.retain(|fact| match fact {
+            Fact::World(world, yes) => !alias.kills_world(&set, world, *yes),
+            Fact::CheckedWorld(world) => !alias.kills_world(&set, world, true),
+            _ => true,
+        });
+        state.current.retain(|_, current| {
+            current.reads.iter().all(|read| match read {
+                Read::Place(kind, place) => {
+                    !alias.kills_place(&set, *kind, *place)
+                        && !alias.kills_place(&set, PlaceFact::Valid, *place)
+                }
+                Read::Predicate(world) => {
+                    !alias.kills_world(&set, world, true)
+                        && (state.facts.contains(&Fact::World(world.clone(), true))
+                            || !alias.kills_world(&set, world, false))
+                }
+                Read::Opaque => false,
+            })
+        });
+        state.facts.retain(|fact| match fact {
+            Fact::Checked(test) | Fact::Branch(test, _) => state.current.contains_key(test),
+            _ => true,
+        });
+    }
+}
+
+use kill::Alias;
+
+impl Aliases<'_, '_, '_> {
+    fn older_than_local(&self, other: ValueId, local: ValueId) -> bool {
+        let function = self.analysis.function;
+        let fresh = &function.defs[&local];
+        let older = &function.defs[&other];
+        fresh.block == self.block
+            && fresh.position < self.position
+            && if older.block == fresh.block {
+                older.position < fresh.position
+            } else {
+                function.dominates(older.block, fresh.block)
+            }
+    }
+
+    fn kills_place(&self, set: &Kills, kind: PlaceFact, value: ValueId) -> bool {
+        let place = self.analysis.position(value);
+        // 两个不透明的基点即使同根，也可能在不同深度。此时相对路径不能用来排除覆盖。
+        if let Some(root) = set.root
+            && root != place.root
+            && (matches!(self.analysis.root(root), Root::Unknown)
+                || matches!(self.analysis.root(place.root), Root::Unknown))
+            && self.may_same_root(&root, &place.root)
+            && set.areas.iter().any(|area| area.facts.has(kind))
+        {
+            return true;
+        }
+        set.hits(&kill::Fact::At(kind, place), self)
+    }
+
+    fn kills_world(&self, set: &Kills, world: &World, yes: bool) -> bool {
+        let place = |kind, value| self.kills_place(set, kind, value);
+        match world {
+            World::Valid(p) | World::WholeLocal(p, _) => place(PlaceFact::Valid, *p),
+            World::UpperBound(p, ..) | World::Key(p, ..) => {
+                place(PlaceFact::Valid, *p) || place(PlaceFact::Len, *p)
+            }
+            World::Case(p, _) => place(PlaceFact::Valid, *p) || place(PlaceFact::Tag, *p),
+            World::Installed(e, name) => set.hits(&kill::Fact::Installed(*e, name.clone()), self),
+            World::Alive(e) if yes => set.hits(&kill::Fact::Alive(*e), self),
+            World::Alive(e) => set.hits(&kill::Fact::NotAlive(*e), self),
+        }
+    }
+}
+
+impl Alias for Aliases<'_, '_, '_> {
+    type Root = ValueId;
+    type Operand = ValueId;
+    type Entity = ValueId;
+
+    fn may_same_root(&self, a: &ValueId, b: &ValueId) -> bool {
+        if a == b {
+            return true;
+        }
+        match (self.analysis.root(*a), self.analysis.root(*b)) {
+            (Root::Resource(a), Root::Resource(b)) => a == b,
+            (Root::Component(a, c), Root::Component(b, d)) => {
+                c == d && self.may_same_entity(&a, &b)
+            }
+            (Root::Local, Root::Local) => false,
+            (Root::Local, Root::Unknown) => !self.older_than_local(*b, *a),
+            (Root::Unknown, Root::Local) => !self.older_than_local(*a, *b),
+            (Root::Unknown, _) | (_, Root::Unknown) => true,
+            _ => false,
+        }
+    }
+
+    fn may_same_operand(&self, a: &ValueId, b: &ValueId) -> bool {
+        self.analysis
+            .literal(*a)
+            .zip(self.analysis.literal(*b))
+            .is_none_or(|(a, b)| integer(a).zip(integer(b)).map_or(a == b, |(a, b)| a == b))
+    }
+
+    fn may_same_entity(&self, a: &ValueId, b: &ValueId) -> bool {
+        self.may_same_operand(a, b)
+    }
+
+    fn may_reach(&self, index: &ValueId, from: &ValueId) -> bool {
+        let exact = |value| self.analysis.literal(value).and_then(integer);
+        exact(*index)
+            .zip(exact(*from))
+            .is_none_or(|(index, from)| index >= from)
+    }
+
+    fn may_be_last(&self, _array: &Place, _index: &ValueId) -> bool {
+        true
+    }
+
+    fn may_be_component(&self, root: &ValueId, entity: &ValueId, component: Option<&str>) -> bool {
+        match self.analysis.root(*root) {
+            Root::Resource(_) | Root::Local => false,
+            Root::Unknown => true,
+            Root::Component(value, name) => {
+                component.is_none_or(|component| component == name)
+                    && self.may_same_entity(&value, entity)
+            }
+        }
+    }
+}
+
+impl Analysis<'_, '_> {
+    fn full_range(&self, value: ValueId) -> Option<Interval> {
+        Interval::of(number(&self.function.defs[&value].ty)?)
+    }
+
+    fn range(&self, state: &State, value: ValueId) -> Option<Interval> {
+        state
+            .ranges
+            .get(&value)
+            .copied()
+            .or_else(|| self.full_range(value))
+    }
+
+    fn set_range(&self, state: &mut State, value: ValueId, range: Interval) {
+        if self.full_range(value) == Some(range) {
+            state.ranges.remove(&value);
+        } else {
+            state.ranges.insert(value, range);
+        }
+    }
+
+    fn excludes(&self, state: &State, value: ValueId, point: i128) -> bool {
+        self.range(state, value)
+            .is_some_and(|range| !range.contains(point))
+            || state.facts.contains(&Fact::Excluded(value, point))
+    }
+
+    fn arithmetic(&self, state: &State, op: ArithOp, a: ValueId, b: ValueId) -> Option<Interval> {
+        let left = self.range(state, a)?;
+        let right = self.range(state, b)?;
+        let fix = number(&self.function.defs[&a].ty) == Some(Number::Fix);
+        if matches!(op, ArithOp::Div | ArithOp::Rem)
+            && right.contains(0)
+            && self.excludes(state, b, 0)
+        {
+            let mut result: Option<Interval> = None;
+            for part in [
+                Interval {
+                    lo: right.lo,
+                    hi: -1,
+                },
+                Interval {
+                    lo: 1,
+                    hi: right.hi,
+                },
+            ] {
+                if part.lo <= part.hi {
+                    let range = left.arithmetic(op, part, fix)?;
+                    result = Some(result.map_or(range, |prior| prior.union(range)));
+                }
+            }
+            result
+        } else {
+            left.arithmetic(op, right, fix)
+        }
+    }
+
+    fn activation(&self, at: &Option<At>) -> Option<FrameId> {
+        let frames = &self.function.function.frames;
+        let mut frame = match at {
+            Some(at) => at.frame,
+            None if frames.len() == 1 => FrameId(0),
+            None => return None,
+        };
+        while let Some(inline) = frames.get(frame.0 as usize) {
+            if !inline.layer {
+                break;
+            }
+            let Some(caller) = &inline.caller else {
+                break;
+            };
+            frame = caller.frame;
+        }
+        Some(frame)
+    }
+
+    fn read(&self, state: &State, inst: &Inst) -> Current {
+        use Op::*;
+        let op = &inst.op;
+        let place = |p| self.canonical(p);
+        let predicate = |world: World| {
+            Current::observe(
+                Read::Predicate(world.clone()),
+                Some(Observation::Test(world)),
+            )
+        };
+        let read =
+            |kind, p, observation| Current::observe(Read::Place(kind, place(p)), observation);
+        let observed = |value| state.observe(value);
+        match op {
+            Resource(_) | Component(..) | Local(_) | BorrowRead(_) | ProjField(..)
+            | ProjCase(..) | ProjIndex(..) | ProjKey(..) => return Current::default(),
+            Valid(p) => return predicate(World::Valid(place(*p))),
+            CanTakeLocal(p) => {
+                return if let Some(frame) = self.activation(&inst.at) {
+                    predicate(World::WholeLocal(place(*p), frame))
+                } else {
+                    Current::observe(Read::Opaque, None)
+                };
+            }
+            Installed(e, name) => return predicate(World::Installed(*e, name.clone())),
+            Alive(e) => return predicate(World::Alive(*e)),
+            HasKey(p, key) => return predicate(World::Key(place(*p), *key)),
+            Len(p) => return read(PlaceFact::Len, *p, Some(Observation::Len(place(*p)))),
+            Tag(p) => return read(PlaceFact::Tag, *p, Some(Observation::Tag(place(*p)))),
+            Load(p) | TakeLocal(p) | ArrayContains(p, _) => return read(PlaceFact::Val, *p, None),
+            Pop(p) | Remove(p, _) => return read(PlaceFact::Val, *p, None),
+            IsCase(tag, name) => {
+                if let Some(Observation::Tag(p)) = observed(*tag) {
+                    return predicate(World::Case(*p, name.clone()));
+                }
+            }
+            IndexInBounds(index, len, inclusive) => {
+                if let Some(Observation::Len(p)) = observed(*len) {
+                    let world = World::UpperBound(*p, *index, *inclusive);
+                    return Current::observe(
+                        Read::Predicate(world.clone()),
+                        Some(Observation::Bounds(world)),
+                    );
+                }
+            }
+            Icmp(cmp, a, b) => {
+                let upper = |cmp, index, len| match (cmp, observed(len)) {
+                    (Cmp::Lt | Cmp::Le, Some(Observation::Len(p))) => {
+                        Some(predicate(World::UpperBound(*p, index, cmp == Cmp::Le)))
+                    }
+                    _ => None,
+                };
+                if let Some(current) = upper(*cmp, *a, *b).or_else(|| upper(reverse(*cmp), *b, *a))
+                {
+                    return current;
+                }
+            }
+            RawOp { .. }
+                if effect(op)
+                    .reads
+                    .intersects(Parts::WORLD.with(Parts::STRUCTURE)) =>
+            {
+                return Current::observe(Read::Opaque, None);
+            }
+            _ => {}
+        }
+        let mut current = Current::default();
+        for value in op_uses(op) {
+            if let Some(used) = state.current.get(&value) {
+                current.reads.extend(used.reads.iter().cloned());
+            }
+        }
+        current
+    }
+
+    fn result_range(&self, state: &State, op: &Op, value: ValueId) -> Option<Interval> {
+        let limits = self.full_range(value)?;
+        let range = |value| self.range(state, value);
+        let result = match op {
+            Op::Const(literal) => Interval::point(integer(literal)?),
+            Op::Len(_) => Interval {
+                lo: 0,
+                hi: limits.hi,
+            },
+            Op::NarrowI32(a) => range(*a)?.intersect(limits)?,
+            Op::Arith(op, OnOverflow::Saturate, a, b) => {
+                self.arithmetic(state, *op, *a, *b)?.clamp(limits)
+            }
+            Op::Arith(op, OnOverflow::Wrap, a, b) | Op::OvArith(op, a, b) => {
+                self.arithmetic(state, *op, *a, *b)?
+            }
+            Op::Select(test, yes, no) => match self.truth(state, *test, true) {
+                Some(true) => range(*yes)?,
+                Some(false) => range(*no)?,
+                None => range(*yes)?.union(range(*no)?),
+            },
+            Op::Min(a, b) | Op::Max(a, b) => {
+                let (a, b) = (range(*a)?, range(*b)?);
+                let pick = if matches!(op, Op::Min(..)) {
+                    i128::min
+                } else {
+                    i128::max
+                };
+                Interval {
+                    lo: pick(a.lo, b.lo),
+                    hi: pick(a.hi, b.hi),
+                }
+            }
+            _ => return None,
+        };
+        result.within(limits).then_some(result)
+    }
+
+    fn step(&self, state: &mut State, block: usize, at: usize, inst: &Inst) {
+        let alias = self.alias(block, at + 1);
+        let op = &inst.op;
+        match op {
+            Op::Check(_, test) => {
+                if state.current.contains_key(test) {
+                    state.facts.insert(Fact::Checked(*test));
+                }
+                self.learn(state, *test, true, true);
+            }
+            Op::Assume(_, test, evidence) if self.proves(state, &alias, *test, evidence) => {
+                self.learn(state, *test, true, false);
+            }
+            _ => {}
+        }
+        let edit = Edit::of(
+            op,
+            |place| self.position(place),
+            |place| {
+                let Type::Place(_, layout) = &self.function.defs[&place].ty else {
+                    unreachable!()
+                };
+                layout.clone()
+            },
+        );
+        self.kill(state, edit, &alias);
+        if !inst.results.is_empty() {
+            let current = self.read(state, inst);
+            for (value, ty) in &inst.results {
+                if let Some(range) = self.result_range(state, op, *value) {
+                    self.set_range(state, *value, range);
+                }
+                state.current.insert(*value, current.clone());
+                if *ty == Type::Word(Scalar::Bool)
+                    && let Some(yes) = self.truth(state, *value, false)
+                {
+                    state.facts.insert(Fact::Boolean(*value, yes));
+                }
+            }
+        }
+        match op {
+            Op::Resource(_)
+            | Op::Local(_)
+            | Op::Component(..)
+            | Op::ProjField(..)
+            | Op::ProjCase(..)
+            | Op::ProjIndex(..)
+            | Op::ProjKey(..) => {
+                let result = inst.results[0].0;
+                state.learn(World::Valid(result), true);
+                if matches!(op, Op::Local(_))
+                    && let Some(frame) = self.activation(&inst.at)
+                {
+                    state.learn(World::WholeLocal(result, frame), true);
+                }
+            }
+            Op::Spawn => state.learn(World::Alive(inst.results[0].0), true),
+            Op::Attach(entity, name, _) => {
+                state.learn(World::Installed(*entity, name.clone()), true)
+            }
+            Op::Detach(entity, name) => state.learn(World::Installed(*entity, name.clone()), false),
+            Op::Destroy(entity) => state.learn(World::Alive(*entity), false),
+            _ => {}
+        }
+    }
+}
+
+impl Analysis<'_, '_> {
+    /// 只细化顺着已通过的检查或所选分支能推出的条件。
+    fn learn(&self, state: &mut State, test: ValueId, yes: bool, checked: bool) {
+        let mut pending = vec![(test, yes)];
+        let mut seen = BTreeSet::new();
+        while let Some((test, yes)) = pending.pop() {
+            if !seen.insert((test, yes)) {
+                continue;
+            }
+            if let Some(world) = state
+                .observe(test)
+                .and_then(|read| read.predicate(yes))
+                .cloned()
+            {
+                state.learn(world.clone(), yes);
+                if checked && yes {
+                    state.facts.insert(Fact::CheckedWorld(world));
+                }
+            }
+            let Some(inst) = self.inst(test) else {
+                continue;
+            };
+            match &inst.op {
+                Op::Icmp(cmp, a, b) => {
+                    let cmp = if yes { *cmp } else { negate(*cmp) };
+                    let (left, right) = (
+                        self.range(state, *a).unwrap(),
+                        self.range(state, *b).unwrap(),
+                    );
+                    for (value, have, cmp, want) in
+                        [(*a, left, cmp, right), (*b, right, reverse(cmp), left)]
+                    {
+                        if let Some(range) = have.refine(cmp, want) {
+                            self.set_range(state, value, range);
+                        }
+                        if cmp == Cmp::Ne
+                            && let Some(n) = want.exact()
+                        {
+                            state.facts.insert(Fact::Excluded(value, n));
+                        }
+                    }
+                }
+                Op::FitI32(a) if yes => {
+                    state.facts.insert(Fact::FitsI32(*a));
+                    if let Some(range) = self.range(state, *a).unwrap().intersect(Interval::I32) {
+                        self.set_range(state, *a, range);
+                    }
+                }
+                Op::IndexInBounds(index, len, inclusive) if yes => {
+                    state.facts.insert(Fact::Nonnegative(*index));
+                    let index_range = self.range(state, *index).unwrap();
+                    let len = self.range(state, *len).unwrap();
+                    let bounds = Interval {
+                        lo: 0,
+                        hi: len.hi - i128::from(!*inclusive),
+                    };
+                    if let Some(range) = index_range.intersect(bounds) {
+                        self.set_range(state, *index, range);
+                    }
+                }
+                Op::OvArith(ArithOp::Div, a, b)
+                    if yes && inst.results[1].0 == test && self.checked_integer(*a) =>
+                {
+                    state.facts.insert(Fact::Division(*a, *b));
+                }
+                Op::Select(condition, on_true, on_false) => {
+                    // 合取与析取用 Select 表示。结论与其中一臂矛盾时，成立的必是另一臂。
+                    let left = self.truth(state, *on_true, true);
+                    let right = self.truth(state, *on_false, true);
+                    if left == Some(!yes) {
+                        pending.extend([(*condition, false), (*on_false, yes)]);
+                    } else if right == Some(!yes) {
+                        pending.extend([(*condition, true), (*on_true, yes)]);
+                    } else if let Some(taken) = self.truth(state, *condition, true) {
+                        pending.push((if taken { *on_true } else { *on_false }, yes));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn truth(&self, state: &State, test: ValueId, facts: bool) -> Option<bool> {
+        // 只递推 Select，避免长布尔表达式重复展开或占用调用栈。
+        let mut values = BTreeMap::<ValueId, Option<bool>>::new();
+        let mut pending = vec![(test, false)];
+        while let Some((value, visited)) = pending.pop() {
+            if values.contains_key(&value) {
+                continue;
+            }
+            let mut answer = self.basic_truth(state, value, facts);
+            if answer.is_none()
+                && let Some(Inst {
+                    op: Op::Select(condition, yes, no),
+                    ..
+                }) = self.inst(value)
+            {
+                if !visited {
+                    pending.extend([
+                        (value, true),
+                        (*no, false),
+                        (*yes, false),
+                        (*condition, false),
+                    ]);
+                    continue;
+                }
+                answer = match values[condition] {
+                    Some(true) => values[yes],
+                    Some(false) => values[no],
+                    None if values[yes] == values[no] => values[yes],
+                    None => None,
+                };
+            }
+            values.insert(value, answer);
+        }
+        values[&test]
+    }
+
+    fn basic_truth(&self, state: &State, value: ValueId, facts: bool) -> Option<bool> {
+        let range = |value| self.range(state, value);
+        let numeric = match self.inst(value).map(|inst| &inst.op) {
+            Some(Op::Const(literal)) => literal.as_bool(),
+            Some(Op::Icmp(cmp, a, b)) if a == b => Some(matches!(cmp, Cmp::Eq | Cmp::Ge | Cmp::Le)),
+            Some(Op::Icmp(cmp, a, b)) => {
+                let (left, right) = (range(*a)?, range(*b)?);
+                if matches!(cmp, Cmp::Eq | Cmp::Ne)
+                    && (left.exact().is_some_and(|n| self.excludes(state, *b, n))
+                        || right.exact().is_some_and(|n| self.excludes(state, *a, n)))
+                {
+                    Some(*cmp == Cmp::Ne)
+                } else {
+                    left.compare(*cmp, right)
+                }
+            }
+            Some(Op::FitI32(a)) => {
+                let range = range(*a)?;
+                if range.within(Interval::I32) {
+                    Some(true)
+                } else if range.intersect(Interval::I32).is_none() {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Some(Op::IndexInBounds(index, len, inclusive)) => {
+                let (index, len) = (range(*index)?, range(*len)?);
+                let upper = index.compare(if *inclusive { Cmp::Le } else { Cmp::Lt }, len);
+                if index.hi < 0 || upper == Some(false) {
+                    Some(false)
+                } else if index.lo >= 0 {
+                    upper
+                } else {
+                    None
+                }
+            }
+            Some(Op::OvArith(op, a, b)) => {
+                if !self.checked_integer(*a)
+                    && number(&self.function.defs[a].ty) != Some(Number::Fix)
+                {
+                    return Some(true);
+                }
+                self.arithmetic(state, *op, *a, *b)
+                    .zip(self.full_range(*a))
+                    .and_then(|(exact, limits)| {
+                        if exact.within(limits) {
+                            Some(true)
+                        } else if exact.intersect(limits).is_none() {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+            }
+            Some(Op::IsCase(tag, name)) => self
+                .literal(*tag)
+                .and_then(Value::as_str)
+                .map(|tag| tag == name),
+            _ => None,
+        };
+        if numeric.is_some() {
+            return numeric;
+        }
+        for yes in [true, false] {
+            if state.facts.contains(&Fact::Boolean(value, yes)) {
+                return Some(yes);
+            }
+        }
+        if facts && state.current.contains_key(&value) {
+            if state.facts.contains(&Fact::Checked(value)) {
+                return Some(true);
+            }
+            let read = state.observe(value);
+            for yes in [true, false] {
+                if state.facts.contains(&Fact::Branch(value, yes))
+                    || read.is_some_and(|read| self.observed_truth(state, read, yes))
+                {
+                    return Some(yes);
+                }
+            }
+        }
+        None
+    }
+
+    fn observed_truth(&self, state: &State, read: &Observation, yes: bool) -> bool {
+        let Some(world) = read.predicate(yes) else {
+            return false;
+        };
+        if !self.satisfies_observation(state, read) {
+            return false;
+        }
+        state.facts.contains(&Fact::World(world.clone(), yes))
+            || (yes && matches!(world, World::Valid(place) if self.structural_valid(state, *place)))
+    }
+
+    fn satisfies_observation(&self, state: &State, observation: &Observation) -> bool {
+        match observation {
+            Observation::Bounds(World::UpperBound(_, index, _)) => self.nonnegative(state, *index),
+            _ => true,
+        }
+    }
+
+    fn structural_valid(&self, state: &State, place: ValueId) -> bool {
+        let place = self.position(place);
+        place.path.iter().all(|step| matches!(step, Step::Field(_)))
+            && match self.root(place.root) {
+                Root::Resource(_) => true,
+                Root::Local => state.has(World::Valid(place.root)),
+                _ => false,
+            }
+    }
+
+    fn valid(&self, state: &State, place: ValueId) -> bool {
+        let place = self.canonical(place);
+        state.has(World::Valid(place))
+            || state.facts.iter().any(
+                |fact| matches!(fact, Fact::World(World::WholeLocal(p, _), true) if *p == place),
+            )
+            || self.structural_valid(state, place)
+    }
+
+    fn disjoint(&self, a: ValueId, b: ValueId, alias: &Aliases<'_, '_, '_>) -> bool {
+        let (a, b) = (self.position(a), self.position(b));
+        !alias.may_same_root(&a.root, &b.root)
+            || (a.root == b.root
+                && a.path
+                    .iter()
+                    .zip(b.path)
+                    .any(|(a, b)| matches!((a, b), (Step::Field(a), Step::Field(b)) if *a != b)))
+    }
+
+    fn proves(
+        &self,
+        state: &State,
+        alias: &Aliases<'_, '_, '_>,
+        test: ValueId,
+        evidence: &Evidence,
+    ) -> bool {
+        match evidence {
+            Evidence::Range => self.truth(state, test, false) == Some(true),
+            Evidence::Dominated => {
+                state.current.contains_key(&test) && state.facts.contains(&Fact::Checked(test))
+                    || state.observe(test).is_some_and(|read| {
+                        self.satisfies_observation(state, read)
+                            && read.predicate(true).is_some_and(|world| {
+                                state.facts.contains(&Fact::CheckedWorld(world.clone()))
+                            })
+                    })
+            }
+            Evidence::Structural => match self.inst(test).map(|inst| &inst.op) {
+                Some(Op::Valid(place)) => self.structural_valid(state, *place),
+                Some(Op::CanTakeLocal(place)) => {
+                    let place = self.canonical(*place);
+                    matches!(self.root(place), Root::Local)
+                        && self
+                            .activation(&self.inst(test).unwrap().at)
+                            .is_some_and(|frame| state.has(World::WholeLocal(place, frame)))
+                }
+                Some(Op::Disjoint(places)) => places.iter().enumerate().all(|(i, place)| {
+                    places[..i]
+                        .iter()
+                        .all(|other| self.disjoint(*place, *other, alias))
+                }),
+                _ => false,
+            },
+            Evidence::Guard(guard) => {
+                state.current.contains_key(guard)
+                    && state.facts.contains(&Fact::Branch(*guard, true))
+                    && self.truth(state, test, true) == Some(true)
+            }
+            // 优化形目前只携带冻结键。仅凭键无法推出条件，必须能从最终形独立证真。
+            Evidence::Premise(_) => self.truth(state, test, true) == Some(true),
+        }
+    }
+
+    fn bounds(&self, state: &State, place: ValueId, index: ValueId, inclusive: bool) -> bool {
+        let place = self.canonical(place);
+        self.nonnegative(state, index)
+            && (state.has(World::UpperBound(place, index, false))
+                || inclusive && state.has(World::UpperBound(place, index, true)))
+    }
+
+    fn nonnegative(&self, state: &State, index: ValueId) -> bool {
+        self.range(state, index).unwrap().lo >= 0 || state.facts.contains(&Fact::Nonnegative(index))
+    }
+
+    fn checked_integer(&self, value: ValueId) -> bool {
+        matches!(
+            number(&self.function.defs[&value].ty),
+            Some(Number::Integer {
+                overflow: Overflow::Check,
+                ..
+            })
+        )
+    }
+
+    fn check(&self, state: &State, block: usize, at: usize, inst: &Inst) -> Result<(), String> {
+        let op = &inst.op;
+        let valid = |place| {
+            if self.valid(state, place) {
+                Ok(())
+            } else {
+                Err(format!("缺少 {place} 的有效性事实"))
+            }
+        };
+        let bounds = |place, index, inclusive| {
+            if self.bounds(state, place, index, inclusive) {
+                Ok(())
+            } else {
+                Err(format!("缺少 {index} 对 {place} 的当前下标范围事实"))
+            }
+        };
+        if let Pre::Needs(needs) = effect(op).pre {
+            let operands = op_uses(op);
+            for need in needs {
+                match *need {
+                    Need::Valid(p) => valid(operands[p])?,
+                    Need::Bounds(p, i) => bounds(operands[p], operands[i], false)?,
+                    Need::Case(p) => {
+                        let Op::ProjCase(_, arm) = op else {
+                            unreachable!()
+                        };
+                        let place = self.canonical(operands[p]);
+                        if !state.has(World::Case(place, arm.clone())) {
+                            return Err(format!("缺少 {place} 的当前分支事实 {arm}"));
+                        }
+                    }
+                    Need::Installed(e) => {
+                        let Op::Component(_, component) = op else {
+                            unreachable!()
+                        };
+                        let entity = operands[e];
+                        if !state.has(World::Installed(entity, component.clone())) {
+                            return Err(format!("缺少 {entity} 的组件安装事实 {component}"));
+                        }
+                    }
+                    Need::FitI32(i) => {
+                        let value = operands[i];
+                        if !self.range(state, value).unwrap().within(Interval::I32)
+                            && !state.facts.contains(&Fact::FitsI32(value))
+                        {
+                            return Err(format!("缺少 {value} 的 i32 范围事实"));
+                        }
+                    }
+                    Need::Divisor(i) => {
+                        let (a, b) = (operands[0], operands[i]);
+                        if !self.excludes(state, b, 0) {
+                            return Err(format!("缺少 {b} 的非零事实"));
+                        }
+                        if matches!(op, Op::Arith(..))
+                            && let Some(Number::Integer { signed: true, .. }) =
+                                number(&self.function.defs[&a].ty)
+                        {
+                            let min = self.full_range(a).unwrap().lo;
+                            if !self.excludes(state, a, min)
+                                && !self.excludes(state, b, -1)
+                                && !state.facts.contains(&Fact::Division(a, b))
+                            {
+                                return Err(format!("缺少 {a}、{b} 排除 MIN/-1 的事实"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match op {
+            Op::Assume(_, test, evidence) => {
+                if !self.proves(state, &self.alias(block, at + 1), *test, evidence) {
+                    return Err(format!("无法复核 {test} 的断言凭据 {evidence:?}"));
+                }
+            }
+            Op::ProjKey(map, key) => {
+                valid(*map)?;
+                if !state.has(World::Key(self.canonical(*map), *key)) {
+                    return Err(format!("缺少 {map} 上键 {key} 的存在性检查"));
+                }
+            }
+            Op::TakeLocal(place) => {
+                if !self.activation(&inst.at).is_some_and(|frame| {
+                    state.has(World::WholeLocal(self.canonical(*place), frame))
+                }) {
+                    return Err(format!("缺少 {place} 是当前激活内有效整局部的事实"));
+                }
+            }
+            Op::Store(place, _)
+            | Op::Push(place, _)
+            | Op::Pop(place)
+            | Op::Sort(place)
+            | Op::Clear(place)
+            | Op::Put(place, ..)
+            | Op::Remove(place, _) => valid(*place)?,
+            Op::Insert(place, index, _) | Op::Erase(place, index) => {
+                valid(*place)?;
+                bounds(*place, *index, matches!(op, Op::Insert(..)))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
