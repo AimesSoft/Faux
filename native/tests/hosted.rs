@@ -1507,7 +1507,7 @@ c:3 - Return "u"
     drop(root_lib);
     fs::remove_dir_all(root_dir).unwrap();
 
-    // 2) 模组调用者进入托管调用入口（entry->metered == 1）：调用扣完 1 燃料后进入 push_one 时燃料为 0，
+    // 2) 模组调用者进入托管调用入口（call->metered == 1）：调用扣完 1 燃料后进入 push_one 时燃料为 0，
     // 第 1 相（p:4）报 FuelExhausted，长度与计数器不变。
     let call_image = lower_all_native_hosted(&program, &["mod_caller".into()], &["push_one".into()]).unwrap();
     let (call_lib, call_dir) = compile(&call_image, "push-meter-call");
@@ -2459,5 +2459,194 @@ patch inspect on reader {
     assert_eq!(mixed_state, &oracle_state, "原生写入与解释器读取/contains 必须与参考执行器逐项一致");
     drop(mixed);
     drop(aot_mixed);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_bundle_and_sealed_session_share_plan_literals_and_sites() {
+    use faux::SourceFile;
+    use faux_native::aot::{AotModule, BundleMeta, infer_domains};
+    use faux_pipeline::{Script, load_modules};
+    use std::collections::BTreeMap;
+
+    // 1) 封闭会话多入口共用同一份 RegionPlanV2：共用资源数组跨页追加与读取只维护一份描述符。
+    let sealed_program: Program = r#"{"session":"native.shared_plan","entry":"writer","layouts":{"bool":"Bool","i32":"I32","text":"Text","unit":{"Record":{}},"arr":{"Array":"i32"}},"resources":{"xs":["arr",[]],"out":["i32",0],"tag":["text",""]},"components":{},"installed":[],"before_resume":null,"budget":2048,"fuel":2048}
+region writer {"signature":{"params":[],"result":"unit"},"slots":{"xp":{"Inout":"arr"},"tp":{"Inout":"text"},"txt":{"Value":"text"},"i":{"Value":"i32"},"one":{"Value":"i32"},"limit":{"Value":"i32"},"cond":{"Value":"bool"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+writer:0 ! Charge {"node":"writer","ordinal":0}
+writer:1 - Resource ["xp","xs"]
+writer:2 - Int ["i",0]
+writer:3 - Int ["one",1]
+writer:4 - Int ["limit",130]
+writer:5 ! Numeric ["cond","Lt","i","limit"]
+writer:6 - Branch ["cond","writer:7","writer:13"]
+writer:7 ! Builtin ["u","ArrayPush",["xp","i"],true]
+writer:10 ! Numeric ["i","Add","i","one"]
+writer:11 ! Back "writer:5"
+writer:13 - Resource ["tp","tag"]
+writer:14 - Const ["txt","shared_literal"]
+writer:15 ! Write ["tp","txt"]
+writer:16 - Const ["u",{}]
+writer:17 - Return "u"
+region reader {"signature":{"params":[],"result":"unit"},"slots":{"xp":{"Inout":"arr"},"idx":{"Value":"i32"},"el":{"Inout":"i32"},"val":{"Value":"i32"},"op":{"Inout":"i32"},"tp":{"Inout":"text"},"txt":{"Value":"text"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+reader:0 ! Charge {"node":"reader","ordinal":0}
+reader:1 - Resource ["xp","xs"]
+reader:2 - Int ["idx",129]
+reader:3 ! Index ["el","xp","idx"]
+reader:4 ! Read ["val","el"]
+reader:5 ! Builtin ["u","ArrayPush",["xp","val"],true]
+reader:8 - Resource ["op","out"]
+reader:9 ! Write ["op","val"]
+reader:10 - Resource ["tp","tag"]
+reader:11 - Const ["txt","shared_literal"]
+reader:12 ! Write ["tp","txt"]
+reader:13 - Const ["u",{}]
+reader:14 - Return "u"
+"#.parse().unwrap();
+    let roots = ["writer".into(), "reader".into()];
+    let sealed_image = lower_all_native_hosted(&sealed_program, &roots, &roots).unwrap();
+    let (sealed_lib, sealed_dir) = compile(&sealed_image, "shared-plan");
+    let mut native = unsafe { Session::new(&sealed_program, &sealed_image, &sealed_lib).unwrap() };
+    // 人为使两个入口的私有位点下标都为 0（同 ordinal=0），燃料耗尽须各自报到 writer:0 与 reader:0。
+    let err_w = native.step(&["writer".into()], vec![], 8, 0).unwrap_err();
+    assert_eq!((err_w.kind, err_w.site.to_string()), (faux_exec::model::Fault::FuelExhausted, "writer:0".into()));
+    let err_r = native.step(&["reader".into()], vec![], 8, 0).unwrap_err();
+    assert_eq!((err_r.kind, err_r.site.to_string()), (faux_exec::model::Fault::FuelExhausted, "reader:0".into()));
+
+    native.step(&["writer".into(), "reader".into()], vec![], 2048, 2048).unwrap();
+    assert_eq!(native.resource("out"), serde_json::json!(129));
+    assert_eq!(native.resource("tag"), serde_json::json!("shared_literal"));
+    let describes = native.hosted_array_describes();
+    let total_describes = native.region_counts().array_describes;
+    assert_eq!(describes.len(), 2);
+    assert_eq!(describes[0], ("writer".into(), vec![total_describes]));
+    assert_eq!(describes[1], ("reader".into(), vec![total_describes]));
+    drop(native);
+    drop(sealed_lib);
+    fs::remove_dir_all(sealed_dir).unwrap();
+
+    // 2) 共享世界 AOT + 模组改常量走读表版 + export_bundle/load_bundle 零 clang 直载：
+    //    保留共享静态文本、读表新增文本与多入口会话位点表。
+    let std_core = SourceFile {
+        path: "std/core.fx".into(),
+        text: include_str!("../../std/core.fx").into(),
+        is_mod: false,
+    };
+    let host = SourceFile {
+        path: "base.fx".into(),
+        text: r#"module base : sim
+use std.core.*
+phase p
+const delta: i32 = 10
+resource out { left: Text = "", right: Text = "", right_lit: Text = "", shared_r: Text = "", n: i32 = 0 }
+fn bump(d: i32) -> i32 {
+    var acc = d
+    for i in 0..2 {
+        acc += i
+    }
+    acc
+}
+system left_sys in p {
+    world.out.left = "shared"
+    world.out.n = bump(world.out.n)
+}
+system right_sys in p {
+    world.out.right = format(delta)
+    world.out.right_lit = "right_only"
+    world.out.shared_r = "shared"
+    world.out.n = bump(world.out.n)
+}
+"#.into(),
+        is_mod: false,
+    };
+    let addon = SourceFile {
+        path: "addon.fx".into(),
+        text: r#"module addon : sim
+use base.*
+patch boost on delta { add 15 }
+"#.into(),
+        is_mod: true,
+    };
+    let dir = std::env::temp_dir().join(format!("nat-hosted-bundle-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    faux::emit::write(&[std_core.clone(), host.clone()], &dir.join("base")).unwrap();
+    faux::emit::write(&[std_core, host, addon], &dir.join("mod")).unwrap();
+    let read_art = |sub: &str, name: &str| {
+        faux::core::decode(&fs::read_to_string(dir.join(sub).join(name)).unwrap()).unwrap()
+    };
+    let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
+    let base_arts = vec![read_art("base", "std.core.json"), read_art("base", "base.json")];
+    let base_link = faux_pipeline::link::link_modules(base_arts.clone(), 2, None).unwrap();
+    let mut folded_constants = BTreeMap::new();
+    for (name, decl) in &base_link.decls {
+        let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes));
+        for node in nodes {
+            let op = serde_json::to_value(&node.op).unwrap();
+            if let (Some(pkg), Some(constant)) = (op["constant"]["id"]["pkg"].as_str(), op["constant"]["id"]["name"].as_str()) {
+                let id = format!("{pkg}::{constant}");
+                let initial = base_link.decls[&id].initial.as_ref().unwrap();
+                folded_constants.insert((name.clone(), node.key.clone()), (id, initial.value.to_string()));
+            }
+        }
+    }
+    let baseline = load_modules(base_arts, 2, &script).unwrap();
+    let mut modded = load_modules(
+        vec![read_art("base", "std.core.json"), read_art("base", "base.json"), read_art("mod", "addon.json")],
+        2,
+        &script,
+    ).unwrap();
+    let domains = infer_domains(&modded);
+    let (aot_mixed, _) = AotModule::compile_with_mods(
+        &baseline,
+        &mut modded,
+        None,
+        &domains,
+        &folded_constants,
+        &dir.join("cache"),
+    ).unwrap();
+    let hosted = aot_mixed.hosted_entries();
+    assert!(hosted.contains(&"base::left_sys") && hosted.contains(&"base::right_sys"), "{hosted:?}");
+
+    let bundle_dir = dir.join("bundle");
+    let meta = BundleMeta {
+        systems: modded.systems().to_vec(),
+        views: modded.views().to_vec(),
+        call_entry: None,
+        mods: vec!["addon".into()],
+        unit_enums: BTreeMap::new(),
+        fault_map: modded.fault_map(),
+    };
+    aot_mixed.export_bundle(&bundle_dir, &meta).unwrap();
+    drop(aot_mixed);
+    let (reloaded, _) = AotModule::load_bundle(&bundle_dir).unwrap();
+
+    let mut sess = reloaded.session(None).unwrap();
+    let mut oracle = Oracle::new(&modded.program).unwrap();
+    let meter = || FrameMeter { budget: 1024, fuel: 1024 };
+    oracle.step(modded.systems(), vec![], meter()).unwrap().unwrap();
+    sess.step(modded.systems(), vec![], meter()).unwrap().unwrap();
+    assert_eq!(sess.snapshot().resources["base::out"], serde_json::json!({
+        "left": "shared",
+        "right": "25",
+        "right_lit": "right_only",
+        "shared_r": "shared",
+        "n": 2,
+    }));
+
+    // 分别在 left_sys 与 right_sys 的独立入口触发预算耗尽，核对直载制品包的会话位点表准确区分入口。
+    let left_only = ["base::left_sys".to_owned()];
+    let right_only = ["base::right_sys".to_owned()];
+    let oracle_left = oracle.step(&left_only, vec![], FrameMeter { budget: 0, fuel: 16 }).unwrap().unwrap_err();
+    let sess_left = sess.step(&left_only, vec![], FrameMeter { budget: 0, fuel: 16 }).unwrap().unwrap_err();
+    assert_eq!(sess_left.kind, oracle_left.kind);
+    assert_eq!(sess_left.site, oracle_left.site);
+    let oracle_right = oracle.step(&right_only, vec![], FrameMeter { budget: 0, fuel: 16 }).unwrap().unwrap_err();
+    let sess_right = sess.step(&right_only, vec![], FrameMeter { budget: 0, fuel: 16 }).unwrap().unwrap_err();
+    assert_eq!(sess_right.kind, oracle_right.kind);
+    assert_eq!(sess_right.site, oracle_right.site);
+    assert_ne!(sess_left.site, sess_right.site);
+
+    drop(sess);
+    drop(reloaded);
     fs::remove_dir_all(dir).unwrap();
 }

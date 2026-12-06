@@ -59,6 +59,20 @@ pub(super) struct ExternPlan {
     pub metered: bool,
 }
 
+/// 区域代码共用的本体文本和位点编号。装载后，读表版的新文本接在本体段之后。
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct StaticData {
+    /// 空串固定为 0，表下标即区域文本句柄。
+    pub strings: Vec<String>,
+    pub sites: Vec<Site>,
+}
+
+impl Default for StaticData {
+    fn default() -> Self {
+        Self { strings: vec![String::new()], sites: vec![] }
+    }
+}
+
 /// 一个区域入口的降级结果。根入口无参数；调用入口由旧路径经宿主桥进入，
 /// 参数与返回值按字槽平铺，实体字为逻辑出生号。
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -78,8 +92,6 @@ pub(super) struct Lowering {
     pub array_ops: Vec<(Kind, Vec<u32>, String)>,
     /// 区内安装：组件编号、组件名与所装值的布局。
     pub installs: Vec<(u32, String, String)>,
-    /// 静态文本字面量表（0 号固定为空串 `""`）；索引即 1 字宽 `Layout::Text` 句柄。
-    pub strings: Vec<String>,
     /// `Builtin::Format` 源值的布局名表。
     pub formats: Vec<String>,
     /// `Op::ExternCall` 外部调用计划表。
@@ -93,7 +105,6 @@ pub(super) struct Lowering {
     /// 读表版：常量、字面量和冻结表都从 `data` 的字表取，不烘进代码。
     pub tabled: bool,
     pub data: Vec<Datum>,
-    pub sites: Vec<Site>,
     pub optional_tags: Option<[u32; 2]>,
     pub params: Vec<String>,
     pub param_words: usize,
@@ -118,6 +129,10 @@ struct Emitter<'a> {
     program: &'a Program,
     ids: &'a RuntimeIds,
     image: Lowering,
+    strings: &'a mut Vec<String>,
+    /// 整个入口占一段位点编号，含在其中展开的被调者。
+    site_base: usize,
+    sites: Vec<Site>,
     serial: usize,
     stack: Vec<String>,
     /// 正在降级的位点，拒绝时随原因一起报出。
@@ -161,17 +176,20 @@ pub(super) fn prelude() -> &'static str {
 }
 
 impl Lowering {
-    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool) -> Lowered<Self> {
+    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool,
+        shared: &mut StaticData) -> Lowered<Self>
+    {
         let region = program.regions.get(target).ok_or("没有执行形")?;
         let symbol = format!("n6_hosted_{index}");
         let mut emitter = Emitter {
             program, ids, serial: 0, stack: vec![], site: String::new(), cased: BTreeSet::new(), written: BTreeSet::new(),
+            strings: &mut shared.strings, site_base: shared.sites.len(), sites: vec![],
             consulted: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
-                strings: vec![String::new()], formats: vec![], externs: vec![], buffers: vec![], inputs: None,
-                inlined: BTreeSet::new(), tabled, data: vec![], sites: vec![], optional_tags: None,
+                formats: vec![], externs: vec![], buffers: vec![], inputs: None,
+                inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
             },
@@ -179,13 +197,13 @@ impl Lowering {
         let mut slots = BTreeMap::new();
         for (key, ty) in &region.header.signature.params {
             let Ty::Value(layout) = ty else { return Err("区域调用入口的参数须为值".into()); };
-            slots.insert(key.clone(), Slot::Words(format!("(entry->params + {})", emitter.image.param_words)));
+            slots.insert(key.clone(), Slot::Words(format!("(call->params + {})", emitter.image.param_words)));
             emitter.image.param_words += emitter.width(layout)?;
             emitter.image.params.push(layout.clone());
         }
         emitter.image.result_words = emitter.width(&region.header.signature.result)?;
         let mut body = String::new();
-        emitter.function(&mut body, target, slots, "entry->result").map_err(|error| format!("{} {error}", emitter.site))?;
+        emitter.function(&mut body, target, slots, "call->result").map_err(|error| format!("{} {error}", emitter.site))?;
         if emitter.cased.intersection(&emitter.written).next().is_some() {
             return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into());
         }
@@ -194,7 +212,7 @@ impl Lowering {
         } else {
             format!("    uint64_t buf_epoch[{}] = {{0}};\n    (void)buf_epoch;\n", emitter.image.buffers.len())
         };
-        emitter.image.source = format!("\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    N6Entry *entry = data;\n    size_t active = SIZE_MAX;\n{buf_epochs}{body}return N3_OK;\n}}\n");
+        emitter.image.source = format!("\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    const N6Call *call = data;\n    const N6Entry *entry = call->entry;\n    size_t active = SIZE_MAX;\n{buf_epochs}{body}return N3_OK;\n}}\n");
         let mut consulted = emitter.consulted.take();
         let image = &emitter.image;
         consulted.extend(image.params.iter().chain([&image.result]).cloned());
@@ -210,22 +228,26 @@ impl Lowering {
             Datum::Count { .. } => None,
         }));
         emitter.image.layouts = shapes(program, consulted);
+        if tabled {
+            // 先登记本体读表版用到的文本，模组替换字表时沿用这段编号。
+            emitter.image.fill(program, ids, emitter.strings)?;
+        }
+        shared.sites.extend(emitter.sites);
         Ok(emitter.image)
     }
 
-    /// 装载时按本会话程序和编号填读表版的字表（并同步收集静态字符串表）；烘进代码的入口字表为空。
-    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds) -> Lowered<(Vec<Vec<u64>>, Vec<String>)> {
-        let mut strings = self.strings.clone();
+    /// 按程序和编号填读表版的字表，文本在共享表中去重；烘进代码的入口字表为空。
+    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds, strings: &mut Vec<String>) -> Lowered<Vec<Vec<u64>>> {
         let op = |function: &str, pc: usize| &program.regions[function].steps[pc].op;
         let constant = |function: &str, pc: usize| match op(function, pc) {
             Op::Const(_, value) => Ok(value.clone()),
             _ => Err(format!("{function} 第 {pc} 步不是常量")),
         };
         let at = |row: &serde_json::Value, path: &[String]| path.iter().fold(row.clone(), |value, name| value[name].clone());
-        let tables = self.data.iter().map(|datum| Ok(match datum {
+        self.data.iter().map(|datum| Ok(match datum {
             Datum::Constant { function, pc, layout } => match op(function, *pc) {
                 Op::Int(_, value) => vec![i64::from(*value) as u64],
-                _ => words(program, ids, layout, &constant(function, *pc)?, &mut strings)?,
+                _ => words(program, ids, layout, &constant(function, *pc)?, strings)?,
             },
             Datum::Rows { function, pc, path, layout } => {
                 let width = width(program, layout)?;
@@ -235,11 +257,11 @@ impl Lowering {
                         for (entry, row) in rows {
                             let index = ids.entries.resolve(entry).ok_or("冻结表项未编号")? as usize;
                             table.resize(table.len().max((index + 1) * width), 0);
-                            table[index * width..(index + 1) * width].copy_from_slice(&words(program, ids, layout, &at(row, path), &mut strings)?);
+                            table[index * width..(index + 1) * width].copy_from_slice(&words(program, ids, layout, &at(row, path), strings)?);
                         }
                         table
                     }
-                    Op::OpenFrozen(_, _, items) => items.iter().map(|item| words(program, ids, layout, &at(item, path), &mut strings))
+                    Op::OpenFrozen(_, _, items) => items.iter().map(|item| words(program, ids, layout, &at(item, path), strings))
                         .collect::<Lowered<Vec<_>>>()?.concat(),
                     _ => return Err(format!("{function} 第 {pc} 步不是冻结表")),
                 }
@@ -252,11 +274,10 @@ impl Lowering {
                 let items = constant(function, *pc)?;
                 let items = items.as_array().ok_or("数组字面量不是数组")?;
                 let mut table = vec![items.len() as u64];
-                for item in items { table.extend(words(program, ids, layout, item, &mut strings)?); }
+                for item in items { table.extend(words(program, ids, layout, item, strings)?); }
                 table
             }
-        })).collect::<Lowered<Vec<_>>>()?;
-        Ok((tables, strings))
+        })).collect()
     }
 }
 
@@ -369,7 +390,7 @@ impl<'a> Emitter<'a> {
 
     fn words(&mut self, layout: &str, value: &serde_json::Value) -> Lowered<Vec<u64>> {
         self.consulted.borrow_mut().insert(layout.to_owned());
-        words(self.program, self.ids, layout, value, &mut self.image.strings)
+        words(self.program, self.ids, layout, value, self.strings)
     }
 
     /// 读表版的字表号；同一来源只占一张表。
@@ -521,12 +542,13 @@ impl<'a> Emitter<'a> {
         let target = |site: &str| format!("{label}_{}", labels[site]);
         let mut body = String::new();
         for (pc, step) in region.steps.iter().enumerate() {
-            let site = intern(&mut self.image.sites, step.site.clone());
+            let site_base = self.site_base;
+            let site = site_base + intern(&mut self.sites, step.site.clone());
             let ordinal = step.site.ordinal;
             let fault = |code: &str| format!("n3_region_v2_fault(ctx, {code}, {site}, {ordinal})");
-            let phase = |phase| Site { node: step.site.node.clone(), ordinal: step.site.ordinal + phase };
+            let phase = |phase| phase_site(&step.site, phase);
             let mut charge = |body: &mut String, phase, force| {
-                let point = if phase == 0 { site } else { intern(&mut self.image.sites, phase_site(&step.site, phase)) };
+                let point = if phase == 0 { site } else { site_base + intern(&mut self.sites, phase_site(&step.site, phase)) };
                 writeln!(body, "N6_CHARGE({point}, {}, {force});", step.site.ordinal + phase).unwrap();
             };
             let body = &mut body;
@@ -593,9 +615,9 @@ impl<'a> Emitter<'a> {
                         let width = self.image.buffers[target];
                         for (index, item) in items.iter().enumerate() {
                             let encoded = self.words(&element, item)?;
-                            assign(body, &format!("(entry->buffers[{target}].words + {})", index * width), encoded);
+                            assign(body, &format!("(call->buffers[{target}].words + {})", index * width), encoded);
                         }
-                        writeln!(body, "entry->buffers[{target}].len = {};", items.len()).unwrap();
+                        writeln!(body, "call->buffers[{target}].len = {};", items.len()).unwrap();
                         slots.insert(dst.clone(), Slot::Buffer(target));
                     }
                 }
@@ -622,7 +644,7 @@ impl<'a> Emitter<'a> {
                 BorrowRead(dst, src) => { slots.insert(dst.clone(), get(&slots, src)?); }
                 Spawn(dst) => {
                     charge(body, 0, 0);
-                    let spawned = intern(&mut self.image.sites, phase(1));
+                    let spawned = site_base + intern(&mut self.sites, phase(1));
                     writeln!(body, "N6_HOST(8, 0, 0, 0, 0, 0, {}, {spawned}, {});", val(&slots, dst)?, ordinal + 1).unwrap();
                 }
                 Attach(entity, key, src) => {
@@ -641,7 +663,7 @@ impl<'a> Emitter<'a> {
                     let install = self.fresh("stamp");
                     let column = self.component(kind)?;
                     writeln!(declared, "uint64_t {entity}, {install};").unwrap();
-                    writeln!(body, "{entity} = n6_row(entry, {}[0]); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {entity}));\nif (!{install}) return {};", val(&slots, src)?, fault("N3_INVALID_LOCATION")).unwrap();
+                    writeln!(body, "{entity} = n6_row(call, {}[0]); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {entity}));\nif (!{install}) return {};", val(&slots, src)?, fault("N3_INVALID_LOCATION")).unwrap();
                     slots.insert(dst.clone(), Slot::World(WorldPlace { kind, path: vec![], entity, install }));
                 }
                 ProbeComponent(dst, src, name) => {
@@ -655,7 +677,7 @@ impl<'a> Emitter<'a> {
                     let column = self.component(kind)?;
                     let output = val(&slots, dst)?;
                     writeln!(declared, "uint64_t {entity}, {install};").unwrap();
-                    writeln!(body, "{entity} = n6_row(entry, {}[0]); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {entity}));", val(&slots, src)?).unwrap();
+                    writeln!(body, "{entity} = n6_row(call, {}[0]); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {entity}));", val(&slots, src)?).unwrap();
                     writeln!(body, "if (!{install}) {{ {output}[0] = {none_tag}; }} else {{ {output}[0] = {some_tag};").unwrap();
                     let place = WorldPlace { kind, path: vec![], entity, install };
                     self.read_world(body, &place, &some, &format!("({output} + 1)"), site, ordinal)?;
@@ -725,7 +747,7 @@ impl<'a> Emitter<'a> {
                             writeln!(declared, "int64_t {at}; uint64_t {epoch};").unwrap();
                             let wide = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
                             // 局部数组的父位置总是活的；先收成 i32，再查界，两处都报 OutOfBounds。
-                            writeln!(body, "{{ __int128 at = {wide}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at >= entry->buffers[{buffer}].len) return {}; {at} = (int64_t)at; {epoch} = buf_epoch[{buffer}]; }}", fault("N6_OUT_OF_BOUNDS")).unwrap();
+                            writeln!(body, "{{ __int128 at = {wide}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at >= call->buffers[{buffer}].len) return {}; {at} = (int64_t)at; {epoch} = buf_epoch[{buffer}]; }}", fault("N6_OUT_OF_BOUNDS")).unwrap();
                             slots.insert(dst.clone(), Slot::BufferElement(buffer, at, epoch));
                             continue;
                         }
@@ -781,8 +803,8 @@ impl<'a> Emitter<'a> {
                             writeln!(body, "}}").unwrap();
                         }
                         Slot::BufferElement(buffer, at, epoch) => {
-                            writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= entry->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                            copy(body, &dst, &format!("(entry->buffers[{buffer}].words + {at} * {width})"), width);
+                            writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                            copy(body, &dst, &format!("(call->buffers[{buffer}].words + {at} * {width})"), width);
                         }
                         _ => return Err("该位置不能读成固定值".into()),
                     }
@@ -802,8 +824,8 @@ impl<'a> Emitter<'a> {
                             copy(body, &local, &src_value, width);
                         }
                         Slot::BufferElement(buffer, at, epoch) => {
-                            writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= entry->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                            copy(body, &format!("(entry->buffers[{buffer}].words + {at} * {width})"), &src_value, width);
+                            writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                            copy(body, &format!("(call->buffers[{buffer}].words + {at} * {width})"), &src_value, width);
                         }
                         _ => return Err("该位置不支持写入".into()),
                     }
@@ -903,7 +925,7 @@ impl<'a> Emitter<'a> {
                 }
                 AdvanceInput(cursor, dst, end) => {
                     let Slot::Input(position) = get(&slots, cursor)? else { return Err("输入推进需要输入游标".into()); };
-                    writeln!(body, "if ({position} >= entry->inputs_len) goto {};", target(end)).unwrap();
+                    writeln!(body, "if ({position} >= call->inputs_len) goto {};", target(end)).unwrap();
                     if let Some(dst) = dst {
                         let output = self.fresh("event");
                         let width = self.width(layout(dst))?;
@@ -912,8 +934,8 @@ impl<'a> Emitter<'a> {
                             return Err("输入游标目标布局与事件布局不符".into());
                         }
                         writeln!(declared, "uint64_t {output}[{}];", width.max(1)).unwrap();
-                        // 事件按会话布局平铺在 `entry->inputs` 里，逐项按本入口布局取字。
-                        writeln!(body, "memmove({output}, entry->inputs + {position} * entry->inputs_item, {width} * sizeof(uint64_t));").unwrap();
+                        // 事件按会话布局平铺在 `call->inputs` 里，逐项按本入口布局取字。
+                        writeln!(body, "memmove({output}, call->inputs + {position} * call->inputs_item, {width} * sizeof(uint64_t));").unwrap();
                         slots.insert(dst.clone(), Slot::Words(output));
                     }
                     writeln!(body, "{position} += 1;").unwrap();
@@ -958,7 +980,7 @@ impl<'a> Emitter<'a> {
                         writeln!(declared, "uint64_t {entity};").unwrap();
                         writeln!(body, "{entity} = {row};").unwrap();
                         if let Some(dst) = bindings.next().ok_or("查询绑定不齐")? {
-                            writeln!(body, "{}[0] = n6_logical(entry, {entity});", val(&slots, dst)?).unwrap();
+                            writeln!(body, "{}[0] = n6_logical(call, {entity});", val(&slots, dst)?).unwrap();
                         }
                         for (key, access) in terms {
                             if matches!(access, QueryAccess::Without) { continue; }
@@ -987,7 +1009,7 @@ impl<'a> Emitter<'a> {
                     let dst_value = val(&slots, dst)?;
                     let [some, none] = self.optional_tags()?;
                     writeln!(body, "if (active != {index}) {{ N6_HOST(2, {index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); active = {index}; }}").unwrap();
-                    writeln!(body, "{{ uint64_t row = n6_advance(ctx); {dst_value}[0] = row ? {some} : {none}; {dst_value}[1] = row ? n6_logical(entry, row) : 0; }}").unwrap();
+                    writeln!(body, "{{ uint64_t row = n6_advance(ctx); {dst_value}[0] = row ? {some} : {none}; {dst_value}[1] = row ? n6_logical(call, row) : 0; }}").unwrap();
                 }
                 Destroy(src) => writeln!(body, "N6_HOST(3, 0, {}[0], 0, 0, 0, NULL, {site}, {ordinal});", val(&slots, src)?).unwrap(),
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
@@ -1017,24 +1039,24 @@ impl<'a> Emitter<'a> {
                     let width = self.image.buffers[buffer];
                     let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
                     let src_val = val(&slots, src)?;
-                    writeln!(body, "{{ __int128 at = {at}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at > entry->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                    writeln!(body, "N6_RESERVE({buffer}, entry->buffers[{buffer}].len + 1, {site}, {ordinal});").unwrap();
-                    writeln!(body, "if ((size_t)at < entry->buffers[{buffer}].len) {{ memmove(entry->buffers[{buffer}].words + ((size_t)at + 1) * {width}, entry->buffers[{buffer}].words + (size_t)at * {width}, (entry->buffers[{buffer}].len - (size_t)at) * {width} * sizeof(uint64_t)); buf_epoch[{buffer}] += 1; }}").unwrap();
-                    copy(body, &format!("(entry->buffers[{buffer}].words + (size_t)at * {width})"), &src_val, width);
-                    writeln!(body, "entry->buffers[{buffer}].len += 1; }}").unwrap();
+                    writeln!(body, "{{ __int128 at = {at}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at > call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    writeln!(body, "N6_RESERVE({buffer}, call->buffers[{buffer}].len + 1, {site}, {ordinal});").unwrap();
+                    writeln!(body, "if ((size_t)at < call->buffers[{buffer}].len) {{ memmove(call->buffers[{buffer}].words + ((size_t)at + 1) * {width}, call->buffers[{buffer}].words + (size_t)at * {width}, (call->buffers[{buffer}].len - (size_t)at) * {width} * sizeof(uint64_t)); buf_epoch[{buffer}] += 1; }}").unwrap();
+                    copy(body, &format!("(call->buffers[{buffer}].words + (size_t)at * {width})"), &src_val, width);
+                    writeln!(body, "call->buffers[{buffer}].len += 1; }}").unwrap();
                 }
                 Erase(array, index) => {
                     let Slot::Buffer(buffer) = get(&slots, array)? else { return Err("区域删除仅支持帧内数组".into()); };
                     let width = self.image.buffers[buffer];
                     let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
-                    writeln!(body, "{{ __int128 at = {at}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at >= entry->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                    writeln!(body, "if ((size_t)at + 1 < entry->buffers[{buffer}].len) memmove(entry->buffers[{buffer}].words + (size_t)at * {width}, entry->buffers[{buffer}].words + ((size_t)at + 1) * {width}, (entry->buffers[{buffer}].len - (size_t)at - 1) * {width} * sizeof(uint64_t));").unwrap();
-                    writeln!(body, "entry->buffers[{buffer}].len -= 1; buf_epoch[{buffer}] += 1; }}").unwrap();
+                    writeln!(body, "{{ __int128 at = {at}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at >= call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    writeln!(body, "if ((size_t)at + 1 < call->buffers[{buffer}].len) memmove(call->buffers[{buffer}].words + (size_t)at * {width}, call->buffers[{buffer}].words + ((size_t)at + 1) * {width}, (call->buffers[{buffer}].len - (size_t)at - 1) * {width} * sizeof(uint64_t));").unwrap();
+                    writeln!(body, "call->buffers[{buffer}].len -= 1; buf_epoch[{buffer}] += 1; }}").unwrap();
                 }
                 Clear(array) => {
                     let Layout::Array(_) = self.layout(layout(array)) else { return Err("区域清空需要动态数组".into()); };
                     match get(&slots, array)? {
-                        Slot::Buffer(buffer) => writeln!(body, "entry->buffers[{buffer}].len = 0; buf_epoch[{buffer}] += 1;").unwrap(),
+                        Slot::Buffer(buffer) => writeln!(body, "call->buffers[{buffer}].len = 0; buf_epoch[{buffer}] += 1;").unwrap(),
                         Slot::World(place) => {
                             let path = intern(&mut self.image.paths, (place.kind, place.path));
                             writeln!(body, "N6_HOST(12, {path}, {}, {}, 0, 0, NULL, {site}, {ordinal});", place.entity, place.install).unwrap();
@@ -1044,7 +1066,7 @@ impl<'a> Emitter<'a> {
                 }
                 Builtin(dst, builtin, args, metered) => {
                     if *metered { charge(body, 1, 0); }
-                    let site = if *metered { intern(&mut self.image.sites, phase(2)) } else { site };
+                    let site = if *metered { site_base + intern(&mut self.sites, phase(2)) } else { site };
                     let ordinal = ordinal + 2 * u32::from(*metered);
                     let fault = |code: &str| format!("n3_region_v2_fault(ctx, {code}, {site}, {ordinal})");
                     let program = self.program;
@@ -1083,9 +1105,9 @@ impl<'a> Emitter<'a> {
                             match get(&slots, array)? {
                                 Slot::Buffer(buffer) => {
                                     let width = self.image.buffers[buffer];
-                                    writeln!(body, "N6_RESERVE({buffer}, entry->buffers[{buffer}].len + 1, {site}, {ordinal});").unwrap();
-                                    copy(body, &format!("(entry->buffers[{buffer}].words + entry->buffers[{buffer}].len * {width})"), &val(&slots, src)?, width);
-                                    writeln!(body, "entry->buffers[{buffer}].len += 1;").unwrap();
+                                    writeln!(body, "N6_RESERVE({buffer}, call->buffers[{buffer}].len + 1, {site}, {ordinal});").unwrap();
+                                    copy(body, &format!("(call->buffers[{buffer}].words + call->buffers[{buffer}].len * {width})"), &val(&slots, src)?, width);
+                                    writeln!(body, "call->buffers[{buffer}].len += 1;").unwrap();
                                 }
                                 Slot::World(place) => {
                                     let Layout::Array(elem) = self.layout(layout(array)).clone() else { return Err("区域数组追加需要动态数组".into()); };
@@ -1108,7 +1130,7 @@ impl<'a> Emitter<'a> {
                         (Intrinsic::ArrayClear, [array]) => {
                             let Layout::Array(_) = self.layout(layout(array)) else { return Err("区域数组清空需要动态数组".into()); };
                             match get(&slots, array)? {
-                                Slot::Buffer(buffer) => writeln!(body, "entry->buffers[{buffer}].len = 0; buf_epoch[{buffer}] += 1;").unwrap(),
+                                Slot::Buffer(buffer) => writeln!(body, "call->buffers[{buffer}].len = 0; buf_epoch[{buffer}] += 1;").unwrap(),
                                 Slot::World(place) => {
                                     let path = intern(&mut self.image.paths, (place.kind, place.path));
                                     writeln!(body, "N6_HOST(12, {path}, {}, {}, 0, 0, NULL, {site}, {ordinal});", place.entity, place.install).unwrap();
@@ -1126,10 +1148,10 @@ impl<'a> Emitter<'a> {
                                 Slot::Buffer(buffer) => {
                                     let width = self.image.buffers[buffer];
                                     let total = self.width(layout(dst))?;
-                                    writeln!(body, "if (!entry->buffers[{buffer}].len) {{ {dst_words}[0] = {none};").unwrap();
+                                    writeln!(body, "if (!call->buffers[{buffer}].len) {{ {dst_words}[0] = {none};").unwrap();
                                     for i in 1..total { writeln!(body, "{dst_words}[{i}] = 0;").unwrap(); }
-                                    writeln!(body, "}} else {{ entry->buffers[{buffer}].len -= 1; buf_epoch[{buffer}] += 1; {dst_words}[0] = {some};").unwrap();
-                                    copy(body, &format!("({dst_words} + 1)"), &format!("(entry->buffers[{buffer}].words + entry->buffers[{buffer}].len * {width})"), width);
+                                    writeln!(body, "}} else {{ call->buffers[{buffer}].len -= 1; buf_epoch[{buffer}] += 1; {dst_words}[0] = {some};").unwrap();
+                                    copy(body, &format!("({dst_words} + 1)"), &format!("(call->buffers[{buffer}].words + call->buffers[{buffer}].len * {width})"), width);
                                     for i in 1 + width..total { writeln!(body, "{dst_words}[{i}] = 0;").unwrap(); }
                                     writeln!(body, "}}").unwrap();
                                 }
@@ -1143,8 +1165,8 @@ impl<'a> Emitter<'a> {
                         }
                         (Intrinsic::ArrayLength, [array]) => match get(&slots, array)? {
                             Slot::Buffer(buffer) => {
-                                writeln!(body, "if (entry->buffers[{buffer}].len > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
-                                Some(format!("(uint32_t)entry->buffers[{buffer}].len"))
+                                writeln!(body, "if (call->buffers[{buffer}].len > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
+                                Some(format!("(uint32_t)call->buffers[{buffer}].len"))
                             }
                             Slot::World(place) => {
                                 if let Kind::Resource(resource) = place.kind
@@ -1205,7 +1227,7 @@ impl<'a> Emitter<'a> {
                 }
                 ExternCall(dst, name, args, metered) => {
                     if *metered { charge(body, 1, 0); }
-                    let site = if *metered { intern(&mut self.image.sites, phase(2)) } else { site };
+                    let site = if *metered { site_base + intern(&mut self.sites, phase(2)) } else { site };
                     let ordinal = ordinal + 2 * u32::from(*metered);
                     let mut arg_layouts = Vec::with_capacity(args.len());
                     let mut total_words = 0usize;
@@ -1563,10 +1585,17 @@ fn assign(out: &mut String, dst: &str, words: Vec<u64>) {
 
 #[repr(C)]
 pub(super) struct Entry {
+    pub id: usize,
     pub fields: *const RegionFieldV2,
     pub sums: *const RegionSumV2,
     pub components: *const usize,
     pub arrays: *const RegionArrayV2,
+    pub tables: *const *const u64,
+}
+
+#[repr(C)]
+pub(super) struct Call {
+    pub entry: *const Entry,
     pub births: *const u64,
     pub births_len: usize,
     pub params: *const u64,
@@ -1576,7 +1605,6 @@ pub(super) struct Entry {
     pub inputs: *const u64,
     pub inputs_len: usize,
     pub inputs_item: usize,
-    pub tables: *const *const u64,
     pub metered: u32,
 }
 
@@ -1591,6 +1619,7 @@ pub(super) struct Buffer {
 
 #[repr(C)]
 pub(super) struct Operands {
+    pub entry: usize,
     pub index: usize,
     pub born: u64,
     pub install: u64,

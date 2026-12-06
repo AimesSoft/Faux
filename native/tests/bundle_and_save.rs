@@ -15,7 +15,7 @@ use faux_exec::{
 };
 use faux_native::{
     aot::{AotModule, infer_domains},
-    bundle::{BUNDLE_MANIFEST_FILE, BundleMeta, BundleMode},
+    bundle::{BUNDLE_ABI_VERSION, BUNDLE_MANIFEST_FILE, BundleMeta, BundleMode},
 };
 use faux_pipeline::{LoadOptions, Script, load_modules, load_modules_with_options};
 use faux_runtime::{RuntimeIds, Value as RtValue};
@@ -966,8 +966,8 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
         let old_abi_dir = TempDir::new("old-abi");
         copy_bundle_dir(bundle_dir.path(), old_abi_dir.path());
         let mut old = manifest_json.clone();
-        assert_eq!(old["abi_version"], json!("faux.aot.bundle.abi.v2"));
-        old["abi_version"] = json!("faux.aot.bundle.abi.v1");
+        assert_eq!(old["abi_version"], json!(BUNDLE_ABI_VERSION));
+        old["abi_version"] = json!("faux.aot.bundle.abi.v2");
         fs::write(
             old_abi_dir.path().join(BUNDLE_MANIFEST_FILE),
             serde_json::to_vec(&old).unwrap(),

@@ -23,9 +23,8 @@ use std::{
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
 /// AOT 预编译制品包清单文件名。
 pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
-/// AOT 预编译制品包 ABI 版本标识。区域 ABI 的结构布局变了就升版：v2 起数组视图的长度
-/// 是地址而不是值，旧镜像会把地址当长度读，所以旧版制品包一律拒载。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v2";
+/// AOT 预编译制品包 ABI 版本标识。v3 的托管入口按次接收调用数据，宿主操作包带入口编号。
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v3";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

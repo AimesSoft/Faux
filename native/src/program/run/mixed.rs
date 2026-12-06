@@ -409,6 +409,8 @@ impl MixedTable<'_> {
         // 区域代码按本体编号编成；会话编号表的本体段不一致时整份回退原生桥，不重新生成代码。
         let mut keeps = None;
         let mut hosted = BTreeMap::<String, Rc<SharedHosted>>::new();
+        let hosted_session = Rc::new(OnceCell::new());
+        let mut hosted_indices = Vec::new();
         let mut link_error = None;
         let session = code
             .mixed_session_with_ids(plan, |binding, ids| {
@@ -446,14 +448,12 @@ impl MixedTable<'_> {
                 }));
                 let region = usable
                     .and_then(|shared| names.get(symbol).and_then(|(name, _)| shared.enabled.get(name.as_str())))
-                    .map(|&index| {
-                        hosted.entry(symbol.clone()).or_insert_with(|| Rc::new(SharedHosted {
-                            lowering: Rc::new(self.image.hosted[index].clone()),
-                            layouts: layouts.clone(),
-                            library: self.library.clone(),
-                            entry: OnceCell::new(),
-                            ids: OnceCell::new(),
-                        })).clone()
+                    .map(|&image_index| {
+                        hosted.entry(symbol.clone()).or_insert_with(|| {
+                            let index = hosted_indices.len();
+                            hosted_indices.push(image_index);
+                            Rc::new(SharedHosted { index, layouts: layouts.clone(), session: hosted_session.clone() })
+                        }).clone()
                     });
                 let callback: MixedNative = match region {
                     Some(region) => Rc::new(move |context, args| region.invoke(context, args, &linked, &dispatch)),
@@ -462,8 +462,10 @@ impl MixedTable<'_> {
                 Some(callback)
             })
             .map_err(|error| link_error.unwrap_or(error))?;
-        for region in hosted.values() {
-            region.link(&session, self.program)?;
+        if !hosted_indices.is_empty() {
+            let linked = HostedSession::link(session.native_world(), self.image, hosted_indices, &self.library,
+                self.program, session.runtime_ids())?;
+            assert!(hosted_session.set(linked).is_ok());
         }
         if entries.is_empty() {
             return Ok(session);
@@ -1004,20 +1006,12 @@ impl Call<'_, '_, '_> {
 /// 共享世界里的区域入口：代码是构建时编好的，装载后链接到会话世界并按会话程序填字表，
 /// 参数与返回值按会话编号平铺。
 struct SharedHosted {
-    lowering: Rc<super::super::hosted::Lowering>,
+    index: usize,
     layouts: Rc<Names<Layout>>,
-    library: Rc<Library>,
-    entry: OnceCell<std::cell::RefCell<HostedEntry>>,
-    ids: OnceCell<rt::RuntimeIds>,
+    session: Rc<OnceCell<HostedSession>>,
 }
 
 impl SharedHosted {
-    fn link(&self, session: &MixedSession<'_>, program: &Program) -> Result<(), String> {
-        let entry = HostedEntry::link(session.native_world(), self.lowering.clone(), &self.library, program, session.runtime_ids())?;
-        assert!(self.entry.set(std::cell::RefCell::new(entry)).is_ok() && self.ids.set(session.runtime_ids().clone()).is_ok());
-        Ok(())
-    }
-
     /// 冻结入口表进入：实参与返回值按执行形布局。实体号与世界出生号不一致的那次调用回退原生桥。
     fn invoke(&self, context: &mut MixedNativeContext<'_, '_>, args: Vec<MixedArgument>, linked: &Rc<Linked>,
         dispatch: &DispatchTable) -> MixedNativeResult
@@ -1025,50 +1019,44 @@ impl SharedHosted {
         if !context.direct_entities() {
             return linked.invoke(context, Window::Fresh(args), dispatch);
         }
-        let value = self.run(context, |codec, params, texts| {
-            for (layout, arg) in self.lowering.params.iter().zip(args) {
+        let value = self.run(context, |codec, layouts, params, texts| {
+            for (layout, arg) in layouts.iter().zip(args) {
                 let MixedArgument::Value(value) = arg else { unreachable!("区域调用入口的实参须为值") };
                 codec.flatten(layout, &codec.to_value(layout, &value), params, texts);
             }
         })?;
-        let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
-        Ok(MixedNativeOutcome::Returned(codec.decode(&self.lowering.result, &value)))
+        let session = self.session.get().unwrap();
+        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        Ok(MixedNativeOutcome::Returned(codec.decode(&session.entries[self.index].lowering.result, &value)))
     }
 
     /// 在共享世界上跑一次区域入口；`params` 按会话布局填实参字。
     fn run(&self, context: &mut MixedNativeContext<'_, '_>,
-        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &mut Vec<u64>, &mut TextPool<'_>)) -> Result<rt::Value, Failure>
+        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &[String], &mut Vec<u64>, &mut TextPool<'_>)) -> Result<rt::Value, Failure>
     {
-        let codec = Codec { layouts: &self.layouts, ids: self.ids.get().unwrap() };
-        let mut entry = self.entry.get().unwrap().borrow_mut();
-        let entry = &mut *entry;
-        entry.dynamic_texts.clear();
-        entry.params.clear();
+        let session = self.session.get().unwrap();
+        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        let mut frame = session.frame(self.index);
         {
-            let mut texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
-            params(&codec, &mut entry.params, &mut texts);
+            let layouts = &frame.entry.lowering.params;
+            let (words, mut texts) = frame.params();
+            params(&codec, layouts, words, &mut texts);
         }
-        // 事件按本入口的布局从本帧输入里取；非输入入口不做任何事。
-        if let Some(layout) = &entry.input_layout {
-            let inputs: Vec<rt::Value> = context.inputs(layout).map(|value| codec.to_value(layout, value)).collect();
-            entry.prepare_inputs(&inputs, &codec);
+        if let Some(layout) = frame.entry.lowering.inputs.as_deref() {
+            let inputs = context.inputs(layout).map(|value| codec.to_value(layout, value));
+            frame.prepare_inputs(layout, inputs, &codec);
         }
         let metered = context.metered();
         let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
             let mut meter = [*budget, *fuel];
-            let outcome = entry.invoke(world, &mut SharedStructure { entities, host, codec: &codec }, &mut meter, metered);
+            let outcome = frame.invoke(world, &mut SharedStructure { entities, host, codec: &codec }, &mut meter, metered);
             [*budget, *fuel] = meter;
             outcome
         });
-        let result = match outcome {
-            Ok(()) => {
-                let texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
-                Ok(codec.unflatten(&self.lowering.result, &mut entry.result.iter().copied(), &texts))
-            }
+        match outcome {
+            Ok(()) => Ok(frame.result(&codec)),
             Err((kind, site)) => Err(context.failure(kind, site)),
-        };
-        entry.dynamic_texts.clear();
-        result
+        }
     }
 }
 
@@ -1238,8 +1226,8 @@ unsafe extern "C" fn bridge(
             let outcome = match linked.hosted.get().unwrap() {
                 Some(hosted) if call.context.direct_entities() => {
                     let values = &call.values;
-                    let outcome = hosted.run(call.context, |codec, params, texts| {
-                        for ((ty, word), layout) in linked.params.iter().zip(window).zip(&hosted.lowering.params) {
+                    let outcome = hosted.run(call.context, |codec, layouts, params, texts| {
+                        for ((ty, word), layout) in linked.params.iter().zip(window).zip(layouts) {
                             match ty {
                                 Operand::Word(_) => params.push(*word),
                                 Operand::Composite(_) => codec.flatten(layout, &values[*word as usize], params, texts),

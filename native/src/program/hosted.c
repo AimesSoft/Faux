@@ -8,17 +8,25 @@
 #define N6_EXPORT
 #endif
 
-/* 入口数据只引用宿主装载时签发的句柄和调用方缓冲；births 是会话的逻辑出生号表，
-   区域内的实体字一律是逻辑出生号，只在触及运行时行时换成物理行号。 */
 /* 帧内动态数组的字缓冲：不在世界里，由宿主持有并在扩容回调里换地址；
-   len、cap 以元素计。扩容回调之后从 entry 重取。 */
+   len、cap 以元素计。扩容回调之后从本次调用的描述符重取。 */
 typedef struct { uint64_t *words; size_t len, cap; } N6Buffer;
 
+/* 入口号定位宿主描述符；列和数组句柄由同一会话计划签发。 */
 typedef struct {
+    size_t id;
     const N3RegionFieldV2 *fields;
     const N3RegionSumV2 *sums;
     const size_t *components;
     const N3RegionArrayV2 *arrays;
+    /* 读表版的常量、字面量与冻结表由会话装载时填好。 */
+    const uint64_t *const *tables;
+} N6Entry;
+
+/* 调用方为这次进入提供参数、结果、计量标志和缓冲。区域内的实体字是逻辑出生号，
+   只在触及运行时行时换成物理行号。 */
+typedef struct {
+    const N6Entry *entry;
     const uint64_t *births;
     size_t births_len;
     const uint64_t *params;
@@ -27,13 +35,11 @@ typedef struct {
     /* 本帧事件：按事件布局平铺的字，`inputs_item` 是单个事件的字宽。宿主在进入入口前放好。 */
     const uint64_t *inputs;
     size_t inputs_len, inputs_item;
-    /* 读表版的常量、字面量与冻结表：装载时按会话程序填好，帧内只读。 */
-    const uint64_t *const *tables;
     uint32_t metered;
-} N6Entry;
+} N6Call;
 
 typedef struct {
-    size_t index;
+    size_t entry, index;
     uint64_t born, install, key, value;
     uint64_t *output;
     const uint64_t *input;
@@ -55,33 +61,33 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
 #define N6_CHARGE(site, ordinal, force) do { \
     if (!*ctx->budget) return n3_region_v2_fault(ctx, N6_ABANDONED, site, ordinal); \
     --*ctx->budget; \
-    if ((force) || entry->metered) { \
+    if ((force) || call->metered) { \
         if (!*ctx->fuel) return n3_region_v2_fault(ctx, N6_FUEL, site, ordinal); \
         --*ctx->fuel; \
     } \
 } while (0)
 
 #define N6_HOST(op, index, born, install, key, value, out, site, ordinal) do { \
-    N6Operands operands = {index, born, install, key, value, out, NULL}; \
+    N6Operands operands = {entry->id, index, born, install, key, value, out, NULL}; \
     N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
 } while (0)
 
 #define N6_HOST_IN(op, index, born, install, key, value, out, in, site, ordinal) do { \
-    N6Operands operands = {index, born, install, key, value, out, in}; \
+    N6Operands operands = {entry->id, index, born, install, key, value, out, in}; \
     N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
 } while (0)
 
 /* 保证缓冲至少容纳 need 个元素；不够时经宿主扩容。 */
 #define N6_RESERVE(buffer, need, site, ordinal) do { \
-    if (entry->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, NULL, site, ordinal); \
+    if (call->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, NULL, site, ordinal); \
 } while (0)
 
 /* 值语义的整份复制：目标长度和内容都换成源的。 */
 #define N6_COPY_BUFFER(target, source, width, site, ordinal) do { \
-    N6_RESERVE(target, entry->buffers[source].len, site, ordinal); \
-    if (entry->buffers[source].len) memmove(entry->buffers[target].words, entry->buffers[source].words, \
-        entry->buffers[source].len * (width) * sizeof(uint64_t)); \
-    entry->buffers[target].len = entry->buffers[source].len; \
+    N6_RESERVE(target, call->buffers[source].len, site, ordinal); \
+    if (call->buffers[source].len) memmove(call->buffers[target].words, call->buffers[source].words, \
+        call->buffers[source].len * (width) * sizeof(uint64_t)); \
+    call->buffers[target].len = call->buffers[source].len; \
 } while (0)
 
 /* 推进当前活动查询，返回物理行号；耗尽返回 0。 */
@@ -94,25 +100,25 @@ static inline uint64_t n6_advance(const N3RegionContextV2 *ctx) {
     return 0;
 }
 
-static inline uint64_t n6_logical(const N6Entry *entry, uint64_t row) {
-    const size_t len = entry->births_len;
+static inline uint64_t n6_logical(const N6Call *call, uint64_t row) {
+    const size_t len = call->births_len;
     if (!len) return row;
-    if (row <= len) return entry->births[row - 1];
-    return entry->births[len - 1] + (row - len);
+    if (row <= len) return call->births[row - 1];
+    return call->births[len - 1] + (row - len);
 }
 
 /* 逻辑出生号换物理行号；会话里从未出现过的出生号得 0，按死实体处理。 */
-static inline uint64_t n6_row(const N6Entry *entry, uint64_t born) {
-    const size_t len = entry->births_len;
+static inline uint64_t n6_row(const N6Call *call, uint64_t born) {
+    const size_t len = call->births_len;
     if (!len) return born;
-    const uint64_t last = entry->births[len - 1];
+    const uint64_t last = call->births[len - 1];
     if (born > last) return born - last + len;
     size_t low = 0, high = len;
     while (low < high) {
         const size_t middle = low + (high - low) / 2;
-        if (entry->births[middle] < born) low = middle + 1; else high = middle;
+        if (call->births[middle] < born) low = middle + 1; else high = middle;
     }
-    return entry->births[low] == born ? low + 1 : 0;
+    return call->births[low] == born ? low + 1 : 0;
 }
 
 /* 与 exec 的 Number::sin_turns 逐位一致：四分之一周期内的七项泰勒展开。 */

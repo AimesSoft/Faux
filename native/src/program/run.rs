@@ -3,6 +3,8 @@ mod interpreted;
 mod mixed;
 mod scheduler;
 mod value_vm;
+#[cfg(test)]
+mod hosted_tests;
 use faux_exec::{
     abi::{Names, QueryAccess},
     model::Fault,
@@ -12,6 +14,7 @@ use faux_runtime as rt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::{CString, c_void},
     path::Path,
@@ -287,6 +290,7 @@ pub unsafe fn play_linked(
         region_fields: false,
         sealed_pairs: false,
         hosted: Vec::new(),
+        hosted_data: Default::default(),
         shared: None,
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
@@ -1064,7 +1068,7 @@ impl OperandPlan {
 
 struct Context<'a> {
     sealed_pairs: Option<super::region::SealedPairs>,
-    hosted: Vec<HostedEntry>,
+    hosted: Option<HostedSession>,
     world: World,
     codec: Codec<'a>,
     regions: Vec<&'a Region>,
@@ -1200,127 +1204,197 @@ impl Structure for SealedStructure<'_, '_> {
 }
 
 struct HostedEntry {
-    lowering: std::rc::Rc<super::hosted::Lowering>,
-    plan: rt::RegionPlanV2,
-    fields: Vec<rt::RegionFieldV2>,
-    sums: Vec<rt::RegionSumV2>,
+    lowering: super::hosted::Lowering,
+    code: rt::RegionEntryV2,
+    data: super::hosted::Entry,
+    _fields: Vec<rt::RegionFieldV2>,
+    _sums: Vec<rt::RegionSumV2>,
     arrays: Vec<rt::RegionArrayV2>,
-    components: Vec<usize>,
-    entry: rt::RegionEntryV2,
+    _components: Vec<usize>,
+    _tables: Vec<Vec<u64>>,
+    _table_words: Vec<*const u64>,
+    input_item: usize,
+    /// 各宿主操作的调用次数，供计量核对走向。
+    host_ops: [Cell<u64>; 21],
+}
+
+struct HostedSession {
+    plan: RefCell<rt::RegionPlanV2>,
+    entries: Vec<HostedEntry>,
+    data: super::hosted::StaticData,
+    ids: rt::RuntimeIds,
+    /// 空闲缓冲组经 `next` 串起，借还时只转移该组的所有权。
+    pool: Cell<Option<Box<HostedScratch>>>,
+}
+
+/// 成对查询的外层游标，以及当前左行的出生号、左行前的检查点和右游标。
+type PairCursor = (rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>);
+
+#[derive(Default)]
+struct HostedScratch {
+    next: Option<Box<Self>>,
     params: Vec<u64>,
     result: Vec<u64>,
-    /// 静态文本常量表（装载时填好，0 号为空串 `""`）与本次调用动态文本池（每次调用后清空）。
-    strings: Vec<String>,
     dynamic_texts: Vec<String>,
-    /// 帧内动态数组的字存储与交给生成代码的描述符；跨入口复用容量。
+    /// 帧内数组的字存储和描述符。每次调用独占一组，容量可跨入口复用。
     storage: Vec<Vec<u64>>,
     buffers: Vec<super::hosted::Buffer>,
-    /// 读表版的字表及其地址；装载时填好，帧内只读。
-    _tables: Vec<Vec<u64>>,
-    table_words: Vec<*const u64>,
-    /// 本入口读取的事件布局与本帧平铺后的事件字（每次调用前按它填好）。
-    input_layout: Option<String>,
     input_words: Vec<u64>,
-    input_item: usize,
     /// 本帧事件个数；单独记，因为无字段的事件字宽为 0。
     input_count: usize,
-    /// 各宿主回调操作号（1..=20）的调用次数，供测试与计量核对走向。
-    host_ops: [u64; 21],
+    saved: Vec<Option<rt::Cursor>>,
+    pairs: Vec<Option<PairCursor>>,
+}
+
+struct HostedFrame<'a> {
+    session: &'a HostedSession,
+    entry: &'a HostedEntry,
+    scratch: Option<Box<HostedScratch>>,
+}
+
+impl Drop for HostedFrame<'_> {
+    fn drop(&mut self) {
+        let mut scratch = self.scratch.take().unwrap();
+        scratch.dynamic_texts.clear();
+        scratch.saved.clear();
+        scratch.pairs.clear();
+        scratch.next = self.session.pool.take();
+        self.session.pool.set(Some(scratch));
+    }
+}
+
+impl HostedSession {
+    fn link(world: &rt::Fast, image: &Image, indices: impl IntoIterator<Item = usize>, library: &Library,
+        program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
+    {
+        let mut plan = world.region_plan_v2();
+        let mut data = image.hosted_data.clone();
+        let entries = indices.into_iter().enumerate().map(|(index, image_index)| {
+            HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings)
+        }).collect::<Result<_, _>>()?;
+        Ok(Self { plan: RefCell::new(plan), entries, data, ids: ids.clone(), pool: Cell::new(None) })
+    }
+
+    fn frame(&self, index: usize) -> HostedFrame<'_> {
+        let entry = &self.entries[index];
+        let mut scratch = self.pool.take().unwrap_or_default();
+        self.pool.set(scratch.next.take());
+        scratch.params.clear();
+        scratch.result.resize(entry.lowering.result_words, 0);
+        scratch.input_words.clear();
+        scratch.input_count = 0;
+        let widths = &entry.lowering.buffers;
+        if scratch.storage.len() < widths.len() { scratch.storage.resize_with(widths.len(), Vec::new); }
+        scratch.buffers.clear();
+        scratch.buffers.extend(scratch.storage.iter_mut().zip(widths).map(|(words, &width)| super::hosted::Buffer {
+            words: words.as_mut_ptr(), len: 0, cap: words.len().checked_div(width).unwrap_or(0),
+        }));
+        HostedFrame { session: self, entry, scratch: Some(scratch) }
+    }
 }
 
 impl HostedEntry {
-    /// 装载时把入口用到的组件、字段、和型与数组链接进本入口自己的计划，并按会话程序填读表版的字表。
-    fn link(world: &rt::Fast, lowering: std::rc::Rc<super::hosted::Lowering>, library: &Library,
-        program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
+    /// 装载时把入口用到的组件、字段、和型与数组链接进会话计划，并填读表版的字表。
+    fn link(world: &rt::Fast, plan: &mut rt::RegionPlanV2, lowering: &super::hosted::Lowering, index: usize,
+        library: &Library, program: &Program, ids: &rt::RuntimeIds, strings: &mut Vec<String>) -> Result<Self, String>
     {
-        let target = lowering.target.clone();
-        let widths = Codec { layouts: &program.config.layouts, ids: ids.clone() };
-        let (tables, strings) = lowering.fill(program, ids).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
-        let table_words = tables.iter().map(|table| table.as_ptr()).collect();
-        let mut plan = world.region_plan_v2();
+        let target = &lowering.target;
+        let widths = Codec { layouts: &program.config.layouts, ids };
+        let tables = lowering.fill(program, ids, strings).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
+        let table_words: Vec<_> = tables.iter().map(|table| table.as_ptr()).collect();
         let mut fields = Vec::new();
         for (kind, path, width) in &lowering.fields {
-            let field = world.link_region_field_v2(&mut plan, *kind, path)
+            let field = world.link_region_field_v2(plan, *kind, path)
                 .map_err(|error| format!("区域入口 {target} 的字段 {kind:?}/{path:?} 无法链接：{error:?}"))?;
             if field.width != *width { return Err(format!("区域入口 {target} 的字段宽度不符")); }
             fields.push(field);
         }
-        let components = lowering.components.iter().map(|&component| world.link_region_component_v2(&mut plan, component)
-            .map_err(|error| format!("区域入口 {target} 的组件 {component} 无法链接：{error:?}"))).collect::<Result<_, _>>()?;
-        let sums = lowering.sums.iter().map(|(kind, path)| world.link_region_sum_v2(&mut plan, *kind, path)
-            .map_err(|error| format!("区域入口 {target} 的和型字段 {kind:?}/{path:?} 无法链接：{error:?}"))).collect::<Result<_, _>>()?;
+        let components = lowering.components.iter().map(|&component| world.link_region_component_v2(plan, component)
+            .map_err(|error| format!("区域入口 {target} 的组件 {component} 无法链接：{error:?}"))).collect::<Result<Vec<_>, _>>()?;
+        let sums = lowering.sums.iter().map(|(kind, path)| world.link_region_sum_v2(plan, *kind, path)
+            .map_err(|error| format!("区域入口 {target} 的和型字段 {kind:?}/{path:?} 无法链接：{error:?}"))).collect::<Result<Vec<_>, _>>()?;
         let mut arrays = Vec::new();
         for (resource, path, width) in &lowering.arrays {
-            let array = world.link_region_array_v2(&mut plan, *resource, path)
+            let array = world.link_region_array_v2(plan, *resource, path)
                 .map_err(|error| format!("区域入口 {target} 的数组 {resource}/{path:?} 无法链接：{error:?}"))?;
             if array.width != *width { return Err(format!("区域入口 {target} 的数组元素宽度不符")); }
             arrays.push(array);
         }
-        let entry = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
-        let mut storage = vec![Vec::new(); lowering.buffers.len()];
-        let buffers = storage.iter_mut().map(|words: &mut Vec<u64>| super::hosted::Buffer { words: words.as_mut_ptr(), len: 0, cap: 0 }).collect();
-        let (params, result) = (Vec::with_capacity(lowering.param_words), vec![0; lowering.result_words]);
+        let code = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
         let input_item = lowering.inputs.as_ref().map_or(Ok(0), |layout| {
             widths.layouts.get(layout).map(|_| widths.words(layout))
                 .ok_or_else(|| format!("区域入口 {target} 的事件布局没有定长字宽"))
         })?;
-        let input_layout = lowering.inputs.clone();
         Ok(Self {
-            lowering, plan, fields, sums, arrays, components, entry, params, result,
-            strings, dynamic_texts: Vec::new(), storage, buffers, _tables: tables, table_words,
-            input_layout, input_words: Vec::new(), input_item, input_count: 0,
-            host_ops: [0; 21],
+            lowering: lowering.clone(), code, input_item,
+            data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
+                arrays: arrays.as_ptr(), tables: table_words.as_ptr() },
+            _fields: fields, _sums: sums, _components: components, arrays,
+            _tables: tables, _table_words: table_words, host_ops: Default::default(),
         })
     }
+}
 
-    /// 按本入口的事件布局把事件平铺进 `input_words`；非输入入口不做任何事。
-    /// 事件取自本帧：封闭会话直接给事件表，共享世界给已按会话布局转好的值。
-    fn prepare_inputs(&mut self, inputs: &[rt::Value], codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) {
-        let Some(layout) = &self.input_layout else { return };
-        self.input_words.clear();
-        self.input_count = inputs.len();
+impl HostedFrame<'_> {
+    fn params(&mut self) -> (&mut Vec<u64>, TextPool<'_>) {
+        let scratch = self.scratch.as_deref_mut().unwrap();
+        (&mut scratch.params, TextPool { statics: &self.session.data.strings, dynamic: &mut scratch.dynamic_texts })
+    }
+
+    fn result(&mut self, codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> rt::Value {
+        let scratch = self.scratch.as_deref_mut().unwrap();
+        let texts = TextPool { statics: &self.session.data.strings, dynamic: &mut scratch.dynamic_texts };
+        codec.unflatten(&self.entry.lowering.result, &mut scratch.result.iter().copied(), &texts)
+    }
+
+    /// 按本入口的布局平铺本帧事件。
+    fn prepare_inputs(&mut self, layout: &str, inputs: impl Iterator<Item = rt::Value>,
+        codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>)
+    {
+        let HostedScratch { input_words, input_count, dynamic_texts, .. } = self.scratch.as_deref_mut().unwrap();
+        let width = self.entry.input_item;
+        let mut texts = TextPool { statics: &self.session.data.strings, dynamic: dynamic_texts };
         for value in inputs {
-            let mut texts = TextPool { statics: &self.strings, dynamic: &mut self.dynamic_texts };
-            self.input_words.resize(self.input_words.len() + self.input_item, 0);
-            let start = self.input_words.len() - self.input_item;
-            codec.flatten_into(layout, value, &mut self.input_words[start..], &mut texts);
+            let start = input_words.len();
+            input_words.resize(start + width, 0);
+            codec.flatten_into(layout, &value, &mut input_words[start..], &mut texts);
+            *input_count += 1;
         }
     }
 
-    /// 参数取自 `self.params`，返回值写入 `self.result`。`world` 是本次借给区域的世界，
-    /// 结构修改经 `structure`，它和区域回调交来的世界一起使用。
+    /// 本次调用的数据放进栈上的调用包，区域回调借用本次调用的世界和结构修改接口。
     fn invoke(&mut self, world: &mut rt::Fast, structure: &mut impl Structure, [budget, fuel]: &mut [u64; 2], metered: bool,
     ) -> Result<(), (Fault, Site)> {
-        use super::hosted::{Entry, Operands};
+        use super::hosted::{Call, Operands};
         // 生成代码与扩容回调都只经这一个裸指针访问描述符。
-        let buffers = self.buffers.as_mut_ptr();
-        let storage = &mut self.storage;
-        let static_strings = &self.strings;
-        let dynamic_texts = &mut self.dynamic_texts;
-        let host_ops = &mut self.host_ops;
+        let HostedScratch { params, result, buffers, storage, input_words, input_count, dynamic_texts, saved, pairs, .. } =
+            self.scratch.as_deref_mut().unwrap();
+        let buffers = buffers.as_mut_ptr();
+        let entry = self.entry;
+        let session = self.session;
         let births = structure.births();
-        let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
-            arrays: self.arrays.as_ptr(), births: births.as_ptr(), births_len: births.len(),
-            params: self.params.as_ptr(), result: self.result.as_mut_ptr(), buffers,
-            inputs: self.input_words.as_ptr(), inputs_len: self.input_count,
-            inputs_item: self.input_item, tables: self.table_words.as_ptr(), metered: metered.into() };
-        let mut saved = vec![None; self.lowering.queries.len()];
-        // 成对查询在宿主侧推进：外层游标，以及当前左行（出生号、左行前的检查点、右游标）。
-        let mut pairs = vec![None::<(rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>)>; self.lowering.queries.len()];
+        let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(),
+            params: params.as_ptr(), result: result.as_mut_ptr(), buffers,
+            inputs: input_words.as_ptr(), inputs_len: *input_count, inputs_item: entry.input_item, metered: metered.into() };
+        saved.resize_with(entry.lowering.queries.len(), || None);
+        pairs.resize_with(entry.lowering.queries.len(), || None);
         let mut active = None::<usize>;
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _: &mut u64,
             _: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
-            host_ops[operation as usize] += 1;
-            let args = unsafe { &mut *data.cast::<Operands>() };
-            let mut texts = TextPool { statics: static_strings, dynamic: dynamic_texts };
+            let args = unsafe { &*data.cast::<Operands>() };
+            let source = &session.entries[args.entry];
+            let count = &source.host_ops[operation as usize];
+            count.set(count.get() + 1);
+            let lowering = &source.lowering;
+            let mut texts = TextPool { statics: &session.data.strings, dynamic: dynamic_texts };
             // 返回区域故障码：1 位置失效、2 重复安装、16 溢出、18 预算耗尽、22 宿主错误。
             let mut execute = || -> Result<(), u32> {
                 match operation {
                     1 | 2 => {
                         if let Some(old) = active.replace(args.index) { saved[old] = cursor.take(); }
-                        *cursor = Some(if operation == 1 { world.open(&self.lowering.queries[args.index]) }
+                        *cursor = Some(if operation == 1 { world.open(&lowering.queries[args.index]) }
                             else { saved[args.index].take().expect("未打开区域查询") });
                     }
                     3 => structure.destroy(world, args.born)?,
@@ -1329,20 +1403,20 @@ impl HostedEntry {
                         unsafe { args.output.write(born) };
                     }
                     9 => {
-                        let (id, name, layout) = &self.lowering.installs[args.index];
+                        let (id, name, layout) = &lowering.installs[args.index];
                         structure.attach(world, args.born, *id, name, layout, args.output, &texts)?;
                     }
                     10 => {
                         // 扩容帧内数组：至少翻倍，换掉描述符里的字地址；生成代码回调后重取。
                         let buffer = unsafe { &mut *buffers.add(args.index) };
-                        let width = self.lowering.buffers[args.index];
+                        let width = lowering.buffers[args.index];
                         let cap = (args.value as usize).max(buffer.cap * 2).max(4);
                         let words = &mut storage[args.index];
                         words.resize(cap * width, 0);
                         buffer.words = words.as_mut_ptr();
                         buffer.cap = cap;
                     }
-                    6 => pairs[args.index] = Some((world.open(&self.lowering.queries[args.index]), None)),
+                    6 => pairs[args.index] = Some((world.open(&lowering.queries[args.index]), None)),
                     7 => {
                         // 与旧路径的成对推进同序：左行在每一对到达时重验可见，右行由右游标复核。
                         let (next, pair) = pairs[args.index].as_mut().expect("未打开成对查询");
@@ -1365,7 +1439,7 @@ impl HostedEntry {
                         }
                     }
                     4 | 5 => {
-                        let (kind, path) = &self.lowering.paths[args.index];
+                        let (kind, path) = &lowering.paths[args.index];
                         let root = match *kind {
                             rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
                             rt::Kind::Resource(id) => rt::Root::Resource(id),
@@ -1376,7 +1450,7 @@ impl HostedEntry {
                         if operation == 5 {
                             world.edit(&field.map_err(region_status)?, &rt::Edit::Put(key, rt::Value::Word(args.value))).map_err(region_status)?;
                         } else {
-                            let [some, none] = self.lowering.optional_tags.expect("区域可选字槽缺分支编号");
+                            let [some, none] = lowering.optional_tags.expect("区域可选字槽缺分支编号");
                             let output = unsafe { std::slice::from_raw_parts_mut(args.output, 2) };
                             output.copy_from_slice(&[none.into(), 0]);
                             match field.and_then(|field| world.project(&field, rt::Step::Key(key))) {
@@ -1402,26 +1476,26 @@ impl HostedEntry {
                         };
                         match operation {
                             11 => {
-                                let (kind, path) = &self.lowering.paths[args.index];
+                                let (kind, path) = &lowering.paths[args.index];
                                 let place = resolve_place(world, *kind, path)?;
                                 let len = world.collection_len(&place).map_err(region_status)?;
                                 unsafe { args.output.write(u64::from(len as u32)) };
                             }
                             12 => {
-                                let (kind, path) = &self.lowering.paths[args.index];
+                                let (kind, path) = &lowering.paths[args.index];
                                 let place = resolve_place(world, *kind, path)?;
                                 world.edit(&place, &rt::Edit::Clear).map_err(region_status)?;
                             }
                             13 => {
-                                let (kind, path, elem_layout) = &self.lowering.array_ops[args.index];
+                                let (kind, path, elem_layout) = &lowering.array_ops[args.index];
                                 let place = resolve_place(world, *kind, path)?;
                                 let item = structure.unflatten(elem_layout, args.input, &texts);
                                 world.array_push(&place, item).map_err(region_status)?;
                             }
                             14 => {
-                                let (kind, path, elem_layout) = &self.lowering.array_ops[args.index];
+                                let (kind, path, elem_layout) = &lowering.array_ops[args.index];
                                 let place = resolve_place(world, *kind, path)?;
-                                let [some, none] = self.lowering.optional_tags.expect("区域可选字槽缺分支编号");
+                                let [some, none] = lowering.optional_tags.expect("区域可选字槽缺分支编号");
                                 let width = structure.words(elem_layout);
                                 let output = unsafe { std::slice::from_raw_parts_mut(args.output, 1 + width) };
                                 match world.array_pop(&place).map_err(region_status)? {
@@ -1436,7 +1510,7 @@ impl HostedEntry {
                                 }
                             }
                             15 => {
-                                let (kind, path) = &self.lowering.paths[args.index];
+                                let (kind, path) = &lowering.paths[args.index];
                                 let place = resolve_place(world, *kind, path)?;
                                 let rt::Value::Text(text) = world.read(&place).map_err(region_status)? else {
                                     unreachable!("区域文本字段不是文本")
@@ -1445,7 +1519,7 @@ impl HostedEntry {
                                 unsafe { args.output.write(handle) };
                             }
                             16 => {
-                                let (kind, path) = &self.lowering.paths[args.index];
+                                let (kind, path) = &lowering.paths[args.index];
                                 let place = resolve_place(world, *kind, path)?;
                                 let text = texts.get(args.value).to_owned();
                                 world.edit(&place, &rt::Edit::Write(rt::Value::Text(text))).map_err(region_status)?;
@@ -1473,13 +1547,13 @@ impl HostedEntry {
                         unsafe { args.output.write(handle) };
                     }
                     19 => {
-                        let layout = &self.lowering.formats[args.index];
+                        let layout = &lowering.formats[args.index];
                         let formatted = structure.format_word(layout, args.key, args.value, *live_budget)?;
                         let handle = texts.intern(formatted);
                         unsafe { args.output.write(handle) };
                     }
                     20 => {
-                        let plan = &self.lowering.externs[args.index];
+                        let plan = &lowering.externs[args.index];
                         let total_words = args.key as usize;
                         let input = if total_words == 0 {
                             &[][..]
@@ -1523,10 +1597,9 @@ impl HostedEntry {
             };
             execute().err().unwrap_or(0)
         };
-        let status = unsafe { world.with_region_v2_host(&mut self.plan, &mut cursor, budget, fuel, &mut fault,
-            self.entry, ptr::from_mut(&mut args).cast(), callback) }.expect("托管区域计划不属于当前世界");
+        let status = unsafe { world.with_region_v2_host(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
+            entry.code, ptr::from_mut(&mut call).cast(), callback) }.expect("托管区域计划不属于当前世界");
         if status == 0 { return Ok(()); }
-        self.dynamic_texts.clear();
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         let kind = match fault.kind {
             1 => Fault::InvalidLocation,
@@ -1540,7 +1613,7 @@ impl HostedEntry {
             22 => Fault::HostError,
             _ => unreachable!("未知托管区域故障种类"),
         };
-        let site = self.lowering.sites[fault.site as usize].clone();
+        let site = session.data.sites[fault.site as usize].clone();
         assert_eq!(site.ordinal, fault.operation, "托管区域操作序号不符");
         Err((kind, site))
     }
@@ -1575,18 +1648,17 @@ impl Context<'_> {
     /// 调用费已由调用者扣过；故障经 `table_fault` 原样交给外壳。
     fn hosted_call(&mut self, index: usize, metered: bool, meter: &mut [u64; 2], window: *const u64, out: *mut u64) -> u32 {
         let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, extern_handler, host_requests, .. } = self;
-        let entry = &mut hosted[index];
-        let lowering = entry.lowering.clone();
-        entry.dynamic_texts.clear();
-        entry.params.clear();
+        let hosted = hosted.as_ref().expect("缺托管区域会话");
+        let mut call = hosted.frame(index);
         {
-            let mut texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
-            for (offset, layout) in lowering.params.iter().enumerate() {
+            let layouts = &call.entry.lowering.params;
+            let (params, mut texts) = call.params();
+            for (offset, layout) in layouts.iter().enumerate() {
                 let word = unsafe { *window.add(offset) };
                 if scalar(&codec.layouts[layout]) {
-                    entry.params.push(word);
+                    params.push(word);
                 } else {
-                    codec.flatten(layout, &values[word as usize], &mut entry.params, &mut texts);
+                    codec.flatten(layout, &values[word as usize], params, &mut texts);
                 }
             }
         }
@@ -1597,13 +1669,9 @@ impl Context<'_> {
             extern_handler: extern_handler.as_ref(),
             host_requests,
         };
-        let status = match entry.invoke(world.fast_mut(), &mut structure, meter, metered) {
+        match call.invoke(world.fast_mut(), &mut structure, meter, metered) {
             Ok(()) => {
-                let value = {
-                    let texts = TextPool { statics: &entry.strings, dynamic: &mut entry.dynamic_texts };
-                    codec.unflatten(&lowering.result, &mut entry.result.iter().copied(), &texts)
-                };
-                let word = match value {
+                let word = match call.result(codec) {
                     rt::Value::Word(word) => word,
                     value => {
                         values.push(value);
@@ -1617,9 +1685,7 @@ impl Context<'_> {
                 *table_fault = Some(ExecutionFault { kind, frame: *frame, segment: *segment, site });
                 11
             }
-        };
-        entry.dynamic_texts.clear();
-        status
+        }
     }
     fn capture_interpreted(
         &mut self,
@@ -2958,10 +3024,9 @@ impl<'a> Session<'a> {
             session.context.sealed_pairs = Some(super::region::SealedPairs::link(program,
                 &session.context.codec.ids, session.context.world.fast(), entry));
         }
-        for lowering in &image.hosted {
-            let entry = HostedEntry::link(session.context.world.fast(), std::rc::Rc::new(lowering.clone()), library,
-                program, &session.context.codec.ids)?;
-            session.context.hosted.push(entry);
+        if !image.hosted.is_empty() {
+            session.context.hosted = Some(HostedSession::link(session.context.world.fast(), image, 0..image.hosted.len(), library,
+                program, &session.context.codec.ids)?);
         }
         Ok(session)
     }
@@ -3056,7 +3121,7 @@ impl<'a, E: Entries> Session<'a, E> {
         }
         let context = Context {
             sealed_pairs: None,
-            hosted: Vec::new(),
+            hosted: None,
             world,
             stack_layouts: config.layouts.iter().filter_map(|(ty, layout)| {
                 if scalar(layout) { return None; }
@@ -3162,16 +3227,14 @@ impl<'a, E: Entries> Session<'a, E> {
     pub fn region_counts(&self) -> rt::RegionCounts {
         self.context.world.fast().region_counts()
     }
-    /// 各托管区域入口里，每个已链接数组的描述符重描述次数。
+    /// 各托管区域入口用到的数组在会话计划中的重描述次数。
     pub fn hosted_array_describes(&self) -> Vec<(String, Vec<u64>)> {
-        self.context
-            .hosted
-            .iter()
-            .map(|entry| {
-                let counts = entry.arrays.iter().map(|&arr| entry.plan.array_describes(arr)).collect();
-                (entry.lowering.target.clone(), counts)
-            })
-            .collect()
+        let Some(hosted) = &self.context.hosted else { return vec![] };
+        let plan = hosted.plan.borrow();
+        hosted.entries.iter().map(|entry| {
+            let counts = entry.arrays.iter().map(|&arr| plan.array_describes(arr)).collect();
+            (entry.lowering.target.clone(), counts)
+        }).collect()
     }
     /// 所有托管区域入口中，某个宿主回调操作号累计被调用的次数。
     pub fn hosted_op_count(&self, operation: u32) -> u64 {
@@ -3179,7 +3242,8 @@ impl<'a, E: Entries> Session<'a, E> {
         self.context
             .hosted
             .iter()
-            .map(|entry| entry.host_ops[index])
+            .flat_map(|hosted| &hosted.entries)
+            .map(|entry| entry.host_ops[index].get())
             .sum()
     }
     /// 底层运行时世界的可变引用（供测试构造快照恢复等边界场景）。
@@ -3243,14 +3307,16 @@ impl<'a, E: Entries> Session<'a, E> {
         meter: &mut [u64; 2],
     ) -> Result<(), ExecutionFault> {
         self.context.segment = segment;
-        if let Some(hosted) = self.context.hosted.iter_mut().find(|entry| entry.lowering.root && entry.lowering.target == launch.target) {
+        if let Some(hosted) = &self.context.hosted
+            && let Some(index) = hosted.entries.iter().position(|entry| entry.lowering.root && entry.lowering.target == launch.target)
+        {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
-            hosted.dynamic_texts.clear();
-            let inputs = self.context.frame_inputs.iter()
-                .filter(|event| hosted.input_layout.as_deref() == Some(event.layout.as_str()))
-                .map(|event| self.context.codec.to_value(&event.layout, &event.value))
-                .collect::<Vec<_>>();
-            hosted.prepare_inputs(&inputs, &self.context.codec);
+            let mut call = hosted.frame(index);
+            if let Some(layout) = call.entry.lowering.inputs.as_deref() {
+                let inputs = self.context.frame_inputs.iter().filter(|event| layout == event.layout)
+                    .map(|event| self.context.codec.to_value(layout, &event.value));
+                call.prepare_inputs(layout, inputs, &self.context.codec);
+            }
             let mut structure = SealedStructure {
                 births: &self.context.births,
                 entities: &mut self.context.entities,
@@ -3258,10 +3324,8 @@ impl<'a, E: Entries> Session<'a, E> {
                 extern_handler: self.context.extern_handler.as_ref(),
                 host_requests: &mut self.context.host_requests,
             };
-            let result = hosted.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
+            return call.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
                 .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site });
-            hosted.dynamic_texts.clear();
-            return result;
         }
         let mut parents = std::mem::take(&mut launch.parents);
         loop {

@@ -346,6 +346,8 @@ pub struct Image {
     region_fields: bool,
     sealed_pairs: bool,
     hosted: Vec<hosted::Lowering>,
+    #[serde(default)]
+    hosted_data: hosted::StaticData,
     shared: Option<SharedRegions>,
 }
 
@@ -636,12 +638,13 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
     let sleeping = sleepers(program);
     let mut calls = BTreeMap::new();
     let mut lowered = Vec::new();
+    let mut hosted_data = hosted::StaticData::default();
     for (index, target) in targets.iter().enumerate() {
         if sleeping.contains(target) {
             return Err(format!("区域入口不能让出：{target}"));
         }
         let root = roots.contains(target);
-        let entry = hosted::Lowering::compile(program, &ids, target, index, root, false)
+        let entry = hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
             .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?;
         if !root {
             calls.insert(target.clone(), index);
@@ -650,6 +653,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
     }
     let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
     image.hosted = lowered;
+    image.hosted_data = hosted_data;
     Ok(image)
 }
 
@@ -671,7 +675,7 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         let reason = if sleeping.contains(name) {
             "可让出".to_owned()
         } else {
-            match hosted::Lowering::compile(program, &ids, name, 0, root, false) {
+            match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
                 Err(error) => error,
             }
@@ -716,6 +720,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
     let ids = runtime_ids(program);
     let sleeping = sleepers(program);
     let mut hosted = Vec::new();
+    let mut hosted_data = hosted::StaticData::default();
     let mut versions = BTreeMap::new();
     let mut unlowered = BTreeMap::new();
     for name in program.regions.keys() {
@@ -725,12 +730,14 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
         }
         let mut pair = [None, None];
         for tabled in [false, true] {
-            match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled) {
+            let strings = hosted_data.strings.len();
+            match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, &mut hosted_data) {
                 Ok(entry) => {
                     pair[usize::from(tabled)] = Some(hosted.len());
                     hosted.push(entry);
                 }
                 Err(error) => {
+                    hosted_data.strings.truncate(strings);
                     unlowered.entry(name.clone()).or_insert(error);
                 }
             }
@@ -744,6 +751,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
         .enumerate().map(|(index, name)| (name.clone(), index)).collect();
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls)?;
     image.hosted = hosted;
+    image.hosted_data = hosted_data;
     image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new() });
     Ok(image)
 }
@@ -1828,6 +1836,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         region_fields: false,
         sealed_pairs,
         hosted: Vec::new(),
+        hosted_data: Default::default(),
         shared: None,
     })
 }
