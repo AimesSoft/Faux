@@ -1,6 +1,6 @@
 use faux::core::*;
 use faux_exec::abi::{Change, Fact, Names};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Check<T> = Result<T, String>;
 type NamesRef<'a> = std::collections::BTreeMap<&'a str, &'a Node>;
@@ -102,6 +102,89 @@ fn unique(items: impl IntoIterator<Item = String>) -> bool {
 }
 fn permits(cap: &Effects, actual: &Effects) -> bool {
     (!actual.read || cap.read) && (!actual.write || cap.write) && (!actual.suspend || cap.suspend)
+}
+fn bits(effects: &Effects) -> [bool; 3] {
+    [effects.read, effects.write, effects.suspend]
+}
+/// 织入后多出来的效果位：声明值里没有、实际闭合出来的。
+fn added(declared: &Effects, actual: &Effects) -> Effects {
+    Effects {
+        read: actual.read && !declared.read,
+        write: actual.write && !declared.write,
+        suspend: actual.suspend && !declared.suspend,
+    }
+}
+/// 效果变化的来源补丁。
+///
+/// 声明值 `Decl::effects` 是编译器在未织入的程序上算出来的，所以织入后多出来的效果位
+/// 一定来自模组：要么模组补丁体的函数体自己带这个效果，要么补丁体把带这个效果的被调者
+/// 接进了调用图，要么模组给和型加的 `else` 回退体带这个效果。从函数出发沿效果图的边
+/// 走到带该效果位的节点，这条路径上经过的补丁（或扩展）就是来源；三个效果位各算一遍
+/// 再并起来。
+struct EffectSources {
+    sources: Names<[BTreeSet<String>; 3]>,
+}
+impl EffectSources {
+    fn new(graph: &Names<Vec<String>>, local: &Names<Effects>, origins: &BTreeMap<String, String>) -> Self {
+        // reach：从该节点出发能不能走到一个自身函数体带第 b 位的节点。
+        let mut reach: Names<[bool; 3]> = graph.keys().map(|id| (id.clone(), [false; 3])).collect();
+        loop {
+            let mut changed = false;
+            for (id, edges) in graph {
+                let own = bits(&local[id]);
+                let mut next = reach[id];
+                for (index, slot) in next.iter_mut().enumerate() {
+                    *slot = *slot || own[index] || edges.iter().any(|child| reach[child][index]);
+                }
+                if next != reach[id] {
+                    reach.insert(id.clone(), next);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // sources：从该节点出发到第 b 位来源的路径上经过的补丁名。
+        let empty = || [BTreeSet::new(), BTreeSet::new(), BTreeSet::new()];
+        let mut sources: Names<[BTreeSet<String>; 3]> = graph.keys().map(|id| (id.clone(), empty())).collect();
+        loop {
+            let mut changed = false;
+            for (id, edges) in graph {
+                let mut next = empty();
+                for (index, slot) in next.iter_mut().enumerate() {
+                    for child in edges {
+                        if !reach[child][index] {
+                            continue;
+                        }
+                        if let Some(origin) = origins.get(child) {
+                            slot.insert(origin.clone());
+                        }
+                        slot.extend(sources[child][index].iter().cloned());
+                    }
+                }
+                if next != sources[id] {
+                    sources.insert(id.clone(), next);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Self { sources }
+    }
+
+    /// 该函数新增效果位的来源补丁。空集表示新增的效果位不是任何补丁造成的。
+    fn blame(&self, id: &str, delta: &Effects) -> BTreeSet<String> {
+        let mut blamed = BTreeSet::new();
+        for (index, bit) in bits(delta).iter().enumerate() {
+            if *bit && let Some(sources) = self.sources.get(id) {
+                blamed.extend(sources[index].iter().cloned());
+            }
+        }
+        blamed
+    }
 }
 fn earlier_variant(body: &Body, key: &str, target: &Id, prior: &[Member]) -> bool {
     let Some(node) = body.nodes.iter().find(|node| node.key == key) else { return false; };
@@ -527,6 +610,8 @@ impl Linked {
             graph.insert(id.clone(), edges);
             effects.insert(id, fx);
         }
+        // 传播之前先留一份"只看自己函数体"的效果，效果变化的来源靠它判。
+        let local = effects.clone();
         loop {
             let prev = effects.clone();
             for (id, edges) in &graph {
@@ -544,6 +629,37 @@ impl Linked {
                 break;
             }
         }
+        // 效果图里带"模组来源"的节点：补丁体本身、模组给和型加的 `else` 回退体、以及模组新增的接口实现方法。
+        let mut origins = self
+            .patches
+            .iter()
+            .map(|patch| (key(&patch.id), key(&patch.id)))
+            .collect::<BTreeMap<_, _>>();
+        for tree in self
+            .decls
+            .values()
+            .flat_map(|decl| &decl.members)
+            .filter_map(|member| member.fallback_tree.as_ref())
+            .filter(|tree| self.mods.contains(&tree.decl.pkg))
+        {
+            origins
+                .entry(key(&tree.decl))
+                .or_insert_with(|| tree.decl.pkg.clone());
+        }
+        for decl in self
+            .decls
+            .values()
+            .filter(|decl| self.mods.contains(&decl.id.pkg))
+        {
+            if let Some(implementation) = &decl.implementation {
+                for method in implementation.methods.values() {
+                    origins
+                        .entry(key(method))
+                        .or_insert_with(|| decl.id.pkg.clone());
+                }
+            }
+        }
+        let sources = EffectSources::new(&graph, &local, &origins);
         for (id, d) in &self.decls {
             let fx = &effects[id];
             if d.id.derivation().is_some() && d.kind == Kind::Function && !permits(&d.effects, fx) {
@@ -584,11 +700,14 @@ impl Linked {
                 return Err(format!("域不允许效果：{id}"));
             }
             if *fx != d.effects {
+                // `patch` 填造成这次变化的那几条补丁名；若新增的效果位追不到补丁
+                // （声明值本来比织入后的值宽），留空串，由归因方报"无直接补丁记录"。
+                let patch = sources.blame(id, &added(&d.effects, fx)).into_iter().collect::<Vec<_>>().join(",");
                 self.changes.push(Change {
                     key: Fact::Effects(id.clone()),
                     before: serde_json::to_string(&d.effects).unwrap(),
                     after: serde_json::to_string(fx).unwrap(),
-                    patch: id.clone(),
+                    patch,
                 })
             }
         }
