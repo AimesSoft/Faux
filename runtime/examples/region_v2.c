@@ -337,11 +337,427 @@ static void check_array(void) {
     n3_v1_free(world);
 }
 
+/* ---- 资源数组区内追加对抗测试 ---- */
+static const char *PUSH_ARRAY_PLACE = "{\"root\":{\"Resource\":0},\"path\":[[{\"Field\":1},[0,0]]]}";
+
+static void push_edit(N3World *world, const char *operation) {
+    char json[512];
+    snprintf(json, sizeof json, "{\"Edit\":[%s,%s]}", PUSH_ARRAY_PLACE, operation);
+    command(world, json);
+}
+
+typedef struct {
+    const N3RegionCallbacksV2 *real;
+    unsigned pushes, array_backups, backups, hosts;
+} PushCounter;
+static PushCounter push_counter;
+
+static uint32_t counted_array_push(const N3RegionContextV2 *ctx, size_t array, const uint64_t *item) {
+    ++push_counter.pushes;
+    return push_counter.real->array_push(ctx, array, item);
+}
+static uint32_t counted_array_backup(const N3RegionContextV2 *ctx, size_t array, size_t number) {
+    ++push_counter.array_backups;
+    return push_counter.real->array_backup(ctx, array, number);
+}
+static uint32_t counted_page_backup(const N3RegionContextV2 *ctx, size_t column, size_t number) {
+    ++push_counter.backups;
+    return push_counter.real->backup(ctx, column, number);
+}
+static uint32_t counted_host_call(const N3RegionContextV2 *ctx, uint32_t operation, void *operands) {
+    ++push_counter.hosts;
+    return push_counter.real->host(ctx, operation, operands);
+}
+
+typedef struct PushFixture PushFixture;
+typedef uint32_t (*PushBody)(const N3RegionContextV2 *, PushFixture *);
+struct PushFixture {
+    N3World *world;
+    N3RegionPlanV2 *plan;
+    N3RegionArrayV2 array, words, units, absent;
+    N3RegionFieldV2 scalar;
+    PushBody body;
+    uint64_t stamps[512];
+    size_t len;
+    const uint64_t *saved_words;
+    N3RegionFaultV2 last_fault;
+};
+
+static uint32_t push_counted_entry(const N3RegionContextV2 *ctx, void *data) {
+    N3RegionContextV2 local = *ctx;
+    N3RegionCallbacksV2 wrapped = *ctx->callbacks;
+    push_counter = (PushCounter){ .real = ctx->callbacks };
+    wrapped.array_push = counted_array_push;
+    wrapped.array_backup = counted_array_backup;
+    wrapped.backup = counted_page_backup;
+    if (wrapped.host) wrapped.host = counted_host_call;
+    local.callbacks = &wrapped;
+    PushFixture *fixture = data;
+    return fixture->body(&local, fixture);
+}
+
+static uint32_t push_bridge(N3World *world, N3RegionCursorSlotV2 *cursor, uint64_t *budget, uint64_t *fuel,
+    N3RegionFaultV2 *fault, uint32_t op, void *operands, void *data) {
+    (void)cursor; (void)budget; (void)fuel; (void)fault; (void)data;
+    assert(op == 0);
+    push_edit(world, operands);
+    return N3_OK;
+}
+
+static uint32_t run_push(PushFixture *fixture, PushBody body) {
+    uint64_t budget = 1000, fuel = 1000;
+    N3RegionCursorSlotV2 *cursor = n3_v2_region_cursor_new();
+    fixture->body = body;
+    uint32_t status = n3_v2_with_region_host(fixture->world, fixture->plan, cursor, &budget, &fuel,
+        &fixture->last_fault, push_counted_entry, fixture, push_bridge, fixture);
+    n3_v2_region_cursor_free(cursor);
+    assert(budget == 1000 && fuel == 1000);
+    return status;
+}
+
+static size_t push_len_of(const N3RegionContextV2 *ctx, N3RegionArrayV2 array) {
+    size_t len = 0;
+    assert(n3_region_v2_array_len(ctx, array, &len) == N3_OK);
+    return len;
+}
+
+static uint32_t push_pair(const N3RegionContextV2 *ctx, PushFixture *fixture, uint64_t first, uint64_t second) {
+    const uint64_t item[2] = {first, second};
+    return n3_region_v2_array_push(ctx, fixture->array, item);
+}
+
+static uint64_t push_stamp_at(const N3RegionContextV2 *ctx, N3RegionArrayV2 array, int32_t index) {
+    N3RegionElementV2 element;
+    assert(n3_region_v2_array_index(ctx, array, index, &element) == N3_OK);
+    return element.stamp;
+}
+
+static void push_read_pair(const N3RegionContextV2 *ctx, N3RegionArrayV2 array, int32_t index, uint64_t *out) {
+    N3RegionElementV2 element;
+    const uint64_t *words;
+    assert(n3_region_v2_array_index(ctx, array, index, &element) == N3_OK);
+    assert(n3_region_v2_array_read(ctx, array, element, &words) == N3_OK);
+    out[0] = words[0];
+    out[1] = words[1];
+}
+
+static uint32_t push_append_200(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    assert(push_len_of(ctx, fixture->array) == 0);
+    uint64_t before = *ctx->witness;
+    for (uint64_t i = 0; i < 200; ++i) assert(push_pair(ctx, fixture, i, 1000 + i) == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == 200);
+    assert(push_counter.pushes == 4);
+    for (int32_t i = 0; i < 200; ++i) {
+        uint64_t pair[2];
+        push_read_pair(ctx, fixture->array, i, pair);
+        assert(pair[0] == (uint64_t)i && pair[1] == 1000 + (uint64_t)i);
+        assert(push_stamp_at(ctx, fixture->array, i) == before + 1 + (uint64_t)i);
+    }
+    assert(*ctx->witness == before + 200);
+    return N3_OK;
+}
+
+static uint32_t push_observe(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    assert(n3_region_v2_check_array_parent(ctx, fixture->array) == N3_OK);
+    fixture->len = push_len_of(ctx, fixture->array);
+    for (size_t i = 0; i < fixture->len && i < 512; ++i) {
+        fixture->stamps[i] = push_stamp_at(ctx, fixture->array, (int32_t)i);
+    }
+    return N3_OK;
+}
+
+static uint32_t push_pop_then_push(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    N3RegionElementV2 first, last;
+    assert(n3_region_v2_array_index(ctx, fixture->array, 0, &first) == N3_OK);
+    assert(n3_region_v2_array_index(ctx, fixture->array, 199, &last) == N3_OK);
+    assert(n3_region_v2_host(ctx, 0, "{\"Erase\":199}") == N3_OK);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, last) == N3_INVALID_LOCATION);
+    assert(push_pair(ctx, fixture, 7, 7) == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == 200);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, last) == N3_INVALID_LOCATION);
+    assert(push_stamp_at(ctx, fixture->array, 199) != last.stamp);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, first) == N3_OK);
+    return N3_OK;
+}
+
+static uint32_t push_pop_to_page_edge(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    N3RegionElementV2 edge;
+    assert(n3_region_v2_array_index(ctx, fixture->array, 192, &edge) == N3_OK);
+    char erase[32];
+    for (int i = 199; i >= 192; --i) {
+        snprintf(erase, sizeof erase, "{\"Erase\":%d}", i);
+        assert(n3_region_v2_host(ctx, 0, erase) == N3_OK);
+    }
+    assert(push_len_of(ctx, fixture->array) == 192);
+    assert(ctx->arrays[fixture->array.index].tail.limit <= 192);
+    unsigned before = push_counter.pushes;
+    assert(push_pair(ctx, fixture, 8, 8) == N3_OK);
+    assert(push_counter.pushes == before + 1);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, edge) == N3_INVALID_LOCATION);
+    assert(push_pair(ctx, fixture, 9, 9) == N3_OK);
+    assert(push_counter.pushes == before + 1);
+    return N3_OK;
+}
+
+static uint32_t push_save_tail(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    const N3RegionArrayViewV2 *view = &ctx->arrays[fixture->array.index];
+    assert(view->tail.limit > *view->len);
+    fixture->saved_words = view->tail.words;
+    return N3_OK;
+}
+
+static uint32_t push_after_begin(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    const N3RegionArrayViewV2 *view = &ctx->arrays[fixture->array.index];
+    assert(view->tail.limit == 0);
+    assert(push_pair(ctx, fixture, 77, 77) == N3_OK);
+    assert(push_counter.pushes == 1);
+    view = &ctx->arrays[fixture->array.index];
+    assert(view->tail.words != fixture->saved_words);
+    for (int i = 0; i < 5; ++i) assert(push_pair(ctx, fixture, 78, 78) == N3_OK);
+    assert(push_counter.pushes == 1);
+    return N3_OK;
+}
+
+static uint32_t push_across_page_boundary(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    /* 填满第 0 页（长度 64），记录尾页地址；追加第 65 个后尾页换址且新元素落在新页。 */
+    for (uint64_t i = 0; i < 64; ++i) {
+        const uint64_t word = 500 + i;
+        assert(n3_region_v2_array_push(ctx, fixture->words, &word) == N3_OK);
+    }
+    const N3RegionArrayViewV2 *view = &ctx->arrays[fixture->words.index];
+    assert(*view->len == 64 && view->tail.limit == 64);
+    const uint64_t *page0_words = view->tail.words;
+    const uint64_t extra = 9999;
+    assert(n3_region_v2_array_push(ctx, fixture->words, &extra) == N3_OK);
+    view = &ctx->arrays[fixture->words.index];
+    assert(*view->len == 65 && view->tail.limit == 128);
+    assert(view->tail.words != page0_words);
+    assert(view->pages[1].values[0] == 9999 && view->pages[0].values[63] == 563);
+    return N3_OK;
+}
+
+static uint32_t push_interleaved(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    size_t len = push_len_of(ctx, fixture->array);
+    N3RegionElementV2 head;
+    assert(n3_region_v2_array_index(ctx, fixture->array, 0, &head) == N3_OK);
+    for (int i = 0; i < 3; ++i) assert(push_pair(ctx, fixture, 100 + (uint64_t)i, 0) == N3_OK);
+    uint64_t region_stamp = push_stamp_at(ctx, fixture->array, (int32_t)len + 2);
+    char insert[160];
+    snprintf(insert, sizeof insert, "{\"Insert\":[%zu,{\"Record\":{\"2\":{\"Word\":0},\"3\":{\"Word\":103}}}]}", len + 3);
+    assert(n3_region_v2_host(ctx, 0, insert) == N3_OK);
+    uint64_t host_stamp = push_stamp_at(ctx, fixture->array, (int32_t)len + 3);
+    assert(host_stamp > region_stamp);
+    assert(push_pair(ctx, fixture, 104, 0) == N3_OK);
+    assert(push_stamp_at(ctx, fixture->array, (int32_t)len + 4) > host_stamp);
+    for (int32_t i = 0; i < 5; ++i) {
+        uint64_t pair[2];
+        push_read_pair(ctx, fixture->array, (int32_t)len + i, pair);
+        assert(pair[0] == 100 + (uint64_t)i);
+    }
+    assert(n3_region_v2_host(ctx, 0, "{\"Insert\":[0,{\"Record\":{\"2\":{\"Word\":0},\"3\":{\"Word\":1}}}]}") == N3_OK);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, head) == N3_INVALID_LOCATION);
+    assert(push_pair(ctx, fixture, 105, 0) == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == len + 7);
+    N3RegionElementV2 some;
+    assert(n3_region_v2_array_index(ctx, fixture->array, 3, &some) == N3_OK);
+    assert(n3_region_v2_host(ctx, 0, "\"Clear\"") == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == 0);
+    assert(push_pair(ctx, fixture, 106, 0) == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == 1);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, some) == N3_INVALID_LOCATION);
+    N3RegionElementV2 zero;
+    assert(n3_region_v2_array_index(ctx, fixture->array, 0, &zero) == N3_OK);
+    uint64_t old_epoch = ctx->arrays[fixture->array.index].epoch;
+    assert(n3_region_v2_host(ctx, 0, "{\"Write\":{\"Array\":[{\"Record\":{\"2\":{\"Word\":0},\"3\":{\"Word\":1}}},{\"Record\":{\"2\":{\"Word\":0},\"3\":{\"Word\":2}}}]}}") == N3_OK);
+    assert(ctx->arrays[fixture->array.index].epoch != old_epoch);
+    assert(n3_region_v2_check_array_element(ctx, fixture->array, zero) == N3_INVALID_LOCATION);
+    assert(push_pair(ctx, fixture, 107, 0) == N3_OK);
+    assert(push_len_of(ctx, fixture->array) == 3);
+    uint64_t pair[2];
+    push_read_pair(ctx, fixture->array, 2, pair);
+    assert(pair[0] == 107);
+    return N3_OK;
+}
+
+static uint32_t push_scalar_then_arrays(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    uint64_t *scalar;
+    assert(n3_region_v2_write(ctx, fixture->scalar, (N3RegionEntityV2){0}, 0, &scalar) == N3_OK);
+    *scalar = 99;
+    assert(push_counter.backups == 1);
+    assert(ctx->arrays[fixture->array.index].tail.limit == 0);
+    assert(ctx->arrays[fixture->words.index].tail.limit == 0);
+    /* 第一个数组首次追加走慢路径，随后走快路径。 */
+    assert(push_pair(ctx, fixture, 55, 155) == N3_OK);
+    assert(push_counter.pushes == 1);
+    assert(push_pair(ctx, fixture, 56, 156) == N3_OK);
+    assert(push_counter.pushes == 1);
+    /* 同父页第二个数组追加。 */
+    for (uint64_t w = 5; w < 8; ++w) {
+        assert(n3_region_v2_array_push(ctx, fixture->words, &w) == N3_OK);
+    }
+    assert(push_counter.pushes == 2);
+    /* 再回到第一个数组继续追加并逐个读回两个数组的元素与见证。 */
+    assert(push_pair(ctx, fixture, 57, 157) == N3_OK);
+    assert(push_pair(ctx, fixture, 58, 158) == N3_OK);
+    assert(push_counter.pushes == 2);
+    assert(push_len_of(ctx, fixture->array) == 204);
+    assert(push_len_of(ctx, fixture->words) == 3);
+    uint64_t prev_stamp = push_stamp_at(ctx, fixture->array, 199);
+    const uint64_t expected[4] = {55, 56, 57, 58};
+    for (int32_t k = 0; k < 4; ++k) {
+        uint64_t pair[2];
+        push_read_pair(ctx, fixture->array, 200 + k, pair);
+        assert(pair[0] == expected[k] && pair[1] == expected[k] + 100);
+        uint64_t stamp = push_stamp_at(ctx, fixture->array, 200 + k);
+        assert(stamp > prev_stamp);
+        prev_stamp = stamp;
+    }
+    for (int32_t k = 0; k < 3; ++k) {
+        N3RegionElementV2 elem;
+        const uint64_t *val;
+        assert(n3_region_v2_array_index(ctx, fixture->words, k, &elem) == N3_OK);
+        assert(n3_region_v2_array_read(ctx, fixture->words, elem, &val) == N3_OK);
+        assert(*val == (uint64_t)(5 + k));
+    }
+    return N3_OK;
+}
+
+static uint32_t push_read_scalar_and_lens(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    const uint64_t *value;
+    assert(n3_region_v2_read(ctx, fixture->scalar, (N3RegionEntityV2){0}, 0, &value) == N3_OK);
+    fixture->stamps[0] = *value;
+    fixture->len = push_len_of(ctx, fixture->array);
+    fixture->stamps[1] = push_len_of(ctx, fixture->words);
+    return N3_OK;
+}
+
+static uint32_t push_then_fault(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    for (int i = 0; i < 70; ++i) assert(push_pair(ctx, fixture, 1, 1) == N3_OK);
+    return n3_region_v2_fault(ctx, N3_INVALID_LOCATION, 4242, 2);
+}
+
+static uint32_t push_absent_parent(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    uint64_t before = *ctx->witness;
+    size_t len = 12345;
+    assert(n3_region_v2_array_len(ctx, fixture->absent, &len) == N3_INVALID_LOCATION && len == 12345);
+    assert(n3_region_v2_array_push(ctx, fixture->absent, (const uint64_t[]){1, 2}) == N3_INVALID_LOCATION);
+    assert(*ctx->witness == before && push_counter.pushes == 0);
+    return N3_OK;
+}
+
+static uint32_t push_zero_width(const N3RegionContextV2 *ctx, PushFixture *fixture) {
+    uint64_t before = *ctx->witness;
+    for (int i = 0; i < 65; ++i) assert(n3_region_v2_array_push(ctx, fixture->units, NULL) == N3_OK);
+    assert(push_len_of(ctx, fixture->units) == 65 && *ctx->witness == before + 65);
+    assert(push_counter.pushes == 2);
+    assert(push_stamp_at(ctx, fixture->units, 64) == before + 65);
+    return N3_OK;
+}
+
+static void check_array_len_parent_before_overflow(void) {
+    /* 合成上下文校验取长的检查顺序：父失效先报位置失效且不写输出，父有效才返回超限长度。 */
+    uint64_t stamp = 0;
+    N3RegionPageV2 page = { .stamps = &stamp };
+    const N3RegionColumnV2 col = { .pages = &page, .count = 1, .stride = 0 };
+    size_t huge = (size_t)INT32_MAX + 1;
+    const N3RegionArrayViewV2 view = { .pages = NULL, .len = &huge, .epoch = 1, .tail = {NULL, NULL, 0} };
+    const N3RegionContextV2 ctx = { .columns = &col, .arrays = &view };
+    const N3RegionArrayV2 arr = { .index = 0, .root_column = 0, .column = 0, .width = 1 };
+    size_t out = 777;
+    assert(n3_region_v2_array_len(&ctx, arr, &out) == N3_INVALID_LOCATION && out == 777);
+    stamp = 1;
+    assert(n3_region_v2_array_len(&ctx, arr, &out) == N3_OK && out == huge && out > INT32_MAX);
+}
+
+static void check_array_push(void) {
+    check_array_len_parent_before_overflow();
+    PushFixture fixture = {0};
+    fixture.world = n3_v1_new();
+    command(fixture.world, "{\"Declare\":[{\"Resource\":0},{\"base\":{\"Record\":[[1,{\"Array\":{\"Record\":[[3,\"Word\"],[2,\"Word\"]]}}],[4,\"Word\"],[5,{\"Array\":\"Word\"}],[6,{\"Array\":{\"Record\":[]}}]]},\"extensions\":[]}]}");
+    command(fixture.world, "{\"Declare\":[{\"Resource\":1},{\"base\":{\"Record\":[[1,{\"Array\":{\"Record\":[[3,\"Word\"],[2,\"Word\"]]}}]]},\"extensions\":[]}]}");
+    command(fixture.world, "{\"Resource\":[0,{\"Record\":{\"1\":{\"Array\":[]},\"4\":{\"Word\":7},\"5\":{\"Array\":[]},\"6\":{\"Array\":[]}}}]}");
+    fixture.plan = n3_v2_region_plan_new(fixture.world);
+    const uint32_t array_path[] = {1}, scalar_path[] = {4}, words_path[] = {5}, units_path[] = {6};
+    assert(n3_v2_region_link_array(fixture.world, fixture.plan, 0, array_path, 1, &fixture.array) == N3_OK && fixture.array.width == 2);
+    assert(n3_v2_region_link_array(fixture.world, fixture.plan, 0, words_path, 1, &fixture.words) == N3_OK && fixture.words.width == 1);
+    assert(n3_v2_region_link_array(fixture.world, fixture.plan, 0, units_path, 1, &fixture.units) == N3_OK && fixture.units.width == 0);
+    assert(n3_v2_region_link_array(fixture.world, fixture.plan, 1, array_path, 1, &fixture.absent) == N3_OK);
+    assert(n3_v2_region_link_field(fixture.world, fixture.plan, N3_RESOURCE, 0, scalar_path, 1, &fixture.scalar) == N3_OK);
+
+    /* 帧内追加 200 个、回滚后再提交 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_append_200) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 0);
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_append_200) == N3_OK);
+    n3_v1_finish(fixture.world, 0);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 200);
+    uint64_t committed[200];
+    memcpy(committed, fixture.stamps, sizeof committed);
+
+    /* 弹出再追加、弹到整页为空再追加、回滚恢复全部见证 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_pop_then_push) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_pop_to_page_edge) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 200);
+    assert(memcmp(committed, fixture.stamps, sizeof committed) == 0);
+
+    /* 帧外可写尾页进帧撤销；尾页写满跨页换址与回滚 */
+    assert(run_push(&fixture, push_save_tail) == N3_OK);
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_after_begin) == N3_OK);
+    assert(run_push(&fixture, push_across_page_boundary) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 200);
+    assert(memcmp(committed, fixture.stamps, sizeof committed) == 0);
+    assert(run_push(&fixture, push_read_scalar_and_lens) == N3_OK && fixture.stamps[1] == 0);
+
+    /* 回调中宿主交替追加、头插、清空、整值替换，回滚恢复 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_interleaved) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 200);
+    assert(memcmp(committed, fixture.stamps, sizeof committed) == 0);
+
+    /* 同父页标量先备份，再交错追加两个数组并回到第一个数组读回，回滚全恢复 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_scalar_then_arrays) == N3_OK);
+    assert(run_push(&fixture, push_read_scalar_and_lens) == N3_OK && fixture.stamps[0] == 99
+        && fixture.len == 204 && fixture.stamps[1] == 3);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_read_scalar_and_lens) == N3_OK && fixture.stamps[0] == 7
+        && fixture.len == 200 && fixture.stamps[1] == 0);
+
+    /* 追加 70 个后区域故障，外壳回滚 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_then_fault) == N3_REGION_FAULT);
+    assert(fixture.last_fault.site == 4242 && fixture.last_fault.operation == 2
+        && fixture.last_fault.kind == N3_INVALID_LOCATION);
+    n3_v1_finish(fixture.world, 1);
+    assert(run_push(&fixture, push_observe) == N3_OK && fixture.len == 200);
+    assert(memcmp(committed, fixture.stamps, sizeof committed) == 0);
+
+    /* 父位置失效与零宽元素 */
+    n3_v1_begin(fixture.world);
+    assert(run_push(&fixture, push_absent_parent) == N3_OK);
+    assert(run_push(&fixture, push_zero_width) == N3_OK);
+    n3_v1_finish(fixture.world, 1);
+
+    n3_v2_region_plan_free(fixture.plan);
+    n3_v1_free(fixture.world);
+    puts("区域 v2 数组追加：快慢路径、弹出、跨页、回调交错、同页备份、故障、空父、零宽均通过");
+}
+
 int main(void) {
     check_relocated_write();
     check_hosted();
     check_sum();
     check_array();
+    check_array_push();
     N3World *world = n3_v1_new();
     command(world, "{\"Declare\":[{\"Component\":0},{\"base\":{\"Record\":[[0,\"Word\"],[1,\"Word\"]]},\"extensions\":[]}]}");
     command(world, "{\"Declare\":[{\"Component\":1},{\"base\":{\"Record\":[[0,\"Word\"],[1,{\"Array\":\"Word\"}]]},\"extensions\":[]}]}");

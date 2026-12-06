@@ -193,8 +193,18 @@ void n3_v1_cursor_free(N3Cursor *);
    不重冻老候选、不重置游标进度、不替桥计费。桥只可使用本次收到的世界和两本账，
    不得从其他别名访问它们，不得替换世界、改变会话布局、重入当前区域、
    开始或结束事务、让出或跨边界展开。
+   操作号 17、18、19（文本相等、文本拼接、数值格式化）被运行时当作只读：返回后不刷新任何
+   描述符。桥在这三个操作号上不得改世界、游标或数组；要改，就换一个操作号。
    回调的故障在当前语义位点报告；只有实际挂起、步结束或终止故障才退出区域。
-   余额按现有 Charge/归属规则更新，辅助函数不决定计量。重新编译旧区域镜像。 */
+   余额按现有 Charge/归属规则更新，辅助函数不决定计量。重新编译旧区域镜像。
+
+   资源数组的追加在区内完成。数组长度只有一份，在运行时里；视图给出它的地址。
+   原位点先复验父数组安装，再看尾页：*len < tail.limit 时就地写下一行的字，
+   从 ctx->witness 前增取一个新见证写进该行，长度加一；否则调 array_push 回调，
+   由运行时备份父记录页、写时复制数组堆和尾页、必要时新建一页后追加。快路径只在
+   父记录页已在本帧撤销账里（或不在帧内）、数组堆与尾页都独占时开启，所以回滚恢复的
+   旧行指向未被写过的旧堆和旧页；长度与见证计数器都随帧恢复。运行时在每次回调前后、
+   故障和出区时看到的长度都是当前值，不需要写回。追加不计费；带计费的调用在原计费位点扣。 */
 enum { N3_REGION_FAULT = 7 };
 typedef struct N3RegionPlanV2 N3RegionPlanV2;
 typedef struct N3RegionCursorSlotV2 N3RegionCursorSlotV2;
@@ -211,13 +221,22 @@ typedef struct { const N3RegionPageV2 *pages; size_t count, stride; } N3RegionCo
 typedef struct { size_t index, root_column, column, width; } N3RegionArrayV2;
 /* words 只在本页可就地写时非空；values 对共享页也有效，只能读。两者同指一页时地址相同。 */
 typedef struct { const uint64_t *stamps; uint64_t *words; const uint64_t *values; } N3RegionArrayPageV2;
-typedef struct { const N3RegionArrayPageV2 *pages; size_t len; uint64_t epoch; } N3RegionArrayViewV2;
+/* 追加尾页。*len < limit 时下一个元素落在尾页第 *len % 64 行，且此刻：父记录页已在本帧
+   撤销账里（或不在帧内），数组堆和尾页都独占，该行及其后各行的见证为 0。limit 为 0 时
+   快路径关闭，stamps、words 为空。只由 n3_region_v2_array_push 使用。 */
+typedef struct { uint64_t *stamps, *words; size_t limit; } N3RegionArrayTailV2;
+/* len 指向运行时的数组长度本身，不是副本；只有 n3_region_v2_array_push 写它。
+   epoch 是容器代数。视图结构本身只读，回调后从 ctx->arrays 重取。 */
+typedef struct { const N3RegionArrayPageV2 *pages; size_t *len; uint64_t epoch; N3RegionArrayTailV2 tail; } N3RegionArrayViewV2;
 typedef struct { size_t index; uint64_t epoch, stamp; } N3RegionElementV2;
 typedef struct N3RegionContextV2 N3RegionContextV2;
 typedef struct {
     uint32_t (*backup)(const N3RegionContextV2 *, size_t column, size_t number);
     uint32_t (*host)(const N3RegionContextV2 *, uint32_t operation, void *operands);
     uint32_t (*array_backup)(const N3RegionContextV2 *, size_t array, size_t number);
+    /* 追加慢路径：备份父记录页，独占数组堆与尾页（尾页满则新建一页），发一个新见证，
+       追加 item 的 width 个字。只接受已在原位点复验过父位置的数组；返回 N3_OK。 */
+    uint32_t (*array_push)(const N3RegionContextV2 *, size_t array, const uint64_t *item);
 } N3RegionCallbacksV2;
 struct N3RegionContextV2 {
     const N3RegionColumnV2 *columns;
@@ -235,6 +254,10 @@ struct N3RegionContextV2 {
     uint32_t recheck;
     const N3RegionCallbacksV2 *callbacks;
     const N3RegionArrayViewV2 *arrays;
+    /* 世界的见证计数器本身（与运行时共用，回滚时随帧恢复）。运行时在入口初次刷新之后、
+       每个回调返回之前重写本字段。只有 n3_region_v2_array_push 前增一次取号；
+       不得另存号码或自行改写，回调后从 ctx 重读。 */
+    uint64_t *witness;
 };
 typedef uint32_t (*N3RegionEntryV2)(const N3RegionContextV2 *, void *);
 typedef uint32_t (*N3RegionHostV2)(N3World *, N3RegionCursorSlotV2 *, uint64_t *budget, uint64_t *fuel,
@@ -336,11 +359,18 @@ static inline uint32_t n3_region_v2_check_array_root(const N3RegionContextV2 *ct
 static inline uint32_t n3_region_v2_check_array_parent(const N3RegionContextV2 *ctx, N3RegionArrayV2 array) {
     return n3_region_v2_stamp(ctx, array.column, 0) == 1 ? N3_OK : N3_INVALID_LOCATION;
 }
+/* 原 ArrayLength 位点：复验父数组安装，失败报 N3_INVALID_LOCATION 且不写输出；
+   成功时给出当前长度。是否超出 i32 由调用方在同一位点随后检查。 */
+static inline uint32_t n3_region_v2_array_len(const N3RegionContextV2 *ctx, N3RegionArrayV2 array, size_t *out) {
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1) return N3_INVALID_LOCATION;
+    *out = *ctx->arrays[array.index].len;
+    return N3_OK;
+}
 static inline uint32_t n3_region_v2_array_index(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
     int32_t index, N3RegionElementV2 *out) {
     const size_t at = (size_t)index;
     const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
-    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || at >= view->len) return N3_INVALID_LOCATION;
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || at >= *view->len) return N3_INVALID_LOCATION;
     *out = (N3RegionElementV2){at, view->epoch, view->pages[at / 64].stamps[at % 64]};
     return N3_OK;
 }
@@ -350,7 +380,7 @@ static inline uint32_t n3_region_v2_array_index(const N3RegionContextV2 *ctx, N3
 static inline uint32_t n3_region_v2_check_array_element(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
     N3RegionElementV2 element) {
     const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
-    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || element.epoch != view->epoch || element.index >= view->len)
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || element.epoch != view->epoch || element.index >= *view->len)
         return N3_INVALID_LOCATION;
     return view->pages[element.index / 64].stamps[element.index % 64] == element.stamp ? N3_OK : N3_INVALID_LOCATION;
 }
@@ -378,6 +408,27 @@ static inline uint32_t n3_region_v2_array_write(const N3RegionContextV2 *ctx, N3
         page = &ctx->arrays[array.index].pages[number];
     }
     *out = page->words + row * array.width;
+    return N3_OK;
+}
+/* 原 push 位点（带计费的调用在其计费位点之后）。先复验父数组安装，失败报 N3_INVALID_LOCATION
+   且不写任何东西。快路径就地写尾页一行：元素字、新见证、长度加一，三处写之间没有回调。
+   慢路径走 array_push 回调。调用方一律按回调对待：之后从 ctx 重取全部地址；已签发的元素
+   见证仍有效（追加保留全部旧成员）。item 指向调用方自己的 width 个字，不得指向世界或
+   ctx 借出的地址；width 为 0 时可空。字按会话布局排列，整数字是该值的 64 位补码（有符号
+   符号扩展，无符号零扩展），追加不做任何转换。不计费，不产生位置。 */
+static inline uint32_t n3_region_v2_array_push(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
+    const uint64_t *item) {
+    if (n3_region_v2_stamp(ctx, array.column, 0) != 1) return N3_INVALID_LOCATION;
+    const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    const size_t at = *view->len;
+    if (at >= view->tail.limit) return ctx->callbacks->array_push(ctx, array.index, item);
+    const size_t row = at % 64;
+    if (array.width) {
+        uint64_t *target = view->tail.words + row * array.width;
+        for (size_t word = 0; word < array.width; ++word) target[word] = item[word];
+    }
+    view->tail.stamps[row] = ++*ctx->witness;
+    *view->len = at + 1;
     return N3_OK;
 }
 /* 在原父根检查位点使用，不代替后续读或分支投影的见证校验。 */

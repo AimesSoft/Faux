@@ -961,6 +961,21 @@ fn voxel_bundle_export_security_and_zero_clang_load() {
         let err = AotModule::load_bundle(bad_sha_dir.path()).err().unwrap();
         assert!(err.contains("SHA-256"), "篡改 dylib_sha256 应报错：{err}");
     }
+    {
+        // 区域 ABI 换过结构布局：旧版制品包里的区域代码会读错描述符，必须拒载。
+        let old_abi_dir = TempDir::new("old-abi");
+        copy_bundle_dir(bundle_dir.path(), old_abi_dir.path());
+        let mut old = manifest_json.clone();
+        assert_eq!(old["abi_version"], json!("faux.aot.bundle.abi.v2"));
+        old["abi_version"] = json!("faux.aot.bundle.abi.v1");
+        fs::write(
+            old_abi_dir.path().join(BUNDLE_MANIFEST_FILE),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        let err = AotModule::load_bundle(old_abi_dir.path()).err().unwrap();
+        assert!(err.contains("ABI 版本不匹配"), "旧版 ABI 的制品包应被拒载：{err}");
+    }
     for bad_lib in ["../evil.dylib", "sub/program.dylib", ".hidden.dylib"] {
         let bad_path_dir = TempDir::new("voxel-bad-path");
         copy_bundle_dir(bundle_dir.path(), bad_path_dir.path());

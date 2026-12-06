@@ -37,11 +37,16 @@ impl AsMut<[u64]> for Grid {
 }
 
 /// 元素按布局共用组件的记录页。堆引用和内部见证以页内字偏移索引。
-/// `revision` 在页地址、页归属或元素排布可能改变时换成新值；区域只用它判断已发布的
+/// `revision` 在页地址、页数或页归属可能改变时换成新值；区域只用它判断已发布的
 /// 页描述符是否仍然有效，因此任何改动记录页结构的路径都必须经过这里的方法。
+///
+/// 不变式：页数等于长度按 64 向上取整；尾页里下标不小于长度的行见证为 0
+/// （`stamp` 不比较长度，靠它拒绝越过末尾的旧位置）。区域追加只在尾页的下一行
+/// 写字和见证、再把长度加一，不换 `revision`。长度放在 `Cell` 里，区域经它的地址就地加一，
+/// 这个地址会跨运行时的共享读沿用。数组页的占用位图不作数。
 pub(super) struct Records {
     pages: Vec<Rc<RecordPage<Grid>>>,
-    pub(super) len: usize,
+    len: Cell<usize>,
     revision: Cell<Serial>,
 }
 
@@ -57,7 +62,7 @@ fn fresh_revision() -> Serial {
 }
 
 impl Default for Records {
-    fn default() -> Self { Self { pages: Vec::new(), len: 0, revision: Cell::new(fresh_revision()) } }
+    fn default() -> Self { Self { pages: Vec::new(), len: Cell::new(0), revision: Cell::new(fresh_revision()) } }
 }
 
 impl Clone for Records {
@@ -65,7 +70,7 @@ impl Clone for Records {
     /// 所以原件也换新代数，持有它的计划下一次刷新必定重描述。
     fn clone(&self) -> Self {
         self.revision.set(fresh_revision());
-        Self { pages: self.pages.clone(), len: self.len, revision: Cell::new(fresh_revision()) }
+        Self { pages: self.pages.clone(), len: self.len.clone(), revision: Cell::new(fresh_revision()) }
     }
 }
 
@@ -73,12 +78,15 @@ impl Records {
     #[inline]
     fn bump(&mut self) { self.revision.set(fresh_revision()); }
 
+    #[inline]
+    pub(super) fn len(&self) -> usize { self.len.get() }
+
     fn window(&self, number: usize, width: usize, epoch: Serial, backup: ArrayBackup)
         -> Result<ArrayPage<'_, &[u64]>>
     {
         let page = self.pages.get(number).ok_or(InvalidLocation)?;
         let first = number * ROWS;
-        let (witnesses, words) = page.array_parts((self.len - first).min(ROWS));
+        let (witnesses, words) = page.array_parts((self.len() - first).min(ROWS));
         Ok(ArrayPage { first, width, epoch, witnesses, words, backup })
     }
 
@@ -87,18 +95,26 @@ impl Records {
     {
         self.bump();
         let first = number * ROWS;
+        let len = self.len();
         let page = Rc::make_mut(&mut self.pages[number]);
-        let (witnesses, words) = page.array_parts_mut((self.len - first).min(ROWS));
+        let (witnesses, words) = page.array_parts_mut((len - first).min(ROWS));
         ArrayPage { first, width, epoch, witnesses, words, backup }
     }
 
     fn extend(&mut self, width: usize) {
         self.bump();
-        if self.len % ROWS == 0 {
+        if self.len() % ROWS == 0 {
             let grid = Grid { words: smallvec![0; ROWS * width], ..Default::default() };
             self.pages.push(Rc::new(RecordPage::from_storage(width, grid)));
         }
-        self.len += 1;
+        *self.len.get_mut() += 1;
+    }
+
+    /// 在末尾追加一个平铺元素：尾页满时新建一页，否则分离尾页；见证由调用方发号。
+    pub(super) fn push_words(&mut self, width: usize, words: &[u64], stamp: Serial) {
+        let index = self.len();
+        self.extend(width);
+        Rc::make_mut(&mut self.pages[index / ROWS]).replace(index % ROWS, stamp, words);
     }
     pub(super) fn stamp(&self, index: usize) -> Option<Serial> {
         self.pages.get(index / ROWS)?.witness(index % ROWS)
@@ -130,9 +146,9 @@ impl Records {
         self.put(to, fresh(clock), item);
     }
     pub(super) fn insert(&mut self, index: usize, shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Result<()> {
-        if index > self.len { return Err(InvalidLocation); }
+        if index > self.len() { return Err(InvalidLocation); }
         self.extend(shape.cells);
-        for to in (index + 1..self.len).rev() { self.shift(to - 1, to, clock); }
+        for to in (index + 1..self.len()).rev() { self.shift(to - 1, to, clock); }
         let item = Packed::make(shape, value, clock);
         self.put(index, fresh(clock), item.grid);
         Ok(())
@@ -142,24 +158,25 @@ impl Records {
             Edit::Insert(index, value) => self.insert(*index as usize, shape, value, clock)?,
             Edit::Erase(index) => {
                 let index = *index as usize;
-                if index >= self.len { return Err(InvalidLocation); }
-                for from in index + 1..self.len { self.shift(from, from - 1, clock); }
+                if index >= self.len() { return Err(InvalidLocation); }
+                for from in index + 1..self.len() { self.shift(from, from - 1, clock); }
                 self.bump();
-                self.len -= 1;
-                if self.len % ROWS == 0 { self.pages.pop(); }
+                let len = self.len() - 1;
+                self.len.set(len);
+                if len % ROWS == 0 { self.pages.pop(); }
                 else {
                     let page = Rc::make_mut(self.pages.last_mut().unwrap());
-                    page.remove(self.len % ROWS);
-                    let at = Self::offset(self.len, shape);
+                    page.remove(len % ROWS);
+                    let at = Self::offset(len, shape);
                     let grid = page.storage_mut();
                     grid.heaps.retain(|slot, _| *slot < at);
                     grid.epochs.retain(|slot, _| *slot < at);
                 }
             }
-            Edit::Clear => { self.bump(); self.pages.clear(); self.len = 0; }
+            Edit::Clear => { self.bump(); self.pages.clear(); self.len.set(0); }
             Edit::Sort => {
                 self.bump();
-                let mut rows: Vec<_> = (0..self.len).map(|index|
+                let mut rows: Vec<_> = (0..self.len()).map(|index|
                     self.grid(index).copy_range(Self::offset(index, shape), shape.cells)).collect();
                 rows.sort_by_key(|row| row.words[0] as i32);
                 for (index, row) in rows.into_iter().enumerate() { self.put(index, fresh(clock), row); }
@@ -173,7 +190,7 @@ impl Records {
 fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
     let mut records = Records::default();
     for (&word, &stamp) in words.iter().zip(stamps) {
-        let index = records.len;
+        let index = records.len();
         records.extend(1);
         let page = Rc::make_mut(&mut records.pages[index / ROWS]);
         page.replace(index % ROWS, stamp, &[word]);
@@ -181,22 +198,38 @@ fn words_to_records(words: &[u64], stamps: &[Serial]) -> Records {
     records
 }
 
+/// `describe_record_array` 的结果：长度单元与尾页见证列、字缓冲的地址都是根来源
+/// （`Cell`、`UnsafeCell` 或缓冲自己存的指针），不是引用的再借用；尾页可写时给出追加上界。
+pub(crate) struct RecordArrayView {
+    pub(crate) epoch: Serial,
+    pub(crate) len: *mut usize,
+    pub(crate) tail_stamps: *mut Serial,
+    pub(crate) tail_words: *mut u64,
+    pub(crate) limit: usize,
+}
+
 /// 记录数组页描述符的 O(1) 指纹。判据是"描述符不会再变"：`describe_record_array`
-/// 的输出只取决于堆对象、容器代数、记录页布局（页地址、页数与元素数）以及能否就地写。
-/// `revision` 由 [`Records`] 在所有会改这几项的路径上、以及被克隆（页从此共享）时换成
+/// 的输出只取决于堆对象、容器代数、记录页布局（页地址与页数）、各页与堆的独占，
+/// 以及能否就地写。长度以地址交付，不在描述内容里，区域就地追加不必换指纹。
+/// `revision` 由 [`Records`] 在所有会改结构的路径上、以及被克隆（页从此共享）时换成
 /// 线程内唯一的新值，`unique` 另行覆盖堆的引用计数变化。堆在独占时被原地改写（例如转成
-/// 连续字再转回来），地址和容器代数都不变，只有 `revision` 能区分新旧。
+/// 连续字再转回来），地址和容器代数都不变，只有 `revision` 能区分新旧。页失去独占只能经
+/// 克隆持有它的 `Records`，已由 `revision` 覆盖；`tail_unique` 管尾页重新独占（快照释放），
+/// 让快路径在下一次刷新就重开。
 /// 区域代数、父列回滚次数与可否就地写不在这里：它们由 `ArrayLink::cached` 一起比较。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArrayTag {
     /// 堆对象地址：共享时的写时复制和整值替换会换掉它；独占时的原地改写不会。
     heap: usize,
-    /// 容器代数：元素替换、插入、删除、清空、排序都会刷新它。
+    /// 容器代数：只有整值替换刷新它；插入、删除、排序换的是元素见证。
     epoch: Serial,
-    /// 记录页结构代数：页地址、页数、元素数、页的共享任一变化都会换新值，从不重复。
+    /// 记录页结构代数：页地址、页数、元素数、页的共享任一变化都会换新值，从不重复；
+    /// 区域就地追加不换。
     revision: Serial,
     /// 堆是否独占；只有独占时 `describe_record_array` 才可能交付可写页地址。
     unique: bool,
+    /// 尾页是否独占；与 `unique` 一起决定追加快路径能否开启。
+    tail_unique: bool,
 }
 
 impl Packed {
@@ -209,40 +242,51 @@ impl Packed {
             epoch: self.grid.epochs[&offset],
             revision: items.revision.get(),
             unique: Rc::strong_count(heap) == 1,
+            tail_unique: items.pages.last().is_some_and(|page| Rc::strong_count(page) == 1),
         })
     }
 
     /// 逐页给出（见证、可写字、只读字）。可写字只在本页可就地写时非空；只读字对共享页也有效。
-    pub(crate) fn describe_record_array(&mut self, offset: usize, protected: bool,
-        mut page: impl FnMut(*const Serial, *mut u64, *const u64)) -> (Serial, usize) {
+    /// 除了先把 `Heap::Words` 转成记录页，全程只经共享引用取地址，按引用计数判定独占；
+    /// 交出的地址都是根来源，运行时之后的共享读不会令它们失效（见 [`RecordArrayView`]）。
+    /// 字缓冲在宽度至少为 1 时一定在堆上（64 × 宽 > 内联容量 2），零宽时地址不被解引用。
+    pub(crate) fn describe_record_array(&mut self, offset: usize, writable: bool,
+        mut page: impl FnMut(*const Serial, *mut u64, *const u64)) -> RecordArrayView {
         let epoch = self.grid.epochs[&offset];
         let heap = self.grid.heaps.get_mut(&offset).unwrap();
-        if matches!(&**heap, Heap::Words(..)) {
-            let converted = match &**heap {
-                Heap::Words(grid, stamps) => words_to_records(&grid.words, stamps),
-                _ => unreachable!(),
-            };
+        if let Heap::Words(grid, stamps) = &**heap {
+            let converted = words_to_records(&grid.words, stamps);
             *Rc::make_mut(heap) = Heap::Records(converted);
         }
-        if protected && let Some(Heap::Records(items)) = Rc::get_mut(heap) {
-            for entry in &mut items.pages {
-                if let Some(record) = Rc::get_mut(entry) {
-                    let (stamps, words) = record.array_parts_mut(ROWS);
-                    let words = words.as_mut_ptr();
-                    page(stamps.as_ptr(), words, words.cast_const());
-                } else {
-                    let (stamps, values) = entry.array_parts(ROWS);
-                    page(stamps.as_ptr(), std::ptr::null_mut(), values.as_ptr());
-                }
-            }
-            return (epoch, items.len);
-        }
+        let writable = writable && Rc::strong_count(heap) == 1;
         let Heap::Records(items) = &**heap else { unreachable!() };
-        for entry in &items.pages {
-            let (stamps, values) = entry.array_parts(ROWS);
-            page(stamps.as_ptr(), std::ptr::null_mut(), values.as_ptr());
+        let count = items.pages.len();
+        let mut view = RecordArrayView { epoch, len: items.len.as_ptr(),
+            tail_stamps: std::ptr::null_mut(), tail_words: std::ptr::null_mut(), limit: 0 };
+        for (number, entry) in items.pages.iter().enumerate() {
+            let stamps = entry.witness_root();
+            let words = entry.storage().words.as_ptr().cast_mut();
+            if writable && Rc::strong_count(entry) == 1 {
+                if number + 1 == count {
+                    (view.tail_stamps, view.tail_words, view.limit) = (stamps, words, count * ROWS);
+                }
+                page(stamps.cast_const(), words, words.cast_const());
+            } else {
+                page(stamps.cast_const(), std::ptr::null_mut(), words.cast_const());
+            }
         }
-        (epoch, items.len)
+        view
+    }
+
+    /// 区域追加的慢路径：独占数组堆与尾页（必要时新建尾页），追加一个平铺元素并写入新见证。
+    /// 调用方已备份父记录页并发好见证；元素字按会话布局排列。
+    pub(crate) fn push_record_array(&mut self, offset: usize, width: usize, words: &[u64], stamp: Serial) {
+        let heap = self.grid.unique(offset);
+        if let Heap::Words(grid, stamps) = heap {
+            *heap = Heap::Records(words_to_records(&grid.words, stamps));
+        }
+        let Heap::Records(items) = heap else { unreachable!() };
+        items.push_words(width, words, stamp);
     }
 
     pub(crate) fn separate_record_array_page(&mut self, offset: usize, number: usize) {

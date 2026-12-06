@@ -1090,8 +1090,16 @@ impl<'a> Emitter<'a> {
                                 Slot::World(place) => {
                                     let Layout::Array(elem) = self.layout(layout(array)).clone() else { return Err("区域数组追加需要动态数组".into()); };
                                     self.width(&elem)?;
-                                    let op = intern(&mut self.image.array_ops, (place.kind, place.path, elem));
-                                    writeln!(body, "N6_HOST_IN(13, {op}, {}, {}, 0, 0, NULL, {}, {site}, {ordinal});", place.entity, place.install, val(&slots, src)?).unwrap();
+                                    // 资源上元素平铺的数组在区内追加（尾页快路径，满页经回调）；
+                                    // 组件上的数组、元素含文本或和型的数组仍走宿主操作 13。
+                                    if let Kind::Resource(resource) = place.kind
+                                        && let Ok(arr) = self.array(resource, &place.path, layout(array))
+                                    {
+                                        writeln!(body, "N6_STATUS(n3_region_v2_array_push(ctx, entry->arrays[{arr}], {}), {site}, {ordinal});", val(&slots, src)?).unwrap();
+                                    } else {
+                                        let op = intern(&mut self.image.array_ops, (place.kind, place.path, elem));
+                                        writeln!(body, "N6_HOST_IN(13, {op}, {}, {}, 0, 0, NULL, {}, {site}, {ordinal});", place.entity, place.install, val(&slots, src)?).unwrap();
+                                    }
                                 }
                                 _ => return Err("区域内只支持帧内或世界数组追加".into()),
                             }
@@ -1142,9 +1150,10 @@ impl<'a> Emitter<'a> {
                                 if let Kind::Resource(resource) = place.kind
                                     && let Ok(arr) = self.array(resource, &place.path, layout(array))
                                 {
-                                    writeln!(body, "if (n3_region_v2_check_array_parent(ctx, entry->arrays[{arr}])) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                                    writeln!(body, "if (ctx->arrays[entry->arrays[{arr}].index].len > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
-                                    Some(format!("(uint32_t)ctx->arrays[entry->arrays[{arr}].index].len"))
+                                    // 同一位点先复验父位置，再查是否超出 i32。
+                                    let dst_words = val(&slots, dst)?;
+                                    writeln!(body, "{{ size_t len; N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{arr}], &len), {site}, {ordinal}); if (len > INT32_MAX) return {}; {dst_words}[0] = (uint32_t)len; }}", fault("N6_OVERFLOW")).unwrap();
+                                    None
                                 } else {
                                     let path = intern(&mut self.image.paths, (place.kind, place.path));
                                     let dst_words = val(&slots, dst)?;

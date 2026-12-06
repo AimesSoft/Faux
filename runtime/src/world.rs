@@ -509,8 +509,21 @@ pub struct World<S: Storage> {
     start_revision: Serial,
     builds: u64,
     places: Cell<u64>,
+    /// 区域追加走慢路径回调的次数。
+    region_pushes: u64,
+    /// 区域数组描述符被重描述的次数（各计划合计）。
+    region_describes: u64,
 }
 pub type Fast = World<Packed>;
+
+/// 区域数组的计数，跨 crate 可读，供测试和计量核对追加与刷新的走向。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegionCounts {
+    /// 追加走慢路径回调的次数。
+    pub array_pushes: u64,
+    /// 数组描述符重描述的次数。
+    pub array_describes: u64,
+}
 
 type ArrayCell<'a> = (PageKey, usize, Serial, &'a [(Step, Witness)]);
 
@@ -867,6 +880,8 @@ impl<S: Storage> Default for World<S> {
             start_revision: 0,
             builds: 0,
             places: Cell::new(0),
+            region_pushes: 0,
+            region_describes: 0,
         }
     }
 }
@@ -961,6 +976,10 @@ impl<S: Storage> World<S> {
     }
     pub fn counts(&self) -> (u64, u64, u64) {
         (self.pages.copies, self.builds, self.places.get())
+    }
+    /// 区域数组的追加慢路径与重描述计数；只增不减，不随帧回滚。
+    pub fn region_counts(&self) -> RegionCounts {
+        RegionCounts { array_pushes: self.region_pushes, array_describes: self.region_describes }
     }
     /// 当前帧平铺记录页撤销区已占用的字节（含安装号）。不计保留容量，
     /// 不含动态页副本、结构日志或经过 VM 的逻辑载荷。

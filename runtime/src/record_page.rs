@@ -1,15 +1,32 @@
 use crate::Serial;
+use std::cell::UnsafeCell;
 
 pub(crate) const ROWS: usize = 64;
 
 /// 定长记录页：按行平铺的字槽、独立的元素见证列和占用位图。
 /// 元素替换由调用方签发新见证；字段写不改变见证。
-#[derive(Clone)]
+///
+/// 见证列放在 `UnsafeCell` 里：区域追加经 [`RecordPage::witness_root`] 交出的地址就地写
+/// 数组尾页的见证，这个地址会跨运行时的共享读沿用。区域只在运行时交出控制时写，
+/// 运行时持有本页引用期间区域不运行，所以下面经共享引用读整列是安全的。
 pub(crate) struct RecordPage<T = Vec<u64>> {
     width: usize,
     occupied: u64,
-    witnesses: [Serial; ROWS],
+    witnesses: UnsafeCell<[Serial; ROWS]>,
     storage: T,
+}
+
+impl<T: Clone> Clone for RecordPage<T> {
+    fn clone(&self) -> Self {
+        Self { width: self.width, occupied: self.occupied, witnesses: UnsafeCell::new(*read(&self.witnesses)),
+            storage: self.storage.clone() }
+    }
+}
+
+/// 运行时侧的共享读。区域不在运行时持有引用期间写见证列。
+#[inline]
+fn read(witnesses: &UnsafeCell<[Serial; ROWS]>) -> &[Serial; ROWS] {
+    unsafe { &*witnesses.get() }
 }
 
 pub(crate) enum RecordBackup {
@@ -21,10 +38,10 @@ impl RecordPage {
     pub(crate) fn words_mut(&mut self) -> &mut [u64] { &mut self.storage }
 
     pub(crate) fn region_parts(&mut self) -> (&[Serial; ROWS], &mut [u64]) {
-        (&self.witnesses, &mut self.storage)
+        (read(&self.witnesses), &mut self.storage)
     }
 
-    pub(crate) fn region_stamps(&self) -> &[Serial; ROWS] { &self.witnesses }
+    pub(crate) fn region_stamps(&self) -> &[Serial; ROWS] { read(&self.witnesses) }
 
     pub(crate) fn new(width: usize) -> Self {
         Self::from_storage(width, vec![0; ROWS * width])
@@ -37,7 +54,7 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
         Self {
             width,
             occupied: 0,
-            witnesses: [0; ROWS],
+            witnesses: UnsafeCell::new([0; ROWS]),
             storage,
         }
     }
@@ -46,21 +63,26 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
     pub(crate) fn storage_mut(&mut self) -> &mut T { &mut self.storage }
 
     pub(crate) fn array_parts(&self, rows: usize) -> (&[Serial], &[u64]) {
-        (&self.witnesses[..rows], &self.storage.as_ref()[..rows * self.width])
+        (&read(&self.witnesses)[..rows], &self.storage.as_ref()[..rows * self.width])
     }
 
     pub(crate) fn array_parts_mut(&mut self, rows: usize) -> (&[Serial], &mut [u64]) {
-        (&self.witnesses[..rows], &mut self.storage.as_mut()[..rows * self.width])
+        (&read(&self.witnesses)[..rows], &mut self.storage.as_mut()[..rows * self.width])
     }
+
+    /// 见证列的根地址，经 `UnsafeCell` 取得，不是任何引用的再借用；可写。
+    /// 只用于发布给区域的数组页描述（尾页可写，其余只读）。
+    #[inline]
+    pub(crate) fn witness_root(&self) -> *mut Serial { self.witnesses.get().cast() }
 
     #[inline]
     pub(crate) fn witness(&self, index: usize) -> Option<Serial> {
-        Some(self.witnesses[index]).filter(|&stamp| stamp != 0)
+        Some(read(&self.witnesses)[index]).filter(|&stamp| stamp != 0)
     }
 
     #[inline]
     pub(crate) fn matches(&self, index: usize, stamp: Serial) -> bool {
-        stamp != 0 && self.witnesses[index] == stamp
+        stamp != 0 && read(&self.witnesses)[index] == stamp
     }
 
     #[inline]
@@ -112,12 +134,12 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
     pub(crate) fn replace_with(&mut self, index: usize, stamp: Serial, fill: impl FnOnce(&mut [u64])) {
         debug_assert!(stamp != 0 && !self.matches(index, stamp));
         fill(self.row_mut(index));
-        self.witnesses[index] = stamp;
+        self.witnesses.get_mut()[index] = stamp;
         self.occupied |= 1 << index;
     }
 
     pub(crate) fn remove(&mut self, index: usize) {
-        self.witnesses[index] = 0;
+        self.witnesses.get_mut()[index] = 0;
         self.occupied &= !(1 << index);
     }
 
@@ -131,7 +153,7 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
             return RecordBackup::Empty;
         }
         let start = words.len();
-        words.extend_from_slice(&self.witnesses);
+        words.extend_from_slice(read(&self.witnesses));
         words.extend_from_slice(before);
         RecordBackup::Saved { occupied: self.occupied, start }
     }
@@ -144,7 +166,7 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
         if source.start != payload {
             words.copy_within(source, payload);
         }
-        words[start..payload].copy_from_slice(&self.witnesses);
+        words[start..payload].copy_from_slice(read(&self.witnesses));
         RecordBackup::Saved { occupied: self.occupied, start }
     }
 
@@ -152,12 +174,12 @@ impl<T: AsRef<[u64]> + AsMut<[u64]>> RecordPage<T> {
         match backup {
             RecordBackup::Empty => {
                 self.occupied = 0;
-                self.witnesses.fill(0);
+                self.witnesses.get_mut().fill(0);
             }
             RecordBackup::Saved { occupied, start } => {
                 self.occupied = occupied;
                 let middle = start + ROWS;
-                self.witnesses.copy_from_slice(&words[start..middle]);
+                self.witnesses.get_mut().copy_from_slice(&words[start..middle]);
                 let cells = self.storage.as_mut();
                 let end = middle + cells.len();
                 cells.copy_from_slice(&words[middle..end]);

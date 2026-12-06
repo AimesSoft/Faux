@@ -1222,6 +1222,8 @@ struct HostedEntry {
     input_item: usize,
     /// 本帧事件个数；单独记，因为无字段的事件字宽为 0。
     input_count: usize,
+    /// 各宿主回调操作号（1..=20）的调用次数，供测试与计量核对走向。
+    host_ops: [u64; 21],
 }
 
 impl HostedEntry {
@@ -1265,6 +1267,7 @@ impl HostedEntry {
             lowering, plan, fields, sums, arrays, components, entry, params, result,
             strings, dynamic_texts: Vec::new(), storage, buffers, _tables: tables, table_words,
             input_layout, input_words: Vec::new(), input_item, input_count: 0,
+            host_ops: [0; 21],
         })
     }
 
@@ -1292,6 +1295,7 @@ impl HostedEntry {
         let storage = &mut self.storage;
         let static_strings = &self.strings;
         let dynamic_texts = &mut self.dynamic_texts;
+        let host_ops = &mut self.host_ops;
         let births = structure.births();
         let mut args = Entry { fields: self.fields.as_ptr(), sums: self.sums.as_ptr(), components: self.components.as_ptr(),
             arrays: self.arrays.as_ptr(), births: births.as_ptr(), births_len: births.len(),
@@ -1306,6 +1310,7 @@ impl HostedEntry {
         let mut fault = rt::RegionFaultV2::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _: &mut u64,
             _: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            host_ops[operation as usize] += 1;
             let args = unsafe { &mut *data.cast::<Operands>() };
             let mut texts = TextPool { statics: static_strings, dynamic: dynamic_texts };
             // 返回区域故障码：1 位置失效、2 重复安装、16 溢出、18 预算耗尽、22 宿主错误。
@@ -3150,6 +3155,34 @@ impl<'a, E: Entries> Session<'a, E> {
     }
     pub fn frame(&self) -> u64 {
         self.frame
+    }
+    /// 运行时区域数组的追加慢路径与重描述总次数（跨入口累计，不随帧回滚）。
+    pub fn region_counts(&self) -> rt::RegionCounts {
+        self.context.world.fast().region_counts()
+    }
+    /// 各托管区域入口里，每个已链接数组的描述符重描述次数。
+    pub fn hosted_array_describes(&self) -> Vec<(String, Vec<u64>)> {
+        self.context
+            .hosted
+            .iter()
+            .map(|entry| {
+                let counts = entry.arrays.iter().map(|&arr| entry.plan.array_describes(arr)).collect();
+                (entry.lowering.target.clone(), counts)
+            })
+            .collect()
+    }
+    /// 所有托管区域入口中，某个宿主回调操作号累计被调用的次数。
+    pub fn hosted_op_count(&self, operation: u32) -> u64 {
+        let index = operation as usize;
+        self.context
+            .hosted
+            .iter()
+            .map(|entry| entry.host_ops[index])
+            .sum()
+    }
+    /// 底层运行时世界的可变引用（供测试构造快照恢复等边界场景）。
+    pub fn native_world_mut(&mut self) -> &mut rt::Fast {
+        self.context.world.fast_mut()
     }
     pub fn interpreter_calls(&self) -> Option<(&BTreeMap<String, u64>, &BTreeMap<String, u64>)> {
         self.context

@@ -486,7 +486,7 @@ impl Grid {
                 let heap = match (plan, value) {
                     (Plan::Array(ty), Value::Array(items)) => {
                         let mut records = Records::default();
-                        for item in items { records.insert(records.len, ty, item, clock).unwrap(); }
+                        for item in items { records.insert(records.len(), ty, item, clock).unwrap(); }
                         Heap::Records(records)
                     }
                     (Plan::Map(ty, _), Value::Map(items)) => {
@@ -527,7 +527,7 @@ impl Grid {
                 Heap::Large(item) => item.value(),
                 Heap::Records(items) => {
                     let Plan::Array(ty) = &shape.plan else { unreachable!() };
-                    Value::Array((0..items.len).map(|index| items.value(index, ty)).collect())
+                    Value::Array((0..items.len()).map(|index| items.value(index, ty)).collect())
                 }
                 Heap::Map(table) => Value::Map(
                     table
@@ -837,7 +837,7 @@ impl Packed {
     }
     pub fn collection_len(&self, path: &[(Step, Witness)]) -> Result<i32> {
         let count = match self.collection(path)?.0 {
-            Heap::Records(items) => items.len,
+            Heap::Records(items) => items.len(),
             Heap::Words(_, stamps) => stamps.len(),
             Heap::Map(table) => table.index.len(),
             Heap::Set(keys) => keys.len(),
@@ -857,7 +857,7 @@ impl Packed {
         Ok(match heap {
             Heap::Records(items) => {
                 let Plan::Array(ty) = &shape.plan else { unreachable!() };
-                (items.len != 0).then(|| items.value(0, ty))
+                (items.len() != 0).then(|| items.value(0, ty))
             }
             Heap::Words(grid, _) => grid.words.first().copied().map(Value::Word),
             _ => unreachable!(),
@@ -869,7 +869,7 @@ impl Packed {
             unreachable!()
         };
         Ok(match heap {
-            Heap::Records(items) => (0..items.len).any(|index| equal_value(elem, &items.value(index, elem), needle)),
+            Heap::Records(items) => (0..items.len()).any(|index| equal_value(elem, &items.value(index, elem), needle)),
             Heap::Words(grid, _) => grid
                 .words
                 .iter()
@@ -896,7 +896,7 @@ impl Packed {
         let last = match heap {
             Heap::Records(items) => {
                 let Plan::Array(ty) = &shape.plan else { unreachable!() };
-                items.len.checked_sub(1).map(|index| items.value(index, ty))
+                items.len().checked_sub(1).map(|index| items.value(index, ty))
             }
             Heap::Words(grid, _) => grid.words.last().copied().map(Value::Word),
             _ => unreachable!(),
@@ -1116,8 +1116,8 @@ impl Packed {
         assert!(matches!(element.plan, Plan::Word), "连续字槽只适用于标量数组");
         let heap = self.grid.unique(0);
         if let Heap::Records(items) = heap {
-            let words = (0..items.len).map(|index| items.grid(index).words[Records::offset(index, element)]).collect();
-            let stamps = (0..items.len).map(|index| items.stamp(index).unwrap()).collect();
+            let words = (0..items.len()).map(|index| items.grid(index).words[Records::offset(index, element)]).collect();
+            let stamps = (0..items.len()).map(|index| items.stamp(index).unwrap()).collect();
             *heap = Heap::Words(Grid { words, ..Default::default() }, stamps);
         }
         let Heap::Words(grid, _) = heap else {
@@ -1166,7 +1166,7 @@ impl Packed {
         let Plan::Array(shape) = &self.shape.plan else { unreachable!() };
         assert!(matches!(shape.plan, Plan::Word), "字槽索引只适用于标量数组");
         match self.grid.unique(0) {
-            Heap::Records(items) if index < items.len => Ok(&mut items.grid_mut(index).words[Records::offset(index, shape)]),
+            Heap::Records(items) if index < items.len() => Ok(&mut items.grid_mut(index).words[Records::offset(index, shape)]),
             Heap::Records(_) => Err(InvalidLocation),
             Heap::Words(grid, _) => grid.words.get_mut(index).ok_or(InvalidLocation),
             _ => unreachable!(),

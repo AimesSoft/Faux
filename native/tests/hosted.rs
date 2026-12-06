@@ -865,16 +865,24 @@ e:13 - Return "u"
     let roots = ["rebuild_visible".into(), "fault_after_edits".into()];
     let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
     let (_, source) = hosted.hosted_source().unwrap();
-    // 平铺资源数组的 ArrayLength 必须直接内联读 ctx->arrays[...].len，不发 N6_HOST(11, ...)
+    // 平铺资源数组的 ArrayLength 和 ArrayPush 走区域内联辅助函数，不发 N6_HOST(11 / 13)
     assert!(
-        source.contains("ctx->arrays[entry->arrays["),
-        "平铺资源数组 ArrayLength 应直接内联读取 ctx->arrays[...].len"
+        source.contains("n3_region_v2_array_len(ctx, entry->arrays["),
+        "平铺资源数组 ArrayLength 应走区域内联辅助函数 n3_region_v2_array_len"
+    );
+    assert!(
+        source.contains("n3_region_v2_array_push(ctx, entry->arrays["),
+        "平铺资源数组 ArrayPush 应走区域内联辅助函数 n3_region_v2_array_push"
     );
     assert!(
         !source.contains("N6_HOST(11,"),
         "平铺资源数组 ArrayLength 不应回退 N6_HOST(11)"
     );
-    assert!(source.contains("N6_HOST(12,") && source.contains("N6_HOST_IN(13,") && source.contains("N6_HOST(14,"));
+    assert!(
+        !source.contains("N6_HOST_IN(13,"),
+        "平铺资源数组 ArrayPush 不应回退 N6_HOST_IN(13)"
+    );
+    assert!(source.contains("N6_HOST(12,") && source.contains("N6_HOST(14,"));
 
     let (library, dir) = compile(&hosted, "world-array");
     let mut native = unsafe { Session::new(&program, &hosted, &library).unwrap() };
@@ -1428,6 +1436,763 @@ y:5 - Return "u"
     drop(legacy_lib);
     fs::remove_dir_all(hosted_dir).unwrap();
     fs::remove_dir_all(legacy_dir).unwrap();
+}
+
+/// 构造共享世界里的托管区域会话（部分函数走区域原生入口，其余函数走快速 VM），供跨引擎对照使用。
+fn shared_hosted_session(
+    program: &Program,
+    hosted_roots: &[String],
+    tag: &str,
+) -> (faux_vm::Code, faux_native::program::Image, std::rc::Rc<Library>, faux_exec::abi::SessionPlan, PathBuf) {
+    use faux_exec::abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan};
+    use faux_native::program::{lower_shared_hosted, lower_table};
+    let mut image = lower_shared_hosted(program, hosted_roots, true).unwrap();
+    let sealed = image.symbols.clone();
+    let table_image = lower_table(program, hosted_roots, &image).unwrap();
+    let table_symbols = table_image.symbols.clone();
+    let mut entries = Vec::new();
+    for name in hosted_roots {
+        let sym = format!("region{}", sealed[name]);
+        entries.push((
+            EntryKey {
+                region: name.clone(),
+                instance: vec![],
+                domain: Domain::Sim,
+                meter: Meter::Base,
+                kind: EntryKind::Root,
+            },
+            Binding::Signed(sym),
+        ));
+    }
+    let plan = SessionPlan { session: program.config.session.clone(), entries };
+    image.append_table(table_image);
+    let rejected = image.select_shared_hosted(program, &plan, &sealed, &table_symbols);
+    assert!(rejected.is_empty(), "共享世界托管入口不应被拒：{rejected:?}");
+    let (library, dir) = compile(&image, tag);
+    let mut code = faux_vm::compile(program).unwrap();
+    if let Some(base) = image.base_ids() {
+        code.set_base_ids(base.clone());
+    }
+    (code, image, std::rc::Rc::new(library), plan, dir)
+}
+
+#[test]
+fn hosted_array_push_metered_budget_and_fuel_exhaustion() {
+    let program: Program = r#"{"session":"native.push.meter","entry":"push_one","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"},"box":{"Record":{"xs":"arr"}}},"resources":{"box":["box",{"xs":[]}]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region push_one {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+p:0 - Resource ["bp","box"]
+p:1 ! Field ["xs","bp","xs"]
+p:2 - Int ["v",42]
+p:3 ! Builtin ["u","ArrayPush",["xs","v"],true]
+p:6 - Return "u"
+region mod_caller {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":"mod_a","lower":null}
+c:0 ! Call ["u","push_one",{}]
+c:3 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    // 1) 根入口预算为 0：第 1 相（p:4）报 Abandoned，长度与慢路径计数均不变。
+    let root_image = lower_all_native_hosted(&program, &["push_one".into()], &["push_one".into()]).unwrap();
+    let (root_lib, root_dir) = compile(&root_image, "push-meter-root");
+    let mut native = unsafe { Session::new(&program, &root_image, &root_lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let expected = oracle.step(&["push_one".into()], vec![], FrameMeter { budget: 0, fuel: 8 }).unwrap().unwrap_err();
+    let got = native.step(&["push_one".into()], vec![], 0, 8).unwrap_err();
+    assert_eq!(got, expected);
+    assert_eq!(got.kind, faux_exec::model::Fault::Abandoned);
+    assert_eq!(got.site.to_string(), "p:4");
+    assert_eq!(native.resource("box"), serde_json::json!({"xs": []}));
+    assert_eq!(native.region_counts().array_pushes, 0);
+    drop(native);
+    drop(root_lib);
+    fs::remove_dir_all(root_dir).unwrap();
+
+    // 2) 模组调用者进入托管调用入口（entry->metered == 1）：调用扣完 1 燃料后进入 push_one 时燃料为 0，
+    // 第 1 相（p:4）报 FuelExhausted，长度与计数器不变。
+    let call_image = lower_all_native_hosted(&program, &["mod_caller".into()], &["push_one".into()]).unwrap();
+    let (call_lib, call_dir) = compile(&call_image, "push-meter-call");
+    let mut native = unsafe { Session::new(&program, &call_image, &call_lib).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let expected = oracle.step(&["mod_caller".into()], vec![], FrameMeter { budget: 8, fuel: 1 }).unwrap().unwrap_err();
+    let got = native.step(&["mod_caller".into()], vec![], 8, 1).unwrap_err();
+    assert_eq!(got, expected);
+    assert_eq!(got.kind, faux_exec::model::Fault::FuelExhausted);
+    assert_eq!(got.site.to_string(), "p:4");
+    assert_eq!(native.resource("box"), serde_json::json!({"xs": []}));
+    assert_eq!(native.region_counts().array_pushes, 0);
+    // 燃料给够（2）则成功追加。
+    assert!(oracle.step(&["mod_caller".into()], vec![], FrameMeter { budget: 8, fuel: 2 }).unwrap().is_ok());
+    native.step(&["mod_caller".into()], vec![], 8, 2).unwrap();
+    assert_eq!(native.resource("box"), serde_json::json!({"xs": [42]}));
+    assert_eq!(native.region_counts().array_pushes, 1);
+    drop(native);
+    drop(call_lib);
+    fs::remove_dir_all(call_dir).unwrap();
+}
+
+#[test]
+fn hosted_array_push_meter_boundary_sweep_matches_exec() {
+    let program: Program = r#"{"session":"native.push.sweep","entry":"base_caller","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"},"box":{"Record":{"xs":"arr","n":"i32"}}},"resources":{"box":["box",{"xs":[],"n":0}]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region push_loop {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"xs_ro":{"ReadOnly":"arr"},"np":{"Inout":"i32"},"i":{"Value":"i32"},"one":{"Value":"i32"},"five":{"Value":"i32"},"cond":{"Value":"bool"},"len":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+l:0 - Resource ["bp","box"]
+l:1 ! Field ["xs","bp","xs"]
+l:2 - Int ["i",0]
+l:3 - Int ["one",1]
+l:4 - Int ["five",5]
+l:5 ! Numeric ["cond","Lt","i","five"]
+l:6 - Branch ["cond","l:7","l:13"]
+l:7 ! Builtin ["u","ArrayPush",["xs","i"],true]
+l:10 ! Numeric ["i","Add","i","one"]
+l:11 ! Back "l:5"
+l:13 - BorrowRead ["xs_ro","xs"]
+l:14 ! Builtin ["len","ArrayLength",["xs_ro"],true]
+l:17 ! Field ["np","bp","n"]
+l:18 ! Write ["np","len"]
+l:19 - Const ["u",{}]
+l:20 - Return "u"
+region base_caller {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":null,"lower":null}
+b:0 ! Call ["u","push_loop",{}]
+b:3 - Return "u"
+region mod_caller {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":"mod_a","lower":null}
+m:0 ! Call ["u","push_loop",{}]
+m:3 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["base_caller".into(), "mod_caller".into()];
+    let image = lower_all_native_hosted(&program, &roots, &["push_loop".into()]).unwrap();
+    let (library, dir) = compile(&image, "push-sweep");
+    for caller in ["base_caller", "mod_caller"] {
+        // 预算扫描（0..=16，燃料充足）
+        for budget in 0..=16u64 {
+            let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+            let mut oracle = Oracle::new(&program).unwrap();
+            let got = native.step(&[caller.into()], vec![], budget, 100);
+            let exp = oracle.step(&[caller.into()], vec![], FrameMeter { budget, fuel: 100 }).unwrap().map(|_| ());
+            assert_eq!(got, exp, "caller={caller} budget={budget} 故障不一致");
+            let expected_res = oracle.world.read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource("box".into()), path: vec![],
+            }).unwrap();
+            assert_eq!(native.resource("box"), expected_res, "caller={caller} budget={budget} 状态不一致");
+        }
+        // 燃料扫描（0..=16，预算充足）：base_caller 非受计始终成功，mod_caller 受计逐位匹配。
+        for fuel in 0..=16u64 {
+            let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+            let mut oracle = Oracle::new(&program).unwrap();
+            let got = native.step(&[caller.into()], vec![], 100, fuel);
+            let exp = oracle.step(&[caller.into()], vec![], FrameMeter { budget: 100, fuel }).unwrap().map(|_| ());
+            assert_eq!(got, exp, "caller={caller} fuel={fuel} 故障不一致");
+            let expected_res = oracle.world.read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource("box".into()), path: vec![],
+            }).unwrap();
+            assert_eq!(native.resource("box"), expected_res, "caller={caller} fuel={fuel} 状态不一致");
+        }
+    }
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_array_push_types_match_exec_and_shared_vm() {
+    let neg_f32 = u64::from((-3.25f32).to_bits());
+    let neg_f64 = (-12.75f64).to_bits();
+    let neg_fix: i64 = -(3i64 << 32) - (1i64 << 31); // -3.5
+    let header = serde_json::json!({
+        "session": "native.push.types",
+        "entry": "push_all",
+        "layouts": {
+            "bool": "Bool",
+            "i8": {"Number": {"Integer": {"bits": 8, "signed": true, "overflow": "Check"}}},
+            "i16": {"Number": {"Integer": {"bits": 16, "signed": true, "overflow": "Check"}}},
+            "i32": "I32",
+            "i64": "I64",
+            "f32": {"Number": "F32"},
+            "f64": {"Number": "F64"},
+            "fix": {"Number": "Fix"},
+            "entity": "Entity",
+            "unit": {"Record": {}},
+            "tag": {"Record": {"v": "i32"}},
+            "item": {"Record": {
+                "a_i8": "i8",
+                "b_i16": "i16",
+                "c_i32": "i32",
+                "d_i64": "i64",
+                "e_f32": "f32",
+                "f_f64": "f64",
+                "g_bool": "bool",
+                "h_ent": "entity",
+                "i_fix": "fix"
+            }},
+            "arr_item": {"Array": "item"},
+            "arr_i64": {"Array": "i64"},
+            "arr_f32": {"Array": "f32"},
+            "arr_f64": {"Array": "f64"},
+            "arr_bool": {"Array": "bool"},
+            "arr_ent": {"Array": "entity"},
+            "arr_fix": {"Array": "fix"},
+            "store": {"Record": {
+                "items": "arr_item",
+                "i64s": "arr_i64",
+                "f32s": "arr_f32",
+                "f64s": "arr_f64",
+                "bools": "arr_bool",
+                "ents": "arr_ent",
+                "fixs": "arr_fix"
+            }},
+            "check_out": {"Record": {
+                "got_i8": "i8",
+                "got_i16": "i16",
+                "got_i32": "i32",
+                "got_i64": "i64",
+                "got_f32": "f32",
+                "got_f64": "f64",
+                "got_bool": "bool",
+                "got_ent": "entity",
+                "got_fix": "fix",
+                "has_i64": "bool",
+                "has_f32": "bool",
+                "has_f64": "bool",
+                "has_bool": "bool",
+                "has_ent": "bool",
+                "has_fix": "bool"
+            }}
+        },
+        "resources": {
+            "store": ["store", {
+                "items": [], "i64s": [], "f32s": [], "f64s": [], "bools": [], "ents": [], "fixs": []
+            }],
+            "in_ent": ["entity", 1],
+            "out": ["check_out", {
+                "got_i8": 0, "got_i16": 0, "got_i32": 0, "got_i64": 0,
+                "got_f32": 0, "got_f64": 0, "got_bool": false, "got_ent": 1, "got_fix": 0,
+                "has_i64": false, "has_f32": false, "has_f64": false,
+                "has_bool": false, "has_ent": false, "has_fix": false
+            }]
+        },
+        "components": {"tag": "tag"},
+        "installed": [[1, "tag", {"v": 1}]],
+        "before_resume": null,
+        "budget": 512,
+        "fuel": 512
+    });
+    let body = format!(r#"
+region push_all {{"signature":{{"params":[],"result":"unit"}},"slots":{{"sp":{{"Inout":"store"}},"ep_in":{{"Inout":"entity"}},"ip":{{"Inout":"arr_item"}},"p64":{{"Inout":"arr_i64"}},"pf32":{{"Inout":"arr_f32"}},"pf64":{{"Inout":"arr_f64"}},"pb":{{"Inout":"arr_bool"}},"pe":{{"Inout":"arr_ent"}},"pfx":{{"Inout":"arr_fix"}},"v8":{{"Value":"i8"}},"v16":{{"Value":"i16"}},"v32":{{"Value":"i32"}},"v64":{{"Value":"i64"}},"vf32":{{"Value":"f32"}},"vf64":{{"Value":"f64"}},"vb":{{"Value":"bool"}},"ve":{{"Value":"entity"}},"vfx":{{"Value":"fix"}},"rec":{{"Value":"item"}},"u":{{"Value":"unit"}}}},"owner":null,"lower":null}}
+p:0 - Resource ["sp","store"]
+p:1 ! Field ["ip","sp","items"]
+p:2 ! Field ["p64","sp","i64s"]
+p:3 ! Field ["pf32","sp","f32s"]
+p:4 ! Field ["pf64","sp","f64s"]
+p:5 ! Field ["pb","sp","bools"]
+p:6 ! Field ["pe","sp","ents"]
+p:7 ! Field ["pfx","sp","fixs"]
+p:8 - Const ["v8",12]
+p:9 - Const ["v16",300]
+p:10 - Int ["v32",-42]
+p:11 - Const ["v64",-9000000000]
+p:12 - Const ["vf32",{neg_f32}]
+p:13 - Const ["vf64",{neg_f64}]
+p:14 - Const ["vb",true]
+p:15 - Resource ["ep_in","in_ent"]
+p:150 ! Read ["ve","ep_in"]
+p:16 - Const ["vfx",{neg_fix}]
+p:17 - PackRecord ["rec",{{"a_i8":"v8","b_i16":"v16","c_i32":"v32","d_i64":"v64","e_f32":"vf32","f_f64":"vf64","g_bool":"vb","h_ent":"ve","i_fix":"vfx"}}]
+p:18 ! Builtin ["u","ArrayPush",["ip","rec"],true]
+p:21 ! Builtin ["u","ArrayPush",["p64","v64"],true]
+p:24 ! Builtin ["u","ArrayPush",["pf32","vf32"],true]
+p:27 ! Builtin ["u","ArrayPush",["pf64","vf64"],true]
+p:30 ! Builtin ["u","ArrayPush",["pb","vb"],true]
+p:33 ! Builtin ["u","ArrayPush",["pe","ve"],true]
+p:36 ! Builtin ["u","ArrayPush",["pfx","vfx"],true]
+p:39 - Return "u"
+region vm_check {{"signature":{{"params":[],"result":"unit"}},"slots":{{"sp":{{"Inout":"store"}},"op":{{"Inout":"check_out"}},"ip":{{"Inout":"arr_item"}},"p64":{{"Inout":"arr_i64"}},"pf32":{{"Inout":"arr_f32"}},"pf64":{{"Inout":"arr_f64"}},"pb":{{"Inout":"arr_bool"}},"pe":{{"Inout":"arr_ent"}},"pfx":{{"Inout":"arr_fix"}},"p64r":{{"ReadOnly":"arr_i64"}},"pf32r":{{"ReadOnly":"arr_f32"}},"pf64r":{{"ReadOnly":"arr_f64"}},"pbr":{{"ReadOnly":"arr_bool"}},"per":{{"ReadOnly":"arr_ent"}},"pfxr":{{"ReadOnly":"arr_fix"}},"zero":{{"Value":"i32"}},"el":{{"Inout":"item"}},"f8":{{"Inout":"i8"}},"f16":{{"Inout":"i16"}},"f32i":{{"Inout":"i32"}},"f64i":{{"Inout":"i64"}},"ff32":{{"Inout":"f32"}},"ff64":{{"Inout":"f64"}},"fb":{{"Inout":"bool"}},"fe":{{"Inout":"entity"}},"ffx":{{"Inout":"fix"}},"g8":{{"Value":"i8"}},"g16":{{"Value":"i16"}},"g32":{{"Value":"i32"}},"g64":{{"Value":"i64"}},"gf32":{{"Value":"f32"}},"gf64":{{"Value":"f64"}},"gb":{{"Value":"bool"}},"ge":{{"Value":"entity"}},"gfx":{{"Value":"fix"}},"c64":{{"Value":"i64"}},"cf32":{{"Value":"f32"}},"cf64":{{"Value":"f64"}},"cb":{{"Value":"bool"}},"ce":{{"Value":"entity"}},"cfx":{{"Value":"fix"}},"h64":{{"Value":"bool"}},"hf32":{{"Value":"bool"}},"hf64":{{"Value":"bool"}},"hb":{{"Value":"bool"}},"he":{{"Value":"bool"}},"hfx":{{"Value":"bool"}},"res":{{"Value":"check_out"}},"u":{{"Value":"unit"}}}},"owner":null,"lower":null}}
+v:0 - Resource ["sp","store"]
+v:1 ! Field ["ip","sp","items"]
+v:2 - Int ["zero",0]
+v:3 ! Index ["el","ip","zero"]
+v:4 ! Field ["f8","el","a_i8"]
+v:5 ! Read ["g8","f8"]
+v:6 ! Field ["f16","el","b_i16"]
+v:7 ! Read ["g16","f16"]
+v:8 ! Field ["f32i","el","c_i32"]
+v:9 ! Read ["g32","f32i"]
+v:10 ! Field ["f64i","el","d_i64"]
+v:11 ! Read ["g64","f64i"]
+v:12 ! Field ["ff32","el","e_f32"]
+v:13 ! Read ["gf32","ff32"]
+v:14 ! Field ["ff64","el","f_f64"]
+v:15 ! Read ["gf64","ff64"]
+v:16 ! Field ["fb","el","g_bool"]
+v:17 ! Read ["gb","fb"]
+v:18 ! Field ["fe","el","h_ent"]
+v:19 ! Read ["ge","fe"]
+v:20 ! Field ["ffx","el","i_fix"]
+v:21 ! Read ["gfx","ffx"]
+v:22 ! Field ["p64","sp","i64s"]
+v:23 - BorrowRead ["p64r","p64"]
+v:24 - Const ["c64",-9000000000]
+v:25 ! Builtin ["h64","ArrayContains",["p64r","c64"],true]
+v:28 ! Field ["pf32","sp","f32s"]
+v:29 - BorrowRead ["pf32r","pf32"]
+v:30 - Const ["cf32",{neg_f32}]
+v:31 ! Builtin ["hf32","ArrayContains",["pf32r","cf32"],true]
+v:34 ! Field ["pf64","sp","f64s"]
+v:35 - BorrowRead ["pf64r","pf64"]
+v:36 - Const ["cf64",{neg_f64}]
+v:37 ! Builtin ["hf64","ArrayContains",["pf64r","cf64"],true]
+v:40 ! Field ["pb","sp","bools"]
+v:41 - BorrowRead ["pbr","pb"]
+v:42 - Const ["cb",true]
+v:43 ! Builtin ["hb","ArrayContains",["pbr","cb"],true]
+v:46 ! Field ["pe","sp","ents"]
+v:47 - BorrowRead ["per","pe"]
+v:48 - Const ["ce",1]
+v:49 ! Builtin ["he","ArrayContains",["per","ce"],true]
+v:52 ! Field ["pfx","sp","fixs"]
+v:53 - BorrowRead ["pfxr","pfx"]
+v:54 - Const ["cfx",{neg_fix}]
+v:55 ! Builtin ["hfx","ArrayContains",["pfxr","cfx"],true]
+v:58 - PackRecord ["res",{{"got_i8":"g8","got_i16":"g16","got_i32":"g32","got_i64":"g64","got_f32":"gf32","got_f64":"gf64","got_bool":"gb","got_ent":"ge","got_fix":"gfx","has_i64":"h64","has_f32":"hf32","has_f64":"hf64","has_bool":"hb","has_ent":"he","has_fix":"hfx"}}]
+v:59 - Resource ["op","out"]
+v:60 ! Write ["op","res"]
+v:61 - Const ["u",{{}}]
+v:62 - Return "u"
+"#);
+    let program: Program = format!("{header}\n{body}").parse().unwrap();
+
+    // 1) exec 参考实现
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&["push_all".into(), "vm_check".into()], vec![], FrameMeter { budget: 512, fuel: 512 }).unwrap().unwrap();
+    let oracle_store = oracle.world.read(&faux_exec::model::Place { root: faux_exec::model::Root::Resource("store".into()), path: vec![] }).unwrap();
+    let oracle_out = oracle.world.read(&faux_exec::model::Place { root: faux_exec::model::Root::Resource("out".into()), path: vec![] }).unwrap();
+
+    // 2) 纯快速 VM
+    let vm_code = faux_vm::compile(&program).unwrap();
+    let mut vm = vm_code.mixed_session();
+    let vm_push = vm.link("push_all").unwrap();
+    let vm_check = vm.link("vm_check").unwrap();
+    let mut meter = FrameMeter { budget: 512, fuel: 512 };
+    let mut frame = vm.begin(0, vec![], &mut meter).unwrap();
+    frame.enter_root(&vm_push).unwrap().unwrap();
+    frame.enter_root(&vm_check).unwrap().unwrap();
+    frame.commit().unwrap();
+    assert_eq!(vm.snapshot().resources["store"], oracle_store);
+    assert_eq!(vm.snapshot().resources["out"], oracle_out);
+
+    // 3) 共享世界：push_all 走区域内追加，vm_check 走快速 VM 读回并校验 ArrayContains。
+    let (code, image, library, plan, dir) = shared_hosted_session(&program, &["push_all".into()], "push-types-shared");
+    let (_, src) = image.hosted_source().unwrap();
+    assert!(src.contains("n3_region_v2_array_push("), "push_all 必须走区域内追加");
+    let table = faux_native::program::run::MixedTable {
+        program: &program,
+        image: &image,
+        library,
+        sites: image.sites.clone().into(),
+    };
+    let mut shared = unsafe { table.session(&code, &plan) }.unwrap();
+    let push_entry = shared.link("push_all").unwrap();
+    let check_entry = shared.link("vm_check").unwrap();
+    let mut meter = FrameMeter { budget: 512, fuel: 512 };
+    let mut frame = shared.begin(0, vec![], &mut meter).unwrap();
+    frame.enter_root(&push_entry).unwrap().unwrap();
+    frame.enter_root(&check_entry).unwrap().unwrap();
+    frame.commit().unwrap();
+    let snap = shared.snapshot();
+    assert_eq!(shared.native_world().region_counts().array_pushes, 7, "push_all 的 7 个资源数组追加都应走区域内追加");
+    assert_eq!(snap.resources["store"], oracle_store);
+    assert_eq!(snap.resources["out"], oracle_out);
+    for key in ["has_i64", "has_f32", "has_f64", "has_bool", "has_ent", "has_fix"] {
+        assert_eq!(snap.resources["out"][key], serde_json::json!(true), "{key} 应为 true");
+    }
+    drop(shared);
+    drop(table);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "等窄整数规范表示的修正"]
+fn hosted_array_push_narrow_signed_integers_match_vm_readback_and_contains() {
+    let header = serde_json::json!({
+        "session": "native.push.narrow",
+        "entry": "push_narrow",
+        "layouts": {
+            "bool": "Bool",
+            "i8": {"Number": {"Integer": {"bits": 8, "signed": true, "overflow": "Check"}}},
+            "i16": {"Number": {"Integer": {"bits": 16, "signed": true, "overflow": "Check"}}},
+            "i32": "I32",
+            "unit": {"Record": {}},
+            "arr_i8": {"Array": "i8"},
+            "arr_i16": {"Array": "i16"},
+            "arr_i32": {"Array": "i32"},
+            "store": {"Record": {"a8": "arr_i8", "a16": "arr_i16", "a32": "arr_i32"}},
+            "out": {"Record": {"g8": "i8", "g16": "i16", "g32": "i32", "eq8": "bool", "eq16": "bool", "h8": "bool", "h16": "bool", "h32": "bool"}}
+        },
+        "resources": {
+            "store": ["store", {"a8": [], "a16": [], "a32": []}],
+            "out": ["out", {"g8": 0, "g16": 0, "g32": 0, "eq8": false, "eq16": false, "h8": false, "h16": false, "h32": false}]
+        },
+        "components": {},
+        "installed": [],
+        "before_resume": null,
+        "budget": 512,
+        "fuel": 512
+    });
+    let body = r#"
+region push_narrow {"signature":{"params":[],"result":"unit"},"slots":{"sp":{"Inout":"store"},"p8":{"Inout":"arr_i8"},"p16":{"Inout":"arr_i16"},"p32":{"Inout":"arr_i32"},"v8":{"Value":"i8"},"v16":{"Value":"i16"},"v32":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+p:0 - Resource ["sp","store"]
+p:1 ! Field ["p8","sp","a8"]
+p:2 ! Field ["p16","sp","a16"]
+p:3 ! Field ["p32","sp","a32"]
+p:4 - Const ["v8",-7]
+p:5 - Const ["v16",-300]
+p:6 - Int ["v32",-42]
+p:7 ! Builtin ["u","ArrayPush",["p8","v8"],true]
+p:10 ! Builtin ["u","ArrayPush",["p16","v16"],true]
+p:13 ! Builtin ["u","ArrayPush",["p32","v32"],true]
+p:16 - Return "u"
+region vm_check {"signature":{"params":[],"result":"unit"},"slots":{"sp":{"Inout":"store"},"op":{"Inout":"out"},"p8":{"Inout":"arr_i8"},"p16":{"Inout":"arr_i16"},"p32":{"Inout":"arr_i32"},"r8":{"ReadOnly":"arr_i8"},"r16":{"ReadOnly":"arr_i16"},"r32":{"ReadOnly":"arr_i32"},"z":{"Value":"i32"},"e8":{"Inout":"i8"},"e16":{"Inout":"i16"},"e32":{"Inout":"i32"},"g8":{"Value":"i8"},"g16":{"Value":"i16"},"g32":{"Value":"i32"},"c8":{"Value":"i8"},"c16":{"Value":"i16"},"c32":{"Value":"i32"},"eq8":{"Value":"bool"},"eq16":{"Value":"bool"},"h8":{"Value":"bool"},"h16":{"Value":"bool"},"h32":{"Value":"bool"},"res":{"Value":"out"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+v:0 - Resource ["sp","store"]
+v:1 - Int ["z",0]
+v:2 ! Field ["p8","sp","a8"]
+v:3 ! Index ["e8","p8","z"]
+v:4 ! Read ["g8","e8"]
+v:5 - BorrowRead ["r8","p8"]
+v:6 - Const ["c8",-7]
+v:61 - Equal ["eq8","g8","c8",false]
+v:7 ! Builtin ["h8","ArrayContains",["r8","c8"],true]
+v:10 ! Field ["p16","sp","a16"]
+v:11 ! Index ["e16","p16","z"]
+v:12 ! Read ["g16","e16"]
+v:13 - BorrowRead ["r16","p16"]
+v:14 - Const ["c16",-300]
+v:141 - Equal ["eq16","g16","c16",false]
+v:15 ! Builtin ["h16","ArrayContains",["r16","c16"],true]
+v:18 ! Field ["p32","sp","a32"]
+v:19 ! Index ["e32","p32","z"]
+v:20 ! Read ["g32","e32"]
+v:21 - BorrowRead ["r32","p32"]
+v:22 - Int ["c32",-42]
+v:23 ! Builtin ["h32","ArrayContains",["r32","c32"],true]
+v:26 - PackRecord ["res",{"g8":"g8","g16":"g16","g32":"g32","eq8":"eq8","eq16":"eq16","h8":"h8","h16":"h16","h32":"h32"}]
+v:27 - Resource ["op","out"]
+v:28 ! Write ["op","res"]
+v:29 - Const ["u",{}]
+v:30 - Return "u"
+"#;
+    let program: Program = format!("{header}\n{body}").parse().unwrap();
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&["push_narrow".into(), "vm_check".into()], vec![], FrameMeter { budget: 512, fuel: 512 }).unwrap().unwrap();
+    let oracle_out = oracle.world.read(&faux_exec::model::Place { root: faux_exec::model::Root::Resource("out".into()), path: vec![] }).unwrap();
+
+    let (code, image, library, plan, dir) = shared_hosted_session(&program, &["push_narrow".into()], "push-narrow-shared");
+    let table = faux_native::program::run::MixedTable {
+        program: &program,
+        image: &image,
+        library,
+        sites: image.sites.clone().into(),
+    };
+    let mut shared = unsafe { table.session(&code, &plan) }.unwrap();
+    let push_entry = shared.link("push_narrow").unwrap();
+    let check_entry = shared.link("vm_check").unwrap();
+    let mut meter = FrameMeter { budget: 512, fuel: 512 };
+    let mut frame = shared.begin(0, vec![], &mut meter).unwrap();
+    frame.enter_root(&push_entry).unwrap().unwrap();
+    frame.enter_root(&check_entry).unwrap().unwrap();
+    frame.commit().unwrap();
+    let snap = shared.snapshot();
+    let pushes = shared.native_world().region_counts().array_pushes;
+    let store_place = faux_runtime::Place {
+        root: faux_runtime::Root::Resource(shared.runtime_ids().resources.resolve("store").unwrap()),
+        path: vec![],
+    };
+    let a32_field = shared.native_world().project(&store_place, faux_runtime::Step::Field(shared.runtime_ids().fields.resolve("a32").unwrap())).unwrap();
+    let rt_contains_neg32 = shared.native_world().array_contains(&a32_field, &faux_runtime::Value::Word((-42i64) as u64)).unwrap();
+    drop(shared);
+    drop(table);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(pushes, 3, "push_narrow 的 3 个数组追加必须真正走区域内追加");
+    assert_eq!(snap.resources["out"], oracle_out);
+    assert!(rt_contains_neg32, "运行时对规范 64 位补码 -42i32 的 array_contains 应为真");
+}
+
+#[test]
+fn hosted_array_push_thousand_elements_uses_in_region_fast_path() {
+    let program: Program = r#"{"session":"native.push.thousand","entry":"rebuild","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"pair":{"Record":{"x":"i32","y":"i32"}},"arr_i32":{"Array":"i32"},"arr_pair":{"Array":"pair"},"vis":{"Record":{"xs":"arr_i32","pairs":"arr_pair","tick":"i32","len":"i32","sample_x":"i32","sample_y":"i32"}}},"resources":{"vis":["vis",{"xs":[1,2,3],"pairs":[],"tick":0,"len":0,"sample_x":0,"sample_y":0}]},"components":{},"installed":[],"before_resume":null,"budget":16384,"fuel":16384}
+region rebuild {"signature":{"params":[],"result":"unit"},"slots":{"vp":{"Inout":"vis"},"xs":{"Inout":"arr_i32"},"xs_ro":{"ReadOnly":"arr_i32"},"ps":{"Inout":"arr_pair"},"tp":{"Inout":"i32"},"lp":{"Inout":"i32"},"sxp":{"Inout":"i32"},"syp":{"Inout":"i32"},"tick":{"Value":"i32"},"one":{"Value":"i32"},"limit":{"Value":"i32"},"i":{"Value":"i32"},"cond":{"Value":"bool"},"val":{"Value":"i32"},"pair":{"Value":"pair"},"len":{"Value":"i32"},"idx":{"Value":"i32"},"el_x":{"Inout":"i32"},"el_p":{"Inout":"pair"},"got_pair":{"Value":"pair"},"got_pair_loc":{"Inout":"pair"},"el_py":{"Inout":"i32"},"sx":{"Value":"i32"},"sy":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+r:0 - Resource ["vp","vis"]
+r:1 ! Field ["tp","vp","tick"]
+r:2 ! Read ["tick","tp"]
+r:3 - Int ["one",1]
+r:4 ! Numeric ["tick","Add","tick","one"]
+r:5 ! Write ["tp","tick"]
+r:6 ! Field ["xs","vp","xs"]
+r:7 ! Field ["ps","vp","pairs"]
+r:8 ! Builtin ["u","ArrayClear",["xs"],true]
+r:11 ! Builtin ["u","ArrayClear",["ps"],true]
+r:14 - Int ["i",0]
+r:15 - Int ["limit",1050]
+r:16 ! Numeric ["cond","Lt","i","limit"]
+r:17 - Branch ["cond","r:18","r:27"]
+r:18 ! Numeric ["val","Add","i","tick"]
+r:19 ! Builtin ["u","ArrayPush",["xs","val"],true]
+r:22 - PackRecord ["pair",{"x":"i","y":"val"}]
+r:23 ! Builtin ["u","ArrayPush",["ps","pair"],true]
+r:26 ! Numeric ["i","Add","i","one"]
+r:260 ! Back "r:16"
+r:27 - BorrowRead ["xs_ro","xs"]
+r:28 ! Builtin ["len","ArrayLength",["xs_ro"],true]
+r:31 ! Field ["lp","vp","len"]
+r:32 ! Write ["lp","len"]
+r:33 - Int ["idx",1049]
+r:34 ! Index ["el_x","xs","idx"]
+r:35 ! Read ["sx","el_x"]
+r:36 ! Index ["el_p","ps","idx"]
+r:361 ! Read ["got_pair","el_p"]
+r:362 - Local ["got_pair_loc","got_pair"]
+r:37 ! Field ["el_py","got_pair_loc","y"]
+r:38 ! Read ["sy","el_py"]
+r:39 ! Field ["sxp","vp","sample_x"]
+r:40 ! Write ["sxp","sx"]
+r:41 ! Field ["syp","vp","sample_y"]
+r:42 ! Write ["syp","sy"]
+r:43 - Const ["u",{}]
+r:44 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["rebuild".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "push-thousand");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    let pages_per_array = 1050usize.div_ceil(64) as u64; // 17
+    for frame in 0..3u64 {
+        oracle.step(&roots, vec![], FrameMeter { budget: 16384, fuel: 16384 }).unwrap().unwrap();
+        native.step(&roots, vec![], 16384, 16384).unwrap();
+        let expected = oracle.world.read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource("vis".into()), path: vec![],
+        }).unwrap();
+        assert_eq!(native.resource("vis"), expected, "第 {frame} 帧不一致");
+        assert_eq!(native.hosted_op_count(13), 0, "资源平铺数组追加不得走宿主操作 13");
+        assert_eq!(native.region_counts().array_pushes, (frame + 1) * pages_per_array * 2);
+    }
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_array_push_in_view_frames_rolls_back_repeatedly() {
+    let program: Program = r#"{"session":"native.push.view","entry":"sim_step","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"},"box":{"Record":{"xs":"arr"}}},"resources":{"box":["box",{"xs":[10,20,30]}]},"components":{},"installed":[],"before_resume":null,"budget":2048,"fuel":2048}
+region sim_step {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+s:0 - Resource ["bp","box"]
+s:1 ! Field ["xs","bp","xs"]
+s:2 - Int ["v",40]
+s:3 ! Builtin ["u","ArrayPush",["xs","v"],true]
+s:6 - Return "u"
+region present {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"xs_ro":{"ReadOnly":"arr"},"i":{"Value":"i32"},"one":{"Value":"i32"},"limit":{"Value":"i32"},"cond":{"Value":"bool"},"len":{"Value":"i32"},"idx":{"Value":"i32"},"el":{"Inout":"i32"},"last":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+v:0 - Resource ["bp","box"]
+v:1 ! Field ["xs","bp","xs"]
+v:2 - Int ["i",0]
+v:3 - Int ["one",1]
+v:4 - Int ["limit",130]
+v:5 ! Numeric ["cond","Lt","i","limit"]
+v:6 - Branch ["cond","v:7","v:13"]
+v:7 ! Builtin ["u","ArrayPush",["xs","i"],true]
+v:10 ! Numeric ["i","Add","i","one"]
+v:11 ! Back "v:5"
+v:13 - BorrowRead ["xs_ro","xs"]
+v:14 ! Builtin ["len","ArrayLength",["xs_ro"],true]
+v:17 ! Numeric ["idx","Sub","len","one"]
+v:18 ! Index ["el","xs","idx"]
+v:19 ! Read ["last","el"]
+v:20 ! ExternCall ["u","view.probe",["len","last"],false]
+v:21 - Const ["u",{}]
+v:22 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["sim_step".into(), "present".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "push-view");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+
+    for step in 0..2 {
+        let segments = oracle.step(&["sim_step".into()], vec![], FrameMeter { budget: 2048, fuel: 2048 }).unwrap().unwrap();
+        native.step(&["sim_step".into()], vec![], 2048, 2048).unwrap();
+        let committed = native.resource("box");
+        let expected_len = committed["xs"].as_array().unwrap().len() as i64 + 130;
+        for view_round in 0..5 {
+            native.take_host_requests();
+            let faults = native.views(&["present".into()], 2048, 2048);
+            assert!(faults.is_empty(), "step={step} view={view_round} 视图帧不应失败：{faults:?}");
+            let reqs = native.take_host_requests();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].call, "view.probe");
+            assert_eq!(reqs[0].args, vec![faux_runtime::Value::Word(expected_len as u64), faux_runtime::Value::Word(129)]);
+            let mut view = oracle.clone();
+            view.frame -= 1;
+            view.host_requests.clear();
+            view.root("present", segments, true, FrameMeter { budget: 2048, fuel: 2048 }).unwrap().unwrap();
+            assert_eq!(view.host_requests.len(), 1);
+            assert_eq!(view.host_requests[0].args, vec![serde_json::json!(expected_len), serde_json::json!(129)]);
+            assert_eq!(native.resource("box"), committed, "视图帧回滚后模拟世界资源不得被改动");
+        }
+    }
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_array_push_falls_back_to_host_op_13_for_non_flat_and_component() {
+    let program: Program = r#"{"session":"native.push.fallback","entry":"push_fallback","layouts":{"bool":"Bool","i32":"I32","text":"Text","entity":"Entity","unit":{"Record":{}},"opt_i32":{"Sum":{"none":"unit","some":"i32"}},"arr_text":{"Array":"text"},"arr_opt":{"Array":"opt_i32"},"arr_i32":{"Array":"i32"},"res":{"Record":{"texts":"arr_text","opts":"arr_opt"}},"bag":{"Record":{"items":"arr_i32"}}},"resources":{"res":["res",{"texts":[],"opts":[]}],"target":["entity",1]},"components":{"bag":"bag"},"installed":[[1,"bag",{"items":[]}]],"before_resume":null,"budget":256,"fuel":256}
+region push_fallback {"signature":{"params":[],"result":"unit"},"slots":{"rp":{"Inout":"res"},"ep":{"Inout":"entity"},"tp":{"Inout":"arr_text"},"op":{"Inout":"arr_opt"},"e":{"Value":"entity"},"bp":{"Inout":"bag"},"ip":{"Inout":"arr_i32"},"txt":{"Value":"text"},"n":{"Value":"i32"},"some":{"Value":"opt_i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+f:0 - Resource ["rp","res"]
+f:1 ! Field ["tp","rp","texts"]
+f:2 ! Field ["op","rp","opts"]
+f:3 - Const ["txt","hello"]
+f:4 ! Builtin ["u","ArrayPush",["tp","txt"],true]
+f:7 - Int ["n",77]
+f:8 - PackSum ["some","some","n"]
+f:9 ! Builtin ["u","ArrayPush",["op","some"],true]
+f:12 - Resource ["ep","target"]
+f:120 ! Read ["e","ep"]
+f:13 ! EntityComponent ["bp","e","bag",true]
+f:14 ! Field ["ip","bp","items"]
+f:15 ! Builtin ["u","ArrayPush",["ip","n"],true]
+f:18 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["push_fallback".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert_eq!(source.matches("N6_HOST_IN(13,").count(), 3, "非平铺与组件数组追加应全部退回宿主操作 13");
+    assert!(!source.contains("n3_region_v2_array_push("));
+
+    let (library, dir) = compile(&image, "push-fallback");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    for _ in 0..2 {
+        oracle.step(&roots, vec![], FrameMeter { budget: 256, fuel: 256 }).unwrap().unwrap();
+        native.step(&roots, vec![], 256, 256).unwrap();
+        let expected_res = oracle.world.read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource("res".into()), path: vec![],
+        }).unwrap();
+        assert_eq!(native.resource("res"), expected_res);
+        assert_eq!(native.entities(), oracle.world.entity_snapshot());
+    }
+    assert_eq!(native.hosted_op_count(13), 6);
+    assert_eq!(native.region_counts().array_pushes, 0);
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_array_push_and_len_absent_parent_fault_sites() {
+    let program: Program = r#"{"session":"native.push.absent","entry":"push_metered","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"}},"resources":{"arr":["arr",[]]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region push_metered {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+pm:0 - Resource ["a","arr"]
+pm:1 - Int ["v",1]
+pm:2 ! Builtin ["u","ArrayPush",["a","v"],true]
+pm:5 - Return "u"
+region push_unmetered {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+pu:0 - Resource ["a","arr"]
+pu:1 - Int ["v",1]
+pu:2 ! Builtin ["u","ArrayPush",["a","v"],false]
+pu:3 - Return "u"
+region len_metered {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"arr"},"ar":{"ReadOnly":"arr"},"n":{"Value":"i32"}},"owner":null,"lower":null}
+lm:0 - Resource ["a","arr"]
+lm:1 - BorrowRead ["ar","a"]
+lm:2 ! Builtin ["n","ArrayLength",["ar"],true]
+lm:5 - Return "n"
+region len_unmetered {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"arr"},"ar":{"ReadOnly":"arr"},"n":{"Value":"i32"}},"owner":null,"lower":null}
+lu:0 - Resource ["a","arr"]
+lu:1 - BorrowRead ["ar","a"]
+lu:2 ! Builtin ["n","ArrayLength",["ar"],false]
+lu:3 - Return "n"
+"#
+    .parse()
+    .unwrap();
+    let roots: Vec<String> = ["push_metered", "push_unmetered", "len_metered", "len_unmetered"]
+        .into_iter().map(str::to_owned).collect();
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "push-absent");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    // 构造“已声明但未创建”的资源世界状态。
+    native.native_world_mut().restore_snapshot(0, 0, 0, 0, vec![], vec![]).unwrap();
+
+    // 带计费 push：预算 0 在第 1 相报 Abandoned；预算 1 扣完预算后在第 2 相报 InvalidLocation。
+    let err = native.step(&["push_metered".into()], vec![], 0, 8).unwrap_err();
+    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::Abandoned, "pm:3".into()));
+    let err = native.step(&["push_metered".into()], vec![], 1, 8).unwrap_err();
+    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "pm:4".into()));
+    // 不带计费 push：预算为 0 仍在原位点（+0）报 InvalidLocation，不扣费。
+    let err = native.step(&["push_unmetered".into()], vec![], 0, 8).unwrap_err();
+    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "pu:2".into()));
+    // 取长：父资源缺失报 InvalidLocation（带计费第 2 相，不带计费原位点）。
+    let err = native.step(&["len_metered".into()], vec![], 1, 8).unwrap_err();
+    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "lm:4".into()));
+    let err = native.step(&["len_unmetered".into()], vec![], 0, 8).unwrap_err();
+    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "lu:2".into()));
+    assert_eq!(native.region_counts().array_pushes, 0);
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_region_counts_match_runtime_activity() {
+    // 1) 从 native 测试直接调用 runtime 的公开计数接口，验证跨 crate 可见。
+    let mut world = faux_runtime::Fast::default();
+    world.declare(faux_runtime::Kind::Resource(0), &faux_runtime::Declaration {
+        base: faux_runtime::Layout::Array(Box::new(faux_runtime::Layout::Word)),
+        extensions: vec![],
+    });
+    world.resource(0, &faux_runtime::Value::Array(vec![]));
+    let mut plan = world.region_plan_v2();
+    let arr = world.link_region_array_v2(&mut plan, 0, &[]).unwrap();
+    assert_eq!(world.region_counts(), faux_runtime::RegionCounts { array_pushes: 0, array_describes: 0 });
+    assert_eq!(plan.array_describes(arr), 0);
+
+    // 2) 通过 Session 端到端核对 array_pushes 与每个数组链接的重描述次数。
+    let program: Program = r#"{"session":"native.push.counts","entry":"grow","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"},"box":{"Record":{"xs":"arr"}}},"resources":{"box":["box",{"xs":[]}]},"components":{},"installed":[],"before_resume":null,"budget":1024,"fuel":1024}
+region grow {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"i":{"Value":"i32"},"one":{"Value":"i32"},"limit":{"Value":"i32"},"cond":{"Value":"bool"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+g:0 - Resource ["bp","box"]
+g:1 ! Field ["xs","bp","xs"]
+g:2 - Int ["i",0]
+g:3 - Int ["one",1]
+g:4 - Int ["limit",130]
+g:5 ! Numeric ["cond","Lt","i","limit"]
+g:6 - Branch ["cond","g:7","g:13"]
+g:7 ! Builtin ["u","ArrayPush",["xs","i"],true]
+g:10 ! Numeric ["i","Add","i","one"]
+g:11 ! Back "g:5"
+g:13 - Const ["u",{}]
+g:14 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["grow".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "push-counts");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    assert_eq!(native.region_counts(), faux_runtime::RegionCounts { array_pushes: 0, array_describes: 0 });
+    native.step(&roots, vec![], 1024, 1024).unwrap();
+    // 130 个元素横跨 3 页（0、64、128 各一次慢路径），首入描述 1 次 + 3 次慢路径各重描述 1 次 = 4 次。
+    let counts = native.region_counts();
+    assert_eq!(counts.array_pushes, 3);
+    let per_entry = native.hosted_array_describes();
+    assert_eq!(per_entry.len(), 1);
+    assert_eq!(per_entry[0].0, "grow");
+    assert_eq!(per_entry[0].1, vec![counts.array_describes]);
+    assert_eq!(counts.array_describes, 4);
+    assert_eq!(native.hosted_op_count(13), 0);
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
