@@ -1809,7 +1809,6 @@ v:62 - Return "u"
 }
 
 #[test]
-#[ignore = "等窄整数规范表示的修正"]
 fn hosted_array_push_narrow_signed_integers_match_vm_readback_and_contains() {
     let header = serde_json::json!({
         "session": "native.push.narrow",
