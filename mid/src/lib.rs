@@ -11,5 +11,6 @@ pub mod eval;
 pub mod ir;
 pub mod kill;
 mod text;
+pub mod transform_log;
 pub mod usage;
 pub mod verify;
