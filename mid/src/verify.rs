@@ -7,10 +7,11 @@
 
 use crate::effects::{Family, effect, term_effect};
 use crate::ir::*;
+use crate::usage::{Usage, control, usage};
 use faux_exec::{
     abi::{Id, Layout, Names, Ty},
     check::fits,
-    ir::{Op as ExecOp, PlaceProjection},
+    ir::Op as ExecOp,
     number::{Number, Overflow},
 };
 use serde_json::Value;
@@ -104,121 +105,6 @@ fn assignable(actual: &Type, expected: &Type) -> bool {
     actual == expected
         || matches!((actual, expected),
             (Type::Place(Access::Inout, a), Type::Place(Access::ReadOnly, b)) if a == b)
-}
-
-/// 原样指令包着的执行形操作读写哪些槽。
-struct Usage<'a> {
-    reads: Vec<&'a Id>,
-    /// 正常出口写的槽。
-    writes: Vec<&'a Id>,
-    /// 有第二个出口时，耗尽出口写的槽。
-    exhausted: Option<Vec<&'a Id>>,
-}
-
-/// 执行形操作的槽用法；控制操作不能作原样指令，没有用法。
-fn usage(op: &ExecOp) -> Option<Usage<'_>> {
-    use ExecOp::*;
-    fn one<'a>(reads: Vec<&'a Id>, writes: Vec<&'a Id>) -> Option<Usage<'a>> {
-        Some(Usage {
-            reads,
-            writes,
-            exhausted: None,
-        })
-    }
-    fn two<'a>(
-        reads: Vec<&'a Id>,
-        writes: Vec<&'a Id>,
-        exhausted: Vec<&'a Id>,
-    ) -> Option<Usage<'a>> {
-        Some(Usage {
-            reads,
-            writes,
-            exhausted: Some(exhausted),
-        })
-    }
-    match op {
-        Int(dst, _)
-        | Const(dst, _)
-        | Snapshot(dst)
-        | Events(dst, _)
-        | Spawn(dst)
-        | OpenEntities(dst, _)
-        | OpenQuery(dst, ..)
-        | OpenInputs(dst, _)
-        | OpenFrozen(dst, ..)
-        | Resource(dst, _)
-        | Component(dst, ..)
-        | Open(dst, _) => one(vec![], vec![dst]),
-        Adjust { dst, src, .. }
-        | Convert(dst, src)
-        | ProbeComponent(dst, src, _)
-        | EntityComponent(dst, src, ..)
-        | OpenArray(dst, src, _)
-        | RegistryLookup(dst, src, _)
-        | Copy(dst, src)
-        | PackSum(dst, _, src)
-        | IsCase(dst, src, _)
-        | Local(dst, src)
-        | ReadOnlyLocal(dst, src)
-        | BorrowRead(dst, src)
-        | IntegerRepr(dst, src)
-        | TakeLocal(dst, src)
-        | Field(dst, src, _)
-        | Case(dst, src, _)
-        | Read(dst, src)
-        | TryRead(dst, src) => one(vec![src], vec![dst]),
-        Add(dst, a, b)
-        | Add64(dst, a, b)
-        | Arithmetic32(dst, _, a, b)
-        | Numeric(dst, _, a, b)
-        | Equal(dst, a, b, _)
-        | Less(dst, a, b)
-        | ProbeIndex(dst, a, b)
-        | Index(dst, a, b)
-        | Key(dst, a, b) => one(vec![a, b], vec![dst]),
-        Builtin(dst, _, args, _) | ExternCall(dst, _, args, _) => {
-            one(args.iter().collect(), vec![dst])
-        }
-        PackRecord(dst, fields) => one(fields.values().collect(), vec![dst]),
-        Mark | Charge(_) | ChargeNext | Todo | Detach(..) => one(vec![], vec![]),
-        GuardInout(slots, _) => one(slots.iter().collect(), vec![]),
-        Start(_, args) => one(args.values().collect(), vec![]),
-        Schedule(_, args, delay) => one(args.values().chain([delay]).collect(), vec![]),
-        Emit(_, src)
-        | Install(_, _, src)
-        | Destroy(src)
-        | DetachEntity(src, _)
-        | Sort(src)
-        | Clear(src) => one(vec![src], vec![]),
-        Attach(entity, _, src) => one(vec![entity, src], vec![]),
-        Write(dst, src) | Remove(dst, src) | Erase(dst, src) => one(vec![dst, src], vec![]),
-        Put(dst, key, src) | Insert(dst, key, src) => one(vec![dst, key, src], vec![]),
-        AdvanceEntity(dst, cursor) => one(vec![cursor], vec![cursor, dst]),
-        ProbeComponentPlace(dst, entity, ..) => two(vec![entity], vec![dst], vec![]),
-        ProbePlace(dst, base, projection, _) => {
-            let mut reads = vec![base];
-            if let PlaceProjection::Index(slot) | PlaceProjection::Key(slot) = projection {
-                reads.push(slot);
-            }
-            two(reads, vec![dst], vec![])
-        }
-        AdvanceQuery(cursor, bindings, _) => two(
-            vec![cursor],
-            [cursor]
-                .into_iter()
-                .chain(bindings.iter().flatten())
-                .collect(),
-            vec![cursor],
-        ),
-        AdvanceInput(cursor, dst, _) | AdvanceFrozen(cursor, dst, _) => two(
-            vec![cursor],
-            [cursor].into_iter().chain(dst).collect(),
-            vec![],
-        ),
-        AdvanceArray(cursor, dst, _) => two(vec![cursor], vec![cursor, dst], vec![]),
-        Row(dst, cursor, _) => two(vec![cursor], vec![cursor, dst], vec![cursor]),
-        Call(..) | Next(..) | Yield | Return(..) | Jump(..) | Back(..) | Branch(..) => None,
-    }
 }
 
 /// 普通指令用到的值，按构造里出现的顺序。
@@ -1502,8 +1388,9 @@ impl<'a> Func<'a> {
 
     /// 原样指令的输入：恰是原操作读的槽，值按槽类型承载。
     fn raw<'r>(&self, raw: &'r Raw, at: &Option<At>, terminal: bool) -> Result<Usage<'r>, String> {
-        let usage = usage(&raw.op).ok_or("控制操作不能作原样指令")?;
-        match (terminal, usage.exhausted.is_some()) {
+        require(!control(&raw.op), || "控制操作不能作原样指令".into())?;
+        let usage = usage(&raw.op);
+        match (terminal, usage.second.is_some()) {
             (false, true) => return Err("有第二个出口的操作要用原样终结指令".into()),
             (true, false) => return Err("只有一个出口的操作要用原样指令".into()),
             _ => {}
@@ -1646,7 +1533,10 @@ impl<'a> Func<'a> {
                 exhausted,
             } => {
                 let usage = self.raw(raw, at, true)?;
-                let spent = usage.exhausted.as_deref().unwrap_or_default();
+                let spent = usage
+                    .second
+                    .as_ref()
+                    .map_or(&[][..], |second| &second.writes);
                 let first = self.outputs(raw, at, &normal.outputs, &usage.writes, "正常出口")?;
                 let second = self.outputs(raw, at, &exhausted.outputs, spent, "耗尽出口")?;
                 vec![

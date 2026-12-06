@@ -1,0 +1,264 @@
+//! 测试共用的样例：执行形样例、展开后的负载、两个手写程序。
+
+#![allow(dead_code)]
+
+use faux_exec::{
+    abi::{Layout, Names, Ty},
+    ir::{Config, Op as ExecOp, Program, Region, Step},
+    number::Number,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+macro_rules! programs {
+    ($dir:literal: $($name:ident),* $(,)?) => {
+        &[$((stringify!($name), include_str!(concat!($dir, stringify!($name), ".exec"))),)*]
+    };
+}
+pub const SAMPLES: &[(&str, &str)] = programs!("../../../exec/samples/":
+    add, array, default, fields, query, reinsert, whole,
+);
+pub const LOADS: &[(&str, &str)] = programs!("../../../vm/loads/":
+    array, calls, fields, map, math, patch0, patch1, patch3, query, tasks,
+);
+
+/// 纯标量：各种溢出策略的整数、`fix`、浮点的算术与比较，相等，转换，常量，汇合；入口即循环头。
+pub const SCALAR: &str = r#"
+{"session":"scalar","entry":"main","layouts":{"Pair":{"Record":{"x":"i32","y":"i32"}},"bool":"Bool","f32":{"Number":"F32"},"f64":{"Number":"F64"},"fix":{"Number":"Fix"},"i16s":{"Number":{"Integer":{"bits":16,"signed":true,"overflow":"Saturate"}}},"i32":"I32","i64":"I64","opt":{"Sum":{"none":"unit","some":"i32"}},"u8w":{"Number":{"Integer":{"bits":8,"signed":false,"overflow":"Wrap"}}},"unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["n",0]
+main:1 - Return "n"
+region mix {"signature":{"params":[["a",{"Value":"u8w"}],["b",{"Value":"i16s"}],["c",{"Value":"fix"}],["d",{"Value":"f64"}],["n",{"Value":"i32"}]],"result":"i32"},"slots":{"differ":{"Value":"bool"},"f":{"Value":"f32"},"long":{"Value":"i64"},"lt":{"Value":"bool"},"o":{"Value":"opt"},"p":{"Value":"Pair"},"q":{"Value":"Pair"},"s":{"Value":"i16s"},"same":{"Value":"bool"},"wide":{"Value":"f64"}},"owner":null,"lower":null}
+mix:0 ! Numeric ["a","Add","a","a"]
+mix:1 ! Numeric ["a","Shl","a","n"]
+mix:2 ! Numeric ["s","Div","b","b"]
+mix:3 ! Numeric ["c","Mul","c","c"]
+mix:4 ! Numeric ["c","Rem","c","c"]
+mix:5 ! Numeric ["d","Add","d","d"]
+mix:6 ! Numeric ["lt","Lt","d","d"]
+mix:7 - Equal ["same","d","d",false]
+mix:8 - Equal ["differ","n","n",true]
+mix:9 - Equal ["differ","d","d",true]
+mix:10 ! Convert ["wide","n"]
+mix:11 ! Convert ["long","n"]
+mix:12 ! Convert ["f","d"]
+mix:13 ! Convert ["s","d"]
+mix:14 ! Convert ["n","d"]
+mix:15 - Const ["p",{"x":1,"y":2}]
+mix:16 - Const ["o",{"some":3}]
+mix:17 - Copy ["q","p"]
+mix:18 - Mark
+mix:19 - Branch ["lt","mix.yes:0","mix.no:0"]
+mix.yes:0 ! Arithmetic32 ["n","Sub","n","n"]
+mix.yes:1 - Jump "mix.end:0"
+mix.no:0 ! Arithmetic32 ["n","Div","n","n"]
+mix.end:0 - Return "n"
+region count {"signature":{"params":[["n",{"Value":"i32"}],["p",{"Value":"Pair"}]],"result":"Pair"},"slots":{"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":"mod","lower":null}
+count:0 - Int ["one",1]
+count:1 - Less ["more","one","n"]
+count:2 - Branch ["more","count.body:0","count.end:0"]
+count.body:0 ! Charge {"node":"count.body","ordinal":0}
+count.body:1 ! Arithmetic32 ["n","Sub","n","one"]
+count.body:2 - Const ["p",{"x":7,"y":8}]
+count.again:0 ! Back "count:0"
+count.end:0 - Return "p"
+"#;
+
+/// 结构：存档票交出后离场、重叠门禁、进入下层的窗口、原样终结与挂起点落到汇合块、
+/// 没有叶的调用结果、`Todo`。
+pub const SHAPES: &str = r#"
+{"session":"shapes","entry":"main","layouts":{"HP":"I32","Snap":"Snapshot","Ticket":"SaveTicket","bool":"Bool","i32":"I32","text":"Text","unit":{"Record":{}}},"resources":{"left":["i32",1],"right":["i32",2]},"components":{"HP":"i32"},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"c":{"Value":"bool"},"r":{"Inout":"i32"},"s":{"Inout":"i32"},"u":{"Value":"unit"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.r:0 - Resource ["r","left"]
+main.s:0 - Resource ["s","right"]
+main.call:0 ! Call ["v","guard",{"a":"r","b":"s"}]
+main.test:0 - Less ["c","v","v"]
+main.test:1 - Branch ["c","main.skip:0","main.noop:0"]
+main.noop:0 ! Call ["u","noop",{}]
+main.skip:0 - Return "v"
+region guard {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":"inner"}
+guard.in:0 ! GuardInout [["a","b"],true]
+guard.next:0 ! ChargeNext
+guard.down:0 ! Next ["v",{}]
+guard.out:0 - Return "v"
+region inner {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+inner:0 ! Read ["v","a"]
+inner:1 - Return "v"
+region noop {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":null,"lower":null}
+noop:0 - Const ["u",{}]
+noop:1 - Return "u"
+region save {"signature":{"params":[],"result":"unit"},"slots":{"name":{"Value":"text"},"snap":{"Value":"Snap"},"ticket":{"Value":"Ticket"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+save:0 - Const ["name","slot"]
+save:1 ! Builtin ["ticket","IssueTicket",["name"],false]
+save:2 ! Snapshot "snap"
+save:3 ! Builtin ["u","WriteSave",["ticket","name","snap"],false]
+save:4 - Yield
+save:5 - Return "u"
+region rows {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"q":{"Cursor":"HP"},"skip":{"Value":"bool"},"sum":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+rows:0 - Int ["sum",0]
+rows:1 - Open ["q","HP"]
+rows:2 - Less ["skip","sum","sum"]
+rows:3 - Branch ["skip","rows.end:0","rows.each:0"]
+rows.each:0 - Row ["p","q","rows.end:0"]
+rows.each:1 ! Read ["v","p"]
+rows.each:2 ! Add ["sum","sum","v"]
+rows.again:0 ! Back "rows.each:0"
+rows.end:0 - Return "sum"
+region wait {"signature":{"params":[["n",{"Value":"i32"}]],"result":"i32"},"slots":{"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+wait:0 - Int ["one",1]
+wait.top:0 - Less ["more","one","n"]
+wait.top:1 - Branch ["more","wait.body:0","wait.end:0"]
+wait.body:0 ! Arithmetic32 ["n","Sub","n","one"]
+wait.body:1 - Branch ["more","wait.pause:0","wait.again:0"]
+wait.pause:0 - Yield
+wait.again:0 ! Back "wait.top:0"
+wait.end:0 - Return "n"
+region todo {"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null}
+todo:0 ! Todo
+"#;
+
+/// 一个区域的步：位点、操作名、操作数。
+type Rows = Vec<(String, String, Value)>;
+
+/// 把负载文本里虚拟机私有的快捷操作展开成执行形操作，得到能过执行形检查的程序。
+///
+/// 带立即数的乘、余用一个整数常量槽；定点的进出与加、除以四改成数值转换和数值运算，相关的槽改成
+/// `fix`；记录构造是 `PackRecord`，常量池字面量是 `Const`；三元的 `Start` 去掉不读的结果槽；
+/// 带组件的 `Spawn` 拆成新建实体加装组件。执行形没有"按组件位置销毁实体"的操作，`DestroyRow`
+/// 换成对同一位置的读，与虚拟机自己做类型检查时的替身相同，只为构形，语义不等价。
+pub fn canonical(text: &str) -> Program {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let mut config: Config = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let mut regions: Names<Region> = Names::new();
+    let mut rows: Vec<(String, Rows)> = vec![];
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("region ") {
+            let (name, header) = rest.split_once(' ').unwrap();
+            let header = serde_json::from_str(header).unwrap();
+            regions.insert(
+                name.into(),
+                Region {
+                    header,
+                    steps: vec![],
+                },
+            );
+            rows.push((name.into(), vec![]));
+            continue;
+        }
+        let mut parts = line.splitn(4, ' ');
+        let site = parts.next().unwrap().to_owned();
+        parts.next().unwrap();
+        let op = parts.next().unwrap().to_owned();
+        let args = parts
+            .next()
+            .map_or(Value::Null, |args| serde_json::from_str(args).unwrap());
+        rows.last_mut().unwrap().1.push((site, op, args));
+    }
+    for (name, rows) in rows {
+        let entries: BTreeMap<String, String> = rows
+            .iter()
+            .map(|(site, op, _)| {
+                let first = match op.as_str() {
+                    "MulImm" | "RemImm" => format!("$imm.{site}"),
+                    "Quarter" => format!("$four.{site}"),
+                    _ => site.clone(),
+                };
+                (site.clone(), first)
+            })
+            .collect();
+        let remap = |site: &Value| json!(entries[site.as_str().unwrap()]);
+        let region = regions.get_mut(&name).unwrap();
+        let slots = &mut region.header.slots;
+        let mut ops: Vec<(String, Value)> = vec![];
+        for (site, op, args) in rows {
+            let mut push = |site: String, op: Value| ops.push((site, op));
+            match op.as_str() {
+                "MulImm" | "RemImm" => {
+                    slots.insert("$imm".into(), Ty::Value("i32".into()));
+                    push(format!("$imm.{site}"), json!({"Int": ["$imm", args[2]]}));
+                    let arith = json!([args[0], &op[..3], args[1], "$imm"]);
+                    push(site, json!({ "Arithmetic32": arith }));
+                }
+                "ToFix" | "FromFix" | "FixAdd" | "Quarter" => {
+                    config
+                        .layouts
+                        .insert("fix".into(), Layout::Number(Number::Fix));
+                    if op != "FromFix" {
+                        let dst = args[0].as_str().unwrap();
+                        slots.insert(dst.into(), Ty::Value("fix".into()));
+                    }
+                    match op.as_str() {
+                        "FixAdd" => {
+                            push(site, json!({"Numeric": [args[0], "Add", args[1], args[2]]}))
+                        }
+                        "Quarter" => {
+                            slots.insert("$imm".into(), Ty::Value("i32".into()));
+                            slots.insert("$four".into(), Ty::Value("fix".into()));
+                            push(format!("$four.{site}"), json!({"Int": ["$imm", 4]}));
+                            push(
+                                format!("$fix.{site}"),
+                                json!({"Convert": ["$four", "$imm"]}),
+                            );
+                            push(site, json!({"Numeric": [args[0], "Div", args[1], "$four"]}));
+                        }
+                        _ => push(site, json!({ "Convert": args })),
+                    }
+                }
+                "Record" => push(site, json!({"PackRecord": [args[0], args[2]]})),
+                "Literal" => {
+                    let (_, value) = &config.resources[args[1].as_str().unwrap()];
+                    push(site, json!({"Const": [args[0], value]}));
+                }
+                "Start" if args.as_array().unwrap().len() == 3 => {
+                    push(site, json!({"Start": [args[1], args[2]]}))
+                }
+                "Spawn" if args.is_array() => {
+                    config.layouts.insert("entity".into(), Layout::Entity);
+                    slots.insert("$entity".into(), Ty::Value("entity".into()));
+                    push(site.clone(), json!({"Spawn": "$entity"}));
+                    push(
+                        format!("$attach.{site}"),
+                        json!({"Attach": ["$entity", args[0], args[1]]}),
+                    );
+                }
+                "DestroyRow" => push(site, json!({ "Read": args })),
+                "Branch" => push(
+                    site,
+                    json!({"Branch": [args[0], remap(&args[1]), remap(&args[2])]}),
+                ),
+                "Jump" | "Back" => push(site, json!({ op: remap(&args) })),
+                "Row" => push(site, json!({"Row": [args[0], args[1], remap(&args[2])]})),
+                _ if args.is_null() => push(site, json!(op)),
+                _ => push(site, json!({ op: args })),
+            }
+        }
+        region.steps = ops
+            .into_iter()
+            .map(|(site, op)| {
+                let op: ExecOp = serde_json::from_value(op).unwrap();
+                Step {
+                    site: site.parse().unwrap(),
+                    failure: op.can_fail(),
+                    op,
+                }
+            })
+            .collect();
+    }
+    Program { config, regions }
+}
+
+/// 全部样例：执行形样例原样，负载展开后，加上本文件里的两个程序。
+pub fn programs() -> Vec<(String, Program)> {
+    let samples = SAMPLES
+        .iter()
+        .map(|(name, text)| (format!("exec/{name}"), text.parse().unwrap()));
+    let loads = LOADS
+        .iter()
+        .map(|(name, text)| (format!("loads/{name}"), canonical(text)));
+    let custom = [("scalar", SCALAR), ("shapes", SHAPES)]
+        .map(|(name, text)| (name.to_owned(), text.parse().unwrap()));
+    samples.chain(loads).chain(custom).collect()
+}

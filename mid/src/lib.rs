@@ -7,7 +7,9 @@
 
 pub mod build;
 pub mod effects;
+pub mod eval;
 pub mod ir;
 pub mod kill;
 mod text;
+pub mod usage;
 pub mod verify;

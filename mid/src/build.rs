@@ -23,10 +23,13 @@
 //!
 //! 帧状态里的槽取"所有路径上都在场"的槽，不做规范活性分析；它包含规范活槽及其追溯到的局部根。
 
-use crate::ir::*;
+use crate::{
+    ir::*,
+    usage::{control, usage},
+};
 use faux_exec::{
     abi::{Id, Layout, Names, Ty},
-    ir::{Builtin, IntArithmetic, Op as ExecOp, PlaceProjection, Program, Region, Site},
+    ir::{Builtin, IntArithmetic, Op as ExecOp, Program, Region, Site},
     model::Fault,
     number::{Number, NumericOp, Overflow},
 };
@@ -97,146 +100,14 @@ struct Edge {
     suspend: bool,
 }
 
+/// 在优化形里是终结指令的操作：控制操作、带第二个出口的操作，以及没有后继的 `Todo`。
+fn terminal(op: &ExecOp) -> bool {
+    control(op) || usage(op).second.is_some() || *op == ExecOp::Todo
+}
+
 /// 原操作读的槽。
 fn reads(op: &ExecOp) -> Vec<&Id> {
-    use ExecOp::*;
-    match op {
-        Int(..) | Const(..) | Mark | Charge(_) | ChargeNext | Snapshot(_) | Events(..)
-        | Spawn(_) | OpenEntities(..) | OpenQuery(..) | OpenInputs(..) | OpenFrozen(..)
-        | Resource(..) | Component(..) | Detach(..) | Open(..) | Yield | Jump(_) | Back(_)
-        | Todo => vec![],
-        Adjust { src, .. }
-        | Convert(_, src)
-        | Emit(_, src)
-        | ProbeComponent(_, src, _)
-        | ProbeComponentPlace(_, src, ..)
-        | Destroy(src)
-        | DetachEntity(src, _)
-        | EntityComponent(_, src, ..)
-        | AdvanceEntity(_, src)
-        | AdvanceQuery(src, ..)
-        | AdvanceInput(src, ..)
-        | AdvanceFrozen(src, ..)
-        | OpenArray(_, src, _)
-        | AdvanceArray(src, ..)
-        | RegistryLookup(_, src, _)
-        | Copy(_, src)
-        | PackSum(_, _, src)
-        | IsCase(_, src, _)
-        | Local(_, src)
-        | ReadOnlyLocal(_, src)
-        | BorrowRead(_, src)
-        | IntegerRepr(_, src)
-        | TakeLocal(_, src)
-        | Field(_, src, _)
-        | Case(_, src, _)
-        | Read(_, src)
-        | TryRead(_, src)
-        | Sort(src)
-        | Clear(src)
-        | Install(_, _, src)
-        | Row(_, src, _)
-        | Return(src)
-        | Branch(src, ..) => vec![src],
-        Add(_, left, right)
-        | Add64(_, left, right)
-        | Arithmetic32(_, _, left, right)
-        | Numeric(_, _, left, right)
-        | Equal(_, left, right, _)
-        | Less(_, left, right)
-        | ProbeIndex(_, left, right)
-        | Attach(left, _, right)
-        | Index(_, left, right)
-        | Key(_, left, right)
-        | Write(left, right)
-        | Remove(left, right)
-        | Erase(left, right) => vec![left, right],
-        Put(dst, key, src) | Insert(dst, key, src) => vec![dst, key, src],
-        Builtin(_, _, args, _) | ExternCall(_, _, args, _) | GuardInout(args, _) => {
-            args.iter().collect()
-        }
-        Start(_, args) | Call(_, _, args) | Next(_, args) => args.values().collect(),
-        Schedule(_, args, delay) => args.values().chain([delay]).collect(),
-        PackRecord(_, fields) => fields.values().collect(),
-        ProbePlace(_, base, projection, _) => match projection {
-            PlaceProjection::Index(index) | PlaceProjection::Key(index) => vec![base, index],
-            _ => vec![base],
-        },
-    }
-}
-
-/// 只有一个出口的操作在块内写的槽，按写入顺序。
-fn writes(op: &ExecOp) -> Vec<&Id> {
-    use ExecOp::*;
-    match op {
-        Int(dst, _)
-        | Const(dst, _)
-        | Adjust { dst, .. }
-        | Add(dst, ..)
-        | Add64(dst, ..)
-        | Arithmetic32(dst, ..)
-        | Numeric(dst, ..)
-        | Convert(dst, _)
-        | Builtin(dst, ..)
-        | ExternCall(dst, ..)
-        | Equal(dst, ..)
-        | Snapshot(dst)
-        | Events(dst, _)
-        | ProbeIndex(dst, ..)
-        | ProbeComponent(dst, ..)
-        | Spawn(dst)
-        | EntityComponent(dst, ..)
-        | OpenEntities(dst, _)
-        | OpenQuery(dst, ..)
-        | OpenInputs(dst, _)
-        | OpenFrozen(dst, ..)
-        | OpenArray(dst, ..)
-        | RegistryLookup(dst, ..)
-        | Less(dst, ..)
-        | Copy(dst, _)
-        | PackRecord(dst, _)
-        | PackSum(dst, ..)
-        | IsCase(dst, ..)
-        | Local(dst, _)
-        | ReadOnlyLocal(dst, _)
-        | BorrowRead(dst, _)
-        | IntegerRepr(dst, _)
-        | TakeLocal(dst, _)
-        | Resource(dst, _)
-        | Component(dst, ..)
-        | Field(dst, ..)
-        | Case(dst, ..)
-        | Index(dst, ..)
-        | Key(dst, ..)
-        | Read(dst, _)
-        | TryRead(dst, _)
-        | Open(dst, _) => vec![dst],
-        AdvanceEntity(dst, cursor) => vec![cursor, dst],
-        _ => vec![],
-    }
-}
-
-/// 在优化形里是终结指令的操作。
-fn terminal(op: &ExecOp) -> bool {
-    use ExecOp::*;
-    matches!(
-        op,
-        Jump(_)
-            | Back(_)
-            | Branch(..)
-            | Return(_)
-            | Todo
-            | Call(..)
-            | Next(..)
-            | Yield
-            | ProbeComponentPlace(..)
-            | ProbePlace(..)
-            | AdvanceArray(..)
-            | AdvanceInput(..)
-            | AdvanceFrozen(..)
-            | AdvanceQuery(..)
-            | Row(..)
-    )
+    usage(op).reads
 }
 
 /// 同一节点上第 `ordinal` 个微操作的位点。
@@ -374,9 +245,13 @@ impl<'a> Shape<'a> {
         shape.edges = (0..steps.len())
             .map(|pc| shape.step_edges(pc, suspending))
             .collect();
+        // 终结指令在边上写槽，其余操作在块内写。
         shape.writes = steps
             .iter()
-            .map(|step| writes(&step.op).into_iter().cloned().collect())
+            .map(|step| match terminal(&step.op) {
+                true => vec![],
+                false => usage(&step.op).writes.into_iter().cloned().collect(),
+            })
             .collect();
         shape.removed = steps.iter().map(|step| shape.consumed(&step.op)).collect();
         shape.analyze();
@@ -428,6 +303,8 @@ impl<'a> Shape<'a> {
 
     fn step_edges(&self, pc: usize, suspending: &BTreeSet<Id>) -> Vec<Edge> {
         use ExecOp::*;
+        let op = &self.region.steps[pc].op;
+        let usage = usage(op);
         let next = |outputs: Vec<&Id>, suspend| Edge {
             target: pc + 1,
             outputs: outputs.into_iter().cloned().collect(),
@@ -438,37 +315,20 @@ impl<'a> Shape<'a> {
             outputs: outputs.into_iter().cloned().collect(),
             suspend: false,
         };
-        match &self.region.steps[pc].op {
+        match op {
             Jump(site) | Back(site) => vec![to(site, vec![])],
             Branch(_, yes, no) => vec![to(yes, vec![]), to(no, vec![])],
             Return(_) | Todo => vec![],
-            Call(dst, callee, _) => vec![next(vec![dst], suspending.contains(callee))],
-            Next(dst, _) => {
+            Call(_, callee, _) => vec![next(usage.writes, suspending.contains(callee))],
+            Next(..) => {
                 let lower = self.region.header.lower.as_ref().unwrap();
-                vec![next(vec![dst], suspending.contains(lower))]
+                vec![next(usage.writes, suspending.contains(lower))]
             }
             Yield => vec![next(vec![], true)],
-            ProbeComponentPlace(dst, .., end) | ProbePlace(dst, _, _, end) => {
-                vec![next(vec![dst], false), to(end, vec![])]
-            }
-            AdvanceArray(cursor, dst, end) => vec![next(vec![cursor, dst], false), to(end, vec![])],
-            AdvanceInput(cursor, dst, end) | AdvanceFrozen(cursor, dst, end) => {
-                vec![
-                    next(iter::once(cursor).chain(dst).collect(), false),
-                    to(end, vec![]),
-                ]
-            }
-            AdvanceQuery(cursor, bindings, end) => {
-                let mut outputs = vec![cursor];
-                for binding in bindings.iter().flatten() {
-                    if !outputs.contains(&binding) {
-                        outputs.push(binding);
-                    }
-                }
-                vec![next(outputs, false), to(end, vec![cursor])]
-            }
-            Row(dst, cursor, end) => vec![next(vec![cursor, dst], false), to(end, vec![cursor])],
-            _ => vec![next(vec![], false)],
+            _ => match usage.second {
+                Some(second) => vec![next(usage.writes, false), to(second.target, second.writes)],
+                None => vec![next(vec![], false)],
+            },
         }
     }
 
@@ -814,6 +674,7 @@ fn uses(block: &mut Block) -> Vec<&mut ValueId> {
             | Op::Fcmp(_, left, right)
             | Op::Farith(_, left, right) => found.extend([left, right]),
             Op::Fconvert(value) | Op::Check(_, value) => found.push(value),
+            Op::Select(test, yes, no) => found.extend([test, yes, no]),
             Op::Disjoint(values) => found.extend(values),
             Op::RawOp { raw, .. } => found.extend(raw.inputs.values_mut().flatten()),
             other => unreachable!("构形不产生 {other:?}"),
@@ -1231,7 +1092,8 @@ impl Writer<'_, '_> {
     }
 
     /// 整数与 `fix` 的算术：除和余先查除零；溢出报错的类型拆成报告溢出的算术加同位点的检查，
-    /// 回绕与饱和的直接算。
+    /// 回绕与饱和的直接算。纯的除和余在 MIN/-1 上没有定义，有符号回绕、饱和类型的除和余改用报告
+    /// 溢出的算术：余数恰是 0、不会溢出；商溢出时按执行形取回绕的结果（就是被除数 MIN）或最大值。
     fn arith(
         &mut self,
         open: &mut Open,
@@ -1262,7 +1124,29 @@ impl Writer<'_, '_> {
                 return results[0];
             }
         };
-        self.pure(open, ty, Op::Arith(op, policy, left, right))
+        let Number::Integer { bits, signed, .. } = number else {
+            unreachable!()
+        };
+        if !(signed && matches!(op, ArithOp::Div | ArithOp::Rem)) {
+            return self.pure(open, ty, Op::Arith(op, policy, left, right));
+        }
+        let results = self.emit(
+            open,
+            vec![ty.clone(), BOOL],
+            Op::OvArith(op, left, right),
+            None,
+        );
+        if op == ArithOp::Rem {
+            return results[0];
+        }
+        let fallback = match policy {
+            OnOverflow::Wrap => left,
+            OnOverflow::Saturate => {
+                let max = (1i128 << (bits - 1)) - 1;
+                self.pure(open, ty.clone(), Op::Const(json!(max as i64)))
+            }
+        };
+        self.pure(open, ty, Op::Select(results[1], results[0], fallback))
     }
 
     /// 只有一个出口的操作。

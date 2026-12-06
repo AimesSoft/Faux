@@ -57,7 +57,8 @@ pub struct State {
     pub world: World,
     pub task: Task,
     pub frame: u64,
-    serial: u64,
+    /// 激活号计数：新的段取它加一。
+    pub serial: u64,
 }
 type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
 
@@ -608,19 +609,23 @@ impl State {
         }
     }
 }
+/// 计一次费：先看预算，再按 `metered` 看燃料。
+fn spend(budget: &mut u64, fuel: &mut u64, metered: bool) -> Outcome<()> {
+    if *budget == 0 {
+        return Err(Fault::Abandoned);
+    }
+    *budget -= 1;
+    if metered {
+        if *fuel == 0 {
+            return Err(Fault::FuelExhausted);
+        }
+        *fuel -= 1;
+    }
+    Ok(())
+}
 impl Driver<'_, '_> {
     fn charge(&mut self, metered: bool) -> Outcome<()> {
-        if self.budget == 0 {
-            return Err(Fault::Abandoned);
-        }
-        self.budget -= 1;
-        if metered {
-            if self.fuel == 0 {
-                return Err(Fault::FuelExhausted);
-            }
-            self.fuel -= 1;
-        }
-        Ok(())
+        spend(&mut self.budget, &mut self.fuel, metered)
     }
     /// 捕获这个世界的一份快照。
     ///
@@ -656,8 +661,16 @@ impl Driver<'_, '_> {
         })
     }
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
-        use Op::*;
         loop {
+            if let Stepped::Stop(status) = self.step(state)? {
+                return Ok(status);
+            }
+        }
+    }
+    /// 执行最上面一段当前位点的那一步。
+    fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
+        use Op::*;
+        {
             let frame = state.task.segments.last_mut().unwrap();
             let region = &self.program.regions[&frame.region];
             let pc = self.addresses[&frame.region].get_or_init(|| {
@@ -697,7 +710,8 @@ impl Driver<'_, '_> {
                     trace.push(format!("{} {event}", prefix(ordinal)));
                 }
             };
-            let mut next = region.steps.get(pc + 1).map(|s| s.site.clone());
+            let fall = region.steps.get(pc + 1).map(|s| s.site.clone());
+            let mut next = None;
             let mut write = None;
             let mut child = None;
             let mut done = None;
@@ -1690,17 +1704,88 @@ impl Driver<'_, '_> {
                         .slots
                         .insert(finished.result.unwrap(), Operand::Data(result));
                 } else {
-                    return Ok(Status::Done(result));
+                    return Ok(Stepped::Stop(Status::Done(result)));
                 }
+                Ok(Stepped::Next { redirected: false })
             } else {
-                frame.point = next.unwrap();
+                let redirected = next.is_some();
+                frame.point = next.or(fall).unwrap();
                 if let Some(child) = child {
                     state.task.segments.push(child)
                 }
                 if suspend {
-                    return Ok(Status::Suspended);
+                    return Ok(Stepped::Stop(Status::Suspended));
                 }
+                Ok(Stepped::Next { redirected })
             }
         }
+    }
+}
+
+/// 执行一步之后。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stepped {
+    /// 接着执行。`redirected` 指这一步没有落到下一步，而是去了操作指定的位点：跳转、分支、回边，
+    /// 或带第二个出口的操作走了耗尽出口。
+    Next { redirected: bool },
+    /// 段执行完毕或挂起。
+    Stop(Status),
+}
+
+/// 借参考语义逐步执行：别的执行器用它执行单个执行形操作和计费，故障种类、位点、计费与参考执行器
+/// 完全相同。预算、燃料、本帧快照表和出箱跟着它走；一个 `Stepper` 活一帧；它不运行帧首系统，
+/// 不回滚，外壳输入、可见事件、会话定时器、外部函数都按 `State::advance_metered` 的设置（没有）。
+pub struct Stepper<'p> {
+    program: &'p Program,
+    addresses: Addresses<'p>,
+    pub budget: u64,
+    pub fuel: u64,
+    /// 故障里报的段序号。
+    pub segment: u64,
+    snapshots: Snapshots,
+    outbox: Outbox,
+}
+
+impl<'p> Stepper<'p> {
+    pub fn new(program: &'p Program, budget: u64, fuel: u64, segment: u64) -> Self {
+        Self {
+            program,
+            addresses: addresses(program),
+            budget,
+            fuel,
+            segment,
+            snapshots: Snapshots::default(),
+            outbox: Outbox::default(),
+        }
+    }
+
+    /// 执行 `state` 最上面一段当前位点的那一步。
+    pub fn step(&mut self, state: &mut State) -> Result<Stepped, ExecutionFault> {
+        let mut driver = Driver {
+            program: self.program,
+            addresses: &self.addresses,
+            trace: None,
+            budget: self.budget,
+            fuel: self.fuel,
+            segment: self.segment,
+            visible: &[],
+            inputs: &[],
+            timers: &[],
+            snapshots: std::mem::take(&mut self.snapshots),
+            externs: None,
+            extern_handler: None,
+            outbox: std::mem::take(&mut self.outbox),
+        };
+        let result = driver.step(state);
+        self.budget = driver.budget;
+        self.fuel = driver.fuel;
+        self.snapshots = driver.snapshots;
+        self.outbox = driver.outbox;
+        result
+    }
+
+    /// 计一次费：先看预算，再按 `metered` 看燃料。
+    pub fn charge(&mut self, metered: bool) -> Outcome<()> {
+        spend(&mut self.budget, &mut self.fuel, metered)
     }
 }

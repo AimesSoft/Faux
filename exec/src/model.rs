@@ -44,8 +44,9 @@ pub enum Fault {
     HostError,
 }
 pub type Outcome<T> = Result<T, Fault>;
+/// 格子的内容。
 #[derive(Clone, Debug, PartialEq)]
-enum Body {
+pub enum Body {
     Scalar(Value),
     Record(Names<Cell>),
     Sum(Id, Box<Cell>),
@@ -53,12 +54,20 @@ enum Body {
     Map(BTreeMap<i32, Cell>),
     RegistryMap(Names<Cell>),
 }
+/// 世界里的一个格子：见证号与内容。
 #[derive(Clone, Debug, PartialEq)]
-struct Cell {
+pub struct Cell {
     stamp: u64,
     body: Body,
 }
 impl Cell {
+    /// 见证号：格子每次创建或被整体替换时取一个新的。
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+    pub fn body(&self) -> &Body {
+        &self.body
+    }
     fn make(value: &Value, ty: &str, layouts: &Names<Layout>, clock: &mut u64) -> Self {
         *clock = clock.checked_add(1).expect("存在序号空间用尽");
         let stamp = *clock;
@@ -171,6 +180,14 @@ pub struct World {
     born: u64,
 }
 impl World {
+    /// 只读：所有根及其格子，按根排序。
+    pub fn roots(&self) -> impl Iterator<Item = (&Root, &Cell)> {
+        self.roots.iter()
+    }
+    /// 只读：活着的实体。
+    pub fn entities(&self) -> &BTreeSet<u64> {
+        &self.entities
+    }
     pub fn new(config: &Config) -> Self {
         let mut world = Self::default();
         for (key, (ty, value)) in &config.resources {

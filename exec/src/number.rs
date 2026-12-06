@@ -196,7 +196,7 @@ impl Number {
             f64::from_bits(bits)
         }
     }
-    pub(crate) fn order(self, left: &Value, right: &Value) -> std::cmp::Ordering {
+    pub fn order(self, left: &Value, right: &Value) -> std::cmp::Ordering {
         match self {
             Self::F32 | Self::F64 => self.read_float(left).total_cmp(&self.read_float(right)),
             _ => integer(left).unwrap().cmp(&integer(right).unwrap()),
@@ -213,7 +213,7 @@ impl Number {
             Self::F32 | Self::F64 => format!("{:.*}", digits, self.read_float(value)),
         }
     }
-    pub(crate) fn sin_turns(turns: i64) -> i64 {
+    pub fn sin_turns(turns: i64) -> i64 {
         let fraction = (turns as u64) & 0xffff_ffff;
         let quadrant = fraction >> 30;
         let within = i128::from(fraction & 0x3fff_ffff);
