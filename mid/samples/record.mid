@@ -3,15 +3,18 @@
 {"session":"record","entry":"swap","layouts":{"Pair":{"Record":{"x":"i32","y":"i32"}},"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
 func swap {"header":{"signature":{"params":[["p",{"Value":"Pair"}]],"result":"Pair"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"swap","caller":null,"layer":false,"owner":null}]}
 b0(v0: i32, v1: i32):
-  v2: inout "Pair" = Local ["v0","v1"]
+  v2: inout "Pair" = Local ["v0","v1"] @"swap:0" f0
   v3: inout "i32" = ProjField ["v2","x"]
   v4: inout "i32" = ProjField ["v2","y"]
   v5: bool = Disjoint ["v3","v4"]
   Check ["OverlappingInout","v5"] @"swap:2" f0
   Store ["v3",["v1"]] @"swap:3" f0
   Store ["v4",["v0"]] @"swap:4" f0
+  v13: bool = CanTakeLocal "v2"
+  Check ["InvalidLocation","v13"] @"swap:5" f0
   v6: i32, v7: i32 = TakeLocal "v2" @"swap:5" f0
-  v8: readonly "Pair" = Local ["v6","v7"]
-  v9: readonly "i32" = ProjField ["v8","x"]
+  v8: readonly "Pair" = Local ["v6","v7"] @"swap:6" f0
+  v12: readonly "Pair" = BorrowRead "v8"
+  v9: readonly "i32" = ProjField ["v12","x"]
   v10: i32 = Load "v9"
   Ret ["v10","v7"]

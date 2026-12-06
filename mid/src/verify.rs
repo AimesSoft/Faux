@@ -113,10 +113,13 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
     match op {
         Const(_) | Charge(_) | Resource(_) | Spawn | Snapshot => vec![],
         FitI32(a)
+        | NarrowI32(a)
+        | BorrowRead(a)
         | Floor(a)
         | SinTurns(a)
         | Fconvert(a)
         | Valid(a)
+        | CanTakeLocal(a)
         | Len(a)
         | Tag(a)
         | Load(a)
@@ -131,6 +134,7 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
         | Payload(a, ..)
         | Component(a, _)
         | Installed(a, _)
+        | Alive(a)
         | ProjField(a, _)
         | ProjCase(a, _)
         | Detach(a, _) => vec![*a],
@@ -143,6 +147,8 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
         | Fcmp(_, a, b)
         | TotalCmp(_, a, b)
         | Farith(_, a, b)
+        | IndexInBounds(a, b, _)
+        | HasKey(a, b)
         | ProjIndex(a, b)
         | ProjKey(a, b)
         | Erase(a, b)
@@ -150,6 +156,7 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
         | PanelText(a, b) => vec![*a, *b],
         Select(a, b, c) | Clamp(a, b, c) | MeterGuard(a, b, c) => vec![*a, *b, *c],
         Disjoint(values) | Local(values) | Emit(_, values) => values.clone(),
+        PackOptional(values) => values.iter().flatten().copied().collect(),
         Assume(_, condition, evidence) => {
             let mut uses = vec![*condition];
             if let Evidence::Guard(guard) = evidence {
@@ -157,7 +164,7 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
             }
             uses
         }
-        Store(a, values) | Push(a, values) | Attach(a, _, values) => {
+        Store(a, values) | Push(a, values) | ArrayContains(a, values) | Attach(a, _, values) => {
             [*a].into_iter().chain(values.iter().copied()).collect()
         }
         Insert(a, b, values) | Put(a, b, values) | FillCell(a, b, values) => {
@@ -921,18 +928,33 @@ impl<'a> Func<'a> {
         })
     }
 
-    /// 可选值结果：要么没有结果，要么是以元素布局为 `some` 分支的和型展开。
-    fn optional(&self, item: &Id, results: &[Type]) -> Check {
-        let Some(Type::Word(Scalar::Tag(sum))) = results.first() else {
-            return require(results.is_empty(), || {
-                "可选结果的第一个值应是分支编号".into()
-            });
+    fn optional_layout<'s>(&self, results: &'s [Type]) -> Result<(&'s Id, &'a Id), String> {
+        let sum = match results.first() {
+            Some(Type::Word(Scalar::Tag(sum)) | Type::Opaque(Ty::Value(sum))) => sum,
+            _ => return Err("可选结果应是和型".into()),
         };
-        let expected = Layout::Sum(Names::from([
-            ("some".into(), item.clone()),
-            ("none".into(), "unit".into()),
-        ]));
-        require(self.layouts.get(sum) == Some(&expected), || {
+        let Some(Layout::Sum(arms)) = self.layouts.get(sum) else {
+            return Err(format!("{sum} 不是可选布局"));
+        };
+        match (arms.get("some"), arms.get("none")) {
+            (Some(item), Some(none))
+                if arms.len() == 2
+                    && (none == "unit"
+                        || matches!(self.layouts.get(none), Some(Layout::Record(fields)) if fields.is_empty())) =>
+            {
+                Ok((sum, item))
+            }
+            _ => Err(format!("{sum} 不是可选布局")),
+        }
+    }
+
+    /// 可选值结果：可以丢弃，也可以按值承载。
+    fn optional(&self, item: &Id, results: &[Type]) -> Check {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let (sum, payload) = self.optional_layout(results)?;
+        require(payload == item, || {
             format!("{sum} 不是元素为 {item} 的可选布局")
         })?;
         Self::results(results, &self.value(sum)?)
@@ -1022,10 +1044,38 @@ impl<'a> Func<'a> {
                 of(*a, is_integer, "整数")?;
                 Self::results(results, &[BOOL])
             }
+            NarrowI32(a) => {
+                of(*a, is_integer, "整数")?;
+                require(matches!(results, [ty] if is_i32(ty)), || {
+                    "收窄的结果应是 i32".into()
+                })
+            }
+            IndexInBounds(index, len, _) => {
+                of(*index, is_integer, "整数下标")?;
+                of(*len, is_integer, "整数长度")?;
+                Self::results(results, &[BOOL])
+            }
             Select(condition, a, b) => {
                 of(*condition, |ty| *ty == BOOL, "布尔")?;
                 let ty = same(*a, *b)?;
                 Self::results(results, std::slice::from_ref(ty))
+            }
+            BorrowRead(place) => {
+                let (_, _, layout) = self.place(*place)?;
+                self.projected(Access::ReadOnly, layout, results)
+            }
+            PackOptional(values) => {
+                let item = if let [Type::Opaque(Ty::Maybe(item))] = results {
+                    item
+                } else {
+                    let (sum, item) = self.optional_layout(results)?;
+                    Self::results(results, &self.value(sum)?)?;
+                    item
+                };
+                if let Some(values) = values {
+                    self.group("可选载荷", values, &self.value(item)?, false)?;
+                }
+                Ok(())
             }
             IsCase(tag, branch) => {
                 let Type::Word(Scalar::Tag(sum)) = self.ty(*tag)? else {
@@ -1170,6 +1220,10 @@ impl<'a> Func<'a> {
                 self.place(*place)?;
                 Self::results(results, &[BOOL])
             }
+            CanTakeLocal(place) => {
+                self.writable(*place)?;
+                Self::results(results, &[BOOL])
+            }
             Len(place) => {
                 let (_, shape, _) = self.place(*place)?;
                 require(
@@ -1198,9 +1252,25 @@ impl<'a> Func<'a> {
                 self.component(name)?;
                 Self::results(results, &[BOOL])
             }
-            Load(place) | TakeLocal(place) => {
+            Alive(entity) => {
+                self.entity(*entity)?;
+                Self::results(results, &[BOOL])
+            }
+            Load(place) => {
                 let (_, _, layout) = self.place(*place)?;
                 Self::results(results, &self.value(layout)?)
+            }
+            TakeLocal(place) => {
+                let (_, layout) = self.writable(*place)?;
+                Self::results(results, &self.value(layout)?)
+            }
+            ArrayContains(array, values) => {
+                let (_, shape, _) = self.place(*array)?;
+                let Layout::Array(item) = shape else {
+                    return Err(format!("{array} 不是动态数组"));
+                };
+                self.group("元素", values, &self.value(item)?, false)?;
+                Self::results(results, &[BOOL])
             }
             ProjField(place, field) => {
                 let (access, shape, _) = self.place(*place)?;
@@ -1230,10 +1300,14 @@ impl<'a> Func<'a> {
                 of(*index, is_integer, "整数下标")?;
                 self.projected(access, item, results)
             }
-            ProjKey(map, key) => {
+            ProjKey(map, key) | HasKey(map, key) => {
                 let (access, shape, _) = self.place(*map)?;
                 let item = self.key(shape, *map, *key)?;
-                self.projected(access, item, results)
+                if matches!(op, HasKey(..)) {
+                    Self::results(results, &[BOOL])
+                } else {
+                    self.projected(access, item, results)
+                }
             }
             Store(place, values) => {
                 let (_, layout) = self.writable(*place)?;
@@ -1313,7 +1387,7 @@ impl<'a> Func<'a> {
                 delay,
             } => {
                 self.arguments("定时任务", args, target)?;
-                of(*delay, is_integer, "整数")?;
+                of(*delay, is_i32, "i32 延迟")?;
                 none()
             }
             Start { target, args } => {

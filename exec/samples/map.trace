@@ -1,0 +1,18 @@
+1.0 open:0 Resource
+1.0 open:1 Int 1
+1.0 open:2 Key
+1.0 open:3 Int 9
+1.0 edit:0 Put
+1.0 edit:1 Read 9
+1.0 pause:0 Yield
+commit 1
+2.0 resume:0 Less true
+2.0 resume:1 Branch loop:0
+2.0 loop:0 Remove
+2.0 loop:1 Int 9
+2.0 again:0 Charge base 7/4
+2.0 again:1 Back
+2.0 resume:0 Less false
+2.0 resume:1 Branch done:0
+2.0 done:0 Return 9
+commit 2

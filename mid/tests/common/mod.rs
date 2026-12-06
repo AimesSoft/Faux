@@ -3,12 +3,12 @@
 #![allow(dead_code)]
 
 use faux_exec::{
-    abi::{Layout, Names, Ty},
+    abi::{Layout, Names, QueryAccess, Ty},
     ir::{Config, Op as ExecOp, Program, Region, Step},
     number::Number,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 macro_rules! programs {
     ($dir:literal: $($name:ident),* $(,)?) => {
@@ -16,7 +16,7 @@ macro_rules! programs {
     };
 }
 pub const SAMPLES: &[(&str, &str)] = programs!("../../../exec/samples/":
-    add, array, default, fields, query, reinsert, whole,
+    add, array, default, fields, map, query, reinsert, whole,
 );
 pub const LOADS: &[(&str, &str)] = programs!("../../../vm/loads/":
     array, calls, fields, map, math, patch0, patch1, patch3, query, tasks,
@@ -124,8 +124,8 @@ type Rows = Vec<(String, String, Value)>;
 ///
 /// 带立即数的乘、余用一个整数常量槽；定点的进出与加、除以四改成数值转换和数值运算，相关的槽改成
 /// `fix`；记录构造是 `PackRecord`，常量池字面量是 `Const`；三元的 `Start` 去掉不读的结果槽；
-/// 带组件的 `Spawn` 拆成新建实体加装组件。执行形没有"按组件位置销毁实体"的操作，`DestroyRow`
-/// 换成对同一位置的读，与虚拟机自己做类型检查时的替身相同，只为构形，语义不等价。
+/// 带组件的 `Spawn` 拆成新建实体加装组件。负载中的 `DestroyRow` 紧跟取行；对应游标用
+/// `OpenQuery` 冻结相同的候选，`AdvanceQuery` 额外写出实体号，交给 `Destroy`。
 pub fn canonical(text: &str) -> Program {
     let mut lines = text
         .lines()
@@ -172,6 +172,27 @@ pub fn canonical(text: &str) -> Program {
         let remap = |site: &Value| json!(entries[site.as_str().unwrap()]);
         let region = regions.get_mut(&name).unwrap();
         let slots = &mut region.header.slots;
+        let destroyed: BTreeSet<_> = rows
+            .iter()
+            .filter(|(_, op, _)| op == "DestroyRow")
+            .map(|(_, _, args)| args[1].as_str().unwrap().to_owned())
+            .collect();
+        let destroy_cursors: BTreeSet<_> = rows
+            .iter()
+            .filter(|(_, op, args)| op == "Row" && destroyed.contains(args[0].as_str().unwrap()))
+            .map(|(_, _, args)| args[1].as_str().unwrap().to_owned())
+            .collect();
+        let row_entity = |row: &Value| format!("$entity.{}", row.as_str().unwrap());
+        for cursor in &destroy_cursors {
+            let Ty::Cursor(component) = &slots[cursor] else {
+                unreachable!()
+            };
+            let terms = vec![(component.clone(), QueryAccess::Write)];
+            slots.insert(cursor.clone(), Ty::QueryCursor(terms, false));
+        }
+        if !destroyed.is_empty() {
+            config.layouts.insert("entity".into(), Layout::Entity);
+        }
         let mut ops: Vec<(String, Value)> = vec![];
         for (site, op, args) in rows {
             let mut push = |site: String, op: Value| ops.push((site, op));
@@ -224,7 +245,22 @@ pub fn canonical(text: &str) -> Program {
                         json!({"Attach": ["$entity", args[0], args[1]]}),
                     );
                 }
-                "DestroyRow" => push(site, json!({ "Read": args })),
+                "Open" if destroy_cursors.contains(args[0].as_str().unwrap()) => push(
+                    site,
+                    json!({"OpenQuery": [args[0], [[args[1], "Write"]], false]}),
+                ),
+                "Row" if destroy_cursors.contains(args[1].as_str().unwrap()) => {
+                    let entity = destroyed.contains(args[0].as_str().unwrap()).then(|| {
+                        let entity = row_entity(&args[0]);
+                        slots.insert(entity.clone(), Ty::Value("entity".into()));
+                        entity
+                    });
+                    push(
+                        site,
+                        json!({"AdvanceQuery": [args[1], [entity, args[0]], remap(&args[2])]}),
+                    );
+                }
+                "DestroyRow" => push(site, json!({"Destroy": row_entity(&args[1])})),
                 "Branch" => push(
                     site,
                     json!({"Branch": [args[0], remap(&args[1]), remap(&args[2])]}),

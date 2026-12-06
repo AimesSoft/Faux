@@ -27,6 +27,11 @@ impl Place {
         self.root == other.root
             && (self.path.starts_with(&other.path) || other.path.starts_with(&self.path))
     }
+
+    /// 是否是该激活的整个局部位置。
+    pub fn is_whole_local(&self, activation: u64) -> bool {
+        matches!(self.root, Root::Local(owner, _) if owner == activation) && self.path.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,18 +219,14 @@ impl World {
         if !self.entities.contains(&entity) {
             return Err(Fault::InvalidLocation);
         }
-        if let Ok(old) = self.component(entity, key) {
-            self.roots.remove(&old);
-        }
-        self.install(entity, key, value, cfg)
+        self.replace_component(entity, key, value, cfg);
+        Ok(())
     }
     pub fn detach_entity(&mut self, entity: u64, key: &str) -> Outcome<()> {
         if !self.entities.contains(&entity) {
             return Err(Fault::InvalidLocation);
         }
-        if let Ok(root) = self.component(entity, key) {
-            self.roots.remove(&root);
-        }
+        self.remove_component(entity, key);
         Ok(())
     }
     pub fn born(&self) -> u64 {
@@ -312,18 +313,35 @@ impl World {
         if self.component(born, key).is_ok() {
             return Err(Fault::AlreadyInstalled);
         }
+        self.create_component(born, key, value, config);
+        Ok(())
+    }
+    fn create_component(&mut self, born: u64, key: &str, value: &Value, config: &Config) {
         self.create(
             Root::Component(born, key.into(), self.clock),
             &config.components[key],
             value,
             config,
         );
-        Ok(())
+    }
+    /// 装上组件并发出新见证；已装的同类组件先移除。调用者已完成安装检查。
+    pub fn replace_component(&mut self, born: u64, key: &str, value: &Value, config: &Config) {
+        self.remove_component(born, key);
+        self.create_component(born, key, value, config);
+    }
+    /// 移除当前安装（如果有），返回是否存在过。调用者负责所需的检查。
+    pub fn remove_component(&mut self, born: u64, key: &str) -> bool {
+        if let Ok(root) = self.component(born, key) {
+            self.roots.remove(&root);
+            true
+        } else {
+            false
+        }
     }
     pub fn detach(&mut self, born: u64, key: &str) -> Outcome<()> {
-        let root = self.component(born, key)?;
-        self.roots.remove(&root);
-        Ok(())
+        self.remove_component(born, key)
+            .then_some(())
+            .ok_or(Fault::InvalidLocation)
     }
     fn resolve(&mut self, place: &Place) -> Outcome<&mut Cell> {
         let mut cell = self
@@ -355,6 +373,14 @@ impl World {
     pub fn read(&mut self, place: &Place) -> Outcome<Value> {
         Ok(self.resolve(place)?.value())
     }
+    /// 核对全路径的见证后查看格子，无需复制内容。
+    pub fn cell(&mut self, place: &Place) -> Outcome<&Cell> {
+        Ok(self.resolve(place)?)
+    }
+    /// 核对父位置后，查询成员是否存在。
+    pub fn has_child(&mut self, place: &Place, step: &Projection) -> Outcome<bool> {
+        Ok(self.resolve(place)?.child(step).is_some())
+    }
     pub(crate) fn check_place(&mut self, place: &Place) -> Outcome<()> {
         self.resolve(place).map(|_| ())
     }
@@ -365,9 +391,7 @@ impl World {
         Ok(items.len())
     }
     pub fn take_local(&mut self, activation: u64, place: &Place) -> Outcome<Value> {
-        if !matches!(place.root, Root::Local(owner, _) if owner == activation)
-            || !place.path.is_empty()
-        {
+        if !place.is_whole_local(activation) {
             return Err(Fault::InvalidLocation);
         }
         self.roots

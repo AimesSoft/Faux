@@ -10,4 +10,5 @@ b0(v0: i32):
   Sort "v1" @"edit:4" f0
   v3: tag "opt", v4: bits = Pop "v1" @"edit:5" f0
   Clear "v1" @"edit:6" f0
+  v5: bool = ArrayContains ["v1",["v0"]]
   Ret ["v3","v4"]

@@ -124,6 +124,7 @@ pub enum Kills {
     TakeLocal,
     AttachDetach,
     Destroy,
+    Spawn,
     /// 全部事实。
     All,
 }
@@ -139,6 +140,8 @@ pub enum Need {
     Case(usize),
     /// 该操作数实体装有本指令的组件。
     Installed(usize),
+    /// 该操作数已通过 i32 范围检查。
+    FitI32(usize),
     /// 该操作数是已由对应检查或断言确认的除数：不为零，且不构成除法溢出。
     Divisor(usize),
 }
@@ -188,6 +191,10 @@ const PURE: Effect = Effect {
 };
 const DIVIDE: Effect = Effect {
     pre: Pre::Needs(&[Need::Divisor(1)]),
+    ..PURE
+};
+const NARROW_I32: Effect = Effect {
+    pre: Pre::Needs(&[Need::FitI32(0)]),
     ..PURE
 };
 const FLOAT: Effect = Effect {
@@ -281,6 +288,7 @@ const SPAWN: Effect = Effect {
     fails: true,
     reads: Parts::STRUCTURE,
     writes: Parts::STRUCTURE,
+    kills: Kills::Spawn,
     fresh: true,
     pre: Pre::Pinned,
     ..PURE
@@ -364,12 +372,16 @@ pub fn effect(op: &Op) -> Effect {
     match op {
         Op::Arith(ArithOp::Div | ArithOp::Rem, ..)
         | Op::OvArith(ArithOp::Div | ArithOp::Rem, ..) => DIVIDE,
+        Op::NarrowI32(..) => NARROW_I32,
         Op::Const(..)
         | Op::Icmp(..)
         | Op::Arith(..)
         | Op::OvArith(..)
         | Op::FitI32(..)
+        | Op::IndexInBounds(..)
         | Op::Select(..)
+        | Op::BorrowRead(..)
+        | Op::PackOptional(..)
         | Op::IsCase(..)
         | Op::Payload(..)
         | Op::Min(..)
@@ -388,9 +400,14 @@ pub fn effect(op: &Op) -> Effect {
         Op::Resource(..) => RESOURCE,
         Op::Component(..) => COMPONENT,
         Op::Local(..) => LOCAL,
-        Op::Valid(..) => VALID,
-        Op::Installed(..) => INSTALLED,
-        Op::Len(..) | Op::Tag(..) | Op::Load(..) | Op::ProjField(..) => READ,
+        Op::Valid(..) | Op::CanTakeLocal(..) => VALID,
+        Op::Installed(..) | Op::Alive(..) => INSTALLED,
+        Op::Len(..)
+        | Op::Tag(..)
+        | Op::Load(..)
+        | Op::HasKey(..)
+        | Op::ArrayContains(..)
+        | Op::ProjField(..) => READ,
         Op::ProjCase(..) => PROJ_CASE,
         Op::ProjIndex(..) => PROJ_INDEX,
         Op::ProjKey(..) => PROJ_KEY,
@@ -581,6 +598,7 @@ pub fn exec_effect(op: &ExecOp) -> Effect {
             writes: Parts::STRUCTURE.with(Parts::LEDGER),
             observes_ledger: true,
             fresh: true,
+            kills: Kills::All,
             ..RAW
         },
         Destroy(..) | Attach(..) | DetachEntity(..) | Install(..) | Detach(..) => Effect {

@@ -17,4 +17,5 @@ num-bigint = "0.4"
 sha2 = "0.10"
 
 [dev-dependencies]
+faux-mid = { path = "../mid" }
 faux-native = { path = "../native" }

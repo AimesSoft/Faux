@@ -1,0 +1,15 @@
+{"session":"map","entry":"main","layouts":{"i32":"I32","bool":"Bool","Table":{"Map":"i32"}},"resources":{"table":["Table",{"1":4}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"table":{"Inout":"Table"},"entry":{"Inout":"i32"},"key":{"Value":"i32"},"value":{"Value":"i32"},"seen":{"Value":"i32"},"more":{"Value":"bool"}},"owner":null,"lower":null}
+open:0 - Resource ["table","table"]
+open:1 - Int ["key",1]
+open:2 ! Key ["entry","table","key"]
+open:3 - Int ["value",9]
+edit:0 ! Put ["table","key","value"]
+edit:1 ! Read ["seen","entry"]
+pause:0 - Yield
+resume:0 - Less ["more","key","seen"]
+resume:1 - Branch ["more","loop:0","done:0"]
+loop:0 ! Remove ["table","key"]
+loop:1 - Int ["key",9]
+again:0 ! Back "resume:0"
+done:0 - Return "seen"

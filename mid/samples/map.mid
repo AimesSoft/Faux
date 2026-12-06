@@ -4,17 +4,21 @@ func bump {"header":{"signature":{"params":[["k",{"Value":"i32"}],["v",{"Value":
 b0(v0: i32, v1: i32):
   v2: inout "Scores" = Resource "scores"
   Put ["v2","v0",["v1"]] @"bump:1" f0
-  v3: inout "i32" = ProjKey ["v2","v0"]
-  v4: i32 = Load "v3"
-  v5: tag "opt", v6: bits = Remove ["v2","v0"] @"bump:3" f0
-  Remove ["v2","v4"] @"bump:4" f0
-  v7: i32 = Len "v2"
-  v8: i32 = Const 0
-  v9: bool = Icmp ["Eq","v7","v8"]
-  Br ["v9",["b1",[]],["b2",[]]]
+  v3: bool = HasKey ["v2","v0"]
+  Check ["MissingKey","v3"] @"bump:2" f0
+  v4: inout "i32" = ProjKey ["v2","v0"]
+  v5: i32 = Load "v4"
+  v6: tag "opt", v7: bits = Remove ["v2","v0"] @"bump:3" f0
+  Remove ["v2","v5"] @"bump:4" f0
+  v8: u64 = Len "v2"
+  v9: bool = FitI32 "v8"
+  Check ["Overflow","v9"] @"bump:5" f0
+  v10: i32 = NarrowI32 "v8"
+  v11: i32 = Const 0
+  v12: bool = Icmp ["Eq","v10","v11"]
+  Br ["v12",["b1",[]],["b2",[]]]
 b1():
-  Ret ["v5","v6"]
+  Ret ["v6","v7"]
 b2():
-  v10: tag "opt" = Const "none"
-  v11: bits = Const 0
-  Ret ["v10","v11"]
+  v13: tag "opt", v14: bits = PackOptional null
+  Ret ["v13","v14"]

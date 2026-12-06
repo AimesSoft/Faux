@@ -22,6 +22,7 @@ golden!(add);
 golden!(default);
 golden!(fields);
 golden!(array);
+golden!(map);
 golden!(query);
 golden!(reinsert);
 golden!(whole);
@@ -610,7 +611,7 @@ n:8 - Return "u""#;
 
 /// `Snapshot` 读整个世界、每次给新句柄；`WriteSave` 按句柄取当时捕获的内容。
 ///
-/// 与快速 VM 的 `Driver::capture_snapshot` / `Effect::Save` 同一语义（PI 裁决 4）：
+/// 下列行为与快速 VM 的 `Driver::capture_snapshot` 和 `Effect::Save` 一致。
 /// - 快照夹在世界写和 `schedule` 之间时，留下的是写之后、`schedule` 之前的世界，定时器未出箱；
 /// - 快照在 `schedule` 之后时，未到期定时动作进快照；
 /// - 同帧两次捕获的句柄用 `Equal` 比较为假；

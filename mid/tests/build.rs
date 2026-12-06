@@ -2,22 +2,67 @@ mod common;
 
 use common::*;
 use faux_exec::ir::Program;
-use faux_mid::{build, ir::*};
+use faux_mid::{
+    build,
+    effects::{Family, effect},
+    ir::*,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 构形产生的普通指令用到的值。只认构形会产生的指令。
 fn op_uses(op: &Op) -> Vec<ValueId> {
     match op {
-        Op::Const(_) | Op::Charge(_) => vec![],
+        Op::Const(_) | Op::Charge(_) | Op::Resource(_) | Op::Spawn | Op::Snapshot => vec![],
         Op::Icmp(_, left, right)
         | Op::OvArith(_, left, right)
         | Op::Arith(_, _, left, right)
         | Op::EqBits(left, right)
         | Op::Fcmp(_, left, right)
-        | Op::Farith(_, left, right) => vec![*left, *right],
-        Op::Fconvert(value) | Op::Check(_, value) => vec![*value],
+        | Op::Farith(_, left, right)
+        | Op::IndexInBounds(left, right, _)
+        | Op::HasKey(left, right)
+        | Op::ProjIndex(left, right)
+        | Op::ProjKey(left, right)
+        | Op::Erase(left, right)
+        | Op::Remove(left, right) => vec![*left, *right],
+        Op::Fconvert(value)
+        | Op::Check(_, value)
+        | Op::FitI32(value)
+        | Op::NarrowI32(value)
+        | Op::BorrowRead(value)
+        | Op::IsCase(value, _)
+        | Op::Valid(value)
+        | Op::CanTakeLocal(value)
+        | Op::Len(value)
+        | Op::Tag(value)
+        | Op::Installed(value, _)
+        | Op::Alive(value)
+        | Op::Load(value)
+        | Op::Component(value, _)
+        | Op::ProjField(value, _)
+        | Op::ProjCase(value, _)
+        | Op::TakeLocal(value)
+        | Op::Pop(value)
+        | Op::Sort(value)
+        | Op::Clear(value)
+        | Op::Destroy(value)
+        | Op::Detach(value, _) => vec![*value],
         Op::Select(test, yes, no) => vec![*test, *yes, *no],
-        Op::Disjoint(places) => places.clone(),
+        Op::Disjoint(places) | Op::Local(places) => places.clone(),
+        Op::PackOptional(values) => values.iter().flatten().copied().collect(),
+        Op::Store(place, values)
+        | Op::Push(place, values)
+        | Op::ArrayContains(place, values)
+        | Op::Attach(place, _, values) => {
+            [*place].into_iter().chain(values.iter().copied()).collect()
+        }
+        Op::Insert(place, key, values) | Op::Put(place, key, values) => [*place, *key]
+            .into_iter()
+            .chain(values.iter().copied())
+            .collect(),
+        Op::Schedule { args, delay, .. } => {
+            args.values().flatten().copied().chain([*delay]).collect()
+        }
         Op::RawOp { raw, .. } => raw.inputs.values().flatten().copied().collect(),
         other => panic!("构形不应产生 {other:?}"),
     }
@@ -142,7 +187,10 @@ fn verify(name: &str, function: &Function) {
             landings.insert(index[&next.block]);
         }
         for inst in &block.body {
-            let sited = matches!(inst.op, Op::Check(..) | Op::Charge(_) | Op::RawOp { .. });
+            let effect = effect(&inst.op);
+            let sited = effect.fails
+                || matches!(effect.family, Family::WorldWrite | Family::Raw)
+                || matches!(inst.op, Op::Local(_));
             assert_eq!(inst.at.is_some(), sited, "{name}：{} 的位点", block.id);
         }
     }

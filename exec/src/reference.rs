@@ -60,9 +60,9 @@ pub struct State {
     /// 激活号计数：新的段取它加一。
     pub serial: u64,
 }
-type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
+pub type Addresses<'a> = Names<OnceLock<BTreeMap<&'a Site, usize>>>;
 
-fn addresses(program: &Program) -> Addresses<'_> {
+pub fn addresses(program: &Program) -> Addresses<'_> {
     program.regions.keys().map(|id| (id.clone(), OnceLock::new())).collect()
 }
 
@@ -105,21 +105,28 @@ pub struct Event {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Launch {
-    target: Id,
-    args: Names<Operand>,
-    owner: Option<Id>,
+pub struct Launch {
+    pub target: Id,
+    pub args: Names<Operand>,
+    pub owner: Option<Id>,
 }
 
-#[derive(Default)]
-struct Outbox {
-    events: Vec<Event>,
-    started: Vec<Launch>,
-    timers: Vec<(u64, Launch)>,
-    output: Vec<String>,
-    saves: Vec<StoredSave>,
-    overlay: Vec<Value>,
-    host_requests: Vec<HostRequest>,
+#[derive(Debug, Default, PartialEq)]
+pub struct Outbox {
+    pub events: Vec<Event>,
+    pub started: Vec<Launch>,
+    pub timers: Vec<(u64, Launch)>,
+    pub output: Vec<String>,
+    pub saves: Vec<StoredSave>,
+    pub overlay: Vec<Value>,
+    pub host_requests: Vec<HostRequest>,
+}
+
+/// 独立任务推进一帧时的出箱与快照表，供执行器逐帧对照。
+#[derive(Debug, PartialEq)]
+pub struct FrameEffects {
+    pub outbox: Outbox,
+    pub snapshots: Snapshots,
 }
 
 /// 一次 `WriteSave` 的留痕：票据、槽名和解析到的世界快照。
@@ -225,6 +232,18 @@ impl<'a> Session<'a> {
         self.queue.len()
     }
 
+    pub fn tasks(&self) -> &[Task] {
+        &self.queue
+    }
+
+    pub fn timers(&self) -> &[(u64, Launch)] {
+        &self.timers
+    }
+
+    pub fn published(&self) -> &[(u64, Event)] {
+        &self.published
+    }
+
     pub fn save_suspended<T>(
         &mut self,
         mut encode: impl FnMut(&Task) -> Result<T, String>,
@@ -262,18 +281,7 @@ impl<'a> Session<'a> {
     /// 与快速 VM 的 `commit_effects` 一致：票据不符拒写；票符合就记下请求。
     /// exec 不写文件系统（裁判只定义语义），写盘由外壳做。
     fn commit_saves(&mut self, saves: Vec<StoredSave>) {
-        let frame = self.frame;
-        for save in saves {
-            self.log.push(if save.issued == save.slot {
-                format!("第 {frame} 帧：已存档到「{}」", save.slot)
-            } else {
-                format!(
-                    "第 {frame} 帧：拒绝存档。票是发给「{}」的，请求写的是「{}」",
-                    save.issued, save.slot
-                )
-            });
-            self.saves.push(save);
-        }
+        commit_saves(self.frame, &mut self.log, &mut self.saves, saves);
     }
 
     fn launch(&mut self, program: &Program, launch: Launch) -> Task {
@@ -542,6 +550,18 @@ impl State {
         meter: &mut FrameMeter,
         segment: u64,
     ) -> Result<Result<Status, ExecutionFault>, String> {
+        self.advance_observed(program, trace, meter, segment)
+            .map(|result| result.map(|(status, _)| status))
+    }
+
+    /// 同 `advance_metered`，并返回成功帧的出箱和快照表。
+    pub fn advance_observed(
+        &mut self,
+        program: &Program,
+        trace: &mut Vec<String>,
+        meter: &mut FrameMeter,
+        segment: u64,
+    ) -> Result<Result<(Status, FrameEffects), ExecutionFault>, String> {
         if self.task.session != program.config.session || self.task.schema != "exec.1" {
             return Err("续体的会话或格式不符".into());
         }
@@ -596,7 +616,10 @@ impl State {
                 driver.trace.unwrap().push(format!("commit {}", self.frame));
                 meter.budget = driver.budget;
                 meter.fuel = driver.fuel;
-                Ok(Ok(status))
+                Ok(Ok((status, FrameEffects {
+                    outbox: driver.outbox,
+                    snapshots: driver.snapshots,
+                })))
             }
             Err(fault) => {
                 driver
@@ -627,14 +650,30 @@ impl Driver<'_, '_> {
     fn charge(&mut self, metered: bool) -> Outcome<()> {
         spend(&mut self.budget, &mut self.fuel, metered)
     }
+}
+
+impl Outbox {
+    fn schedule(&mut self, frame: u64, delay: i32, launch: Launch) -> Outcome<()> {
+        let due = frame
+            .checked_add(delay.max(1) as u64)
+            .ok_or(Fault::Overflow)?;
+        self.timers.push((due, launch));
+        Ok(())
+    }
+
     /// 捕获这个世界的一份快照。
     ///
     /// 对应快速 VM 的 `Driver::capture_snapshot`：读整个世界（资源值与全部存活实体的
     /// 组件），加上尚未到期的定时动作出箱（会话里挂着的，加本段刚排队、还没交给外箱的）。
     /// 帧号取 `frame - 1`（当前正在执行的帧）。预算/燃料/事务缓冲不是世界状态，不入快照。
-    fn capture(&self, world: &World, frame: u64) -> Outcome<WorldSnapshot> {
-        let mut timers = Vec::with_capacity(self.timers.len() + self.outbox.timers.len());
-        for (due, launch) in self.timers.iter().chain(&self.outbox.timers) {
+    fn capture(
+        &self,
+        world: &World,
+        frame: u64,
+        pending: &[(u64, Launch)],
+    ) -> Outcome<WorldSnapshot> {
+        let mut timers = Vec::with_capacity(pending.len() + self.timers.len());
+        for (due, launch) in pending.iter().chain(&self.timers) {
             let mut args = Names::new();
             for (param, operand) in &launch.args {
                 // 检查器只允许值参数排队，所以这里只可能是数据操作数。
@@ -660,6 +699,9 @@ impl Driver<'_, '_> {
             timers,
         })
     }
+}
+
+impl Driver<'_, '_> {
     fn execute(&mut self, state: &mut State) -> Result<Status, ExecutionFault> {
         loop {
             if let Stepped::Stop(status) = self.step(state)? {
@@ -790,7 +832,7 @@ impl Driver<'_, '_> {
                     Mark => (),
                     Charge(_) => self.charge(true)?,
                     Snapshot(dst) => {
-                        let snapshot = self.capture(&state.world, state.frame - 1)?;
+                        let snapshot = self.outbox.capture(&state.world, state.frame - 1, self.timers)?;
                         write = Some((dst, Operand::Data(json!(self.snapshots.capture(snapshot)))))
                     }
                     ChargeNext | GuardInout(_, _) => {
@@ -1341,10 +1383,7 @@ impl Driver<'_, '_> {
                         self.outbox.started.push(queued(target, args));
                     }
                     Schedule(target, args, delay) => {
-                        let due = (state.frame - 1)
-                            .checked_add(int(delay).max(1) as u64)
-                            .ok_or(Fault::Overflow)?;
-                        self.outbox.timers.push((due, queued(target, args)));
+                        self.outbox.schedule(state.frame - 1, int(delay), queued(target, args))?;
                     }
                     Emit(layout, src) => self.outbox.events.push(Event {
                         layout: layout.clone(),
@@ -1738,17 +1777,43 @@ pub enum Stepped {
     Stop(Status),
 }
 
+/// 提交一帧的存档请求：核对票据与槽名，留痕到 `saves`，并写一行日志。
+pub fn commit_saves(
+    frame: u64,
+    log: &mut Vec<String>,
+    out: &mut Vec<StoredSave>,
+    saves: Vec<StoredSave>,
+) {
+    for save in saves {
+        log.push(if save.issued == save.slot {
+            format!("第 {frame} 帧：已存档到「{}」", save.slot)
+        } else {
+            format!(
+                "第 {frame} 帧：拒绝存档。票是发给「{}」的，请求写的是「{}」",
+                save.issued, save.slot
+            )
+        });
+        out.push(save);
+    }
+}
+
 /// 借参考语义逐步执行：别的执行器用它执行单个执行形操作和计费，故障种类、位点、计费与参考执行器
 /// 完全相同。预算、燃料、本帧快照表和出箱跟着它走；一个 `Stepper` 活一帧；它不运行帧首系统，
-/// 不回滚，外壳输入、可见事件、会话定时器、外部函数都按 `State::advance_metered` 的设置（没有）。
+/// 不回滚；默认按 `State::advance_metered` 的设置（无输入/事件/定时器/外部函数），也可通过
+/// `with_context` 传入会话上下文以执行多段会话。
 pub struct Stepper<'p> {
     program: &'p Program,
-    addresses: Addresses<'p>,
+    addresses: Arc<Addresses<'p>>,
     pub budget: u64,
     pub fuel: u64,
     /// 故障里报的段序号。
     pub segment: u64,
+    visible: Vec<Event>,
+    inputs: Vec<Event>,
+    timers: Vec<(u64, Launch)>,
     snapshots: Snapshots,
+    externs: Arc<BTreeMap<String, ExternFn>>,
+    extern_handler: Option<ExternHandler>,
     outbox: Outbox,
 }
 
@@ -1756,13 +1821,40 @@ impl<'p> Stepper<'p> {
     pub fn new(program: &'p Program, budget: u64, fuel: u64, segment: u64) -> Self {
         Self {
             program,
-            addresses: addresses(program),
+            addresses: Arc::new(addresses(program)),
             budget,
             fuel,
             segment,
+            visible: vec![],
+            inputs: vec![],
+            timers: vec![],
             snapshots: Snapshots::default(),
+            externs: Arc::new(BTreeMap::new()),
+            extern_handler: None,
             outbox: Outbox::default(),
         }
+    }
+
+    /// 接入多段会话的上下文（共用地址缓存、可见事件、输入、未到期定时动作、本帧快照表和外部函数）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_context(
+        mut self,
+        addresses: Arc<Addresses<'p>>,
+        visible: Vec<Event>,
+        inputs: Vec<Event>,
+        timers: Vec<(u64, Launch)>,
+        snapshots: Snapshots,
+        externs: Arc<BTreeMap<String, ExternFn>>,
+        extern_handler: Option<ExternHandler>,
+    ) -> Self {
+        self.addresses = addresses;
+        self.visible = visible;
+        self.inputs = inputs;
+        self.timers = timers;
+        self.snapshots = snapshots;
+        self.externs = externs;
+        self.extern_handler = extern_handler;
+        self
     }
 
     /// 执行 `state` 最上面一段当前位点的那一步。
@@ -1774,12 +1866,12 @@ impl<'p> Stepper<'p> {
             budget: self.budget,
             fuel: self.fuel,
             segment: self.segment,
-            visible: &[],
-            inputs: &[],
-            timers: &[],
+            visible: &self.visible,
+            inputs: &self.inputs,
+            timers: &self.timers,
             snapshots: std::mem::take(&mut self.snapshots),
-            externs: None,
-            extern_handler: None,
+            externs: Some(&self.externs),
+            extern_handler: self.extern_handler.as_ref(),
             outbox: std::mem::take(&mut self.outbox),
         };
         let result = driver.step(state);
@@ -1793,5 +1885,31 @@ impl<'p> Stepper<'p> {
     /// 计一次费：先看预算，再按 `metered` 看燃料。
     pub fn charge(&mut self, metered: bool) -> Outcome<()> {
         spend(&mut self.budget, &mut self.fuel, metered)
+    }
+
+    /// 把定时动作加入本帧出箱。帧号从零起算。
+    pub fn schedule(
+        &mut self,
+        frame: u64,
+        delay: i32,
+        target: Id,
+        args: Names<Operand>,
+        owner: Option<Id>,
+    ) -> Outcome<()> {
+        self.outbox.schedule(frame, delay, Launch { target, args, owner })
+    }
+
+    /// 捕获世界、会话挂着的和本帧排队的定时动作，返回本帧快照表里的新句柄。帧号从零起算。
+    pub fn snapshot(&mut self, world: &World, frame: u64) -> Outcome<u64> {
+        let snapshot = self.outbox.capture(world, frame, &self.timers)?;
+        Ok(self.snapshots.capture(snapshot))
+    }
+
+    /// 取出这一帧积累的出箱和快照表。
+    pub fn into_effects(self) -> FrameEffects {
+        FrameEffects {
+            outbox: self.outbox,
+            snapshots: self.snapshots,
+        }
     }
 }

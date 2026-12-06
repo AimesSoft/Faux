@@ -14,9 +14,8 @@
 //! 3. 按块的逆后序逐块翻译，块号按打印顺序分配。
 //! 4. 去掉汇合块里平凡的参数（各入边给的都是同一个值），再按打印顺序给值编号。
 //!
-//! 建模的只有标量：`Int`、叶全是字的 `Const`、整数与 `fix` 的算术和比较、浮点的算术比较与不会
-//! 失败的转换、整数与浮点的 `Equal`、`Copy`、分支、跳转、返回和计费。可失败的算术拆成报告溢出的
-//! 算术加同位点的检查，除和余先查除零，顺序与 `Number::binary` 一致。调用、进入下层、挂起按
+//! 算术和世界访问拆成优化形指令。算术的除和余先查除零；位置和世界的显式检查也保持参考执行器的顺序。
+//! 可选探测在块内插入分支，只在成功边投影和加载，把结果合流后再继续。调用、进入下层、挂起按
 //! 数据结构保留为终结指令，重叠门禁和计费按微操作拆在前面，位点是原操作的位点加微操作序号。
 //! 其余操作原样包起来：读的槽取当前值作输入，写的槽绑定到原样指令的结果或出口后继的参数，没写的
 //! 槽保持原来的值；原样指令的位点是原操作的位点，微操作序号由求值时按执行形的规则推出。
@@ -134,6 +133,16 @@ fn word(number: Number) -> Type {
 }
 
 const BOOL: Type = Type::Word(Scalar::Bool);
+const I32: Type = Type::Word(Scalar::Number(Number::Integer {
+    bits: 32,
+    signed: true,
+    overflow: Overflow::Check,
+}));
+const LENGTH: Type = Type::Word(Scalar::Number(Number::Integer {
+    bits: 64,
+    signed: false,
+    overflow: Overflow::Check,
+}));
 
 fn compare(op: NumericOp) -> Cmp {
     match op {
@@ -263,6 +272,13 @@ impl<'a> Shape<'a> {
         match &self.types[slot] {
             Ty::Value(layout) => layout,
             _ => unreachable!("{slot} 不是值槽"),
+        }
+    }
+
+    fn place_layout(&self, slot: &str) -> &Id {
+        match &self.types[slot] {
+            Ty::Inout(layout) | Ty::ReadOnly(layout) => layout,
+            _ => unreachable!("{slot} 不是位置槽"),
         }
     }
 
@@ -624,13 +640,19 @@ impl<'a> Shape<'a> {
             ids,
             values: 0,
             ends: vec![None; self.starts.len()],
+            blocks: vec![],
+            next_block: pieces.len() as u32,
         };
-        let mut blocks: Vec<Block> = pieces.iter().map(|piece| writer.piece(*piece)).collect();
+        for &piece in &pieces {
+            let block = writer.piece(piece);
+            writer.blocks.push(block);
+        }
         let joins = pieces
             .iter()
             .filter(|piece| matches!(piece, Piece::Body(block) if self.join(*block)))
             .map(|piece| writer.ids[piece])
             .collect();
+        let mut blocks = writer.blocks;
         prune(&mut blocks, &joins);
         renumber(&mut blocks);
         Function {
@@ -666,16 +688,59 @@ fn uses(block: &mut Block) -> Vec<&mut ValueId> {
     let mut found: Vec<&mut ValueId> = vec![];
     for inst in &mut block.body {
         match &mut inst.op {
-            Op::Const(_) | Op::Charge(_) => {}
+            Op::Const(_) | Op::Charge(_) | Op::Resource(_) | Op::Spawn | Op::Snapshot => {}
             Op::Icmp(_, left, right)
             | Op::OvArith(_, left, right)
             | Op::Arith(_, _, left, right)
             | Op::EqBits(left, right)
             | Op::Fcmp(_, left, right)
-            | Op::Farith(_, left, right) => found.extend([left, right]),
-            Op::Fconvert(value) | Op::Check(_, value) => found.push(value),
+            | Op::Farith(_, left, right)
+            | Op::IndexInBounds(left, right, _)
+            | Op::HasKey(left, right)
+            | Op::ProjIndex(left, right)
+            | Op::ProjKey(left, right)
+            | Op::Remove(left, right)
+            | Op::Erase(left, right) => found.extend([left, right]),
+            Op::Fconvert(value)
+            | Op::FitI32(value)
+            | Op::NarrowI32(value)
+            | Op::BorrowRead(value)
+            | Op::Check(_, value)
+            | Op::IsCase(value, _)
+            | Op::Valid(value)
+            | Op::CanTakeLocal(value)
+            | Op::Len(value)
+            | Op::Tag(value)
+            | Op::Load(value)
+            | Op::ProjField(value, _)
+            | Op::ProjCase(value, _)
+            | Op::Installed(value, _)
+            | Op::Alive(value)
+            | Op::Component(value, _)
+            | Op::TakeLocal(value)
+            | Op::Sort(value)
+            | Op::Clear(value)
+            | Op::Pop(value)
+            | Op::Destroy(value)
+            | Op::Detach(value, _) => found.push(value),
             Op::Select(test, yes, no) => found.extend([test, yes, no]),
-            Op::Disjoint(values) => found.extend(values),
+            Op::Disjoint(values) | Op::Local(values) => found.extend(values),
+            Op::PackOptional(values) => found.extend(values.iter_mut().flatten()),
+            Op::Store(place, values)
+            | Op::Push(place, values)
+            | Op::ArrayContains(place, values)
+            | Op::Attach(place, _, values) => {
+                found.push(place);
+                found.extend(values);
+            }
+            Op::Insert(place, key, values) | Op::Put(place, key, values) => {
+                found.extend([place, key]);
+                found.extend(values);
+            }
+            Op::Schedule { args, delay, .. } => {
+                found.extend(args.values_mut().flatten());
+                found.push(delay);
+            }
             Op::RawOp { raw, .. } => found.extend(raw.inputs.values_mut().flatten()),
             other => unreachable!("构形不产生 {other:?}"),
         }
@@ -800,8 +865,13 @@ fn prune(blocks: &mut [Block], joins: &BTreeSet<BlockId>) {
     }
 }
 
-/// 按打印顺序重新给值编号。
+/// 按打印顺序重新给块和值编号。
 fn renumber(blocks: &mut [Block]) {
+    let ids: BTreeMap<_, _> = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| (block.id, BlockId(index as u32)))
+        .collect();
     let mut numbers = BTreeMap::new();
     for block in blocks.iter_mut() {
         let defined = block
@@ -815,6 +885,10 @@ fn renumber(blocks: &mut [Block]) {
         }
     }
     for block in blocks.iter_mut() {
+        block.id = ids[&block.id];
+        for target in targets(&mut block.end.term) {
+            target.block = ids[&target.block];
+        }
         for value in uses(block) {
             *value = numbers[value];
         }
@@ -833,9 +907,21 @@ enum Piece {
 
 /// 正在翻译的块。
 struct Open {
+    id: BlockId,
     params: Vec<(ValueId, Type)>,
     env: Env,
     body: Vec<Inst>,
+}
+
+impl Open {
+    fn close(&mut self, term: Term, at: Option<At>) -> Block {
+        Block {
+            id: self.id,
+            params: std::mem::take(&mut self.params),
+            body: std::mem::take(&mut self.body),
+            end: Terminator { term, at },
+        }
+    }
 }
 
 struct Writer<'s, 'a> {
@@ -845,12 +931,20 @@ struct Writer<'s, 'a> {
     values: u32,
     /// 各执行形基本块末尾（终结指令写出之前）的变量绑定。
     ends: Vec<Option<Env>>,
+    blocks: Vec<Block>,
+    next_block: u32,
 }
 
-impl Writer<'_, '_> {
+impl<'a> Writer<'_, 'a> {
     fn fresh(&mut self) -> ValueId {
         self.values += 1;
         ValueId(self.values - 1)
+    }
+
+    fn fresh_block(&mut self) -> BlockId {
+        let id = BlockId(self.next_block);
+        self.next_block += 1;
+        id
     }
 
     /// 为变量开块参数。
@@ -918,6 +1012,7 @@ impl Writer<'_, '_> {
     fn piece(&mut self, piece: Piece) -> Block {
         let shape = self.shape;
         let mut open = Open {
+            id: self.ids[&piece],
             params: vec![],
             env: Env::new(),
             body: vec![],
@@ -951,18 +1046,10 @@ impl Writer<'_, '_> {
                 for pc in shape.starts[block]..last {
                     self.step(&mut open, pc);
                 }
-                return self.finish(open, piece, block);
+                return self.finish(open, block);
             }
         };
-        Block {
-            id: self.ids[&piece],
-            params: open.params,
-            body: open.body,
-            end: Terminator {
-                term: end,
-                at: None,
-            },
-        }
+        open.close(end, None)
     }
 
     /// 函数入口：参数按签名顺序，同时是参数槽和参数窗口的值。
@@ -1266,14 +1353,365 @@ impl Writer<'_, '_> {
                 let value = Self::scalar(open, src);
                 (dst, self.pure(open, word(to), Op::Fconvert(value)))
             }
-            _ => return self.raw(open, pc),
+            _ => return self.world_step(open, pc),
         };
         let (dst, value) = value;
         Self::set(open, dst, vec![value]);
     }
 
+    fn write_slot(&mut self, open: &mut Open, dst: &Id, op: Op, at: Option<At>) {
+        let types = self.shape.leaves(&self.shape.types[dst]);
+        let values = self.emit(open, types, op, at);
+        Self::set(open, dst, values);
+    }
+
+    fn check_place(&mut self, open: &mut Open, place: ValueId, site: &Site) {
+        let valid = self.pure(open, BOOL, Op::Valid(place));
+        self.check(open, Fault::InvalidLocation, valid, site.clone());
+    }
+
+    fn bounds(
+        &mut self,
+        open: &mut Open,
+        place: ValueId,
+        index: ValueId,
+        inclusive: bool,
+    ) -> ValueId {
+        let len = self.pure(open, LENGTH, Op::Len(place));
+        self.pure(open, BOOL, Op::IndexInBounds(index, len, inclusive))
+    }
+
+    fn branch_unless(&mut self, open: &mut Open, test: ValueId, missing: BlockId) {
+        let present = self.fresh_block();
+        let target = |block| Target {
+            block,
+            args: vec![],
+        };
+        self.blocks
+            .push(open.close(Term::Br(test, target(present), target(missing)), None));
+        open.id = present;
+    }
+
+    /// 只在成功的路径上形成位置和读取；两条路径的结果汇入原操作的目标槽。
+    fn probe(&mut self, open: &mut Open, dst: &Id, op: &ExecOp) {
+        let missing = self.fresh_block();
+        let (place, layout) = match op {
+            ExecOp::TryRead(_, src) => {
+                let place = Self::scalar(open, src);
+                let valid = self.pure(open, BOOL, Op::Valid(place));
+                self.branch_unless(open, valid, missing);
+                (place, self.shape.place_layout(src))
+            }
+            ExecOp::ProbeComponent(_, entity, name) => {
+                let entity = Self::scalar(open, entity);
+                let installed = self.pure(open, BOOL, Op::Installed(entity, name.clone()));
+                self.branch_unless(open, installed, missing);
+                let layout = &self.shape.program.config.components[name];
+                let ty = Type::Place(Access::ReadOnly, layout.clone());
+                (
+                    self.pure(open, ty, Op::Component(entity, name.clone())),
+                    layout,
+                )
+            }
+            ExecOp::ProbeIndex(_, base, index) => {
+                let index = Self::scalar(open, index);
+                self.probe_index(open, base, index, missing)
+            }
+            ExecOp::Builtin(_, Builtin::ArrayFirst, args, _) => {
+                let base = &args[0];
+                let Layout::Array(child) =
+                    &self.shape.program.config.layouts[self.shape.place_layout(base)]
+                else {
+                    unreachable!()
+                };
+                let array = Self::scalar(open, base);
+                let zero = self.pure(open, I32, Op::Const(json!(0)));
+                let nonempty = self.bounds(open, array, zero, false);
+                self.branch_unless(open, nonempty, missing);
+                let ty = Type::Place(Access::ReadOnly, child.clone());
+                (self.pure(open, ty, Op::ProjIndex(array, zero)), child)
+            }
+            _ => unreachable!(),
+        };
+        let types = self.shape.leaves(&Ty::Value(layout.clone()));
+        let value = self.emit(open, types, Op::Load(place), None);
+        let result = self.shape.leaves(&self.shape.types[dst]);
+        let present = self.emit(open, result.clone(), Op::PackOptional(Some(value)), None);
+        let merge = self.fresh_block();
+        let jump = |args| Term::Jump(Target { block: merge, args });
+        self.blocks.push(open.close(jump(present), None));
+        open.id = missing;
+        let absent = self.emit(open, result, Op::PackOptional(None), None);
+        self.blocks.push(open.close(jump(absent), None));
+        open.id = merge;
+        self.param(open, Var::Slot(dst.clone()));
+    }
+
+    fn probe_index(
+        &mut self,
+        open: &mut Open,
+        base: &Id,
+        index: ValueId,
+        missing: BlockId,
+    ) -> (ValueId, &'a Id) {
+        let shape = self.shape;
+        let place = Self::scalar(open, base);
+        let layout = &shape.program.config.layouts[shape.place_layout(base)];
+        let array = matches!(layout, Layout::Array(_) | Layout::FixedArray(..));
+        if array {
+            let fits = self.pure(open, BOOL, Op::FitI32(index));
+            self.branch_unless(open, fits, missing);
+        }
+        let valid = self.pure(open, BOOL, Op::Valid(place));
+        self.branch_unless(open, valid, missing);
+        let (child, exists, projection) = match layout {
+            Layout::Array(child) | Layout::FixedArray(child, _) => (
+                child,
+                self.bounds(open, place, index, false),
+                Op::ProjIndex(place, index),
+            ),
+            Layout::Map(child) | Layout::RegistryMap(_, child) => (
+                child,
+                self.pure(open, BOOL, Op::HasKey(place, index)),
+                Op::ProjKey(place, index),
+            ),
+            _ => unreachable!(),
+        };
+        self.branch_unless(open, exists, missing);
+        let ty = Type::Place(Access::ReadOnly, child.clone());
+        (self.pure(open, ty, projection), child)
+    }
+
+    fn world_step(&mut self, open: &mut Open, pc: usize) {
+        use ExecOp::*;
+        let shape = self.shape;
+        let step = &shape.region.steps[pc];
+        let site = &step.site;
+        let (dst, op, access_at) = match &step.op {
+            Resource(dst, name) => (dst, Op::Resource(name.clone()), None),
+            Local(dst, init) | ReadOnlyLocal(dst, init) => {
+                let values = Self::get(open, init);
+                for slot in &shape.removed[pc] {
+                    open.env.remove(&Var::Slot(slot.clone()));
+                }
+                (dst, Op::Local(values), at(site.clone()))
+            }
+            BorrowRead(dst, src) => (dst, Op::BorrowRead(Self::scalar(open, src)), None),
+            Component(dst, _, name) | EntityComponent(dst, _, name, _) => {
+                let entity = match &step.op {
+                    Component(_, born, _) => {
+                        self.pure(open, Type::Word(Scalar::Entity), Op::Const(json!(born)))
+                    }
+                    EntityComponent(_, entity, ..) => Self::scalar(open, entity),
+                    _ => unreachable!(),
+                };
+                let installed = self.pure(open, BOOL, Op::Installed(entity, name.clone()));
+                self.check(open, Fault::InvalidLocation, installed, site.clone());
+                (dst, Op::Component(entity, name.clone()), None)
+            }
+            Field(dst, base, name) | Case(dst, base, name) => {
+                let place = Self::scalar(open, base);
+                self.check_place(open, place, site);
+                let projection = if matches!(step.op, Case(..)) {
+                    let tag_ty = Type::Word(Scalar::Tag(shape.place_layout(base).clone()));
+                    let tag = self.pure(open, tag_ty, Op::Tag(place));
+                    let active = self.pure(open, BOOL, Op::IsCase(tag, name.clone()));
+                    self.check(open, Fault::InvalidLocation, active, site.clone());
+                    Op::ProjCase(place, name.clone())
+                } else {
+                    Op::ProjField(place, name.clone())
+                };
+                (dst, projection, None)
+            }
+            Index(dst, base, index) => {
+                let (place, index) = (Self::scalar(open, base), Self::scalar(open, index));
+                let fits = self.pure(open, BOOL, Op::FitI32(index));
+                self.check(open, Fault::OutOfBounds, fits, site.clone());
+                self.check_place(open, place, site);
+                let bounds = self.bounds(open, place, index, false);
+                self.check(open, Fault::OutOfBounds, bounds, site.clone());
+                (dst, Op::ProjIndex(place, index), None)
+            }
+            Key(dst, base, key) => {
+                let (place, key) = (Self::scalar(open, base), Self::scalar(open, key));
+                self.check_place(open, place, site);
+                let exists = self.pure(open, BOOL, Op::HasKey(place, key));
+                self.check(open, Fault::MissingKey, exists, site.clone());
+                (dst, Op::ProjKey(place, key), None)
+            }
+            Read(dst, src) => {
+                let place = Self::scalar(open, src);
+                self.check_place(open, place, site);
+                (dst, Op::Load(place), None)
+            }
+            TryRead(dst, _) | ProbeIndex(dst, ..) | ProbeComponent(dst, ..) => {
+                return self.probe(open, dst, &step.op);
+            }
+            TakeLocal(dst, src) => {
+                let place = Self::scalar(open, src);
+                let whole = self.pure(open, BOOL, Op::CanTakeLocal(place));
+                self.check(open, Fault::InvalidLocation, whole, site.clone());
+                (dst, Op::TakeLocal(place), at(site.clone()))
+            }
+            Write(dst, _)
+            | Put(dst, ..)
+            | Remove(dst, ..)
+            | Insert(dst, ..)
+            | Erase(dst, ..)
+            | Sort(dst)
+            | Clear(dst) => {
+                return self.edit_place(open, dst, &step.op, site);
+            }
+            Destroy(_) | Attach(..) | DetachEntity(..) | Install(..) | Detach(..) => {
+                return self.edit_structure(open, &step.op, site);
+            }
+            Spawn(dst) => {
+                self.charge(open, shape.class(), site.clone());
+                (dst, Op::Spawn, at(micro(site, 1)))
+            }
+            Schedule(target, args, delay) => {
+                let op = Op::Schedule {
+                    target: target.clone(),
+                    args: args
+                        .iter()
+                        .map(|(param, slot)| (param.clone(), Self::get(open, slot)))
+                        .collect(),
+                    delay: Self::scalar(open, delay),
+                };
+                self.emit(open, vec![], op, at(site.clone()));
+                return;
+            }
+            Snapshot(dst) => (dst, Op::Snapshot, at(site.clone())),
+            Builtin(dst, builtin, args, charged) => {
+                return self.world_builtin(open, pc, dst, *builtin, args, *charged);
+            }
+            _ => return self.raw(open, pc),
+        };
+        self.write_slot(open, dst, op, access_at);
+    }
+
+    fn edit_place(&mut self, open: &mut Open, dst: &Id, op: &ExecOp, site: &Site) {
+        use ExecOp::*;
+        let place = Self::scalar(open, dst);
+        if let Insert(_, index, _) | Erase(_, index) = op {
+            // 负下标在解析父位置前就失败。
+            let index = Self::scalar(open, index);
+            let zero = self.pure(open, I32, Op::Const(json!(0)));
+            let nonnegative = self.pure(open, BOOL, Op::Icmp(Cmp::Ge, index, zero));
+            self.check(open, Fault::InvalidLocation, nonnegative, site.clone());
+        }
+        self.check_place(open, place, site);
+        let op = match op {
+            Write(_, src) => Op::Store(place, Self::get(open, src)),
+            Put(_, key, src) => Op::Put(place, Self::scalar(open, key), Self::get(open, src)),
+            Remove(_, key) => Op::Remove(place, Self::scalar(open, key)),
+            Insert(_, arg, _) | Erase(_, arg) => {
+                let index = Self::scalar(open, arg);
+                let insert = matches!(op, Insert(..));
+                let bounds = self.bounds(open, place, index, insert);
+                self.check(open, Fault::InvalidLocation, bounds, site.clone());
+                match op {
+                    Insert(_, _, src) => Op::Insert(place, index, Self::get(open, src)),
+                    _ => Op::Erase(place, index),
+                }
+            }
+            Sort(_) => Op::Sort(place),
+            Clear(_) => Op::Clear(place),
+            _ => unreachable!(),
+        };
+        self.emit(open, vec![], op, at(site.clone()));
+    }
+
+    fn edit_structure(&mut self, open: &mut Open, op: &ExecOp, site: &Site) {
+        use ExecOp::*;
+        let op = match op {
+            Destroy(entity) => Op::Destroy(Self::scalar(open, entity)),
+            Attach(entity, name, _) | DetachEntity(entity, name) => {
+                let entity = Self::scalar(open, entity);
+                let alive = self.pure(open, BOOL, Op::Alive(entity));
+                self.check(open, Fault::InvalidLocation, alive, site.clone());
+                match op {
+                    Attach(_, _, src) => Op::Attach(entity, name.clone(), Self::get(open, src)),
+                    _ => Op::Detach(entity, name.clone()),
+                }
+            }
+            Install(born, name, _) | Detach(born, name) => {
+                let entity = self.pure(open, Type::Word(Scalar::Entity), Op::Const(json!(born)));
+                let installed = self.pure(open, BOOL, Op::Installed(entity, name.clone()));
+                match op {
+                    Install(_, _, src) => {
+                        let (no, yes) = (
+                            self.pure(open, BOOL, Op::Const(json!(false))),
+                            self.pure(open, BOOL, Op::Const(json!(true))),
+                        );
+                        let vacant = self.pure(open, BOOL, Op::Select(installed, no, yes));
+                        self.check(open, Fault::AlreadyInstalled, vacant, site.clone());
+                        Op::Attach(entity, name.clone(), Self::get(open, src))
+                    }
+                    _ => {
+                        self.check(open, Fault::InvalidLocation, installed, site.clone());
+                        Op::Detach(entity, name.clone())
+                    }
+                }
+            }
+            _ => unreachable!(),
+        };
+        self.emit(open, vec![], op, at(site.clone()));
+    }
+
+    fn world_builtin(
+        &mut self,
+        open: &mut Open,
+        pc: usize,
+        dst: &Id,
+        builtin: Builtin,
+        args: &[Id],
+        charged: bool,
+    ) {
+        use Builtin::*;
+        if !matches!(
+            builtin,
+            ArrayPush
+                | ArrayPop
+                | ArrayClear
+                | ArrayLength
+                | ArrayFirst
+                | ArrayContains
+                | MapRemove
+                | MapLength
+        ) {
+            return self.raw(open, pc);
+        }
+        let step = &self.shape.region.steps[pc];
+        let mut site = step.site.clone();
+        if charged {
+            self.charge(open, self.shape.class(), micro(&site, 1));
+            site = micro(&site, 2);
+        }
+        let place = Self::scalar(open, &args[0]);
+        self.check_place(open, place, &site);
+        if builtin == ArrayFirst {
+            return self.probe(open, dst, &step.op);
+        }
+        let (op, access_at) = match builtin {
+            ArrayPush => (Op::Push(place, Self::get(open, &args[1])), at(site)),
+            ArrayPop => (Op::Pop(place), at(site)),
+            ArrayClear => (Op::Clear(place), at(site)),
+            MapRemove => (Op::Remove(place, Self::scalar(open, &args[1])), at(site)),
+            ArrayContains => (Op::ArrayContains(place, Self::get(open, &args[1])), None),
+            ArrayLength | MapLength => {
+                let len = self.pure(open, LENGTH, Op::Len(place));
+                let fits = self.pure(open, BOOL, Op::FitI32(len));
+                self.check(open, Fault::Overflow, fits, site);
+                (Op::NarrowI32(len), None)
+            }
+            _ => unreachable!(),
+        };
+        self.write_slot(open, dst, op, access_at);
+    }
+
     /// 块的最后一步：终结指令，或落到下一块的跳转。
-    fn finish(&mut self, mut open: Open, piece: Piece, block: usize) -> Block {
+    fn finish(&mut self, mut open: Open, block: usize) -> Block {
         use ExecOp::*;
         let shape = self.shape;
         let pc = shape.last(block);
@@ -1392,11 +1830,6 @@ impl Writer<'_, '_> {
                 }
             }
         };
-        Block {
-            id: self.ids[&piece],
-            params: open.params,
-            body: open.body,
-            end: Terminator { term, at: term_at },
-        }
+        open.close(term, term_at)
     }
 }

@@ -253,8 +253,16 @@ pub enum Op {
     OvArith(ArithOp, ValueId, ValueId),
     /// 整数是否落在 i32 内。
     FitI32(ValueId),
+    /// 把已通过 i32 范围检查的整数收窄。
+    NarrowI32(ValueId),
+    /// 整数下标、容器长度、是否允许等于长度（插入）。
+    IndexInBounds(ValueId, ValueId, bool),
     /// 条件为真取前者，否则取后者。
     Select(ValueId, ValueId, ValueId),
+    /// 只读借用沿用原位置的见证。
+    BorrowRead(ValueId),
+    /// 探测结果：有值时承载载荷的各叶；缺失时取可选布局的空分支或 `Maybe` 的空值。
+    PackOptional(Option<Vec<ValueId>>),
     /// 分支编号是不是这个分支。
     IsCase(ValueId, Id),
     /// 裸字在已知分支下解释成该分支载荷的第几个叶：裸字、和型布局、分支、叶序号（从 0 数）。
@@ -308,12 +316,20 @@ pub enum Op {
     // —— 世界读 ——
     /// 位置是否有效。
     Valid(ValueId),
+    /// 位置是否是本激活内仍有效的整个局部。
+    CanTakeLocal(ValueId),
     /// 数组或表的长度。
     Len(ValueId),
     /// 和型位置的分支编号。
     Tag(ValueId),
     /// 实体上是否装有该组件。
     Installed(ValueId, Id),
+    /// 实体是否存活。
+    Alive(ValueId),
+    /// 有效表位置上是否存在这个键。
+    HasKey(ValueId, ValueId),
+    /// 有效数组位置上是否含有与给定值相等的元素。
+    ArrayContains(ValueId, Vec<ValueId>),
     /// 读位置上的值（平铺值按叶展开）。
     Load(ValueId),
     /// 记录字段投影。
@@ -345,8 +361,9 @@ pub enum Op {
     /// 取走整个局部，结果是它的值。
     TakeLocal(ValueId),
     Destroy(ValueId),
-    /// 给实体装上组件（已装则替换）。
+    /// 装上组件（已装则替换）；是否要求实体存活或组件缺失由前序检查决定。
     Attach(ValueId, Id, Vec<ValueId>),
+    /// 卸下组件（没有则无动作）；前序检查决定是要求实体存活还是组件已安装。
     Detach(ValueId, Id),
 
     // —— 带位点的世界写：失败无法在调用前拆出 ——

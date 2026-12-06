@@ -321,7 +321,7 @@ fn edits_follow_the_kill_rule_of_the_table() {
         Edit::Install(v(1), "C".into())
     );
     assert_eq!(edit(Op::Destroy(v(1))), Edit::Destroy(v(1)));
-    assert_eq!(edit(Op::Spawn), Edit::Nothing);
+    assert_eq!(edit(Op::Spawn), Edit::Spawn);
     assert_eq!(
         edit(Op::ExternCall("f".into(), vec![], "i32".into())),
         Edit::Nothing

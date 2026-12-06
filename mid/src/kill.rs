@@ -44,6 +44,7 @@ pub enum Fact<R, D, E> {
     /// 实体上是否装有该组件。
     Installed(E, Id),
     Alive(E),
+    NotAlive(E),
 }
 
 /// 位置事实种类的集合。
@@ -141,6 +142,8 @@ pub struct KillSet<R, D, E> {
     pub components: Vec<(E, Option<Id>)>,
     /// 可能同实体的存活。
     pub alive: Vec<E>,
+    /// 新出生号可能与任一已计算的实体号相同。
+    pub not_alive: bool,
 }
 
 /// 一条写：种类与它作用的位置、操作数。
@@ -170,6 +173,7 @@ pub enum Edit<R, D, E> {
     /// 装上或卸下组件。
     Install(E, Id),
     Destroy(E),
+    Spawn,
 }
 
 impl<R, D> Position<R, D> {
@@ -257,6 +261,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
             areas: vec![],
             components: vec![],
             alive: vec![],
+            not_alive: false,
         };
         let mut at = |position: &Position<R, D>, areas: Vec<Area<D>>| {
             set.root = Some(position.root.clone());
@@ -343,6 +348,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
                 set.components = vec![(entity.clone(), None)];
                 set.alive = vec![entity.clone()];
             }
+            Self::Spawn => set.not_alive = true,
         }
         set
     }
@@ -378,6 +384,7 @@ impl<R: Clone, D: Clone, E> KillSet<R, D, E> {
                 .alive
                 .iter()
                 .any(|other| alias.may_same_entity(other, entity)),
+            Fact::NotAlive(_) => self.not_alive,
         }
     }
 
@@ -458,6 +465,7 @@ impl<R> Edit<R, ValueId, ValueId> {
                 Op::Attach(entity, component, _) | Op::Detach(entity, component),
             ) => Self::Install(*entity, component.clone()),
             (Kills::Destroy, Op::Destroy(entity)) => Self::Destroy(*entity),
+            (Kills::Spawn, Op::Spawn) => Self::Spawn,
             (kills, op) => unreachable!("效果表的杀死规则 {kills:?} 与指令不符：{op:?}"),
         }
     }

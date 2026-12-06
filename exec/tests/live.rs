@@ -175,6 +175,7 @@ fn fixtures() -> Vec<(String, String)> {
         ("samples/array", include_str!("../../exec/samples/array.exec")),
         ("samples/default", include_str!("../../exec/samples/default.exec")),
         ("samples/fields", include_str!("../../exec/samples/fields.exec")),
+        ("samples/map", include_str!("../../exec/samples/map.exec")),
         ("samples/query", include_str!("../../exec/samples/query.exec")),
         ("samples/reinsert", include_str!("../../exec/samples/reinsert.exec")),
         ("samples/whole", include_str!("../../exec/samples/whole.exec")),

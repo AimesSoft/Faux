@@ -4,11 +4,11 @@ use common::*;
 use faux_exec::{
     ir::{Program, Site},
     model::{Fault, World},
-    reference::{ExecutionFault, Segment, Status},
+    reference::{Event, ExecutionFault, FrameMeter, Operand, Segment, Status},
 };
 use faux_mid::{
     build,
-    eval::{Differ, Frame, Pairing},
+    eval::{Differ, Frame, Pairing, SessionDiffer},
     ir::*,
 };
 use serde_json::{Value, json};
@@ -31,8 +31,26 @@ fn entry(program: &Program, region: &str) -> Program {
 
 /// 构形后差分，每帧给定预算和燃料；两边不一致就失败。返回参考执行器各帧的结果。
 fn differ(name: &str, program: &Program, budget: u64, fuel: u64) -> Vec<Frame> {
+    let module = shape(name, program);
+    run_differ(name, program, &module, budget, fuel)
+}
+
+fn shape(name: &str, program: &Program) -> Module {
     let module = build::module(program).unwrap_or_else(|err| panic!("{name}：{err}"));
-    let mut differ = Differ::new(program, &module).unwrap();
+    if let Err(errors) = faux_mid::verify::verify(&module) {
+        panic!("{name}：构形未通过校验：{errors:#?}");
+    }
+    module
+}
+
+fn run_differ(
+    name: &str,
+    program: &Program,
+    module: &Module,
+    budget: u64,
+    fuel: u64,
+) -> Vec<Frame> {
+    let mut differ = Differ::new(program, module).unwrap();
     differ
         .run_metered(budget, fuel)
         .unwrap_or_else(|err| panic!("{name}（预算 {budget}，燃料 {fuel}）：{err}"))
@@ -70,10 +88,11 @@ fn outcomes(frames: &[Frame]) -> Vec<Result<Status, ExecutionFault>> {
 
 /// 扫一遍预算和燃料，每种组合都差分；返回见到的计费耗尽故障。
 fn sweep(name: &str, program: &Program, budgets: &[u64], fuels: &[u64]) -> Vec<ExecutionFault> {
+    let module = shape(name, program);
     let mut exhausted = vec![];
     for &budget in budgets {
         for &fuel in fuels {
-            for frame in differ(name, program, budget, fuel) {
+            for frame in run_differ(name, program, &module, budget, fuel) {
                 if let Err(fault) = frame.outcome
                     && matches!(fault.kind, Fault::Abandoned | Fault::FuelExhausted)
                 {
@@ -131,6 +150,314 @@ fn loads_under_assorted_meters() {
             .iter()
             .any(|fault| fault.kind == Fault::FuelExhausted)
     );
+}
+
+/// 每个用例只列出相关的访问。共用布局包含嵌套数组、整数表和注册表。
+fn world_case(steps: &str) -> Program {
+    let head = r#"
+{"session":"world","entry":"main","layouts":{"i32":"I32","bool":"Bool","entity":"Entity","unit":{"Record":{}},"u64":{"Number":{"Integer":{"bits":64,"signed":false,"overflow":"Check"}}},"Items":{"Array":"i32"},"Matrix":{"Array":"Items"},"Table":{"Map":"i32"},"Colors":{"RegistryId":["red","blue"]},"Palette":{"RegistryMap":["Colors","i32"]},"Record":{"Record":{"table":"Table"}},"Choice":{"Sum":{"left":"i32","right":"i32"}},"opt":{"Sum":{"none":"unit","some":"i32"}},"opt_items":{"Sum":{"none":"unit","some":"Items"}}},"resources":{"items":["Items",[4,1]],"matrix":["Matrix",[[6]]],"table":["Table",{"1":3}],"palette":["Palette",{"red":8}],"choice":["Choice",{"left":5}]},"components":{"Bag":"Record","Score":"i32"},"installed":[[1,"Bag",{"table":{"1":7}}],[1,"Score",2]],"before_resume":null,"budget":32,"fuel":32}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"array":{"Inout":"Items"},"cell":{"Inout":"i32"},"choice":{"Inout":"Choice"},"component":{"Inout":"Record"},"entity":{"Value":"entity"},"found":{"Value":"opt"},"found_items":{"Value":"opt_items"},"keep":{"Value":"opt"},"key":{"Value":"i32"},"len":{"Value":"i32"},"matrix":{"Inout":"Matrix"},"matrix_value":{"Value":"Matrix"},"maybe":{"Maybe":"i32"},"n":{"Value":"i32"},"palette":{"Inout":"Palette"},"present":{"Value":"bool"},"registry":{"Value":"Colors"},"second":{"ReadOnly":"i32"},"table":{"Inout":"Table"},"unit":{"Value":"unit"},"wide":{"Value":"u64"},"zero":{"Value":"i32"}},"owner":"world","lower":null}
+begin:0 - Int ["n",9]
+begin:1 - Int ["zero",0]
+begin:2 - Int ["key",1]
+"#;
+    format!("{head}{steps}\nend:0 - Return \"n\"")
+        .parse()
+        .unwrap()
+}
+
+const NESTED_STALE: &str = r#"
+base:0 - Resource ["matrix","matrix"]
+base:1 ! Index ["array","matrix","zero"]
+base:2 ! Read ["matrix_value","matrix"]
+base:3 ! Write ["matrix","matrix_value"]
+"#;
+const TABLE_STALE: &str = r#"
+base:0 ! Component ["component",1,"Bag"]
+base:1 ! Field ["table","component","table"]
+base:2 ! Detach [1,"Bag"]
+"#;
+const CELL_STALE: &str = r#"
+base:0 - Resource ["array","items"]
+base:1 ! Index ["cell","array","zero"]
+base:2 ! Sort "array"
+"#;
+
+#[test]
+fn world_checks_report_the_reference_fault() {
+    for (prefix, attempt, kind) in [
+        (
+            NESTED_STALE,
+            r#"Index ["cell","array","key"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Insert ["array","zero","n"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Erase ["array","zero"]"#,
+            Fault::InvalidLocation,
+        ),
+        (NESTED_STALE, r#"Sort "array""#, Fault::InvalidLocation),
+        (NESTED_STALE, r#"Clear "array""#, Fault::InvalidLocation),
+        (
+            NESTED_STALE,
+            r#"Builtin ["unit","ArrayPush",["array","n"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Builtin ["found","ArrayPop",["array"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Builtin ["unit","ArrayClear",["array"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Builtin ["found","ArrayFirst",["array"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Builtin ["present","ArrayContains",["array","n"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            NESTED_STALE,
+            r#"Builtin ["len","ArrayLength",["array"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Key ["cell","table","zero"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Field ["table","component","table"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Put ["table","key","n"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Remove ["table","key"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Builtin ["found","MapRemove",["table","key"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            TABLE_STALE,
+            r#"Builtin ["len","MapLength",["table"],false]"#,
+            Fault::InvalidLocation,
+        ),
+        (CELL_STALE, r#"Read ["n","cell"]"#, Fault::InvalidLocation),
+        (CELL_STALE, r#"Write ["cell","n"]"#, Fault::InvalidLocation),
+        (
+            r#"base:0 - Resource ["choice","choice"]"#,
+            r#"Case ["cell","choice","right"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            r#"base:0 - Resource ["array","items"]"#,
+            r#"Index ["cell","array","n"]"#,
+            Fault::OutOfBounds,
+        ),
+        (
+            r#"base:0 - Resource ["array","items"]"#,
+            r#"Insert ["array","n","key"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            "base:0 - Resource [\"array\",\"items\"]\nbase:1 - Int [\"key\",-1]",
+            r#"Erase ["array","key"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            "base:0 - Resource [\"array\",\"items\"]\nbase:1 - Int [\"key\",2]",
+            r#"Erase ["array","key"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            r#"base:0 - Resource ["table","table"]"#,
+            r#"Key ["cell","table","zero"]"#,
+            Fault::MissingKey,
+        ),
+        (
+            "base:0 - Resource [\"palette\",\"palette\"]\nbase:1 - Const [\"registry\",\"blue\"]",
+            r#"Key ["cell","palette","registry"]"#,
+            Fault::MissingKey,
+        ),
+        (
+            "",
+            r#"Component ["component",2,"Bag"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            r#"base:0 - Const ["entity",2]"#,
+            r#"EntityComponent ["cell","entity","Score",true]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            r#"base:0 - Const ["entity",2]"#,
+            r#"Attach ["entity","Score","n"]"#,
+            Fault::InvalidLocation,
+        ),
+        (
+            r#"base:0 - Const ["entity",2]"#,
+            r#"DetachEntity ["entity","Score"]"#,
+            Fault::InvalidLocation,
+        ),
+        ("", r#"Install [1,"Score","n"]"#, Fault::AlreadyInstalled),
+        ("", r#"Detach [2,"Score"]"#, Fault::InvalidLocation),
+    ] {
+        let program = world_case(&format!("{prefix}\nattempt:17 ! {attempt}"));
+        let module = shape(attempt, &program);
+        assert!(
+            module.functions["main"]
+                .blocks
+                .iter()
+                .flat_map(|block| &block.body)
+                .all(|inst| !matches!(inst.op, Op::RawOp { .. })),
+            "{attempt}"
+        );
+        let frames = run_differ(attempt, &program, &module, 32, 32);
+        assert_eq!(
+            outcomes(&frames),
+            [fault(kind, 0, 0, "attempt:17")],
+            "{attempt}"
+        );
+    }
+}
+
+#[test]
+fn world_checks_keep_fault_and_charge_order() {
+    let program = world_case(&format!(
+        "{NESTED_STALE}\nlarge:0 - Const [\"wide\",18446744073709551615]\nattempt:17 ! Index [\"cell\",\"array\",\"wide\"]"
+    ));
+    assert_eq!(
+        outcomes(&matches_run("下标先验范围", &program)),
+        [fault(Fault::OutOfBounds, 0, 0, "attempt:17")]
+    );
+
+    let program = world_case(&format!(
+        "{NESTED_STALE}\nattempt:17 ! Builtin [\"found\",\"ArrayPop\",[\"array\"],true]"
+    ));
+    for (budget, fuel, kind, site) in [
+        (0, 0, Fault::Abandoned, "attempt:18"),
+        (1, 0, Fault::FuelExhausted, "attempt:18"),
+        (1, 1, Fault::InvalidLocation, "attempt:19"),
+    ] {
+        assert_eq!(
+            outcomes(&differ("弹出先计费", &program, budget, fuel)),
+            [fault(kind, 0, 0, site)]
+        );
+    }
+
+    let mut program = world_case(r#"attempt:17 ! Spawn "entity""#);
+    program.config.installed[0].0 = u64::MAX;
+    for (budget, fuel, kind, site) in [
+        (0, 0, Fault::Abandoned, "attempt:17"),
+        (1, 0, Fault::FuelExhausted, "attempt:17"),
+        (1, 1, Fault::Overflow, "attempt:18"),
+    ] {
+        assert_eq!(
+            outcomes(&differ("生成先计费", &program, budget, fuel)),
+            [fault(kind, 0, 0, site)]
+        );
+    }
+}
+
+#[test]
+fn probes_and_edits_preserve_values_and_witnesses() {
+    let program = world_case(
+        r#"
+array:0 - Resource ["array","items"]
+array:1 ! Index ["cell","array","zero"]
+push:0 ! Builtin ["unit","ArrayPush",["array","n"],true]
+array:3 ! Read ["len","cell"]
+array:4 ! Builtin ["len","ArrayLength",["array"],false]
+array:5 ! Insert ["array","len","key"]
+array:6 ! Erase ["array","key"]
+array:7 ! Builtin ["present","ArrayContains",["array","n"],false]
+array:8 ! Builtin ["keep","ArrayFirst",["array"],false]
+array:9 ! Builtin ["found","ArrayPop",["array"],false]
+array:10 ! Builtin ["unit","ArrayClear",["array"],false]
+array:11 - TryRead ["maybe","cell"]
+array:12 - Const ["wide",18446744073709551615]
+array:13 - ProbeIndex ["found","array","wide"]
+first_pause:0 - Yield
+map:0 - Resource ["palette","palette"]
+map:1 - Const ["registry","red"]
+map:2 ! Key ["cell","palette","registry"]
+map:3 - Int ["n",-7]
+map:4 ! Put ["palette","registry","n"]
+map:5 - BorrowRead ["second","cell"]
+map:6 ! Read ["n","second"]
+map:7 - TryRead ["maybe","second"]
+map:8 - ProbeIndex ["keep","palette","registry"]
+map:9 ! Builtin ["found","MapRemove",["palette","registry"],false]
+map:10 ! Builtin ["len","MapLength",["palette"],false]
+map:11 - Resource ["matrix","matrix"]
+map:12 - ProbeIndex ["found_items","matrix","zero"]
+map:13 - Yield
+local:0 - Local ["cell","n"]
+local:1 ! TakeLocal ["n","cell"]
+local:2 - ReadOnlyLocal ["second","n"]
+local:3 ! Read ["n","second"]
+case:0 - Resource ["choice","choice"]
+case:1 ! Case ["cell","choice","left"]
+case:2 ! Write ["cell","n"]
+entity:0 - Const ["entity",2]
+entity:1 ! Install [2,"Score","n"]
+entity:2 - ProbeComponent ["keep","entity","Score"]
+entity:3 ! EntityComponent ["cell","entity","Score",true]
+entity:4 ! Detach [2,"Score"]
+entity:5 - ProbeComponent ["found","entity","Score"]
+entity:6 - Yield
+entity:7 - Destroy "entity"
+"#,
+    );
+    let module = shape("探测和编辑", &program);
+    let mut differ = Differ::new(&program, &module).unwrap();
+    for expected in [
+        vec![
+            ("maybe", Value::Null),
+            ("found", json!({"none":{}})),
+            ("keep", json!({"some":4})),
+            ("present", json!(true)),
+        ],
+        vec![
+            ("maybe", json!({"some":-7})),
+            ("found", json!({"some":-7})),
+            ("keep", json!({"some":-7})),
+            ("found_items", json!({"some":[6]})),
+            ("len", json!(0)),
+        ],
+        vec![("keep", json!({"some":-7})), ("found", json!({"none":{}}))],
+    ] {
+        assert_eq!(
+            differ.advance(32, 32).unwrap().outcome,
+            Ok(Status::Suspended)
+        );
+        let slots = &differ.reference.task.segments[0].slots;
+        for (slot, value) in expected {
+            assert_eq!(slots[slot], Operand::Data(value), "{slot}");
+        }
+    }
+    assert_eq!(differ.advance(32, 32).unwrap().outcome, done(json!(-7)));
 }
 
 /// 会溢出、除零、MIN/-1、移位越界、浮点转整数越界、计费耗尽的小程序；每个区域单独作入口。
@@ -546,13 +873,17 @@ main:1 - Return "n"
 /// 同一帧里两次捕获快照应给不同句柄（`Stepper` 跨步保留本帧快照表），跨帧后新帧的表从 0 重计。
 #[test]
 fn snapshots_share_a_per_frame_table() {
-    let program: Program = r#"{"session":"snap_frame","entry":"main","layouts":{"Snap":"Snapshot","bool":"Bool","i32":"I32"},"resources":{"n":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
-region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"Snap"},"b":{"Value":"Snap"},"c":{"Value":"Snap"},"eq_ab":{"Value":"bool"},"eq_ac":{"Value":"bool"},"eq_bc":{"Value":"bool"},"out":{"Value":"i32"},"p":{"Inout":"i32"},"two":{"Value":"i32"}},"owner":null,"lower":null}
+    let program: Program = r#"{"session":"snap_frame","entry":"main","layouts":{"Snap":"Snapshot","Ticket":"SaveTicket","bool":"Bool","i32":"I32","text":"Text","unit":{"Record":{}}},"resources":{"n":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"Snap"},"b":{"Value":"Snap"},"c":{"Value":"Snap"},"eq_ab":{"Value":"bool"},"eq_ac":{"Value":"bool"},"eq_bc":{"Value":"bool"},"name":{"Value":"text"},"out":{"Value":"i32"},"p":{"Inout":"i32"},"ticket":{"Value":"Ticket"},"two":{"Value":"i32"},"u":{"Value":"unit"}},"owner":"main","lower":null}
 m:0 ! Snapshot "a"
 m:1 - Resource ["p","n"]
 m:2 - Int ["two",2]
 m:3 ! Write ["p","two"]
+timer:0 ! Schedule ["later",{"value":"two"},"two"]
 m:4 ! Snapshot "b"
+save:0 - Const ["name","slot"]
+save:1 ! Builtin ["ticket","IssueTicket",["name"],false]
+save:2 ! Builtin ["u","WriteSave",["ticket","name","b"],false]
 m:5 - Equal ["eq_ab","a","b",false]
 m:6 - Branch ["eq_ab","bad:0","pause:0"]
 pause:0 - Yield
@@ -565,9 +896,232 @@ ok:0 - Int ["out",1]
 ok:1 - Return "out"
 bad:0 - Int ["out",0]
 bad:1 - Return "out"
+region later {"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+later:0 - Return "value"
 "#
     .parse()
     .unwrap();
     let frames = matches_run("snap_frame", &program);
-    assert_eq!(outcomes(&frames), vec![Ok(Status::Suspended), done(json!(1))]);
+    assert_eq!(
+        outcomes(&frames),
+        vec![Ok(Status::Suspended), done(json!(1))]
+    );
+
+    let module = shape("定时溢出", &program);
+    let mut differ = Differ::new(&program, &module).unwrap();
+    differ.reference.frame = u64::MAX - 1;
+    differ.tested.frame = u64::MAX - 1;
+    assert_eq!(
+        differ.advance(64, 64).unwrap().outcome,
+        fault(Fault::Overflow, u64::MAX - 1, 0, "timer:0")
+    );
+}
+
+#[test]
+fn session_differ_matches_timers_snapshots_saves_events_inputs_views_and_rollback() {
+    let text = r#"{"session":"sess_diff","entry":"root","layouts":{"i32":"I32","u32":{"Number":{"Integer":{"bits":32,"signed":false,"overflow":"Check"}}},"f64":{"Number":"F64"},"bool":"Bool","text":"Text","unit":{"Record":{}},"Snap":"Snapshot","Ticket":"SaveTicket","Msg":{"Record":{"val":"i32"}},"ArrMsg":{"Array":"Msg"},"Color":{"Record":{"0":"f64","1":"f64","2":"f64"}}},"resources":{"score":["i32",10],"hits":["i32",0],"slot_a":["text","slot_a"]},"components":{},"installed":[],"before_resume":null,"budget":128,"fuel":128}
+region root {"signature":{"params":[],"result":"unit"},"slots":{"r":{"Inout":"i32"},"cur":{"Value":"i32"},"five":{"Value":"i32"},"four":{"Value":"i32"},"delay":{"Value":"i32"},"next":{"Value":"i32"},"ev":{"Value":"Msg"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+r:0 - Resource ["r","score"]
+r:1 ! Read ["cur","r"]
+r:2 - Int ["five",5]
+r:3 ! Add ["next","cur","five"]
+r:4 ! Write ["r","next"]
+r:5 - PackRecord ["ev",{"val":"five"}]
+r:6 - Emit ["Msg","ev"]
+r:7 - Int ["four",4]
+r:8 - Int ["delay",2]
+r:9 ! Schedule ["on_timer",{"add":"four"},"delay"]
+r:11 ! Start ["bg_worker",{"n":"five"}]
+r:13 - PackRecord ["u",{}]
+r:14 - Return "u"
+region bg_worker {"signature":{"params":[["n",{"Value":"i32"}]],"result":"unit"},"slots":{"hr":{"Inout":"i32"},"hcur":{"Value":"i32"},"hnext":{"Value":"i32"},"msg":{"Value":"text"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+bw:0 - Resource ["hr","hits"]
+bw:1 ! Read ["hcur","hr"]
+bw:2 ! Add ["hnext","hcur","n"]
+bw:3 ! Write ["hr","hnext"]
+bw:4 - Const ["msg","bg"]
+bw:5 ! Builtin ["u","Print",["msg"],false]
+bw:6 - PackRecord ["u",{}]
+bw:7 - Return "u"
+region sys_main {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Inout":"i32"},"hr":{"Inout":"i32"},"cur":{"Value":"i32"},"cur2":{"Value":"i32"},"hcur":{"Value":"i32"},"h1":{"Value":"i32"},"h2":{"Value":"i32"},"cmd":{"Value":"Msg"},"cmd_p":{"Inout":"Msg"},"cmd_f":{"Inout":"i32"},"delta":{"Value":"i32"},"cursor":{"InputCursor":"Msg"},"evs":{"Value":"ArrMsg"},"evs_p":{"Inout":"ArrMsg"},"ev":{"Value":"Msg"},"evlen":{"Value":"i32"},"ext":{"Value":"i32"},"snap":{"Value":"Snap"},"sr":{"Inout":"text"},"sname":{"Value":"text"},"ticket":{"Value":"Ticket"},"msg":{"Value":"text"},"u":{"Value":"unit"}},"owner":"sys_main","lower":null}
+m:0 - Resource ["r","score"]
+m:1 - OpenInputs ["cursor","Msg"]
+in:0 - AdvanceInput ["cursor","cmd","after_in:0"]
+in:1 - Local ["cmd_p","cmd"]
+in:2 ! Field ["cmd_f","cmd_p","val"]
+in:3 ! Read ["delta","cmd_f"]
+in:4 ! Read ["cur","r"]
+in:5 ! Add ["cur2","cur","delta"]
+in:6 ! Write ["r","cur2"]
+in:7 ! Back "in:0"
+after_in:0 ! Read ["cur","r"]
+after_in:1 ! ExternCall ["ext","host.math::bump",["cur"],false]
+after_in:2 - Resource ["hr","hits"]
+after_in:3 ! Read ["hcur","hr"]
+after_in:4 ! Add ["h1","hcur","ext"]
+after_in:5 - Events ["evs","Msg"]
+after_in:6 - Local ["evs_p","evs"]
+after_in:7 ! Builtin ["evlen","ArrayLength",["evs_p"],false]
+after_in:8 ! Add ["h2","h1","evlen"]
+after_in:9 ! Write ["hr","h2"]
+after_in:10 - PackRecord ["ev",{"val":"cur"}]
+after_in:11 - Emit ["Msg","ev"]
+after_in:12 - Const ["msg","step"]
+after_in:13 ! Builtin ["u","Print",["msg"],false]
+after_in:14 ! Snapshot "snap"
+after_in:15 - Resource ["sr","slot_a"]
+after_in:16 ! Read ["sname","sr"]
+after_in:17 ! Builtin ["ticket","IssueTicket",["sname"],false]
+after_in:18 ! Builtin ["u","WriteSave",["ticket","sname","snap"],false]
+after_in:19 - Yield
+after_in:20 ! Read ["cur","r"]
+after_in:21 - Return "cur"
+region on_timer {"signature":{"params":[["add",{"Value":"i32"}]],"result":"unit"},"slots":{"r":{"Inout":"i32"},"cur":{"Value":"i32"},"next":{"Value":"i32"},"msg":{"Value":"text"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+t:0 - Resource ["r","score"]
+t:1 ! Read ["cur","r"]
+t:2 ! Add ["next","cur","add"]
+t:3 ! Write ["r","next"]
+t:4 - Const ["msg","timer"]
+t:5 ! Builtin ["u","Print",["msg"],false]
+t:6 - PackRecord ["u",{}]
+t:7 - Return "u"
+region hud_view {"signature":{"params":[],"result":"unit"},"slots":{"r":{"Inout":"i32"},"cur":{"Value":"i32"},"idx":{"Value":"u32"},"half":{"Value":"f64"},"color":{"Value":"Color"},"layer":{"Value":"text"},"panel":{"Value":"text"},"panel_msg":{"Value":"text"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+v:0 - Resource ["r","score"]
+v:1 ! Read ["cur","r"]
+v:2 - Const ["idx",0]
+v:3 - Const ["half",0]
+v:4 - PackRecord ["color",{"0":"half","1":"half","2":"half"}]
+v:5 - Const ["layer","grid"]
+v:6 ! Builtin ["u","FillCell",["layer","idx","color"],false]
+v:7 - Const ["panel","hud"]
+v:8 - Const ["panel_msg","ok"]
+v:9 ! Builtin ["u","PanelText",["panel","panel_msg"],false]
+v:10 ! ExternCall ["u","host.ui::sync",["cur"],true]
+v:13 - PackRecord ["u",{}]
+v:14 - Return "u""#;
+    let program: Program = text.parse().unwrap();
+    program.check().unwrap();
+    let module = shape("sess_diff", &program);
+    let mut differ = SessionDiffer::new(&program, &module).unwrap();
+    differ.register_extern("host.math::bump", |args| {
+        let v = args[0].as_i64().unwrap();
+        Ok(json!(v % 2 + 1))
+    });
+
+    let meter = FrameMeter {
+        budget: 128,
+        fuel: 128,
+    };
+    differ.root("root", 0, false, meter).unwrap().unwrap();
+    assert_eq!(differ.reference.tasks().len(), 1);
+
+    let systems = vec!["sys_main".to_string()];
+    let views = vec!["hud_view".to_string()];
+    for frame in 0..4u64 {
+        let inputs = if frame == 0 || frame == 2 {
+            vec![Event {
+                layout: "Msg".into(),
+                value: json!({"val": 3}),
+            }]
+        } else {
+            vec![]
+        };
+        let segs = differ
+            .step(
+                &systems,
+                inputs,
+                FrameMeter {
+                    budget: 128,
+                    fuel: 128,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let view_res = differ
+            .views(
+                &views,
+                segs,
+                FrameMeter {
+                    budget: 128,
+                    fuel: 128,
+                },
+            )
+            .unwrap();
+        assert_eq!(view_res, vec![Ok(())]);
+    }
+    assert_eq!(
+        differ
+            .reference
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource("score".into()),
+                path: vec![],
+            })
+            .unwrap(),
+        json!(25)
+    );
+    assert!(!differ.reference.saves.is_empty());
+    assert!(
+        differ.reference.saves[0]
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .timers
+            .len()
+            == 1
+    );
+    assert!(differ.reference.output.iter().any(|line| line == "timer"));
+    assert!(differ.reference.output.iter().any(|line| line == "step"));
+    assert!(differ.reference.output.iter().any(|line| line == "bg"));
+    assert!(!differ.reference.log.is_empty());
+    assert!(!differ.reference.overlay.is_empty());
+    assert!(!differ.reference.host_requests.is_empty());
+    assert!(
+        differ
+            .reference
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource("hits".into()),
+                path: vec![],
+            })
+            .unwrap()
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+
+    // 燃料与预算耗尽时的会话级回滚一致性（step 在中途修改后再受阻回滚，view 同样）
+    let err = differ
+        .step(
+            &systems,
+            vec![
+                Event {
+                    layout: "Msg".into(),
+                    value: json!({"val": 9}),
+                },
+                Event {
+                    layout: "Msg".into(),
+                    value: json!({"val": 11}),
+                },
+            ],
+            FrameMeter {
+                budget: 128,
+                fuel: 1,
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind, Fault::FuelExhausted);
+
+    let view_errs = differ
+        .views(
+            &views,
+            0,
+            FrameMeter {
+                budget: 0,
+                fuel: 128,
+            },
+        )
+        .unwrap();
+    assert_eq!(view_errs[0].as_ref().unwrap_err().kind, Fault::Abandoned);
 }

@@ -4,6 +4,8 @@ func breed {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner
 b0():
   Charge "Inherited" @"breed:0" f0
   v0: entity = Spawn @"breed:1" f0
+  v9: bool = Alive "v0"
+  Check ["InvalidLocation","v9"] @"breed:2" f0
   v1: bool = Installed ["v0","Health"]
   v2: bool = Const false
   v3: bool = Const true

@@ -332,12 +332,16 @@ fn verify(
             ));
         }
     }
-    let alive_after = after.entity_snapshot();
-    for entity in before.entity_snapshot().keys() {
+    for entity in before.entities().union(after.entities()) {
+        let old = before.entities().contains(entity);
         facts.push((
-            Fact::Alive(*entity),
-            Some(json!(true)),
-            Some(json!(alive_after.contains_key(entity))),
+            if old {
+                Fact::Alive(*entity)
+            } else {
+                Fact::NotAlive(*entity)
+            },
+            Some(json!(old)),
+            Some(json!(after.entities().contains(entity))),
         ));
         for key in cfg.components.keys() {
             facts.push((
@@ -359,7 +363,7 @@ fn verify(
             let preserved = match fact {
                 Fact::At(PlaceFact::Valid, _) => new.is_some(),
                 Fact::At(..) => new.is_none() || new == old,
-                Fact::Installed(..) | Fact::Alive(_) => new == old,
+                Fact::Installed(..) | Fact::Alive(_) | Fact::NotAlive(_) => new == old,
             };
             if !preserved && !vague {
                 changed += 1;
@@ -867,11 +871,11 @@ fn detach_kills_that_component() {
 }
 
 #[test]
-fn spawn_kills_nothing() {
+fn spawn_kills_negative_liveness() {
     let fx = fixture();
     let changed = verify(
         &fx,
-        &W::Nothing,
+        &W::Spawn,
         |w, _| {
             w.spawn().unwrap();
         },
@@ -881,7 +885,7 @@ fn spawn_kills_nothing() {
             valid(at(&res("items"), &[i(0)])),
         ],
     );
-    assert_eq!(changed, 0);
+    assert_eq!(changed, 1);
 }
 
 #[test]

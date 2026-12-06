@@ -2,7 +2,7 @@
 //!
 //! 值。字是执行形的 JSON 表示，分支编号写分支名；裸字是 64 位无符号数；位置和不透明值是执行形的
 //! 操作数原样。承载一个槽的一列值与执行形操作数之间按槽类型换算：平铺记录按字段名拼接各叶；
-//! 和型是分支编号加载荷宽度个裸字，载荷的各叶按原生后端的字平铺编码（整数按位宽截断，`fix`、
+//! 和型是分支编号加载荷宽度个裸字（有符号整数符号扩展，无符号整数零扩展，`fix`、
 //! 浮点、实体、快照取原来的 64 位，布尔取 0 或 1，注册表条目、内层分支取序号，文本取求值器内的
 //! 句柄号），多出的裸字补 0。报告溢出的算术溢出时给的值没有意义，记作毒值。
 //!
@@ -18,7 +18,7 @@
 //! 实参。挂起时每个激活的继续点取自帧状态，此前的值全部丢掉，恢复后只能用帧状态里的值。帧与段
 //! 照 `State::advance_metered` 推进：帧首系统是第 0 段，故障时整帧回滚。
 //!
-//! 比较。两边从同一初态出发逐帧推进，每帧比较结果、故障、余额、世界和任务。世界按值比较，见证号
+//! 比较。两边从同一初态出发逐帧推进，每帧比较结果、故障、余额、出箱、快照、世界和任务。世界按值比较，见证号
 //! 和激活号用两张单射表（参考 → 被测）比较：首次配对时登记，再次出现必须一致，冲突即不等；帧回滚
 //! 时表一起回滚。任务只在挂起时有内容，比较帧状态里的槽：被测一侧的每个槽参考一侧都要有且相等。
 
@@ -27,17 +27,21 @@ use faux_exec::{
     abi::{Id, Layout, Names, Ty},
     ir::Program,
     ir::Site,
-    model::{Body, Cell, Fault, Place, Root, World},
+    model::{Body, Cell, Fault, Outcome, Place, Projection, Root, World},
     number::{Number, NumericOp, Overflow},
     reference::{
-        self, ExecutionFault, FrameMeter, Operand, Segment, Status, Stepped, Stepper, Task,
+        self, Addresses, Event, ExecutionFault, ExternFn, ExternHandler, FrameEffects, FrameMeter,
+        HostRequest, Launch, Operand, Outbox, Segment, Status, Stepped, Stepper, StoredSave, Task,
+        addresses, commit_saves,
     },
+    snapshot::Snapshots,
 };
 use serde_json::{Value, json};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
+    sync::Arc,
 };
 
 /// 求值时的一个值。
@@ -81,12 +85,14 @@ pub enum Failure {
 }
 
 /// 一个函数的索引：块号到位置，值号到类型。
+#[derive(Clone)]
 struct Index {
     blocks: BTreeMap<BlockId, usize>,
     types: Vec<Option<Type>>,
 }
 
 /// 求值所需的不变部分：优化形模块、它由之构形的执行形程序、各函数的索引。
+#[derive(Clone)]
 pub struct Machine<'a> {
     pub module: &'a Module,
     pub program: &'a Program,
@@ -141,6 +147,29 @@ fn trap<T>(function: &str, site: Option<&Site>, reason: impl Into<String>) -> Re
         site: site.cloned(),
         reason: reason.into(),
     }))
+}
+
+/// 检查已拆出的访问仍用同一份世界模型。前置条件不成立表示优化形错误。
+fn access<T>(result: Outcome<T>, function: &str, site: Option<&Site>) -> Result<T, Failure> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(fault) => trap(function, site, format!("访问的前置条件不成立：{fault:?}")),
+    }
+}
+
+fn place_layout(ty: &Type) -> &Id {
+    let Type::Place(_, layout) = ty else {
+        unreachable!("{ty:?} 不是位置类型")
+    };
+    layout
+}
+
+fn optional_ty(ty: &Type) -> Ty {
+    match ty {
+        Type::Word(Scalar::Tag(layout)) => Ty::Value(layout.clone()),
+        Type::Opaque(ty @ (Ty::Value(_) | Ty::Maybe(_))) => ty.clone(),
+        _ => unreachable!("{ty:?} 不是可选结果"),
+    }
 }
 
 fn integer(value: &Value) -> i128 {
@@ -431,9 +460,7 @@ impl State {
             other => unreachable!("{other:?} 不是叶"),
         };
         match ty {
-            Type::Word(Scalar::Number(Number::Integer { bits, .. })) => {
-                (integer(value) as u64) & (u64::MAX >> (64 - bits))
-            }
+            Type::Word(Scalar::Number(Number::Integer { .. })) => integer(value) as u64,
             Type::Word(Scalar::Number(Number::Fix)) => value.as_i64().unwrap() as u64,
             Type::Word(Scalar::Bool) => value.as_bool().unwrap() as u64,
             Type::Word(Scalar::Registry(layout)) => {
@@ -568,6 +595,45 @@ impl State {
         })
     }
 
+    fn data(
+        &self,
+        machine: &Machine,
+        layout: &Id,
+        values: &[ValueId],
+        site: Option<&Site>,
+    ) -> Result<Value, Failure> {
+        let Operand::Data(value) =
+            self.decode(machine, &Ty::Value(layout.clone()), &self.all(values), site)?
+        else {
+            unreachable!("值操作数不是数据")
+        };
+        Ok(value)
+    }
+
+    fn optional(&mut self, machine: &Machine, ty: &Ty, value: Option<Value>) -> Vec<Datum> {
+        let value = match value {
+            Some(value) => json!({"some": value}),
+            None if matches!(ty, Ty::Maybe(_)) => Value::Null,
+            None => json!({"none": {}}),
+        };
+        self.encode(machine, ty, Operand::Data(value))
+    }
+
+    fn map_key(
+        &self,
+        machine: &Machine,
+        layout: &Id,
+        key: ValueId,
+        site: Option<&Site>,
+    ) -> Result<Projection, Failure> {
+        let key = self.word(key, site)?;
+        Ok(match &machine.layouts()[layout] {
+            Layout::Map(_) => Projection::Key(key.as_i64().unwrap() as i32),
+            Layout::RegistryMap(..) => Projection::RegistryKey(key.as_str().unwrap().into()),
+            _ => unreachable!("{layout} 不是表"),
+        })
+    }
+
     // —— 帧与段 ——
 
     /// 推进一帧，对应 `faux_exec::reference::State::advance_metered`。
@@ -577,6 +643,16 @@ impl State {
         meter: &mut FrameMeter,
         segment: u64,
     ) -> Result<Status, Failure> {
+        self.advance_observed(machine, meter, segment)
+            .map(|(status, _)| status)
+    }
+
+    fn advance_observed(
+        &mut self,
+        machine: &Machine,
+        meter: &mut FrameMeter,
+        segment: u64,
+    ) -> Result<(Status, FrameEffects), Failure> {
         assert!(!self.task.is_empty(), "任务已结束");
         let checkpoint = self.clone();
         self.frame += 1;
@@ -600,7 +676,7 @@ impl State {
             Ok(status) => {
                 meter.budget = stepper.budget;
                 meter.fuel = stepper.fuel;
-                Ok(status)
+                Ok((status, stepper.into_effects()))
             }
             Err(failure) => {
                 *self = checkpoint;
@@ -765,8 +841,40 @@ impl State {
                 let value = integer(&word(self, *a)?);
                 vec![Datum::Word(json!(i32::try_from(value).is_ok()))]
             }
+            NarrowI32(a) => {
+                let Ok(value) = i32::try_from(integer(&word(self, *a)?)) else {
+                    return trap(name, site, "收窄的整数超出 i32 范围");
+                };
+                vec![Datum::Word(json!(value))]
+            }
+            IndexInBounds(index, len, inclusive) => {
+                let index = integer(&word(self, *index)?);
+                let len = integer(&word(self, *len)?);
+                vec![Datum::Word(json!(
+                    index >= 0 && (index < len || *inclusive && index == len)
+                ))]
+            }
             Select(test, yes, no) => {
                 vec![self.get(if self.flag(*test, site)? { *yes } else { *no })]
+            }
+            BorrowRead(place) => vec![self.get(*place)],
+            PackOptional(values) => {
+                let ty = optional_ty(result_ty(0));
+                let layout = match &ty {
+                    Ty::Maybe(layout) => layout,
+                    Ty::Value(layout) => {
+                        let Layout::Sum(arms) = &machine.layouts()[layout] else {
+                            unreachable!()
+                        };
+                        &arms["some"]
+                    }
+                    _ => unreachable!(),
+                };
+                let value = values
+                    .as_ref()
+                    .map(|values| self.data(machine, layout, values, site))
+                    .transpose()?;
+                self.optional(machine, &ty, value)
             }
             IsCase(tag, arm) => vec![Datum::Word(json!(word(self, *tag)? == json!(arm)))],
             Payload(bits, layout, arm, leaf) => {
@@ -885,6 +993,264 @@ impl State {
                 vec![Datum::Word(json!(
                     stepper.budget >= budget && stepper.fuel >= fuel
                 ))]
+            }
+            Resource(resource) => vec![Datum::Operand(Operand::Place(Place {
+                root: Root::Resource(resource.clone()),
+                path: vec![],
+            }))],
+            Component(entity, component) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                let root = access(self.world.component(entity, component), name, site)?;
+                vec![Datum::Operand(Operand::Place(Place { root, path: vec![] }))]
+            }
+            Local(init) => {
+                let layout = place_layout(result_ty(0));
+                let value = self.data(machine, layout, init, site)?;
+                let activation = self.top().activation;
+                let place = self
+                    .world
+                    .local(activation, layout, &value, &machine.program.config);
+                vec![Datum::Operand(Operand::Place(place))]
+            }
+            Valid(place) => {
+                let place = self.place(*place);
+                vec![Datum::Word(json!(self.world.cell(&place).is_ok()))]
+            }
+            CanTakeLocal(place) => {
+                let place = self.place(*place);
+                let valid =
+                    place.is_whole_local(self.top().activation) && self.world.cell(&place).is_ok();
+                vec![Datum::Word(json!(valid))]
+            }
+            Len(place) => {
+                let place = self.place(*place);
+                let cell = access(self.world.cell(&place), name, site)?;
+                let len = match cell.body() {
+                    Body::Array(items) => items.len(),
+                    Body::Map(items) => items.len(),
+                    Body::RegistryMap(items) => items.len(),
+                    other => unreachable!("求长度的格子不是数组或表：{other:?}"),
+                };
+                let value = json!(len);
+                if !number(result_ty(0)).fits(&value) {
+                    return trap(name, site, "容器长度超出结果类型范围");
+                }
+                vec![Datum::Word(value)]
+            }
+            Tag(place) => {
+                let place = self.place(*place);
+                let Body::Sum(tag, _) = access(self.world.cell(&place), name, site)?.body() else {
+                    unreachable!("查分支编号的格子不是和型")
+                };
+                vec![Datum::Word(json!(tag))]
+            }
+            Installed(entity, component) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                vec![Datum::Word(json!(
+                    self.world.component(entity, component).is_ok()
+                ))]
+            }
+            Alive(entity) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                vec![Datum::Word(json!(self.world.entities().contains(&entity)))]
+            }
+            HasKey(map, key) => {
+                let key = self.map_key(machine, place_layout(ty(*map)), *key, site)?;
+                let place = self.place(*map);
+                let exists = access(self.world.has_child(&place, &key), name, site)?;
+                vec![Datum::Word(json!(exists))]
+            }
+            ArrayContains(array, values) => {
+                let Layout::Array(item) = &machine.layouts()[place_layout(ty(*array))] else {
+                    unreachable!()
+                };
+                let place = self.place(*array);
+                let items = access(self.world.read(&place), name, site)?;
+                let item = self.data(machine, item, values, site)?;
+                vec![Datum::Word(json!(
+                    items.as_array().unwrap().contains(&item)
+                ))]
+            }
+            ProjField(base, _) | ProjCase(base, _) | ProjIndex(base, _) | ProjKey(base, _) => {
+                let projection = match &inst.op {
+                    ProjField(_, field) => Projection::Field(field.clone()),
+                    ProjCase(_, arm) => Projection::Case(arm.clone()),
+                    ProjIndex(_, index) => {
+                        let Ok(index) = i32::try_from(integer(&word(self, *index)?)) else {
+                            return trap(name, site, "投影的下标超出 i32 范围");
+                        };
+                        Projection::Index(index)
+                    }
+                    ProjKey(_, key) => {
+                        self.map_key(machine, place_layout(ty(*base)), *key, site)?
+                    }
+                    _ => unreachable!(),
+                };
+                let parent = self.place(*base);
+                let place = access(self.world.project(parent, projection), name, site)?;
+                vec![Datum::Operand(Operand::Place(place))]
+            }
+            Load(place) | TakeLocal(place) => {
+                let layout = place_layout(ty(*place));
+                let place = self.place(*place);
+                let value = if matches!(inst.op, TakeLocal(..)) {
+                    let activation = self.top().activation;
+                    self.world.take_local(activation, &place)
+                } else {
+                    self.world.read(&place)
+                };
+                let value = access(value, name, site)?;
+                self.encode(machine, &Ty::Value(layout.clone()), Operand::Data(value))
+            }
+            Store(place, values) => {
+                let layout = place_layout(ty(*place));
+                let value = self.data(machine, layout, values, site)?;
+                let place = self.place(*place);
+                access(
+                    self.world
+                        .write(&place, layout, &value, &machine.program.config),
+                    name,
+                    site,
+                )?;
+                vec![]
+            }
+            Push(array, values) | Insert(array, _, values) => {
+                let Layout::Array(item) = &machine.layouts()[place_layout(ty(*array))] else {
+                    unreachable!()
+                };
+                let value = self.data(machine, item, values, site)?;
+                let place = self.place(*array);
+                let cfg = &machine.program.config;
+                let result = if let Insert(_, index, _) = &inst.op {
+                    let index = word(self, *index)?.as_i64().unwrap() as i32;
+                    self.world.resize(&place, index, Some((item, &value)), cfg)
+                } else {
+                    self.world.push(&place, item, &value, cfg)
+                };
+                access(result, name, site)?;
+                vec![]
+            }
+            Erase(array, index) => {
+                let index = word(self, *index)?.as_i64().unwrap() as i32;
+                let place = self.place(*array);
+                access(
+                    self.world
+                        .resize(&place, index, None, &machine.program.config),
+                    name,
+                    site,
+                )?;
+                vec![]
+            }
+            Sort(array) | Clear(array) => {
+                let place = self.place(*array);
+                access(
+                    self.world.reorder(&place, matches!(inst.op, Clear(..))),
+                    name,
+                    site,
+                )?;
+                vec![]
+            }
+            Put(map, key, values) => {
+                let layout = place_layout(ty(*map));
+                let key = self.map_key(machine, layout, *key, site)?;
+                let (Layout::Map(item) | Layout::RegistryMap(_, item)) = &machine.layouts()[layout]
+                else {
+                    unreachable!()
+                };
+                let value = self.data(machine, item, values, site)?;
+                let place = self.place(*map);
+                let cfg = &machine.program.config;
+                let result = match key {
+                    Projection::Key(key) => self.world.put(&place, key, item, &value, cfg),
+                    Projection::RegistryKey(key) => {
+                        self.world.put_registry_key(&place, key, item, &value, cfg)
+                    }
+                    _ => unreachable!(),
+                };
+                access(result, name, site)?;
+                vec![]
+            }
+            Pop(_) | Remove(..) => {
+                let value = match &inst.op {
+                    Pop(array) => {
+                        let place = self.place(*array);
+                        self.world.pop(&place)
+                    }
+                    Remove(map, key) => {
+                        let key = self.map_key(machine, place_layout(ty(*map)), *key, site)?;
+                        let place = self.place(*map);
+                        match key {
+                            Projection::Key(key) => self.world.take_key(&place, key),
+                            Projection::RegistryKey(key) => {
+                                self.world.take_registry_key(&place, &key)
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                let value = access(value, name, site)?;
+                if let Some((_, ty)) = inst.results.first() {
+                    self.optional(machine, &optional_ty(ty), value)
+                } else {
+                    vec![]
+                }
+            }
+            Attach(entity, component, values) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                let cfg = &machine.program.config;
+                let value = self.data(machine, &cfg.components[component], values, site)?;
+                self.world.replace_component(entity, component, &value, cfg);
+                vec![]
+            }
+            Detach(entity, component) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                self.world.remove_component(entity, component);
+                vec![]
+            }
+            Destroy(entity) => {
+                let entity = word(self, *entity)?.as_u64().unwrap();
+                self.world.destroy(entity);
+                vec![]
+            }
+            Spawn => {
+                let entity = self
+                    .world
+                    .spawn()
+                    .map_err(|kind| self.fault(stepper, kind, at.unwrap()))?;
+                vec![Datum::Word(json!(entity))]
+            }
+            Schedule {
+                target,
+                args,
+                delay,
+            } => {
+                let params = &machine.program.regions[target].header.signature.params;
+                let args = params
+                    .iter()
+                    .map(|(param, ty)| {
+                        let operand = self.decode(machine, ty, &self.all(&args[param]), site)?;
+                        Ok((param.clone(), operand))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let delay = word(self, *delay)?.as_i64().unwrap() as i32;
+                let at = at.unwrap();
+                stepper
+                    .schedule(
+                        self.frame - 1,
+                        delay,
+                        target.clone(),
+                        args,
+                        self.owner(function, at.frame),
+                    )
+                    .map_err(|kind| self.fault(stepper, kind, at))?;
+                vec![]
+            }
+            Snapshot => {
+                let handle = stepper
+                    .snapshot(&self.world, self.frame - 1)
+                    .map_err(|kind| self.fault(stepper, kind, at.unwrap()))?;
+                vec![Datum::Word(json!(handle))]
             }
             RawOp { raw, outputs } => {
                 let at = at.unwrap();
@@ -1055,16 +1421,12 @@ impl State {
         Ok(None)
     }
 
-    /// 挂起时的任务换成执行形的段：每个激活取它等待处的帧状态。
+    /// 挂起或待命中的任务换成执行形的段：已挂起取等待处帧状态，刚入队取入口参数窗口。
     pub fn segments(&self, machine: &Machine) -> Result<Vec<Segment>, Failure> {
         self.task
             .iter()
             .map(|activation| {
-                let saved = activation
-                    .resume
-                    .as_ref()
-                    .and_then(|resume| resume.saved.as_ref())
-                    .expect("没有挂起的激活");
+                let resume = activation.resume.as_ref().expect("没有挂起的激活");
                 let types = slot_types(machine.program, &activation.function);
                 let decode = |values: &Names<Vec<Datum>>| {
                     values
@@ -1075,18 +1437,357 @@ impl State {
                         })
                         .collect::<Result<Names<Operand>, Failure>>()
                 };
-                Ok(Segment {
-                    activation: activation.activation,
-                    region: activation.function.clone(),
-                    point: saved.point.clone(),
-                    result: activation.result.clone(),
-                    layer: activation.layer,
-                    window: decode(&saved.window)?,
-                    slots: decode(&saved.slots)?,
-                    owner: activation.owner.clone(),
+                match resume.saved.as_ref() {
+                    Some(saved) => Ok(Segment {
+                        activation: activation.activation,
+                        region: activation.function.clone(),
+                        point: saved.point.clone(),
+                        result: activation.result.clone(),
+                        layer: activation.layer,
+                        window: decode(&saved.window)?,
+                        slots: decode(&saved.slots)?,
+                        owner: activation.owner.clone(),
+                    }),
+                    None => {
+                        let region = &machine.program.regions[&activation.function];
+                        let mut rest = resume.args.as_slice();
+                        let mut window = Names::new();
+                        for (name, ty) in &region.header.signature.params {
+                            let width = match ty {
+                                Ty::Value(layout) if machine.flat(layout) => {
+                                    machine.leaves(layout).len()
+                                }
+                                _ => 1,
+                            };
+                            let (head, tail) = rest.split_at(width);
+                            rest = tail;
+                            window.insert(name.clone(), self.decode(machine, ty, head, None)?);
+                        }
+                        assert!(rest.is_empty(), "{} 入口实参数量不符", activation.function);
+                        Ok(Segment {
+                            activation: activation.activation,
+                            region: activation.function.clone(),
+                            point: region.steps[0].site.clone(),
+                            result: activation.result.clone(),
+                            layer: activation.layer,
+                            slots: window.clone(),
+                            window,
+                            owner: activation.owner.clone(),
+                        })
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct EvalTask {
+    activations: Vec<Activation>,
+    texts: Vec<String>,
+}
+
+/// 多段会话求值器，对应 `faux_exec::reference::Session`。
+#[derive(Clone)]
+pub struct Session<'a> {
+    pub machine: Machine<'a>,
+    addresses: Arc<Addresses<'a>>,
+    pub world: World,
+    pub frame: u64,
+    pub events: Vec<Event>,
+    pub output: Vec<String>,
+    pub log: Vec<String>,
+    pub overlay: Vec<Value>,
+    pub host_requests: Vec<HostRequest>,
+    pub saves: Vec<StoredSave>,
+    externs: Arc<BTreeMap<String, ExternFn>>,
+    extern_handler: Option<ExternHandler>,
+    queue: Vec<EvalTask>,
+    timers: Vec<(u64, Launch)>,
+    snapshots: Snapshots,
+    published: Vec<(u64, Event)>,
+    serial: u64,
+    inputs: Vec<Event>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(module: &'a Module, program: &'a Program) -> Result<Self, String> {
+        program.check()?;
+        Ok(Self {
+            machine: Machine::new(module, program),
+            addresses: Arc::new(addresses(program)),
+            world: World::new(&program.config),
+            frame: 0,
+            events: vec![],
+            output: vec![],
+            log: vec![],
+            overlay: vec![],
+            host_requests: vec![],
+            saves: vec![],
+            externs: Arc::new(BTreeMap::new()),
+            extern_handler: None,
+            queue: vec![],
+            timers: vec![],
+            snapshots: Snapshots::default(),
+            published: vec![],
+            serial: 0,
+            inputs: vec![],
+        })
+    }
+
+    pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
+        Arc::make_mut(&mut self.externs).insert(name.into(), handler);
+    }
+
+    pub fn register_externs(
+        &mut self,
+        handlers: impl IntoIterator<Item = (impl Into<String>, ExternFn)>,
+    ) {
+        let map = Arc::make_mut(&mut self.externs);
+        for (name, handler) in handlers {
+            map.insert(name.into(), handler);
+        }
+    }
+
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.extern_handler = handler;
+    }
+
+    pub fn timers(&self) -> &[(u64, Launch)] {
+        &self.timers
+    }
+
+    pub fn published(&self) -> &[(u64, Event)] {
+        &self.published
+    }
+
+    /// 把所有挂起任务转换成执行形 `Task`，供差分核对。
+    pub fn tasks(&self) -> Result<Vec<Task>, Failure> {
+        let session = &self.machine.program.config.session;
+        self.queue
+            .iter()
+            .map(|task| {
+                let state = State {
+                    world: World::default(),
+                    task: task.activations.clone(),
+                    frame: self.frame,
+                    serial: self.serial,
+                    texts: task.texts.clone(),
+                };
+                Ok(Task {
+                    session: session.clone(),
+                    schema: "exec.1".into(),
+                    segments: state.segments(&self.machine)?,
                 })
             })
             .collect()
+    }
+
+    fn launch(&mut self, launch: Launch) -> EvalTask {
+        self.serial += 1;
+        let params = &self.machine.function(&launch.target).header.signature.params;
+        let mut state = State {
+            world: World::default(),
+            task: vec![],
+            frame: 0,
+            serial: self.serial,
+            texts: vec![],
+        };
+        let args = params
+            .iter()
+            .flat_map(|(param, ty)| state.encode(&self.machine, ty, launch.args[param].clone()))
+            .collect();
+        EvalTask {
+            activations: vec![self.machine.activation(
+                &launch.target,
+                self.serial,
+                launch.owner,
+                false,
+                None,
+                args,
+            )],
+            texts: state.texts,
+        }
+    }
+
+    fn run_segment(
+        &mut self,
+        task: EvalTask,
+        position: u64,
+        meter: &mut FrameMeter,
+        visible: &[Event],
+    ) -> Result<(Option<EvalTask>, Outbox), Failure> {
+        let mut state = State {
+            world: std::mem::take(&mut self.world),
+            task: task.activations,
+            frame: self.frame + 1,
+            serial: self.serial,
+            texts: task.texts,
+        };
+        let mut stepper = Stepper::new(self.machine.program, meter.budget, meter.fuel, position)
+            .with_context(
+                Arc::clone(&self.addresses),
+                visible.to_vec(),
+                self.inputs.clone(),
+                self.timers.clone(),
+                std::mem::take(&mut self.snapshots),
+                Arc::clone(&self.externs),
+                self.extern_handler.clone(),
+            );
+        let status = state.execute(&self.machine, &mut stepper);
+        self.world = state.world;
+        self.serial = state.serial;
+        meter.budget = stepper.budget;
+        meter.fuel = stepper.fuel;
+        let effects = stepper.into_effects();
+        self.snapshots = effects.snapshots;
+        status.map(|status| {
+            (
+                (status == Status::Suspended).then_some(EvalTask {
+                    activations: state.task,
+                    texts: state.texts,
+                }),
+                effects.outbox,
+            )
+        })
+    }
+
+    pub fn root(
+        &mut self,
+        target: &str,
+        position: u64,
+        view: bool,
+        mut meter: FrameMeter,
+    ) -> Result<Result<(), Failure>, String> {
+        if !self
+            .machine
+            .program
+            .regions
+            .get(target)
+            .is_some_and(|region| region.header.signature.params.is_empty())
+        {
+            return Err("根入口不存在或需要参数".into());
+        }
+        let mut pending = self.clone();
+        let task = pending.launch(Launch {
+            target: target.into(),
+            args: Names::new(),
+            owner: None,
+        });
+        let visible = if view {
+            pending.events.clone()
+        } else {
+            vec![]
+        };
+        let waiting = std::mem::take(&mut pending.timers);
+        match pending.run_segment(task, position, &mut meter, &visible) {
+            Ok((sleeping, outbox)) => {
+                pending.events.extend(outbox.events);
+                pending.output.extend(outbox.output);
+                if view {
+                    pending.overlay.extend(outbox.overlay);
+                }
+                pending.host_requests.extend(outbox.host_requests);
+                commit_saves(
+                    pending.frame,
+                    &mut pending.log,
+                    &mut pending.saves,
+                    outbox.saves,
+                );
+                pending.timers = waiting;
+                pending.timers.extend(outbox.timers);
+                for launch in outbox.started {
+                    let task = pending.launch(launch);
+                    pending.queue.push(task);
+                }
+                pending.queue.extend(sleeping);
+                pending.snapshots.clear();
+                *self = pending;
+                Ok(Ok(()))
+            }
+            Err(failure) => Ok(Err(failure)),
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        systems: &[Id],
+        inputs: Vec<Event>,
+        mut meter: FrameMeter,
+    ) -> Result<Result<u64, Failure>, String> {
+        let program = self.machine.program;
+        if !systems.iter().all(|id| {
+            program
+                .regions
+                .get(id)
+                .is_some_and(|region| region.header.signature.params.is_empty())
+        }) {
+            return Err("系统入口不存在或需要参数".into());
+        }
+        if !inputs.iter().all(|input| {
+            program.config.layouts.contains_key(&input.layout)
+                && faux_exec::check::fits(&input.value, &input.layout, &program.config.layouts)
+        }) {
+            return Err("外壳输入不合布局".into());
+        }
+        let mut pending = self.clone();
+        pending.inputs = inputs;
+        pending.host_requests.clear();
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.timers)
+            .into_iter()
+            .partition(|(due, _)| *due <= pending.frame);
+        pending.timers = waiting;
+        let mut roots = VecDeque::new();
+        roots.extend(due.into_iter().map(|(_, launch)| launch));
+        roots.extend(systems.iter().map(|target| Launch {
+            target: target.clone(),
+            args: Names::new(),
+            owner: None,
+        }));
+        let mut queue = VecDeque::from(std::mem::take(&mut pending.queue));
+        let mut published = Vec::new();
+        let mut position = 0;
+        while let Some(task) = roots
+            .pop_front()
+            .map(|launch| pending.launch(launch))
+            .or_else(|| queue.pop_front())
+        {
+            let visible = self
+                .published
+                .iter()
+                .filter(|(index, _)| *index >= position)
+                .chain(&published)
+                .map(|(_, event)| event.clone())
+                .collect::<Vec<_>>();
+            let (sleeping, outbox) =
+                match pending.run_segment(task, position, &mut meter, &visible) {
+                    Ok(result) => result,
+                    Err(failure) => return Ok(Err(failure)),
+                };
+            pending.queue.extend(sleeping);
+            pending.timers.extend(outbox.timers);
+            pending.output.extend(outbox.output);
+            pending.host_requests.extend(outbox.host_requests);
+            commit_saves(
+                pending.frame,
+                &mut pending.log,
+                &mut pending.saves,
+                outbox.saves,
+            );
+            published.extend(outbox.events.into_iter().map(|event| (position, event)));
+            for launch in outbox.started {
+                let task = pending.launch(launch);
+                queue.push_back(task);
+            }
+            position += 1;
+        }
+        pending.events = published.iter().map(|(_, event)| event.clone()).collect();
+        pending.overlay.clear();
+        pending.published = published;
+        pending.frame += 1;
+        pending.snapshots.clear();
+        *self = pending;
+        Ok(Ok(position))
     }
 }
 
@@ -1385,6 +2086,220 @@ impl Pairing {
         }
         Ok(())
     }
+
+    /// 整套会话状态逐项比较：帧号、出箱、日志、存档、定时器、挂起任务和世界。
+    pub fn session(
+        &mut self,
+        reference: &reference::Session,
+        tested: &Session,
+    ) -> Result<(), String> {
+        same(&reference.frame, &tested.frame, "帧号")?;
+        same(&reference.events, &tested.events, "事件出箱")?;
+        same(&reference.published(), &tested.published(), "发布事件")?;
+        same(&reference.output, &tested.output, "输出出箱")?;
+        same(&reference.log, &tested.log, "日志")?;
+        same(&reference.overlay, &tested.overlay, "表现出箱")?;
+        same(&reference.host_requests, &tested.host_requests, "宿主请求")?;
+        same(&reference.saves, &tested.saves, "存档请求")?;
+        let ref_timers = reference.timers();
+        let test_timers = tested.timers();
+        same(&ref_timers.len(), &test_timers.len(), "定时动作个数")?;
+        for ((d1, l1), (d2, l2)) in ref_timers.iter().zip(test_timers) {
+            same(d1, d2, "定时到期帧")?;
+            same(&(&l1.target, &l1.owner), &(&l2.target, &l2.owner), "定时目标")?;
+            same(
+                &l1.args.keys().collect::<Vec<_>>(),
+                &l2.args.keys().collect(),
+                "定时实参",
+            )?;
+            for (name, operand) in &l1.args {
+                self.operand(operand, &l2.args[name])?;
+            }
+        }
+        let ref_tasks = reference.tasks();
+        let test_tasks = tested
+            .tasks()
+            .map_err(|failure| format!("挂起任务换不回执行形：{failure:?}"))?;
+        same(&ref_tasks.len(), &test_tasks.len(), "挂起任务数")?;
+        for (a, b) in ref_tasks.iter().zip(&test_tasks) {
+            same(&(&a.session, &a.schema), &(&b.session, &b.schema), "任务头")?;
+            self.task(&a.segments, &b.segments)?;
+        }
+        self.world(&reference.world, &tested.world)
+    }
+}
+
+/// 会话级差分：参考会话和求值器会话从同一程序出发逐帧推进并比较。
+pub struct SessionDiffer<'a> {
+    pub reference: reference::Session<'a>,
+    pub tested: Session<'a>,
+    pairing: Pairing,
+}
+
+impl<'a> SessionDiffer<'a> {
+    pub fn new(program: &'a Program, module: &'a Module) -> Result<Self, String> {
+        Ok(Self {
+            reference: reference::Session::new(program)?,
+            tested: Session::new(module, program)?,
+            pairing: Pairing::default(),
+        })
+    }
+
+    pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
+        let name = name.into();
+        self.reference.register_extern(name.clone(), handler);
+        self.tested.register_extern(name, handler);
+    }
+
+    pub fn register_externs(
+        &mut self,
+        handlers: impl IntoIterator<Item = (impl Into<String>, ExternFn)> + Clone,
+    ) {
+        self.reference.register_externs(handlers.clone());
+        self.tested.register_externs(handlers);
+    }
+
+    pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
+        self.reference.set_extern_handler(handler.clone());
+        self.tested.set_extern_handler(handler);
+    }
+
+    pub fn root(
+        &mut self,
+        target: &str,
+        position: u64,
+        view: bool,
+        meter: FrameMeter,
+    ) -> Result<Result<(), ExecutionFault>, String> {
+        let ref_res = self.reference.root(
+            target,
+            position,
+            view,
+            FrameMeter {
+                budget: meter.budget,
+                fuel: meter.fuel,
+            },
+        )?;
+        let test_res = self.tested.root(target, position, view, meter)?;
+        let frame = self.reference.frame;
+        match (ref_res, test_res) {
+            (_, Err(Failure::Trap(trap))) => Err(format!("第 {frame} 帧根入口 {target} 陷入：{trap}")),
+            (Err(a), Err(Failure::Fault(b))) => {
+                same(&a, &b, "故障")?;
+                self.pairing
+                    .clone()
+                    .session(&self.reference, &self.tested)
+                    .map_err(|err| format!("第 {frame} 帧回滚后的会话：{err}"))?;
+                Ok(Err(a))
+            }
+            (Ok(()), Ok(())) => {
+                self.pairing
+                    .session(&self.reference, &self.tested)
+                    .map_err(|err| format!("第 {frame} 帧根入口 {target}：{err}"))?;
+                Ok(Ok(()))
+            }
+            (a, b) => Err(format!("第 {frame} 帧根入口 {target} 结果不同：参考 {a:?}，被测 {b:?}")),
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        systems: &[Id],
+        inputs: Vec<Event>,
+        meter: FrameMeter,
+    ) -> Result<Result<u64, ExecutionFault>, String> {
+        let ref_res = self.reference.step(
+            systems,
+            inputs.clone(),
+            FrameMeter {
+                budget: meter.budget,
+                fuel: meter.fuel,
+            },
+        )?;
+        let test_res = self.tested.step(systems, inputs, meter)?;
+        let frame = self.reference.frame;
+        match (ref_res, test_res) {
+            (_, Err(Failure::Trap(trap))) => Err(format!("第 {frame} 帧陷入：{trap}")),
+            (Err(a), Err(Failure::Fault(b))) => {
+                same(&a, &b, "故障")?;
+                self.pairing
+                    .clone()
+                    .session(&self.reference, &self.tested)
+                    .map_err(|err| format!("第 {frame} 帧回滚后的会话：{err}"))?;
+                Ok(Err(a))
+            }
+            (Ok(a), Ok(b)) => {
+                same(&a, &b, "段数")?;
+                self.pairing
+                    .session(&self.reference, &self.tested)
+                    .map_err(|err| format!("第 {frame} 帧会话：{err}"))?;
+                Ok(Ok(a))
+            }
+            (a, b) => Err(format!("第 {frame} 帧结果不同：参考 {a:?}，被测 {b:?}")),
+        }
+    }
+
+    pub fn views(
+        &mut self,
+        views: &[Id],
+        segments: u64,
+        meter: FrameMeter,
+    ) -> Result<Vec<Result<(), ExecutionFault>>, String> {
+        let mut ref_view = self.reference.clone();
+        let mut test_view = self.tested.clone();
+        ref_view.frame -= 1;
+        test_view.frame -= 1;
+        let frame = ref_view.frame;
+        let mut results = vec![];
+        for (index, id) in views.iter().enumerate() {
+            let pos = segments + index as u64;
+            let ref_res = ref_view.root(
+                id,
+                pos,
+                true,
+                FrameMeter {
+                    budget: meter.budget,
+                    fuel: meter.fuel,
+                },
+            )?;
+            let test_res = test_view.root(
+                id,
+                pos,
+                true,
+                FrameMeter {
+                    budget: meter.budget,
+                    fuel: meter.fuel,
+                },
+            )?;
+            let res = match (ref_res, test_res) {
+                (_, Err(Failure::Trap(trap))) => {
+                    return Err(format!("第 {frame} 帧表现 {id} 陷入：{trap}"));
+                }
+                (Err(a), Err(Failure::Fault(b))) => {
+                    same(&a, &b, "表现故障")?;
+                    Err(a)
+                }
+                (Ok(()), Ok(())) => Ok(()),
+                (a, b) => {
+                    return Err(format!(
+                        "第 {frame} 帧表现 {id} 结果不同：参考 {a:?}，被测 {b:?}"
+                    ));
+                }
+            };
+            self.pairing
+                .clone()
+                .session(&ref_view, &test_view)
+                .map_err(|err| format!("第 {frame} 帧表现 {id}：{err}"))?;
+            results.push(res);
+        }
+        self.reference.output = ref_view.output;
+        self.reference.overlay = ref_view.overlay;
+        self.reference.host_requests = ref_view.host_requests;
+        self.tested.output = test_view.output;
+        self.tested.overlay = test_view.overlay;
+        self.tested.host_requests = test_view.host_requests;
+        Ok(results)
+    }
 }
 
 /// 一帧的结果：参考执行器给的状态或故障，以及帧末余额。
@@ -1419,27 +2334,35 @@ impl<'a> Differ<'a> {
 
     /// 两边各推进一帧，给定这一帧的预算和燃料。一致时返回这一帧的结果，不一致时说明哪里不同。
     pub fn advance(&mut self, budget: u64, fuel: u64) -> Result<Frame, String> {
-        let checkpoint = self.pairing.clone();
         let mut meter = FrameMeter { budget, fuel };
-        let reference = self
-            .reference
-            .advance_metered(self.program, &mut vec![], &mut meter, 0)?;
+        let reference =
+            self.reference
+                .advance_observed(self.program, &mut vec![], &mut meter, 0)?;
         let mut other = FrameMeter { budget, fuel };
-        let tested = self.tested.advance_metered(&self.machine, &mut other, 0);
+        let tested = self.tested.advance_observed(&self.machine, &mut other, 0);
         let frame = self.reference.frame;
         match (reference, tested) {
             (_, Err(Failure::Trap(trap))) => Err(format!("第 {frame} 帧陷入：{trap}")),
             (Err(a), Err(Failure::Fault(b))) => {
                 same(&a, &b, "故障")?;
-                self.pairing = checkpoint;
+                same(
+                    &(meter.budget, meter.fuel, self.reference.frame),
+                    &(other.budget, other.fuel, self.tested.frame),
+                    "回滚后的余额与帧号",
+                )?;
+                self.pairing
+                    .clone()
+                    .world(&self.reference.world, &self.tested.world)
+                    .map_err(|err| format!("第 {frame} 帧回滚后的世界：{err}"))?;
                 Ok(Frame {
                     outcome: Err(a),
                     budget: meter.budget,
                     fuel: meter.fuel,
                 })
             }
-            (Ok(a), Ok(b)) => {
+            (Ok((a, effects)), Ok((b, tested_effects))) => {
                 same(&a, &b, "段的结果")?;
+                same(&effects, &tested_effects, "出箱与快照")?;
                 same(
                     &(meter.budget, meter.fuel, self.reference.frame),
                     &(other.budget, other.fuel, self.tested.frame),

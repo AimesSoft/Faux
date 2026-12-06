@@ -18,16 +18,20 @@ b3(v9: i32, v10: i32, v11: i32, v12: i32):
 func echo {"header":{"signature":{"params":[["value",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"echo","caller":null,"layer":false,"owner":null}]}
 b0(v0: i32):
   Ret ["v0"]
-# 位置与世界访问原样包：读的槽作输入，写的槽绑定到结果；没写的槽保持原值。
+# 读写各自在原操作位点验证位置。
 func effect {"header":{"signature":{"params":[],"result":"i32"},"slots":{"one":{"Value":"i32"},"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"effect","caller":null,"layer":false,"owner":null}]}
 b0():
-  v0: inout "i32" = RawOp {"raw":{"op":{"Resource":["p","count"]},"inputs":{}},"outputs":["p"]} @"effect:0" f0
-  v1: i32 = RawOp {"raw":{"op":{"Read":["v","p"]},"inputs":{"p":["v0"]}},"outputs":["v"]} @"effect:1" f0
-  v2: i32 = Const 1
-  v3: i32, v4: bool = OvArith ["Add","v1","v2"]
-  Check ["Overflow","v4"] @"effect:3" f0
-  RawOp {"raw":{"op":{"Write":["p","v"]},"inputs":{"p":["v0"],"v":["v3"]}},"outputs":[]} @"effect:4" f0
-  Ret ["v3"]
+  v0: inout "i32" = Resource "count"
+  v1: bool = Valid "v0"
+  Check ["InvalidLocation","v1"] @"effect:1" f0
+  v2: i32 = Load "v0"
+  v3: i32 = Const 1
+  v4: i32, v5: bool = OvArith ["Add","v2","v3"]
+  Check ["Overflow","v5"] @"effect:3" f0
+  v6: bool = Valid "v0"
+  Check ["InvalidLocation","v6"] @"effect:4" f0
+  Store ["v0",["v4"]] @"effect:4" f0
+  Ret ["v4"]
 # 可能挂起的调用带帧状态：结果槽不在帧状态里，由结果槽名指出；恢复位点是调用的下一步。
 func main {"header":{"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"},"y":{"Value":"i32"}},"owner":null,"lower":null},"frames":[{"region":"main","caller":null,"layer":false,"owner":null}]}
 b0():
