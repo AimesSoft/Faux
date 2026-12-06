@@ -255,6 +255,29 @@ fn widen(fun: &mut Fun, mut value: Val) -> Val {
         fun.cast("zext", &value, WORD)
     }
 }
+/// 整数在共享世界里的规范字：该值的 64 位补码——有符号的符号扩展，无符号的零扩展。
+/// 所有整数布局（含 `Layout::I32`）的常量、算术结果、写回世界的字和按字相等比较都按它。
+pub(crate) fn canonical_word(bits: u8, signed: bool, raw: u64) -> u64 {
+    if signed {
+        let shift = 64 - u32::from(bits);
+        (((raw << shift) as i64) >> shift) as u64
+    } else {
+        raw & (u64::MAX >> (64 - u32::from(bits)))
+    }
+}
+/// 整数结果按规范字扩成 64 位字：有符号符号扩展，无符号零扩展。
+fn widen_number(fun: &mut Fun, mut value: Val, num: Num) -> Val {
+    value = match value.ty {
+        ir::Ty::F32 => fun.bits(&value, ir::Ty::I(32)),
+        ir::Ty::F64 => fun.bits(&value, WORD),
+        _ => value,
+    };
+    if value.ty == WORD {
+        return value;
+    }
+    let signed = matches!(num, Num::Int(_, true, _));
+    fun.cast(if signed { "sext" } else { "zext" }, &value, WORD)
+}
 
 fn successors(op: &Op, pc: usize, sites: &BTreeMap<Site, usize>) -> Vec<usize> {
     let target = |id: &str| sites[&id.parse::<Site>().unwrap()];
@@ -1297,7 +1320,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let out = body.slots[dst].clone();
                     body.bridge(pc as i128, &word(0), &word(0), Some(&out));
                 }
-                Int(dst, value) => body.put(dst, &int(64, i128::from(*value as u32))),
+                Int(dst, value) => body.put(dst, &int(64, i128::from(*value))),
                 // 常量由桥按布局平铺：标量与聚合走同一条 `dispatch`，不会失败。
                 Const(dst, _) => {
                     let out = body.slots[dst].clone();
@@ -1451,7 +1474,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let val = body.get(src);
                     let val = operand(&mut body.fun, val, from);
                     let result = number::convert(&mut body.fun, &mut module, from, to, &val);
-                    body.put_small(dst, result);
+                    body.put_number(dst, result, to);
                 }
                 Call(dst, _, args) | Next(dst, args) => {
                     let target = match &step.op {
@@ -2008,6 +2031,11 @@ impl Body<'_> {
         let value = widen(&mut self.fun, value);
         self.put(id, &value);
     }
+    /// 数字结果写进字槽：有符号整数符号扩展，无符号整数与浮点零扩展。
+    fn put_number(&mut self, id: &str, value: Val, num: Num) {
+        let value = widen_number(&mut self.fun, value, num);
+        self.put(id, &value);
+    }
     fn layout(&self, id: &str) -> &Layout {
         &self.program.config.layouts[layout_id(slot_type(self.region, id))]
     }
@@ -2058,7 +2086,7 @@ impl Body<'_> {
                 &lhs,
                 &rhs,
             );
-            self.put_small(dst, result);
+            self.put_number(dst, result, num);
             return Ok(());
         }
         let left = operand(&mut self.fun, lhs, num);
@@ -2108,7 +2136,12 @@ impl Body<'_> {
                 number::binary(&mut self.fun, num, name, &left, &right)
             }
         };
-        self.put_small(dst, value);
+        // 比较结果是 0/1 的独立值，算术结果才是目标数字类型的字。
+        if op.comparison() {
+            self.put_small(dst, value);
+        } else {
+            self.put_number(dst, value, num);
+        }
         Ok(())
     }
     fn check_overlap<'a>(&mut self, slots: impl Iterator<Item = &'a str>) {

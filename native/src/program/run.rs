@@ -572,10 +572,12 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                     let raw = value
                         .as_u64()
                         .unwrap_or_else(|| value.as_i64().unwrap() as u64);
-                    if let Some(Num::Int(bits, ..)) = numeric(layout) {
-                        raw & (u64::MAX >> (64 - bits))
-                    } else {
-                        raw
+                    // 整数按规范字编码：有符号符号扩展，无符号零扩展。
+                    match numeric(layout) {
+                        Some(Num::Int(bits, signed, _)) => {
+                            canonical_word(bits as u8, signed, raw)
+                        }
+                        _ => raw,
                     }
                 }
             }),
@@ -783,7 +785,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
         }
     }
 
-    /// 将宿主返回的 `rt::Value` 转为原生字槽表示（窄整数掩码、空记录支持 `Unit`）。
+    /// 将宿主返回的 `rt::Value` 转为原生字槽表示（窄整数收成规范字、空记录支持 `Unit`）。
     fn denormalize_for_native(&self, id: &str, value: rt::Value) -> rt::Value {
         match (&self.layouts[id], value) {
             (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {
@@ -791,8 +793,8 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             }
             (Layout::Bool, rt::Value::Word(word)) => rt::Value::Word(u64::from(word != 0)),
             (layout, rt::Value::Word(word)) => match numeric(layout) {
-                Some(Num::Int(bits, ..)) if bits < 64 => {
-                    rt::Value::Word(word & (u64::MAX >> (64 - bits)))
+                Some(Num::Int(bits, signed, _)) if bits < 64 => {
+                    rt::Value::Word(canonical_word(bits as u8, signed, word))
                 }
                 _ => rt::Value::Word(word),
             },
@@ -1819,7 +1821,7 @@ impl Context<'_> {
                 Some(base as usize as u64)
             }
             _ => match &region.steps[pc as usize].op {
-                Op::Int(_, value) => Some(*value as u32 as u64),
+                Op::Int(_, value) => Some(i64::from(*value) as u64),
                 Op::Const(dst, constant) => {
                     // 常量无位点、不会失败：标量直接给字，复合值放值堆并给句柄。
                     let layout = ty(dst);

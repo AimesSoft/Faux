@@ -187,7 +187,7 @@ impl<E: Entries> Interpreter<'_, '_, E> {
             let mut dispatch =
                 |left, right| world(left, right).map_err(|status| fault(status_kind(status), 0));
             let value = match &step.op {
-                Op::Int(dst, value) => Some((dst, *value as u32 as u64)),
+                Op::Int(dst, value) => Some((dst, i64::from(*value) as u64)),
                 Op::Const(dst, _) => Some((dst, dispatch(0, 0)?.unwrap())),
                 Op::Copy(dst, src) | Op::BorrowRead(dst, src) => Some((dst, slots[src])),
                 Op::Local(dst, src)

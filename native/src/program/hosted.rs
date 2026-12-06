@@ -224,7 +224,7 @@ impl Lowering {
         let at = |row: &serde_json::Value, path: &[String]| path.iter().fold(row.clone(), |value, name| value[name].clone());
         let tables = self.data.iter().map(|datum| Ok(match datum {
             Datum::Constant { function, pc, layout } => match op(function, *pc) {
-                Op::Int(_, value) => vec![u64::from(*value as u32)],
+                Op::Int(_, value) => vec![i64::from(*value) as u64],
                 _ => words(program, ids, layout, &constant(function, *pc)?, &mut strings)?,
             },
             Datum::Rows { function, pc, path, layout } => {
@@ -292,7 +292,7 @@ fn words(program: &Program, ids: &RuntimeIds, layout: &str, value: &serde_json::
         layout if Number::of(layout).is_some() => {
             let raw = value.as_u64().or_else(|| value.as_i64().map(|n| n as u64)).ok_or("字面量不是数字字")?;
             vec![match Number::of(layout).unwrap() {
-                Number::Integer { bits, .. } => raw & (u64::MAX >> (64 - bits)),
+                Number::Integer { bits, signed, .. } => super::canonical_word(bits, signed, raw),
                 _ => raw,
             }]
         }
@@ -574,7 +574,7 @@ impl<'a> Emitter<'a> {
                     let table = self.datum(Datum::Constant { function: function.into(), pc, layout: "i32".into() });
                     writeln!(body, "{}[0] = entry->tables[{table}][0];", val(&slots, dst)?).unwrap();
                 }
-                Int(dst, number) => writeln!(body, "{}[0] = UINT32_C({});", val(&slots, dst)?, *number as u32).unwrap(),
+                Int(dst, number) => writeln!(body, "{}[0] = UINT64_C({});", val(&slots, dst)?, i64::from(*number) as u64).unwrap(),
                 Const(dst, constant) => {
                     // 常量按会话布局平铺；定长值烘成立即数（读表版取字表），动态数组直接建帧内缓冲。
                     if self.width(layout(dst)).is_ok() {
@@ -1352,19 +1352,30 @@ impl<'a> Emitter<'a> {
     fn number(&self, layout: &str) -> Lowered<Number> {
         Number::of(self.layout(layout)).ok_or_else(|| format!("需要数字布局 {layout}"))
     }
+    /// 规范字的 C 表达式：有符号符号扩展到 64 位补码，无符号零扩展；64 位按原字。
+    fn canonical(&self, bits: u8, signed: bool, expr: &str) -> String {
+        if bits >= 64 {
+            return format!("((uint64_t)({expr}))");
+        }
+        if signed {
+            format!("((uint64_t)(int64_t)({}){expr})", int_type(bits, true))
+        } else {
+            format!("((uint64_t)({}){expr})", int_type(bits, false))
+        }
+    }
 
-    /// 把精确值收进目标整数：检查越界报溢出、回绕取低位、饱和取端点。结果是按位宽截断的字。
+    /// 把精确值收进目标整数：检查越界报溢出、回绕取低位、饱和取端点。结果一律按规范字收进 64 位字槽。
     fn fit(&mut self, body: &mut String, exact: &str, bits: u8, signed: bool, overflow: Overflow,
         fault: &impl Fn(&str) -> String) -> Lowered<String> {
         let (low, high) = if signed { (format!("INT{bits}_MIN"), format!("INT{bits}_MAX")) } else { ("0".into(), format!("UINT{bits}_MAX")) };
-        let truncate = format!("uint{bits}_t");
+        let narrow = |expr: &str| self.canonical(bits, signed, expr);
         Ok(match overflow {
             Overflow::Check => {
                 writeln!(body, "if ({exact} < (__int128){low} || {exact} > (__int128){high}) return {};", fault("N6_OVERFLOW")).unwrap();
-                format!("({truncate}){exact}")
+                narrow(exact)
             }
-            Overflow::Wrap => format!("({truncate}){exact}"),
-            Overflow::Saturate => format!("({truncate})({exact} < (__int128){low} ? (__int128){low} : {exact} > (__int128){high} ? (__int128){high} : {exact})"),
+            Overflow::Wrap => narrow(&format!("(uint{bits}_t){exact}")),
+            Overflow::Saturate => narrow(&format!("({exact} < (__int128){low} ? (__int128){low} : {exact} > (__int128){high} ? (__int128){high} : {exact})")),
         })
     }
 
@@ -1425,36 +1436,37 @@ impl<'a> Emitter<'a> {
             },
             Number::Integer { bits, signed, overflow } => {
                 let ty = int_type(bits, signed);
-                let truncate = format!("uint{bits}_t");
+                let narrow = |expr: &str| self.canonical(bits, signed, expr);
                 match (op, overflow) {
                     (Add | Sub | Mul, Overflow::Check) => {
                         let action = match op { Add => "add", Sub => "sub", _ => "mul" };
                         writeln!(body, "{ty} {value}; if (__builtin_{action}_overflow(({ty}){left}, ({ty}){right}, &{value})) return {};", fault("N6_OVERFLOW")).unwrap();
-                        format!("({truncate}){value}")
+                        narrow(&value)
                     }
                     (Add | Sub | Mul, Overflow::Wrap) => {
+                        // 在无符号 64 位上回绕运算避免 C 有符号溢出未定义行为，再按目标位宽与符号收成规范字。
                         let token = match op { Add => "+", Sub => "-", _ => "*" };
-                        format!("({truncate})({left} {token} {right})")
+                        narrow(&format!("(uint{bits}_t)({left} {token} {right})"))
                     }
                     (Div | Rem, Overflow::Check | Overflow::Wrap) => {
                         writeln!(body, "if (!{right}) return {};", fault("N6_DIVIDE_ZERO")).unwrap();
                         let token = if op == Div { "/" } else { "%" };
                         if !signed {
-                            format!("({truncate})(({ty}){left} {token} ({ty}){right})")
+                            narrow(&format!("(({ty}){left} {token} ({ty}){right})"))
                         } else if op == Rem {
-                            format!("(({ty}){right} == -1 ? ({truncate})0 : ({truncate})(({ty}){left} {token} ({ty}){right}))")
+                            narrow(&format!("(({ty}){right} == -1 ? ({ty})0 : ({ty})(({ty}){left} {token} ({ty}){right}))"))
                         } else if overflow == Overflow::Check {
                             writeln!(body, "if (({ty}){left} == INT{bits}_MIN && ({ty}){right} == -1) return {};", fault("N6_OVERFLOW")).unwrap();
-                            format!("({truncate})(({ty}){left} / ({ty}){right})")
+                            narrow(&format!("(({ty}){left} / ({ty}){right})"))
                         } else {
-                            format!("(({ty}){right} == -1 ? ({truncate})(UINT64_C(0) - {left}) : ({truncate})(({ty}){left} / ({ty}){right}))")
+                            narrow(&format!("(({ty}){right} == -1 ? ({ty})(uint{bits}_t)(UINT64_C(0) - {left}) : ({ty})(({ty}){left} / ({ty}){right}))"))
                         }
                     }
                     (Shr, Overflow::Check | Overflow::Wrap) => {
                         let count = wide(self.number(rhs_layout)?, &right)?;
                         let exact = wide(number, &left)?;
                         writeln!(body, "__int128 {value} = {count}; {value} = {value} < 0 ? 0 : {value} > 127 ? 127 : {value};").unwrap();
-                        format!("({truncate})({exact} >> (int){value})")
+                        narrow(&format!("({exact} >> (int){value})"))
                     }
                     _ => return Err("整数操作或溢出方式尚未支持".into()),
                 }

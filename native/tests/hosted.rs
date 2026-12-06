@@ -2224,3 +2224,236 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     let library = unsafe { Library::open(&library_path).unwrap() };
     (library, dir)
 }
+
+/// 有符号整数（`i8`、`i16`、`i32`、`Wrap<i8>`、`Wrap<i32>`、`Sat<i32>`）在区域代码里一律按
+/// 64 位补码规范字编码：常量（含 `Int`）、算术结果、回绕溢出与 `MIN/-1` 都符号扩展进 64 位字槽。
+#[test]
+fn hosted_narrow_signed_world_words_are_sign_extended() {
+    let program: Program = r#"{"session":"native.narrow","entry":"main","layouts":{"bool":"Bool","i32":"I32","i64":"I64","i8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Check"}}},"i16":{"Number":{"Integer":{"bits":16,"signed":true,"overflow":"Check"}}},"wrap8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Wrap"}}},"wrap32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Wrap"}}},"sat32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Saturate"}}},"unit":{"Record":{}}},"resources":{"i8v":["i8",0],"i16v":["i16",0],"i32v":["i32",0],"wrap8v":["wrap8",0],"wrap8div":["wrap8",0],"wrapv":["wrap32",0],"satv":["sat32",0],"sum8":["i8",0],"sum16":["i16",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":32}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"i8p":{"Inout":"i8"},"i16p":{"Inout":"i16"},"i32p":{"Inout":"i32"},"w8p":{"Inout":"wrap8"},"w8dp":{"Inout":"wrap8"},"wrap":{"Inout":"wrap32"},"sat":{"Inout":"sat32"},"sum8p":{"Inout":"i8"},"sum16p":{"Inout":"i16"},"n5":{"Value":"i8"},"n300":{"Value":"i16"},"n11":{"Value":"i32"},"n7":{"Value":"wrap32"},"n9":{"Value":"sat32"},"wmax":{"Value":"wrap8"},"wone":{"Value":"wrap8"},"wov":{"Value":"wrap8"},"wmin":{"Value":"wrap8"},"wm1":{"Value":"wrap8"},"wdiv":{"Value":"wrap8"},"a":{"Value":"i8"},"b":{"Value":"i16"},"n4":{"Value":"i8"},"n100":{"Value":"i16"},"r8":{"Value":"i8"},"r16":{"Value":"i16"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 - Resource ["i8p","i8v"]
+m:1 - Const ["n5",-5]
+m:2 ! Write ["i8p","n5"]
+m:3 - Resource ["i16p","i16v"]
+m:4 - Const ["n300",-300]
+m:5 ! Write ["i16p","n300"]
+m:6 - Resource ["i32p","i32v"]
+m:7 - Int ["n11",-11]
+m:8 ! Write ["i32p","n11"]
+m:9 - Resource ["wrap","wrapv"]
+m:10 - Const ["n7",-7]
+m:11 ! Write ["wrap","n7"]
+m:12 - Resource ["sat","satv"]
+m:13 - Const ["n9",-9]
+m:14 ! Write ["sat","n9"]
+m:15 - Const ["wmax",127]
+m:16 - Const ["wone",1]
+m:17 ! Numeric ["wov","Add","wmax","wone"]
+m:18 - Resource ["w8p","wrap8v"]
+m:19 ! Write ["w8p","wov"]
+m:20 - Const ["wmin",-128]
+m:21 - Const ["wm1",-1]
+m:22 ! Numeric ["wdiv","Div","wmin","wm1"]
+m:23 - Resource ["w8dp","wrap8div"]
+m:24 ! Write ["w8dp","wdiv"]
+m:25 - Const ["a",-3]
+m:26 - Const ["n4",4]
+m:27 ! Numeric ["r8","Sub","a","n4"]
+m:28 - Resource ["sum8p","sum8"]
+m:29 ! Write ["sum8p","r8"]
+m:30 - Const ["b",-200]
+m:31 - Const ["n100",100]
+m:32 ! Numeric ["r16","Sub","b","n100"]
+m:33 - Resource ["sum16p","sum16"]
+m:34 ! Write ["sum16p","r16"]
+m:35 - Const ["u",{}]
+m:36 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().expect("应有区域代码");
+    // 常量（含 Int）：-5i8、-300i16、-11i32 均须符号扩展为 64 位补码。
+    for literal in [
+        "UINT64_C(18446744073709551611)", // -5 as u64
+        "UINT64_C(18446744073709551316)", // -300 as u64
+        "UINT64_C(18446744073709551605)", // -11 as u64
+    ] {
+        assert!(source.contains(literal), "常量字未符号扩展：缺 {literal}");
+    }
+    assert!(source.contains("(int64_t)(int8_t)"), "i8 算术结果未按有符号类型扩展");
+    assert!(source.contains("(int64_t)(int16_t)"), "i16 算术结果未按有符号类型扩展");
+    // 编译并运行，与参考执行器逐资源对照（含回绕溢出 127+1=-128 与 MIN/-1=-128）。
+    let (library, dir) = compile(&image, "narrow-signed");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 64, fuel: 32 }).unwrap().unwrap();
+    native.step(&roots, vec![], 64, 32).unwrap();
+    for res in ["i8v", "i16v", "i32v", "wrap8v", "wrap8div", "wrapv", "satv", "sum8", "sum16"] {
+        let expected = oracle
+            .world
+            .read(&faux_exec::model::Place {
+                root: faux_exec::model::Root::Resource(res.into()),
+                path: vec![],
+            })
+            .unwrap();
+        assert_eq!(native.resource(res), expected, "资源 {res} 与参考执行器不符");
+    }
+    assert_eq!(native.resource("wrap8v"), serde_json::json!(-128));
+    assert_eq!(native.resource("wrap8div"), serde_json::json!(-128));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 共享世界跨引擎一致性：原生托管区域写入有符号整数（`i8`、`i16`、`i32`、`Wrap<i32>`、`Sat<i32>`）
+/// 标量与动态数组元素，被模组替换而落入快速解释器的系统在同一世界里读出做相等、大小、算术与
+/// `Array.contains` 比较。若原生侧把任一有符号整数写成零扩展字，比较与 `contains` 都会失败或误报溢出。
+#[test]
+fn shared_world_signed_integer_words_match_across_native_and_vm() {
+    use faux::SourceFile;
+    use faux_native::aot::{AotModule, infer_domains};
+    use faux_pipeline::{Script, load_modules};
+    use std::collections::BTreeMap;
+
+    let std_core = SourceFile {
+        path: "std/core.fx".into(),
+        text: include_str!("../../std/core.fx").into(),
+        is_mod: false,
+    };
+    let host = SourceFile {
+        path: "base.fx".into(),
+        text: r#"module base : sim
+use std.core.*
+phase write_phase
+phase read_phase after write_phase
+resource state {
+    v8: i8,
+    v16: i16,
+    v32: i32,
+    vw: Wrap<i32>,
+    vs: Sat<i32>,
+    a8: [i8],
+    a16: [i16],
+    a32: [i32],
+    aw: [Wrap<i32>],
+    asat: [Sat<i32>],
+    flags: i32,
+}
+system writer in write_phase {
+    let x8: i8 = -5
+    let x16: i16 = -300
+    let x32: i32 = -11
+    let xw: Wrap<i32> = -7
+    let xs: Sat<i32> = -9
+    world.state.v8 = x8
+    world.state.v16 = x16
+    world.state.v32 = x32
+    world.state.vw = xw
+    world.state.vs = xs
+    world.state.a8.push(x8)
+    world.state.a16.push(x16)
+    world.state.a32.push(x32)
+    world.state.aw.push(xw)
+    world.state.asat.push(xs)
+}
+system reader in read_phase {
+    world.state.flags = 0
+}
+"#.into(),
+        is_mod: false,
+    };
+    let addon = SourceFile {
+        path: "addon.fx".into(),
+        text: r#"module addon : sim
+use std.core.*
+use base.*
+patch inspect on reader {
+    replace {
+        var mask: i32 = 0
+        let five8: i8 = 5
+        let zero8: i8 = 0
+        let neg5: i8 = -5
+        let neg300: i16 = -300
+        let neg11: i32 = -11
+        let neg7: Wrap<i32> = -7
+        let neg9: Sat<i32> = -9
+        if world.state.v8 == neg5 { mask = mask + 1 }
+        if world.state.v8 < zero8 { mask = mask + 2 }
+        if world.state.v8 + five8 == zero8 { mask = mask + 4 }
+        if world.state.v16 == neg300 { mask = mask + 8 }
+        if world.state.v32 == neg11 { mask = mask + 16 }
+        if world.state.vw == neg7 { mask = mask + 32 }
+        if world.state.vs == neg9 { mask = mask + 64 }
+        if world.state.a8.contains(neg5) { mask = mask + 128 }
+        if world.state.a16.contains(neg300) { mask = mask + 256 }
+        if world.state.a32.contains(neg11) { mask = mask + 512 }
+        if world.state.aw.contains(neg7) { mask = mask + 1024 }
+        if world.state.asat.contains(neg9) { mask = mask + 2048 }
+        world.state.flags = mask
+    }
+}
+"#.into(),
+        is_mod: true,
+    };
+
+    let dir = std::env::temp_dir().join(format!("nat-shared-signed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    faux::emit::write(&[std_core.clone(), host.clone()], &dir.join("base")).unwrap();
+    faux::emit::write(&[std_core, host, addon], &dir.join("mod")).unwrap();
+    let read_art = |sub: &str, name: &str| {
+        faux::core::decode(&fs::read_to_string(dir.join(sub).join(name)).unwrap()).unwrap()
+    };
+    let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
+    let baseline = load_modules(
+        vec![read_art("base", "std.core.json"), read_art("base", "base.json")],
+        2,
+        &script,
+    ).unwrap();
+    let mut modded = load_modules(
+        vec![
+            read_art("base", "std.core.json"),
+            read_art("base", "base.json"),
+            read_art("mod", "addon.json"),
+        ],
+        2,
+        &script,
+    ).unwrap();
+
+    let domains = infer_domains(&modded);
+    let (aot_mixed, audit) = AotModule::compile_with_mods(
+        &baseline,
+        &mut modded,
+        None,
+        &domains,
+        &BTreeMap::new(),
+        &dir.join("cache"),
+    ).unwrap();
+    assert!(audit.signed > 0, "未改动的 writer 应走原生签版");
+    assert!(audit.checked > 0, "被模组替换的 reader 应走解释器");
+    assert!(
+        aot_mixed.hosted_entries().contains(&"base::writer"),
+        "writer 必须实际走原生托管区域，当前入口：{:?}",
+        aot_mixed.hosted_entries()
+    );
+
+    let mut mixed = aot_mixed.session(None).unwrap();
+    let mut oracle = Oracle::new(&modded.program).unwrap();
+    let meter = || FrameMeter { budget: 4096, fuel: 4096 };
+    oracle.step(modded.systems(), vec![], meter()).unwrap().unwrap();
+    mixed.step(modded.systems(), vec![], meter()).unwrap().unwrap();
+
+    let oracle_state = oracle
+        .world
+        .read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource("base::state".into()),
+            path: vec![],
+        })
+        .unwrap();
+    assert_eq!(oracle_state["flags"], serde_json::json!(4095));
+    let mixed_state = &mixed.snapshot().resources["base::state"];
+    assert_eq!(mixed_state, &oracle_state, "原生写入与解释器读取/contains 必须与参考执行器逐项一致");
+    drop(mixed);
+    drop(aot_mixed);
+    fs::remove_dir_all(dir).unwrap();
+}

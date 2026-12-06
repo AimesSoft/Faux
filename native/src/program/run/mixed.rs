@@ -70,8 +70,9 @@ fn encode_word(layout: &Layout, value: &Value) -> u64 {
     let word = value
         .as_u64()
         .unwrap_or_else(|| value.as_i64().unwrap() as u64);
+    // 整数按规范字编码：有符号符号扩展，无符号零扩展。
     match numeric(layout) {
-        Some(Num::Int(bits, ..)) => word & (u64::MAX >> (64 - bits)),
+        Some(Num::Int(bits, signed, _)) => canonical_word(bits as u8, signed, word),
         _ => word,
     }
 }
@@ -522,7 +523,7 @@ impl MixedTable<'_> {
             .iter()
             .map(|step| {
                 Ok(match &step.op {
-                    Op::Int(_, value) => StepPlan::Constant(*value as u32 as u64),
+                    Op::Int(_, value) => StepPlan::Constant(i64::from(*value) as u64),
                     Op::Const(dst, value) => StepPlan::Const {
                         layout: layout_id(slot_type(region, dst)).to_owned(),
                         value: value.clone(),
