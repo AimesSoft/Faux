@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["count"]
+count = []
+
 [dependencies]
 num-bigint = "0.4"
 serde = { version = "1", features = ["derive"] }

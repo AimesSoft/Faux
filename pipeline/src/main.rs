@@ -11,21 +11,33 @@ fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "compat") { return compat(&args[1..]); }
     let [dir, script, rest @ ..] = args.as_slice() else {
-        return Err("用法：faux-pipeline 制品目录 脚本.json [--facts] 本体模块 [模组模块…]".into());
+        return Err("用法：faux-pipeline 制品目录 脚本.json [--facts] [--counts 输出.json] 本体模块 [--mods 模组模块…]".into());
     };
     let script: Script = serde_json::from_str(&read(Path::new(script))?)
         .map_err(|error| format!("输入脚本格式错误：{error}"))?;
-    let (controls, rest) = if let [flag, file, modules @ ..] = rest
-        && flag == "--control"
-    {
-        let controls: Vec<Control> = serde_json::from_str(&read(Path::new(file))?)
-            .map_err(|error| format!("会话脚本格式错误：{error}"))?;
-        (controls, modules)
-    } else {
-        (vec![], rest)
-    };
-    let facts = rest.first().is_some_and(|a| a == "--facts");
-    let modules = &rest[usize::from(facts)..];
+    let mut controls: Vec<Control> = vec![];
+    let mut counts: Option<&str> = None;
+    let mut facts = false;
+    let mut rest = rest;
+    loop {
+        match rest {
+            [flag, file, tail @ ..] if flag == "--control" => {
+                controls = serde_json::from_str(&read(Path::new(file))?)
+                    .map_err(|error| format!("会话脚本格式错误：{error}"))?;
+                rest = tail;
+            }
+            [flag, file, tail @ ..] if flag == "--counts" => {
+                counts = Some(file.as_str());
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--facts" => {
+                facts = true;
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    let modules = rest;
     if modules.is_empty() {
         return Err("需要本体模块和有序的模组列表".into());
     }
@@ -72,6 +84,22 @@ fn run() -> Result<(), String> {
     };
     if facts {
         eprintln!("{}", serde_json::to_string(&loaded.changes).unwrap())
+    }
+    if let Some(path) = counts {
+        #[cfg(feature = "count")]
+        {
+            // 稳态口径：N 帧与 2N 帧各跑一次相减，把开局固定开销消掉。
+            let counts = loaded.count_steady_operations(&script)?;
+            let text = serde_json::to_string_pretty(&counts)
+                .map_err(|error| format!("不能编码操作计数：{error}"))?;
+            fs::write(path, text).map_err(|error| format!("不能写 {path}：{error}"))?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "count"))]
+        {
+            let _ = path;
+            return Err("当前构建未启用 count 特性".into());
+        }
     }
     loaded.run_control(&script, &controls, |snapshot| println!("{snapshot}"))
 }

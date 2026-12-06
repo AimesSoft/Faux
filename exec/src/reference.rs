@@ -682,6 +682,12 @@ impl Driver<'_, '_> {
                     .collect()
             })[&frame.point];
             let step = &region.steps[pc];
+            // 特性开关下按（区域、操作、位置形状）计数；只读操作数，不改语义；
+            // 计数未打开时仅读一次线程局部布尔。
+            #[cfg(feature = "count")]
+            if crate::count::active() {
+                crate::count::record(&frame.region, pc, &step.op, &frame.slots);
+            }
             let ty = |id: &Id| {
                 region
                     .header

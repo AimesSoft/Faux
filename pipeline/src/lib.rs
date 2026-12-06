@@ -497,6 +497,57 @@ impl Loaded {
     pub fn run(&mut self, script: &Script, output: impl FnMut(Value)) -> Check<()> {
         self.run_control(script, &[], output)
     }
+
+    /// 跑完脚本，返回执行形操作计数。
+    ///
+    /// 直接复用 [`Loaded::run`] 这条执行路径（同一份 `Session`、脚本输入、视图段、续体
+    /// 保存），只把计数开关打开、帧快照丢弃，所以计数与真实执行同源，不会因为两条驱动
+    /// 各自演化而对不上。
+    ///
+    /// 一次运行里帧故障不中断脚本（`run` 把它记进快照），所以故障脚本也能取到计数。
+    #[cfg(feature = "count")]
+    pub fn count_operations(&mut self, script: &Script) -> Check<faux_exec::count::Counts> {
+        faux_exec::count::start();
+        let result = self.run(script, |_| {});
+        // 无论成败都把计数取出来关掉开关，免得影响同一进程里的下一次运行。
+        let counts = faux_exec::count::take();
+        result?;
+        Ok(counts)
+    }
+
+    /// 稳态计数：同一份脚本跑 `frames` 帧和 `2 * frames` 帧各一次，逐项相减。
+    ///
+    /// 开局的固定开销（`call` 入口、数据阶段）在两次运行里完全相同，相减就消掉了；差值
+    /// 恰好是后 `frames` 帧的计数，也就是稳态每帧的计数。这样驱动不必给开局单独开一段
+    /// 计数，也不会因为开局大小不同而污染每帧数。
+    #[cfg(feature = "count")]
+    pub fn count_steady_operations(
+        &mut self,
+        script: &Script,
+    ) -> Check<faux_exec::count::Counts> {
+        let mut inputs = script.inputs.clone();
+        let frames = script.frames as usize;
+        if !inputs.is_empty() {
+            if inputs.len() < frames {
+                inputs.resize(frames, Vec::new());
+            } else {
+                inputs.truncate(frames);
+            }
+            let second_half = inputs.clone();
+            inputs.extend(second_half);
+        }
+        let longer = Script {
+            frames: script.frames * 2,
+            call: script.call.clone(),
+            inputs,
+            budget: script.budget,
+            fuel: script.fuel,
+            depth: script.depth,
+        };
+        let warm = self.count_operations(script)?;
+        let full = self.count_operations(&longer)?;
+        Ok(full.minus(&warm))
+    }
     pub fn run_control(
         &mut self,
         script: &Script,
