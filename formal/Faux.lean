@@ -21,3 +21,5 @@ import Faux.Core.WeaveCheck
 import Faux.QueryBatch
 import Faux.FixWords
 import Faux.Core.RowEffects
+import Faux.Mid.KillCounterexample
+import Faux.Mid.KillSound

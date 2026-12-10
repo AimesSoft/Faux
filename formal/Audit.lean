@@ -229,4 +229,24 @@ import Faux
 #print axioms Faux.Core.eval_position_correspondence
 #print axioms Faux.Core.heap_correspondence
 #print axioms Faux.Core.heap_edit_eq
+
+-- 杀死集：旧接口布局反例、Pop 空真定理、Push 反例与保守别名包含关系。
+#print axioms Faux.Mid.kill_sound_counterexample
+#print axioms Faux.Mid.kill_sound_counterexample_unknown_alias
+#print axioms Faux.Mid.pop_len_is_vacuously_preserved
+#print axioms Faux.Mid.kill_sound_counterexample_push
+#print axioms Faux.Mid.push_not_issued
+#print axioms Faux.Mid.issued_apply
+#print axioms Faux.Mid.kill_sound_counterexample_updateAt
+#print axioms Faux.Mid.kill_sound_nothing
+#print axioms Faux.Mid.kill_sound_everything
+#print axioms Faux.Mid.kill_sound_spawn
+#print axioms Faux.Mid.kill_sound_pop
+#print axioms Faux.Mid.kill_sound_push
+#print axioms Faux.Mid.kill_sound_insert
+#print axioms Faux.Mid.kill_sound_erase
+#print axioms Faux.Mid.kill_sound_sort
+#print axioms Faux.Mid.kill_sound_clear
+#print axioms Faux.Mid.killedWith_mono
+#print axioms Faux.Mid.killed_false_of_conservative
 #print axioms Faux.Core.heap_perform_eq

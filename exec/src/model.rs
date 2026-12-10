@@ -164,6 +164,33 @@ impl Cell {
             (body, new) => *body = new,
         }
     }
+
+    /// 写入位置的旧 body 必须与调用者布局同形，否则长度、分支等事实会被漏杀。
+    fn matches_layout(body: &Body, ty: &Layout, layouts: &Names<Layout>) -> bool {
+        match (body, ty) {
+            (Body::Scalar(_), Layout::I32 | Layout::I64 | Layout::Bool | Layout::Entity
+                | Layout::Number(_) | Layout::Text | Layout::RegistryId(_)
+                | Layout::SaveTicket | Layout::Snapshot) => true,
+            (Body::Record(fields), Layout::Record(expected)) =>
+                fields.iter().all(|(name, cell)| expected.get(name)
+                    .is_some_and(|ty| Self::matches_layout(cell.body(), &layouts[ty], layouts))),
+            (Body::Sum(tag, data), Layout::Sum(arms)) => arms.get(tag)
+                .is_some_and(|ty| Self::matches_layout(data.body(), &layouts[ty], layouts)),
+            (Body::Array(items), Layout::Array(ty) | Layout::FixedArray(ty, _)) => {
+                let ty = &layouts[ty];
+                items.iter().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
+            }
+            (Body::Map(items), Layout::Map(ty)) => {
+                let ty = &layouts[ty];
+                items.values().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
+            }
+            (Body::RegistryMap(items), Layout::RegistryMap(_, ty)) => {
+                let ty = &layouts[ty];
+                items.values().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
+            }
+            _ => false,
+        }
+    }
     fn child(&mut self, step: &Projection) -> Option<&mut Cell> {
         match (&mut self.body, step) {
             (Body::Record(fields), Projection::Field(key)) => fields.get_mut(key),
@@ -407,6 +434,10 @@ impl World {
         config: &Config,
     ) -> Outcome<()> {
         self.resolve(place)?;
+        // 布局不一致意味着调用者把一种形状冒充成另一种，按位置无效拒绝。
+        if !Cell::matches_layout(self.resolve(place)?.body(), &config.layouts[ty], &config.layouts) {
+            return Err(Fault::InvalidLocation);
+        }
         let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
         self.resolve(place)?.assign(new);
         Ok(())
@@ -420,6 +451,14 @@ impl World {
         config: &Config,
     ) -> Outcome<()> {
         self.resolve(place)?;
+        let Body::Map(items) = &self.resolve(place)?.body else {
+            unreachable!()
+        };
+        // 已有键只能同形赋值；布局不符属于无效位置，且不能推进分配时钟。
+        if items.get(&key).is_some_and(|cell|
+            !Cell::matches_layout(cell.body(), &config.layouts[ty], &config.layouts)) {
+            return Err(Fault::InvalidLocation);
+        }
         let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
         let Body::Map(items) = &mut self.resolve(place)?.body else {
             unreachable!()
@@ -450,6 +489,14 @@ impl World {
         config: &Config,
     ) -> Outcome<()> {
         self.resolve(place)?;
+        let Body::RegistryMap(items) = &self.resolve(place)?.body else {
+            unreachable!()
+        };
+        // 与数值 Map 相同：已有键的布局不匹配是无效位置，世界保持不变。
+        if items.get(&key).is_some_and(|cell|
+            !Cell::matches_layout(cell.body(), &config.layouts[ty], &config.layouts)) {
+            return Err(Fault::InvalidLocation);
+        }
         let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
         let Body::RegistryMap(items) = &mut self.resolve(place)?.body else {
             unreachable!()
