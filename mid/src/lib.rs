@@ -6,6 +6,7 @@
 //! 常量是 `serde_json::Value`，布局、槽类型、会话头都按名字指向执行形的定义。
 
 pub mod build;
+pub mod checks;
 pub mod effects;
 pub mod eval;
 pub mod ir;

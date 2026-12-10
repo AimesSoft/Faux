@@ -86,6 +86,25 @@ fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
     }
 }
 
+/// 逐函数收集检查的凭据：能由结构性恒真或同条件检查的支配证明的位点。
+///
+/// 事实传播与校验用的是同一份分析，删除检查不会建立另一套不一致的世界事实。
+pub(crate) fn check_evidence(module: &Module) -> BTreeMap<(Id, BlockId, usize), Evidence> {
+    let mut evidence = BTreeMap::new();
+    let mut errors = vec![];
+    for (name, function) in &module.functions {
+        let mut func = Func::new(module, name, function, &mut errors);
+        if func.prepare() {
+            for (spot, proof) in facts::evidence(&func) {
+                if let Spot::Inst(block, index) = spot {
+                    evidence.insert((name.clone(), block, index), proof);
+                }
+            }
+        }
+    }
+    evidence
+}
+
 type Check = Result<(), String>;
 
 fn require(ok: bool, message: impl FnOnce() -> String) -> Check {
@@ -309,12 +328,14 @@ impl<'a> Func<'a> {
         }
     }
 
-    fn run(mut self, facts: bool) {
+    /// 建立块索引、定义表、可达块与支配关系，并逐块核对结构。
+    /// 结构没有问题、可以进入事实分析时返回真。
+    fn prepare(&mut self) -> bool {
         let before = self.errors.len();
         let function = self.function;
         if function.blocks.is_empty() {
             self.report(Spot::Head, "函数没有块".into());
-            return;
+            return false;
         }
         let head = self.head();
         self.check(Spot::Head, head);
@@ -328,7 +349,11 @@ impl<'a> Func<'a> {
         for (index, block) in function.blocks.iter().enumerate() {
             self.block(index, block);
         }
-        if facts && self.errors.len() == before {
+        self.errors.len() == before
+    }
+
+    fn run(mut self, facts: bool) {
+        if self.prepare() && facts {
             for (spot, message) in facts::verify(&self) {
                 self.report(spot, message);
             }

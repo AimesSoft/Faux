@@ -140,6 +140,8 @@ pub struct State {
     pub task: Vec<Activation>,
     pub frame: u64,
     pub serial: u64,
+    /// 已经执行过的检查，按函数和条件累计；故障回滚不撤销计数。
+    pub check_counts: BTreeMap<(Id, ValueId), usize>,
     /// 和型载荷里文本的句柄表。
     texts: Vec<String>,
 }
@@ -332,6 +334,7 @@ impl<'a> Machine<'a> {
             task: vec![self.activation(&config.entry, 1, owner, false, None, vec![])],
             frame: 0,
             serial: 1,
+            check_counts: BTreeMap::new(),
             texts: vec![],
         }
     }
@@ -704,7 +707,10 @@ impl State {
                 Ok((status, stepper.into_effects()))
             }
             Err(failure) => {
+                // 计数是要报的量具，回滚状态时不把它一起撤掉。
+                let check_counts = std::mem::take(&mut self.check_counts);
                 *self = checkpoint;
+                self.check_counts = check_counts;
                 Err(failure)
             }
         }
@@ -980,6 +986,10 @@ impl State {
                 }
             }
             Check(kind, test) => {
+                *self
+                    .check_counts
+                    .entry((name.to_owned(), *test))
+                    .or_default() += 1;
                 if !self.flag(*test, site)? {
                     return Err(self.fault(stepper, *kind, at.unwrap()));
                 }
@@ -1598,6 +1608,7 @@ impl<'a> Session<'a> {
                     task: task.activations.clone(),
                     frame: self.frame,
                     serial: self.serial,
+                    check_counts: BTreeMap::new(),
                     texts: task.texts.clone(),
                 };
                 Ok(Task {
@@ -1617,6 +1628,7 @@ impl<'a> Session<'a> {
             task: vec![],
             frame: 0,
             serial: self.serial,
+            check_counts: BTreeMap::new(),
             texts: vec![],
         };
         let args = params
@@ -1648,6 +1660,7 @@ impl<'a> Session<'a> {
             task: task.activations,
             frame: self.frame + 1,
             serial: self.serial,
+            check_counts: BTreeMap::new(),
             texts: task.texts,
         };
         let mut stepper = Stepper::new(self.machine.program, meter.budget, meter.fuel, position)

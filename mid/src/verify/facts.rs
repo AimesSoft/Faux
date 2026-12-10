@@ -296,7 +296,8 @@ fn loop_headers(function: &Func<'_>) -> Vec<bool> {
     headers
 }
 
-pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
+/// 把事实传播到不动点，返回每个块的入口状态；不可达的块没有入口状态。
+fn entries(function: &Func<'_>) -> Vec<State> {
     let analysis = Analysis { function };
     let blocks = &function.function.blocks;
     let headers = loop_headers(function);
@@ -389,10 +390,16 @@ pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
         }
     }
 
-    // 等回边与汇合都稳定后再报错。只看到首条入边时，事实可能过强。
+    entries.into_iter().map(|entry| entry.unwrap()).collect()
+}
+
+/// 等回边与汇合都稳定后再报错。只看到首条入边时，事实可能过强。
+pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
+    let analysis = Analysis { function };
+    let blocks = &function.function.blocks;
     let mut errors = vec![];
-    for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
-        let mut state = entry.unwrap();
+    for (index, (block, entry)) in blocks.iter().zip(entries(function)).enumerate() {
+        let mut state = entry;
         for (at, inst) in block.body.iter().enumerate() {
             if let Err(message) = analysis.check(&state, index, at, inst) {
                 errors.push((Spot::Inst(block.id, at), message));
@@ -401,6 +408,33 @@ pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
         }
     }
     errors
+}
+
+/// 每处检查的凭据：条件能由结构性恒真或同条件检查的支配证明时给出。
+pub(super) fn evidence(function: &Func<'_>) -> Vec<(Spot, Evidence)> {
+    let analysis = Analysis { function };
+    let blocks = &function.function.blocks;
+    let mut evidence = vec![];
+    for (index, (block, entry)) in blocks.iter().zip(entries(function)).enumerate() {
+        let mut state = entry;
+        for (at, inst) in block.body.iter().enumerate() {
+            if let Op::Check(_, test) = &inst.op {
+                let alias = analysis.alias(index, at + 1);
+                let proof = if analysis.proves(&state, &alias, *test, &Evidence::Structural) {
+                    Some(Evidence::Structural)
+                } else if analysis.proves(&state, &alias, *test, &Evidence::Dominated) {
+                    Some(Evidence::Dominated)
+                } else {
+                    None
+                };
+                if let Some(proof) = proof {
+                    evidence.push((Spot::Inst(block.id, at), proof));
+                }
+            }
+            analysis.step(&mut state, index, at, inst);
+        }
+    }
+    evidence
 }
 
 struct Analysis<'f, 'a> {
@@ -901,8 +935,13 @@ impl Analysis<'_, '_> {
                 }
                 self.learn(state, *test, true, true);
             }
+            // 凭据成立时条件确为真，与通过的检查一样留下"此处已检查"和该观察的事实；
+            // 同一条件的后续检查因此仍可凭"已被支配的同条件检查"证明。
             Op::Assume(_, test, evidence) if self.proves(state, &alias, *test, evidence) => {
-                self.learn(state, *test, true, false);
+                if state.current.contains_key(test) {
+                    state.facts.insert(Fact::Checked(*test));
+                }
+                self.learn(state, *test, true, true);
             }
             _ => {}
         }
