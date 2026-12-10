@@ -930,3 +930,539 @@ fn scalar_math_load_passes_ledger_boundary_sweep() {
     assert!(off.fuel_exhausted_sites().is_empty());
     assert!(!on.fuel_exhausted_sites().is_empty());
 }
+
+/// 取一个负载样例（展开样例的快捷操作后）。
+fn load(name: &str) -> Program {
+    let key = format!("loads/{name}");
+    programs()
+        .into_iter()
+        .find(|(other, _)| *other == key)
+        .unwrap_or_else(|| panic!("没有样例 {key}"))
+        .1
+}
+
+/// 构形、校验并做账本边界扫描；扫描报错直接失败。
+fn sweep_load(name: &str) -> faux_mid::sweep::SweepReport {
+    let program = load(name);
+    let module = build_verified(name, &program);
+    sweep(&program, &module).unwrap_or_else(|err| panic!("{name} 账本扫描失败：{err}"))
+}
+
+/// 一帧的恰好够用点、结局与两本账的耗尽位点。
+fn boundary(
+    report: &faux_mid::sweep::SweepReport,
+    mode: EntryMeter,
+) -> (
+    u64,
+    u64,
+    Result<Status, faux_exec::reference::ExecutionFault>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+) {
+    let frames = &report.mode(mode).unwrap().frames;
+    assert_eq!(frames.len(), 1, "{mode} 的帧数");
+    assert!(!frames[0].capped, "{mode} 不该触及上限");
+    (
+        frames[0].exact_budget,
+        frames[0].exact_fuel,
+        frames[0].outcome.clone(),
+        site_names(&frames[0].abandoned_sites),
+        site_names(&frames[0].fuel_exhausted_sites),
+    )
+}
+
+fn sites(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn calls_load_passes_ledger_boundary_sweep() {
+    // 普通调用：每帧 1 次 seed、256 次 pair（各含 2 次 mix）、1 次 finish、256 次回边，共 1026 次计费。
+    // 调用的计费位点是原操作位点加一，回边的就是原操作位点。
+    let report = sweep_load("calls");
+    let abandoned = sites(&[
+        "pair.0:1",
+        "pair.1:1",
+        "tick.1:1",
+        "tick.11:1",
+        "tick.7:1",
+        "tick.9:0",
+    ]);
+    let (budget, fuel, outcome, off_abandoned, off_fuel) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 1026);
+    assert_eq!(fuel, 0);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(off_abandoned, abandoned);
+    assert!(off_fuel.is_empty());
+    let (budget, fuel, outcome, on_abandoned, on_fuel) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 1026);
+    assert_eq!(fuel, 1026);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(on_abandoned, abandoned);
+    assert_eq!(on_fuel, abandoned);
+}
+
+#[test]
+fn patch0_load_passes_ledger_boundary_sweep() {
+    // 只把被补丁的那个函数换成直接调用（没有层）：计费次数与 calls 相同，但没有 pair 的两层调用。
+    let report = sweep_load("patch0");
+    let abandoned = sites(&["tick.1:1", "tick.11:1", "tick.7:1", "tick.9:0"]);
+    let (budget, fuel, outcome, off_abandoned, off_fuel) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 1026);
+    assert_eq!(fuel, 0);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(off_abandoned, abandoned);
+    assert!(off_fuel.is_empty());
+    let (budget, fuel, outcome, on_abandoned, on_fuel) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 1026);
+    assert_eq!(fuel, 1026);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(on_abandoned, abandoned);
+    assert_eq!(on_fuel, abandoned);
+}
+
+#[test]
+fn patch1_load_passes_ledger_boundary_sweep() {
+    // 一层包裹：512 次进入下层各多一次计费，共 1538 次。层区域自带归属，进入下层的计费一律计燃料，
+    // 所以入口计量关时燃料只要 512。
+    let report = sweep_load("patch1");
+    let next = "wrap_hot.Next@patch:first/around:0/layer:0:1";
+    let abandoned = sites(&["tick.1:1", "tick.11:1", "tick.7:1", "tick.9:0", next]);
+    let (budget, fuel, outcome, off_abandoned, off_fuel) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 1538);
+    assert_eq!(fuel, 512);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(off_abandoned, abandoned);
+    assert_eq!(off_fuel, sites(&[next]));
+    let (budget, fuel, outcome, on_abandoned, on_fuel) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 1538);
+    assert_eq!(fuel, 1538);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(on_abandoned, abandoned);
+    assert_eq!(on_fuel, abandoned);
+}
+
+#[test]
+fn patch3_load_passes_ledger_boundary_sweep() {
+    // 三层包裹：每圈多三次进入下层，共 2562 次；三层都自带归属，入口计量关时燃料要 3 × 512。
+    let report = sweep_load("patch3");
+    let layers = [
+        "wrap_hot.Next@patch:first/around:0/layer:0:1",
+        "wrap_hot.Next@patch:second/around:0/layer:1:1",
+        "wrap_hot.Next@patch:third/around:0/layer:2:1",
+    ];
+    let mut abandoned = sites(&["tick.1:1", "tick.11:1", "tick.7:1", "tick.9:0"]);
+    abandoned.extend(sites(&layers));
+    let (budget, fuel, outcome, off_abandoned, off_fuel) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 2562);
+    assert_eq!(fuel, 1536);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(off_abandoned, abandoned);
+    assert_eq!(off_fuel, sites(&layers));
+    let (budget, fuel, outcome, on_abandoned, on_fuel) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 2562);
+    assert_eq!(fuel, 2562);
+    assert_eq!(outcome, Ok(Status::Done(json!(833))));
+    assert_eq!(on_abandoned, abandoned);
+    assert_eq!(on_fuel, abandoned);
+}
+
+/// 有归属的调用者带进的无归属被调者：被调者里的计费按已归属计燃料，入口计量关时也一样。
+#[test]
+fn callee_inherits_metering_owner_from_its_caller() {
+    let program: Program = r#"
+{"session":"inherited_owner","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":"owner","lower":null}
+main.call:0 ! Call ["v","inner",{}]
+main.out:0 - Return "v"
+region inner {"signature":{"params":[],"result":"i32"},"slots":{"i":{"Value":"i32"},"limit":{"Value":"i32"},"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+inner.zero:0 - Int ["i",0]
+inner.limit:0 - Int ["limit",2]
+inner.one:0 - Int ["one",1]
+inner.head:0 - Less ["more","i","limit"]
+inner.test:0 - Branch ["more","inner.body:0","inner.end:0"]
+inner.body:0 ! Add ["i","i","one"]
+inner.again:0 ! Back "inner.head:0"
+inner.end:0 - Return "i"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("inherited_owner", &program);
+    let report = sweep(&program, &module).unwrap();
+    // 1 次调用计费加 2 次回边计费；三者都计燃料，两种入口计量下都是 3 和 3。
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, mode);
+        assert_eq!(budget, 3, "{mode}");
+        assert_eq!(fuel, 3, "{mode}");
+        assert_eq!(outcome, Ok(Status::Done(json!(2))));
+        let charged = sites(&["inner.again:0", "main.call:1"]);
+        assert_eq!(abandoned, charged, "{mode}");
+        assert_eq!(exhausted, charged, "{mode}");
+    }
+}
+
+/// 两个可写实参互相重叠：重叠门禁在计费之前，预算为零时也报重叠而不是账本耗尽。
+#[test]
+fn call_overlap_gate_precedes_the_charge() {
+    let program: Program = r#"
+{"session":"call_gate","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{"cell":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.res:0 - Resource ["p","cell"]
+main.call:0 ! Call ["v","inner",{"a":"p","b":"p"}]
+main.out:0 - Return "v"
+region inner {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+inner.read:0 ! Read ["v","a"]
+inner.out:0 - Return "v"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("call_gate", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let frames = &report.mode(mode).unwrap().frames;
+        assert_eq!(frames.len(), 1);
+        let fault = frames[0].outcome.clone().unwrap_err();
+        assert_eq!(fault.kind, Fault::OverlappingInout, "{mode}");
+        assert_eq!(fault.site.to_string(), "main.call:0", "{mode}");
+        // 门禁在计费之前：一次计费都没发生。
+        assert!(frames[0].abandoned_sites.is_empty(), "{mode}");
+        assert!(frames[0].fuel_exhausted_sites.is_empty(), "{mode}");
+    }
+}
+
+/// 进入下层按替换后的完整窗口做重叠门禁：没替换的窗口项也要算进去。
+#[test]
+fn next_overlap_gate_covers_the_complete_window() {
+    let program: Program = r#"
+{"session":"layer_window","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{"left":["i32",1],"right":["i32",2]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Inout":"i32"},"s":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.left:0 - Resource ["r","left"]
+main.right:0 - Resource ["s","right"]
+main.call:0 ! Call ["v","layer",{"a":"r","b":"s"}]
+main.out:0 - Return "v"
+region layer {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":"mod","lower":"inner"}
+layer.next:0 ! Next ["v",{"a":"b"}]
+layer.out:0 - Return "v"
+region inner {"signature":{"params":[["a",{"Inout":"i32"}],["b",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+inner.read:0 ! Read ["v","a"]
+inner.out:0 - Return "v"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("layer_window", &program);
+    let report = sweep(&program, &module).unwrap();
+    // 只替换了 a，它取的是 b 的位置，于是完整窗口里 a 与 b 是同一个位置。
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let frames = &report.mode(mode).unwrap().frames;
+        assert_eq!(frames.len(), 1);
+        let fault = frames[0].outcome.clone().unwrap_err();
+        assert_eq!(fault.kind, Fault::OverlappingInout, "{mode}");
+        assert_eq!(fault.site.to_string(), "layer.next:0", "{mode}");
+        assert_eq!(
+            site_names(&frames[0].abandoned_sites),
+            sites(&["main.call:1"]),
+            "{mode}"
+        );
+    }
+    // 入口计量开时，调用者这次计费也计燃料；关时不计。
+    assert_eq!(boundary(&report, EntryMeter::Off).1, 0);
+    assert_eq!(boundary(&report, EntryMeter::On).1, 1);
+}
+
+/// 调用返回平铺多叶的值：两个叶都经调用边落到结果槽。
+#[test]
+fn call_returns_a_flattened_value_intact() {
+    let program: Program = r#"
+{"session":"record_result","entry":"main","layouts":{"bool":"Bool","i32":"I32","Point":{"Record":{"left":"i32","right":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"expected":{"Value":"Point"},"one":{"Value":"i32"},"p":{"Value":"Point"},"same":{"Value":"bool"},"two":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.call:0 ! Call ["p","make",{}]
+main.one:0 - Int ["one",1]
+main.two:0 - Int ["two",2]
+main.expected:0 - PackRecord ["expected",{"left":"one","right":"two"}]
+main.eq:0 - Equal ["same","p","expected",false]
+main.test:0 - Branch ["same","main.yes:0","main.no:0"]
+main.yes:0 - Int ["v",1]
+main.yes:1 - Return "v"
+main.no:0 - Int ["v",0]
+main.no:1 - Return "v"
+region make {"signature":{"params":[],"result":"Point"},"slots":{"one":{"Value":"i32"},"p":{"Value":"Point"},"two":{"Value":"i32"}},"owner":null,"lower":null}
+make.one:0 - Int ["one",1]
+make.two:0 - Int ["two",2]
+make.rec:0 - PackRecord ["p",{"left":"one","right":"two"}]
+make.out:0 - Return "p"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("record_result", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let (budget, _, outcome, abandoned, _) = boundary(&report, mode);
+        assert_eq!(budget, 1, "{mode}");
+        // 与独立构造的期望记录相等：两个叶及其顺序都经调用边原样传来。
+        assert_eq!(outcome, Ok(Status::Done(json!(1))), "{mode}");
+        assert_eq!(abandoned, sites(&["main.call:1"]), "{mode}");
+    }
+}
+
+/// 平铺多叶的值参数：两个叶都按值传进被调者。
+#[test]
+fn call_passes_a_flattened_value_intact() {
+    let program: Program = r#"
+{"session":"pass_record","entry":"main","layouts":{"bool":"Bool","i32":"I32","Point":{"Record":{"left":"i32","right":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"one":{"Value":"i32"},"p":{"Value":"Point"},"two":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.one:0 - Int ["one",1]
+main.two:0 - Int ["two",2]
+main.rec:0 - PackRecord ["p",{"left":"one","right":"two"}]
+main.call:0 ! Call ["v","take",{"q":"p"}]
+main.out:0 - Return "v"
+region take {"signature":{"params":[["q",{"Value":"Point"}]],"result":"i32"},"slots":{"expected":{"Value":"Point"},"one":{"Value":"i32"},"same":{"Value":"bool"},"two":{"Value":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+take.one:0 - Int ["one",1]
+take.two:0 - Int ["two",2]
+take.expected:0 - PackRecord ["expected",{"left":"one","right":"two"}]
+take.eq:0 - Equal ["same","q","expected",false]
+take.test:0 - Branch ["same","take.yes:0","take.no:0"]
+take.yes:0 - Int ["v",9]
+take.yes:1 - Return "v"
+take.no:0 - Int ["v",8]
+take.no:1 - Return "v"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("pass_record", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let (budget, _, outcome, abandoned, _) = boundary(&report, mode);
+        assert_eq!(budget, 1, "{mode}");
+        // 被调者收到与期望记录相等的值，走 yes 分支返回 9。
+        assert_eq!(outcome, Ok(Status::Done(json!(9))), "{mode}");
+        assert_eq!(abandoned, sites(&["main.call:1"]), "{mode}");
+    }
+}
+
+/// 只有一个可写实参：不发重叠门禁，只在原位点计一次费。
+#[test]
+fn single_writable_argument_skips_the_overlap_gate() {
+    let program: Program = r#"
+{"session":"single_inout","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{"cell":["i32",5]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.res:0 - Resource ["p","cell"]
+main.call:0 ! Call ["v","inner",{"a":"p"}]
+main.out:0 - Return "v"
+region inner {"signature":{"params":[["a",{"Inout":"i32"}]],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+inner.read:0 ! Read ["v","a"]
+inner.out:0 - Return "v"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("single_inout", &program);
+    let report = sweep(&program, &module).unwrap();
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 1);
+    assert_eq!(fuel, 0);
+    assert_eq!(outcome, Ok(Status::Done(json!(5))));
+    assert_eq!(abandoned, sites(&["main.call:1"]));
+    assert!(exhausted.is_empty());
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 1);
+    assert_eq!(fuel, 1);
+    assert_eq!(outcome, Ok(Status::Done(json!(5))));
+    assert_eq!(abandoned, sites(&["main.call:1"]));
+    assert_eq!(exhausted, sites(&["main.call:1"]));
+}
+
+/// 层体里的调用与进入下层按层自己的归属计燃料，调用者那条按沿袭入口算。
+#[test]
+fn call_inside_a_layer_body_uses_the_layer_owner() {
+    let program: Program = r#"
+{"session":"layer_calls","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.call:0 ! Call ["v","layer",{}]
+main.out:0 - Return "v"
+region layer {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"},"w":{"Value":"i32"}},"owner":"mod","lower":"inner"}
+layer.call:0 ! Call ["w","other",{}]
+layer.next:0 ! Next ["v",{}]
+layer.out:0 - Return "v"
+region other {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+other.n:0 - Int ["n",4]
+other.out:0 - Return "n"
+region inner {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+inner.n:0 - Int ["n",7]
+inner.out:0 - Return "n"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("layer_calls", &program);
+    let report = sweep(&program, &module).unwrap();
+    // 三处计费：调用者那次沿袭入口，层体里的调用与进入下层按层归属。
+    let all = sites(&["layer.call:1", "layer.next:1", "main.call:1"]);
+    let owned = sites(&["layer.call:1", "layer.next:1"]);
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 3);
+    assert_eq!(fuel, 2);
+    assert_eq!(outcome, Ok(Status::Done(json!(7))));
+    assert_eq!(abandoned, all);
+    assert_eq!(exhausted, owned);
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 3);
+    assert_eq!(fuel, 3);
+    assert_eq!(outcome, Ok(Status::Done(json!(7))));
+    assert_eq!(abandoned, all);
+    assert_eq!(exhausted, all);
+}
+
+/// 被调者会挂起：调用带帧状态，两帧各自扫一遍账本边界。
+#[test]
+fn suspending_callee_sweeps_across_the_suspension() {
+    let program: Program = r#"
+{"session":"suspending_call","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.call:0 ! Call ["v","pause",{}]
+main.out:0 - Return "v"
+region pause {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+pause.n:0 - Int ["n",3]
+pause.y:0 - Yield
+pause.out:0 - Return "n"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("suspending_call", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let frames = &report.mode(mode).unwrap().frames;
+        assert_eq!(frames.len(), 2, "{mode}");
+        // 第一帧挂在让出点之前：只有调用那一次计费。
+        assert_eq!(frames[0].outcome, Ok(Status::Suspended), "{mode}");
+        assert_eq!(frames[0].exact_budget, 1, "{mode}");
+        assert_eq!(
+            site_names(&frames[0].abandoned_sites),
+            sites(&["main.call:1"]),
+            "{mode}"
+        );
+        // 第二帧从恢复点接着跑完，不再计费。
+        assert_eq!(frames[1].outcome, Ok(Status::Done(json!(3))), "{mode}");
+        assert_eq!(frames[1].exact_budget, 0, "{mode}");
+        let metered = if mode == EntryMeter::Off { 0 } else { 1 };
+        assert_eq!(frames[0].exact_fuel, metered, "{mode}");
+    }
+}
+
+/// 无归属区域里的 ChargeNext 与 GuardInout(_, true) 仍按强制计费，入口计量关时也耗尽燃料。
+#[test]
+fn unowned_guard_and_next_charges_are_forced() {
+    let program: Program = r#"
+{"session":"forced_charges","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{"left":["i32",5],"right":["i32",6]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"q":{"Inout":"i32"},"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.left:0 - Resource ["p","left"]
+main.right:0 - Resource ["q","right"]
+main.guard:0 ! GuardInout [["p","q"],true]
+main.next:0 ! ChargeNext
+main.read:0 ! Read ["v","p"]
+main.out:0 - Return "v"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("forced_charges", &program);
+    let report = sweep(&program, &module).unwrap();
+    let charged = sites(&["main.guard:1", "main.next:1"]);
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, mode);
+        assert_eq!(budget, 2, "{mode}");
+        assert_eq!(fuel, 2, "{mode}");
+        assert_eq!(outcome, Ok(Status::Done(json!(5))), "{mode}");
+        assert_eq!(abandoned, charged, "{mode}");
+        assert_eq!(exhausted, charged, "{mode}");
+    }
+}
+
+/// 无归属的层区域：进入下层的计费沿袭入口，不是强制。
+#[test]
+fn unowned_layer_next_charge_inherits_the_entry_meter() {
+    let program: Program = r#"
+{"session":"unowned_layer","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":4,"fuel":4}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.call:0 ! Call ["v","layer",{}]
+main.out:0 - Return "v"
+region layer {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":"inner"}
+layer.next:0 ! Next ["v",{}]
+layer.out:0 - Return "v"
+region inner {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+inner.n:0 - Int ["n",6]
+inner.out:0 - Return "n"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("unowned_layer", &program);
+    let report = sweep(&program, &module).unwrap();
+    let charged = sites(&["layer.next:1", "main.call:1"]);
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 2);
+    assert_eq!(fuel, 0);
+    assert_eq!(outcome, Ok(Status::Done(json!(6))));
+    assert_eq!(abandoned, charged);
+    assert!(exhausted.is_empty());
+
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 2);
+    assert_eq!(fuel, 2);
+    assert_eq!(outcome, Ok(Status::Done(json!(6))));
+    assert_eq!(abandoned, charged);
+    assert_eq!(exhausted, charged);
+
+    // 把进入下层那一次计费改成强制：两种入口计量下的燃料就分叉，扫描必须当场报出来。
+    let mut mutated = module.clone();
+    let mut changed = false;
+    for block in &mut mutated.functions.get_mut("layer").unwrap().blocks {
+        for inst in &mut block.body {
+            if let Op::Charge(class) = &mut inst.op
+                && inst
+                    .at
+                    .as_ref()
+                    .is_some_and(|at| at.site.to_string() == "layer.next:1")
+            {
+                *class = ChargeClass::Forced;
+                changed = true;
+            }
+        }
+    }
+    assert!(changed, "没有找到进入下层那一次计费");
+    assert!(sweep(&program, &mutated).is_err());
+}
+
+/// 被调者自带归属时用自己的归属计燃料，不用调用者的。
+#[test]
+fn callee_own_owner_overrides_the_caller_metering() {
+    let program: Program = r#"
+{"session":"owned_callee","entry":"main","layouts":{"bool":"Bool","i32":"I32"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"i32"}},"owner":null,"lower":null}
+main.call:0 ! Call ["v","owned",{}]
+main.out:0 - Return "v"
+region owned {"signature":{"params":[],"result":"i32"},"slots":{"i":{"Value":"i32"},"limit":{"Value":"i32"},"more":{"Value":"bool"},"one":{"Value":"i32"}},"owner":"mod","lower":null}
+owned.init:0 - Int ["i",0]
+owned.limit:0 - Int ["limit",2]
+owned.one:0 - Int ["one",1]
+owned.head:0 - Less ["more","i","limit"]
+owned.test:0 - Branch ["more","owned.body:0","owned.end:0"]
+owned.body:0 ! Add ["i","i","one"]
+owned.again:0 ! Back "owned.head:0"
+owned.end:0 - Return "i"
+"#
+    .parse()
+    .unwrap();
+    let module = build_verified("owned_callee", &program);
+    let report = sweep(&program, &module).unwrap();
+    let charged = sites(&["main.call:1", "owned.again:0"]);
+    let owned = sites(&["owned.again:0"]);
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::Off);
+    assert_eq!(budget, 3);
+    assert_eq!(fuel, 2);
+    assert_eq!(outcome, Ok(Status::Done(json!(2))));
+    assert_eq!(abandoned, charged);
+    assert_eq!(exhausted, owned);
+
+    let (budget, fuel, outcome, abandoned, exhausted) = boundary(&report, EntryMeter::On);
+    assert_eq!(budget, 3);
+    assert_eq!(fuel, 3);
+    assert_eq!(outcome, Ok(Status::Done(json!(2))));
+    assert_eq!(abandoned, charged);
+    assert_eq!(exhausted, charged);
+}

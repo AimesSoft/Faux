@@ -331,3 +331,61 @@ fn expected_text() {
         assert_eq!(functions, content(expected), "{name}");
     }
 }
+
+/// 调用、层与计费操作在样例中都由构形产生，不落回原样包装；计费类别按归属，不含强制。
+#[test]
+fn calls_layers_and_charges_are_constructed_for_the_loads() {
+    use faux_exec::ir::Op as ExecOp;
+    let charged = |op: &ExecOp| {
+        matches!(
+            op,
+            ExecOp::Call(..)
+                | ExecOp::Next(..)
+                | ExecOp::Back(..)
+                | ExecOp::Charge(..)
+                | ExecOp::ChargeNext
+                | ExecOp::GuardInout(..)
+        )
+    };
+    for (name, layers) in [("calls", 0), ("patch0", 0), ("patch1", 1), ("patch3", 3)] {
+        let key = format!("loads/{name}");
+        let (_, program) = programs()
+            .into_iter()
+            .find(|(other, _)| *other == key)
+            .unwrap_or_else(|| panic!("没有样例 {key}"));
+        let module = build::module(&program).unwrap();
+        let (mut calls, mut nexts, mut forced, mut owned, mut inherited) = (0, 0, 0, 0, 0);
+        for (region, function) in &module.functions {
+            for block in &function.blocks {
+                for inst in &block.body {
+                    match &inst.op {
+                        Op::RawOp { raw, .. } => assert!(
+                            !charged(&raw.op),
+                            "{name} {region}：{:?} 落回了原样包装",
+                            raw.op
+                        ),
+                        Op::Charge(ChargeClass::Forced) => forced += 1,
+                        Op::Charge(ChargeClass::Owned) => owned += 1,
+                        Op::Charge(ChargeClass::Inherited) => inherited += 1,
+                        _ => {}
+                    }
+                }
+                match &block.end.term {
+                    Term::RawTerm { raw, .. } => assert!(
+                        !charged(&raw.op),
+                        "{name} {region}：{:?} 落回了原样包装",
+                        raw.op
+                    ),
+                    Term::Call { .. } => calls += 1,
+                    Term::Next { .. } => nexts += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(calls > 0, "{name} 没有构造出调用");
+        assert_eq!(nexts, layers, "{name} 的进入下层次数");
+        assert_eq!(owned, layers, "{name} 的已归属计费次数");
+        assert!(inherited > 0, "{name} 没有沿袭入口的计费");
+        assert_eq!(forced, 0, "{name} 里没有强制计费的操作");
+    }
+}
