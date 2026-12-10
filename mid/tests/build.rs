@@ -332,6 +332,69 @@ fn expected_text() {
     }
 }
 
+#[test]
+fn frame_states_use_canonical_liveness() {
+    for (name, program) in programs() {
+        let module = build::module(&program).unwrap();
+        for (region, function) in &module.functions {
+            let steps = &program.regions[region].steps;
+            let positions: BTreeMap<String, usize> = steps
+                .iter()
+                .enumerate()
+                .map(|(pc, step)| (step.site.to_string(), pc))
+                .collect();
+            let liveness = faux_exec::live::analyze(&program, &program.regions[region]);
+            let params = function
+                .header
+                .signature
+                .params
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<BTreeSet<_>>();
+            for block in &function.blocks {
+                let state = match &block.end.term {
+                    Term::Yield { state, .. } => state,
+                    Term::Call {
+                        state: Some(state), ..
+                    }
+                    | Term::Next {
+                        state: Some(state), ..
+                    } => state,
+                    _ => continue,
+                };
+                let resume = positions[&state.resume.to_string()];
+                let pc = resume - 1;
+                let result = match &steps[pc].op {
+                    faux_exec::ir::Op::Call(result, ..) | faux_exec::ir::Op::Next(result, ..) => {
+                        Some(result.clone())
+                    }
+                    faux_exec::ir::Op::Yield => None,
+                    other => unreachable!("{other:?} 不是挂起点"),
+                };
+                assert!(liveness.suspends(pc), "{name}/{region} @{}", state.resume);
+                assert_eq!(
+                    state.slots.keys().cloned().collect::<BTreeSet<_>>(),
+                    liveness.saved(pc).clone(),
+                    "{name}/{region} @{} 的帧状态槽",
+                    state.resume
+                );
+                assert_eq!(
+                    state.window.keys().cloned().collect::<BTreeSet<_>>(),
+                    params.clone(),
+                    "{name}/{region} @{} 的参数窗口",
+                    state.resume
+                );
+                assert_eq!(&state.result, &result, "{name}/{region} @{}", state.resume);
+                assert_eq!(
+                    state.owner, function.header.owner,
+                    "{name}/{region} @{} 的归属",
+                    state.resume
+                );
+            }
+        }
+    }
+}
+
 /// 调用、层与计费操作在样例中都由构形产生，不落回原样包装；计费类别按归属，不含强制。
 #[test]
 fn calls_layers_and_charges_are_constructed_for_the_loads() {

@@ -3,8 +3,8 @@
 //! 执行形的槽是可以反复赋值的变量。构形把区域的每个槽、连同参数窗口的每一项（进入时的实参，
 //! 之后不变，进入下层和帧状态要用）当作变量，按标准做法建 SSA：
 //!
-//! 1. 在执行形的步上做两遍数据流。前向算每一步之前"所有路径上都在场的槽"，即参考执行器
-//!    `Segment.slots` 在各路径上的交集：写入使槽在场，交出存档票使槽离场。后向算活跃变量；
+//! 1. 在执行形的步上做两遍数据流。规范活性分析给出挂起点要保存的活槽及局部根闭包；
+//!    后向算优化形的活跃变量；
 //!    挂起点把帧状态里的槽和整个参数窗口算作读，进入下层把没替换的窗口项算作读。
 //! 2. 按控制流切基本块。跳转、分支、返回、调用、进入下层、挂起和带第二个出口的操作在优化形里是
 //!    终结指令，也结束基本块。只有一条入边的块沿用前驱末尾的变量绑定；有多条入边的块为它之前
@@ -20,7 +20,7 @@
 //! 其余操作原样包起来：读的槽取当前值作输入，写的槽绑定到原样指令的结果或出口后继的参数，没写的
 //! 槽保持原来的值；原样指令的位点是原操作的位点，微操作序号由求值时按执行形的规则推出。
 //!
-//! 帧状态里的槽取"所有路径上都在场"的槽，不做规范活性分析；它包含规范活槽及其追溯到的局部根。
+//! 帧状态里的槽取规范活性分析的结果，包含恢复点的活槽及其追溯到的局部根。
 
 use crate::{
     facts::{Facts, NoFacts, Record},
@@ -199,7 +199,7 @@ fn float_op(op: NumericOp) -> FloatOp {
     }
 }
 
-/// 一个区域的静态形状：控制流、每步的读写、在场的槽、活跃变量、基本块。
+/// 一个区域的静态形状：控制流、每步的读写、规范帧状态、活跃变量、基本块。
 struct Shape<'a> {
     program: &'a Program,
     id: &'a str,
@@ -273,6 +273,7 @@ impl<'a> Shape<'a> {
             source: BTreeMap::new(),
         };
         let steps = &region.steps;
+        let liveness = faux_exec::live::analyze(program, region);
         shape.edges = (0..steps.len())
             .map(|pc| shape.step_edges(pc, suspending))
             .collect();
@@ -285,6 +286,9 @@ impl<'a> Shape<'a> {
             })
             .collect();
         shape.removed = steps.iter().map(|step| shape.consumed(&step.op)).collect();
+        shape.saved = (0..steps.len())
+            .map(|pc| liveness.saved(pc).iter().cloned().collect())
+            .collect();
         shape.analyze();
         shape.world_flow();
         shape.blocks();
@@ -482,48 +486,9 @@ impl<'a> Shape<'a> {
         }
     }
 
-    /// 在场的槽（前向，取交）、帧状态、活跃变量（后向，取并）。
+    /// 帧状态已由规范活性分析给出；这里计算优化形的活跃变量。
     fn analyze(&mut self) {
         let steps = &self.region.steps;
-        let mut present: Vec<Option<BTreeSet<Id>>> = vec![None; steps.len()];
-        present[0] = Some(self.window.iter().cloned().collect());
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for pc in 0..steps.len() {
-                let Some(mut kept) = present[pc].clone() else {
-                    continue;
-                };
-                for slot in &self.removed[pc] {
-                    kept.remove(slot);
-                }
-                kept.extend(self.writes[pc].iter().cloned());
-                for edge in &self.edges[pc] {
-                    let mut out = kept.clone();
-                    out.extend(edge.outputs.iter().cloned());
-                    let merged = match &present[edge.target] {
-                        Some(old) => old.intersection(&out).cloned().collect(),
-                        None => out,
-                    };
-                    if present[edge.target].as_ref() != Some(&merged) {
-                        present[edge.target] = Some(merged);
-                        changed = true;
-                    }
-                }
-            }
-        }
-        self.saved = (0..steps.len())
-            .map(|pc| {
-                let Some(edge) = self.edges[pc].iter().find(|edge| edge.suspend) else {
-                    return vec![];
-                };
-                let mut saved = present[pc].clone().unwrap();
-                for slot in self.removed[pc].iter().chain(&edge.outputs) {
-                    saved.remove(slot);
-                }
-                saved.into_iter().collect()
-            })
-            .collect();
         let uses: Vec<BTreeSet<Var>> = (0..steps.len())
             .map(|pc| {
                 let op = &steps[pc].op;

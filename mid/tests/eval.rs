@@ -4,15 +4,15 @@ use common::*;
 use faux_exec::{
     ir::{Program, Site},
     model::{Fault, World},
-    reference::{Event, ExecutionFault, FrameMeter, Operand, Segment, Status},
+    reference::{Event, ExecutionFault, FrameMeter, Operand, Segment, Status, Task},
 };
 use faux_mid::{
     build,
-    eval::{Differ, Frame, Pairing, SessionDiffer},
+    eval::{Differ, Frame, Machine, Pairing, Session, SessionDiffer},
     ir::*,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 在程序里加几个区域；区域文本按执行形文本写，会话头沿用原程序的。
 fn with_regions(program: &Program, regions: &str) -> Program {
@@ -701,6 +701,273 @@ drive:3 - Return "r"
     assert_eq!(outcomes(&frames)[0], Ok(Status::Suspended));
     assert_eq!(frames.len(), 2);
     sweep("worker", &program, &[0, 1, 2, 3, 4, 10], &[0, 1]);
+}
+
+#[test]
+fn suspended_frame_restores_across_exec_and_eval() {
+    let program = programs()
+        .into_iter()
+        .find(|(name, _)| name == "exec/default")
+        .unwrap()
+        .1;
+    let module = shape("default", &program);
+    let machine = Machine::new(&module, &program);
+    let mut differ = Differ::new(&program, &module).unwrap();
+    assert_eq!(
+        differ.advance(64, 64).unwrap().outcome,
+        Ok(Status::Suspended)
+    );
+    let exec_task = differ.reference.task.clone();
+
+    let eval_task = Task {
+        session: program.config.session.clone(),
+        schema: "exec.1".into(),
+        segments: differ.tested.segments(&machine).unwrap(),
+    };
+    let mut exec_restored = differ.reference.clone();
+    exec_restored.task = eval_task;
+    let mut reference_meter = FrameMeter {
+        budget: 64,
+        fuel: 64,
+    };
+    let mut restored_meter = FrameMeter {
+        budget: 64,
+        fuel: 64,
+    };
+    let reference = differ
+        .reference
+        .advance_metered(&program, &mut vec![], &mut reference_meter, 0)
+        .unwrap();
+    let restored = exec_restored
+        .advance_metered(&program, &mut vec![], &mut restored_meter, 0)
+        .unwrap();
+    assert_eq!(reference, restored);
+    assert_eq!(
+        (reference_meter.budget, reference_meter.fuel),
+        (restored_meter.budget, restored_meter.fuel)
+    );
+    assert_eq!(differ.reference.world, exec_restored.world);
+    Pairing::default()
+        .task(
+            &differ.reference.task.segments,
+            &exec_restored.task.segments,
+        )
+        .unwrap();
+
+    let mut eval_restored = machine
+        .restore(&exec_task, differ.reference.frame, differ.reference.serial)
+        .unwrap();
+    eval_restored.world = differ.tested.world.clone();
+    let mut tested_meter = FrameMeter {
+        budget: 64,
+        fuel: 64,
+    };
+    let mut eval_meter = FrameMeter {
+        budget: 64,
+        fuel: 64,
+    };
+    let tested = differ
+        .tested
+        .advance_metered(&machine, &mut tested_meter, 0)
+        .unwrap();
+    let restored = eval_restored
+        .advance_metered(&machine, &mut eval_meter, 0)
+        .unwrap();
+    assert_eq!(tested, restored);
+    assert_eq!(
+        (tested_meter.budget, tested_meter.fuel),
+        (eval_meter.budget, eval_meter.fuel)
+    );
+    Pairing::default()
+        .world(&differ.tested.world, &eval_restored.world)
+        .unwrap();
+}
+
+fn assert_same_sessions(reference: &faux_exec::reference::Session, tested: &Session) {
+    assert_eq!(reference.events, tested.events);
+    assert_eq!(reference.output, tested.output);
+    assert_eq!(reference.log, tested.log);
+    assert_eq!(reference.overlay, tested.overlay);
+    assert_eq!(reference.host_requests, tested.host_requests);
+    assert_eq!(reference.saves, tested.saves);
+    assert_eq!(reference.timers(), tested.timers());
+    let reference_tasks = reference.tasks();
+    let tested_tasks = tested.tasks().unwrap();
+    assert_eq!(reference_tasks.len(), tested_tasks.len());
+    let mut pairing = Pairing::default();
+    for (reference, tested) in reference_tasks.iter().zip(&tested_tasks) {
+        pairing.task(&reference.segments, &tested.segments).unwrap();
+    }
+    pairing.world(&reference.world, &tested.world).unwrap();
+}
+
+#[test]
+fn suspended_task_queue_restores_across_exec_and_eval() {
+    let program = programs()
+        .into_iter()
+        .find(|(name, _)| name == "loads/tasks")
+        .unwrap()
+        .1;
+    let module = shape("tasks", &program);
+    let mut differ = SessionDiffer::new(&program, &module).unwrap();
+    let meter = || FrameMeter {
+        budget: 100000,
+        fuel: 100000,
+    };
+    differ
+        .step(&["tick".into()], vec![], meter())
+        .unwrap()
+        .unwrap();
+    assert_eq!(differ.reference.tasks().len(), 64);
+    assert_eq!(differ.tested.tasks().unwrap().len(), 64);
+
+    let mut tested_source = differ.tested.clone();
+    let eval_tasks = tested_source
+        .save_suspended(|task| Ok(task.clone()))
+        .unwrap();
+    let mut reference_source = differ.reference.clone();
+    let exec_tasks = reference_source
+        .save_suspended(|task| Ok(task.clone()))
+        .unwrap();
+
+    let mut exec_restored = differ.reference.clone();
+    exec_restored
+        .save_suspended(|task| Ok(task.clone()))
+        .unwrap();
+    exec_restored.restore_suspended(eval_tasks).unwrap();
+    let mut eval_restored = differ.tested.clone();
+    eval_restored
+        .save_suspended(|task| Ok(task.clone()))
+        .unwrap();
+    eval_restored.restore_suspended(exec_tasks).unwrap();
+
+    let reference = differ
+        .reference
+        .step(&["tick".into()], vec![], meter())
+        .unwrap();
+    let exec = exec_restored
+        .step(&["tick".into()], vec![], meter())
+        .unwrap();
+    assert_eq!(reference, exec);
+    assert_eq!(differ.reference.world, exec_restored.world);
+    assert_eq!(differ.reference.events, exec_restored.events);
+    assert_eq!(differ.reference.output, exec_restored.output);
+    assert_eq!(differ.reference.log, exec_restored.log);
+    assert_eq!(differ.reference.overlay, exec_restored.overlay);
+    assert_eq!(differ.reference.host_requests, exec_restored.host_requests);
+    assert_eq!(differ.reference.saves, exec_restored.saves);
+    assert_eq!(differ.reference.timers(), exec_restored.timers());
+    assert_eq!(differ.reference.tasks(), exec_restored.tasks());
+
+    let tested = differ
+        .tested
+        .step(&["tick".into()], vec![], meter())
+        .unwrap();
+    let eval = eval_restored
+        .step(&["tick".into()], vec![], meter())
+        .unwrap();
+    assert_eq!(tested, eval);
+    assert_same_sessions(&differ.reference, &differ.tested);
+    assert_same_sessions(&differ.reference, &eval_restored);
+}
+
+#[test]
+fn restoring_tasks_advances_the_activation_serial() {
+    let program = programs()
+        .into_iter()
+        .find(|(name, _)| name == "exec/default")
+        .unwrap()
+        .1;
+    let program = with_regions(
+        &program,
+        r#"
+region launch {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"},"y":{"Value":"i32"}},"owner":null,"lower":null}
+launch.x:0 - Int ["x",4]
+launch.y:0 - Int ["y",2]
+launch.start:0 ! Start ["body",{"x":"x","y":"y"}]
+launch.out:0 - Return "x"
+"#,
+    );
+    let module = shape("default", &program);
+    let machine = Machine::new(&module, &program);
+    let mut differ = Differ::new(&program, &module).unwrap();
+    assert_eq!(
+        differ.advance(64, 64).unwrap().outcome,
+        Ok(Status::Suspended)
+    );
+    let exec_task = differ.reference.task.clone();
+    let eval_task = Task {
+        session: program.config.session.clone(),
+        schema: "exec.1".into(),
+        segments: differ.tested.segments(&machine).unwrap(),
+    };
+    let highest = eval_task
+        .segments
+        .iter()
+        .map(|segment| segment.activation)
+        .max()
+        .unwrap();
+    assert_eq!(machine.restore(&eval_task, 0, 0).unwrap().serial, highest);
+
+    let mut reference = faux_exec::reference::Session::new(&program).unwrap();
+    reference.restore_suspended(vec![exec_task]).unwrap();
+    let mut tested = Session::new(&module, &program).unwrap();
+    tested.restore_suspended(vec![eval_task]).unwrap();
+    let meter = || FrameMeter {
+        budget: 64,
+        fuel: 64,
+    };
+    let expected = reference.step(&["launch".into()], vec![], meter()).unwrap();
+    let actual = tested.step(&["launch".into()], vec![], meter()).unwrap();
+    assert_eq!(expected.unwrap(), actual.unwrap());
+    let tasks = tested.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    let activations = tasks
+        .iter()
+        .flat_map(|task| &task.segments)
+        .filter(|segment| !segment.layer)
+        .map(|segment| segment.activation)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        activations.len(),
+        tasks
+            .iter()
+            .flat_map(|task| &task.segments)
+            .filter(|segment| !segment.layer)
+            .count()
+    );
+    assert_same_sessions(&reference, &tested);
+}
+
+#[test]
+fn restore_rejects_incomplete_frame_state() {
+    let program = programs()
+        .into_iter()
+        .find(|(name, _)| name == "exec/default")
+        .unwrap()
+        .1;
+    let module = shape("default", &program);
+    let machine = Machine::new(&module, &program);
+    let mut differ = Differ::new(&program, &module).unwrap();
+    assert_eq!(
+        differ.advance(64, 64).unwrap().outcome,
+        Ok(Status::Suspended)
+    );
+    for missing in ["slot", "window"] {
+        let mut task = differ.reference.task.clone();
+        let segment = task.segments.last_mut().unwrap();
+        if missing == "slot" {
+            segment.slots.remove("x");
+        } else {
+            segment.window.remove("y");
+        }
+        assert!(
+            machine
+                .restore(&task, differ.reference.frame, differ.reference.serial)
+                .is_err(),
+            "缺少{missing}仍被接受"
+        );
+    }
 }
 
 // —— 陷阱：优化形本身错了 ——

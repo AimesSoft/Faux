@@ -69,8 +69,8 @@ b0():
   v1: opaque {"Value":"Ticket"} = RawOp {"raw":{"op":{"Builtin":["ticket","IssueTicket",["name"],false]},"inputs":{"name":["v0"]}},"outputs":["ticket"]} @"save:1" f0
   v2: snapshot = Snapshot @"save:2" f0
   RawOp {"raw":{"op":{"Builtin":["u","WriteSave",["ticket","name","snap"],false]},"inputs":{"name":["v0"],"snap":["v2"],"ticket":["v1"]}},"outputs":["u"]} @"save:3" f0
-  Yield {"state":{"resume":{"node":"save","ordinal":5},"slots":{"name":["v0"],"snap":["v2"],"u":[]},"window":{},"result":null,"owner":null},"next":["b1",["v0","v2"]]} @"save:4" f0
-b1(v3: text, v4: snapshot):
+  Yield {"state":{"resume":{"node":"save","ordinal":5},"slots":{"u":[]},"window":{},"result":null,"owner":null},"next":["b1",[]]} @"save:4" f0
+b1():
   Ret []
 # `Todo` 总是失败；块要以终结指令结束，就跳进只跳回自己的死块。
 func todo {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"todo","caller":null,"layer":false,"owner":null}]}
@@ -93,11 +93,11 @@ b2():
   Check ["Overflow","v7"] @"wait.body:0" f0
   Br ["v5",["b3",[]],["b5",["v6","v3","v4"]]]
 b3():
-  Yield {"state":{"resume":{"node":"wait.again","ordinal":0},"slots":{"more":["v5"],"n":["v6"],"one":["v3"]},"window":{"n":["v4"]},"result":null,"owner":null},"next":["b4",["v5","v6","v3","v4"]]} @"wait.pause:0" f0
-b4(v8: bool, v9: i32, v10: i32, v11: i32):
-  Jump ["b5",["v9","v10","v11"]]
-b5(v12: i32, v13: i32, v14: i32):
+  Yield {"state":{"resume":{"node":"wait.again","ordinal":0},"slots":{"n":["v6"],"one":["v3"]},"window":{"n":["v4"]},"result":null,"owner":null},"next":["b4",["v6","v3","v4"]]} @"wait.pause:0" f0
+b4(v8: i32, v9: i32, v10: i32):
+  Jump ["b5",["v8","v9","v10"]]
+b5(v11: i32, v12: i32, v13: i32):
   Charge "Inherited" @"wait.again:0" f0
-  Jump ["b1",["v12","v13","v14"]]
+  Jump ["b1",["v11","v12","v13"]]
 b6():
   Ret ["v2"]

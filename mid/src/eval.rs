@@ -89,6 +89,7 @@ pub enum Failure {
 #[derive(Clone)]
 struct Index {
     blocks: BTreeMap<BlockId, usize>,
+    resumes: BTreeMap<Site, BlockId>,
     types: Vec<Option<Type>>,
 }
 
@@ -252,6 +253,24 @@ impl<'a> Machine<'a> {
                     .enumerate()
                     .map(|(position, block)| (block.id, position))
                     .collect();
+                let resumes = function
+                    .blocks
+                    .iter()
+                    .filter_map(|block| match &block.end.term {
+                        Term::Yield { state, next }
+                        | Term::Call {
+                            state: Some(state),
+                            next,
+                            ..
+                        }
+                        | Term::Next {
+                            state: Some(state),
+                            next,
+                            ..
+                        } => Some((state.resume.clone(), next.block)),
+                        _ => None,
+                    })
+                    .collect();
                 let mut types = vec![];
                 let defined = function.blocks.iter().flat_map(|block| {
                     block
@@ -266,7 +285,14 @@ impl<'a> Machine<'a> {
                     }
                     types[slot] = Some(ty.clone());
                 }
-                (name.clone(), Index { blocks, types })
+                (
+                    name.clone(),
+                    Index {
+                        blocks,
+                        resumes,
+                        types,
+                    },
+                )
             })
             .collect();
         let region_slots = program
@@ -341,6 +367,152 @@ impl<'a> Machine<'a> {
             load_counts: BTreeMap::new(),
             texts: vec![],
         }
+    }
+
+    /// 从规范任务恢复求值器状态；调用方负责给出世界、帧号和激活号计数下界。
+    pub fn restore(&self, task: &Task, frame: u64, serial: u64) -> Result<State, Failure> {
+        if task.session != self.program.config.session || task.schema != "exec.1" {
+            return trap(&self.program.config.entry, None, "续体的会话或格式不符");
+        }
+        if task.segments.is_empty() {
+            return trap(&self.program.config.entry, None, "任务已结束");
+        }
+        let serial = task
+            .segments
+            .iter()
+            .map(|segment| segment.activation)
+            .fold(serial, u64::max);
+        let mut state = State {
+            world: World::default(),
+            task: vec![],
+            frame,
+            serial,
+            check_counts: BTreeMap::new(),
+            load_counts: BTreeMap::new(),
+            texts: vec![],
+        };
+        for segment in &task.segments {
+            let function = self.function(&segment.region);
+            let types = &self.region_slots[&segment.region];
+            let mut activation = self.activation(
+                &segment.region,
+                segment.activation,
+                segment.owner.clone(),
+                segment.layer,
+                segment.result.clone(),
+                vec![],
+            );
+            activation.owner = segment.owner.clone();
+            if let Some(block) = self.index[&segment.region].resumes.get(&segment.point) {
+                let body = &function.blocks[self.index[&segment.region].blocks[block]];
+                let region = &self.program.regions[&segment.region];
+                let Some(resume) = region
+                    .steps
+                    .iter()
+                    .position(|step| step.site == segment.point)
+                else {
+                    return trap(&segment.region, Some(&segment.point), "恢复点不在区域里");
+                };
+                let Some(pc) = resume.checked_sub(1) else {
+                    return trap(&segment.region, Some(&segment.point), "恢复点没有前驱");
+                };
+                let liveness = faux_exec::live::analyze(self.program, region);
+                let saved_names = liveness.saved(pc);
+                let mut slots = Names::new();
+                for name in saved_names {
+                    let Some(operand) = segment.slots.get(name) else {
+                        return trap(
+                            &segment.region,
+                            Some(&segment.point),
+                            format!("帧状态缺槽 {name}"),
+                        );
+                    };
+                    let Some(ty) = types.get(name) else {
+                        return trap(
+                            &segment.region,
+                            Some(&segment.point),
+                            format!("帧状态槽类型未知 {name}"),
+                        );
+                    };
+                    slots.insert(name.clone(), state.encode(self, ty, operand.clone()));
+                }
+                let params = &region.header.signature.params;
+                if segment.window.len() != params.len()
+                    || params
+                        .iter()
+                        .any(|(name, _)| !segment.window.contains_key(name))
+                {
+                    return trap(&segment.region, Some(&segment.point), "参数窗口不完整");
+                }
+                let mut window = Names::new();
+                for (name, ty) in params {
+                    let operand = &segment.window[name];
+                    window.insert(name.clone(), state.encode(self, ty, operand.clone()));
+                }
+                let saved_values = slots.values().flatten().count();
+                let window_values = window.values().flatten().count();
+                let result_values = match &region.steps[pc].op {
+                    ExecOp::Call(result, ..) | ExecOp::Next(result, ..) => {
+                        let Some(Ty::Value(layout)) = types.get(result) else {
+                            return trap(
+                                &segment.region,
+                                Some(&segment.point),
+                                format!("挂起结果槽类型未知 {result}"),
+                            );
+                        };
+                        self.leaves(layout).len()
+                    }
+                    _ => 0,
+                };
+                if saved_values + window_values + result_values != body.params.len() {
+                    return trap(
+                        &segment.region,
+                        Some(&segment.point),
+                        format!(
+                            "恢复实参数量不符：{saved_values} + {window_values} + {result_values} != {}",
+                            body.params.len()
+                        ),
+                    );
+                }
+                let mut args = vec![];
+                args.extend(slots.values().flatten().cloned());
+                args.extend(window.values().flatten().cloned());
+                activation.resume = Some(Resume {
+                    block: *block,
+                    args,
+                    saved: Some(Saved {
+                        point: segment.point.clone(),
+                        slots,
+                        window,
+                    }),
+                });
+            } else {
+                let region = &self.program.regions[&segment.region];
+                if segment.point != region.steps[0].site {
+                    return trap(&segment.region, Some(&segment.point), "恢复点没有帧状态");
+                }
+                let params = &region.header.signature.params;
+                if segment.window.len() != params.len()
+                    || params
+                        .iter()
+                        .any(|(name, _)| !segment.window.contains_key(name))
+                {
+                    return trap(&segment.region, Some(&segment.point), "参数窗口不完整");
+                }
+                let mut args = vec![];
+                for (name, ty) in params {
+                    let operand = &segment.window[name];
+                    args.extend(state.encode(self, ty, operand.clone()));
+                }
+                activation.resume = Some(Resume {
+                    block: function.blocks[0].id,
+                    args,
+                    saved: None,
+                });
+            }
+            state.task.push(activation);
+        }
+        Ok(state)
     }
 
     /// 布局能否平铺成字：含数组、表或存档票的不能。
@@ -1720,26 +1892,72 @@ impl<'a> Session<'a> {
 
     /// 把所有挂起任务转换成执行形 `Task`，供差分核对。
     pub fn tasks(&self) -> Result<Vec<Task>, Failure> {
-        let session = &self.machine.program.config.session;
         self.queue
             .iter()
-            .map(|task| {
-                let state = State {
-                    world: World::default(),
-                    task: task.activations.clone(),
-                    frame: self.frame,
-                    serial: self.serial,
-                    check_counts: BTreeMap::new(),
-                    load_counts: BTreeMap::new(),
-                    texts: task.texts.clone(),
-                };
-                Ok(Task {
-                    session: session.clone(),
-                    schema: "exec.1".into(),
-                    segments: state.segments(&self.machine)?,
-                })
-            })
+            .map(|task| self.canonical_task(task))
             .collect()
+    }
+
+    fn canonical_task(&self, task: &EvalTask) -> Result<Task, Failure> {
+        let state = State {
+            world: World::default(),
+            task: task.activations.clone(),
+            frame: self.frame,
+            serial: self.serial,
+            check_counts: BTreeMap::new(),
+            load_counts: BTreeMap::new(),
+            texts: task.texts.clone(),
+        };
+        Ok(Task {
+            session: self.machine.program.config.session.clone(),
+            schema: "exec.1".into(),
+            segments: state.segments(&self.machine)?,
+        })
+    }
+
+    /// 保存所有挂起任务，并把它们从队列中取走。
+    pub fn save_suspended<T>(
+        &mut self,
+        mut encode: impl FnMut(&Task) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let saved = self
+            .queue
+            .iter()
+            .map(|task| {
+                let canonical = self
+                    .canonical_task(task)
+                    .map_err(|failure| format!("挂起任务换不回执行形：{failure:?}"))?;
+                encode(&canonical)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.queue.clear();
+        Ok(saved)
+    }
+
+    /// 从规范任务恢复挂起队列。
+    pub fn restore_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
+        if !self.queue.is_empty() {
+            return Err("恢复续体前任务队列必须为空".into());
+        }
+        let mut restored = Vec::with_capacity(queue.len());
+        let mut serial = self.serial;
+        for task in queue {
+            if task.session != self.machine.program.config.session || task.schema != "exec.1" {
+                return Err("续体的会话或格式不符".into());
+            }
+            let state = self
+                .machine
+                .restore(&task, self.frame, serial)
+                .map_err(|failure| format!("挂起任务换不回优化形：{failure:?}"))?;
+            serial = state.serial;
+            restored.push(EvalTask {
+                activations: state.task,
+                texts: state.texts,
+            });
+        }
+        self.serial = serial;
+        self.queue = restored;
+        Ok(())
     }
 
     fn launch(&mut self, launch: Launch) -> EvalTask {

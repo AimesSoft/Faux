@@ -1346,6 +1346,78 @@ pause.out:0 - Return "n"
     }
 }
 
+#[test]
+fn default_layers_and_yields_pass_ledger_boundary_sweep() {
+    let program = programs()
+        .into_iter()
+        .find(|(name, _)| name == "exec/default")
+        .unwrap()
+        .1;
+    let module = build_verified("default", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let frames = &report.mode(mode).unwrap().frames;
+        assert_eq!(frames.len(), 3, "{mode}");
+        assert_eq!(frames[0].outcome, Ok(Status::Suspended), "{mode}");
+        assert_eq!(frames[1].outcome, Ok(Status::Suspended), "{mode}");
+        assert_eq!(frames[2].outcome, Ok(Status::Done(json!(6))), "{mode}");
+        assert_eq!(frames[0].exact_budget, 3, "{mode}");
+        assert_eq!(frames[1].exact_budget, 1, "{mode}");
+        assert_eq!(frames[2].exact_budget, 0, "{mode}");
+        assert_eq!(
+            site_names(&frames[0].abandoned_sites),
+            sites(&["args.default:1", "invoke:1", "old.next:1"]),
+            "{mode}"
+        );
+        assert_eq!(
+            site_names(&frames[1].abandoned_sites),
+            sites(&["body.echo:1"]),
+            "{mode}"
+        );
+        assert!(frames[2].abandoned_sites.is_empty(), "{mode}");
+        let metered = u64::from(mode == EntryMeter::On);
+        assert_eq!(frames[0].exact_fuel, 1 + 2 * metered, "{mode}");
+        assert_eq!(frames[1].exact_fuel, 1, "{mode}");
+        assert_eq!(frames[2].exact_fuel, 0, "{mode}");
+    }
+}
+
+#[test]
+fn task_worker_passes_ledger_boundary_sweep() {
+    let mut program = load("tasks");
+    program.config.entry = "drive".into();
+    program.config.before_resume = None;
+    let config = serde_json::to_string(&program.config).unwrap();
+    let extra: Program = format!(
+        "{config}\nregion drive {{\"signature\":{{\"params\":[],\"result\":\"i32\"}},\"slots\":{{\"last\":{{\"Value\":\"bool\"}},\"r\":{{\"Value\":\"i32\"}},\"v\":{{\"Value\":\"i32\"}}}},\"owner\":null,\"lower\":null}}\ndrive.v:0 - Int [\"v\",5]\ndrive.last:0 - Const [\"last\",false]\ndrive.call:0 ! Call [\"r\",\"worker\",{{\"last\":\"last\",\"value\":\"v\"}}]\ndrive.out:0 - Return \"r\"\n"
+    )
+    .parse()
+    .unwrap();
+    program.regions.extend(extra.regions);
+    let module = build_verified("task worker", &program);
+    let report = sweep(&program, &module).unwrap();
+    for mode in [EntryMeter::Off, EntryMeter::On] {
+        let frames = &report.mode(mode).unwrap().frames;
+        assert_eq!(frames.len(), 2, "{mode}");
+        assert_eq!(frames[0].outcome, Ok(Status::Suspended), "{mode}");
+        assert_eq!(frames[1].outcome, Ok(Status::Done(json!(20))), "{mode}");
+        assert_eq!(frames[0].exact_budget, 1, "{mode}");
+        assert_eq!(frames[1].exact_budget, 0, "{mode}");
+        assert_eq!(
+            site_names(&frames[0].abandoned_sites),
+            sites(&["drive.call:1"]),
+            "{mode}"
+        );
+        assert!(frames[1].abandoned_sites.is_empty(), "{mode}");
+        assert_eq!(
+            frames[0].exact_fuel,
+            u64::from(mode == EntryMeter::On),
+            "{mode}"
+        );
+        assert_eq!(frames[1].exact_fuel, 0, "{mode}");
+    }
+}
+
 /// 无归属区域里的 ChargeNext 与 GuardInout(_, true) 仍按强制计费，入口计量关时也耗尽燃料。
 #[test]
 fn unowned_guard_and_next_charges_are_forced() {
