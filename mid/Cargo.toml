@@ -8,3 +8,7 @@ publish = false
 faux-exec = { path = "../exec" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+[dev-dependencies]
+faux = { path = "../compiler" }
+faux-pipeline = { path = "../pipeline" }

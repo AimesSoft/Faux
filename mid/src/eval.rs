@@ -22,11 +22,12 @@
 //! 和激活号用两张单射表（参考 → 被测）比较：首次配对时登记，再次出现必须一致，冲突即不等；帧回滚
 //! 时表一起回滚。任务只在挂起时有内容，比较帧状态里的槽：被测一侧的每个槽参考一侧都要有且相等。
 
+pub mod replay;
+
 use crate::ir::*;
 use faux_exec::{
     abi::{Id, Layout, Names, Ty},
-    ir::Program,
-    ir::Site,
+    ir::{Op as ExecOp, Program, Site},
     model::{Body, Cell, Fault, Outcome, Place, Projection, Root, World},
     number::{Number, NumericOp, Overflow},
     reference::{
@@ -675,6 +676,16 @@ impl State {
         meter: &mut FrameMeter,
         segment: u64,
     ) -> Result<(Status, FrameEffects), Failure> {
+        self.advance_recorded(machine, meter, segment, &mut None)
+    }
+
+    fn advance_recorded(
+        &mut self,
+        machine: &Machine,
+        meter: &mut FrameMeter,
+        segment: u64,
+        recorder: &mut Option<replay::Recorder>,
+    ) -> Result<(Status, FrameEffects), Failure> {
         assert!(!self.task.is_empty(), "任务已结束");
         let checkpoint = self.clone();
         self.frame += 1;
@@ -688,6 +699,16 @@ impl State {
                 Arc::clone(&machine.empty_externs),
                 None,
             );
+        if let Some(recorder) = recorder {
+            recorder.begin(
+                vec![],
+                vec![],
+                vec![],
+                Snapshots::default(),
+                Arc::clone(&machine.empty_externs),
+                None,
+            );
+        }
         let status = (|| {
             if self.frame > 1
                 && let Some(id) = &machine.program.config.before_resume
@@ -696,12 +717,30 @@ impl State {
                 self.serial += 1;
                 let system = machine.activation(id, self.serial, None, false, None, vec![]);
                 self.task.push(system);
-                let status = self.execute(machine, &mut stepper)?;
+                if let Some(recorder) = recorder {
+                    recorder.capture(self, machine, &stepper, replay::EntryKind::Root);
+                }
+                let status = self.execute_recorded(machine, &mut stepper, recorder)?;
                 assert!(matches!(status, Status::Done(_)), "帧首系统不得让出");
                 self.task = pending;
                 stepper.segment += 1;
             }
-            self.execute(machine, &mut stepper)
+            if let Some(recorder) = recorder {
+                let kind = if self
+                    .task
+                    .last()
+                    .unwrap()
+                    .resume
+                    .as_ref()
+                    .is_some_and(|resume| resume.saved.is_some())
+                {
+                    replay::EntryKind::Resume
+                } else {
+                    replay::EntryKind::Root
+                };
+                recorder.capture(self, machine, &stepper, kind);
+            }
+            self.execute_recorded(machine, &mut stepper, recorder)
         })();
         match status {
             Ok(status) => {
@@ -721,7 +760,12 @@ impl State {
         }
     }
 
-    fn execute(&mut self, machine: &Machine, stepper: &mut Stepper) -> Result<Status, Failure> {
+    fn execute_recorded(
+        &mut self,
+        machine: &Machine,
+        stepper: &mut Stepper,
+        recorder: &mut Option<replay::Recorder>,
+    ) -> Result<Status, Failure> {
         loop {
             let top = self.task.last_mut().unwrap();
             let Resume { block, args, .. } = top.resume.take().expect("激活没有继续点");
@@ -738,9 +782,11 @@ impl State {
                 self.set(*value, datum);
             }
             for inst in &block.body {
-                self.inst(machine, stepper, function, &name, inst)?;
+                self.inst(machine, stepper, function, &name, inst, recorder)?;
             }
-            if let Some(status) = self.end(machine, stepper, function, &name, &block.end)? {
+            if let Some(status) =
+                self.end(machine, stepper, function, &name, &block.end, recorder)?
+            {
                 return Ok(status);
             }
         }
@@ -763,6 +809,7 @@ impl State {
         function: &Function,
         raw: &Raw,
         at: &At,
+        recorder: &mut Option<replay::Recorder>,
     ) -> Result<(Stepped, Names<Operand>), Failure> {
         let region = &function.frames[at.frame.0 as usize].region;
         let types = &machine.region_slots[region];
@@ -771,6 +818,20 @@ impl State {
             let operand = self.decode(machine, &types[slot], &self.all(values), Some(&at.site))?;
             slots.insert(slot.clone(), operand);
         }
+        let callback = if recorder.is_some()
+            && let ExecOp::ExternCall(_, name, args, _) = &raw.op
+        {
+            let values = args
+                .iter()
+                .map(|arg| match &slots[arg] {
+                    Operand::Data(value) => value.clone(),
+                    other => unreachable!("外部调用实参不是值：{other:?}"),
+                })
+                .collect();
+            Some((name.clone(), values))
+        } else {
+            None
+        };
         let segment = Segment {
             activation: self.top().activation,
             region: region.clone(),
@@ -793,6 +854,12 @@ impl State {
         };
         let stepped = stepper.step(&mut state);
         self.world = state.world;
+        if let Some((name, values)) = callback
+            && let Some(recorder) = recorder
+            && (stepped.is_ok() || matches!(&stepped, Err(fault) if fault.kind == Fault::HostError))
+        {
+            recorder.callback(&name, values);
+        }
         let stepped = stepped.map_err(Failure::Fault)?;
         Ok((stepped, state.task.segments.pop().unwrap().slots))
     }
@@ -824,6 +891,7 @@ impl State {
         function: &Function,
         name: &str,
         inst: &Inst,
+        recorder: &mut Option<replay::Recorder>,
     ) -> Result<(), Failure> {
         use Op::*;
         let at = inst.at.as_ref();
@@ -1273,7 +1341,7 @@ impl State {
                 delay,
             } => {
                 let params = &machine.program.regions[target].header.signature.params;
-                let args = params
+                let args: Names<Operand> = params
                     .iter()
                     .map(|(param, ty)| {
                         let operand = self.decode(machine, ty, &self.all(&args[param]), site)?;
@@ -1282,26 +1350,37 @@ impl State {
                     .collect::<Result<_, _>>()?;
                 let delay = word(self, *delay)?.as_i64().unwrap() as i32;
                 let at = at.unwrap();
-                stepper
-                    .schedule(
-                        self.frame - 1,
-                        delay,
-                        target.clone(),
-                        args,
-                        self.owner(function, at.frame),
-                    )
-                    .map_err(|kind| self.fault(stepper, kind, at))?;
+                let owner = self.owner(function, at.frame);
+                if let Some(recorder) = recorder {
+                    stepper
+                        .schedule(
+                            self.frame - 1,
+                            delay,
+                            target.clone(),
+                            args.clone(),
+                            owner.clone(),
+                        )
+                        .map_err(|kind| self.fault(stepper, kind, at))?;
+                    recorder.schedule(self.frame - 1, delay, target.clone(), args, owner);
+                } else {
+                    stepper
+                        .schedule(self.frame - 1, delay, target.clone(), args, owner)
+                        .map_err(|kind| self.fault(stepper, kind, at))?;
+                }
                 vec![]
             }
             Snapshot => {
                 let handle = stepper
                     .snapshot(&self.world, self.frame - 1)
                     .map_err(|kind| self.fault(stepper, kind, at.unwrap()))?;
+                if let Some(recorder) = recorder {
+                    recorder.snapshot(&self.world, self.frame - 1, handle);
+                }
                 vec![Datum::Word(json!(handle))]
             }
             RawOp { raw, outputs } => {
                 let at = at.unwrap();
-                let (_, slots) = self.raw(machine, stepper, function, raw, at)?;
+                let (_, slots) = self.raw(machine, stepper, function, raw, at, recorder)?;
                 self.outputs(machine, function, at, outputs, slots)
             }
             other => panic!("求值器还不认识 {other:?}：由把它建模出来的构形一并实现"),
@@ -1342,6 +1421,7 @@ impl State {
     fn enter(
         &mut self,
         machine: &Machine,
+        stepper: &Stepper,
         function: &Function,
         at: &At,
         target: &str,
@@ -1349,6 +1429,7 @@ impl State {
         state: &Option<FrameState>,
         next: &Target,
         layer: bool,
+        recorder: &mut Option<replay::Recorder>,
     ) {
         let params = &machine.function(target).header.signature.params;
         let args = params
@@ -1371,6 +1452,18 @@ impl State {
         let result = state.as_ref().and_then(|state| state.result.clone());
         let entered = machine.activation(target, activation, inherited, layer, result, args);
         self.task.push(entered);
+        if let Some(recorder) = recorder {
+            recorder.capture(
+                self,
+                machine,
+                stepper,
+                if layer {
+                    replay::EntryKind::Layer
+                } else {
+                    replay::EntryKind::Call
+                },
+            );
+        }
     }
 
     fn end(
@@ -1380,6 +1473,7 @@ impl State {
         function: &Function,
         name: &str,
         end: &Terminator,
+        recorder: &mut Option<replay::Recorder>,
     ) -> Result<Option<Status>, Failure> {
         match &end.term {
             Term::Br(test, yes, no) => {
@@ -1439,7 +1533,9 @@ impl State {
                 next,
             } => {
                 let at = end.at.as_ref().unwrap();
-                self.enter(machine, function, at, callee, args, state, next, false);
+                self.enter(
+                    machine, stepper, function, at, callee, args, state, next, false, recorder,
+                );
             }
             Term::Next {
                 lower,
@@ -1448,7 +1544,9 @@ impl State {
                 next,
             } => {
                 let at = end.at.as_ref().unwrap();
-                self.enter(machine, function, at, lower, window, state, next, true);
+                self.enter(
+                    machine, stepper, function, at, lower, window, state, next, true, recorder,
+                );
             }
             Term::RawTerm {
                 raw,
@@ -1456,7 +1554,7 @@ impl State {
                 exhausted,
             } => {
                 let at = end.at.as_ref().unwrap();
-                let (stepped, slots) = self.raw(machine, stepper, function, raw, at)?;
+                let (stepped, slots) = self.raw(machine, stepper, function, raw, at, recorder)?;
                 let Stepped::Next { redirected } = stepped else {
                     unreachable!("{name}：原样终结的操作不结束段")
                 };
@@ -1555,6 +1653,7 @@ pub struct Session<'a> {
     published: Vec<(u64, Event)>,
     serial: u64,
     inputs: Vec<Event>,
+    recorder: Option<replay::Recorder>,
 }
 
 impl<'a> Session<'a> {
@@ -1579,7 +1678,18 @@ impl<'a> Session<'a> {
             published: vec![],
             serial: 0,
             inputs: vec![],
+            recorder: None,
         })
+    }
+
+    /// 开始截取此后真实执行路径上的区域入口。
+    pub fn record_entries(&mut self) {
+        self.recorder = Some(replay::Recorder::default());
+    }
+
+    /// 取出截取结果，并停止记录。
+    pub fn take_recording(&mut self) -> Option<replay::Recording> {
+        self.recorder.take().map(replay::Recorder::finish)
     }
 
     pub fn register_extern(&mut self, name: impl Into<String>, handler: ExternFn) {
@@ -1677,6 +1787,7 @@ impl<'a> Session<'a> {
             load_counts: BTreeMap::new(),
             texts: task.texts,
         };
+        let snapshots = self.recorder.as_ref().map(|_| self.snapshots.clone());
         let mut stepper = Stepper::new(self.machine.program, meter.budget, meter.fuel, position)
             .with_context(
                 Arc::clone(&self.addresses),
@@ -1687,7 +1798,30 @@ impl<'a> Session<'a> {
                 Arc::clone(&self.externs),
                 self.extern_handler.clone(),
             );
-        let status = state.execute(&self.machine, &mut stepper);
+        if let Some(recorder) = &mut self.recorder {
+            recorder.begin(
+                visible.to_vec(),
+                self.inputs.clone(),
+                self.timers.clone(),
+                snapshots.unwrap(),
+                Arc::clone(&self.externs),
+                self.extern_handler.clone(),
+            );
+            let kind = if state
+                .task
+                .last()
+                .unwrap()
+                .resume
+                .as_ref()
+                .is_some_and(|resume| resume.saved.is_some())
+            {
+                replay::EntryKind::Resume
+            } else {
+                replay::EntryKind::Root
+            };
+            recorder.capture(&state, &self.machine, &stepper, kind);
+        }
+        let status = state.execute_recorded(&self.machine, &mut stepper, &mut self.recorder);
         self.world = state.world;
         self.serial = state.serial;
         meter.budget = stepper.budget;
@@ -2300,6 +2434,7 @@ impl<'a> SessionDiffer<'a> {
     ) -> Result<Vec<Result<(), ExecutionFault>>, String> {
         let mut ref_view = self.reference.clone();
         let mut test_view = self.tested.clone();
+        test_view.recorder = None;
         ref_view.frame -= 1;
         test_view.frame -= 1;
         let frame = ref_view.frame;
@@ -2448,6 +2583,7 @@ pub struct Differ<'a> {
     pub reference: reference::State,
     pub tested: State,
     pairing: Pairing,
+    recorder: Option<replay::Recorder>,
 }
 
 impl<'a> Differ<'a> {
@@ -2476,7 +2612,18 @@ impl<'a> Differ<'a> {
             tested,
             machine,
             pairing: Pairing::default(),
+            recorder: None,
         })
+    }
+
+    /// 开始截取此后真实执行路径上的区域入口。
+    pub fn record_entries(&mut self) {
+        self.recorder = Some(replay::Recorder::default());
+    }
+
+    /// 取出截取结果，并停止记录。
+    pub fn take_recording(&mut self) -> Option<replay::Recording> {
+        self.recorder.take().map(replay::Recorder::finish)
     }
 
     /// 两边各推进一帧，给定这一帧的预算和燃料。一致时返回这一帧的结果，不一致时说明哪里不同。
@@ -2484,7 +2631,9 @@ impl<'a> Differ<'a> {
         let mut meter = FrameMeter { budget, fuel };
         let reference = advance_reference(&mut self.reference, &self.machine, &mut meter, 0)?;
         let mut other = FrameMeter { budget, fuel };
-        let tested = self.tested.advance_observed(&self.machine, &mut other, 0);
+        let tested = self
+            .tested
+            .advance_recorded(&self.machine, &mut other, 0, &mut self.recorder);
         let frame = self.reference.frame;
         match (reference, tested) {
             (_, Err(Failure::Trap(trap))) => Err(format!("第 {frame} 帧陷入：{trap}")),
