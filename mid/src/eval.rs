@@ -96,7 +96,10 @@ struct Index {
 pub struct Machine<'a> {
     pub module: &'a Module,
     pub program: &'a Program,
-    index: BTreeMap<Id, Index>,
+    index: Arc<BTreeMap<Id, Index>>,
+    region_slots: Arc<BTreeMap<Id, Names<Ty>>>,
+    addresses: Arc<Addresses<'a>>,
+    empty_externs: Arc<BTreeMap<String, ExternFn>>,
 }
 
 /// 挂起点的帧状态，已取值。
@@ -261,10 +264,18 @@ impl<'a> Machine<'a> {
                 (name.clone(), Index { blocks, types })
             })
             .collect();
+        let region_slots = program
+            .regions
+            .keys()
+            .map(|id| (id.clone(), slot_types(program, id)))
+            .collect();
         Self {
             module,
             program,
-            index,
+            index: Arc::new(index),
+            region_slots: Arc::new(region_slots),
+            addresses: Arc::new(addresses(program)),
+            empty_externs: Arc::new(BTreeMap::new()),
         }
     }
 
@@ -310,10 +321,15 @@ impl<'a> Machine<'a> {
 
     /// 初态，对应 `Program::start`。
     pub fn start(&self) -> State {
+        self.start_with_owner(None)
+    }
+
+    /// 以指定的入口继承归属构造初态：入口区域无静态归属时沿袭该归属。
+    pub fn start_with_owner(&self, owner: Option<Id>) -> State {
         let config = &self.program.config;
         State {
             world: World::new(config),
-            task: vec![self.activation(&config.entry, 1, None, false, None, vec![])],
+            task: vec![self.activation(&config.entry, 1, owner, false, None, vec![])],
             frame: 0,
             serial: 1,
             texts: vec![],
@@ -656,7 +672,16 @@ impl State {
         assert!(!self.task.is_empty(), "任务已结束");
         let checkpoint = self.clone();
         self.frame += 1;
-        let mut stepper = Stepper::new(machine.program, meter.budget, meter.fuel, segment);
+        let mut stepper = Stepper::new(machine.program, meter.budget, meter.fuel, segment)
+            .with_context(
+                Arc::clone(&machine.addresses),
+                vec![],
+                vec![],
+                vec![],
+                Snapshots::default(),
+                Arc::clone(&machine.empty_externs),
+                None,
+            );
         let status = (|| {
             if self.frame > 1
                 && let Some(id) = &machine.program.config.before_resume
@@ -729,7 +754,7 @@ impl State {
         at: &At,
     ) -> Result<(Stepped, Names<Operand>), Failure> {
         let region = &function.frames[at.frame.0 as usize].region;
-        let types = slot_types(machine.program, region);
+        let types = &machine.region_slots[region];
         let mut slots = Names::new();
         for (slot, values) in &raw.inputs {
             let operand = self.decode(machine, &types[slot], &self.all(values), Some(&at.site))?;
@@ -771,7 +796,7 @@ impl State {
         mut slots: Names<Operand>,
     ) -> Vec<Datum> {
         let region = &function.frames[at.frame.0 as usize].region;
-        let types = slot_types(machine.program, region);
+        let types = &machine.region_slots[region];
         outputs
             .iter()
             .flat_map(|slot| {
@@ -989,10 +1014,11 @@ impl State {
                     count(self, *inherited)?,
                 );
                 let metered = self.owner(function, FrameId(0)).is_some();
-                let fuel = owned.saturating_add(if metered { inherited } else { 0 });
-                vec![Datum::Word(json!(
-                    stepper.budget >= budget && stepper.fuel >= fuel
-                ))]
+                let ok = stepper.budget >= budget
+                    && owned
+                        .checked_add(if metered { inherited } else { 0 })
+                        .is_some_and(|fuel| stepper.fuel >= fuel);
+                vec![Datum::Word(json!(ok))]
             }
             Resource(resource) => vec![Datum::Operand(Operand::Place(Place {
                 root: Root::Resource(resource.clone()),
@@ -1427,7 +1453,7 @@ impl State {
             .iter()
             .map(|activation| {
                 let resume = activation.resume.as_ref().expect("没有挂起的激活");
-                let types = slot_types(machine.program, &activation.function);
+                let types = &machine.region_slots[&activation.function];
                 let decode = |values: &Names<Vec<Datum>>| {
                     values
                         .iter()
@@ -2310,10 +2336,88 @@ pub struct Frame {
     pub fuel: u64,
 }
 
+/// 借 `Stepper` 推进参考执行器一帧：不构造轨迹字符串且复用地址表，
+/// 语义与 `reference::State::advance_observed` 一致。
+pub(crate) fn advance_reference(
+    state: &mut reference::State,
+    machine: &Machine,
+    meter: &mut FrameMeter,
+    segment: u64,
+) -> Result<Result<(Status, FrameEffects), ExecutionFault>, String> {
+    let program = machine.program;
+    if state.task.session != program.config.session || state.task.schema != "exec.1" {
+        return Err("续体的会话或格式不符".into());
+    }
+    if state.task.segments.is_empty() {
+        return Err("任务已结束".into());
+    }
+    let checkpoint = state.clone();
+    state.frame += 1;
+    let mut stepper = Stepper::new(program, meter.budget, meter.fuel, segment).with_context(
+        Arc::clone(&machine.addresses),
+        vec![],
+        vec![],
+        vec![],
+        Snapshots::default(),
+        Arc::clone(&machine.empty_externs),
+        None,
+    );
+    let run = |state: &mut reference::State,
+               stepper: &mut Stepper|
+     -> Result<Status, ExecutionFault> {
+        loop {
+            match stepper.step(state)? {
+                Stepped::Next { .. } => {}
+                Stepped::Stop(status) => return Ok(status),
+            }
+        }
+    };
+    let status = (|| -> Result<Status, ExecutionFault> {
+        if state.frame > 1
+            && let Some(id) = &program.config.before_resume
+        {
+            let pending = std::mem::take(&mut state.task.segments);
+            state.serial += 1;
+            let region = &program.regions[id];
+            state.task.segments.push(Segment {
+                activation: state.serial,
+                region: id.clone(),
+                point: region.steps[0].site.clone(),
+                result: None,
+                layer: false,
+                slots: Names::new(),
+                window: Names::new(),
+                owner: region.header.owner.clone(),
+            });
+            let status = run(state, &mut stepper)?;
+            assert!(matches!(status, Status::Done(_)), "帧首系统不得让出");
+            state.task.segments = pending;
+            stepper.segment += 1;
+        }
+        run(state, &mut stepper)
+    })();
+    match status {
+        Ok(status) => {
+            if status == Status::Suspended {
+                let bytes = serde_json::to_vec(&state.task).unwrap();
+                state.task = serde_json::from_slice(&bytes).unwrap();
+            }
+            meter.budget = stepper.budget;
+            meter.fuel = stepper.fuel;
+            Ok(Ok((status, stepper.into_effects())))
+        }
+        Err(fault) => {
+            *state = checkpoint;
+            Ok(Err(fault))
+        }
+    }
+}
+
 /// 段级差分：参考执行器和求值器从同一初态出发，逐帧推进并比较。
+#[derive(Clone)]
 pub struct Differ<'a> {
     program: &'a Program,
-    machine: Machine<'a>,
+    pub(crate) machine: Machine<'a>,
     pub reference: reference::State,
     pub tested: State,
     pairing: Pairing,
@@ -2321,11 +2425,27 @@ pub struct Differ<'a> {
 
 impl<'a> Differ<'a> {
     pub fn new(program: &'a Program, module: &'a Module) -> Result<Self, String> {
+        Self::new_with_owner(program, module, None)
+    }
+
+    /// 以指定的入口继承归属初始化差分器：入口区域无静态归属时沿袭该归属，
+    /// 对应入口计量开（`Some`）与关（`None`）两种模式。
+    pub fn new_with_owner(
+        program: &'a Program,
+        module: &'a Module,
+        owner: Option<Id>,
+    ) -> Result<Self, String> {
+        let mut reference = program.start()?;
+        if let Some(segment) = reference.task.segments.first_mut()
+            && segment.owner.is_none()
+        {
+            segment.owner = owner.clone();
+        }
         let machine = Machine::new(module, program);
-        let tested = machine.start();
+        let tested = machine.start_with_owner(owner);
         Ok(Self {
             program,
-            reference: program.start()?,
+            reference,
             tested,
             machine,
             pairing: Pairing::default(),
@@ -2335,9 +2455,7 @@ impl<'a> Differ<'a> {
     /// 两边各推进一帧，给定这一帧的预算和燃料。一致时返回这一帧的结果，不一致时说明哪里不同。
     pub fn advance(&mut self, budget: u64, fuel: u64) -> Result<Frame, String> {
         let mut meter = FrameMeter { budget, fuel };
-        let reference =
-            self.reference
-                .advance_observed(self.program, &mut vec![], &mut meter, 0)?;
+        let reference = advance_reference(&mut self.reference, &self.machine, &mut meter, 0)?;
         let mut other = FrameMeter { budget, fuel };
         let tested = self.tested.advance_observed(&self.machine, &mut other, 0);
         let frame = self.reference.frame;

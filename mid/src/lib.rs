@@ -10,6 +10,7 @@ pub mod effects;
 pub mod eval;
 pub mod ir;
 pub mod kill;
+pub mod sweep;
 mod text;
 pub mod transform_log;
 pub mod usage;
