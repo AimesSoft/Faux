@@ -142,6 +142,8 @@ pub struct State {
     pub serial: u64,
     /// 已经执行过的检查，按函数和条件累计；故障回滚不撤销计数。
     pub check_counts: BTreeMap<(Id, ValueId), usize>,
+    /// 已经执行过的世界读，按函数和位置累计；故障回滚不撤销计数。
+    pub load_counts: BTreeMap<(Id, ValueId), usize>,
     /// 和型载荷里文本的句柄表。
     texts: Vec<String>,
 }
@@ -335,6 +337,7 @@ impl<'a> Machine<'a> {
             frame: 0,
             serial: 1,
             check_counts: BTreeMap::new(),
+            load_counts: BTreeMap::new(),
             texts: vec![],
         }
     }
@@ -709,8 +712,10 @@ impl State {
             Err(failure) => {
                 // 计数是要报的量具，回滚状态时不把它一起撤掉。
                 let check_counts = std::mem::take(&mut self.check_counts);
+                let load_counts = std::mem::take(&mut self.load_counts);
                 *self = checkpoint;
                 self.check_counts = check_counts;
+                self.load_counts = load_counts;
                 Err(failure)
             }
         }
@@ -1127,6 +1132,12 @@ impl State {
                 vec![Datum::Operand(Operand::Place(place))]
             }
             Load(place) | TakeLocal(place) => {
+                if matches!(inst.op, Load(..)) {
+                    *self
+                        .load_counts
+                        .entry((name.to_owned(), *place))
+                        .or_default() += 1;
+                }
                 let layout = place_layout(ty(*place));
                 let place = self.place(*place);
                 let value = if matches!(inst.op, TakeLocal(..)) {
@@ -1609,6 +1620,7 @@ impl<'a> Session<'a> {
                     frame: self.frame,
                     serial: self.serial,
                     check_counts: BTreeMap::new(),
+                    load_counts: BTreeMap::new(),
                     texts: task.texts.clone(),
                 };
                 Ok(Task {
@@ -1629,6 +1641,7 @@ impl<'a> Session<'a> {
             frame: 0,
             serial: self.serial,
             check_counts: BTreeMap::new(),
+            load_counts: BTreeMap::new(),
             texts: vec![],
         };
         let args = params
@@ -1661,6 +1674,7 @@ impl<'a> Session<'a> {
             frame: self.frame + 1,
             serial: self.serial,
             check_counts: BTreeMap::new(),
+            load_counts: BTreeMap::new(),
             texts: task.texts,
         };
         let mut stepper = Stepper::new(self.machine.program, meter.budget, meter.fuel, position)

@@ -12,6 +12,7 @@ pub mod eval;
 pub mod facts;
 pub mod ir;
 pub mod kill;
+pub mod memory;
 pub mod sweep;
 mod text;
 pub mod transform_log;
