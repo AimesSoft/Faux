@@ -54,7 +54,21 @@ pub struct MixedVmContinuation {
     session: Rc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
-    saved: Saved,
+    saved: VmStack,
+}
+
+#[derive(Clone)]
+enum VmStack {
+    Canonical(Saved),
+    Runtime(Stack),
+}
+
+fn save_stack(code: &Code, stack: Stack, world: &World) -> VmStack {
+    if stack.has_native() {
+        VmStack::Runtime(stack)
+    } else {
+        VmStack::Canonical(code.suspend(stack, world))
+    }
 }
 
 pub enum MixedVmOutcome {
@@ -435,7 +449,13 @@ impl MixedNativeContext<'_, '_> {
         if !continuation.committed.get() || continuation.frame >= self.driver.frame {
             return Err("原生所持的 VM 续体尚未提交或不在后续帧".into());
         }
-        let stack = self.driver.code.resume(continuation.saved.clone(), &self.driver.schema)?;
+        let stack = match &continuation.saved {
+            VmStack::Canonical(saved) => {
+                self.driver.code.resume(saved.clone(), &mut self.driver.world)?
+            }
+            VmStack::Runtime(stack) => stack.clone(),
+        };
+        self.driver.serial = self.driver.serial.max(stack.max_activation());
         Ok(self.execute(stack))
     }
 
@@ -457,7 +477,7 @@ impl MixedNativeContext<'_, '_> {
                 session: self.driver.mixed_identity.as_ref().unwrap().clone(),
                 committed: self.driver.mixed_commit.as_ref().unwrap().clone(),
                 frame: self.driver.frame,
-                saved: self.driver.code.suspend(stack, &self.driver.schema),
+                saved: save_stack(self.driver.code, stack, &self.driver.world),
             })),
         }
     }
@@ -540,7 +560,7 @@ pub struct MixedContinuation {
     session: Rc<()>,
     committed: Rc<Cell<bool>>,
     frame: u64,
-    saved: Saved,
+    saved: VmStack,
 }
 
 pub enum MixedOutcome {
@@ -1008,11 +1028,15 @@ impl MixedFrame<'_, '_> {
     /// 恢复已提交帧的逻辑续体；借用原件以便调度器在回滚后重试。
     pub fn resume(&mut self, continuation: &MixedContinuation) -> Result<Result<MixedOutcome, Failure>, String> {
         self.check(&continuation.session)?;
-        let driver = &self.session.driver;
+        let driver = &mut self.session.driver;
         if !continuation.committed.get() || continuation.frame >= driver.frame {
             return Err("续体尚未提交或不在后续帧".into());
         }
-        let stack = driver.code.resume(continuation.saved.clone(), &driver.schema)?;
+        let stack = match &continuation.saved {
+            VmStack::Canonical(saved) => driver.code.resume(saved.clone(), &mut driver.world)?,
+            VmStack::Runtime(stack) => stack.clone(),
+        };
+        driver.serial = driver.serial.max(stack.max_activation());
         Ok(self.execute(stack))
     }
 
@@ -1155,7 +1179,7 @@ impl MixedFrame<'_, '_> {
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
-                saved: driver.code.suspend(stack, &driver.schema),
+                saved: save_stack(driver.code, stack, &driver.world),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
         }

@@ -10,5 +10,6 @@ pub mod live;
 pub mod model;
 pub mod number;
 pub mod reference;
+pub mod resume;
 pub mod snapshot;
 mod text;

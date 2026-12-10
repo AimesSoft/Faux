@@ -47,6 +47,7 @@ impl Code {
             || image.cfg != self.cfg
             || image.root != self.root
             || image.before != self.before
+            || image.schemas != self.schemas
             || image.funcs.len() != self.funcs.len()
         {
             return Err("会话契约不符".into());
@@ -61,6 +62,9 @@ impl Code {
                 || func.registers != decl.registers
                 || func.params != decl.params
                 || func.sites != decl.sites
+                || func.resume_slots != decl.resume_slots
+                || func.resume_points != decl.resume_points
+                || func.suspendable != decl.suspendable
                 || func.ops.len() != func.sites.len()
                 || func.labels != decl.labels
                 || func.direct.len() != func.ops.len()

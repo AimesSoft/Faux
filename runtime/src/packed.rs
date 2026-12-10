@@ -612,7 +612,7 @@ impl Grid {
                 hop(GridHop::Large(at));
                 item.grid.locate_with(0, &item.shape, path, hop)
             }
-            (Plan::Array(ty), Step::Index(index)) if self.epochs[&at] == stamp.0 => {
+            (Plan::Array(ty), Step::Index(index)) if stamp.0 == 0 || self.epochs[&at] == stamp.0 => {
                 let index = *index as usize;
                 match &*self.heaps[&at] {
                     Heap::Records(items) if items.stamp(index) == Some(stamp.1) => {
@@ -626,7 +626,7 @@ impl Grid {
                     _ => Err(InvalidLocation),
                 }
             }
-            (Plan::Map(item, _), Step::Key(key)) if self.epochs[&at] == stamp.0 => {
+            (Plan::Map(item, _), Step::Key(key)) if stamp.0 == 0 || self.epochs[&at] == stamp.0 => {
                 let Heap::Map(table) = &*self.heaps[&at] else { unreachable!() };
                 let slot = table.slot(key).ok_or(InvalidLocation)?;
                 if table.stamp(slot) != stamp.1 { return Err(InvalidLocation); }

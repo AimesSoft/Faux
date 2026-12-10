@@ -378,7 +378,9 @@ impl World {
         for (step, stamp) in &place.path {
             cell = cell
                 .child(step)
-                .filter(|cell| cell.stamp == *stamp)
+                .filter(|cell| {
+                    matches!(step, Projection::Field(_) if *stamp == 0) || cell.stamp == *stamp
+                })
                 .ok_or(Fault::InvalidLocation)?;
         }
         Ok(cell)

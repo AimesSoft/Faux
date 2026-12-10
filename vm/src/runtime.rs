@@ -1,8 +1,8 @@
 use crate::code::{Code, Ins};
 use faux_exec::{
-    abi::{Layout, Names},
+    abi::{Layout, Names, QueryAccess},
     ir::Config,
-    model::{Fault, Outcome},
+    model::{Fault, Outcome, Place as CanonicalPlace, Projection as CanonicalProjection, Root as CanonicalRoot},
     number::Number,
 };
 use faux_runtime as rt;
@@ -18,6 +18,22 @@ pub(crate) fn payload(value: &Value) -> u64 {
         Value::Object(items) => items.values().map(payload).sum(),
         Value::Null => 0,
         _ => 8,
+    }
+}
+
+fn cell_count(value: &Value, ty: &str, layouts: &Names<Layout>) -> u64 {
+    match &layouts[ty] {
+        Layout::Record(fields) => 1 + fields.iter().map(|(field, ty)| cell_count(&value[field], ty, layouts)).sum::<u64>(),
+        Layout::Sum(cases) => {
+            let (tag, value) = value.as_object().unwrap().iter().next().unwrap();
+            1 + cell_count(value, &cases[tag], layouts)
+        }
+        Layout::Array(item) | Layout::FixedArray(item, _) => {
+            1 + value.as_array().unwrap().iter().map(|value| cell_count(value, item, layouts)).sum::<u64>()
+        }
+        Layout::Map(item) => 1 + value.as_object().unwrap().values().map(|value| cell_count(value, item, layouts)).sum::<u64>(),
+        Layout::RegistryMap(_, item) => 1 + value.as_object().unwrap().values().map(|value| cell_count(value, item, layouts)).sum::<u64>(),
+        _ => 1,
     }
 }
 fn fault(error: rt::Fault) -> Fault {
@@ -307,11 +323,17 @@ impl Symbols {
 #[derive(Clone)]
 pub(crate) struct Rows {
     roots: Rc<Vec<rt::BoundComponent>>,
-    next: usize,
-    revision: u64,
+    pub(crate) next: usize,
+    pub(crate) revision: u64,
+}
+
+impl Rows {
+    pub(crate) fn candidates(&self) -> Vec<rt::Root> {
+        self.roots.iter().map(|root| root.root()).collect()
+    }
 }
 type EntityIds = Rc<BTreeMap<u64, u64>>;
-type WorldCheckpoint = (u64, u64, EntityIds, bool);
+type WorldCheckpoint = (u64, u64, EntityIds, bool, usize);
 
 /// 实体目录：逻辑实体号到世界数据出生号的对照、出生计数和查询拓扑版本。
 /// `World` 的结构修改都经它做；原生区域借走 `data` 时，用 `World::split_native` 拿到它，
@@ -323,6 +345,9 @@ pub(crate) struct EntityDirectory<'a> {
     topology: &'a mut u64,
     symbols: &'a Symbols,
     copied: &'a mut u64,
+    serial: &'a mut u64,
+    names: &'a mut BTreeMap<u64, u64>,
+    inserted: &'a mut Vec<u64>,
 }
 
 impl EntityDirectory<'_> {
@@ -337,6 +362,8 @@ impl EntityDirectory<'_> {
         let id = fast.spawn();
         *self.direct_entities &= *self.born == id;
         Rc::make_mut(self.entities).insert(*self.born, id);
+        self.names.insert(id, *self.born);
+        self.inserted.push(id);
         Ok(*self.born)
     }
     pub(crate) fn destroy(&mut self, fast: &mut rt::Fast, entity: u64) {
@@ -354,7 +381,9 @@ impl EntityDirectory<'_> {
         if fast.component(entity, id).is_ok() {
             fast.detach(entity, id).map_err(fault)?;
         }
-        fast.install(entity, id, &self.symbols.pack(value, cfg, &cfg.components[key])).map_err(fault)?;
+        let install = *self.serial;
+        *self.serial += cell_count(value, &cfg.components[key], &cfg.layouts);
+        fast.install_with_clock(entity, id, &self.symbols.pack(value, cfg, &cfg.components[key]), install + 1).map_err(fault)?;
         *self.copied += payload(value);
         Ok(())
     }
@@ -408,6 +437,17 @@ pub struct BoundWordPlan(rt::FieldSpan);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_component_install_keeps_canonical_zero() {
+        let code = crate::compile_text(include_str!("../../exec/samples/add.exec")).unwrap();
+        let world = World::new(&code);
+        let root = world.component(7, "HP").unwrap();
+        assert_eq!(
+            world.canonical_root(root),
+            CanonicalRoot::Component(7, "HP".into(), 0)
+        );
+    }
 
     #[test]
     fn linked_scalars_keep_old_roots_and_rollback() {
@@ -511,10 +551,26 @@ pub(crate) struct Entities {
     candidates: Rc<Candidates>,
     query: Rc<rt::Query>,
     revision: u64,
-    first: usize,
-    second: usize,
+    pub(crate) first: usize,
+    pub(crate) second: usize,
 }
 impl Entities {
+    pub(crate) fn candidates(&self) -> Vec<(u64, Vec<rt::Root>)> {
+        self.candidates
+            .rows
+            .iter()
+            .map(|&(entity, _, offset)| {
+                (
+                    entity,
+                    self.candidates.roots[offset..offset + self.candidates.width]
+                        .iter()
+                        .map(|root| root.root())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn root(&self, row: EntityRow, field: usize) -> rt::Root {
         self.bound(row, field).root()
     }
@@ -537,6 +593,8 @@ pub struct World {
     ordered: bool,
     direct_entities: bool,
     serial: u64,
+    local_roots: BTreeMap<u64, (u64, u64, u32)>,
+    local_root_undo: Vec<(u64, Option<(u64, u64, u32)>)>,
     checkpoint: Option<WorldCheckpoint>,
     born: u64,
     entities: EntityIds,
@@ -557,6 +615,9 @@ impl World {
         (&mut self.data, EntityDirectory {
             born: &mut self.born, entities: &mut self.entities, direct_entities: &mut self.direct_entities,
             topology: &mut self.topology, symbols: &self.symbols, copied: &mut self.copied,
+            serial: &mut self.serial,
+            names: &mut self.names,
+            inserted: &mut self.inserted,
         })
     }
     pub(crate) fn native_data(&mut self) -> &mut rt::Fast { &mut self.data }
@@ -592,16 +653,20 @@ impl World {
     }
     pub(crate) fn put_word(&mut self, place: &rt::Place, key: i32, value: u64) -> Outcome<()> {
         self.copied += 8;
+        self.serial += 1;
         self.edit(place, rt::Edit::Put(key.into(), rt::Value::Word(value)))
     }
     pub(crate) fn with_word_map_mut<T>(
         &mut self, place: &rt::Place, plan: &rt::WordMapPlan,
-        run: impl FnOnce(rt::WordMap<'_>, &mut u64) -> T,
+        run: impl FnOnce(rt::WordMap<'_>, &mut u64, &mut u64) -> T,
     ) -> Outcome<T> {
         debug_assert!(place.path.is_empty());
         self.check(place);
-        self.data.with_word_map_plan_mut(place.root, plan, |window| run(window, &mut self.copied))
+        self.data.with_word_map_plan_mut(place.root, plan, |window| run(window, &mut self.copied, &mut self.serial))
             .map_err(fault)
+    }
+    pub(crate) fn advance_clock(&mut self, count: u64) {
+        self.serial += count;
     }
     pub(crate) fn new(code: &Code) -> Self {
         let cfg = &code.cfg;
@@ -674,14 +739,19 @@ impl World {
         let names = fixed.iter().map(|(born, id)| (*id, *born)).collect();
         let installed: BTreeSet<_> = cfg.installed.iter().map(|(born, ..)| *born).collect();
         let direct_entities = fixed.len() == installed.len() && fixed.iter().all(|(born, id)| born == id);
+        let mut serial = 0;
         for (key, (ty, value)) in &cfg.resources {
+            serial += cell_count(value, ty, &cfg.layouts);
             data.resource(symbols.1.resources.resolve(key).unwrap(), &symbols.pack(value, cfg, ty));
         }
         for (born, key, value) in &cfg.installed {
-            data.install(
+            let install = serial;
+            serial += cell_count(value, &cfg.components[key], &cfg.layouts);
+            data.install_with_clock(
                 fixed[born],
                 symbols.1.components.resolve(key).unwrap(),
                 &symbols.pack(value, cfg, &cfg.components[key]),
+                install + 1,
             )
             .unwrap();
         }
@@ -729,7 +799,9 @@ impl World {
             names,
             ordered,
             direct_entities,
-            serial: 0,
+            serial,
+            local_roots: BTreeMap::new(),
+            local_root_undo: vec![],
             checkpoint: None,
             inserted: vec![],
             copied: 0,
@@ -740,6 +812,141 @@ impl World {
         self.symbols.id(key)
     }
     pub(crate) fn runtime_ids(&self) -> &rt::RuntimeIds { &self.symbols.1 }
+    fn witness_offset(&self) -> u64 {
+        self.serial.checked_sub(self.data.witness_clock()).expect("规范时钟落后于运行时时钟")
+    }
+    pub(crate) fn canonical_root(&self, root: rt::Root) -> CanonicalRoot {
+        match root {
+            rt::Root::Local(identity, _) => {
+                let (activation, clock, _) = self.local_roots[&identity];
+                CanonicalRoot::Local(activation, clock)
+            }
+            rt::Root::Resource(id) => CanonicalRoot::Resource(
+                self.runtime_ids().resources.identity(id).expect("资源根身份不存在").into(),
+            ),
+            rt::Root::Component(born, id, install) => CanonicalRoot::Component(
+                self.logical_entity(born),
+                self.runtime_ids().components.identity(id).expect("组件根身份不存在").into(),
+                // 运行时页以 0 表示未安装；规范模型的第一个安装号是 0。
+                install - 1,
+            ),
+        }
+    }
+
+    pub(crate) fn runtime_root(&self, root: &CanonicalRoot) -> rt::Root {
+        match root {
+            CanonicalRoot::Local(activation, clock) => {
+                let (identity, _, layout) = self.local_roots.iter().find_map(|(&identity, &(owner, stamp, layout))| {
+                    (owner == *activation && stamp == *clock).then_some((identity, owner, layout))
+                }).expect("规范局部根不存在");
+                rt::Root::Local(identity, layout)
+            }
+            CanonicalRoot::Resource(name) => rt::Root::Resource(self.resource_id(name)),
+            CanonicalRoot::Component(born, name, install) => {
+                rt::Root::Component(
+                    self.runtime_entity(*born),
+                    self.component_id(name),
+                    install + 1,
+                )
+            }
+        }
+    }
+
+    fn logical_entity(&self, runtime: u64) -> u64 {
+        self.entities
+            .iter()
+            .find_map(|(&logical, &data)| (data == runtime).then_some(logical))
+            .or_else(|| self.names.get(&runtime).copied())
+            .expect("运行时实体号不存在")
+    }
+
+    fn runtime_entity(&self, logical: u64) -> u64 {
+        self.fixed
+            .get(&logical)
+            .or_else(|| self.entities.get(&logical))
+            .copied()
+            .or_else(|| self.names.iter().find_map(|(&runtime, &entity)| (entity == logical).then_some(runtime)))
+            .unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn canonical_place(&self, place: &rt::Place, cfg: &Config) -> CanonicalPlace {
+        let mut current = match place.root {
+            rt::Root::Resource(id) => cfg.resources[
+                self.runtime_ids().resources.identity(id).expect("资源根身份不存在")
+            ].0.clone(),
+            rt::Root::Component(_, id, _) => cfg.components[
+                self.runtime_ids().components.identity(id).expect("组件根身份不存在")
+            ].clone(),
+            rt::Root::Local(_, layout) => self.symbols.0.iter().find_map(|(name, id)| {
+                (*id == layout).then_some(name.clone())
+            }).expect("局部根布局不存在"),
+        };
+        let path = place.path.iter().map(|(step, witness)| {
+            let projection = match step {
+                rt::Step::Field(id) => CanonicalProjection::Field(
+                    self.runtime_ids().fields.identity(*id).expect("字段身份不存在").into(),
+                ),
+                rt::Step::Case(id) => CanonicalProjection::Case(
+                    self.runtime_ids().variants.identity(*id).expect("分支身份不存在").into(),
+                ),
+                rt::Step::Index(index) => CanonicalProjection::Index(*index),
+                rt::Step::Key(key) => {
+                    if matches!(&cfg.layouts[current.as_str()], Layout::RegistryMap(..)) {
+                        let rt::Key::Int(id) = key else { unreachable!() };
+                        CanonicalProjection::RegistryKey(
+                            self.runtime_ids().entries.identity(rt::Key::Int(*id).registry_id().unwrap())
+                                .expect("注册表键身份不存在").into(),
+                        )
+                    } else {
+                        let rt::Key::Int(key) = key else { unreachable!() };
+                        CanonicalProjection::Key(*key)
+                    }
+                }
+            };
+            current = match (&cfg.layouts[current.as_str()], &projection) {
+                (Layout::Record(fields), CanonicalProjection::Field(field)) => fields[field].clone(),
+                (Layout::Sum(cases), CanonicalProjection::Case(tag)) => cases[tag].clone(),
+                (Layout::Array(item) | Layout::FixedArray(item, _), CanonicalProjection::Index(_)) => item.clone(),
+                (Layout::Map(item), CanonicalProjection::Key(_))
+                | (Layout::RegistryMap(_, item), CanonicalProjection::Key(_) | CanonicalProjection::RegistryKey(_)) => item.clone(),
+                _ => unreachable!(),
+            };
+            let stamp = match step {
+                rt::Step::Case(_) => witness.0 + self.witness_offset() + 1,
+                rt::Step::Field(_) => 0,
+                rt::Step::Index(_) | rt::Step::Key(_) => witness.1 + self.witness_offset() + 1,
+            };
+            (projection, stamp)
+        }).collect();
+        CanonicalPlace { root: self.canonical_root(place.root), path }
+    }
+
+    pub(crate) fn runtime_place(&self, place: &CanonicalPlace) -> rt::Place {
+        let path = place.path.iter().map(|(step, stamp)| {
+            let (step, witness) = match step {
+                CanonicalProjection::Field(field) => (rt::Step::Field(self.runtime_ids().fields.resolve(field).unwrap()), (0, 0)),
+                CanonicalProjection::Case(tag) => (
+                    rt::Step::Case(self.runtime_ids().variants.resolve(tag).unwrap()),
+                    (stamp.checked_sub(self.witness_offset() + 1).expect("规范分支见证小于时钟偏移"), 0),
+                ),
+                CanonicalProjection::Index(index) => (
+                    rt::Step::Index(*index),
+                    (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范下标见证小于时钟偏移")),
+                ),
+                CanonicalProjection::Key(key) => (
+                    rt::Step::Key(rt::Key::Int(*key)),
+                    (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范键见证小于时钟偏移")),
+                ),
+                CanonicalProjection::RegistryKey(key) => (
+                    rt::Step::Key(rt::Key::registry(self.runtime_ids().entries.resolve(key).unwrap())),
+                    (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范注册表键见证小于时钟偏移")),
+                ),
+            };
+            (step, witness)
+        }).collect();
+        rt::Place { root: self.runtime_root(&place.root), path }
+    }
+
     pub(crate) fn component_id(&self, key: &str) -> u32 { self.runtime_ids().components.resolve(key).unwrap() }
     pub(crate) fn resource_id(&self, key: &str) -> u32 { self.runtime_ids().resources.resolve(key).unwrap() }
     pub(crate) fn field_id(&self, key: &str) -> u32 { self.runtime_ids().fields.resolve(key).unwrap() }
@@ -754,6 +961,7 @@ impl World {
             self.born,
             self.entities.clone(),
             self.direct_entities,
+            self.local_root_undo.len(),
         ))
     }
     pub(crate) fn expire_events(&mut self) {
@@ -836,24 +1044,50 @@ impl World {
     pub fn commit(&mut self) {
         self.data.finish(false);
         self.checkpoint.take();
+        self.local_root_undo.clear();
         self.inserted.clear()
     }
     pub fn rollback(&mut self) {
         self.data.finish(true);
         self.invalidate_entities();
-        (self.serial, self.born, self.entities, self.direct_entities) = self.checkpoint.take().unwrap();
+        let (serial, born, entities, direct_entities, local_checkpoint) = self.checkpoint.take().unwrap();
+        while self.local_root_undo.len() > local_checkpoint {
+            let (identity, previous) = self.local_root_undo.pop().unwrap();
+            if let Some(previous) = previous {
+                self.local_roots.insert(identity, previous);
+            } else {
+                self.local_roots.remove(&identity);
+            }
+        }
+        (self.serial, self.born, self.entities, self.direct_entities) = (serial, born, entities, direct_entities);
         for id in self.inserted.drain(..) {
             self.names.remove(&id);
         }
     }
     pub fn local(&mut self, activation: u64, ty: &str, value: &Value, cfg: &Config) -> rt::Place {
-        self.serial += 1;
+        let identity = self.serial;
+        self.serial += cell_count(value, ty, &cfg.layouts);
         self.copied += payload(value);
-        self.data
-            .scoped_local(activation, self.serial, self.id(ty), &self.symbols.pack(value, cfg, ty))
+        let place = self.data.scoped_local(
+            activation,
+            identity,
+            self.id(ty),
+            &self.symbols.pack(value, cfg, ty),
+        );
+        let rt::Root::Local(identity, layout) = place.root else { unreachable!() };
+        let previous = self.local_roots.insert(identity, (activation, identity, layout));
+        self.local_root_undo.push((identity, previous));
+        place
     }
     pub fn leave(&mut self, activation: u64) {
         self.data.leave(activation);
+        let removed = self.local_roots.iter().filter_map(|(&identity, &(owner, clock, layout))| {
+            (owner == activation).then_some((identity, (owner, clock, layout)))
+        }).collect::<Vec<_>>();
+        for (identity, previous) in removed {
+            self.local_roots.remove(&identity);
+            self.local_root_undo.push((identity, Some(previous)));
+        }
     }
     pub(crate) fn take_local(
         &mut self,
@@ -864,6 +1098,10 @@ impl World {
     ) -> Outcome<Value> {
         let value = self.read(place, cfg, ty)?;
         self.data.consume_local(activation, place).map_err(fault)?;
+        if let rt::Root::Local(identity, _) = place.root {
+            let previous = self.local_roots.remove(&identity);
+            self.local_root_undo.push((identity, previous));
+        }
         Ok(value)
     }
     pub fn component(&self, born: u64, key: &str) -> Outcome<rt::Root> {
@@ -1021,21 +1259,26 @@ impl World {
         }
     }
     pub fn install(&mut self, born: u64, key: &str, value: &Value, cfg: &Config) -> Outcome<()> {
+        let install = self.serial;
+        self.serial += cell_count(value, &cfg.components[key], &cfg.layouts);
         let packed = self.symbols.pack(value, cfg, &cfg.components[key]);
-        self.install_runtime(born, self.component_id(key), &packed)?;
+        self.install_runtime(born, self.component_id(key), &packed, install)?;
         self.copied += payload(value);
         Ok(())
     }
-    pub(crate) fn install_runtime(&mut self, born: u64, key: u32, value: &rt::Value) -> Outcome<()> {
+    pub(crate) fn install_runtime(&mut self, born: u64, key: u32, value: &rt::Value, install: u64) -> Outcome<()> {
         let id = self.install_entity(born);
-        self.data.install(id, key, value).map(|_| ()).map_err(fault)
+        self.data.install_with_clock(id, key, value, install + 1).map(|_| ()).map_err(fault)
     }
     pub(crate) fn link_install(&self, key: u32) -> Option<rt::InstallPlan> {
         self.data.link_install(key).ok()
     }
     pub(crate) fn install_words_with(&mut self, born: u64, plan: &rt::InstallPlan, fill: impl FnOnce(&mut [u64])) -> Outcome<()> {
         let id = self.install_entity(born);
-        self.data.install_words_with(id, plan, fill).map(|_| ()).map_err(fault)
+        let install = self.serial;
+        // 规范模型给记录根也发一个见证；平铺安装计划只包含字段字槽。
+        self.serial += plan.width() as u64 + 1;
+        self.data.install_words_with_clock(id, plan, install + 1, fill).map(|_| ()).map_err(fault)
     }
     fn install_entity(&mut self, born: u64) -> u64 {
         self.invalidate_entities();
@@ -1044,10 +1287,8 @@ impl World {
         } else {
             self.direct_entities = false;
             let id = self.data.spawn();
-            if self.ordered {
-                self.names.insert(id, born);
-                self.inserted.push(id)
-            }
+            self.names.insert(id, born);
+            self.inserted.push(id);
             id
         }
     }
@@ -1098,6 +1339,66 @@ impl World {
         }
         Rows { roots: roots.clone(), next: 0, revision: self.topology }
     }
+
+    pub(crate) fn restore_cursor(&self, candidates: Vec<CanonicalRoot>, index: usize) -> Rows {
+        let roots = candidates
+            .into_iter()
+            .map(|root| {
+                let root = self.runtime_root(&root);
+                self.data
+                    .restore_component(root)
+                    .expect("规范游标必须包含组件根")
+            })
+            .collect();
+        Rows { roots: Rc::new(roots), next: index, revision: u64::MAX }
+    }
+
+    pub(crate) fn restore_entities(
+        &mut self,
+        terms: &[(String, QueryAccess)],
+        candidates: Vec<(u64, Vec<CanonicalRoot>)>,
+        first: usize,
+        second: usize,
+    ) -> Entities {
+        let required = terms
+            .iter()
+            .filter(|(_, access)| matches!(access, QueryAccess::Read | QueryAccess::Write))
+            .map(|(key, _)| self.component_id(key))
+            .collect();
+        let without = terms
+            .iter()
+            .filter(|(_, access)| matches!(access, QueryAccess::Without))
+            .map(|(key, _)| self.component_id(key))
+            .collect();
+        let query = self
+            .link_query(rt::Query { required, without, optional: vec![] })
+            .query;
+        let width = query.required.len();
+        let mut rows = Vec::with_capacity(candidates.len());
+        let mut roots = Vec::new();
+        for (entity, candidates) in candidates {
+            assert_eq!(candidates.len(), width, "规范查询候选的组件根数量不符");
+            let id = self.runtime_entity(entity);
+            let offset = roots.len();
+            for root in candidates {
+                let root = self.runtime_root(&root);
+                roots.push(
+                    self.data
+                        .restore_component(root)
+                        .expect("规范查询必须包含组件根"),
+                );
+            }
+            rows.push((entity, id, offset));
+        }
+        Entities {
+            candidates: Rc::new(Candidates { rows, roots, width }),
+            query,
+            revision: u64::MAX,
+            first,
+            second,
+        }
+    }
+
     pub(crate) fn row(&mut self, rows: &mut Rows) -> Option<rt::Place> {
         loop {
             let root = *rows.roots.get(rows.next)?;
@@ -1201,7 +1502,9 @@ impl World {
         self.check(place);
         self.data
             .array_push(place, self.symbols.pack(value, cfg, ty))
-            .map_err(fault)
+            .map_err(fault)?;
+        self.serial += cell_count(value, ty, &cfg.layouts);
+        Ok(())
     }
     pub(crate) fn array_pop(
         &mut self,
@@ -1278,6 +1581,7 @@ impl World {
     pub fn write_bound_word(&mut self, bound: rt::BoundComponent, plan: &BoundWordPlan, word: u64) -> Outcome<()> {
         self.copied += 8;
         self.witnesses += 1;
+        self.serial += 1;
         self.data.bound_row_words_mut(bound, &plan.0).map_err(fault)?[0] = word;
         Ok(())
     }
@@ -1293,12 +1597,14 @@ impl World {
     }
     pub(crate) fn store_linked_pair(&mut self, root: rt::Root, span: &rt::FieldSpan, words: [u64; 2]) -> Outcome<()> {
         self.witnesses += 1;
+        self.serial += 3;
         self.data.row_words_mut(root, span).map_err(fault)?.copy_from_slice(&words);
         self.copied += 16;
         Ok(())
     }
     pub(crate) fn store_linked_word(&mut self, root: rt::Root, span: &rt::FieldSpan, word: u64) -> Outcome<()> {
         self.witnesses += 1;
+        self.serial += 1;
         self.data.row_words_mut(root, span).map_err(fault)?[0] = word;
         self.copied += 8;
         Ok(())
@@ -1321,10 +1627,12 @@ impl World {
     }
     pub fn write(&mut self, place: &rt::Place, ty: &str, val: &Value, cfg: &Config) -> Outcome<()> {
         self.copied += payload(val);
+        self.serial += cell_count(val, ty, &cfg.layouts);
         self.edit(place, rt::Edit::Write(self.symbols.pack(val, cfg, ty)))
     }
     pub(crate) fn write_word(&mut self, place: &rt::Place, word: u64) -> Outcome<()> {
         self.copied += 8;
+        self.serial += 1;
         self.check(place);
         match place.root {
             rt::Root::Component(_, id, _) => {
@@ -1359,10 +1667,12 @@ impl World {
     pub(crate) fn store_resource_word(&mut self, plan: &rt::ResourceWordPlan, witnesses: u64, word: u64) -> Outcome<()> {
         self.copied += 8;
         self.witnesses += witnesses;
+        self.serial += 1;
         self.data.store_resource_word(plan, word).map_err(fault)
     }
     pub(crate) fn store_signed_pair(&mut self, place: &rt::Place, words: [i64; 2]) -> Outcome<bool> {
         if !self.data.store_signed_pair(place, words).map_err(fault)? { return Ok(false) }
+        self.serial += 3;
         self.check(place);
         self.copied += 16;
         Ok(true)
@@ -1376,6 +1686,7 @@ impl World {
         cfg: &Config,
     ) -> Outcome<()> {
         self.copied += payload(val);
+        self.serial += cell_count(val, ty, &cfg.layouts);
         self.edit(place, rt::Edit::Put(key, self.symbols.pack(val, cfg, ty)))
     }
     pub fn remove(&mut self, place: &rt::Place, key: rt::Key) -> Outcome<()> {
@@ -1388,15 +1699,25 @@ impl World {
         new: Option<(&str, &Value)>,
         cfg: &Config,
     ) -> Outcome<()> {
+        let len = self.collection_len(place)? as usize;
+        let offset = usize::try_from(index).map_err(|_| Fault::InvalidLocation)?;
         let edit = if let Some((ty, val)) = new {
             self.copied += payload(val);
             rt::Edit::Insert(index, self.symbols.pack(val, cfg, ty))
         } else {
             rt::Edit::Erase(index)
         };
-        self.edit(place, edit)
+        self.edit(place, edit)?;
+        self.serial += match new {
+            Some((ty, val)) => cell_count(val, ty, &cfg.layouts) + (len - offset) as u64,
+            None => (len - offset - 1) as u64,
+        };
+        Ok(())
     }
     pub fn reorder(&mut self, place: &rt::Place, clear: bool) -> Outcome<()> {
+        if !clear {
+            self.serial += self.collection_len(place)? as u64;
+        }
         self.edit(
             place,
             if clear {
@@ -1448,7 +1769,9 @@ impl World {
         self.fixed.clear();
         self.names.clear();
         self.ordered = false;
-        self.serial = 0;
+        self.serial = witness;
+        self.local_roots.clear();
+        self.local_root_undo.clear();
         self.checkpoint = None;
         self.inserted.clear();
         self.invalidate_entities();

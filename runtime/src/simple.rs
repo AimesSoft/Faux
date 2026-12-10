@@ -92,7 +92,10 @@ impl Simple {
         let mut node = self;
         for (step, stamp) in path {
             node = node.child(step.clone())?;
-            if (0, node.stamp) != *stamp {
+            if matches!(step, Step::Field(_)) && *stamp == (0, 0) {
+                continue;
+            }
+            if stamp.0 != 0 || node.stamp != stamp.1 {
                 return Err(InvalidLocation);
             }
         }
@@ -119,7 +122,10 @@ impl Storage for Simple {
         let mut node = self;
         for (step, stamp) in path {
             node = node.child_mut(step.clone())?;
-            if (0, node.stamp) != *stamp {
+            if matches!(step, Step::Field(_)) && *stamp == (0, 0) {
+                continue;
+            }
+            if stamp.0 != 0 || node.stamp != stamp.1 {
                 return Err(InvalidLocation);
             }
         }

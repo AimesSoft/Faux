@@ -73,6 +73,16 @@ pub type ExternFn = fn(&[Value]) -> Result<Value, String>;
 pub type ExternHandler =
     Arc<dyn Fn(&str, &[Value]) -> Option<Result<Value, String>> + Send + Sync>;
 
+fn initial_serial(config: &Config) -> u64 {
+    config
+        .installed
+        .iter()
+        .map(|(born, _, _)| *born)
+        .max()
+        .unwrap_or(1)
+        .max(1)
+}
+
 /// 无返回值外部调用（`unit`）未注册同步回调时，由执行器收集的通用宿主请求。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostRequest {
@@ -196,7 +206,7 @@ impl<'a> Session<'a> {
             timers: vec![],
             snapshots: Snapshots::default(),
             published: vec![],
-            serial: 0,
+            serial: initial_serial(&program.config),
             inputs: vec![],
         })
     }
@@ -271,6 +281,14 @@ impl<'a> Session<'a> {
     fn replace_suspended(&mut self, queue: Vec<Task>) -> Result<(), String> {
         if queue.iter().any(|task| task.session != self.program.config.session || task.schema != "exec.1") {
             return Err("续体的会话或格式不符".into());
+        }
+        if let Some(activation) = queue
+            .iter()
+            .flat_map(|task| &task.segments)
+            .map(|segment| segment.activation)
+            .max()
+        {
+            self.serial = self.serial.max(activation);
         }
         self.queue = queue;
         Ok(())
@@ -498,6 +516,7 @@ impl Program {
     }
     pub fn start(&self) -> Result<State, String> {
         self.check()?;
+        let serial = initial_serial(&self.config) + 1;
         Ok(State {
             world: World::new(&self.config),
             task: Task {
@@ -505,7 +524,7 @@ impl Program {
                 schema: "exec.1".into(),
                 segments: vec![self.segment(
                     &self.config.entry,
-                    1,
+                    serial,
                     Names::new(),
                     None,
                     None,
@@ -513,7 +532,7 @@ impl Program {
                 )],
             },
             frame: 0,
-            serial: 1,
+            serial,
         })
     }
     pub fn run(&self) -> Result<(Vec<String>, Status), String> {
@@ -1112,6 +1131,7 @@ impl Driver<'_, '_> {
                         self.charge(owner.is_some())?;
                         emit(&mut self.trace, ordinal, "Charge");
                         ordinal = sites.next().unwrap();
+                        state.serial += 1;
                         write = Some((dst, Operand::Data(json!(state.world.spawn()?))));
                     }
                     Destroy(entity) => state.world.destroy(val(entity).as_u64().unwrap()),
@@ -1573,7 +1593,9 @@ impl Driver<'_, '_> {
                     Sort(dst) | Clear(dst) => state
                         .world
                         .reorder(&place(dst), matches!(step.op, Clear(..)))?,
-                    Install(born, key, src) => state.world.install(*born, key, &val(src), cfg)?,
+                    Install(born, key, src) => {
+                        state.world.install(*born, key, &val(src), cfg)?
+                    }
                     Detach(born, key) => state.world.detach(*born, key)?,
                     Open(dst, key) => {
                         write = Some((

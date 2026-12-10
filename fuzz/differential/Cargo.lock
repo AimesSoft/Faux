@@ -81,6 +81,7 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -103,7 +104,6 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

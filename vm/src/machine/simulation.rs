@@ -277,7 +277,7 @@ impl Simulation<'_> {
     fn segment<const FAST: bool>(&mut self, mut stack: Stack) -> Result<Option<Saved>, Failure> {
         let status = self.driver.execute::<false, FAST>(&mut stack)?;
         if matches!(status, SegmentExit::Suspended) {
-            Ok(Some(self.driver.code.suspend(stack, &self.driver.schema)))
+            Ok(Some(self.driver.code.suspend(stack, &self.driver.world)))
         } else {
             if FAST && stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
             Ok(None)
@@ -310,8 +310,7 @@ impl Simulation<'_> {
                         self.timers.push((due, launch));
                     } else {
                         let stack = self.driver.launch(launch);
-                        self.sleeping
-                            .push(self.driver.code.suspend(stack, &self.driver.schema));
+                        self.sleeping.push(self.driver.code.suspend(stack, &self.driver.world));
                     }
                 }
                 self.driver.launches = launches;
@@ -401,9 +400,18 @@ impl Simulation<'_> {
         self.driver.world.expire_events();
         self.driver.inputs = inputs;
         let mut queue = std::mem::take(&mut self.driver.ready);
-        queue.extend(self.sleeping.iter().cloned().map(|saved| {
-            self.driver.code.resume(saved, &self.driver.schema).unwrap()
-        }));
+        let code = &self.driver.code;
+        let world = &mut self.driver.world;
+        let restored = self
+            .sleeping
+            .iter()
+            .cloned()
+            .map(|saved| code.resume(saved, world).unwrap())
+            .collect::<Vec<_>>();
+        if let Some(activation) = restored.iter().map(Stack::max_activation).max() {
+            self.driver.serial = self.driver.serial.max(activation);
+        }
+        queue.extend(restored);
         let mut timers = std::mem::take(&mut self.timers);
         let frame = self.frame;
         self.driver.active_timers.clear();
@@ -497,5 +505,73 @@ impl Simulation<'_> {
 
     pub fn task_count(&self) -> usize {
         self.sleeping.len()
+    }
+
+    /// 取出全部挂起任务的规范续体；任务队列随之清空。
+    pub fn save_suspended(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        let saved = self
+            .sleeping
+            .iter()
+            .map(Saved::encode)
+            .collect::<Result<_, _>>()?;
+        self.sleeping.clear();
+        Ok(saved)
+    }
+
+    /// 恢复规范续体；全部解码与区域摘要核对成功后才替换任务队列。
+    pub fn restore_suspended(&mut self, saved: Vec<Vec<u8>>) -> Result<(), String> {
+        if !self.sleeping.is_empty() || !self.next_sleeping.is_empty() {
+            return Err("恢复续体前任务队列必须为空".into());
+        }
+        let decoded = saved
+            .into_iter()
+            .map(|bytes| Saved::decode(&bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        for task in &decoded {
+            self.driver.code.resume(task.clone(), &mut self.driver.world)?;
+        }
+        if let Some(activation) = decoded.iter().map(Saved::max_activation).max() {
+            self.driver.serial = self.driver.serial.max(activation);
+        }
+        self.sleeping = decoded;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faux_exec::reference::Session;
+
+    #[test]
+    fn restored_tasks_allocate_fresh_activations() {
+        let source = include_str!("../../../exec/samples/default.exec");
+        let program: faux_exec::ir::Program = source.parse().unwrap();
+        let code = crate::compile_text(source).unwrap();
+        let mut reference = Session::new(&program).unwrap();
+        let meter = FrameMeter { budget: 8, fuel: 4 };
+        reference.root("main", 0, false, meter).unwrap().unwrap();
+        let saved = reference
+            .save_suspended(|task| Saved::capture(task, &program)?.encode())
+            .unwrap();
+        let restored_activation = saved
+            .iter()
+            .map(|bytes| Saved::decode(bytes).unwrap().max_activation())
+            .max()
+            .unwrap();
+
+        let mut simulation = code.simulation();
+        simulation.restore_suspended(saved).unwrap();
+        assert_eq!(simulation.driver.serial, restored_activation);
+        simulation.root::<true>("main", FrameMeter { budget: 8, fuel: 4 })
+            .unwrap()
+            .unwrap();
+        let newest_activation = simulation
+            .sleeping
+            .iter()
+            .map(Saved::max_activation)
+            .max()
+            .unwrap();
+        assert!(newest_activation > restored_activation);
     }
 }

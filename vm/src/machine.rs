@@ -4,7 +4,8 @@ use faux_exec::{
     abi::{Layout, QueryAccess, Ty},
     ir::Site,
     model::{Fault, Outcome},
-    reference::Status,
+    reference::{Operand, Segment, Status, Task},
+    resume::Saved,
 };
 use faux_runtime::{Place, Root, Step as Projection};
 use serde_json::{Value, json};
@@ -134,6 +135,7 @@ impl Slot {
         place
     }
 }
+#[derive(Clone)]
 struct Frame {
     func: usize,
     pc: usize,
@@ -156,7 +158,9 @@ impl Frame {
         layer: bool,
         window: Vec<Slot>,
     ) -> Self {
-        let original = code.funcs[func].lower.is_some().then(|| Rc::new(window.clone()));
+        let func_decl = &code.funcs[func];
+        let original = (func_decl.lower.is_some() || func_decl.suspendable)
+            .then(|| Rc::new(window.clone()));
         let regs = Registers::new(&code.funcs[func], window, Banks::default());
         Self {
             func,
@@ -171,11 +175,209 @@ impl Frame {
             native: None,
         }
     }
+
+    fn to_segment(&self, code: &Code, world: &World, parent: Option<&Function>) -> Segment {
+        let func = &code.funcs[self.func];
+        let window: faux_exec::abi::Names<Operand> = if self.pc == 0 {
+            (0..func.params)
+                .map(|reg| {
+                    (
+                        func.names[reg].clone(),
+                        canonical_operand(&self.regs.get(reg), &func.types[reg], &code.cfg, world),
+                    )
+                })
+                .collect()
+        } else {
+            self.window
+                .as_ref()
+                .expect("可挂起帧必须保留入口窗口")
+                .iter()
+                .enumerate()
+                .map(|(reg, slot)| {
+                    (
+                        func.names[reg].clone(),
+                        canonical_operand(slot, &func.types[reg], &code.cfg, world),
+                    )
+                })
+                .collect()
+        };
+        let slots = if self.pc == 0 {
+            window.clone()
+        } else {
+            func.resume_slots[self.pc]
+                .iter()
+                .map(|name| {
+                    let reg = register(func, name);
+                    (
+                        name.clone(),
+                        canonical_operand(&self.regs.get(reg), &func.types[reg], &code.cfg, world),
+                    )
+                })
+                .collect()
+        };
+        Segment {
+            activation: self.activation,
+            region: func.name.clone(),
+            point: func.sites[self.pc].clone(),
+            result: self.result.map(|reg| parent.expect("非根帧必须属于调用者").names[reg].clone()),
+            layer: self.layer,
+            window,
+            slots,
+            owner: self.owner.and_then(|func| code.funcs[func].owner.clone()),
+        }
+    }
+
+    fn from_segment(
+        code: &Code,
+        world: &mut World,
+        segment: Segment,
+        parent: Option<&Function>,
+    ) -> Result<Self, String> {
+        let func_index = code
+            .funcs
+            .iter()
+            .position(|func| func.name == segment.region)
+            .ok_or("续体的区域不存在")?;
+        let func = &code.funcs[func_index];
+        let pc = func
+            .sites
+            .iter()
+            .position(|site| *site == segment.point)
+            .ok_or("逻辑恢复点不存在")?;
+        if pc != 0 && !func.resume_points[pc] {
+            return Err("逻辑恢复点不是挂起后继".into());
+        }
+        if pc != 0 {
+            for name in &func.resume_slots[pc] {
+                if !segment.slots.contains_key(name) {
+                    return Err("规范帧缺少活槽".into());
+                }
+            }
+        }
+        let mut args = vec![Slot::Empty; func.params];
+        for (reg, name) in func.names[..func.params].iter().enumerate() {
+            let operand = segment.window.get(name).ok_or("规范帧缺少参数窗口")?;
+            args[reg] = restore_slot(operand.clone(), &func.types[reg], world)?;
+        }
+        let result = segment
+            .result
+            .map(|name| {
+                let parent = parent.ok_or("根帧不能有挂起结果")?;
+                let reg = parent
+                    .names
+                    .iter()
+                    .position(|slot| slot == &name)
+                    .ok_or("挂起结果槽不存在")?;
+                Ok::<usize, &str>(reg)
+            })
+            .transpose()?;
+        let owner = segment
+            .owner
+            .map(|owner| {
+                code.funcs
+                    .iter()
+                    .position(|func| func.owner.as_deref() == Some(owner.as_str()))
+                    .ok_or("续体的计量归属不存在")
+            })
+            .transpose()?;
+        let mut frame = Self::new(
+            code,
+            func_index,
+            segment.activation,
+            owner,
+            result,
+            segment.layer,
+            args,
+        );
+        frame.pc = pc;
+        for (name, operand) in segment.slots {
+            let reg = func
+                .names
+                .iter()
+                .position(|slot| slot == &name)
+                .ok_or("规范帧槽不存在")?;
+            frame.regs.set(reg, restore_slot(operand, &func.types[reg], world)?);
+        }
+        Ok(frame)
+    }
 }
-#[derive(Clone)]
-struct Saved {
-    schema: Rc<[u8]>,
-    head: Option<Frozen>,
+
+fn register(func: &Function, name: &str) -> Reg {
+    func.names.iter().position(|slot| slot == name).expect("规范帧槽不存在")
+}
+
+fn canonical_operand(slot: &Slot, ty: &Ty, cfg: &faux_exec::ir::Config, world: &World) -> Operand {
+    match ty {
+        Ty::Value(_) | Ty::Maybe(_) => Operand::Data(slot.value(ty)),
+        Ty::Inout(_) | Ty::ReadOnly(_) => {
+            Operand::Place(world.canonical_place(&slot.materialized(), cfg))
+        }
+        Ty::Cursor(_) => {
+            let Slot::Cursor(rows) = slot else { unreachable!() };
+            Operand::Cursor { candidates: rows.candidates().into_iter().map(|root| world.canonical_root(root)).collect(), index: rows.next }
+        }
+        Ty::EntityCursor(_) => {
+            let Slot::Entities(rows) = slot else { unreachable!() };
+            Operand::EntityCursor {
+                candidates: rows.candidates().into_iter().map(|(entity, roots)| {
+                    (entity, roots.into_iter().map(|root| world.canonical_root(root)).collect())
+                }).collect(),
+                index: rows.first,
+            }
+        }
+        Ty::QueryCursor(_, _) => {
+            let Slot::Entities(rows) = slot else { unreachable!() };
+            Operand::QueryCursor {
+                candidates: rows.candidates().into_iter().map(|(entity, roots)| {
+                    (entity, roots.into_iter().map(|root| world.canonical_root(root)).collect())
+                }).collect(),
+                first: rows.first,
+                second: rows.second,
+            }
+        }
+        Ty::InputCursor(_) | Ty::FrozenCursor(_) => {
+            let Slot::FrozenCursor(items, index) = slot else { unreachable!() };
+            Operand::InputCursor { items: items.to_vec(), index: *index }
+        }
+        Ty::ArrayCursor(_, _) => {
+            let Slot::ArrayCursor(place, index) = slot else { unreachable!() };
+            Operand::ArrayCursor {
+                place: world.canonical_place(place, cfg),
+                index: usize::try_from(*index).expect("数组游标下标不能为负"),
+            }
+        }
+    }
+}
+
+fn restore_slot(
+    operand: Operand,
+    ty: &Ty,
+    world: &mut World,
+) -> Result<Slot, String> {
+    match (ty, operand) {
+        (Ty::Value(_) | Ty::Maybe(_), Operand::Data(value)) => Ok(Slot::data(value, ty)),
+        (Ty::Inout(_) | Ty::ReadOnly(_), Operand::Place(place)) => {
+            Ok(Slot::Location(world.runtime_place(&place)))
+        }
+        (Ty::Cursor(_), Operand::Cursor { candidates, index }) => {
+            Ok(Slot::Cursor(world.restore_cursor(candidates, index)))
+        }
+        (Ty::EntityCursor(keys), Operand::EntityCursor { candidates, index }) => {
+            let terms = keys.iter().cloned().map(|key| (key, QueryAccess::Read)).collect::<Vec<_>>();
+            Ok(Slot::Entities(world.restore_entities(&terms, candidates, index, index + 1)))
+        }
+        (Ty::QueryCursor(terms, _), Operand::QueryCursor { candidates, first, second }) => {
+            Ok(Slot::Entities(world.restore_entities(terms, candidates, first, second)))
+        }
+        (Ty::InputCursor(_) | Ty::FrozenCursor(_), Operand::InputCursor { items, index }) => {
+            Ok(Slot::FrozenCursor(items.into(), index))
+        }
+        (Ty::ArrayCursor(_, _), Operand::ArrayCursor { place, index }) => Ok(Slot::ArrayCursor(
+            world.runtime_place(&place),
+            i32::try_from(index).map_err(|_| "数组游标下标溢出")?,
+        )),
+        _ => Err("规范帧槽类型不符".into()),
+    }
 }
 #[derive(Clone)]
 struct Frozen {
@@ -186,19 +388,75 @@ struct Chunk {
     parent: Option<Frozen>,
     frames: Vec<Frame>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Stack {
     head: Option<Frozen>,
     frames: Vec<Frame>,
 }
 impl Stack {
-    #[cfg(test)]
-    fn one(frame: Frame) -> Self {
-        Self {
-            head: None,
-            frames: vec![frame],
-        }
+    #[cfg(feature = "portable")]
+    fn has_suspendable(&self, code: &Code) -> bool {
+        let frozen = self.head.as_ref().map(|head| {
+            let mut head = Some(head);
+            std::iter::from_fn(move || {
+                let current = head?;
+                head = current.chunk.parent.as_ref();
+                Some(current)
+            })
+        });
+        self.frames
+            .iter()
+            .map(|frame| frame.func)
+            .chain(
+                frozen
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|frozen| &frozen.chunk.frames[..frozen.len])
+                    .map(|frame| frame.func),
+            )
+            .any(|func| code.funcs[func].suspendable)
     }
+
+    fn max_activation(&self) -> u64 {
+        let frozen = self.head.as_ref().map(|head| {
+            let mut head = Some(head);
+            std::iter::from_fn(move || {
+                let current = head?;
+                head = current.chunk.parent.as_ref();
+                Some(current)
+            })
+        });
+        self.frames
+            .iter()
+            .map(|frame| frame.activation)
+            .chain(
+                frozen
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|frozen| &frozen.chunk.frames[..frozen.len])
+                    .map(|frame| frame.activation),
+            )
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn has_native(&self) -> bool {
+        self.frames.iter().any(|frame| frame.native.is_some())
+            || self.head.as_ref().is_some_and(|head| {
+                let mut head = Some(head);
+                std::iter::from_fn(|| {
+                    let current = head?;
+                    head = current.chunk.parent.as_ref();
+                    Some(current)
+                })
+                .any(|frozen| {
+                    frozen.chunk.frames[..frozen.len]
+                        .iter()
+                        .any(|frame| frame.native.is_some())
+                })
+            })
+    }
+
     #[inline]
     fn last_mut(&mut self) -> Option<&mut Frame> {
         if self.frames.is_empty() { self.thaw()?; }
@@ -279,7 +537,9 @@ impl Banks {
         self.live[index / 64] |= 1 << (index % 64);
     }
 }
+#[derive(Clone)]
 enum RegisterStorage { Active(Banks), Borrowed(Frozen) }
+#[derive(Clone)]
 struct Registers {
     layout: Rc<RegisterLayout>,
     storage: RegisterStorage,
@@ -473,28 +733,37 @@ impl Registers {
     }
 }
 impl Code {
-    fn suspend(&self, mut stack: Stack, schema: &Rc<[u8]>) -> Saved {
-        for frame in &mut stack.frames { frame.regs.query_places.clear(); }
-        let len = stack.frames.len();
-        Saved {
-            schema: schema.clone(),
-            head: Some(Frozen {
-                chunk: Rc::new(Chunk {
-                    parent: stack.head,
-                    frames: stack.frames,
-                }),
-                len,
-            }),
+    fn suspend(&self, stack: Stack, world: &World) -> Saved {
+        let mut segments = Vec::new();
+        let mut frames = vec![stack.frames.as_slice()];
+        let mut head = stack.head.as_ref();
+        while let Some(frozen) = head {
+            frames.push(&frozen.chunk.frames[..frozen.len]);
+            head = frozen.chunk.parent.as_ref();
         }
+        let frames = frames.into_iter().rev().flatten().collect::<Vec<_>>();
+        for (index, frame) in frames.iter().enumerate() {
+            let parent = index.checked_sub(1).map(|parent| &self.funcs[frames[parent].func]);
+            segments.push(frame.to_segment(self, world, parent));
+        }
+        Saved::from_task(
+            Task {
+                session: self.cfg.session.clone(),
+                schema: "exec.1".into(),
+                segments,
+            },
+            &self.schemas,
+        )
+        .expect("规范帧必须属于当前会话")
     }
-    fn resume(&self, saved: Saved, schema: &Rc<[u8]>) -> Result<Stack, String> {
-        if !Rc::ptr_eq(schema, &saved.schema) && **schema != *saved.schema {
-            return Err("续体与会话内容或降级版本不符".into());
+    fn resume(&self, saved: Saved, world: &mut World) -> Result<Stack, String> {
+        let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
+        let mut frames: Vec<Frame> = Vec::with_capacity(task.segments.len());
+        for (index, segment) in task.segments.into_iter().enumerate() {
+            let parent = index.checked_sub(1).map(|parent| &self.funcs[frames[parent].func]);
+            frames.push(Frame::from_segment(self, world, segment, parent)?);
         }
-        Ok(Stack {
-            head: saved.head,
-            frames: vec![],
-        })
+        Ok(Stack { head: None, frames })
     }
 }
 struct Driver<'a> {
@@ -520,7 +789,6 @@ struct Driver<'a> {
     count: u64,
     places: u64,
     copied: u64,
-    schema: std::rc::Rc<[u8]>,
     batch_payload: BatchPayload,
     started: Vec<Stack>,
     ready: std::collections::VecDeque<Stack>,
@@ -761,7 +1029,7 @@ impl Driver<'_> {
         frame.regs.copied = 0;
         frame.blocks.clear();
         frame.native = None;
-        if func.lower.is_none() {
+        if func.lower.is_none() && !func.suspendable {
             frame.window = None;
         } else {
             Rc::make_mut(frame.window.get_or_insert_with(Default::default)).resize(func.params, Slot::Empty);
@@ -840,7 +1108,15 @@ impl Driver<'_> {
                 ready.push_back(stack);
             }
             if TRACE {
-                ready.extend(waiting.iter().cloned().map(|saved| self.code.resume(saved, &self.schema).unwrap()));
+                let restored = waiting
+                    .iter()
+                    .cloned()
+                    .map(|saved| self.code.resume(saved, &mut self.world).unwrap())
+                    .collect::<Vec<_>>();
+                if let Some(activation) = restored.iter().map(Stack::max_activation).max() {
+                    self.serial = self.serial.max(activation);
+                }
+                ready.extend(restored);
             } else {
                 ready.extend(self.suspended.drain(..));
             }
@@ -851,7 +1127,7 @@ impl Driver<'_> {
                 }
                 if matches!(status, SegmentExit::Suspended) {
                     if TRACE {
-                        next.push(self.code.suspend(task, &self.schema));
+                        next.push(self.code.suspend(task, &self.world));
                     } else {
                         self.suspended.push(task);
                     }
@@ -901,10 +1177,12 @@ impl Driver<'_> {
     ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
         loop {
+            #[cfg(feature = "portable")]
+            let canonical_stack = stack.has_suspendable(self.code);
             let frame = stack.last_mut().unwrap();
             let func = &self.code.funcs[frame.func];
             #[cfg(feature = "portable")]
-            if FAST && !TRACE && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
+            if FAST && !TRACE && !canonical_stack && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
                 && frame.pc == 0 && memo_fill.is_none() && self.whole.can_enter(frame.func, &self.world, self.publish_events)
             {
                 self.whole_entries += 1;
@@ -1012,6 +1290,7 @@ impl Driver<'_> {
                 let mut total = frame.regs.integer(plan.total);
                 let mut last = None;
                 let mut fault = None;
+                let mut wrote = 0;
                 let metered = frame.owner.is_some();
                 #[cfg(feature = "portable")]
                 if let Some((left, right)) = &plan.pages {
@@ -1023,6 +1302,7 @@ impl Driver<'_> {
                     if self.world.native_data().visit_flat_update_pages(&plan.query, left, right, |words, mask, stride, left, right| {
                         ran |= mask != 0;
                         fault = state.update_page(words, mask, stride, left, right).err();
+                        if fault.is_none() { wrote += mask.count_ones() as u64; }
                         fault.is_none()
                     }) {
                         (self.budget, self.fuel) = (state.budget, state.fuel);
@@ -1031,6 +1311,7 @@ impl Driver<'_> {
                             return Err(Failure { kind, frame: self.frame - 1, segment: self.segment, site: func.sites[pc + offset].clone() });
                         }
                         if ran {
+                            self.world.advance_clock(wrote);
                             frame.regs.set_word(plan.lhs, state.last);
                             frame.regs.set_word(plan.rhs, state.right);
                             frame.regs.set_word(plan.total, state.total as u64);
@@ -1066,6 +1347,7 @@ impl Driver<'_> {
                                 }
                             }
                         }
+                wrote += 1;
                         value as u64
                     });
                 self.count += 1;
@@ -1077,6 +1359,7 @@ impl Driver<'_> {
                         site: func.sites[pc + offset].clone(),
                     });
                 }
+                self.world.advance_clock(wrote);
                 if let Some((left, right)) = last {
                     frame.regs.set(plan.lhs, Slot::Cell(left as u64));
                     frame.regs.set(plan.rhs, Slot::Cell(right));
@@ -1087,6 +1370,13 @@ impl Driver<'_> {
             }
             if entry == hot::Entry::ResourceAdd {
                 let add = self.hot.resource_adds[frame.func][pc].as_ref().unwrap();
+                if add.prefix == 1 && func.suspendable {
+                    let Ins::Resource(place, _) = &func.ops[pc] else { unreachable!() };
+                    frame.regs.set(*place, Slot::Location(Place {
+                        root: Root::Resource(self.hot.symbols[frame.func][pc]),
+                        path: vec![],
+                    }));
+                }
                 let pc = pc + add.prefix;
                 let (plan, witnesses) = self.hot.resource_words[frame.func][pc].as_ref().unwrap();
                 let fail = |kind, offset: usize| Failure {
@@ -2232,7 +2522,8 @@ impl Driver<'_> {
                             let page = index / faux_runtime::ARRAY_PAGE_ROWS;
                             // 旧连续布局和固定数组没有分页借用，仍走执行形的读操作。
                             if let Ok(Some(result)) = self.world.native_read().with_array_page(&root, page, |page| {
-                                (page.width == 1).then(|| portable::array_read(page, index, *stamp))
+                                let epoch = if stamp.0 == 0 { page.epoch } else { stamp.0 };
+                                (page.width == 1).then(|| portable::array_read(page, index, (epoch, stamp.1)))
                             }) {
                                 self.world.witnesses += 1 + u64::from(matches!(root.root, Root::Component(..)));
                                 self.world.copied += 8;
@@ -2431,7 +2722,8 @@ impl Driver<'_> {
                                 self.serial += 1;
                                 let banks = self.call_slots.pop().unwrap_or_default();
                                 let mut child = Registers::new(callee, vec![], banks);
-                                let mut window = callee.lower.is_some().then(|| vec![Slot::Empty; callee.params]);
+                                let mut window = (callee.lower.is_some() || callee.suspendable)
+                                    .then(|| vec![Slot::Empty; callee.params]);
                                 for &(arg, src) in args {
                                     if window.is_none() && regs.is_word(src) && child.is_word(arg) {
                                         child.set_word(arg, regs.word(src));
@@ -2507,7 +2799,8 @@ impl Driver<'_> {
                                 self.code.funcs[target].name
                             );
                             let callee = &self.code.funcs[target];
-                            let original = callee.lower.is_some().then(|| Rc::new(window.clone()));
+                            let original = (callee.lower.is_some() || callee.suspendable)
+                                .then(|| Rc::new(window.clone()));
                             let banks = if FAST && !TRACE && !layer && callee.lower.is_none() {
                                 self.call_slots.pop().unwrap_or_default()
                             } else { Banks::default() };
@@ -2687,7 +2980,6 @@ impl Code {
             places: 0,
             copied: 0,
             batch_payload: BatchPayload::default(),
-            schema: self.bytes().into(),
             started: vec![],
             ready: std::collections::VecDeque::new(),
             suspended: vec![],
@@ -2777,25 +3069,27 @@ impl Session<'_> {
 mod tests {
     use super::*;
     #[test]
-    fn shared_resume_detaches_only_on_write() {
+    fn canonical_resume_restores_stack_and_window() {
         let code = crate::compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
-        let schema = code.bytes().into();
-        let mut frame = Frame::new(&code, code.root, 1, None, None, false, vec![]);
-        frame.regs.set(0, Slot::Cell(13));
-        let saved = code.suspend(Stack::one(frame), &schema);
-        let mut reader = code.resume(saved.clone(), &schema).unwrap();
-        assert_eq!(reader.last_mut().unwrap().regs.integer(0), 13);
-        let saved_again = code.suspend(reader, &schema);
-        let mut writer = code.resume(saved_again.clone(), &schema).unwrap();
-        let regs = &mut writer.last_mut().unwrap().regs;
-        assert_eq!(regs.copied, 0);
-        regs.set(0, Slot::Cell(21));
-        regs.set(0, Slot::Cell(34));
-        assert_eq!(regs.copied, 8);
-        for checkpoint in [saved, saved_again] {
-            let mut retry = code.resume(checkpoint, &schema).unwrap();
-            assert_eq!(retry.last_mut().unwrap().regs.integer(0), 13);
-        }
+        let mut driver = code.driver();
+        let mut waiting = vec![];
+        assert!(driver.advance::<true, true>(&mut waiting).unwrap().is_none());
+        let saved = waiting.pop().unwrap();
+        let encoded = saved.encode().unwrap();
+        let value: Value = serde_json::from_slice(&encoded).unwrap();
+        let segments = value["task"]["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), 3);
+        let body = segments.last().unwrap();
+        assert_eq!(body["region"], "body");
+        assert_eq!(body["window"]["x"], json!({"Data": 5}));
+        assert_eq!(body["window"]["y"], json!({"Data": 1}));
+        assert_eq!(body["slots"]["x"], json!({"Data": 5}));
+        let mut restored = code.resume(saved.clone(), &mut driver.world).unwrap();
+        assert_eq!(restored.chain(&code), "main/old/body");
+        let top = restored.last_mut().unwrap();
+        assert_eq!(top.regs.integer(register(&code.funcs[top.func], "x")), 5);
+        assert_eq!(top.regs.integer(register(&code.funcs[top.func], "y")), 1);
+        assert_eq!(code.suspend(restored, &driver.world).encode().unwrap(), encoded);
     }
     #[test]
     fn changed_resume_schema() {
@@ -2804,18 +3098,13 @@ mod tests {
         let mut driver = source.driver();
         let mut waiting = vec![];
         assert!(driver.advance::<true, true>(&mut waiting).unwrap().is_none());
-        for mut changed in [
-            crate::compile_text(&text.replace("[\"x\",4]", "[\"x\",5]")).unwrap(),
-            crate::compile_text(text).unwrap(),
-        ] {
-            if changed == source {
-                changed.version += 1;
-            }
-            assert!(
-                changed
-                    .resume(waiting[0].clone(), &changed.bytes().into())
-                    .is_err()
-            );
-        }
+        let changed = crate::compile_text(&text.replace("[\"x\",4]", "[\"x\",5]")).unwrap();
+        let mut changed_world = World::new(&changed);
+        assert!(changed.resume(waiting[0].clone(), &mut changed_world).is_err());
+
+        let mut same = crate::compile_text(text).unwrap();
+        same.version += 1;
+        let mut same_world = World::new(&same);
+        assert!(same.resume(waiting[0].clone(), &mut same_world).is_ok());
     }
 }

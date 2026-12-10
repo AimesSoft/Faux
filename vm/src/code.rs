@@ -179,6 +179,10 @@ pub(crate) struct Function {
     pub labels: Vec<String>,
     pub ops: Vec<Ins>,
     pub direct: Vec<Option<usize>>,
+    /// 每个恢复位点要保存的规范活槽；入口恢复点由参数窗口覆盖。
+    pub resume_slots: Vec<Vec<String>>,
+    pub resume_points: Vec<bool>,
+    pub suspendable: bool,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +202,7 @@ pub struct Code {
     pub(crate) base_ids: Option<faux_runtime::RuntimeIds>,
     pub(crate) cfg: Config,
     pub(crate) funcs: Vec<Function>,
+    pub(crate) schemas: Names<String>,
     pub(crate) root: usize,
     pub(crate) before: Option<usize>,
     pub(crate) version: u32,
@@ -206,7 +211,7 @@ impl PartialEq for Code {
     fn eq(&self, other: &Self) -> bool {
         #[cfg(feature = "portable")]
         if self.portable_enabled != other.portable_enabled { return false; }
-        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.cfg == other.cfg && self.funcs == other.funcs
+        self.leaf_cache == other.leaf_cache && self.base_ids == other.base_ids && self.cfg == other.cfg && self.funcs == other.funcs && self.schemas == other.schemas
             && self.root == other.root && self.before == other.before && self.version == other.version
     }
 }
@@ -718,6 +723,17 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             .map(|step| step.site.to_string())
             .zip(0..)
             .collect();
+        let live = faux_exec::live::analyze(source, region);
+        let mut resume_slots = vec![vec![]; region.steps.len()];
+        let mut resume_points = vec![false; region.steps.len()];
+        let mut suspendable = false;
+        for pc in 0..region.steps.len() {
+            if live.suspends(pc) {
+                suspendable = true;
+                resume_points[pc + 1] = true;
+                resume_slots[pc + 1] = live.saved(pc).iter().cloned().collect();
+            }
+        }
         let mut function = Function {
             result: header.signature.result.clone(),
             lower: header.lower.as_ref().map(|key| entries[key]),
@@ -731,6 +747,9 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             labels: vec![],
             ops: vec![],
             direct: vec![None; region.steps.len()],
+            resume_slots,
+            resume_points,
+            suspendable,
         };
         for (pc, step) in region.steps.iter().enumerate() {
             use Op::*;
@@ -978,7 +997,12 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         before: source.config.before_resume.as_ref().map(|key| entries[key]),
         cfg: source.config.clone(),
         funcs,
-        version: 6,
+        schemas: source
+            .regions
+            .iter()
+            .map(|(id, region)| (id.clone(), faux_exec::resume::region_schema(region)))
+            .collect(),
+        version: 7,
     };
     if _canonical {
         code.link_direct_calls();

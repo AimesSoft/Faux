@@ -979,7 +979,7 @@ impl Engine {
             }).collect()).collect(),
             frame_locals: code.funcs.iter().map(|func| {
                 (0..func.types.len()).map(|reg| {
-                    reg >= func.params && func.ops.iter().any(|op| matches!(op, Ins::Local(dst, _) | Ins::ReadOnlyLocal(dst, _) if *dst == reg))
+                    !func.suspendable && reg >= func.params && func.ops.iter().any(|op| matches!(op, Ins::Local(dst, _) | Ins::ReadOnlyLocal(dst, _) if *dst == reg))
                         && func.ops.iter().enumerate().all(|(pc, op)| !uses(op, reg) || match op {
                             Ins::Local(dst, _) | Ins::ReadOnlyLocal(dst, _) => *dst == reg && func.direct[pc].is_none(),
                             Ins::Field(dst, parent, _) | Ins::Case(dst, parent, _) if *parent == reg && *dst != reg =>
@@ -1344,9 +1344,10 @@ impl Engine {
                     let mut entry = checked!(scaled.checked_add(shift), 1);
                     let mut payload = checked!(start.checked_add(current), 2);
                     world.with_word_map_mut(frame.regs.side(root).place(), &self.map_plans[plan],
-                        |mut window, copied| -> Result<(), _> {
+                        |mut window, copied, clock| -> Result<(), _> {
                             loop {
                                 window.put(entry.into(), payload as u64);
+                                *clock += 1;
                                 *copied += 8;
                                 current = checked!(current.checked_add(stride), 4);
                                 charge!(5, 0);

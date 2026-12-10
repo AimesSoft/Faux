@@ -573,6 +573,16 @@ impl Fast {
         self.install_words_with(born, plan, |target| target.copy_from_slice(words))
     }
 
+    pub fn install_words_with_clock(
+        &mut self,
+        born: u64,
+        plan: &InstallPlan,
+        install: Serial,
+        fill: impl FnOnce(&mut [u64]),
+    ) -> Result<Root> {
+        self.install_words_with_inner(born, plan, Some(install), fill)
+    }
+
     /// 校验链接布局、实体活性、重复安装并执行页屏障后，直接借出目标行供初始化。
     /// 校验失败不调用回调，不修改世界，不分配安装号。回调必须同步、不可失败，
     /// 须填满全部字槽：页可被复用，不保证初始字为零。不得保存地址、重入世界、
@@ -580,6 +590,16 @@ impl Fast {
     /// 回调只写已经求得的字。回调返回后才发布安装见证和查询拓扑变更，弃帧照常撤销。
     #[inline]
     pub fn install_words_with(&mut self, born: u64, plan: &InstallPlan, fill: impl FnOnce(&mut [u64])) -> Result<Root> {
+        self.install_words_with_inner(born, plan, None, fill)
+    }
+
+    fn install_words_with_inner(
+        &mut self,
+        born: u64,
+        plan: &InstallPlan,
+        install: Option<Serial>,
+        fill: impl FnOnce(&mut [u64]),
+    ) -> Result<Root> {
         if !self.pages.now.flat.get(plan.column).and_then(Option::as_ref)
             .is_some_and(|layout| Rc::ptr_eq(layout, &plan.layout)) {
             return Err(InvalidLocation);
@@ -590,7 +610,8 @@ impl Fast {
         if self.pages.get(key).and_then(|page| page.install(index)).is_some() {
             return Err(AlreadyInstalled);
         }
-        let install = fresh(&mut self.numbers.install);
+        let install = install.unwrap_or_else(|| fresh(&mut self.numbers.install));
+        self.numbers.install = self.numbers.install.max(install);
         let Page::Flat(page) = self.pages.edit(key) else { unreachable!() };
         page.records.replace_with(index, install, fill);
         self.slots.install_at(row, plan.component, self.start.is_some());
@@ -1109,13 +1130,19 @@ impl<S: Storage> World<S> {
         }
     }
     pub fn install(&mut self, born: u64, id: Id, value: &Value) -> Result<Root> {
+        let install = fresh(&mut self.numbers.install);
+        self.install_with_clock(born, id, value, install)
+    }
+
+    pub fn install_with_clock(&mut self, born: u64, id: Id, value: &Value, install: Serial) -> Result<Root> {
         if !self.alive.contains(born) {
             return Err(InvalidLocation);
         }
         if self.installed(Kind::Component(id), born, None).is_some() {
             return Err(AlreadyInstalled);
         }
-        let root = Root::Component(born, id, fresh(&mut self.numbers.install));
+        self.numbers.install = self.numbers.install.max(install);
+        let root = Root::Component(born, id, install);
         self.create(root, value);
         self.slots.install_at(self.slots.slot(born).unwrap(), id, self.start.is_some());
         self.invalidate();
@@ -1847,6 +1874,19 @@ fn matches_columns(cols: &Columns, value: &Value) -> bool {
         })
 }
 impl Fast {
+    pub fn witness_clock(&self) -> Serial {
+        self.numbers.witness
+    }
+
+    /// 为规范续体重建物理组件缓存；实体已消失时保留一个必然失效的槽代数。
+    pub fn restore_component(&self, root: Root) -> Option<BoundComponent> {
+        let Root::Component(born, component, install) = root else {
+            return None;
+        };
+        let entity = self.entity_slot(born).unwrap_or(EntitySlot { slot: 0, generation: born });
+        Some(BoundComponent { entity, component, install })
+    }
+
     /// 在装载时解析组件根列；既可绑定定长记录，也可绑定含动态字段的记录。
     pub fn link_component_column(&self, component: Id) -> Result<ComponentColumn> {
         let column = *self.pages.column_ids.get(&(Kind::Component(component), None)).ok_or(InvalidLocation)?;
