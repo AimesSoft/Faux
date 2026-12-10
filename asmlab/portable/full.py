@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 
 HERE = Path(__file__).resolve().parent
+SLOT_READ = 'frame[ins->dst]=*view->word;'
+SLOT_WRITE = 'if(!*view->writable) EXIT(BACKUP,ins->site);\n        *view->word=frame[ins->left];'
 HOST = {
     'Adjust Builtin': 'numeric_host',
     'Snapshot Start Schedule Emit Events Spawn Destroy Attach DetachEntity ExternCall': 'session',
@@ -88,12 +90,11 @@ INLINE = {
     'Read': '''if(!ins->flags) EXIT(HOST,ins->site);
         const Slot *view=ctx->slots+frame[ins->left];
         if(*view->stamp!=frame[ins->left+1]) EXIT(INVALID,ins->site);
-        frame[ins->dst]=*view->word;''',
+        ''' + SLOT_READ,
     'Write': '''if(!ins->flags) EXIT(HOST,ins->site);
         const Slot *view=ctx->slots+frame[ins->dst];
         if(*view->stamp!=frame[ins->dst+1]) EXIT(INVALID,ins->site);
-        if(!*view->writable) EXIT(BACKUP,ins->site);
-        *view->word=frame[ins->left];''',
+        ''' + SLOT_WRITE,
 }
 OPS = 'Add Sub Mul Div Rem Shl Shr Eq Ne Lt Le Gt Ge'.split()
 INLINE['OpenInputs'] = INLINE['OpenFrozen']
@@ -222,20 +223,20 @@ def typed_handlers():
                     typed[name] = integer_handler(op, bits, sign, policy)
     for op in ('Add', 'Sub', 'Rem'):
         typed[f'{op}_fix'] = integer_handler(op, 64, 1, 'Check')
-    typed['Mul_fix'] = '''const wide result=((wide)(i64)frame[ins->left]*(i64)frame[ins->right])>>32;
-        if(result!=(i64)result) EXIT(OVERFLOW,ins->site);
-        frame[ins->dst]=(u64)result;'''
-    typed['Div_fix'] = '''const i64 left=(i64)frame[ins->left],right=(i64)frame[ins->right];
+    mul_fix = 'const wide result=((wide)(i64)frame[ins->left]*(i64)frame[ins->right])>>32;'
+    div_fix = '''const i64 left=(i64)frame[ins->left],right=(i64)frame[ins->right];
         if(!right) EXIT(DIVIDE_ZERO,ins->site);
         if((u32)right==0) {
             const i64 divisor=right>>32;
-            if(divisor==-1 && left==(-__INT64_MAX__-1)) EXIT(OVERFLOW,ins->site);
-            frame[ins->dst]=(u64)(left/divisor);
+            DIVIDE_WORD
         } else {
-            const wide result=((wide)left*0x100000000LL)/right;
-            if(result!=(i64)result) EXIT(OVERFLOW,ins->site);
-            frame[ins->dst]=(u64)result;
+            const wide result=((wide)left*0x100000000LL)/right;NARROW
         }'''
+    check_fix = '\n        if(result!=(i64)result) EXIT(OVERFLOW,ins->site);'
+    store_fix = '\n        frame[ins->dst]=(u64)result;'
+    typed['Mul_fix'] = mul_fix + check_fix + store_fix
+    typed['Div_fix'] = div_fix.replace('DIVIDE_WORD', '''if(divisor==-1 && left==(-__INT64_MAX__-1)) EXIT(OVERFLOW,ins->site);
+            frame[ins->dst]=(u64)(left/divisor);''').replace('NARROW', check_fix + store_fix)
     typed['Convert_i32_fix'] = 'frame[ins->dst]=(u64)(u32)frame[ins->left]<<32;'
     typed['Convert_fix_i32'] = 'frame[ins->dst]=(u64)((i64)frame[ins->left]/0x100000000LL);'
     integers = [(f'{"i" if sign else "u"}{bits}',bits,sign,'INT') for bits in (8,16,32,64) for sign in (0,1)]
@@ -266,6 +267,9 @@ def typed_handlers():
                 if policy:
                     name += '_' + policy
                 typed.setdefault(name, conversion_handler(source,target,{'Check':'CHECK','Sat':'SATURATE','Wrap':'WRAP','':''}[policy]))
+    typed['Mul_fix_Wrap'] = mul_fix + store_fix
+    typed['Div_fix_Wrap'] = div_fix.replace('DIVIDE_WORD',
+        'frame[ins->dst]=divisor==-1 ? 0ULL-(u64)left : (u64)(left/divisor);').replace('NARROW', store_fix)
     return typed
 
 
@@ -285,6 +289,42 @@ LINKED_STORAGE = {
     'ResourceSlot': '''const Slot *view=ctx->slots+ins->imm;
         frame[ins->dst]=ins->imm; frame[ins->dst+1]=view->expected;''',
 }
+
+PROVEN_HANDLERS = {
+    'ReadValid': 'const Slot *view=ctx->slots+frame[ins->left];\n        ' + SLOT_READ,
+    'WriteValid': 'const Slot *view=ctx->slots+frame[ins->dst];\n        ' + SLOT_WRITE,
+    # 先比较强制与已归属的燃料；剩余量比较也会拒绝两类燃料相加溢出的输入。
+    'MeterGuard': '''const u64 owned=frame[ins->right];
+        frame[ins->dst]=budget>=frame[ins->left] && fuel>=owned
+            && (!ins->flags || fuel-owned>=frame[ins->bits]);''',
+    'ChargeUnchecked': 'budget-=ins->imm; if(ins->flags) fuel-=ins->imm;',
+}
+
+
+def proven_selections(typed):
+    # 清单记录已核实的事实允许替换哪个段。同一回绕段仍可用来执行回绕类型。
+    selections = {
+        name.replace('_Check', '_Wrap'): ('no_overflow', [name])
+        for name in typed if name.split('_', 1)[0] in OPS[:7] and '_Check' in name
+    }
+    selections['Add_i32_Wrap'][1].append('Add')
+    selections['Add_i64_Wrap'][1].extend(('Add64', 'Add_fix'))
+    selections['Sub_i64_Wrap'][1].append('Sub_fix')
+    selections['Rem_i64_Wrap'][1].append('Rem_fix')
+    selections.update({
+        'Mul_fix_Wrap': ('no_overflow', ['Mul_fix']),
+        'Div_fix_Wrap': ('no_overflow', ['Div_fix']),
+        'LocalWord': ('local_no_escape', ['Local', 'ReadOnlyLocal']),
+        'ReadLocalWord': ('local_no_escape', ['Read']),
+        'WriteLocalWord': ('local_no_escape', ['Write']),
+        'ReadValid': ('place_valid', ['Read']),
+        'WriteValid': ('place_valid', ['Write']),
+        'LibraryRegionReadValid': ('place_valid', ['LibraryRegionRead']),
+        'LibraryRegionWriteValid': ('place_valid', ['LibraryRegionWrite']),
+        'ChargeUnchecked': ('meter_covered', ['Charge', 'ChargeNext']),
+    })
+    return selections
+
 
 BORROWED_SPAN = {
     'SpanRead': 'frame[ins->dst]=ctx->slots[0].word[ins->imm];',
@@ -640,8 +680,8 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
     hosts = {name: route for names, route in HOST.items() for name in names.split()}
     ops = declared + ['Step', 'FlatRead', 'FlatWrite']
     expected = set(hosts) | set(INLINE)
-    if 'Charge' not in declared:
-        expected.remove('Charge')
+    # 冻结裁判使用早期执行形。只接受这些已经登记的历史差异。
+    expected -= {'Charge', 'Const', 'ExternCall'} - set(declared)
     if not declared or set(ops) != expected or len(ops) != len(set(ops)):
         raise ValueError(f'操作清单与执行形不匹配：{set(ops) ^ expected}')
     typed = typed_handlers()
@@ -705,17 +745,27 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
                 if(status!=N3_OK) EXIT(INVALID,ins->site);
                 *word=frame[ins->left];''',
         }
+        field_access = '''const ResourceRegionView *region=ctx->region;
+            if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
+            if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
+            const N3RegionFieldV2 field=region->fields[ins->imm];
+        '''
         for name, body in access.items():
             handler = f'LibraryRegion{name}'
             ops.append(handler)
-            linked[handler] = '''const ResourceRegionView *region=ctx->region;
-                if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
-                if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
-                const N3RegionFieldV2 field=region->fields[ins->imm];
-                const N3RegionEntityV2 entity={0};
-            ''' + body
+            linked[handler] = field_access + 'const N3RegionEntityV2 entity={0};\n' + body
         ops.append('LibraryRegionReadUnit')
         linked['LibraryRegionReadUnit'] = linked['LibraryRegionRead'].replace('frame[ins->dst]=*word;', '')
+        # 静态资源的字位置已证明存在；写屏障完成后用当前描述符取地址。
+        address = '''const N3RegionPageV2 *page=region->context->columns[field.column].pages;
+            u64 *word=n3_region_v2_address(region->context,field,page,0);
+        '''
+        linked['LibraryRegionReadValid'] = field_access + address + 'frame[ins->dst]=*word;'
+        linked['LibraryRegionWriteValid'] = field_access + '''if(field.kind & N3_REGION_READ_ONLY) EXIT(INVALID,ins->site);
+            if(!region->context->columns[field.column].pages[0].dirty
+                && n3_region_v2_backup(region->context,field.column,0)!=N3_OK) EXIT(INVALID,ins->site);
+        ''' + address + '*word=frame[ins->left];'
+        ops += ['LibraryRegionReadValid', 'LibraryRegionWriteValid']
         array = '''const ResourceRegionView *region=ctx->region;
             if(!region || !region->arrays[ins->imm].width) EXIT(HOST,ins->site);
         '''
@@ -750,12 +800,7 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
             handler = f'LibraryRegionArray{name}'
             ops.append(handler)
             linked[handler] = statement
-        component = '''const ResourceRegionView *region=ctx->region;
-            if(!region || !region->fields[ins->imm].kind) EXIT(HOST,ins->site);
-            if(!region->context) { ctx->result=0; EXIT(REGION_ENTER,ins->site); }
-            const N3RegionFieldV2 field=region->fields[ins->imm];
-        '''
-        linked['LibraryRegionComponentBind'] = component + '''
+        linked['LibraryRegionComponentBind'] = field_access + '''
             const u64 born=ins->flags ? frame[ins->left] : ((u64)ins->sign<<32)|ins->bits;
             const N3RegionEntityV2 entity=n3_region_v2_entity(region->context,born);
             const u64 install=n3_region_v2_component(region->context,field.root_column,entity);
@@ -766,13 +811,20 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
         for name, body in access.items():
             handler = f'LibraryRegionComponent{name}'
             ops.append(handler)
-            linked[handler] = component + '''
+            linked[handler] = field_access + '''
                 const u64 born=frame[ins->right];
                 const u64 install=frame[ins->right+1];
                 const N3RegionEntityV2 entity=n3_region_v2_entity(region->context,born);
             ''' + body.replace('field,entity,0', 'field,entity,install')
             if name == 'Project':
                 linked[handler] += 'frame[ins->dst]=born; frame[ins->dst+1]=install;'
+    wrap_handlers = ('Mul_fix_Wrap', 'Div_fix_Wrap')
+    ops = [name for name in ops if name not in wrap_handlers] + list(wrap_handlers)
+    ops += list(PROVEN_HANDLERS)
+    linked |= PROVEN_HANDLERS
+    appended = set(wrap_handlers) | set(PROVEN_HANDLERS)
+    selections = proven_selections(typed)
+    available = set(ops)
     bodies, report = [], []
     for opcode, name in enumerate(ops):
         route = hosts.get(name, 'inline')
@@ -788,7 +840,7 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
             route = 'verified_inout_or_host'
         if name in ('Index', 'Field', 'Read', 'Write'):
             route = 'verified_page_or_host'
-        if name in LINKED_STORAGE:
+        if name in LINKED_STORAGE or name in ('ReadValid', 'WriteValid'):
             route = 'verified_linked_storage'
         if name in BORROWED_SPAN:
             route = 'verified_borrowed_span'
@@ -829,9 +881,16 @@ def source(ir, blocks=(), traces=(), stable=False, cached=False, region=False, l
             report.append(dict(opcode=opcode, name=name, route=route, trace=paths[name]))
         exit_only = name in hosts or name in LINKED_QUERY or name in LINKED_EVENTS or name in places or name in ('Todo', 'Yield', 'SpanEnd', 'LibraryHost')
         transfers = name in ('Call', 'Next')
-        bodies.append(f'static CC unsigned h_{name}(ARGS) {{\n' + ('' if exit_only else 'ENTER();\n') + f'{statement}\n' + ('' if exit_only or transfers else 'DISPATCH();\n') + '}')
+        bodies.append((name, f'static CC unsigned h_{name}(ARGS) {{\n' + ('' if exit_only else 'ENTER();\n') + f'{statement}\n' + ('' if exit_only or transfers else 'DISPATCH();\n') + '}'))
         if name not in compounds and name not in paths:
-            report.append(dict(opcode=opcode, name=name, route=route))
+            entry = dict(opcode=opcode, name=name, route=route)
+            if name in selections:
+                fact, replaces = selections[name]
+                replaces = [original for original in replaces if original in available]
+                if replaces:
+                    entry['proof'] = dict(fact=fact, replaces=replaces)
+            report.append(entry)
+    bodies = [body for name, body in bodies if name not in appended] + [body for name, body in bodies if name in appended]
     template = (HERE/'full.c.in').read_text()
     core = template.replace('DECLARATIONS', '\n'.join(f'static Handler h_{name};' for name in ops)).replace('TABLE', ','.join(f'h_{name}' for name in ops)).replace('HANDLERS', '\n'.join(bodies))
     if region:

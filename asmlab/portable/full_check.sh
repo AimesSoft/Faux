@@ -1,8 +1,29 @@
 #!/bin/sh
 set -eu
 lab=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-root=$(mktemp -d /tmp/c34-check.XXXXXX)
-llvm=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
+target=${CARGO_TARGET_DIR:-/tmp/c34-check-target}
+mkdir -p "$target"
+target=$(CDPATH= cd -- "$target" && pwd)
+root=$(mktemp -d "$target/c34-check.XXXXXX")
+case $(uname -s) in
+    MINGW*|MSYS*)
+        target=$(cygpath -am "$target")
+        root=$(cygpath -am "$root")
+        export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+        if [ -n "${VCToolsInstallDir:-}" ]; then
+            # Git Bash 自带同名程序，优先使用已加载环境的 MSVC 链接器。
+            export PATH="$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64:$PATH"
+        fi
+        clang=${LLVM_BIN:+$LLVM_BIN/}clang
+        triples=x86_64-pc-windows-msvc
+        checksum=sha256sum
+        ;;
+    *)
+        clang=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}/clang
+        triples='aarch64-apple-darwin x86_64-apple-darwin'
+        checksum='shasum -a 256'
+        ;;
+esac
 revision=${C34_REVISION:-275611b6898f69cd20bfcf341e177d3eea3c33b6}
 git archive "$revision" exec runtime | tar -xf - -C "$root"
 region=
@@ -13,7 +34,7 @@ if [ -n "${C34_REGION_RUNTIME:-}" ]; then
     region=--region-page
     region_flags="$region_flags --cfg=c34_region"
     printf '区域裁判快照 SHA-256：' >&2
-    (cd "$root/runtime" && find src include -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256) >&2
+    (cd "$root/runtime" && find src include -type f | LC_ALL=C sort | xargs $checksum | $checksum) >&2
 fi
 mkdir "$root/exec/src/bin"
 cp "$lab/full_check.rs" "$root/exec/src/bin/c34_check.rs"
@@ -43,15 +64,23 @@ if [ -n "$inputs" ]; then
         python3 "$lab/full_micro.py" "$inputs/$case.canon" "$root/full.json" "$inputs/$case.c34.json"
     done
 fi
-target=${CARGO_TARGET_DIR:-/tmp/c34-check-target}
-for triple in aarch64-apple-darwin x86_64-apple-darwin; do
-    "$llvm/clang" -target "$triple" -isysroot "$(xcrun --show-sdk-path)" -I"$root/runtime/include" -O3 -Werror -fno-fast-math -ffp-contract=off -c "$root/full.c" -o "$root/$triple.o"
+for triple in $triples; do
+    set -- "$clang" -target "$triple"
+    case $triple in
+        *-apple-darwin) set -- "$@" -isysroot "$(xcrun --show-sdk-path)";;
+    esac
+    "$@" -I"$root/runtime/include" -O3 -Werror -fno-fast-math -ffp-contract=off -c "$root/full.c" -o "$root/$triple.o"
     (cd "$root/exec" && RUSTFLAGS="$region_flags -C link-arg=$root/$triple.o" CARGO_TARGET_DIR="$target" cargo build -j4 --offline --release --target "$triple" --bin c34_check)
-    case "$triple" in aarch64-*) machine=arm64;; *) machine=x86_64;; esac
-    /usr/bin/arch "-$machine" "$target/$triple/release/c34_check" "$root/full.json"
+    binary=$target/$triple/release/c34_check
+    case "$triple" in
+        aarch64-apple-darwin) set -- /usr/bin/arch -arm64 "$binary";;
+        x86_64-apple-darwin) set -- /usr/bin/arch -x86_64 "$binary";;
+        *-windows-msvc) set -- "$binary.exe";;
+    esac
+    "$@" "$root/full.json"
     if [ -n "$inputs" ]; then
         for case in math calls fields array patch0 patch1 patch3; do
-            /usr/bin/arch "-$machine" "$target/$triple/release/c34_check" "$inputs/$case.canon" "$inputs/$case.c34.json" 0
+            "$@" "$inputs/$case.canon" "$inputs/$case.c34.json" 0
         done
     fi
 done

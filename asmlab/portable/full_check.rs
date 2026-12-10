@@ -507,6 +507,65 @@ done:1 - Return "result""#;
     assert_eq!((context.pc,Status::Done(json!(context.result)),context.budget,context.fuel,resource,frame[2]),(6,expected,meter.budget,meter.fuel,19,19));
 }
 
+fn proved_place_case(opcode: &impl Fn(&str) -> u32, proved: &impl Fn(&str, &str) -> u32) {
+    let code = [
+        Instruction { opcode:opcode("ResourceSlot"), ..Default::default() },
+        Instruction { opcode:proved("local_no_escape","Local"), dst:3, left:2, ..Default::default() },
+        Instruction { opcode:proved("place_valid","Read"), dst:4, ..Default::default() },
+        Instruction { opcode:proved("local_no_escape","Write"), dst:3, left:4, ..Default::default() },
+        Instruction { opcode:proved("local_no_escape","Read"), dst:5, left:3, ..Default::default() },
+        Instruction { opcode:proved("place_valid","Write"), left:2, site:17, ..Default::default() },
+        Instruction { opcode:opcode("Return"), left:5, flags:1, site:18, ..Default::default() },
+    ];
+    let mut frame = [0,0,42,0,0,0];
+    // 宿主保持资源字可访问，用不同的见证确认选中的读写段直接使用该字。
+    let (mut original,mut backed_up,stamp,clean,writable) = (19,19,11,0,1);
+    let slot = Slot { stamp:&stamp, expected:23, word:&mut original, writable:&clean };
+    let mut context = Context { code:code.as_ptr(), slots:&slot, budget:31, fuel:13, ..Default::default() };
+    assert_eq!(unsafe { lab_full(&mut context,frame.as_mut_ptr()) },7);
+    assert_eq!((context.pc,context.site,original,frame[5]),(5,17,19,19));
+    let slot = Slot { stamp:&stamp, expected:23, word:&mut backed_up, writable:&writable };
+    context.slots = &slot;
+    assert_eq!(unsafe { lab_full(&mut context,frame.as_mut_ptr()) },8);
+    assert_eq!((context.pc,context.site,context.result,context.budget,context.fuel,original,backed_up),
+        (6,18,19,31,13,19,42));
+}
+
+fn guarded_charge_cases(opcode: &impl Fn(&str) -> u32, proved: &impl Fn(&str, &str) -> u32) -> usize {
+    let mut cases = 0;
+    for metered in [0,1] {
+        let covered = proved("meter_covered","ChargeNext");
+        let code = [
+            Instruction { opcode:opcode("MeterGuard"), dst:3, right:1, bits:2, flags:metered, ..Default::default() },
+            Instruction { opcode:opcode("Branch"), left:3, imm:2, right:5, ..Default::default() },
+            Instruction { opcode:covered, flags:1, imm:1, ..Default::default() },
+            Instruction { opcode:covered, flags:metered, imm:2, ..Default::default() },
+            Instruction { opcode:opcode("Jump"), imm:8, ..Default::default() },
+            Instruction { opcode:opcode("Back"), flags:1, imm:6, site:17, ..Default::default() },
+            Instruction { opcode:opcode("Back"), flags:metered, imm:7, site:18, ..Default::default() },
+            Instruction { opcode:opcode("Back"), flags:metered, imm:8, site:19, ..Default::default() },
+            Instruction { opcode:opcode("Return"), flags:1, left:4, site:20, ..Default::default() },
+        ];
+        for (needed_fuel, inherited) in [(1,2), (u64::MAX,1)] {
+            for budget in [0,1,2,3,4,u64::MAX] {
+                for fuel in [0,1,2,3,4,u64::MAX] {
+                    let mut frame = [3,needed_fuel,inherited,42,19];
+                    let mut actual = Context { code:code.as_ptr(), budget, fuel, ..Default::default() };
+                    let mut checked = Context { pc:5, ..actual };
+                    let expected = unsafe { lab_full(&mut checked,frame.as_mut_ptr()) };
+                    let status = unsafe { lab_full(&mut actual,frame.as_mut_ptr()) };
+                    let required = needed_fuel.checked_add(if metered == 0 { 0 } else { inherited });
+                    assert_eq!(frame[3],u64::from(budget >= 3 && required.is_some_and(|required| fuel >= required)));
+                    assert_eq!((status,actual.pc,actual.site,actual.budget,actual.fuel,actual.result),
+                        (expected,checked.pc,checked.site,checked.budget,checked.fuel,checked.result));
+                    cases += 1;
+                }
+            }
+        }
+    }
+    cases
+}
+
 fn typed_execution_cases(opcode: &impl Fn(&str) -> u32) -> usize {
     use faux_exec::abi::Layout;
     let tiny = Layout::Number(Number::integer(8,false,Overflow::Check));
@@ -568,7 +627,27 @@ fn main() {
         return;
     }
     let manifest: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap()).unwrap();
+    let appended = ["Mul_fix_Wrap","Div_fix_Wrap","ReadValid","WriteValid","MeterGuard","ChargeUnchecked"];
+    let first_appended = manifest.len()-appended.len();
+    for (offset,name) in appended.into_iter().enumerate() {
+        assert_eq!(manifest[first_appended+offset]["name"],name);
+    }
+    for entry in &manifest {
+        if let Some(replaces) = entry["proof"]["replaces"].as_array() {
+            for original in replaces {
+                let original = original.as_str().unwrap();
+                assert!(manifest.iter().any(|op| op["name"] == original), "清单的 {original} 替换源不存在");
+            }
+        }
+    }
     let opcode = |name: &str| manifest.iter().find(|op| op["name"] == name).unwrap()["opcode"].as_u64().unwrap() as u32;
+    let proved = |fact: &str, name: &str| {
+        let mut variants = manifest.iter().filter(|op| op["proof"]["fact"] == fact
+            && op["proof"]["replaces"].as_array().unwrap().iter().any(|original| original == name));
+        let op = variants.next().unwrap_or_else(|| panic!("缺少 {name} 的 {fact} 段"));
+        assert!(variants.next().is_none(), "{name} 的 {fact} 段不唯一");
+        op["opcode"].as_u64().unwrap() as u32
+    };
     #[cfg(c34_region)]
     if args.get(2).is_some_and(|arg| arg == "--array-window") {
         region::bench_scan(&opcode,&args[3],args[4].parse().unwrap());
@@ -637,6 +716,7 @@ fn main() {
     let mut checked = 0;
     let mut deferred = 0;
     let mut typed_numeric = 0;
+    let mut proved_numeric = 0;
     let shifts = [i32::MIN,-129,-128,-1,0,1,7,8,15,16,31,32,63,64,127,128,129,i32::MAX].map(|n| json!(n));
     let wide_shifts = [0,1,127,128,129,1u64<<32,1u64<<63,u64::MAX].map(|n| json!(n));
     for (number,bits,sign,flags,values) in numbers {
@@ -656,6 +736,10 @@ fn main() {
                     let name = format!("{op}_{}{}{}",number_tag(bits,sign,flags),policy,suffix);
                     check_typed(opcode(&name),code,[word(left),word(right),42],result,&context,frame);
                     typed_numeric += 1;
+                    if matches!(flags, 0 | 3) && !operation.comparison() && result != 1 {
+                        check_typed(proved("no_overflow",&name),code,[word(left),word(right),42],result,&context,frame);
+                        proved_numeric += 1;
+                    }
                     let expected = number.binary(operation,left,right);
                     match expected {
                         Ok(value) => {
@@ -763,6 +847,8 @@ exit:0 - Return "v"
     let inout = inout_cases(&opcode);
     let typed_exec = typed_execution_cases(&opcode);
     linked_storage_case(&opcode);
+    proved_place_case(&opcode, &proved);
+    let guarded_charge = guarded_charge_cases(&opcode, &proved);
     println!("{}", span::check(&opcode));
     #[cfg(c34_region)]
     println!("{}", region::check(&opcode));
@@ -777,7 +863,7 @@ exit:0 - Return "v"
     if manifest.iter().any(|entry| entry["name"] == "Charge") {
         println!("{}", transfer::check_charge(&opcode));
     }
-    println!("{}",json!({"numeric":checked,"typed_numeric":typed_numeric,"conversions":conversions,"typed_conversions":typed_conversions,"typed_exec":typed_exec,"linked_storage":1,"conversion_nan_host_exits":conversion_nan,"scalar_cursor":cursors,"array_cursor":array_cursors,"nan_host_exits":deferred,"back":back,"step":step,"transfer_charge":transfers,"direct_scalar_transfer":direct,"child_todo":1,"yield_resume":1,"synthetic_flat":flat,"record_page_fixture":pages,"inout":inout,"host_boundary":exits,"arch":std::env::consts::ARCH}));
+    println!("{}",json!({"numeric":checked,"typed_numeric":typed_numeric,"proved_numeric":proved_numeric,"conversions":conversions,"typed_conversions":typed_conversions,"typed_exec":typed_exec,"linked_storage":1,"proved_place":1,"guarded_charge":guarded_charge,"conversion_nan_host_exits":conversion_nan,"scalar_cursor":cursors,"array_cursor":array_cursors,"nan_host_exits":deferred,"back":back,"step":step,"transfer_charge":transfers,"direct_scalar_transfer":direct,"child_todo":1,"yield_resume":1,"synthetic_flat":flat,"record_page_fixture":pages,"inout":inout,"host_boundary":exits,"arch":std::env::consts::ARCH}));
 }
 
 fn check_typed<const N: usize>(opcode: u32, mut code: [Instruction;2], mut frame: [u64;N], status: u32, generic: &Context, expected: [u64;N]) {
