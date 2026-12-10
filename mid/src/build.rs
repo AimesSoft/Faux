@@ -23,11 +23,12 @@
 //! 帧状态里的槽取"所有路径上都在场"的槽，不做规范活性分析；它包含规范活槽及其追溯到的局部根。
 
 use crate::{
+    facts::{Facts, NoFacts, Record},
     ir::*,
     usage::{control, usage},
 };
 use faux_exec::{
-    abi::{Id, Layout, Names, Ty},
+    abi::{Fact, Id, Layout, Names, Ty},
     ir::{Builtin, IntArithmetic, Op as ExecOp, Program, Region, Site},
     model::Fault,
     number::{Number, NumericOp, Overflow},
@@ -40,22 +41,40 @@ use std::{
 
 /// 构形整个会话：先过执行形检查，再逐区域构形。
 pub fn module(program: &Program) -> Result<Module, String> {
+    module_with(program, &NoFacts).map(|(module, _)| module)
+}
+
+/// 构形整个会话，并记录每个区域取用的事实。
+pub fn module_with(
+    program: &Program,
+    facts: &dyn Facts,
+) -> Result<(Module, Names<Record>), String> {
     program.check()?;
     let suspending = suspending(program);
-    let functions = program
-        .regions
-        .keys()
-        .map(|id| (id.clone(), Shape::new(program, &suspending, id).function()))
-        .collect();
-    Ok(Module {
+    let mut functions = Names::new();
+    let mut recorded = Names::new();
+    for id in program.regions.keys() {
+        let (function, record) = Shape::new(program, &suspending, id).function_with(facts);
+        functions.insert(id.clone(), function);
+        recorded.insert(id.clone(), record);
+    }
+    Ok((
+        Module {
         config: program.config.clone(),
         functions,
-    })
+        },
+        recorded,
+    ))
 }
 
 /// 构形一个区域；`program` 须已通过执行形检查。
 pub fn function(program: &Program, id: &str) -> Function {
-    Shape::new(program, &suspending(program), id).function()
+    function_with(program, id, &NoFacts).0
+}
+
+/// 构形一个区域，并记录它取用的事实。
+pub fn function_with(program: &Program, id: &str, facts: &dyn Facts) -> (Function, Record) {
+    Shape::new(program, &suspending(program), id).function_with(facts)
 }
 
 /// 可能挂起的区域：含 `Yield`，或调用、进入的下层可能挂起。
@@ -204,6 +223,8 @@ struct Shape<'a> {
     starts: Vec<usize>,
     /// 每步所在的基本块。
     block_of: Vec<usize>,
+    /// 每步之前必来自世界的位置槽与数组游标。
+    world: Vec<BTreeSet<Id>>,
     /// 各基本块的入边数，不算函数入口。
     incoming: Vec<usize>,
     /// 只有一条入边的块：入边来自哪个块的第几个出口。
@@ -247,6 +268,7 @@ impl<'a> Shape<'a> {
             live: vec![],
             starts: vec![],
             block_of: vec![],
+            world: vec![],
             incoming: vec![],
             source: BTreeMap::new(),
         };
@@ -264,8 +286,120 @@ impl<'a> Shape<'a> {
             .collect();
         shape.removed = steps.iter().map(|step| shape.consumed(&step.op)).collect();
         shape.analyze();
+        shape.world_flow();
         shape.blocks();
         shape
+    }
+
+    /// 位置来源取保守的 must-world 数据流；参数来源未知，局部根及其投影不属于世界。
+    fn world_flow(&mut self) {
+        let steps = &self.region.steps;
+        let mut states: Vec<Option<BTreeSet<Id>>> = vec![None; steps.len()];
+        states[0] = Some(BTreeSet::new());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for pc in 0..steps.len() {
+                let Some(state) = states[pc].as_ref() else {
+                    continue;
+                };
+                let mut kept = state.clone();
+                for slot in &self.removed[pc] {
+                    kept.remove(slot);
+                }
+                let normal = if usage(&steps[pc].op).second.is_none() {
+                    self.writes[pc].as_slice()
+                } else {
+                    &[]
+                };
+                for edge in &self.edges[pc] {
+                    let mut out = kept.clone();
+                    for slot in normal.iter().chain(&edge.outputs) {
+                        if self.world_output(&steps[pc].op, slot, &kept) {
+                            out.insert(slot.clone());
+                        } else {
+                            out.remove(slot);
+                        }
+                    }
+                    let merged = match &states[edge.target] {
+                        Some(old) => old.intersection(&out).cloned().collect(),
+                        None => out.clone(),
+                    };
+                    if states[edge.target].as_ref() != Some(&merged) {
+                        states[edge.target] = Some(merged);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.world = states.into_iter().map(Option::unwrap_or_default).collect();
+    }
+
+    fn world_output(&self, op: &ExecOp, slot: &str, world: &BTreeSet<Id>) -> bool {
+        if !matches!(
+            self.types[slot],
+            Ty::Inout(_) | Ty::ReadOnly(_) | Ty::ArrayCursor(..)
+        ) {
+            return false;
+        }
+        match op {
+            ExecOp::Local(..) | ExecOp::ReadOnlyLocal(..) => false,
+            ExecOp::Copy(_, src)
+            | ExecOp::Field(_, src, _)
+            | ExecOp::Case(_, src, _)
+            | ExecOp::Index(_, src, _)
+            | ExecOp::Key(_, src, _)
+            | ExecOp::BorrowRead(_, src)
+            | ExecOp::IntegerRepr(_, src)
+            | ExecOp::ProbePlace(_, src, ..)
+            | ExecOp::OpenArray(_, src, _) => world.contains(src),
+            ExecOp::AdvanceArray(cursor, _, _) => world.contains(cursor),
+            ExecOp::Resource(..)
+            | ExecOp::Component(..)
+            | ExecOp::EntityComponent(..)
+            | ExecOp::ProbeComponentPlace(..)
+            | ExecOp::Row(..)
+            | ExecOp::AdvanceQuery(..) => true,
+            _ => false,
+        }
+    }
+
+    /// 记录会随扩展改变的整份值布局；内建 unit 不可扩展。
+    fn value_composites(&self) -> BTreeSet<Id> {
+        let mut out = BTreeSet::new();
+        for (param, _) in &self.region.header.signature.params {
+            if let Some(Ty::Value(layout)) = self.types.get(param)
+                && self.composite(layout)
+            {
+                out.insert(layout.clone());
+            }
+        }
+        for step in &self.region.steps {
+            match &step.op {
+                ExecOp::OpenInputs(_, layout) | ExecOp::OpenFrozen(_, layout, _) => {
+                    if self.composite(layout) {
+                        out.insert(layout.clone());
+                    }
+                }
+                _ => {}
+            }
+            for slot in reads(&step.op).into_iter().chain(usage(&step.op).writes) {
+                if let Some(Ty::Value(layout)) = self.types.get(slot)
+                    && self.composite(layout)
+                {
+                    out.insert(layout.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn composite(&self, layout: &str) -> bool {
+        match &self.program.config.layouts[layout] {
+            Layout::Record(fields) => !fields.is_empty() || layout != "unit",
+            Layout::Sum(_) => true,
+            _ => false,
+        }
     }
 
     fn layout(&self, slot: &str) -> &str {
@@ -614,7 +748,7 @@ impl<'a> Shape<'a> {
         post
     }
 
-    fn function(&self) -> Function {
+    fn function_with(&self, facts: &dyn Facts) -> (Function, Record) {
         let mut pieces = vec![];
         if self.incoming[0] > 0 {
             pieces.push(Piece::Entry);
@@ -642,7 +776,31 @@ impl<'a> Shape<'a> {
             ends: vec![None; self.starts.len()],
             blocks: vec![],
             next_block: pieces.len() as u32,
+            record: Record::default(),
         };
+        for layout in self.value_composites() {
+            writer.record.note(Fact::Whole(layout));
+        }
+        for step in &self.region.steps {
+            if let Some(fact) = facts.site_fact(&step.site) {
+                writer.record.site(step.site.to_string(), fact);
+            }
+            match &step.op {
+                ExecOp::Call(_, callee, _) => {
+                    if let Some(fact) = facts.callee(callee) {
+                        writer.record.note(fact);
+                    }
+                }
+                ExecOp::Next(..) => {
+                    if let Some(lower) = &self.region.header.lower
+                        && let Some(fact) = facts.callee(lower)
+                    {
+                        writer.record.note(fact);
+                    }
+                }
+                _ => {}
+            }
+        }
         for &piece in &pieces {
             let block = writer.piece(piece);
             writer.blocks.push(block);
@@ -655,7 +813,14 @@ impl<'a> Shape<'a> {
         let mut blocks = writer.blocks;
         prune(&mut blocks, &joins);
         renumber(&mut blocks);
-        Function {
+        let identity =
+            if !writer.record.folds() && facts.get(&Fact::Shape(self.id.into())).is_some() {
+                Fact::Shape(self.id.into())
+            } else {
+                Fact::Region(self.id.into())
+            };
+        writer.record.identity(identity);
+        let function = Function {
             header: self.region.header.clone(),
             frames: vec![InlineFrame {
                 region: self.id.into(),
@@ -664,7 +829,8 @@ impl<'a> Shape<'a> {
                 owner: self.region.header.owner.clone(),
             }],
             blocks,
-        }
+        };
+        (function, writer.record)
     }
 }
 
@@ -933,6 +1099,7 @@ struct Writer<'s, 'a> {
     ends: Vec<Option<Env>>,
     blocks: Vec<Block>,
     next_block: u32,
+    record: Record,
 }
 
 impl<'a> Writer<'_, 'a> {
@@ -1511,6 +1678,14 @@ impl<'a> Writer<'_, 'a> {
             }
             Field(dst, base, name) | Case(dst, base, name) => {
                 let place = Self::scalar(open, base);
+                let layout = shape.place_layout(base);
+                if shape.world[pc].contains(base) {
+                    if matches!(step.op, Field(..)) {
+                        self.record.note(Fact::Field(layout.clone(), name.clone()));
+                    }
+                } else {
+                    self.record.note(Fact::Whole(layout.clone()));
+                }
                 self.check_place(open, place, site);
                 let projection = if matches!(step.op, Case(..)) {
                     let tag_ty = Type::Word(Scalar::Tag(shape.place_layout(base).clone()));

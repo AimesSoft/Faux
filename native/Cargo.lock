@@ -71,6 +71,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "faux-mid"
+version = "0.1.0"
+dependencies = [
+ "faux-exec",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "faux-native"
 version = "0.1.0"
 dependencies = [
@@ -89,6 +98,7 @@ version = "0.1.0"
 dependencies = [
  "faux",
  "faux-exec",
+ "faux-mid",
  "num-bigint",
  "serde",
  "serde_json",

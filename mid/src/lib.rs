@@ -9,6 +9,7 @@ pub mod build;
 pub mod checks;
 pub mod effects;
 pub mod eval;
+pub mod facts;
 pub mod ir;
 pub mod kill;
 pub mod sweep;

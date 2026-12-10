@@ -107,6 +107,12 @@ pub enum Fact {
     Variants(Id),
     Field(Id, Id),
     Layout(Id),
+    Region(Id),
+    Shape(Id),
+    Offset(Id, Id),
+    Whole(Id),
+    Closed(Id),
+    Callee(EntryKey),
     Effects(Id),
     Abi(Id),
     Handler(Id),
@@ -116,6 +122,26 @@ pub enum Fact {
 pub struct Premise {
     pub key: Fact,
     pub expected: Id,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub because: Vec<Fact>,
+}
+
+impl Premise {
+    pub fn new(key: Fact, expected: Id) -> Self {
+        Self {
+            key,
+            expected,
+            because: vec![],
+        }
+    }
+
+    pub fn with_causes(key: Fact, expected: Id, because: Vec<Fact>) -> Self {
+        Self {
+            key,
+            expected,
+            because,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
@@ -151,6 +177,10 @@ pub struct BackendFacts {
 impl BackendFacts {
     pub fn values(&self) -> &BTreeMap<Fact, Id> {
         &self.values
+    }
+
+    pub fn extend(&mut self, values: BTreeMap<Fact, Id>) {
+        self.values.extend(values);
     }
 
     pub fn freeze(

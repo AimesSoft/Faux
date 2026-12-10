@@ -183,10 +183,7 @@ pub fn build(patch: bool, target: &str, factor: i32) -> (String, Value) {
             let requires: Vec<_> = lower
                 .facts
                 .iter()
-                .map(|(key, value)| Premise {
-                    key: key.clone(),
-                    expected: value.to_string(),
-                })
+                .map(|(key, value)| Premise::new(key.clone(), value.to_string()))
                 .collect();
             let entry = EntryKey {
                 region: root.into(),

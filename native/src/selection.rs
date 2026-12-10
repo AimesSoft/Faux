@@ -80,21 +80,20 @@ pub fn publish(
         session: loaded.program.config.session.clone(),
         entries: vec![],
     };
-    let mut semantic = baseline.clone();
+    let mut semantic: BTreeMap<Fact, String> = baseline
+        .iter()
+        .filter(|(key, _)| !faux_pipeline::backend_fact(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     for change in &loaded.changes {
-        if !matches!(
-            change.key,
-            Fact::Abi(_) | Fact::Handler(_) | Fact::Direct(_)
-        ) {
+        if !faux_pipeline::backend_fact(&change.key) {
             semantic.insert(change.key.clone(), change.after.clone());
         }
     }
     let mut facts = semantic.clone();
-    facts.extend(
-        BackendFacts::freeze(shapes, handlers, &plan)?
-            .values()
-            .clone(),
-    );
+    let mut backend = BackendFacts::freeze(shapes, handlers, &plan)?;
+    backend.extend(loaded.derived_backend_facts(versions));
+    facts.extend(backend.values().clone());
     let catalog = Catalog {
         facts: &facts,
         entries: candidates,
@@ -135,24 +134,51 @@ pub fn publish(
                         premise.key.clone(),
                         &premise.expected,
                         facts.get(&premise.key),
+                        premise.because.as_slice(),
                     )
                 })
                 .chain(dependencies(version).map(|(target, required)| {
-                    (Fact::Direct(target.clone()), required, selected.get(target))
+                    (
+                        Fact::Direct(target.clone()),
+                        required,
+                        selected.get(target),
+                        &[] as &[Fact],
+                    )
                 }));
-            for (fact, expected, observed) in
-                premises.filter(|(_, expected, observed)| *observed != Some(*expected))
+            for (fact, expected, observed, because) in
+                premises.filter(|(_, expected, observed, _)| *observed != Some(*expected))
             {
-                let history: Vec<_> = loaded
-                    .changes
-                    .iter()
-                    .filter(|change| change.key == fact && change.before != change.after)
-                    .collect();
-                let first = history
-                    .iter()
-                    .rposition(|change| &change.after == expected)
-                    .map_or(0, |index| index + 1);
-                let changes = history[first..].iter().map(|change| (*change).clone()).collect();
+                let mut changes = vec![];
+                let mut seen = BTreeSet::new();
+                for (index, key) in std::iter::once(&fact)
+                    .chain(because)
+                    .filter(|key| seen.insert((**key).clone()))
+                    .enumerate()
+                {
+                    let history: Vec<_> = loaded
+                        .changes
+                        .iter()
+                        .filter(|change| change.key == *key && change.before != change.after)
+                        .collect();
+                    let first = if index == 0 {
+                        history
+                            .iter()
+                            .rposition(|change| &change.after == expected)
+                            .map_or(0, |index| index + 1)
+                    } else {
+                        0
+                    };
+                    for change in &history[first..] {
+                        if !changes.iter().any(|existing: &Change| {
+                            existing.key == change.key
+                                && existing.patch == change.patch
+                                && existing.before == change.before
+                                && existing.after == change.after
+                        }) {
+                            changes.push((*change).clone());
+                        }
+                    }
+                }
                 rejected.push(Rejection {
                     entry: entry.clone(),
                     symbol: symbol.clone(),

@@ -472,10 +472,10 @@ fn audit_candidates(
         }
         semantic.sort();
         semantic.dedup();
-        let mut requires = vec![Premise {
-            key: Fact::Handler(format!("{name}/执行形与布局")),
-            expected: handler(&baseline.program, name),
-        }];
+        let mut requires = vec![Premise::new(
+            Fact::Handler(format!("{name}/执行形与布局")),
+            handler(&baseline.program, name),
+        )];
         requires.extend(semantic.into_iter().map(|key| {
             let expected = facts
                 .entry(key.clone())
@@ -487,7 +487,7 @@ fn audit_candidates(
                         .map_or_else(|| "未织入".into(), |change| change.before.clone())
                 })
                 .clone();
-            Premise { key, expected }
+            Premise::new(key, expected)
         }));
         let direct_edges = calls(region)
             .into_iter()
@@ -532,10 +532,10 @@ fn audit_candidates(
             } else {
                 list.push(symbol.clone());
             }
-            let mut requires = vec![Premise {
-                key: Fact::Handler(format!("{name}/读表执行形与字表示")),
-                expected: before,
-            }];
+            let mut requires = vec![Premise::new(
+                Fact::Handler(format!("{name}/读表执行形与字表示")),
+                before,
+            )];
             requires.extend(
                 body_facts(&baseline.program.regions[&name], &name)
                     .into_iter()
@@ -550,7 +550,7 @@ fn audit_candidates(
                                     .map_or_else(|| "未织入".into(), |change| change.before.clone())
                             })
                             .clone();
-                        Premise { key, expected }
+                        Premise::new(key, expected)
                     }),
             );
             versions.insert(

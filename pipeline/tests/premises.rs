@@ -1,0 +1,255 @@
+use faux_exec::{
+    abi::{Domain, EntryKey, EntryKind, Fact, Layout, Meter, Names},
+    ir::{Config, Program},
+};
+use faux_mid::facts::NoFacts;
+use faux_pipeline::premises;
+
+fn config() -> Config {
+    let layouts: Names<Layout> = [
+        ("bool".to_owned(), Layout::Bool),
+        ("i32".to_owned(), Layout::I32),
+        ("i64".to_owned(), Layout::I64),
+        ("Ints".to_owned(), Layout::Array("i32".to_owned())),
+        (
+            "Pair".to_owned(),
+            Layout::Record(Names::from([
+                ("x".to_owned(), "i32".to_owned()),
+                ("y".to_owned(), "i32".to_owned()),
+            ])),
+        ),
+        (
+            "Sum".to_owned(),
+            Layout::Sum(Names::from([
+                ("none".to_owned(), "unit".to_owned()),
+                ("some".to_owned(), "i32".to_owned()),
+            ])),
+        ),
+        (
+            "Nest".to_owned(),
+            Layout::Record(Names::from([
+                ("p".to_owned(), "Pair".to_owned()),
+                ("bag".to_owned(), "Ints".to_owned()),
+                ("maybe".to_owned(), "Sum".to_owned()),
+                ("id".to_owned(), "Id<base::Stock>".to_owned()),
+            ])),
+        ),
+        ("unit".to_owned(), Layout::Record(Names::new())),
+        (
+            "Id<base::Stock>".to_owned(),
+            Layout::RegistryId(vec!["base::Stock::coin".to_owned()]),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    Config {
+        session: "facts".into(),
+        entry: "main".into(),
+        layouts,
+        resources: Names::new(),
+        components: Names::new(),
+        installed: vec![],
+        before_resume: None,
+        budget: 8,
+        fuel: 4,
+    }
+}
+
+fn program() -> Program {
+    let text = r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["n",0]
+main:1 - Return "n""#;
+    format!("{}\n{text}", serde_json::to_string(&config()).unwrap())
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn whole_causes_include_nested_layouts_and_sum_variants() {
+    let program = program();
+    let facts = premises::whole_because(&program, &"Nest".into());
+    for expected in [
+        Fact::Layout("Nest".into()),
+        Fact::Layout("Pair".into()),
+        Fact::Layout("Ints".into()),
+        Fact::Variants("Sum".into()),
+        Fact::Layout("unit".into()),
+        Fact::Registry("base::Stock".into()),
+    ] {
+        assert!(facts.contains(&expected), "{expected:?}: {facts:?}");
+    }
+    assert!(!facts.contains(&Fact::Layout("Sum".into())));
+    let unique: std::collections::BTreeSet<_> = facts.iter().collect();
+    assert_eq!(unique.len(), facts.len());
+}
+
+#[test]
+fn whole_value_includes_nested_member_changes() {
+    let program = program();
+    let before = premises::fact_value(&program, &Fact::Whole("Nest".into())).unwrap();
+    let mut changed = program.clone();
+    let Layout::Record(fields) = changed.config.layouts.get_mut("Pair").unwrap() else {
+        panic!()
+    };
+    fields.insert("z".into(), "i64".into());
+    let after = premises::fact_value(&changed, &Fact::Whole("Nest".into())).unwrap();
+    assert_ne!(before, after);
+}
+
+#[test]
+fn offset_field_and_closed_causes_follow_their_dependencies() {
+    let program = program();
+    let offset = premises::offset_because(&program, &"Nest".into(), &"p".into());
+    assert!(offset.contains(&Fact::Layout("Nest".into())));
+    assert!(offset.contains(&Fact::Layout("Ints".into())));
+    assert!(offset.contains(&Fact::Variants("Sum".into())));
+    assert!(!offset.contains(&Fact::Layout("Pair".into())));
+    assert_eq!(
+        premises::field_because(&"Pair".into(), &"x".into()),
+        vec![
+            Fact::Field("Pair".into(), "x".into()),
+            Fact::Layout("Pair".into())
+        ]
+    );
+    assert_eq!(
+        premises::closed_because(&"Sum".into()),
+        vec![Fact::Variants("Sum".into())]
+    );
+}
+
+#[test]
+fn offset_value_requires_a_fixed_word_layout() {
+    let program = program();
+    assert_eq!(
+        premises::fact_value(&program, &Fact::Offset("Pair".into(), "x".into())),
+        Some(serde_json::to_string(&(0u64, "i32".to_owned())).unwrap())
+    );
+    assert_eq!(
+        premises::fact_value(&program, &Fact::Offset("Pair".into(), "y".into())),
+        Some(serde_json::to_string(&(1u64, "i32".to_owned())).unwrap())
+    );
+    assert_eq!(
+        premises::fact_value(&program, &Fact::Offset("Nest".into(), "p".into())),
+        None
+    );
+}
+
+#[test]
+fn instantiated_region_causes_use_declaration_facts() {
+    let mut program = program();
+    let mut region = program.regions["main"].clone();
+    let instantiated = "base::id#[\"i32\"]";
+    for step in &mut region.steps {
+        step.site.node = serde_json::json!(["base::id", step.site.node, []]).to_string();
+    }
+    program.regions.insert(instantiated.to_owned(), region);
+    let (_, record) =
+        faux_mid::build::function_with(&program, instantiated, &NoFacts);
+    let expanded = premises::expand(&program, &instantiated.to_owned(), &record, |_| {
+        Some("value".to_owned())
+    });
+    let identity = expanded
+        .iter()
+        .find(|premise| matches!(premise.key, Fact::Region(_)))
+        .unwrap();
+    let entry = EntryKey {
+        region: instantiated.to_owned(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Call,
+    };
+    let callee = premises::callee_because(&program, &entry);
+    for fact in [
+        Fact::Body("base::id".into()),
+        Fact::Layers("base::id".into()),
+        Fact::Effects("base::id".into()),
+    ] {
+        assert!(identity.because.contains(&fact), "{fact:?}: {:?}", identity.because);
+        assert!(callee.contains(&fact), "{fact:?}: {callee:?}");
+    }
+    assert!(!identity.because.contains(&Fact::Body(instantiated.to_owned())));
+    assert!(!callee.contains(&Fact::Body(instantiated.to_owned())));
+}
+
+#[test]
+fn lowered_sites_and_region_identities_use_declarations() {
+    let directory = std::env::temp_dir().join(format!("faux-facts-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    faux::emit::write(
+        &[faux::SourceFile {
+            path: "base.fx".into(),
+            is_mod: false,
+            text: r#"module base : sim
+phase p
+const step: fix = 0.5
+struct Item { n: i32 }
+registry Stock: Item
+define Stock.coin = Item { n: 2 }
+resource out { n: fix, m: i32 }
+fn lookup(id: Id<Stock>) -> i32 { Stock[id].n }
+system folded in p { world.out.n = step; world.out.m = lookup(Stock.coin) }
+system plain in p { world.out.m = 1 }
+"#
+            .into(),
+        }],
+        &directory,
+    )
+    .unwrap();
+    let host =
+        faux::core::decode(&std::fs::read_to_string(directory.join("base.json")).unwrap()).unwrap();
+    let script = serde_json::from_value(serde_json::json!({"frames":0})).unwrap();
+    let loaded = faux_pipeline::load(vec![host], &script).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    let sites = loaded.folded_sites();
+    assert!(
+        sites
+            .values()
+            .any(|fact| matches!(fact, Fact::Constant(id) if id == "base::step")),
+        "{sites:?}"
+    );
+    assert!(
+        sites
+            .values()
+            .any(|fact| matches!(fact, Fact::Registry(id) if id == "base::Stock")),
+        "{sites:?}"
+    );
+
+    let expanded = loaded.premises(None).unwrap();
+    let folded = expanded
+        .iter()
+        .find(|(name, _)| name.ends_with("::folded"))
+        .map(|(_, list)| list)
+        .unwrap();
+    let identity = folded
+        .iter()
+        .find(|premise| matches!(premise.key, Fact::Region(_)))
+        .unwrap();
+    assert!(
+        identity
+            .because
+            .contains(&Fact::Constant("base::step".into()))
+    );
+    assert!(
+        identity
+            .because
+            .contains(&Fact::Registry("base::Stock".into()))
+    );
+
+    let plain = expanded
+        .iter()
+        .find(|(name, _)| name.ends_with("::plain"))
+        .map(|(_, list)| list)
+        .unwrap();
+    assert!(
+        plain
+            .iter()
+            .any(|premise| matches!(&premise.key, Fact::Shape(name) if name.ends_with("::plain")))
+    );
+    assert!(
+        !plain
+            .iter()
+            .any(|premise| matches!(premise.key, Fact::Region(_)))
+    );
+}

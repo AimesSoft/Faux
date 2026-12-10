@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod link;
 pub mod compat;
+pub mod premises;
 mod lower;
 pub mod resume;
 mod stage;
@@ -285,6 +286,29 @@ pub fn load_modules_with_options(
     })
 }
 impl Loaded {
+    pub fn schemas(&self) -> Names<String> {
+        self.program
+            .regions
+            .iter()
+            .map(|(name, region)| (name.clone(), resume::region_schema(region)))
+            .collect()
+    }
+
+    pub fn folded_sites(&self) -> BTreeMap<faux_exec::ir::Site, Fact> {
+        premises::folded_sites(self)
+    }
+
+    pub fn premises(&self, shapes: Option<&Names<String>>) -> Check<Names<Vec<abi::Premise>>> {
+        premises::for_loaded(self, shapes)
+    }
+
+    pub fn derived_backend_facts(
+        &self,
+        versions: &Names<abi::Version>,
+    ) -> BTreeMap<Fact, abi::Id> {
+        premises::backend_values(self, versions)
+    }
+
     pub fn systems(&self) -> &[String] {
         &self.systems
     }
@@ -449,9 +473,10 @@ impl Loaded {
     pub fn publish_backend(&mut self, plan: SessionPlan, shapes: &Names<abi::AbiShape>, handlers: &Names<String>,
         semantic: &BTreeMap<Fact, String>, versions: &Names<abi::Version>, cause: &str) -> Check<()> {
         if self.program.config.session != plan.session { return Err("入口计划不属于已装载会话".into()); }
-        let current = BackendFacts::freeze(shapes, handlers, &plan)?;
-        if semantic.keys().any(|key| matches!(key, Fact::Abi(_) | Fact::Handler(_) | Fact::Direct(_))) {
-            return Err("后端事实只能取自冻结的布局、处理器和入口".into());
+        let mut current = BackendFacts::freeze(shapes, handlers, &plan)?;
+        current.extend(self.derived_backend_facts(versions));
+        if semantic.keys().any(backend_fact) {
+            return Err("后端事实只能取自冻结的布局、处理器、入口和会话结构".into());
         }
         for (_, binding) in &plan.entries {
             if let abi::Binding::CheckedCode(region) = binding && !self.program.regions.contains_key(region) {
@@ -730,4 +755,20 @@ impl Loaded {
             }
         }
     }
+}
+
+/// 新事实与 ABI、处理器和直接边一样，由后端从会话结构冻结而不是语义织入表提供。
+pub fn backend_fact(fact: &Fact) -> bool {
+    matches!(
+        fact,
+        Fact::Abi(_)
+            | Fact::Handler(_)
+            | Fact::Direct(_)
+            | Fact::Region(_)
+            | Fact::Shape(_)
+            | Fact::Offset(_, _)
+            | Fact::Whole(_)
+            | Fact::Closed(_)
+            | Fact::Callee(_)
+    )
 }

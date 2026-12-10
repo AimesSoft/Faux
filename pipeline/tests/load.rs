@@ -135,7 +135,7 @@ fn backend_publication_reports_only_verified_changes() {
     let key = EntryKey { region: "$idle".into(), instance: vec![], domain: faux_exec::abi::Domain::Sim, meter: Meter::Base, kind: EntryKind::Root };
     let mut plan = SessionPlan { session: loaded.program.config.session.clone(), entries: vec![(key.clone(), Binding::Signed("signed".into()))] };
     let handler = Fact::Handler("print".into());
-    let version = Version { symbol: "signed".into(), entry: key.clone(), requires: vec![Premise { key: handler.clone(), expected: "shell".into() }], direct_edges: vec![] };
+    let version = Version { symbol: "signed".into(), entry: key.clone(), requires: vec![Premise::new(handler.clone(), "shell".into())], direct_edges: vec![] };
     let versions = Names::from([("signed".into(), version)]);
     let handlers = Names::from([("print".into(), "shell".into())]);
     let count = loaded.changes.len();
@@ -156,6 +156,58 @@ fn backend_publication_reports_only_verified_changes() {
     loaded.publish_backend(plan, &Names::new(), &handlers, &Default::default(), &versions, "second").unwrap();
     assert_eq!(loaded.changes.len(), count+3);
     assert_eq!(loaded.changes.last().unwrap().key, Fact::Direct(key));
+}
+
+#[test]
+fn backend_publication_freezes_derived_region_facts() {
+    use faux_exec::abi::{
+        Binding, EntryKey, EntryKind, Fact, Meter, Names, Premise, SessionPlan, Version,
+    };
+    let script = serde_json::from_value(json!({"frames":0})).unwrap();
+    let mut loaded = load(vec![empty("host", "1")], &script).unwrap();
+    let entry = EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: faux_exec::abi::Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Root,
+    };
+    let region = Fact::Region("$idle".into());
+    let shape = Fact::Shape("$idle".into());
+    let expanded = loaded.premises(None).unwrap();
+    let expected_shape = expanded["$idle"]
+        .iter()
+        .find(|premise| premise.key == shape)
+        .unwrap()
+        .expected
+        .clone();
+    let version = Version {
+        symbol: "signed".into(),
+        entry: entry.clone(),
+        requires: vec![
+            Premise::new(region.clone(), loaded.schemas()["$idle"].clone()),
+            Premise::new(shape.clone(), expected_shape.clone()),
+        ],
+        direct_edges: vec![],
+    };
+    let versions = Names::from([("signed".into(), version)]);
+    let plan = SessionPlan {
+        session: loaded.program.config.session.clone(),
+        entries: vec![(entry, Binding::Signed("signed".into()))],
+    };
+    loaded
+        .publish_backend(
+            plan,
+            &Names::new(),
+            &Names::new(),
+            &Default::default(),
+            &versions,
+            "derived",
+        )
+        .unwrap();
+    let (_, facts) = loaded.published_backend().unwrap();
+    assert_eq!(facts.values()[&region], loaded.schemas()["$idle"]);
+    assert_eq!(facts.values()[&shape], expected_shape);
 }
 
 #[test]
@@ -199,7 +251,7 @@ fn backend_publication_rejects_stale_abi_premise() {
         Version {
             symbol: "signed".into(),
             entry,
-            requires: vec![Premise { key: fact.clone(), expected: expected.clone() }],
+            requires: vec![Premise::new(fact.clone(), expected.clone())],
             direct_edges: vec![],
         },
     )]);

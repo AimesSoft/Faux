@@ -225,6 +225,34 @@ body:1 - Return "v""#;
 }
 
 #[test]
+fn premise_causes_are_optional_in_serialized_form() {
+    use faux_exec::abi::{Fact, Premise};
+    let legacy: Premise = serde_json::from_value(json!({
+        "key": {"Field": ["Item", "hp"]},
+        "expected": "16"
+    }))
+    .unwrap();
+    assert!(legacy.because.is_empty());
+    assert_eq!(
+        serde_json::to_value(legacy).unwrap(),
+        json!({"key": {"Field": ["Item", "hp"]}, "expected": "16"})
+    );
+    let caused = Premise::with_causes(
+        Fact::Field("Item".into(), "hp".into()),
+        "16".into(),
+        vec![Fact::Layout("Item".into())],
+    );
+    assert_eq!(
+        serde_json::to_value(caused).unwrap(),
+        json!({
+            "key": {"Field": ["Item", "hp"]},
+            "expected": "16",
+            "because": [{"Layout": "Item"}]
+        })
+    );
+}
+
+#[test]
 fn facts_and_metered_entries() {
     use faux_exec::abi::*;
     use std::collections::BTreeMap;
@@ -238,10 +266,7 @@ fn facts_and_metered_entries() {
     let mut metered = base.clone();
     metered.meter = Meter::Inherited;
     let offset = Fact::Field("Item".into(), "hp".into());
-    let requires = vec![Premise {
-        key: offset.clone(),
-        expected: "16".into(),
-    }];
+    let requires = vec![Premise::new(offset.clone(), "16".into())];
     let version = Version {
         symbol: "native".into(),
         entry: base.clone(),

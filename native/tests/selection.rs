@@ -8,6 +8,193 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn rejection_collects_changes_from_companion_facts() {
+    let artifact = Artifact {
+        format: 1,
+        base: "1".into(),
+        pkg: "host".into(),
+        domain: ArtifactDomain::Sim,
+        imports: vec![],
+        decls: vec![],
+        extensions: vec![],
+        patches: vec![],
+    };
+    let mut loaded = load(
+        vec![artifact],
+        &serde_json::from_value(json!({"frames":0})).unwrap(),
+    )
+    .unwrap();
+    let entry = EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Root,
+    };
+    let version = Version {
+        symbol: "candidate".into(),
+        entry: entry.clone(),
+        requires: vec![Premise::with_causes(
+            Fact::Whole("Outer".into()),
+            "old".into(),
+            vec![Fact::Layout("Inner".into())],
+        )],
+        direct_edges: vec![],
+    };
+    let versions = Names::from([("candidate".into(), version)]);
+    let candidates = BTreeMap::from([(entry.clone(), vec!["candidate".to_owned()])]);
+    loaded.changes.push(Change {
+        key: Fact::Layout("Inner".into()),
+        before: "{}".into(),
+        after: "{\"extra\":\"i64\"}".into(),
+        patch: "addon::extend".into(),
+    });
+    let rejected = publish(
+        &mut loaded,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &Names::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(rejected.iter().any(|item| {
+        item.fact == Fact::Whole("Outer".into())
+            && item
+                .changes
+                .iter()
+                .any(|change| change.key == Fact::Layout("Inner".into())
+                    && change.patch == "addon::extend")
+    }));
+}
+
+#[test]
+fn rejection_does_not_repeat_the_primary_fact_history() {
+    let artifact = Artifact {
+        format: 1,
+        base: "1".into(),
+        pkg: "host".into(),
+        domain: ArtifactDomain::Sim,
+        imports: vec![],
+        decls: vec![],
+        extensions: vec![],
+        patches: vec![],
+    };
+    let mut loaded = load(
+        vec![artifact],
+        &serde_json::from_value(json!({"frames":0})).unwrap(),
+    )
+    .unwrap();
+    let entry = EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Root,
+    };
+    let field = Fact::Field("Outer".into(), "x".into());
+    let version = Version {
+        symbol: "candidate".into(),
+        entry: entry.clone(),
+        requires: vec![Premise::with_causes(
+            field.clone(),
+            "i32".into(),
+            vec![field.clone(), Fact::Layout("Outer".into())],
+        )],
+        direct_edges: vec![],
+    };
+    let versions = Names::from([("candidate".into(), version)]);
+    let candidates = BTreeMap::from([(entry.clone(), vec!["candidate".to_owned()])]);
+    loaded.changes.push(Change {
+        key: field.clone(),
+        before: "i64".into(),
+        after: "i32".into(),
+        patch: "old::adjust".into(),
+    });
+    loaded.changes.push(Change {
+        key: field,
+        before: "i32".into(),
+        after: "text".into(),
+        patch: "new::adjust".into(),
+    });
+    let rejected = publish(
+        &mut loaded,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &Names::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let changes = &rejected[0].changes;
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].patch, "new::adjust");
+}
+
+#[test]
+fn selection_observes_derived_backend_facts() {
+    let artifact = Artifact {
+        format: 1,
+        base: "1".into(),
+        pkg: "host".into(),
+        domain: ArtifactDomain::Sim,
+        imports: vec![],
+        decls: vec![],
+        extensions: vec![],
+        patches: vec![],
+    };
+    let mut loaded = load(
+        vec![artifact],
+        &serde_json::from_value(json!({"frames":0})).unwrap(),
+    )
+    .unwrap();
+    let entry = EntryKey {
+        region: "$idle".into(),
+        instance: vec![],
+        domain: Domain::Sim,
+        meter: Meter::Base,
+        kind: EntryKind::Root,
+    };
+    let region = Fact::Region("$idle".into());
+    let version = Version {
+        symbol: "candidate".into(),
+        entry: entry.clone(),
+        requires: vec![Premise::new(
+            region,
+            loaded.schemas()["$idle"].clone(),
+        )],
+        direct_edges: vec![],
+    };
+    let versions = Names::from([("candidate".into(), version)]);
+    let candidates = BTreeMap::from([(entry.clone(), vec!["candidate".to_owned()])]);
+    let rejected = publish(
+        &mut loaded,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &Names::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert!(matches!(
+        loaded.backend_plan().unwrap().entries[0].1,
+        Binding::Signed(_)
+    ));
+    let baseline = loaded.published_backend().unwrap().1.values().clone();
+    let rejected = publish(
+        &mut loaded,
+        &candidates,
+        &versions,
+        &Names::new(),
+        &Names::new(),
+        &baseline,
+    )
+    .unwrap();
+    assert!(rejected.is_empty(), "{rejected:?}");
+}
+
+#[test]
 fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
     let artifact = Artifact {
         format: 1,
@@ -49,10 +236,10 @@ fn patched_callee_rejects_direct_caller_and_preserves_independent_entry() {
             Version {
                 symbol: "callee".into(),
                 entry: callee.clone(),
-                requires: vec![Premise {
-                    key: Fact::Constant("host::speed".into()),
-                    expected: "1".into(),
-                }],
+                requires: vec![Premise::new(
+                    Fact::Constant("host::speed".into()),
+                    "1".into(),
+                )],
                 direct_edges: vec![],
             },
         ),
