@@ -1,0 +1,14 @@
+# 局部余额与批量预检。
+{"session":"balance","entry":"main","layouts":{"bool":"Bool","i32":"I32","u64":{"Number":{"Integer":{"bits":64,"signed":false,"overflow":"Check"}}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+func main {"header":{"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"main","caller":null,"layer":false,"owner":null}]}
+b0():
+  v0: u64, v1: u64 = ReadLedger
+  v2: u64 = Const 1
+  v3: u64, v4: u64 = ChargeLocal ["Forced","v0","v1"] @"main.charge:0" f0
+  v5: u64 = Const 0
+  v6: u64 = Const 0
+  v7: u64 = Const 0
+  v8: bool = MeterGuardLocal ["v2","v5","v6","v3","v4"]
+  v9: i32 = Const 0
+  WriteLedger ["v3","v4"]
+  Ret ["v9"]

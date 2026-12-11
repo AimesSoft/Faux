@@ -10,7 +10,7 @@ macro_rules! samples {
 }
 samples!(
     scalar, integers, loop, fix, float, sum, index, grid, record, case, map, array, entity, outbox,
-    extern, meter, raw, cursor, query, rows, inline, yield, call, layer,
+    extern, meter, balance, raw, cursor, query, rows, inline, yield, call, layer,
 );
 
 fn parse(name: &str, text: &str) -> Module {
@@ -71,6 +71,10 @@ fn op_name(op: &Op) -> &'static str {
         Op::Assume(..) => "Assume",
         Op::Charge(..) => "Charge",
         Op::MeterGuard(..) => "MeterGuard",
+        Op::ReadLedger => "ReadLedger",
+        Op::WriteLedger(..) => "WriteLedger",
+        Op::ChargeLocal(..) => "ChargeLocal",
+        Op::MeterGuardLocal(..) => "MeterGuardLocal",
         Op::Resource(..) => "Resource",
         Op::Component(..) => "Component",
         Op::Local(..) => "Local",
@@ -117,7 +121,8 @@ fn op_name(op: &Op) -> &'static str {
 const OPS: &[&str] = &[
     "Const", "Icmp", "Arith", "OvArith", "FitI32", "Select", "IsCase", "Payload", "Min", "Max",
     "Clamp", "Floor", "SinTurns", "Disjoint", "EqBits", "Fcmp", "TotalCmp", "Farith", "Fconvert",
-    "Check", "Assume", "Charge", "MeterGuard", "Resource", "Component", "Local", "Valid", "Len",
+    "Check", "Assume", "Charge", "MeterGuard", "ReadLedger", "WriteLedger", "ChargeLocal",
+    "MeterGuardLocal", "Resource", "Component", "Local", "Valid", "Len",
     "Tag", "Installed", "Load", "ProjField", "ProjCase", "ProjIndex", "ProjKey", "Store", "Push",
     "Pop", "Insert", "Erase", "Sort", "Clear", "Put", "Remove", "TakeLocal", "Destroy", "Attach",
     "Detach", "Spawn", "Schedule", "Emit", "Start", "Print", "FillCell", "PanelText",

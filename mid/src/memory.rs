@@ -564,7 +564,7 @@ fn flat_leaves(layouts: &Names<Layout>, layout: &Id, open: &mut Vec<Id>) -> Opti
 fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | Resource(_) | Spawn | Snapshot => {}
+        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot => {}
         Icmp(_, a, b)
         | OvArith(_, a, b)
         | Arith(_, _, a, b)
@@ -614,6 +614,17 @@ fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
             *a = resolve(*a);
             *b = resolve(*b);
             *c = resolve(*c);
+        }
+        WriteLedger(a, b) | ChargeLocal(_, a, b) => {
+            *a = resolve(*a);
+            *b = resolve(*b);
+        }
+        MeterGuardLocal(a, b, c, d, e) => {
+            *a = resolve(*a);
+            *b = resolve(*b);
+            *c = resolve(*c);
+            *d = resolve(*d);
+            *e = resolve(*e);
         }
         Disjoint(values) | Local(values) | Emit(_, values) => rewrite_values(values, resolve),
         PackOptional(values) => {

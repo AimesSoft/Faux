@@ -304,6 +304,14 @@ pub enum Op {
     Charge(ChargeClass),
     /// 批量预检：预算、强制加已归属的燃料、沿袭入口的燃料三个上界是否都够，结果是布尔。
     MeterGuard(ValueId, ValueId, ValueId),
+    /// 读取当前两本账；结果依次是预算、燃料。
+    ReadLedger,
+    /// 把两本账的局部值写回；参数依次是预算、燃料。
+    WriteLedger(ValueId, ValueId),
+    /// 对局部余额计一次费；结果依次是扣减后的预算、燃料，故障时不写回。
+    ChargeLocal(ChargeClass, ValueId, ValueId),
+    /// 用局部余额做批量预检；前三个参数同 `MeterGuard`，后两个是预算、燃料。
+    MeterGuardLocal(ValueId, ValueId, ValueId, ValueId, ValueId),
 
     // —— 位置的根 ——
     /// 资源根。

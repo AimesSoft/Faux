@@ -77,7 +77,10 @@ pub fn verify_structure(module: &Module) -> Result<(), Vec<Error>> {
 fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
     let mut errors = vec![];
     for (name, function) in &module.functions {
-        Func::new(module, name, function, &mut errors).run(facts);
+        let valid = Func::new(module, name, function, &mut errors).run(facts);
+        if valid && crate::meter::is_localized(function) {
+            errors.extend(crate::meter::verify_function(name, function));
+        }
     }
     if errors.is_empty() {
         Ok(())
@@ -128,6 +131,22 @@ fn is_float(ty: &Type) -> bool {
 fn is_i32(ty: &Type) -> bool {
     number(ty) == Some(Number::integer(32, true, Overflow::Check))
 }
+fn is_u64(ty: &Type) -> bool {
+    matches!(
+        number(ty),
+        Some(Number::Integer {
+            bits: 64,
+            signed: false,
+            ..
+        })
+    )
+}
+fn is_ledger(ty: &Type) -> bool {
+    number(ty) == Some(Number::integer(64, false, Overflow::Check))
+}
+fn ledger_type() -> Type {
+    Type::Word(Scalar::Number(Number::integer(64, false, Overflow::Check)))
+}
 
 /// 实参可以交给形参：类型相同，或可写位置交给只读形参。
 fn assignable(actual: &Type, expected: &Type) -> bool {
@@ -140,7 +159,7 @@ fn assignable(actual: &Type, expected: &Type) -> bool {
 fn op_uses(op: &Op) -> Vec<ValueId> {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | Resource(_) | Spawn | Snapshot => vec![],
+        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot => vec![],
         FitI32(a)
         | NarrowI32(a)
         | BorrowRead(a)
@@ -184,6 +203,9 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
         | Remove(a, b)
         | PanelText(a, b) => vec![*a, *b],
         Select(a, b, c) | Clamp(a, b, c) | MeterGuard(a, b, c) => vec![*a, *b, *c],
+        WriteLedger(a, b) => vec![*a, *b],
+        ChargeLocal(_, a, b) => vec![*a, *b],
+        MeterGuardLocal(a, b, c, d, e) => vec![*a, *b, *c, *d, *e],
         Disjoint(values) | Local(values) | Emit(_, values) => values.clone(),
         PackOptional(values) => values.iter().flatten().copied().collect(),
         Assume(_, condition, evidence) => {
@@ -352,12 +374,16 @@ impl<'a> Func<'a> {
         self.errors.len() == before
     }
 
-    fn run(mut self, facts: bool) {
-        if self.prepare() && facts {
+    fn run(mut self, facts: bool) -> bool {
+        if !self.prepare() {
+            return false;
+        }
+        if facts {
             for (spot, message) in facts::verify(&self) {
                 self.report(spot, message);
             }
         }
+        true
     }
 
     // —— 布局与槽类型 ——
@@ -1223,24 +1249,39 @@ impl<'a> Func<'a> {
                 )?;
                 none()
             }
+            ChargeLocal(class, budget, fuel) => {
+                let owner = self.frame_of(at).and_then(|frame| frame.owner.as_ref());
+                require(
+                    match class {
+                        ChargeClass::Forced => true,
+                        ChargeClass::Owned => owner.is_some(),
+                        ChargeClass::Inherited => owner.is_none(),
+                    },
+                    || format!("计费类别 {class:?} 与所在内联帧的归属 {owner:?} 不符"),
+                )?;
+                of(*budget, is_ledger, "无符号 64 位预算")?;
+                of(*fuel, is_ledger, "无符号 64 位燃料")?;
+                Self::results(results, &[ledger_type(), ledger_type()])
+            }
             MeterGuard(a, b, c) => {
                 for value in [a, b, c] {
-                    of(
-                        *value,
-                        |ty| {
-                            matches!(
-                                number(ty),
-                                Some(Number::Integer {
-                                    bits: 64,
-                                    signed: false,
-                                    ..
-                                })
-                            )
-                        },
-                        "无符号 64 位整数",
-                    )?;
+                    of(*value, is_u64, "无符号 64 位整数")?;
                 }
                 Self::results(results, &[BOOL])
+            }
+            MeterGuardLocal(a, b, c, budget, fuel) => {
+                for value in [a, b, c] {
+                    of(*value, is_u64, "无符号 64 位整数")?;
+                }
+                of(*budget, is_ledger, "无符号 64 位预算")?;
+                of(*fuel, is_ledger, "无符号 64 位燃料")?;
+                Self::results(results, &[BOOL])
+            }
+            ReadLedger => Self::results(results, &[ledger_type(), ledger_type()]),
+            WriteLedger(budget, fuel) => {
+                of(*budget, is_ledger, "无符号 64 位预算")?;
+                of(*fuel, is_ledger, "无符号 64 位燃料")?;
+                none()
             }
             Resource(name) => {
                 let (layout, _) = self

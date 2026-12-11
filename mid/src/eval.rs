@@ -189,6 +189,20 @@ fn integer(value: &Value) -> i128 {
         .unwrap()
 }
 
+fn spend(budget: &mut u64, fuel: &mut u64, metered: bool) -> Result<(), Fault> {
+    if *budget == 0 {
+        return Err(Fault::Abandoned);
+    }
+    *budget -= 1;
+    if metered {
+        if *fuel == 0 {
+            return Err(Fault::FuelExhausted);
+        }
+        *fuel -= 1;
+    }
+    Ok(())
+}
+
 fn number(ty: &Type) -> Number {
     match ty {
         Type::Word(Scalar::Number(number)) => *number,
@@ -1261,6 +1275,28 @@ impl State {
                 }
                 vec![]
             }
+            ReadLedger => vec![
+                Datum::Word(json!(stepper.budget)),
+                Datum::Word(json!(stepper.fuel)),
+            ],
+            WriteLedger(budget, fuel) => {
+                stepper.budget = word(self, *budget)?.as_u64().unwrap();
+                stepper.fuel = word(self, *fuel)?.as_u64().unwrap();
+                vec![]
+            }
+            ChargeLocal(class, budget, fuel) => {
+                let at = at.unwrap();
+                let metered = match class {
+                    ChargeClass::Forced | ChargeClass::Owned => true,
+                    ChargeClass::Inherited => self.owner(function, at.frame).is_some(),
+                };
+                let mut budget = word(self, *budget)?.as_u64().unwrap();
+                let mut fuel = word(self, *fuel)?.as_u64().unwrap();
+                if let Err(kind) = spend(&mut budget, &mut fuel, metered) {
+                    return Err(self.fault(stepper, kind, at));
+                }
+                vec![Datum::Word(json!(budget)), Datum::Word(json!(fuel))]
+            }
             MeterGuard(budget, owned, inherited) => {
                 let count = |state: &Self, value| word(state, value).map(|v| v.as_u64().unwrap());
                 let (budget, owned, inherited) = (
@@ -1273,6 +1309,22 @@ impl State {
                     && owned
                         .checked_add(if metered { inherited } else { 0 })
                         .is_some_and(|fuel| stepper.fuel >= fuel);
+                vec![Datum::Word(json!(ok))]
+            }
+            MeterGuardLocal(limit, owned, inherited, budget, fuel) => {
+                let count = |state: &Self, value| word(state, value).map(|v| v.as_u64().unwrap());
+                let (limit, owned, inherited, balance_budget, balance_fuel) = (
+                    count(self, *limit)?,
+                    count(self, *owned)?,
+                    count(self, *inherited)?,
+                    count(self, *budget)?,
+                    count(self, *fuel)?,
+                );
+                let metered = self.owner(function, FrameId(0)).is_some();
+                let ok = balance_budget >= limit
+                    && owned
+                        .checked_add(if metered { inherited } else { 0 })
+                        .is_some_and(|fuel| balance_fuel >= fuel);
                 vec![Datum::Word(json!(ok))]
             }
             Resource(resource) => vec![Datum::Operand(Operand::Place(Place {

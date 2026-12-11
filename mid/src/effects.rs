@@ -226,6 +226,31 @@ const METER_GUARD: Effect = Effect {
     pre: Pre::Pinned,
     ..PURE
 };
+const READ_LEDGER: Effect = Effect {
+    family: Family::Charge,
+    reads: Parts::LEDGER,
+    pre: Pre::Pinned,
+    ..PURE
+};
+const WRITE_LEDGER: Effect = Effect {
+    family: Family::Charge,
+    writes: Parts::LEDGER,
+    pre: Pre::Pinned,
+    ..PURE
+};
+const CHARGE_LOCAL: Effect = Effect {
+    fails: true,
+    reads: Parts::LEDGER,
+    writes: Parts::LEDGER,
+    pre: Pre::Pinned,
+    ..CHARGE
+};
+const METER_GUARD_LOCAL: Effect = Effect {
+    family: Family::Charge,
+    reads: Parts::LEDGER,
+    pre: Pre::Pinned,
+    ..PURE
+};
 const RESOURCE: Effect = Effect {
     family: Family::Root,
     ..PURE
@@ -397,6 +422,10 @@ pub fn effect(op: &Op) -> Effect {
         Op::Assume(..) => ASSUME,
         Op::Charge(..) => CHARGE,
         Op::MeterGuard(..) => METER_GUARD,
+        Op::ReadLedger => READ_LEDGER,
+        Op::WriteLedger(..) => WRITE_LEDGER,
+        Op::ChargeLocal(..) => CHARGE_LOCAL,
+        Op::MeterGuardLocal(..) => METER_GUARD_LOCAL,
         Op::Resource(..) => RESOURCE,
         Op::Component(..) => COMPONENT,
         Op::Local(..) => LOCAL,

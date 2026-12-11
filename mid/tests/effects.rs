@@ -14,7 +14,7 @@ macro_rules! samples {
 }
 samples!(
     scalar, integers, loop, fix, float, sum, index, grid, record, case, map, array, entity, outbox,
-    extern, meter, raw, cursor, query, rows, inline, yield, call, layer,
+    extern, meter, balance, raw, cursor, query, rows, inline, yield, call, layer,
 );
 
 fn name(value: impl serde::Serialize) -> String {
@@ -58,12 +58,13 @@ fn instruction_effects_follow_the_design() {
             Op::RawOp { raw, .. } => Some(&raw.op),
             _ => None,
         };
-        // 可失败指令：check、charge、spawn、schedule、snapshot、extern_call，原样指令按原操作。
+        // 可失败指令：check、charge（含局部）、spawn、schedule、snapshot、extern_call，原样指令按原操作。
         let fails = match raw {
             Some(inner) => inner.can_fail(),
             None => matches!(
                 kind.as_str(),
-                "Check" | "Charge" | "Spawn" | "Schedule" | "Snapshot" | "ExternCall"
+                "Check" | "Charge" | "ChargeLocal" | "Spawn" | "Schedule" | "Snapshot"
+                | "ExternCall"
             ),
         };
         assert_eq!(effect.fails, fails, "{kind} 会不会失败");
