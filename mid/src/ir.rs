@@ -314,6 +314,10 @@ pub enum Op {
     MeterGuardLocal(ValueId, ValueId, ValueId, ValueId, ValueId),
 
     // —— 位置的根 ——
+    /// 进入一个内联帧，分配只属于该帧的局部激活号。
+    EnterInline(FrameId),
+    /// 从内联帧返回，结束该帧仍存活的局部。
+    LeaveInline(FrameId),
     /// 资源根。
     Resource(Id),
     /// 实体上当前安装的某组件的根。

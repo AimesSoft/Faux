@@ -268,6 +268,17 @@ const LOCAL: Effect = Effect {
     pre: Pre::Pinned,
     ..PURE
 };
+/// 内联帧的进入与离开是控制边界；离开时该帧的局部全部失效。
+const ENTER_INLINE: Effect = Effect {
+    family: Family::Control,
+    fresh: true,
+    ..JUMP
+};
+const LEAVE_INLINE: Effect = Effect {
+    writes: Parts::WORLD,
+    kills: Kills::All,
+    ..ENTER_INLINE
+};
 const READ: Effect = Effect {
     family: Family::WorldRead,
     reads: Parts::WORLD,
@@ -428,6 +439,8 @@ pub fn effect(op: &Op) -> Effect {
         Op::MeterGuardLocal(..) => METER_GUARD_LOCAL,
         Op::Resource(..) => RESOURCE,
         Op::Component(..) => COMPONENT,
+        Op::EnterInline(..) => ENTER_INLINE,
+        Op::LeaveInline(..) => LEAVE_INLINE,
         Op::Local(..) => LOCAL,
         Op::Valid(..) | Op::CanTakeLocal(..) => VALID,
         Op::Installed(..) | Op::Alive(..) => INSTALLED,

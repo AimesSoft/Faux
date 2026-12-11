@@ -44,6 +44,22 @@ pub struct Record {
 }
 
 impl Record {
+    /// 吸收被内联者的记录，并移除这个调用点对应的入口前提。
+    pub(crate) fn inline_callee(&mut self, callee: &Id, other: &Record) {
+        let keep = |fact: &Fact| !matches!(fact, Fact::Callee(key) if key.region == *callee);
+        self.used.retain(keep);
+        self.seen.retain(keep);
+        for fact in other.used() {
+            self.note(fact.clone());
+        }
+        if let Some(identity) = other.identity_key() {
+            self.note(identity.clone());
+        }
+        for (site, fact) in other.sites() {
+            self.site(site.clone(), fact.clone());
+        }
+    }
+
     /// 同一键只记第一次。
     pub fn note(&mut self, key: Fact) {
         if self.seen.insert(key.clone()) {

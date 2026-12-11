@@ -131,6 +131,8 @@ pub struct Activation {
     pub layer: bool,
     /// 返回值落在调用者的哪个槽。
     pub result: Option<Id>,
+    /// 当前执行激活里的内联帧 → 该帧的局部激活号。
+    frames: BTreeMap<FrameId, u64>,
     values: Vec<Option<Datum>>,
     resume: Option<Resume>,
 }
@@ -355,6 +357,7 @@ impl<'a> Machine<'a> {
             owner: body.header.owner.clone().or(inherited),
             layer,
             result,
+            frames: BTreeMap::from([(FrameId(0), activation)]),
             values: vec![None; self.index[function].types.len()],
             resume: Some(Resume {
                 block: body.blocks[0].id,
@@ -567,6 +570,10 @@ impl<'a> Machine<'a> {
 impl State {
     fn top(&self) -> &Activation {
         self.task.last().unwrap()
+    }
+
+    fn frame_activation(&self, frame: FrameId) -> u64 {
+        self.top().frames[&frame]
     }
 
     fn get(&self, value: ValueId) -> Datum {
@@ -1339,7 +1346,7 @@ impl State {
             Local(init) => {
                 let layout = place_layout(result_ty(0));
                 let value = self.data(machine, layout, init, site)?;
-                let activation = self.top().activation;
+                let activation = self.frame_activation(at.unwrap().frame);
                 let place = self
                     .world
                     .local(activation, layout, &value, &machine.program.config);
@@ -1351,9 +1358,24 @@ impl State {
             }
             CanTakeLocal(place) => {
                 let place = self.place(*place);
-                let valid =
-                    place.is_whole_local(self.top().activation) && self.world.cell(&place).is_ok();
+                let valid = place.is_whole_local(self.frame_activation(at.unwrap().frame))
+                    && self.world.cell(&place).is_ok();
                 vec![Datum::Word(json!(valid))]
+            }
+            EnterInline(frame) => {
+                let activation = self.serial + 1;
+                self.serial = activation;
+                self.task
+                    .last_mut()
+                    .unwrap()
+                    .frames
+                    .insert(*frame, activation);
+                vec![]
+            }
+            LeaveInline(frame) => {
+                let activation = self.task.last_mut().unwrap().frames.remove(frame).unwrap();
+                self.world.leave(activation);
+                vec![]
             }
             Len(place) => {
                 let place = self.place(*place);
@@ -1433,7 +1455,7 @@ impl State {
                 let layout = place_layout(ty(*place));
                 let place = self.place(*place);
                 let value = if matches!(inst.op, TakeLocal(..)) {
-                    let activation = self.top().activation;
+                    let activation = self.frame_activation(at.unwrap().frame);
                     self.world.take_local(activation, &place)
                 } else {
                     self.world.read(&place)

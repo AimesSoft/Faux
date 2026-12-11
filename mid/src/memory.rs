@@ -561,10 +561,11 @@ fn flat_leaves(layouts: &Names<Layout>, layout: &Id, open: &mut Vec<Id>) -> Opti
     leaves
 }
 
-fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
+pub(crate) fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot => {}
+        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
+        | LeaveInline(_) => {}
         Icmp(_, a, b)
         | OvArith(_, a, b)
         | Arith(_, _, a, b)
@@ -687,7 +688,7 @@ fn rewrite_target(target: &mut crate::ir::Target, resolve: &impl Fn(ValueId) -> 
     rewrite_values(&mut target.args, resolve);
 }
 
-fn rewrite_term(term: &mut Term, resolve: &impl Fn(ValueId) -> ValueId) {
+pub(crate) fn rewrite_term(term: &mut Term, resolve: &impl Fn(ValueId) -> ValueId) {
     match term {
         Term::Br(test, yes, no) => {
             *test = resolve(*test);

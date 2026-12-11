@@ -136,6 +136,12 @@ fn instruction_effects_follow_the_design() {
     assert_eq!(external.writes, Parts::OVERLAY.with(Parts::HOST_REQUESTS));
     assert_eq!(external.kills, Kills::None);
     assert!(effect(&Op::Local(vec![])).fresh && effect(&Op::Spawn).fresh);
+    assert!(effect(&Op::EnterInline(FrameId(1))).fresh);
+    assert!(
+        effect(&Op::LeaveInline(FrameId(1)))
+            .writes
+            .contains(Parts::WORLD)
+    );
 
     for term in &terms {
         let kind = name(term);

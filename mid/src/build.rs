@@ -819,7 +819,13 @@ fn uses(block: &mut Block) -> Vec<&mut ValueId> {
     let mut found: Vec<&mut ValueId> = vec![];
     for inst in &mut block.body {
         match &mut inst.op {
-            Op::Const(_) | Op::Charge(_) | Op::Resource(_) | Op::Spawn | Op::Snapshot => {}
+            Op::Const(_)
+            | Op::Charge(_)
+            | Op::Resource(_)
+            | Op::Spawn
+            | Op::Snapshot
+            | Op::EnterInline(_)
+            | Op::LeaveInline(_) => {}
             Op::Icmp(_, left, right)
             | Op::OvArith(_, left, right)
             | Op::Arith(_, _, left, right)
@@ -1689,7 +1695,8 @@ impl<'a> Writer<'_, 'a> {
             }
             TakeLocal(dst, src) => {
                 let place = Self::scalar(open, src);
-                let whole = self.pure(open, BOOL, Op::CanTakeLocal(place));
+                let whole =
+                    self.emit(open, vec![BOOL], Op::CanTakeLocal(place), at(site.clone()))[0];
                 self.check(open, Fault::InvalidLocation, whole, site.clone());
                 (dst, Op::TakeLocal(place), at(site.clone()))
             }

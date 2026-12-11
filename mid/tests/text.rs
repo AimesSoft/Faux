@@ -114,6 +114,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::HostRequest(..) => "HostRequest",
         Op::ExternCall(..) => "ExternCall",
         Op::Snapshot => "Snapshot",
+        Op::EnterInline(_) => "EnterInline",
+        Op::LeaveInline(_) => "LeaveInline",
         Op::RawOp { .. } => "RawOp",
     }
 }

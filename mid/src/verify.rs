@@ -159,7 +159,8 @@ fn assignable(actual: &Type, expected: &Type) -> bool {
 fn op_uses(op: &Op) -> Vec<ValueId> {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot => vec![],
+        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
+        | LeaveInline(_) => vec![],
         FitI32(a)
         | NarrowI32(a)
         | BorrowRead(a)
@@ -1246,6 +1247,16 @@ impl<'a> Func<'a> {
                         ChargeClass::Inherited => owner.is_none(),
                     },
                     || format!("计费类别 {class:?} 与所在内联帧的归属 {owner:?} 不符"),
+                )?;
+                none()
+            }
+            EnterInline(frame) | LeaveInline(frame) => {
+                require(
+                    self.function
+                        .frames
+                        .get(frame.0 as usize)
+                        .is_some_and(|frame| frame.caller.is_some()),
+                    || format!("内联帧 {frame} 应存在于帧表且有调用者"),
                 )?;
                 none()
             }
