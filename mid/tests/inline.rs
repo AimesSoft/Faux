@@ -4,11 +4,11 @@ use common::programs;
 use faux_exec::{
     abi::{Domain, EntryKey, EntryKind, Fact, Meter},
     ir::Program,
-    reference::Status,
+    reference::{FrameMeter, Status, Task},
 };
 use faux_mid::{
     build,
-    eval::Differ,
+    eval::{Differ, Machine},
     facts::Facts,
     inline::{self, Options},
     ir::{BlockId, FrameId, Module, Op, Term},
@@ -463,6 +463,76 @@ fn inlined_locals_have_their_own_activation_and_are_left_on_return() {
     let mut differ = Differ::new(&program, &after.module).unwrap();
     let frames = differ.run_metered(64, 64).unwrap();
     assert_eq!(frames.last().unwrap().outcome, Ok(Status::Done(json!(7))));
+}
+
+#[test]
+fn inlined_suspended_frames_resume_in_both_directions() {
+    let program: Program = r#"{"session":"inline_resume","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"source":{"Value":"i32"},"local":{"Inout":"i32"},"out":{"Value":"i32"},"after":{"Value":"i32"},"result":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["source",12]
+main:1 - Local ["local","source"]
+main:2 ! Call ["out","leaf",{"value":"local"}]
+main:5 - Yield
+main:6 ! Read ["after","local"]
+main:7 ! Add ["result","out","after"]
+main:8 - Return "result"
+region leaf {"signature":{"params":[["value",{"Inout":"i32"}]],"result":"i32"},"slots":{"out":{"Value":"i32"}},"owner":null,"lower":null}
+leaf:0 ! Read ["out","value"]
+leaf:1 - Return "out"
+"#
+    .parse()
+    .unwrap();
+    let before = shape(&program);
+    let after = inline::run(&before, Options::load()).unwrap().module;
+    verify::verify(&after).unwrap();
+    assert_eq!(calls(&after), 0);
+
+    let machine = Machine::new(&after, &program);
+    let mut differ = Differ::new(&program, &after).unwrap();
+    assert_eq!(
+        differ.advance(16, 8).unwrap().outcome,
+        Ok(Status::Suspended)
+    );
+    let exec_task = differ.reference.task.clone();
+    let eval_task = Task {
+        session: program.config.session.clone(),
+        schema: "exec.1".into(),
+        segments: differ.tested.segments(&machine).unwrap(),
+    };
+
+    let mut exec_restored = differ.reference.clone();
+    exec_restored.task = eval_task;
+    exec_restored.world = differ.tested.world.clone();
+    exec_restored.serial = differ.tested.serial;
+    let mut exec_meter = FrameMeter {
+        budget: 16,
+        fuel: 8,
+    };
+    assert_eq!(
+        exec_restored
+            .advance_metered(&program, &mut vec![], &mut exec_meter, 0)
+            .unwrap(),
+        Ok(Status::Done(json!(24)))
+    );
+
+    let mut eval_restored = machine
+        .restore(&exec_task, differ.reference.frame, differ.reference.serial)
+        .unwrap();
+    eval_restored.world = differ.reference.world.clone();
+    let mut eval_meter = FrameMeter {
+        budget: 16,
+        fuel: 8,
+    };
+    assert_eq!(
+        eval_restored
+            .advance_metered(&machine, &mut eval_meter, 0)
+            .unwrap(),
+        Status::Done(json!(24))
+    );
+    assert_eq!(
+        (exec_meter.budget, exec_meter.fuel),
+        (eval_meter.budget, eval_meter.fuel)
+    );
 }
 
 #[test]
