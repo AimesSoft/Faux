@@ -37,6 +37,340 @@ outer:6 - Return "result"
 }
 
 #[test]
+fn hosted_optimized_scalars_are_c_scalars() {
+    let program: Program = r#"{"session":"native.scalar","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"value":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"place":{"Inout":"i32"},"left":{"Value":"i32"},"right":{"Value":"i32"},"sum":{"Value":"i32"}},"owner":null,"lower":null}
+s:0 - Resource ["place","value"]
+s:1 - Int ["left",20]
+s:2 - Int ["right",22]
+s:3 ! Numeric ["sum","Add","left","right"]
+s:4 ! Write ["place","sum"]
+s:5 - Return "sum"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("uint64_t ssa"), "优化形标量应直接使用 C 标量");
+    assert!(!source.contains("N6_HOST(21,"), "普通标量区域不应走区域内调用桥");
+    let (library, dir) = compile(&image, "scalar");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 16, fuel: 16 }).unwrap().unwrap();
+    native.step(&roots, vec![], 16, 16).unwrap();
+    assert_eq!(native.resource("value"), serde_json::json!(42));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_float_constants_keep_their_bits() {
+    let program: Program = r#"{"session":"native.float_constants","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"f32":{"Number":"F32"},"f64":{"Number":"F64"}},"resources":{"single":["f32",0],"double":["f64",0],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"single_place":{"Inout":"f32"},"single":{"Value":"f32"},"double_place":{"Inout":"f64"},"double":{"Value":"f64"},"unit_place":{"Inout":"unit"},"result":{"Value":"unit"}},"owner":null,"lower":null}
+s:0 - Resource ["single_place","single"]
+s:1 - Const ["single",1065353216]
+s:2 ! Write ["single_place","single"]
+s:3 - Resource ["double_place","double"]
+s:4 - Const ["double",4611686018427387904]
+s:5 ! Write ["double_place","double"]
+s:6 - Resource ["unit_place","unit"]
+s:7 ! Read ["result","unit_place"]
+s:8 - Return "result"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("= 1065353216;"), "f32 常量应保留原始位模式");
+    assert!(source.contains("= 4611686018427387904;"), "f64 常量应保留原始位模式");
+    let (library, dir) = compile(&image, "float-constants");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 16, fuel: 16 }).unwrap().unwrap();
+    native.step(&roots, vec![], 16, 16).unwrap();
+    assert_eq!(native.resource("single"), serde_json::json!(1065353216));
+    assert_eq!(native.resource("double"), serde_json::json!(4611686018427387904u64));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_checked_and_wrapping_shifts_match_exec() {
+    let program: Program = r#"{"session":"native.shifts","entry":"checked","layouts":{"bool":"Bool","i32":"I32","i32_wrap":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Wrap"}}},"fix":{"Number":"Fix"},"unit":{"Record":{}}},"resources":{"out":["i32",0],"wrapped":["i32_wrap",0],"fixed":["fix",0],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region checked {"signature":{"params":[],"result":"unit"},"slots":{"op":{"Inout":"i32"},"wp":{"Inout":"i32_wrap"},"up":{"Inout":"unit"},"left":{"Value":"i32"},"count":{"Value":"i32"},"value":{"Value":"i32"},"wleft":{"Value":"i32_wrap"},"wcount":{"Value":"i32_wrap"},"wvalue":{"Value":"i32_wrap"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+c:0 - Resource ["op","out"]
+c:1 - Int ["left",1]
+c:2 - Int ["count",3]
+c:3 ! Numeric ["value","Shl","left","count"]
+c:4 ! Write ["op","value"]
+c:5 - Resource ["wp","wrapped"]
+c:6 - Const ["wleft",1]
+c:7 - Const ["wcount",32]
+c:8 ! Numeric ["wvalue","Shl","wleft","wcount"]
+c:9 ! Write ["wp","wvalue"]
+c:10 - Resource ["up","unit"]
+c:11 ! Read ["u","up"]
+c:12 - Return "u"
+region overflow {"signature":{"params":[],"result":"unit"},"slots":{"op":{"Inout":"i32"},"left":{"Value":"i32"},"count":{"Value":"i32"},"value":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+o:0 - Resource ["op","out"]
+o:1 - Int ["left",1]
+o:2 - Int ["count",31]
+o:3 ! Numeric ["value","Shl","left","count"]
+o:4 - Const ["u",{}]
+o:5 - Return "u"
+region fix_rem {"signature":{"params":[],"result":"unit"},"slots":{"fp":{"Inout":"fix"},"left":{"Value":"fix"},"right":{"Value":"fix"},"value":{"Value":"fix"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+f:0 - Resource ["fp","fixed"]
+f:1 - Const ["left",-9223372036854775808]
+f:2 - Const ["right",-1]
+f:3 ! Numeric ["value","Rem","left","right"]
+f:4 ! Write ["fp","value"]
+f:5 - Resource ["up","unit"]
+f:6 ! Read ["u","up"]
+f:7 - Return "u"
+"#.parse().unwrap();
+    let roots = ["checked".into(), "overflow".into(), "fix_rem".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "shifts");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&["checked".into()], vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap();
+    native.step(&["checked".into()], vec![], 64, 64).unwrap();
+    assert_eq!(native.resource("out"), serde_json::json!(8));
+    assert_eq!(native.resource("wrapped"), serde_json::json!(0));
+    oracle.step(&["fix_rem".into()], vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap();
+    native.step(&["fix_rem".into()], vec![], 64, 64).unwrap();
+    assert_eq!(native.resource("fixed"), serde_json::json!(0));
+    let expected = oracle.step(&["overflow".into()], vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap_err();
+    let got = native.step(&["overflow".into()], vec![], 64, 64).unwrap_err();
+    assert_eq!(got, expected);
+    assert_eq!((got.kind, got.site.to_string()), (faux_exec::model::Fault::Overflow, "o:3".into()));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_float_to_integer_saturation_matches_exec() {
+    let program: Program = r#"{"session":"native.float_saturation","entry":"main","layouts":{"bool":"Bool","i32":"I32","f64":{"Number":"F64"},"i32_sat":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Saturate"}}},"i64_sat":{"Number":{"Integer":{"bits":64,"signed":true,"overflow":"Saturate"}}},"u8_sat":{"Number":{"Integer":{"bits":8,"signed":false,"overflow":"Saturate"}}},"unit":{"Record":{}}},"resources":{"positive":["f64",9218868437227405311],"negative":["f64",18442240474082181119],"i32_hi":["i32_sat",0],"i32_lo":["i32_sat",0],"i64_hi":["i64_sat",0],"i64_lo":["i64_sat",0],"u8_hi":["u8_sat",0],"u8_lo":["u8_sat",0],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":128,"fuel":128}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"pp":{"Inout":"f64"},"np":{"Inout":"f64"},"p":{"Value":"f64"},"n":{"Value":"f64"},"i32h":{"Value":"i32_sat"},"i32l":{"Value":"i32_sat"},"i64h":{"Value":"i64_sat"},"i64l":{"Value":"i64_sat"},"u8h":{"Value":"u8_sat"},"u8l":{"Value":"u8_sat"},"i32hp":{"Inout":"i32_sat"},"i32lp":{"Inout":"i32_sat"},"i64hp":{"Inout":"i64_sat"},"i64lp":{"Inout":"i64_sat"},"u8hp":{"Inout":"u8_sat"},"u8lp":{"Inout":"u8_sat"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+s:0 - Resource ["pp","positive"]
+s:1 ! Read ["p","pp"]
+s:2 - Resource ["np","negative"]
+s:3 ! Read ["n","np"]
+s:4 ! Convert ["i32h","p"]
+s:5 ! Convert ["i32l","n"]
+s:6 ! Convert ["i64h","p"]
+s:7 ! Convert ["i64l","n"]
+s:8 ! Convert ["u8h","p"]
+s:9 ! Convert ["u8l","n"]
+s:10 - Resource ["i32hp","i32_hi"]
+s:11 ! Write ["i32hp","i32h"]
+s:12 - Resource ["i32lp","i32_lo"]
+s:13 ! Write ["i32lp","i32l"]
+s:14 - Resource ["i64hp","i64_hi"]
+s:15 ! Write ["i64hp","i64h"]
+s:16 - Resource ["i64lp","i64_lo"]
+s:17 ! Write ["i64lp","i64l"]
+s:18 - Resource ["u8hp","u8_hi"]
+s:19 ! Write ["u8hp","u8h"]
+s:20 - Resource ["u8lp","u8_lo"]
+s:21 ! Write ["u8lp","u8l"]
+s:22 - Resource ["up","unit"]
+s:23 ! Read ["u","up"]
+s:24 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "float-saturation");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 128, fuel: 128 }).unwrap().unwrap();
+    native.step(&roots, vec![], 128, 128).unwrap();
+    for name in ["i32_hi", "i32_lo", "i64_hi", "i64_lo", "u8_hi", "u8_lo"] {
+        let expected = oracle.world.read(&faux_exec::model::Place {
+            root: faux_exec::model::Root::Resource(name.into()), path: vec![],
+        }).unwrap();
+        assert_eq!(native.resource(name), expected, "{name}");
+    }
+    assert_eq!(native.resource("i32_hi"), serde_json::json!(i32::MAX));
+    assert_eq!(native.resource("i32_lo"), serde_json::json!(i32::MIN));
+    assert_eq!(native.resource("i64_hi"), serde_json::json!(i64::MAX));
+    assert_eq!(native.resource("i64_lo"), serde_json::json!(i64::MIN));
+    assert_eq!(native.resource("u8_hi"), serde_json::json!(u8::MAX));
+    assert_eq!(native.resource("u8_lo"), serde_json::json!(0));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_distinct_local_roots_survive_block_parameters() {
+    let program: Program = r#"{"session":"native.local_roots","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Value":"i32"},"b":{"Value":"i32"},"cond":{"Value":"bool"},"x":{"Inout":"i32"},"y":{"Inout":"i32"},"up":{"Inout":"unit"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 - Int ["a",1]
+m:1 - Int ["b",2]
+m:2 - Const ["cond",true]
+m:3 - Branch ["cond","yes:0","no:0"]
+yes:0 - Int ["a",1]
+yes:1 - Local ["x","a"]
+yes:2 - Int ["b",2]
+yes:3 - Local ["y","b"]
+yes:4 - Jump "join:0"
+no:0 - Int ["a",1]
+no:1 - Local ["x","a"]
+no:2 - Int ["b",2]
+no:3 - Local ["y","b"]
+no:4 - Jump "join:0"
+join:0 ! GuardInout [["x","y"],false]
+join:1 - Resource ["up","unit"]
+join:2 ! Read ["u","up"]
+join:3 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "local-roots");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap();
+    native.step(&roots, vec![], 64, 64).unwrap();
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_comparisons_use_new_emitter() {
+    let program: Program = r#"{"session":"native.comparison","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"picked":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"yes":{"Value":"i32"},"no":{"Value":"i32"},"picked_place":{"Inout":"i32"}},"owner":null,"lower":null}
+c:0 - Int ["left",20]
+c:1 - Int ["right",22]
+c:2 - Less ["less","left","right"]
+c:3 - Branch ["less","yes:0","no:0"]
+yes:0 - Int ["yes",42]
+yes:1 - Resource ["picked_place","picked"]
+yes:2 ! Write ["picked_place","yes"]
+yes:3 - Return "yes"
+no:0 - Int ["no",0]
+no:1 - Resource ["picked_place","picked"]
+no:2 ! Write ["picked_place","no"]
+no:3 - Return "no"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("if (ssa"), "比较和分支应保留在优化形发射器中");
+    let (library, dir) = compile(&image, "comparison");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 16, fuel: 16 }).unwrap().unwrap();
+    native.step(&roots, vec![], 16, 16).unwrap();
+    assert_eq!(native.resource("picked"), serde_json::json!(42));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_join_block_is_emitted_once() {
+    let program: Program = r#"{"session":"native.join","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"picked":{"Value":"i32"},"two":{"Value":"i32"},"sum":{"Value":"i32"},"outp":{"Inout":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+j:0 - Int ["left",20]
+j:1 - Int ["right",22]
+j:2 - Less ["less","left","right"]
+j:3 - Branch ["less","yes:0","no:0"]
+yes:0 - Int ["picked",40]
+yes:1 - Jump "join:0"
+no:0 - Int ["picked",2]
+no:1 - Jump "join:0"
+join:0 - Int ["two",2]
+join:1 ! Numeric ["sum","Add","picked","two"]
+join:2 - Resource ["outp","out"]
+join:3 ! Write ["outp","sum"]
+join:4 - Const ["u",{}]
+join:5 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert_eq!(source.matches("N6_OVERFLOW, 0, 1").count(), 1, "汇合块应只发射一次");
+    let (library, dir) = compile(&image, "join");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 16, fuel: 16 }).unwrap().unwrap();
+    native.step(&roots, vec![], 16, 16).unwrap();
+    assert_eq!(native.resource("out"), serde_json::json!(42));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_optimized_value_parameters_are_loaded_from_call() {
+    let program: Program = r#"{"session":"native.parameter","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region add {"signature":{"params":[["x",{"Value":"i32"}]],"result":"i32"},"slots":{"xp":{"Inout":"i32"},"xv":{"Value":"i32"},"two":{"Value":"i32"},"sum":{"Value":"i32"}},"owner":null,"lower":null}
+a:0 - Local ["xp","x"]
+a:1 ! Read ["xv","xp"]
+a:2 - Int ["two",2]
+a:3 ! Numeric ["sum","Add","xv","two"]
+a:4 - Return "sum"
+region main {"signature":{"params":[],"result":"unit"},"slots":{"arg":{"Value":"i32"},"result":{"Value":"i32"},"outp":{"Inout":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 - Int ["arg",40]
+m:2 ! Call ["result","add",{"x":"arg"}]
+m:5 - Resource ["outp","out"]
+m:6 ! Write ["outp","result"]
+m:7 - Const ["u",{}]
+m:9 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &["add".into()]).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("call->params[0]"), "入口参数应从本次调用读取");
+    let (library, dir) = compile(&image, "parameter");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 16, fuel: 16 }).unwrap().unwrap();
+    native.step(&roots, vec![], 16, 16).unwrap();
+    assert_eq!(native.resource("out"), serde_json::json!(42));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hosted_raw_array_term_passes_normal_outputs_and_exhausted_exit() {
+    let program: Program = r#"{"session":"native.raw_array","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"array<i32>":{"Array":"i32"}},"resources":{"values":["array<i32>",[10,20,30]],"sum":["i32",0],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"values":{"Inout":"array<i32>"},"cursor":{"ArrayCursor":["i32",true]},"element":{"Inout":"i32"},"value":{"Value":"i32"},"sum_place":{"Inout":"i32"},"total":{"Value":"i32"},"next":{"Value":"i32"},"unit_place":{"Inout":"unit"},"result":{"Value":"unit"}},"owner":null,"lower":null}
+r:0 - Resource ["values","values"]
+r:1 ! OpenArray ["cursor","values",true]
+r:2 - Mark
+r:3 ! AdvanceArray ["cursor","element","r:11"]
+r:4 - Resource ["sum_place","sum"]
+r:5 ! Read ["value","element"]
+r:6 ! Read ["total","sum_place"]
+r:7 ! Numeric ["next","Add","total","value"]
+r:8 ! Write ["sum_place","next"]
+r:9 ! Back "r:2"
+r:11 - Resource ["unit_place","unit"]
+r:12 ! Read ["result","unit_place"]
+r:13 - Return "result"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("_exhausted:;"), "原样双出口应保留独立耗尽边");
+    assert!(source.contains("n3_region_v2_array_index(ctx, entry->arrays["), "数组推进应转入旧发射器");
+    let (library, dir) = compile(&image, "raw-array");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap();
+    native.step(&roots, vec![], 64, 64).unwrap();
+    assert_eq!(native.resource("sum"), serde_json::json!(60));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hosted_reads_only_the_active_sum_payload() {
     let program: Program = r#"{"session":"native.sum","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"pair":{"Record":{"x":"i32","y":"i32"}},"choice":{"Sum":{"empty":"unit","pair":"pair"}},"record":{"Record":{"choice":"choice"}}},"resources":{"input":["record",{"choice":{"pair":{"x":8,"y":13}}}],"empty":["choice",{"empty":{}}],"output":["i32",0],"unit":["unit",{}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
 region main {"signature":{"params":[],"result":"unit"},"slots":{"record":{"Inout":"record"},"choice":{"Inout":"choice"},"empty":{"Inout":"choice"},"payload":{"Inout":"pair"},"no_payload":{"Inout":"unit"},"field":{"Inout":"i32"},"taken":{"Value":"choice"},"missing":{"Value":"choice"},"taken_local":{"Inout":"choice"},"missing_local":{"Inout":"choice"},"number":{"Value":"i32"},"output":{"Inout":"i32"},"unit":{"Inout":"unit"},"result":{"Value":"unit"}},"owner":null,"lower":null}
@@ -1138,6 +1472,7 @@ fh:8 - Return "u"
     assert!(source.contains("N6_HOST(17,"), "Text Equal 应走 N6_HOST(17)");
     assert!(source.contains("N6_HOST(18,"), "TextConcat 应走 N6_HOST(18)");
     assert!(source.contains("N6_HOST(19,"), "Format 应走 N6_HOST(19)");
+    assert!(source.contains("N6_HOST(23,"), "不可内联链接的资源根应走存在性探测");
 
     let (hosted_lib, hosted_dir) = compile(&hosted, "text-handles");
     let (legacy_lib, legacy_dir) = compile(&legacy, "text-handles-legacy");
@@ -1181,6 +1516,7 @@ fh:8 - Return "u"
     let got_neg = native.step(&["fmt_neg_digits".into()], vec![], 512, 512).unwrap_err();
     assert_eq!(got_neg, expected_neg);
     assert_eq!(got_neg.site.to_string(), "fn:10");
+    assert!(native.hosted_op_count(23) > 0, "文本资源根探测必须实际执行");
     assert_eq!(native.resource("ui"), before_fault, "故障后世界 Text 写入必须回滚");
 
     // 3. Format digits > budget 故障（Abandoned）

@@ -243,7 +243,7 @@ right:28 - Return "txt"
         assert_eq!(scratch.buffers[1].len, 0);
         assert!(scratch.buffers[1].cap >= 2);
         assert!(scratch.dynamic_texts.is_empty());
-        assert!(scratch.saved.is_empty());
+        assert!(hosted.entries[0].query.borrow().saved.is_empty());
     }
     right_ok.params().0.extend_from_slice(&[0, 77]);
     right_ok.invoke(&mut world, &mut structure, &mut [8, 8], false).unwrap();

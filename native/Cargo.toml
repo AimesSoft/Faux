@@ -9,6 +9,7 @@ profile-stack = []
 
 [dependencies]
 faux-exec = { path = "../exec" }
+faux-mid = { path = "../mid" }
 faux-pipeline = { path = "../pipeline" }
 faux-runtime = { path = "../runtime" }
 faux-vm = { path = "../vm" }

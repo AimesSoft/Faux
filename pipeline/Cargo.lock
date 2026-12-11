@@ -85,6 +85,7 @@ name = "faux-native"
 version = "0.1.0"
 dependencies = [
  "faux-exec",
+ "faux-mid",
  "faux-pipeline",
  "faux-runtime",
  "faux-vm",

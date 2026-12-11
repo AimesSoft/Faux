@@ -1,8 +1,8 @@
-use faux_exec::{abi::{Layout, QueryAccess, Ty}, ir::{Builtin as Intrinsic, Op, Program, Site}, number::{Number, NumericOp, Overflow}};
-use faux_runtime::{Kind, RegionArrayV2, RegionFieldV2, RegionSumV2, RuntimeIds};
+use faux_exec::{abi::{Layout, QueryAccess, Ty}, ir::{Builtin as Intrinsic, Op, PlaceProjection, Program, Site, Step}, number::{Number, NumericOp, Overflow}};
+use faux_runtime::{Kind, RegionArrayV2, RegionEntryV2, RegionFieldV2, RegionSumV2, RuntimeIds};
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct WorldPlace {
     kind: Kind,
     path: Vec<u32>,
@@ -10,7 +10,7 @@ struct WorldPlace {
     install: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Slot {
     Words(String),
     World(WorldPlace),
@@ -30,6 +30,10 @@ enum Slot {
     TableRef { key: String, function: String, pc: usize, path: Vec<String> },
     /// 读表版的冻结遍历游标：位置变量与来源。
     FrozenRef(String, String, usize),
+    /// 动态键投影：世界位置与运行时键。
+    Key(Box<WorldPlace>, String),
+    /// 资源数组游标：数组计划序号与下一个下标。
+    ArrayCursor(usize, String),
     /// 输入游标：位置变量；事件由宿主按每次会话尝试交给入口，只在本帧内有效。
     Input(String),
 }
@@ -82,7 +86,7 @@ pub(super) struct Lowering {
     pub root: bool,
     pub symbol: String,
     pub source: String,
-    pub fields: Vec<(Kind, Vec<u32>, usize)>,
+    pub fields: Vec<(Kind, Vec<u32>, Option<usize>)>,
     pub sums: Vec<(Kind, Vec<u32>)>,
     pub arrays: Vec<(u32, Vec<u32>, usize)>,
     pub components: Vec<u32>,
@@ -96,6 +100,9 @@ pub(super) struct Lowering {
     pub formats: Vec<String>,
     /// `Op::ExternCall` 外部调用计划表。
     pub externs: Vec<ExternPlan>,
+    /// 区域内调用的目标名；生成代码传下标，宿主按本入口的表解析。
+    #[serde(default)]
+    pub calls: Vec<String>,
     /// 帧内动态数组缓冲的元素字宽。
     pub buffers: Vec<usize>,
     /// 本入口读取的事件布局；非空时宿主每次调用前按它平铺本帧事件。
@@ -145,6 +152,8 @@ struct Emitter<'a> {
 
 type Lowered<T> = Result<T, String>;
 
+mod optimized;
+
 /// 区域代码依赖的布局形状：注册表编号只占一字，条目清单的变化由字表承担，不算形状变化。
 fn shape(layout: &Layout) -> Layout {
     match layout {
@@ -188,7 +197,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
-                formats: vec![], externs: vec![], buffers: vec![], inputs: None,
+                formats: vec![], externs: vec![], calls: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -330,6 +339,10 @@ fn intern<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
 
 /// 字槽表达式所属的局部数组名，如 `(local12 + 1)` 属于 `local12`。
 fn root(expr: &str) -> String {
+    let expr = expr.trim();
+    if let Some(phi) = expr.strip_prefix("((uint64_t *)(uintptr_t)") {
+        return phi.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    }
     expr.trim_start_matches('(').chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
 }
 
@@ -409,7 +422,7 @@ impl<'a> Emitter<'a> {
     fn field(&mut self, place: &WorldPlace, layout: &str) -> Lowered<String> {
         if !self.flat(layout) { return Err("区域平铺字段不能包含分支见证或文本".into()); }
         let width = self.width(layout)?;
-        let field = intern(&mut self.image.fields, (place.kind, place.path.clone(), width));
+        let field = intern(&mut self.image.fields, (place.kind, place.path.clone(), Some(width)));
         Ok(format!("entry->fields[{field}]"))
     }
 
@@ -524,12 +537,6 @@ impl<'a> Emitter<'a> {
         // 操作模式里的 name 常是字段或资源名，函数名另存。
         let function = name;
         let label = self.fresh("body");
-        let layout = |slot: &str| super::layout_id(super::slot_type(region, slot));
-        let get = |slots: &BTreeMap<String, Slot>, key: &str| slots.get(key).cloned().ok_or_else(|| format!("操作引用未定义的槽 {key}"));
-        let val = |slots: &BTreeMap<String, Slot>, key: &str| match get(slots, key)? {
-            Slot::Words(value) => Ok(value),
-            _ => Err(format!("操作需要固定值 {key}")),
-        };
         let mut declared = String::new();
         for (key, ty) in &region.header.slots {
             if let Ty::Value(layout) = ty && let Ok(width) = self.width(layout) {
@@ -542,6 +549,25 @@ impl<'a> Emitter<'a> {
         let target = |site: &str| format!("{label}_{}", labels[site]);
         let mut body = String::new();
         for (pc, step) in region.steps.iter().enumerate() {
+            self.step(&mut body, &mut declared, &mut slots, function, pc, step, result, &target, &label)?;
+        }
+        self.stack.pop();
+        writeln!(out, "{{\n{declared}{body}{label}_end:;\n}}").unwrap();
+        Ok(())
+    }
+
+    /// 发射一个执行形步骤；原样桥接与旧路径共用同一套操作臂。
+    fn step(&mut self, body: &mut String, declared: &mut String, slots: &mut BTreeMap<String, Slot>,
+        function: &str, pc: usize, step: &Step, result: &str, target: &impl Fn(&str) -> String, label: &str) -> Lowered<()>
+    {
+        let region = self.program.regions.get(function).ok_or("没有被调执行形")?;
+        let layout = |slot: &str| super::layout_id(super::slot_type(region, slot));
+        let get = |slots: &BTreeMap<String, Slot>, key: &str| slots.get(key).cloned().ok_or_else(|| format!("操作引用未定义的槽 {key}"));
+        let val = |slots: &BTreeMap<String, Slot>, key: &str| match get(slots, key)? {
+            Slot::Words(value) => Ok(value),
+            _ => Err(format!("操作需要固定值 {key}")),
+        };
+        {
             let site_base = self.site_base;
             let site = site_base + intern(&mut self.sites, step.site.clone());
             let ordinal = step.site.ordinal;
@@ -551,7 +577,6 @@ impl<'a> Emitter<'a> {
                 let point = if phase == 0 { site } else { site_base + intern(&mut self.sites, phase_site(&step.site, phase)) };
                 writeln!(body, "N6_CHARGE({point}, {}, {force});", step.site.ordinal + phase).unwrap();
             };
-            let body = &mut body;
             writeln!(body, "{label}_{pc}:;").unwrap();
             self.site = step.site.to_string();
             use Op::*;
@@ -749,7 +774,7 @@ impl<'a> Emitter<'a> {
                             // 局部数组的父位置总是活的；先收成 i32，再查界，两处都报 OutOfBounds。
                             writeln!(body, "{{ __int128 at = {wide}; if (at < INT32_MIN || at > INT32_MAX || at < 0 || (uint64_t)at >= call->buffers[{buffer}].len) return {}; {at} = (int64_t)at; {epoch} = buf_epoch[{buffer}]; }}", fault("N6_OUT_OF_BOUNDS")).unwrap();
                             slots.insert(dst.clone(), Slot::BufferElement(buffer, at, epoch));
-                            continue;
+                            return Ok(());
                         }
                         _ => return Err("区域下标仅支持世界数组和帧内数组".into()),
                     };
@@ -781,12 +806,12 @@ impl<'a> Emitter<'a> {
                             let target = self.buffer(layout(src))?;
                             writeln!(body, "N6_COPY_BUFFER({target}, {source}, {}, {site}, {ordinal});", self.image.buffers[target]).unwrap();
                             slots.insert(dst.clone(), Slot::Buffer(target));
-                            continue;
+                            return Ok(());
                         }
                         // 冻结表行是常量；读成非定长值时直接沿用同一行，字段投影仍按键分派。
                         table @ (Slot::Table(..) | Slot::TableRef { .. }) if self.width(layout(src)).is_err() => {
                             slots.insert(dst.clone(), table);
-                            continue;
+                            return Ok(());
                         }
                         _ => (),
                     }
@@ -863,7 +888,7 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{key} = {input}[0];").unwrap();
                     if self.image.tabled {
                         slots.insert(dst.clone(), Slot::TableRef { key, function: function.into(), pc, path: vec![] });
-                        continue;
+                        return Ok(());
                     }
                     let rows = rows.iter().map(|(entry, row)| Ok((u64::from(self.ids.entries.resolve(entry).ok_or("冻结表项未编号")?), row.clone())))
                         .collect::<Lowered<Vec<_>>>()?;
@@ -889,11 +914,11 @@ impl<'a> Emitter<'a> {
                                     let key = self.fresh("item");
                                     writeln!(declared, "uint64_t {key};").unwrap();
                                     writeln!(body, "{key} = {position};").unwrap();
-                                    slots.insert(dst.clone(), Slot::TableRef { key, function: origin, pc: opened, path: vec![] });
+                            slots.insert(dst.clone(), Slot::TableRef { key, function: origin.clone(), pc: opened, path: vec![] });
                                 }
                             }
                             writeln!(body, "{position} += 1;").unwrap();
-                            continue;
+                            return Ok(());
                         }
                         _ => return Err("冻结表推进需要冻结游标".into()),
                     };
@@ -1012,6 +1037,83 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{{ uint64_t row = n6_advance(ctx); {dst_value}[0] = row ? {some} : {none}; {dst_value}[1] = row ? n6_logical(call, row) : 0; }}").unwrap();
                 }
                 Destroy(src) => writeln!(body, "N6_HOST(3, 0, {}[0], 0, 0, 0, NULL, {site}, {ordinal});", val(&slots, src)?).unwrap(),
+                Open(dst, component) => {
+                    let id = self.ids.components.resolve(component).ok_or("游标组件未编号")?;
+                    let index = self.image.queries.len();
+                    self.image.queries.push(faux_runtime::Query { required: vec![id], ..Default::default() });
+                    writeln!(body, "N6_HOST(1, {index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); active = {index};").unwrap();
+                    slots.insert(dst.clone(), Slot::Cursor(index));
+                }
+                Row(dst, cursor, end) => {
+                    let Slot::Cursor(index) = get(&slots, cursor)? else { return Err("取行需要组件游标".into()) };
+                    let Ty::Cursor(component) = super::slot_type(region, cursor) else { return Err("取行游标类型不符".into()) };
+                    let id = self.ids.components.resolve(component).ok_or("游标组件未编号")?;
+                    let column = self.component(Kind::Component(id))?;
+                    let row = self.fresh("row");
+                    let install = self.fresh("stamp");
+                    writeln!(declared, "uint64_t {row}, {install};").unwrap();
+                    writeln!(body, "if (active != {index}) {{ N6_HOST(2, {index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); active = {index}; }}").unwrap();
+                    writeln!(body, "{row} = n6_advance(ctx); if (!{row}) goto {};", target(end)).unwrap();
+                    writeln!(body, "{install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {row}));").unwrap();
+                    slots.insert(dst.clone(), Slot::World(WorldPlace { kind: Kind::Component(id), path: vec![], entity: row, install }));
+                }
+                ProbeComponentPlace(dst, entity, component, _, end) => {
+                    let id = self.ids.components.resolve(component).ok_or("探测组件未编号")?;
+                    let column = self.component(Kind::Component(id))?;
+                    let row = self.fresh("born");
+                    let install = self.fresh("stamp");
+                    writeln!(declared, "uint64_t {row}, {install};").unwrap();
+                    writeln!(body, "{row} = n6_row(call, {}[0]); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {row})); if (!{install}) goto {};", val(&slots, entity)?, target(end)).unwrap();
+                    slots.insert(dst.clone(), Slot::World(WorldPlace { kind: Kind::Component(id), path: vec![], entity: row, install }));
+                }
+                ProbePlace(dst, base, projection, end) => {
+                    let source = get(&slots, base)?;
+                    let output = match (source.clone(), projection) {
+                        (source, PlaceProjection::Identity) => {
+                            if let Slot::World(place) = &source {
+                                let field = self.field(place, layout(base))?;
+                                writeln!(body, "if (n3_region_v2_check_root(ctx, {field}, n3_region_v2_entity(ctx, {}), {})) goto {};", place.entity, place.install, target(end)).unwrap();
+                            }
+                            source
+                        }
+                        (Slot::World(place), PlaceProjection::Field(name)) => {
+                            let field = self.ids.fields.resolve(name).ok_or("字段未编号")?;
+                            let mut child = place.clone();
+                            child.path.push(field);
+                            Slot::World(child)
+                        }
+                        (Slot::Words(words), PlaceProjection::Field(name)) => Slot::Words(format!("({words} + {})", self.offset(layout(base), name)?)),
+                        (Slot::World(place), PlaceProjection::Key(key)) => {
+                            let Layout::RegistryMap(_, _) = self.layout(layout(base)) else { return Err("键探测仅支持注册表键".into()) };
+                            let path = intern(&mut self.image.paths, (place.kind, place.path.clone()));
+                            let [some, _] = self.optional_tags()?;
+                            let probe = self.fresh("probe");
+                            writeln!(declared, "uint64_t {probe}[2];").unwrap();
+                            writeln!(body, "N6_HOST(4, {path}, {}, {}, {}[0], 0, {probe}, {site}, {ordinal}); if ({probe}[0] != {some}) goto {};", place.entity, place.install, val(&slots, key)?, target(end)).unwrap();
+                            Slot::Key(Box::new(place), format!("{}[0]", val(&slots, key)?))
+                        }
+                        _ => return Err("该位置探测尚未支持".into()),
+                    };
+                    slots.insert(dst.clone(), output);
+                }
+                OpenArray(dst, base, _) => {
+                    let Slot::World(place) = get(&slots, base)? else { return Err("数组游标必须位于世界".into()) };
+                    let Kind::Resource(resource) = place.kind else { return Err("数组游标仅支持资源".into()) };
+                    let array = self.array(resource, &place.path, layout(base))?;
+                    let position = self.fresh("array_at");
+                    writeln!(declared, "uint64_t {position};").unwrap();
+                    writeln!(body, "{position} = 0;").unwrap();
+                    slots.insert(dst.clone(), Slot::ArrayCursor(array, position));
+                }
+                AdvanceArray(cursor, dst, end) => {
+                    let Slot::ArrayCursor(array, position) = get(&slots, cursor)? else { return Err("推进操作需要数组游标".into()) };
+                    let len = self.fresh("array_len");
+                    let element = self.fresh("element");
+                    writeln!(declared, "size_t {len}; N3RegionElementV2 {element};").unwrap();
+                    writeln!(body, "N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{array}], &{len}), {site}, {ordinal}); if ({position} >= {len}) goto {};", target(end)).unwrap();
+                    writeln!(body, "N6_STATUS(n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t){position}, &{element}), {site}, {ordinal}); {position} += 1;").unwrap();
+                    slots.insert(dst.clone(), Slot::Element(array, element));
+                }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
                     let Layout::RegistryMap(_, item) = self.layout(layout(base)) else { return Err("仅支持注册表键的动态表".into()); };
@@ -1266,8 +1368,6 @@ impl<'a> Emitter<'a> {
                 op => return Err(format!("执行形操作尚未支持 {}", format!("{op:?}").split(['(', ' ']).next().unwrap())),
             }
         }
-        self.stack.pop();
-        writeln!(out, "{{\n{declared}{body}{label}_end:;\n}}").unwrap();
         Ok(())
     }
 
@@ -1586,11 +1686,17 @@ fn assign(out: &mut String, dst: &str, words: Vec<u64>) {
 #[repr(C)]
 pub(super) struct Entry {
     pub id: usize,
+    pub code: RegionEntryV2,
     pub fields: *const RegionFieldV2,
     pub sums: *const RegionSumV2,
     pub components: *const usize,
     pub arrays: *const RegionArrayV2,
     pub tables: *const *const u64,
+    pub entries: *const *const Entry,
+    pub calls: *const usize,
+    pub call_count: usize,
+    pub buffer_count: usize,
+    pub input_item: usize,
 }
 
 #[repr(C)]

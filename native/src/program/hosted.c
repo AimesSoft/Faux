@@ -13,14 +13,18 @@
 typedef struct { uint64_t *words; size_t len, cap; } N6Buffer;
 
 /* 入口号定位宿主描述符；列和数组句柄由同一会话计划签发。 */
-typedef struct {
+typedef struct N6Entry {
     size_t id;
+    N3RegionEntryV2 code;
     const N3RegionFieldV2 *fields;
     const N3RegionSumV2 *sums;
     const size_t *components;
     const N3RegionArrayV2 *arrays;
     /* 读表版的常量、字面量与冻结表由会话装载时填好。 */
     const uint64_t *const *tables;
+    const struct N6Entry *const *entries;
+    const size_t *calls;
+    size_t call_count, buffer_count, input_item;
 } N6Entry;
 
 /* 调用方为这次进入提供参数、结果、计量标志和缓冲。区域内的实体字是逻辑出生号，
@@ -37,6 +41,21 @@ typedef struct {
     size_t inputs_len, inputs_item;
     uint32_t metered;
 } N6Call;
+
+/* 优化形的非标量块参数；标量仍直接使用 uint64_t。 */
+enum {
+    N6_PHI_WORDS = 1, N6_PHI_WORLD, N6_PHI_TABLE, N6_PHI_CURSOR, N6_PHI_FROZEN,
+    N6_PHI_ELEMENT, N6_PHI_BUFFER, N6_PHI_BUFFER_ELEMENT, N6_PHI_TABLE_REF,
+    N6_PHI_FROZEN_REF, N6_PHI_INPUT, N6_PHI_KEY, N6_PHI_ARRAY_CURSOR,
+    N6_KIND_LOCAL, N6_KIND_RESOURCE, N6_KIND_COMPONENT,
+};
+
+typedef struct {
+    uint32_t kind, path_len, whole;
+    uint64_t words, alive, a, b, c, meta;
+    uint32_t path[64];
+    N3RegionElementV2 element;
+} N6Phi;
 
 typedef struct {
     size_t entry, index;
@@ -79,7 +98,7 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
 
 /* 保证缓冲至少容纳 need 个元素；不够时经宿主扩容。 */
 #define N6_RESERVE(buffer, need, site, ordinal) do { \
-    if (call->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, NULL, site, ordinal); \
+    if (call->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, (uint64_t *)(call->buffers + (buffer)), site, ordinal); \
 } while (0)
 
 /* 值语义的整份复制：目标长度和内容都换成源的。 */

@@ -644,3 +644,34 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn shared_hosted_caller_requires_its_callee_entry() {
+    use faux_exec::abi::SessionPlan;
+    use faux_native::program::lower_shared_hosted;
+
+    let program: faux_exec::ir::Program = r#"{"session":"native.shared_call","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region helper {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":null,"lower":null}
+h:0 - Const ["u",{}]
+h:1 - Return "u"
+region main {"signature":{"params":[],"result":"unit"},"slots":{"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 ! Call ["u","helper",{}]
+m:3 - Return "u"
+"#.parse().unwrap();
+    let roots = ["main".to_owned()];
+    let mut image = lower_shared_hosted(&program, &roots, true).unwrap();
+    let sealed = image.symbols.clone();
+    let plan = SessionPlan {
+        session: program.config.session.clone(),
+        entries: vec![(
+            EntryKey {
+                region: "main".into(), instance: vec![], domain: Domain::Sim,
+                meter: Meter::Base, kind: EntryKind::Root,
+            },
+            Binding::Signed(format!("region{}", sealed["main"])),
+        )],
+    };
+    let rejected = image.select_shared_hosted(&program, &plan, &sealed, &BTreeMap::new());
+    assert!(rejected.iter().any(|(name, reason)| name == "main" && reason.contains("helper")), "{rejected:?}");
+    assert!(image.hosted_entries().is_empty());
+}

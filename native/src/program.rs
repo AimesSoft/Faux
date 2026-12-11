@@ -409,24 +409,36 @@ impl Image {
             .map(|(key, _)| key.region.clone()).collect::<BTreeSet<_>>();
         shared.enabled.clear();
         let mut rejected = Vec::new();
-        for name in candidates {
+        for name in &candidates {
             let pick = || -> Result<usize, String> {
-                if sleeping.contains(&name) { return Err("可让出".into()); }
+                if sleeping.contains(name) { return Err("可让出".into()); }
                 let tabled = version(&name).ok_or("未绑定本体原生版")?;
-                let versions = shared.versions.get(&name)
-                    .ok_or_else(|| shared.unlowered.get(&name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
+                let versions = shared.versions.get(name)
+                    .ok_or_else(|| shared.unlowered.get(name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
                 let any = versions[usize::from(tabled)].or(versions[1]).ok_or("没有可用的区域版")?;
                 let mut tabled = tabled;
                 for callee in &self.hosted[any].inlined {
                     tabled |= version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
                 }
+                for callee in &self.hosted[any].calls {
+                    if !candidates.contains(callee) { return Err(format!("区域调用 {callee} 没有可用入口")); }
+                    tabled |= version(callee).ok_or_else(|| format!("区域调用 {callee} 未绑定本体原生版"))?;
+                }
                 let index = versions[usize::from(tabled)].ok_or("读表版不能降级")?;
                 self.hosted[index].layouts_hold(program)?;
+                for callee in &self.hosted[index].calls {
+                    let callee_tabled = version(callee).ok_or_else(|| format!("区域调用 {callee} 未绑定本体原生版"))?;
+                    let versions = shared.versions.get(callee)
+                        .ok_or_else(|| format!("区域调用 {callee} 构建时没有区域版"))?;
+                    let callee_index = versions[usize::from(callee_tabled)].or(versions[1])
+                        .ok_or("区域调用没有可用的区域版")?;
+                    self.hosted[callee_index].layouts_hold(program)?;
+                }
                 Ok(index)
             };
             match pick() {
-                Ok(index) => { shared.enabled.insert(name, index); }
-                Err(reason) => rejected.push((name, reason)),
+                Ok(index) => { shared.enabled.insert(name.clone(), index); }
+                Err(reason) => rejected.push((name.clone(), reason)),
             }
         }
         rejected
@@ -635,17 +647,49 @@ pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, St
 /// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
 pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {
     let ids = runtime_ids(program);
+    let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
+    faux_mid::verify::verify(&module).map_err(|errors| format!("优化形校验失败：{errors:?}"))?;
     let sleeping = sleepers(program);
+    let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
+    for target in targets {
+        if seen.insert(target.clone()) { entries.push(target.clone()); }
+    }
+    let mut cursor = 0;
+    while cursor < entries.len() {
+        let target = entries[cursor].clone();
+        cursor += 1;
+        for step in &program.regions[&target].steps {
+            let Op::Call(_, callee, _) = &step.op else { continue };
+            if seen.contains(callee) { continue; }
+            let mut probe = hosted::StaticData::default();
+            let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, &mut probe)
+                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, &mut probe));
+            if compiled.is_ok() {
+                seen.insert(callee.clone());
+                entries.push(callee.clone());
+            }
+        }
+    }
     let mut calls = BTreeMap::new();
     let mut lowered = Vec::new();
     let mut hosted_data = hosted::StaticData::default();
-    for (index, target) in targets.iter().enumerate() {
+    for (index, target) in entries.iter().enumerate() {
         if sleeping.contains(target) {
             return Err(format!("区域入口不能让出：{target}"));
         }
         let root = roots.contains(target);
-        let entry = hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
-            .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?;
+        let strings = hosted_data.strings.len();
+        let sites = hosted_data.sites.len();
+        let entry = match hosted::Lowering::compile_optimized(program, &module, &ids, target, index, root, false, &mut hosted_data) {
+            Ok(entry) => entry,
+            Err(_) => {
+                hosted_data.strings.truncate(strings);
+                hosted_data.sites.truncate(sites);
+                hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
+                    .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?
+            }
+        };
         if !root {
             calls.insert(target.clone(), index);
         }
@@ -667,6 +711,7 @@ pub struct HostedSelection {
 
 pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
     let ids = runtime_ids(program);
+    let module = faux_mid::build::module(program).expect("有效执行形应能构建优化形");
     let sleeping = sleepers(program);
     let mut selection = HostedSelection { roots: vec![], calls: vec![], legacy: vec![] };
     let mut seen = BTreeSet::new();
@@ -675,9 +720,12 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         let reason = if sleeping.contains(name) {
             "可让出".to_owned()
         } else {
-            match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
+            match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
-                Err(error) => error,
+                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
+                    Ok(_) => return true,
+                    Err(_) => error,
+                },
             }
         };
         selection.legacy.push((name.to_owned(), reason));
@@ -718,6 +766,8 @@ pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Ima
 /// 进区域入口，或经冻结入口表回退；原函数体照常生成。会话装载时只挑选，不再生成代码。
 pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let ids = runtime_ids(program);
+    let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
+    faux_mid::verify::verify(&module).map_err(|errors| format!("优化形校验失败：{errors:?}"))?;
     let sleeping = sleepers(program);
     let mut hosted = Vec::new();
     let mut hosted_data = hosted::StaticData::default();
@@ -731,13 +781,23 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
         let mut pair = [None, None];
         for tabled in [false, true] {
             let strings = hosted_data.strings.len();
-            match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, &mut hosted_data) {
+            let sites = hosted_data.sites.len();
+            let compiled = match hosted::Lowering::compile_optimized(program, &module, &ids, name, hosted.len(), false, tabled, &mut hosted_data) {
+                Ok(entry) => Ok(entry),
+                Err(_) => {
+                    hosted_data.strings.truncate(strings);
+                    hosted_data.sites.truncate(sites);
+                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, &mut hosted_data)
+                }
+            };
+            match compiled {
                 Ok(entry) => {
                     pair[usize::from(tabled)] = Some(hosted.len());
                     hosted.push(entry);
                 }
                 Err(error) => {
                     hosted_data.strings.truncate(strings);
+                    hosted_data.sites.truncate(sites);
                     unlowered.entry(name.clone()).or_insert(error);
                 }
             }
