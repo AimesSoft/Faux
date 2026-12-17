@@ -100,9 +100,12 @@ pub(super) struct Lowering {
     pub formats: Vec<String>,
     /// `Op::ExternCall` 外部调用计划表。
     pub externs: Vec<ExternPlan>,
-    /// 区域内调用的目标名；生成代码传下标，宿主按本入口的表解析。
+    /// 区域内调用的目标名；生成代码按下标取本入口的入口槽，会话装载时按选版结果填槽。
     #[serde(default)]
     pub calls: Vec<String>,
+    /// 与 `calls` 逐项对应的 `Callee` 前提：降级时被调者的签名与是否可能挂起。
+    #[serde(default)]
+    pub callee_facts: Vec<String>,
     /// 帧内动态数组缓冲的元素字宽。
     pub buffers: Vec<usize>,
     /// 本入口读取的事件布局；非空时宿主每次调用前按它平铺本帧事件。
@@ -152,7 +155,7 @@ struct Emitter<'a> {
 
 type Lowered<T> = Result<T, String>;
 
-mod optimized;
+pub(super) mod optimized;
 
 /// 区域代码依赖的布局形状：注册表编号只占一字，条目清单的变化由字表承担，不算形状变化。
 fn shape(layout: &Layout) -> Layout {
@@ -197,7 +200,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
-                formats: vec![], externs: vec![], calls: vec![], buffers: vec![], inputs: None,
+                formats: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -1686,17 +1689,22 @@ fn assign(out: &mut String, dst: &str, words: Vec<u64>) {
 #[repr(C)]
 pub(super) struct Entry {
     pub id: usize,
-    pub code: RegionEntryV2,
     pub fields: *const RegionFieldV2,
     pub sums: *const RegionSumV2,
     pub components: *const usize,
     pub arrays: *const RegionArrayV2,
     pub tables: *const *const u64,
-    pub entries: *const *const Entry,
-    pub calls: *const usize,
-    pub call_count: usize,
+    pub slots: *const EntrySlot,
     pub buffer_count: usize,
     pub input_item: usize,
+    pub queries: u32,
+}
+
+/// 会话入口槽：被调者选中的区域入口代码与它的描述符。
+#[repr(C)]
+pub(super) struct EntrySlot {
+    pub code: RegionEntryV2,
+    pub entry: *const Entry,
 }
 
 #[repr(C)]
@@ -1712,6 +1720,8 @@ pub(super) struct Call {
     pub inputs_len: usize,
     pub inputs_item: usize,
     pub metered: u32,
+    /// 区域内调用的深度；段根为 0。
+    pub depth: usize,
 }
 
 /// 帧内动态数组缓冲的描述符；`len`、`cap` 以元素计，字归宿主的存储所有。

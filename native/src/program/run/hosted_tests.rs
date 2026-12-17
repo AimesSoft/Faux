@@ -90,7 +90,7 @@ right:12 - Return "text"
     }
     let scratch = outer.scratch.as_deref().unwrap();
     assert_eq!(scratch.buffers[0].len, 2);
-    assert_eq!(&scratch.storage[0][..2], &[3, 4]);
+    assert_eq!(&scratch.storage[0][0][..2], &[3, 4]);
     drop(outer);
     let reused = hosted.frame(0);
     let scratch = reused.scratch.as_deref().unwrap();
@@ -228,8 +228,8 @@ right:28 - Return "txt"
         faulted.invoke(&mut world, &mut structure, &mut [0, 8], false),
         Err((Fault::Abandoned, Site { node: "left".into(), ordinal: 12 }))
     );
-    let pooled_ptr = faulted.scratch.as_deref().unwrap().storage[0].as_ptr();
-    assert!(faulted.scratch.as_deref().unwrap().storage[0].len() >= 5);
+    let pooled_ptr = faulted.scratch.as_deref().unwrap().storage[0][0].as_ptr();
+    assert!(faulted.scratch.as_deref().unwrap().storage[0][0].len() >= 5);
     assert_eq!(faulted.scratch.as_deref().unwrap().dynamic_texts, vec!["1".to_owned()]);
     drop(faulted);
 
@@ -238,12 +238,11 @@ right:28 - Return "txt"
     let mut right_ok = hosted.frame(1);
     {
         let scratch = right_ok.scratch.as_deref().unwrap();
-        assert_eq!(scratch.storage[0].as_ptr(), pooled_ptr);
+        assert_eq!(scratch.storage[0][0].as_ptr(), pooled_ptr);
         assert_eq!(scratch.buffers[0].len, 0);
         assert_eq!(scratch.buffers[1].len, 0);
         assert!(scratch.buffers[1].cap >= 2);
         assert!(scratch.dynamic_texts.is_empty());
-        assert!(hosted.entries[0].query.borrow().saved.is_empty());
     }
     right_ok.params().0.extend_from_slice(&[0, 77]);
     right_ok.invoke(&mut world, &mut structure, &mut [8, 8], false).unwrap();
@@ -251,7 +250,7 @@ right:28 - Return "txt"
         let scratch = right_ok.scratch.as_deref().unwrap();
         assert_eq!(scratch.buffers[0].len, 0);
         assert_eq!(scratch.buffers[1].len, 1);
-        assert_eq!(&scratch.storage[1][..2], &[7, 8]);
+        assert_eq!(&scratch.storage[0][1][..2], &[7, 8]);
         assert_eq!(scratch.result[0] as usize, hosted.data.strings.len());
     }
     assert_eq!(right_ok.result(&codec), rt::Value::Text("25".into()));

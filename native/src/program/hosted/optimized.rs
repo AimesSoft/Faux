@@ -107,6 +107,8 @@ struct OptimizedEmitter<'a> {
     paths: Vec<Vec<String>>,
     functions: Vec<String>,
     phys: physical::Physical,
+    /// 封闭镜像里有区域入口的函数；调用它们以外的函数不能编成区域内调用。共享镜像由会话选版决定，不限。
+    callees: Option<&'a BTreeSet<String>>,
 }
 
 impl Lowering {
@@ -118,6 +120,7 @@ impl Lowering {
         index: usize,
         root: bool,
         tabled: bool,
+        callees: Option<&BTreeSet<String>>,
         shared: &mut StaticData,
     ) -> Result<Self, String> {
         let symbol = format!("n6_hosted_{index}");
@@ -127,6 +130,7 @@ impl Lowering {
             let mut probe = OptimizedEmitter::new(program, module, ids, target, index, root, tabled,
                 &mut probe_data.strings, probe_data.sites.len())?;
             probe.phys.enabled = physical;
+            probe.callees = callees;
             probe.emit_duplicated()?;
             (probe.phis, probe.rows, probe.frozen, probe.paths, probe.functions, probe.phys)
         };
@@ -138,6 +142,7 @@ impl Lowering {
         emitter.paths = paths;
         emitter.functions = functions;
         emitter.phys.enabled = physical;
+        emitter.callees = callees;
         if physical {
             emitter.phys.plan(emitter.function, &probe_physical);
         }
@@ -213,6 +218,7 @@ impl<'a> OptimizedEmitter<'a> {
                 formats: vec![],
                 externs: vec![],
                 calls: vec![],
+                callee_facts: vec![],
                 buffers: vec![],
                 inputs: None,
                 inlined: BTreeSet::new(),
@@ -243,6 +249,7 @@ impl<'a> OptimizedEmitter<'a> {
             paths: vec![],
             functions: vec![],
             phys: Default::default(),
+            callees: None,
         })
     }
 }
@@ -1335,7 +1342,22 @@ impl OptimizedEmitter<'_> {
             }
             Term::Call { callee, args, state, .. } | Term::Next { lower: callee, window: args, state, .. } => {
                 if state.is_some() { return Err("区域调用入口不能让出".into()); }
-                let call_index = intern(&mut self.legacy.image.calls, callee.clone());
+                // 静态调用图上递归的调用不走入口槽：C 栈深度除计费外没有界。
+                if reaches(self.legacy.program, callee, &self.legacy.image.target) {
+                    return Err(format!("递归调用 {callee} 不走区域内直接调用"));
+                }
+                if self.callees.is_some_and(|callees| !callees.contains(callee)) {
+                    return Err(format!("区域调用 {callee} 没有区域入口"));
+                }
+                let call_index = match self.legacy.image.calls.iter().position(|old| old == callee) {
+                    Some(index) => index,
+                    None => {
+                        let fact = callee_fact(self.legacy.program, callee).ok_or("被调者没有 Callee 事实")?;
+                        self.legacy.image.calls.push(callee.clone());
+                        self.legacy.image.callee_facts.push(fact);
+                        self.legacy.image.calls.len() - 1
+                    }
+                };
                 let region = &self.legacy.program.regions[callee];
                 let mut width = 0;
                 for (_, ty) in &region.header.signature.params {
@@ -1355,8 +1377,15 @@ impl OptimizedEmitter<'_> {
                     }
                 }
                 let (site, ordinal) = self.site(end.at.clone());
-                writeln!(self.body, "N6_HOST(21, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal});").unwrap();
-                writeln!(self.body, "{{ const N6Entry *target = entry->entries[entry->calls[{call_index}]]; size_t count = target->buffer_count ? target->buffer_count : 1; N6Buffer nested_buffers[count]; memset(nested_buffers, 0, sizeof(nested_buffers)); N6Call nested = {{target, call->births, call->births_len, {input}, {output}, nested_buffers, call->inputs, call->inputs_len, target->input_item, call->metered}}; uint32_t nested_status = target->code(ctx, &nested); N6_HOST(22, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); if (nested_status) return nested_status; }}").unwrap();
+                // 被调者的沿袭计费跟随本帧的归属：本帧静态有归属时计燃料，否则沿用本次进入的计量。
+                let owned = end.at.as_ref().is_some_and(|at| self.function.frames[at.frame.0 as usize].owner.is_some());
+                let metered = if owned { "1" } else { "call->metered" };
+                writeln!(self.body, "{{ const N6Slot *slot = entry->slots + {call_index}; const N6Entry *target = slot->entry;").unwrap();
+                writeln!(self.body, "N6Buffer nested_buffers[target->buffer_count ? target->buffer_count : 1]; memset(nested_buffers, 0, sizeof(nested_buffers));").unwrap();
+                writeln!(self.body, "N6Call nested = {{target, call->births, call->births_len, {input}, {output}, nested_buffers, NULL, 0, 0, {metered}, call->depth + 1}};").unwrap();
+                writeln!(self.body, "if (target->queries) N6_HOST(21, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal});").unwrap();
+                writeln!(self.body, "uint32_t nested_status = slot->code(ctx, &nested); if (nested_status) return nested_status;").unwrap();
+                writeln!(self.body, "if (target->queries) N6_HOST(22, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); }}").unwrap();
                 let target = self.find_edge(edges, current, 0);
                 let spec = &edges[target];
                 let target_args = spec.args.as_ref().ok_or("调用边缺实参")?;
@@ -1605,4 +1634,28 @@ fn phi_meta(slot: Slot, rows: &mut Vec<Vec<(u64, Value)>>, frozen: &mut Vec<Vec<
         Slot::Key(place, _) => PhiMeta::Key { kind: place.kind, path: place.path },
         Slot::ArrayCursor(array, _) => PhiMeta::ArrayCursor(array),
     })
+}
+
+/// 静态调用图上 `from` 能否经普通调用或进入下层到达 `to`。
+fn reaches(program: &Program, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![from.to_owned()];
+    while let Some(name) = pending.pop() {
+        if name == to { return true; }
+        if !seen.insert(name.clone()) { continue; }
+        let Some(region) = program.regions.get(&name) else { continue };
+        pending.extend(region.header.lower.iter().cloned());
+        pending.extend(region.steps.iter().filter_map(|step| match &step.op {
+            faux_exec::ir::Op::Call(_, target, _) => Some(target.clone()),
+            _ => None,
+        }));
+    }
+    false
+}
+
+/// 被调者的 `Callee` 事实：签名与是否可能挂起。会话选版按同一函数在会话程序上重算比较。
+pub(crate) fn callee_fact(program: &Program, callee: &str) -> Option<String> {
+    use faux_exec::abi::{Domain, EntryKey, EntryKind, Fact, Meter};
+    let key = EntryKey { region: callee.to_owned(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind: EntryKind::Call };
+    faux_pipeline::premises::fact_value(program, &Fact::Callee(key))
 }

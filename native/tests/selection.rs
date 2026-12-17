@@ -675,3 +675,47 @@ m:3 - Return "u"
     assert!(rejected.iter().any(|(name, reason)| name == "main" && reason.contains("helper")), "{rejected:?}");
     assert!(image.hosted_entries().is_empty());
 }
+
+/// 区域内调用经入口槽：被调者用读表版时调用者仍用全速版；被调者的签名变了，调用者因 `Callee`
+/// 前提不成立落选。
+#[test]
+fn shared_hosted_callers_do_not_follow_their_callee_version() {
+    use faux_exec::abi::SessionPlan;
+    use faux_native::program::lower_shared_hosted;
+
+    let source = |result: &str| format!(r#"{{"session":"native.shared_slot","entry":"main","layouts":{{"bool":"Bool","i32":"I32","i64":"I64","unit":{{"Record":{{}}}}}},"resources":{{"out":["i32",0]}},"components":{{}},"installed":[],"before_resume":null,"budget":16,"fuel":16}}
+region helper {{"signature":{{"params":[["x",{{"Value":"i32"}}]],"result":"{result}"}},"slots":{{"y":{{"Value":"{result}"}}}},"owner":null,"lower":null}}
+h:0 - Int ["y",7]
+h:1 - Return "y"
+region main {{"signature":{{"params":[],"result":"unit"}},"slots":{{"x":{{"Value":"i32"}},"r":{{"Value":"i32"}},"op":{{"Inout":"i32"}},"u":{{"Value":"unit"}}}},"owner":null,"lower":null}}
+m:0 - Int ["x",1]
+m:1 ! Call ["r","helper",{{"x":"x"}}]
+m:4 - Resource ["op","out"]
+m:5 ! Write ["op","r"]
+m:6 - Const ["u",{{}}]
+m:7 - Return "u"
+"#);
+    let program: faux_exec::ir::Program = source("i32").parse().unwrap();
+    let roots = ["main".to_owned()];
+    let mut image = lower_shared_hosted(&program, &roots, true).unwrap();
+    let sealed = image.symbols.clone();
+    // 读表版的符号在共享镜像里另有编号；这里借用一个不与全速版相同的编号代表它。
+    let table = BTreeMap::from([("helper".to_owned(), sealed.values().max().unwrap() + 1)]);
+    let key = |region: &str, kind| EntryKey { region: region.into(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind };
+    let plan = SessionPlan {
+        session: program.config.session.clone(),
+        entries: vec![
+            (key("main", EntryKind::Root), Binding::Signed(format!("region{}", sealed["main"]))),
+            (key("helper", EntryKind::Call), Binding::Signed(format!("region{}", table["helper"]))),
+        ],
+    };
+    let rejected = image.select_shared_hosted(&program, &plan, &sealed, &table);
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!((image.hosted_tabled("main"), image.hosted_tabled("helper")), (Some(false), Some(true)));
+
+    let changed: faux_exec::ir::Program = source("i64").parse().unwrap();
+    let rejected = image.select_shared_hosted(&changed, &plan, &sealed, &table);
+    let reason = &rejected.iter().find(|(name, _)| name == "main").unwrap().1;
+    assert!(reason.contains("helper") && reason.contains("被调者前提"), "{reason}");
+    assert_eq!(image.hosted_tabled("main"), None);
+}

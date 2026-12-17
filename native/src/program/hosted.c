@@ -12,20 +12,27 @@
    len、cap 以元素计。扩容回调之后从本次调用的描述符重取。 */
 typedef struct { uint64_t *words; size_t len, cap; } N6Buffer;
 
+typedef struct N6Entry N6Entry;
+
+/* 会话入口槽：区域内未内联的调用经它进入被调者，调用者的代码里没有被调者的符号。
+   装载时按会话的选版结果填：被调者选中的区域入口代码与它的描述符。 */
+typedef struct { N3RegionEntryV2 code; const N6Entry *entry; } N6Slot;
+
 /* 入口号定位宿主描述符；列和数组句柄由同一会话计划签发。 */
-typedef struct N6Entry {
+struct N6Entry {
     size_t id;
-    N3RegionEntryV2 code;
     const N3RegionFieldV2 *fields;
     const N3RegionSumV2 *sums;
     const size_t *components;
     const N3RegionArrayV2 *arrays;
     /* 读表版的常量、字面量与冻结表由会话装载时填好。 */
     const uint64_t *const *tables;
-    const struct N6Entry *const *entries;
-    const size_t *calls;
-    size_t call_count, buffer_count, input_item;
-} N6Entry;
+    /* 本入口各调用目标的入口槽，按入口降级时登记调用目标的顺序。 */
+    const N6Slot *slots;
+    size_t buffer_count, input_item;
+    /* 本入口会打开区域查询：调用它前后由宿主换下、换回调用者的活动游标。 */
+    uint32_t queries;
+};
 
 /* 调用方为这次进入提供参数、结果、计量标志和缓冲。区域内的实体字是逻辑出生号，
    只在触及运行时行时换成物理行号。 */
@@ -40,6 +47,9 @@ typedef struct {
     const uint64_t *inputs;
     size_t inputs_len, inputs_item;
     uint32_t metered;
+    /* 区域内调用的深度：段根为 0，每经一次入口槽加一。同一深度同时只有一个活动的调用，
+       宿主按（深度，缓冲号）给帧内缓冲分配存储，兄弟调用复用，嵌套调用互不覆盖。 */
+    size_t depth;
 } N6Call;
 
 /* 优化形的非标量块参数；标量仍直接使用 uint64_t。 */
@@ -98,7 +108,7 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
 
 /* 保证缓冲至少容纳 need 个元素；不够时经宿主扩容。 */
 #define N6_RESERVE(buffer, need, site, ordinal) do { \
-    if (call->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, 0, need, (uint64_t *)(call->buffers + (buffer)), site, ordinal); \
+    if (call->buffers[buffer].cap < (need)) N6_HOST(10, buffer, 0, 0, call->depth, need, (uint64_t *)(call->buffers + (buffer)), site, ordinal); \
 } while (0)
 
 /* 值语义的整份复制：目标长度和内容都换成源的。 */

@@ -379,6 +379,12 @@ impl Image {
         }
     }
 
+    /// 共享世界镜像本会话挑中的入口用的是不是读表版。
+    pub fn hosted_tabled(&self, name: &str) -> Option<bool> {
+        let shared = self.shared.as_ref()?;
+        shared.enabled.get(name).map(|&index| self.hosted[index].tabled)
+    }
+
     /// 共享世界镜像构建时用的本体编号；会话须按它分段编号（本体段在前）。
     pub fn base_ids(&self) -> Option<&faux_runtime::RuntimeIds> {
         self.shared.as_ref().map(|shared| &shared.base)
@@ -420,19 +426,14 @@ impl Image {
                 for callee in &self.hosted[any].inlined {
                     tabled |= version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
                 }
-                for callee in &self.hosted[any].calls {
-                    if !candidates.contains(callee) { return Err(format!("区域调用 {callee} 没有可用入口")); }
-                    tabled |= version(callee).ok_or_else(|| format!("区域调用 {callee} 未绑定本体原生版"))?;
-                }
                 let index = versions[usize::from(tabled)].ok_or("读表版不能降级")?;
-                self.hosted[index].layouts_hold(program)?;
-                for callee in &self.hosted[index].calls {
-                    let callee_tabled = version(callee).ok_or_else(|| format!("区域调用 {callee} 未绑定本体原生版"))?;
-                    let versions = shared.versions.get(callee)
-                        .ok_or_else(|| format!("区域调用 {callee} 构建时没有区域版"))?;
-                    let callee_index = versions[usize::from(callee_tabled)].or(versions[1])
-                        .ok_or("区域调用没有可用的区域版")?;
-                    self.hosted[callee_index].layouts_hold(program)?;
+                let lowering = &self.hosted[index];
+                lowering.layouts_hold(program)?;
+                // 区域内调用经入口槽，被调者换版不牵连调用者；只要求被调者的签名与可否挂起没变。
+                for (callee, expected) in lowering.calls.iter().zip(&lowering.callee_facts) {
+                    if hosted::optimized::callee_fact(program, callee).as_ref() != Some(expected) {
+                        return Err(format!("区域调用 {callee} 的被调者前提不成立（签名或可否挂起已变）"));
+                    }
                 }
                 Ok(index)
             };
@@ -440,6 +441,18 @@ impl Image {
                 Ok(index) => { shared.enabled.insert(name.clone(), index); }
                 Err(reason) => rejected.push((name.clone(), reason)),
             }
+        }
+        // 入口槽装载时按选版结果填：被调者没选上区域版、或读本帧事件，调用者也不能用；直到不再变。
+        loop {
+            let enabled = &shared.enabled;
+            let unusable = enabled.iter().find_map(|(name, &index)| {
+                self.hosted[index].calls.iter()
+                    .find(|callee| enabled.get(*callee).is_none_or(|&callee| self.hosted[callee].inputs.is_some()))
+                    .map(|callee| (name.clone(), callee.clone()))
+            });
+            let Some((name, callee)) = unusable else { break };
+            shared.enabled.remove(&name);
+            rejected.push((name, format!("区域调用 {callee} 没有可用的区域入口")));
         }
         rejected
     }
@@ -683,7 +696,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             let Op::Call(_, callee, _) = &step.op else { continue };
             if seen.contains(callee) { continue; }
             let mut probe = hosted::StaticData::default();
-            let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, &mut probe)
+            let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, None, &mut probe)
                 .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, &mut probe));
             if compiled.is_ok() {
                 seen.insert(callee.clone());
@@ -691,34 +704,56 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             }
         }
     }
-    let mut calls = BTreeMap::new();
-    let mut lowered = Vec::new();
-    let mut hosted_data = hosted::StaticData::default();
-    for (index, target) in entries.iter().enumerate() {
-        if sleeping.contains(target) {
-            return Err(format!("区域入口不能让出：{target}"));
-        }
-        let root = roots.contains(target);
-        let strings = hosted_data.strings.len();
-        let sites = hosted_data.sites.len();
-        let entry = match hosted::Lowering::compile_optimized(program, &module, &ids, target, index, root, false, &mut hosted_data) {
-            Ok(entry) => entry,
-            Err(_) => {
-                hosted_data.strings.truncate(strings);
-                hosted_data.sites.truncate(sites);
-                hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
-                    .map_err(|error| format!("无法降低区域入口 {target}：{error}"))?
+    // 区域内调用只进有区域入口、不读本帧事件的被调者（事件按段根的布局平铺）。编不出入口的被调者
+    // 退出入口表，读事件的退出可调集合，之后整体重编，调用它们的入口改走展开全部被调者的旧发射器。
+    let mut callable: BTreeSet<String> = entries.iter().cloned().collect();
+    loop {
+        let mut calls = BTreeMap::new();
+        let mut lowered = Vec::new();
+        let mut hosted_data = hosted::StaticData::default();
+        let mut dropped = None;
+        for (index, target) in entries.iter().enumerate() {
+            if sleeping.contains(target) {
+                return Err(format!("区域入口不能让出：{target}"));
             }
-        };
-        if !root {
-            calls.insert(target.clone(), index);
+            let root = roots.contains(target);
+            let strings = hosted_data.strings.len();
+            let sites = hosted_data.sites.len();
+            let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, target, index, root, false, Some(&callable), &mut hosted_data)
+                .or_else(|_| {
+                    hosted_data.strings.truncate(strings);
+                    hosted_data.sites.truncate(sites);
+                    hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
+                });
+            let entry = match compiled {
+                Ok(entry) => entry,
+                Err(error) if targets.contains(target) => return Err(format!("无法降低区域入口 {target}：{error}")),
+                Err(_) => {
+                    dropped = Some(target.clone());
+                    break;
+                }
+            };
+            if !root {
+                calls.insert(target.clone(), index);
+            }
+            lowered.push(entry);
         }
-        lowered.push(entry);
+        if let Some(target) = dropped {
+            entries.retain(|entry| *entry != target);
+            callable.remove(&target);
+            continue;
+        }
+        let readers: Vec<String> = lowered.iter().filter(|entry| entry.inputs.is_some() && callable.contains(&entry.target))
+            .map(|entry| entry.target.clone()).collect();
+        if !readers.is_empty() {
+            for reader in readers { callable.remove(&reader); }
+            continue;
+        }
+        let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
+        image.hosted = lowered;
+        image.hosted_data = hosted_data;
+        return Ok(image);
     }
-    let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
-    image.hosted = lowered;
-    image.hosted_data = hosted_data;
-    Ok(image)
 }
 
 /// 自动选出的区域路径：能整体降级的段根直接进区域；仍走旧路径的函数所调用的同步函数，
@@ -740,7 +775,7 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         let reason = if sleeping.contains(name) {
             "可让出".to_owned()
         } else {
-            match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
+            match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, None, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
                 Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
                     Ok(_) => return true,
@@ -802,7 +837,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
         for tabled in [false, true] {
             let strings = hosted_data.strings.len();
             let sites = hosted_data.sites.len();
-            let compiled = match hosted::Lowering::compile_optimized(program, &module, &ids, name, hosted.len(), false, tabled, &mut hosted_data) {
+            let compiled = match hosted::Lowering::compile_optimized(program, &module, &ids, name, hosted.len(), false, tabled, None, &mut hosted_data) {
                 Ok(entry) => Ok(entry),
                 Err(_) => {
                     hosted_data.strings.truncate(strings);

@@ -1207,10 +1207,8 @@ struct HostedEntry {
     lowering: super::hosted::Lowering,
     code: rt::RegionEntryV2,
     data: super::hosted::Entry,
-    _calls: Vec<usize>,
-    cursor: RefCell<Option<rt::Cursor>>,
-    query: RefCell<HostedQuery>,
-    buffer_storage: RefCell<Vec<Vec<u64>>>,
+    /// 本入口各调用目标的入口槽；会话链接完全部入口后填。
+    slots: Vec<super::hosted::EntrySlot>,
     _fields: Vec<rt::RegionFieldV2>,
     _sums: Vec<rt::RegionSumV2>,
     arrays: Vec<rt::RegionArrayV2>,
@@ -1222,8 +1220,11 @@ struct HostedEntry {
     host_ops: [Cell<u64>; 24],
 }
 
+/// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
 #[derive(Default)]
-struct HostedQuery {
+struct HostedActivation {
+    /// 进入被调者时换下的本激活活动游标。
+    suspended: Option<rt::Cursor>,
     active: Option<usize>,
     saved: Vec<Option<rt::Cursor>>,
     pairs: Vec<Option<PairCursor>>,
@@ -1232,7 +1233,6 @@ struct HostedQuery {
 struct HostedSession {
     plan: RefCell<rt::RegionPlanV2>,
     entries: Vec<HostedEntry>,
-    _entry_table: Vec<*const super::hosted::Entry>,
     data: super::hosted::StaticData,
     ids: rt::RuntimeIds,
     /// 空闲缓冲组经 `next` 串起，借还时只转移该组的所有权。
@@ -1248,8 +1248,10 @@ struct HostedScratch {
     params: Vec<u64>,
     result: Vec<u64>,
     dynamic_texts: Vec<String>,
-    /// 帧内数组的字存储和描述符。每次调用独占一组，容量可跨入口复用。
-    storage: Vec<Vec<u64>>,
+    /// 帧内数组的字存储，按（区域内调用深度，缓冲号）分：深度 0 是段根自己的缓冲。同一深度同时只有
+    /// 一个活动调用，兄弟调用复用；容量可跨调用、跨入口复用。
+    storage: Vec<Vec<Vec<u64>>>,
+    /// 段根的缓冲描述符；被调者的在调用者的 C 栈上。
     buffers: Vec<super::hosted::Buffer>,
     input_words: Vec<u64>,
     /// 本帧事件个数；单独记，因为无字段的事件字宽为 0。
@@ -1289,11 +1291,6 @@ impl Drop for HostedFrame<'_> {
         scratch.dynamic_texts.clear();
         scratch.next = self.session.pool.take();
         self.session.pool.set(Some(scratch));
-        self.entry.cursor.borrow_mut().take();
-        let mut query = self.entry.query.borrow_mut();
-        query.active = None;
-        query.saved.clear();
-        query.pairs.clear();
     }
 }
 
@@ -1308,11 +1305,19 @@ impl HostedSession {
         let mut plan = world.region_plan_v2();
         let mut data = image.hosted_data.clone();
         let mut entries: Vec<HostedEntry> = indices.iter().enumerate().map(|(index, &image_index)| {
-            HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings, &calls)
+            HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings)
         }).collect::<Result<_, _>>()?;
-        let entry_table: Vec<*const super::hosted::Entry> = entries.iter().map(|entry| ptr::from_ref(&entry.data)).collect();
-        for entry in &mut entries { entry.data.entries = entry_table.as_ptr(); }
-        Ok(Self { plan: RefCell::new(plan), entries, _entry_table: entry_table, data, ids: ids.clone(), pool: Cell::new(None) })
+        // 入口槽指向被调者的代码和描述符；描述符在 `entries` 的堆上，之后不再移动。
+        for index in 0..entries.len() {
+            let slots = entries[index].lowering.calls.iter().map(|name| {
+                let &callee = calls.get(name).ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
+                Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
+            }).collect::<Result<Vec<_>, String>>()?;
+            let entry = &mut entries[index];
+            entry.slots = slots;
+            entry.data.slots = entry.slots.as_ptr();
+        }
+        Ok(Self { plan: RefCell::new(plan), entries, data, ids: ids.clone(), pool: Cell::new(None) })
     }
 
     fn frame(&self, index: usize) -> HostedFrame<'_> {
@@ -1324,9 +1329,11 @@ impl HostedSession {
         scratch.input_words.clear();
         scratch.input_count = 0;
         let widths = &entry.lowering.buffers;
-        if scratch.storage.len() < widths.len() { scratch.storage.resize_with(widths.len(), Vec::new); }
+        if scratch.storage.is_empty() { scratch.storage.push(Vec::new()); }
+        let roots = &mut scratch.storage[0];
+        if roots.len() < widths.len() { roots.resize_with(widths.len(), Vec::new); }
         scratch.buffers.clear();
-        scratch.buffers.extend(scratch.storage.iter_mut().zip(widths).map(|(words, &width)| super::hosted::Buffer {
+        scratch.buffers.extend(roots.iter_mut().zip(widths).map(|(words, &width)| super::hosted::Buffer {
             words: words.as_mut_ptr(), len: 0, cap: words.len().checked_div(width).unwrap_or(0),
         }));
         HostedFrame { session: self, entry, scratch: Some(scratch) }
@@ -1336,8 +1343,7 @@ impl HostedSession {
 impl HostedEntry {
     /// 装载时把入口用到的组件、字段、和型与数组链接进会话计划，并填读表版的字表。
     fn link(world: &rt::Fast, plan: &mut rt::RegionPlanV2, lowering: &super::hosted::Lowering, index: usize,
-        library: &Library, program: &Program, ids: &rt::RuntimeIds, strings: &mut Vec<String>,
-        calls: &BTreeMap<String, usize>) -> Result<Self, String>
+        library: &Library, program: &Program, ids: &rt::RuntimeIds, strings: &mut Vec<String>) -> Result<Self, String>
     {
         let target = &lowering.target;
         let widths = Codec { layouts: &program.config.layouts, ids };
@@ -1371,22 +1377,16 @@ impl HostedEntry {
             arrays.push(array);
         }
         let code = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
-        let calls = lowering.calls.iter().map(|name| calls.get(name).copied()
-            .ok_or_else(|| format!("区域入口 {target} 的调用目标 {name} 没有入口"))).collect::<Result<Vec<_>, _>>()?;
-        let buffer_storage = lowering.buffers.iter().map(|_| Vec::new()).collect();
         let input_item = lowering.inputs.as_ref().map_or(Ok(0), |layout| {
             widths.layouts.get(layout).map(|_| widths.words(layout))
                 .ok_or_else(|| format!("区域入口 {target} 的事件布局没有定长字宽"))
         })?;
         Ok(Self {
             lowering: lowering.clone(), code, input_item,
-            data: super::hosted::Entry { id: index, code, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
-                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), entries: ptr::null(), calls: calls.as_ptr(), call_count: calls.len(),
-                buffer_count: lowering.buffers.len(), input_item },
-            _calls: calls,
-            cursor: RefCell::new(None),
-            query: RefCell::new(HostedQuery::default()),
-            buffer_storage: RefCell::new(buffer_storage),
+            data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
+                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), slots: ptr::null(),
+                buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()) },
+            slots: Vec::new(),
             _fields: fields, _sums: sums, _components: components, arrays,
             _tables: tables, _table_words: table_words, host_ops: Default::default(),
         })
@@ -1433,9 +1433,11 @@ impl HostedFrame<'_> {
         let births = structure.births();
         let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(),
             params: params.as_ptr(), result: result.as_mut_ptr(), buffers,
-            inputs: input_words.as_ptr(), inputs_len: *input_count, inputs_item: entry.input_item, metered: metered.into() };
+            inputs: input_words.as_ptr(), inputs_len: *input_count, inputs_item: entry.input_item, metered: metered.into(), depth: 0 };
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
+        // 栈顶是当前开查询的激活：段根，或经入口槽进入的会开查询的被调者。
+        let mut activations = vec![HostedActivation::default()];
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             _fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let args = unsafe { &*data.cast::<Operands>() };
@@ -1443,19 +1445,15 @@ impl HostedFrame<'_> {
             let count = &source.host_ops[operation as usize];
             count.set(count.get() + 1);
             let lowering = &source.lowering;
-            if operation == 21 || operation == 22 {
-                let target = &session.entries[args.index];
-                if operation == 21 {
-                    let previous = std::mem::replace(&mut *cursor, target.cursor.borrow_mut().take());
-                    *source.cursor.borrow_mut() = previous;
-                } else {
-                    *target.cursor.borrow_mut() = cursor.take();
-                    *cursor = source.cursor.borrow_mut().take();
-                    let mut query = target.query.borrow_mut();
-                    query.active = None;
-                    query.saved.clear();
-                    query.pairs.clear();
-                }
+            // 进出会开查询的被调者：换下、换回调用者的活动游标，被调者从空的查询状态开始。
+            if operation == 21 {
+                activations.last_mut().unwrap().suspended = cursor.take();
+                activations.push(HostedActivation::default());
+                return 0;
+            }
+            if operation == 22 {
+                activations.pop();
+                *cursor = activations.last_mut().unwrap().suspended.take();
                 return 0;
             }
             let mut texts = TextPool { statics: &session.data.strings, dynamic: dynamic_texts };
@@ -1470,7 +1468,7 @@ impl HostedFrame<'_> {
                         unsafe { args.output.write(u64::from(exists)) };
                     }
                     1 | 2 => {
-                        let mut query = source.query.borrow_mut();
+                        let query = activations.last_mut().unwrap();
                         query.saved.resize_with(lowering.queries.len(), || None);
                         if let Some(old) = query.active.replace(args.index) { query.saved[old] = cursor.take(); }
                         *cursor = Some(if operation == 1 { world.open(&lowering.queries[args.index]) }
@@ -1487,33 +1485,27 @@ impl HostedFrame<'_> {
                     }
                     10 => {
                         // 扩容帧内数组：至少翻倍，换掉描述符里的字地址；生成代码回调后重取。
+                        // 存储按（调用深度，缓冲号）取：被调者的缓冲在调用者的 C 栈上，深度在操作数的键里。
                         let buffer = unsafe { &mut *args.output.cast::<super::hosted::Buffer>() };
                         let width = lowering.buffers[args.index];
                         let cap = (args.value as usize).max(buffer.cap * 2).max(4);
-                        if args.output == unsafe { buffers.add(args.index) }.cast::<u64>() {
-                            let words = &mut storage[args.index];
-                            words.resize(cap * width, 0);
-                            buffer.words = words.as_mut_ptr();
-                            buffer.cap = cap;
-                        } else {
-                            let mut storage = source.buffer_storage.borrow_mut();
-                            if storage.len() < lowering.buffers.len() {
-                                storage.resize_with(lowering.buffers.len(), Vec::new);
-                            }
-                            let words = &mut storage[args.index];
-                            words.resize(cap * width, 0);
-                            buffer.words = words.as_mut_ptr();
-                            buffer.cap = cap;
-                        }
+                        let depth = args.key as usize;
+                        if storage.len() <= depth { storage.resize_with(depth + 1, Vec::new); }
+                        let level = &mut storage[depth];
+                        if level.len() <= args.index { level.resize_with(args.index + 1, Vec::new); }
+                        let words = &mut level[args.index];
+                        words.resize(cap * width, 0);
+                        buffer.words = words.as_mut_ptr();
+                        buffer.cap = cap;
                     }
                     6 => {
-                        let mut query = source.query.borrow_mut();
+                        let query = activations.last_mut().unwrap();
                         query.pairs.resize_with(lowering.queries.len(), || None);
                         query.pairs[args.index] = Some((world.open(&lowering.queries[args.index]), None));
                     }
                     7 => {
                         // 与旧路径的成对推进同序：左行在每一对到达时重验可见，右行由右游标复核。
-                        let mut query = source.query.borrow_mut();
+                        let query = activations.last_mut().unwrap();
                         let (next, pair) = query.pairs[args.index].as_mut().expect("未打开成对查询");
                         let output = unsafe { std::slice::from_raw_parts_mut(args.output, 3) };
                         loop {

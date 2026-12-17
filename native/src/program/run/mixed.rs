@@ -462,6 +462,15 @@ impl MixedTable<'_> {
                 Some(callback)
             })
             .map_err(|error| link_error.unwrap_or(error))?;
+        // 区域内调用的被调者经入口槽进入，VM 不一定解析到它们；选版已保证它们都选上了区域版。
+        let mut cursor = 0;
+        while let Some(&image_index) = hosted_indices.get(cursor) {
+            cursor += 1;
+            for callee in &self.image.hosted[image_index].calls {
+                let callee = shared.unwrap().enabled[callee];
+                if !hosted_indices.contains(&callee) { hosted_indices.push(callee); }
+            }
+        }
         if !hosted_indices.is_empty() {
             let linked = HostedSession::link(session.native_world(), self.image, hosted_indices, &self.library,
                 self.program, session.runtime_ids())?;
