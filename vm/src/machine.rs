@@ -18,6 +18,7 @@ mod portable;
 pub(crate) mod whole;
 pub use mixed::*;
 mod numeric;
+mod opt;
 mod simulation;
 pub use simulation::Simulation;
 use std::rc::Rc;
@@ -1175,11 +1176,22 @@ impl Driver<'_> {
         &mut self,
         stack: &mut Stack,
     ) -> Result<SegmentExit, Failure> {
+        let previous = crate::count::switch(crate::count::Owner::Vm);
+        let result = self.execute_stack::<TRACE, FAST>(stack);
+        crate::count::flush(self.count);
+        crate::count::switch(previous);
+        result
+    }
+    fn execute_stack<const TRACE: bool, const FAST: bool>(
+        &mut self,
+        stack: &mut Stack,
+    ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
         loop {
             #[cfg(feature = "portable")]
             let canonical_stack = stack.has_suspendable(self.code);
             let frame = stack.last_mut().unwrap();
+            crate::count::seen(self.code, frame.func, self.count);
             let func = &self.code.funcs[frame.func];
             #[cfg(feature = "portable")]
             if FAST && !TRACE && !canonical_stack && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
@@ -1216,10 +1228,14 @@ impl Driver<'_> {
                     mixed::NativeState::Resume(_) => None,
                 };
                 let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func };
+                crate::count::native_call();
+                let previous = crate::count::switch(crate::count::Owner::Native);
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
                     mixed::NativeState::Resume(resume) => resume(&mut context),
-                }?;
+                };
+                crate::count::switch(previous);
+                let result = result?;
                 match result {
                     MixedNativeOutcome::Suspended(resume) => {
                         frame.native = Some(mixed::NativeState::Resume(resume));
@@ -1239,6 +1255,9 @@ impl Driver<'_> {
                         continue;
                     }
                 }
+            }
+            if func.optimized {
+                self.run_opt(frame, func)?;
             }
             let pc = frame.pc;
             let entry = if FAST && !TRACE { self.hot.entries[frame.func][pc] } else { hot::Entry::Ordinary };
@@ -2815,6 +2834,40 @@ impl Driver<'_> {
                             mark!("Back");
                         }
                     }
+                    Invoke { dst, target, layer, args } => {
+                        let (target, native) = self.resolve_call(*target, frame.owner);
+                        let callee = &self.code.funcs[target];
+                        let activation = if *layer {
+                            frame.activation
+                        } else {
+                            self.serial += 1;
+                            self.serial
+                        };
+                        mark!("{} {}", if *layer { "Next" } else { "Call" }, callee.name);
+                        let keep = callee.lower.is_some() || callee.suspendable;
+                        let banks = if FAST && !TRACE && !*layer && callee.lower.is_none() {
+                            self.call_slots.pop().unwrap_or_default()
+                        } else { Banks::default() };
+                        let mut child = Registers::new(callee, vec![], banks);
+                        let mut window = keep.then(|| vec![Slot::Empty; callee.params]);
+                        for &(arg, src) in args {
+                            if window.is_none() && regs.is_word(src) && child.is_word(arg) {
+                                child.set_word(arg, regs.word(src));
+                                self.copied += 8;
+                                continue;
+                            }
+                            let value = regs.get(src).into_owned();
+                            self.copied += value.bytes();
+                            if let Some(window) = &mut window {
+                                window[arg] = value.clone();
+                            }
+                            child.set(arg, value);
+                        }
+                        enter = Some(Frame { func: target, pc: 0, activation,
+                            owner: callee.owner.as_ref().map(|_| target).or(frame.owner), result: Some(*dst),
+                            layer: *layer, window: window.map(Rc::new), regs: child, blocks: vec![], native });
+                    }
+                    Opt(_) => unreachable!("优化指令由紧凑循环执行"),
                     Yield(next) => {
                         frame.pc = *next;
                         yielded = true;
@@ -2940,7 +2993,7 @@ impl Code {
         #[cfg(feature = "portable")]
         let portable = if self.portable_enabled {
             self.funcs.iter().zip(&mut hot.entries).map(|(func, entries)| {
-                let image = portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary);
+                let image = portable::VerifiedImage::new(func, &self.cfg, |pc| !func.optimized && entries[pc] == hot::Entry::Ordinary);
                 for (pc, entry) in entries.iter_mut().enumerate() {
                     if image.starts(pc) {
                         *entry = hot::Entry::Portable;

@@ -1,10 +1,15 @@
 #![deny(unsafe_code)]
 mod code;
+pub mod count;
+pub mod load;
+mod lower;
 mod machine;
+mod opt;
 mod runtime;
 pub mod save;
 mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
+pub use load::{Budget, Passes, Report, compile_optimized};
 pub use machine::{
     BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,

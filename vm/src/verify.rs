@@ -1000,6 +1000,7 @@ impl Code {
                         return Err(bad());
                     }
                 }
+                Opt(_) | Invoke { .. } => return Err("执行形降级里出现优化指令".into()),
                 Return(src) => {
                     expect(*src, &value(&func.result))?;
                     fall = false

@@ -5,12 +5,15 @@ edition = "2024"
 publish = false
 
 [features]
+# 量具：VM 一侧的操作数、调原生次数与时间切分，见 `src/count.rs`。
+count = []
 portable = ["dep:faux-portable"]
 portable-region-v2 = ["portable", "faux-portable/region-v2"]
 
 [dependencies]
 faux-runtime = { path = "../runtime" }
 faux-exec = { path = "../exec" }
+faux-mid = { path = "../mid" }
 faux-portable = { path = "../asmlab/portable", optional = true }
 serde = { version = "1", features = ["derive","rc"] }
 serde_json = "1"
