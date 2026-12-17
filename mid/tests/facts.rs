@@ -1124,3 +1124,43 @@ fn non_structural_only_samples_pass_fact_verification() {
         assert_eq!(verify(&module), Ok(()), "{name}");
     }
 }
+
+#[test]
+fn loop_heads_reach_a_fixed_point_when_only_one_path_kills_the_carried_value() {
+    // 累加值在一圈里读一个只在循环里能命名的位置，回到循环头时这个读变成不透明的读；
+    // 只有较长的一条路径写这个位置。汇合块先只见短路径的入边，入口状态曾因此来回摆动、
+    // 校验不终止。
+    accepts(
+        r#"["c",{"Value":"bool"}]"#,
+        r#"
+b0(v0: bool):
+  v1: i32 = Const 0
+  v2: inout "Pair" = Resource "pairs"
+  Jump ["b1",["v1"]]
+b1(v3: i32):
+  v4: inout "i32" = ProjField ["v2","y"]
+  v5: i32 = Load "v4"
+  Br ["v0",["b2",[]],["b5",[]]]
+b2():
+  Store ["v4",["v1"]] @"store:0" f0
+  Jump ["b3",[]]
+b3():
+  Jump ["b4",[]]
+b4():
+  Jump ["b6",[]]
+b5():
+  Jump ["b6",[]]
+b6():
+  Br ["v0",["b7",[]],["b8",[]]]
+b7():
+  v6: i32 = Arith ["Add","Wrap","v3","v5"]
+  Jump ["b9",["v6"]]
+b8():
+  Jump ["b9",["v3"]]
+b9(v7: i32):
+  Br ["v0",["b1",["v7"]],["b10",[]]]
+b10():
+  Ret []
+"#,
+    );
+}

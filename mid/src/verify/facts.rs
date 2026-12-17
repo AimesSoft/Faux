@@ -360,6 +360,13 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                 joined.ranges.remove(value);
             }
             let changed = if let Some(old) = &entries[to] {
+                // 入口状态只朝保守方向走：本轮的汇合结果再与上次的入口状态汇合。传递函数并不单调——
+                // 值失效后，依赖它新算出的值和它流入的块参数不再继承它的读（这些值上的检查只是
+                // SSA 事实，有意如此），于是入口越保守，回边带回的状态反而可能越干净。只按最新的
+                // 入边重算时，先到的入边和还停在上一轮的入边交替主导汇合，入口状态会来回摆动。
+                // 与上次汇合后入口状态单调上升；事实与读集合有限，区间在循环头拓宽，迭代必然终止；
+                // 所得状态覆盖每条入边的结果，凭据仍然可靠。
+                joined.merge(old);
                 if headers[to] && changes[to] >= 3 {
                     let expanded: Vec<ValueId> = joined
                         .ranges
