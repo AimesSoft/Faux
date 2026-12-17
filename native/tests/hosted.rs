@@ -2653,7 +2653,6 @@ fn shared_world_signed_integer_words_match_across_native_and_vm() {
     use faux::SourceFile;
     use faux_native::aot::{AotModule, infer_domains};
     use faux_pipeline::{Script, load_modules};
-    use std::collections::BTreeMap;
 
     let std_core = SourceFile {
         path: "std/core.fx".into(),
@@ -2766,7 +2765,6 @@ patch inspect on reader {
         &mut modded,
         None,
         &domains,
-        &BTreeMap::new(),
         &dir.join("cache"),
     ).unwrap();
     assert!(audit.signed > 0, "未改动的 writer 应走原生签版");
@@ -2912,19 +2910,6 @@ patch boost on delta { add 15 }
     };
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
     let base_arts = vec![read_art("base", "std.core.json"), read_art("base", "base.json")];
-    let base_link = faux_pipeline::link::link_modules(base_arts.clone(), 2, None).unwrap();
-    let mut folded_constants = BTreeMap::new();
-    for (name, decl) in &base_link.decls {
-        let nodes = decl.default_nodes.iter().chain(decl.body.iter().flat_map(|body| &body.nodes));
-        for node in nodes {
-            let op = serde_json::to_value(&node.op).unwrap();
-            if let (Some(pkg), Some(constant)) = (op["constant"]["id"]["pkg"].as_str(), op["constant"]["id"]["name"].as_str()) {
-                let id = format!("{pkg}::{constant}");
-                let initial = base_link.decls[&id].initial.as_ref().unwrap();
-                folded_constants.insert((name.clone(), node.key.clone()), (id, initial.value.to_string()));
-            }
-        }
-    }
     let baseline = load_modules(base_arts, 2, &script).unwrap();
     let mut modded = load_modules(
         vec![read_art("base", "std.core.json"), read_art("base", "base.json"), read_art("mod", "addon.json")],
@@ -2937,7 +2922,6 @@ patch boost on delta { add 15 }
         &mut modded,
         None,
         &domains,
-        &folded_constants,
         &dir.join("cache"),
     ).unwrap();
     let hosted = aot_mixed.hosted_entries();

@@ -1,0 +1,122 @@
+{
+  "attributions": [
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::IntOrder.less"
+        }
+      ],
+      "function": "t::IntOrder.less",
+      "patches": [
+        "m::reverse"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::IntOrder.less"
+        }
+      ],
+      "function": "t::IntOrder.less",
+      "patches": [
+        "m::reverse"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::IntOrder.less"
+        },
+        {
+          "Shape": "t::less#[{\"prim\":{\"name\":\"i32\"}}]"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::IntOrder.less"
+          }
+        }
+      ],
+      "function": "t::less#[{\"prim\":{\"name\":\"i32\"}}]",
+      "patches": [
+        "m::reverse",
+        "m::reverse_call"
+      ],
+      "through": [
+        "t::IntOrder.less"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::less#[{\"prim\":{\"name\":\"i32\"}}]"
+        }
+      ],
+      "function": "t::less#[{\"prim\":{\"name\":\"i32\"}}]",
+      "patches": [
+        "m::reverse",
+        "m::reverse_call"
+      ],
+      "through": [
+        "t::IntOrder.less"
+      ],
+      "version": "table"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::IntOrder.less"
+        },
+        {
+          "Shape": "t::less#[{\"prim\":{\"name\":\"i32\"}}]"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::IntOrder.less"
+          }
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::less#[{\"prim\":{\"name\":\"i32\"}}]"
+          }
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::reverse",
+        "m::reverse_call"
+      ],
+      "through": [
+        "t::IntOrder.less",
+        "t::less#[{\"prim\":{\"name\":\"i32\"}}]"
+      ],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "t::IntOrder.less": "interpreter",
+    "t::less#[{\"prim\":{\"name\":\"i32\"}}]": "interpreter",
+    "t::s": "table"
+  }
+}

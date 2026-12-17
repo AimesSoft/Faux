@@ -471,7 +471,6 @@ extend Point {
         &mut current,
         None,
         &domains,
-        &BTreeMap::new(),
         cache_mod.path(),
     )
     .unwrap();

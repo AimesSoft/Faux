@@ -508,34 +508,12 @@ fn run() -> Result<(), String> {
             faux_native::program::lower_shared_hosted(&baseline.program, &roots, hosts != modules.len())?
         };
         let table = lower_session_tables(&baseline, &roots, &image)?;
-        let mut folded_constants = BTreeMap::new();
-        for (name, decl) in &base_link.decls {
-            let nodes = decl
-                .default_nodes
-                .iter()
-                .chain(decl.body.iter().flat_map(|body| &body.nodes));
-            for node in nodes {
-                let op = serde_json::to_value(&node.op).unwrap();
-                if let (Some(pkg), Some(constant)) = (
-                    op["constant"]["id"]["pkg"].as_str(),
-                    op["constant"]["id"]["name"].as_str(),
-                ) {
-                    let id = format!("{pkg}::{constant}");
-                    let initial = base_link.decls[&id].initial.as_ref().ok_or("常量缺初值")?;
-                    folded_constants.insert(
-                        (name.clone(), node.key.clone()),
-                        (id, initial.value.to_string()),
-                    );
-                }
-            }
-        }
         let audit = audit_session_tables_with_regions(
             &baseline,
             &mut loaded,
             &image,
             &table,
             &domains,
-            &folded_constants,
             shared,
         )?;
         let fast: Vec<_> = audit.plan.entries.iter()

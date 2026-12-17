@@ -74,13 +74,39 @@ fn whole_causes_include_nested_layouts_and_sum_variants() {
         Fact::Layout("Ints".into()),
         Fact::Variants("Sum".into()),
         Fact::Layout("unit".into()),
-        Fact::Registry("base::Stock".into()),
     ] {
         assert!(facts.contains(&expected), "{expected:?}: {facts:?}");
     }
     assert!(!facts.contains(&Fact::Layout("Sum".into())));
+    // 注册表编号占一字，条目增减不改平铺；条目清单由折叠位点的 `Registry` 前提承担。
+    assert!(!facts.contains(&Fact::Registry("base::Stock".into())));
     let unique: std::collections::BTreeSet<_> = facts.iter().collect();
     assert_eq!(unique.len(), facts.len());
+}
+
+#[test]
+fn whole_value_ignores_registry_entries() {
+    let program = program();
+    let before = premises::fact_value(&program, &Fact::Whole("Nest".into())).unwrap();
+    let mut changed = program.clone();
+    changed.config.layouts.insert(
+        "Id<base::Stock>".into(),
+        Layout::RegistryId(vec!["base::Stock::coin".into(), "addon::Stock::gem".into()]),
+    );
+    let after = premises::fact_value(&changed, &Fact::Whole("Nest".into())).unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn unit_enum_records_take_variants_as_causes() {
+    let mut program = program();
+    program.config.layouts.insert(
+        "Mood".into(),
+        Layout::Record(Names::from([("$tag".to_owned(), "i32".to_owned())])),
+    );
+    let facts = premises::whole_because(&program, &"Mood".into());
+    assert!(facts.contains(&Fact::Variants("Mood".into())), "{facts:?}");
+    assert!(!facts.contains(&Fact::Layout("Mood".into())), "{facts:?}");
 }
 
 #[test]

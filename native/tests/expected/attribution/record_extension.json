@@ -1,0 +1,96 @@
+{
+  "attributions": [
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Shape": "t::s"
+        },
+        {
+          "Shape": "t::value"
+        },
+        {
+          "Whole": "t::Item"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::value"
+          }
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::$extend(t::Item)",
+        "m::a"
+      ],
+      "through": [
+        "t::value"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Shape": "t::s"
+        },
+        {
+          "Whole": "t::Item"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::$extend(t::Item)",
+        "m::a"
+      ],
+      "through": [
+        "t::value"
+      ],
+      "version": "table"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::value"
+        },
+        {
+          "Whole": "t::Item"
+        }
+      ],
+      "function": "t::value",
+      "patches": [
+        "m::$extend(t::Item)",
+        "m::a"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::value"
+        },
+        {
+          "Whole": "t::Item"
+        }
+      ],
+      "function": "t::value",
+      "patches": [
+        "m::$extend(t::Item)",
+        "m::a"
+      ],
+      "through": [],
+      "version": "table"
+    }
+  ],
+  "placement": {
+    "t::s": "interpreter",
+    "t::value": "interpreter"
+  }
+}

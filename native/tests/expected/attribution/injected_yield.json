@@ -1,0 +1,122 @@
+{
+  "attributions": [
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::change"
+        }
+      ],
+      "function": "t::change",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::change"
+        }
+      ],
+      "function": "t::change",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::s"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::change"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::s"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::change"
+      ],
+      "version": "table"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::change"
+        },
+        {
+          "Shape": "t::worker"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::change"
+          }
+        }
+      ],
+      "function": "t::worker",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::change"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::worker"
+        },
+        {
+          "Callee": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::change"
+          }
+        }
+      ],
+      "function": "t::worker",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::change"
+      ],
+      "version": "table"
+    }
+  ],
+  "placement": {
+    "t::change": "interpreter",
+    "t::s": "interpreter",
+    "t::worker": "interpreter"
+  }
+}

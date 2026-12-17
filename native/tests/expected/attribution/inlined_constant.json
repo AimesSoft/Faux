@@ -1,0 +1,84 @@
+{
+  "attributions": [
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Constant": "base::step"
+        },
+        {
+          "Region": "base::leaf"
+        }
+      ],
+      "function": "base::leaf",
+      "patches": [
+        "faster::more"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Constant": "base::step"
+        },
+        {
+          "Region": "base::leaf"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "base::leaf"
+          }
+        }
+      ],
+      "function": "base::middle",
+      "patches": [
+        "faster::more"
+      ],
+      "through": [
+        "base::leaf"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Constant": "base::step"
+        },
+        {
+          "Region": "base::leaf"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "base::middle"
+          }
+        }
+      ],
+      "function": "base::top",
+      "patches": [
+        "faster::more"
+      ],
+      "through": [
+        "base::leaf",
+        "base::middle"
+      ],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "base::leaf": "table",
+    "base::middle": "table",
+    "base::other": "full",
+    "base::top": "table"
+  }
+}

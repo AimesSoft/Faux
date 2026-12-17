@@ -508,11 +508,18 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
         }
         for (reg, items) in &next {
             if items != &frozen[reg] {
+                // 归因到本阶段里给这张表写了条目的生成器，而不是阶段本身：模组的生成器
+                // 可以挂在本体的阶段里。
+                let sources = batch
+                    .iter()
+                    .filter(|(_, rows)| rows.get(reg).is_some_and(|rows| rows.iter().next().is_some()))
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
                 linked.changes.push(Change {
                     key: Fact::Registry(reg.clone()),
                     before: json!(frozen[reg]).to_string(),
                     after: json!(items).to_string(),
-                    patch: stage.clone(),
+                    patch: sources.join(","),
                 })
             }
         }

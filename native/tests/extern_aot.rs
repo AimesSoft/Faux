@@ -369,7 +369,6 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
         &mut loaded,
         Some("voxel.world::setup"),
         &domains,
-        &BTreeMap::new(),
         &cache_dir,
     )
     .unwrap();
@@ -826,7 +825,6 @@ patch warm on tint {
         &mut loaded,
         None,
         &domains,
-        &BTreeMap::new(),
         &cache_dir,
     )
     .unwrap();

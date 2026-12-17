@@ -947,7 +947,6 @@ pub fn export_aot_bundle(
             &mut loaded,
             setup_entry.as_deref(),
             &domains,
-            &BTreeMap::new(),
             aot_cache,
         )?;
         module
@@ -1068,7 +1067,6 @@ impl Tier2Session {
                         &mut loaded,
                         setup_entry.as_deref(),
                         &domains,
-                        &BTreeMap::new(),
                         &cache_dir,
                     )?;
                     let label = format!(

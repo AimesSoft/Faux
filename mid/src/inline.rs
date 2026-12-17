@@ -120,6 +120,39 @@ pub fn run_with_records(
     Ok(output)
 }
 
+/// 不改模块、只并记录：全速版不设上限时，被调者能否内联只看它自己（无层、非递归、
+/// 不挂起、能返回），与调用者和展开次序无关，所以按调用图自底向上并入记录即与
+/// `run_with_records` 的结果一致。原生侧尚未按内联后的优化形发射时，用它取全速版的前提。
+pub fn full_records(module: &Module, mut records: Names<Record>) -> Result<Names<Record>, String> {
+    let options = Options::full();
+    let mut pending: BTreeSet<Id> = module.functions.keys().cloned().collect();
+    while !pending.is_empty() {
+        let ready: Vec<Id> = pending
+            .iter()
+            .filter(|id| {
+                calls_to(module, id).iter().all(|callee| {
+                    !pending.contains(callee)
+                        || reaches(module, id, callee) && reaches(module, callee, id)
+                })
+            })
+            .cloned()
+            .collect();
+        if ready.is_empty() {
+            return Err("调用图没有可处理的拓扑顺序".into());
+        }
+        for id in ready {
+            for callee in calls_to(module, &id) {
+                if eligible(module, &callee, options) {
+                    let other = records[&callee].clone();
+                    records.get_mut(&id).unwrap().inline_callee(&callee, &other);
+                }
+            }
+            pending.remove(&id);
+        }
+    }
+    Ok(records)
+}
+
 fn verify(module: &Module) -> Result<(), String> {
     crate::verify::verify(module).map_err(|errors| format!("{errors:#?}"))
 }

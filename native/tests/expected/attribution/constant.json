@@ -1,0 +1,24 @@
+{
+  "attributions": [
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Constant": "constants::interval"
+        },
+        {
+          "Region": "constants::read_interval"
+        }
+      ],
+      "function": "constants::read_interval",
+      "patches": [
+        "faster::interval_cap"
+      ],
+      "through": [],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "constants::read_interval": "table"
+  }
+}
