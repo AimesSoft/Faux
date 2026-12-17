@@ -298,3 +298,141 @@ pub fn programs() -> Vec<(String, Program)> {
         .map(|(name, text)| (name.to_owned(), text.parse().unwrap()));
     samples.chain(loads).chain(custom).collect()
 }
+
+// —— 演示程序：编译、装载、逐帧与参考执行器对照 ——
+
+use faux::SourceFile;
+use faux_exec::{
+    abi::Layout as AbiLayout,
+    reference::{Event, FrameMeter},
+};
+use faux_mid::{eval::SessionDiffer, ir::Module};
+use faux_pipeline::{Loaded, Script, load_modules};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn read_sorted_fx(dir: &Path, is_mod: bool) -> Vec<SourceFile> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension().and_then(|ext| ext.to_str()) == Some("fx")).then_some(path)
+        })
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| SourceFile {
+            path: path.file_name().unwrap().to_string_lossy().into_owned(),
+            text: fs::read_to_string(&path).unwrap(),
+            is_mod,
+        })
+        .collect()
+}
+
+/// 编译并装载演示程序（只含本体，不带模组）。
+pub fn compile_demo() -> Loaded {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut sources = read_sorted_fx(&root.join("std"), false);
+    let hosts = sources.len();
+    sources.extend(read_sorted_fx(&root.join("demo/src/game"), false));
+    let artifacts =
+        faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
+    let script: Script =
+        serde_json::from_value(json!({ "frames": 1, "budget": 400_000, "fuel": 40_000 })).unwrap();
+    load_modules(artifacts, hosts, &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
+}
+
+fn sample_value(program: &Program, layout: &str) -> Value {
+    match &program.config.layouts[layout] {
+        AbiLayout::Record(fields) => Value::Object(
+            fields
+                .keys()
+                .map(|field| (field.clone(), sample_value(program, &fields[field])))
+                .collect(),
+        ),
+        AbiLayout::Array(_) => json!([]),
+        AbiLayout::Map(_) => json!({}),
+        AbiLayout::Sum(cases) => {
+            let (tag, payload) = cases.iter().next().unwrap();
+            json!({ tag: sample_value(program, payload) })
+        }
+        AbiLayout::FixedArray(element, len) => {
+            Value::Array(vec![sample_value(program, element); *len])
+        }
+        AbiLayout::RegistryId(values) => json!(values.first().unwrap()),
+        AbiLayout::RegistryMap(..) => json!({}),
+        AbiLayout::I32
+        | AbiLayout::I64
+        | AbiLayout::Entity
+        | AbiLayout::Number(_)
+        | AbiLayout::Snapshot => json!(0),
+        AbiLayout::Bool => json!(false),
+        AbiLayout::Text | AbiLayout::SaveTicket => json!("replay"),
+    }
+}
+
+fn command_event(program: &Program, tag: &str) -> Event {
+    let layout = program
+        .config
+        .layouts
+        .iter()
+        .find_map(|(name, layout)| {
+            let AbiLayout::Sum(cases) = layout else {
+                return None;
+            };
+            (name.ends_with("::Command")
+                && cases.contains_key("Plant")
+                && cases.contains_key("Save"))
+            .then_some(name)
+        })
+        .unwrap();
+    let AbiLayout::Sum(cases) = &program.config.layouts[layout] else {
+        panic!("Command 布局不是和类型");
+    };
+    let payload = sample_value(program, &cases[tag]);
+    Event {
+        layout: layout.into(),
+        value: json!({ tag: payload }),
+    }
+}
+
+/// 在演示程序上先建局，再逐帧推进（含一次种植和一次存档），每一帧都与参考执行器逐项对照。
+pub fn run_demo(loaded: &Loaded, module: &Module, frames: u64) -> Result<(), String> {
+    let mut differ = SessionDiffer::new(&loaded.program, module)?;
+    let meter = || FrameMeter {
+        budget: 400_000,
+        fuel: 40_000,
+    };
+    let setup = loaded
+        .program
+        .regions
+        .keys()
+        .find(|name| name.ends_with("::new_game"))
+        .unwrap();
+    differ
+        .root(setup, 0, false, meter())?
+        .map_err(|f| format!("建局故障 {f:?}"))?;
+    let systems = loaded.systems().to_vec();
+    let views = loaded.views().to_vec();
+    for frame in 0..frames {
+        let inputs = match frame {
+            5 => vec![command_event(&loaded.program, "Plant")],
+            9 => vec![command_event(&loaded.program, "Save")],
+            _ => vec![],
+        };
+        let segments = differ
+            .step(&systems, inputs, meter())
+            .map_err(|err| format!("第 {frame} 帧：{err}"))?
+            .map_err(|fault| format!("第 {frame} 帧故障：{fault:?}"))?;
+        for result in differ.views(&views, segments, meter())? {
+            result.map_err(|fault| format!("第 {frame} 帧视图故障：{fault:?}"))?;
+        }
+    }
+    Ok(())
+}

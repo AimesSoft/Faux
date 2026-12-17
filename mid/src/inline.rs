@@ -333,7 +333,7 @@ fn acyclic(function: &Function) -> bool {
     (0..function.blocks.len()).all(|block| visit(function, block, &mut states))
 }
 
-fn term_targets(term: &Term) -> Vec<BlockId> {
+pub(crate) fn term_targets(term: &Term) -> Vec<BlockId> {
     match term {
         Term::Br(_, yes, no) => vec![yes.block, no.block],
         Term::Jump(target)
@@ -367,14 +367,11 @@ fn splice_call(
         .unwrap_or(0)
         + 1;
     let mut values = BTreeMap::new();
-    for ((param, _), formal) in source
-        .header
-        .signature
-        .params
-        .iter()
-        .zip(&source.blocks[0].params)
-    {
-        for (actual, formal) in args[param].iter().zip(std::iter::once(formal)) {
+    // 一个形参按叶展开成几个入口块参数，实参也是同样几个值。
+    let mut formals = source.blocks[0].params.iter();
+    for (param, _) in &source.header.signature.params {
+        for actual in &args[param] {
+            let formal = formals.next().ok_or("被调者的入口块参数比形参少")?;
             values.insert(formal.0, *actual);
         }
     }
@@ -535,11 +532,6 @@ fn splice_call(
             .iter()
             .map(|value| value_type(function, *value).clone()),
     );
-    let return_args = results
-        .iter()
-        .copied()
-        .chain(next.args.iter().copied())
-        .collect::<Vec<_>>();
     let continuation = BlockId(block_id);
     let params = types
         .into_iter()
@@ -568,9 +560,15 @@ fn splice_call(
         if !matches!(block.end.term, Term::Ret(_)) || !is_cloned {
             continue;
         }
-        let Term::Ret(_) = &block.end.term else {
+        let Term::Ret(returned) = &block.end.term else {
             unreachable!()
         };
+        // 每个返回块带自己的结果值。
+        let return_args = returned
+            .iter()
+            .copied()
+            .chain(next.args.iter().copied())
+            .collect::<Vec<_>>();
         block.body.push(Inst {
             results: vec![],
             op: Op::LeaveInline(root),
@@ -579,7 +577,7 @@ fn splice_call(
         block.end = Terminator {
             term: Term::Jump(Target {
                 block: continuation,
-                args: return_args.clone(),
+                args: return_args,
             }),
             at: None,
         };
@@ -625,7 +623,7 @@ fn rewrite_charge_class(op: &mut Op, owned: bool) {
     }
 }
 
-fn targets_mut(term: &mut Term) -> Vec<&mut Target> {
+pub(crate) fn targets_mut(term: &mut Term) -> Vec<&mut Target> {
     match term {
         Term::Br(_, yes, no) => vec![yes, no],
         Term::Jump(target)
