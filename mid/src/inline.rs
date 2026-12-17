@@ -300,7 +300,7 @@ fn acyclic(function: &Function) -> bool {
     (0..function.blocks.len()).all(|block| visit(function, block, &mut states))
 }
 
-fn term_targets(term: &Term) -> Vec<BlockId> {
+pub(crate) fn term_targets(term: &Term) -> Vec<BlockId> {
     match term {
         Term::Br(_, yes, no) => vec![yes.block, no.block],
         Term::Jump(target)
@@ -333,13 +333,13 @@ fn splice_call(
         .max()
         .unwrap_or(0)
         + 1;
-    // 入口块参数按签名参数的顺序、每个参数按叶展开，与调用实参的叶一一对应。
     let mut values = BTreeMap::new();
+    // 一个形参按叶展开成几个入口块参数，实参也是同样几个值。
     let mut formals = source.blocks[0].params.iter();
     for (param, _) in &source.header.signature.params {
         for actual in &args[param] {
-            let (formal, _) = formals.next().ok_or("被调者入口块参数少于实参的叶")?;
-            values.insert(*formal, *actual);
+            let formal = formals.next().ok_or("被调者的入口块参数比形参少")?;
+            values.insert(formal.0, *actual);
         }
     }
     for block in &source.blocks {
@@ -527,11 +527,11 @@ fn splice_call(
         if !matches!(block.end.term, Term::Ret(_)) || !is_cloned {
             continue;
         }
-        // 每个返回出口带自己的返回值去汇合块；调用处的其余实参支配被调者的全部块。
-        let Term::Ret(results) = &block.end.term else {
+        let Term::Ret(returned) = &block.end.term else {
             unreachable!()
         };
-        let return_args = results
+        // 每个返回块带自己的结果值。
+        let return_args = returned
             .iter()
             .copied()
             .chain(next.args.iter().copied())
@@ -590,7 +590,7 @@ fn rewrite_charge_class(op: &mut Op, owned: bool) {
     }
 }
 
-fn targets_mut(term: &mut Term) -> Vec<&mut Target> {
+pub(crate) fn targets_mut(term: &mut Term) -> Vec<&mut Target> {
     match term {
         Term::Br(_, yes, no) => vec![yes, no],
         Term::Jump(target)

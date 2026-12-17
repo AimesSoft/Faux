@@ -156,7 +156,7 @@ fn assignable(actual: &Type, expected: &Type) -> bool {
 }
 
 /// 普通指令用到的值，按构造里出现的顺序。
-fn op_uses(op: &Op) -> Vec<ValueId> {
+pub fn op_uses(op: &Op) -> Vec<ValueId> {
     use Op::*;
     match op {
         Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
@@ -229,7 +229,7 @@ fn op_uses(op: &Op) -> Vec<ValueId> {
     }
 }
 
-fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + '_ {
+pub(crate) fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + '_ {
     state
         .slots
         .values()
@@ -239,7 +239,7 @@ fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + '_ {
 }
 
 /// 终结指令用到的值。
-fn term_uses(term: &Term) -> Vec<ValueId> {
+pub(crate) fn term_uses(term: &Term) -> Vec<ValueId> {
     let targets = |targets: &[&Target]| -> Vec<ValueId> {
         targets
             .iter()

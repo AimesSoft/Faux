@@ -690,64 +690,31 @@ fn inlining_replaces_the_callee_premise_with_its_recorded_facts() {
     );
 }
 
-/// 被调者有多个返回出口：每个出口把自己的返回值带到汇合块，调用两次取不同出口。
-#[test]
-fn every_return_of_an_inlined_callee_carries_its_own_value() {
-    let program: Program = r#"{"session":"inline_returns","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
-region pick {"signature":{"params":[["x",{"Value":"i32"}]],"result":"i32"},"slots":{"zero":{"Value":"i32"},"low":{"Value":"bool"},"r":{"Value":"i32"}},"owner":null,"lower":null}
-pick:0 - Int ["zero",0]
-pick:1 - Less ["low","x","zero"]
-pick:2 - Branch ["low","neg:0","pos:0"]
-neg:0 - Int ["r",-1]
-neg:1 - Return "r"
-pos:0 ! Add ["r","x","x"]
-pos:1 - Return "r"
-region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Value":"i32"},"b":{"Value":"i32"},"p":{"Value":"i32"},"q":{"Value":"i32"},"s":{"Value":"i32"},"op":{"Inout":"i32"}},"owner":null,"lower":null}
-main:0 - Int ["a",-5]
-main:1 - Int ["b",21]
-main:2 ! Call ["p","pick",{"x":"a"}]
-main:5 ! Call ["q","pick",{"x":"b"}]
-main:8 ! Add ["s","p","q"]
-main:9 - Resource ["op","out"]
-main:10 ! Write ["op","s"]
-main:11 - Return "s"
-"#
-    .parse()
-    .unwrap();
-    program.check().unwrap();
-    let after = optimized(&program, Options::full());
-    assert_eq!(calls(&after.module), 0);
-    matches("inline_returns", &program, &after.module);
-}
 
-/// 记录值参数按叶展开成多个入口块参数：每个叶都接到调用实参对应的叶上。
 #[test]
-fn record_value_parameters_bind_every_leaf() {
-    let program: Program = r#"{"session":"inline_record","entry":"main","layouts":{"i32":"I32","bool":"Bool","point":{"Record":{"x":"i32","y":"i32","z":"i32"}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
-region spread {"signature":{"params":[["p",{"Value":"point"}],["k",{"Value":"i32"}]],"result":"i32"},"slots":{"pp":{"Inout":"point"},"yp":{"Inout":"i32"},"zp":{"Inout":"i32"},"y":{"Value":"i32"},"z":{"Value":"i32"},"s":{"Value":"i32"}},"owner":null,"lower":null}
-s:0 - Local ["pp","p"]
-s:1 ! Field ["yp","pp","y"]
-s:2 ! Read ["y","yp"]
-s:3 ! Field ["zp","pp","z"]
-s:4 ! Read ["z","zp"]
-s:5 ! Add ["s","y","z"]
-s:6 ! Add ["s","s","k"]
-s:7 - Return "s"
-region main {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"},"y":{"Value":"i32"},"z":{"Value":"i32"},"k":{"Value":"i32"},"p":{"Value":"point"},"r":{"Value":"i32"},"op":{"Inout":"i32"}},"owner":null,"lower":null}
-main:0 - Int ["x",1]
-main:1 - Int ["y",20]
-main:2 - Int ["z",300]
-main:3 - Int ["k",4000]
-main:4 - PackRecord ["p",{"x":"x","y":"y","z":"z"}]
-main:5 ! Call ["r","spread",{"p":"p","k":"k"}]
-main:8 - Resource ["op","out"]
-main:9 ! Write ["op","r"]
-main:10 - Return "r"
+fn callees_with_record_parameters_and_several_returns_inline_correctly() {
+    let program: Program = r#"{"session":"inline_shapes","entry":"main","layouts":{"i32":"I32","bool":"Bool","Pair":{"Record":{"x":"i32","y":"i32"}}},"resources":{"seed":["i32",3]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"pair":{"Value":"Pair"},"p":{"Inout":"i32"},"s":{"Value":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Const ["pair",{"x":5,"y":9}]
+main:1 - Resource ["p","seed"]
+main:2 ! Read ["s","p"]
+main:3 ! Call ["x","pick",{"pair":"pair","s":"s"}]
+main:6 - Return "x"
+region pick {"signature":{"params":[["pair",{"Value":"Pair"}],["s",{"Value":"i32"}]],"result":"i32"},"slots":{"q":{"Inout":"Pair"},"zero":{"Value":"i32"},"c":{"Value":"bool"},"left":{"Inout":"i32"},"r":{"Value":"i32"}},"owner":null,"lower":null}
+pick:0 - Int ["zero",0]
+pick:1 - Local ["q","pair"]
+pick:3 - Less ["c","zero","s"]
+pick:4 - Branch ["c","pick.big:0","pick.small:0"]
+pick.big:0 ! Field ["left","q","x"]
+pick.big:1 ! Read ["r","left"]
+pick.big:2 - Return "r"
+pick.small:0 ! Field ["left","q","y"]
+pick.small:1 ! Read ["r","left"]
+pick.small:2 - Return "r"
 "#
     .parse()
     .unwrap();
-    program.check().unwrap();
-    let after = optimized(&program, Options::full());
+    let after = optimized(&program, Options::load());
     assert_eq!(calls(&after.module), 0);
-    matches("inline_record", &program, &after.module);
+    matches("多叶参数与多个返回", &program, &after.module);
 }

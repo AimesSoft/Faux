@@ -514,7 +514,11 @@ fn field_slice(
     Some(offset..offset + length)
 }
 
-fn flat_leaves(layouts: &Names<Layout>, layout: &Id, open: &mut Vec<Id>) -> Option<Vec<Type>> {
+pub(crate) fn flat_leaves(
+    layouts: &Names<Layout>,
+    layout: &Id,
+    open: &mut Vec<Id>,
+) -> Option<Vec<Type>> {
     if open.contains(layout) {
         return None;
     }

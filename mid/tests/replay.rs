@@ -117,6 +117,19 @@ fn split_returns(module: &Module) -> Module {
     module
 }
 
+fn promote_locals(module: &Module) -> Module {
+    faux_mid::promote::apply(module).module
+}
+
+fn fold_constants(module: &Module) -> Module {
+    faux_mid::fold::run(
+        module,
+        &Default::default(),
+        faux_mid::fold::Options::closed(),
+    )
+    .unwrap()
+}
+
 fn wrong_const(module: &Module) -> Module {
     let mut module = module.clone();
     for function in module.functions.values_mut() {
@@ -250,7 +263,12 @@ fn public_query_and_tasks_replay_after_each_pass() {
         check_passes(
             &program,
             &module,
-            &[("重编号基本块", rename_blocks), ("拆分返回", split_returns)],
+            &[
+                ("重编号基本块", rename_blocks),
+                ("拆分返回", split_returns),
+                ("提升局部", promote_locals),
+                ("折叠常量", fold_constants),
+            ],
             &entries,
         )
         .unwrap_or_else(|err| panic!("{name}：{err}"));
@@ -390,7 +408,12 @@ fn demo_hot_regions_replay_after_each_pass() {
     check_passes(
         &loaded.program,
         &module,
-        &[("重编号基本块", rename_blocks), ("拆分返回", split_returns)],
+        &[
+            ("重编号基本块", rename_blocks),
+            ("拆分返回", split_returns),
+            ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
+        ],
         &entries,
     )
     .unwrap_or_else(|err| panic!("演示热区域重放：{err}"));
@@ -456,7 +479,12 @@ fn calls_and_resumptions_replay_from_real_states() {
     check_passes(
         &program,
         &module,
-        &[("重编号基本块", rename_blocks), ("拆分返回", split_returns)],
+        &[
+            ("重编号基本块", rename_blocks),
+            ("拆分返回", split_returns),
+            ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
+        ],
         &entries,
     )
     .unwrap();
@@ -501,7 +529,12 @@ inner:1 - Return "v"
     check_passes(
         &program,
         &module,
-        &[("重编号基本块", rename_blocks), ("拆分返回", split_returns)],
+        &[
+            ("重编号基本块", rename_blocks),
+            ("拆分返回", split_returns),
+            ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
+        ],
         &entries,
     )
     .unwrap();
