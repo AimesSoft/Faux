@@ -333,16 +333,13 @@ fn splice_call(
         .max()
         .unwrap_or(0)
         + 1;
+    // 入口块参数按签名参数的顺序、每个参数按叶展开，与调用实参的叶一一对应。
     let mut values = BTreeMap::new();
-    for ((param, _), formal) in source
-        .header
-        .signature
-        .params
-        .iter()
-        .zip(&source.blocks[0].params)
-    {
-        for (actual, formal) in args[param].iter().zip(std::iter::once(formal)) {
-            values.insert(formal.0, *actual);
+    let mut formals = source.blocks[0].params.iter();
+    for (param, _) in &source.header.signature.params {
+        for actual in &args[param] {
+            let (formal, _) = formals.next().ok_or("被调者入口块参数少于实参的叶")?;
+            values.insert(*formal, *actual);
         }
     }
     for block in &source.blocks {
@@ -502,11 +499,6 @@ fn splice_call(
             .iter()
             .map(|value| value_type(function, *value).clone()),
     );
-    let return_args = results
-        .iter()
-        .copied()
-        .chain(next.args.iter().copied())
-        .collect::<Vec<_>>();
     let continuation = BlockId(block_id);
     let params = types
         .into_iter()
@@ -535,9 +527,15 @@ fn splice_call(
         if !matches!(block.end.term, Term::Ret(_)) || !is_cloned {
             continue;
         }
-        let Term::Ret(_) = &block.end.term else {
+        // 每个返回出口带自己的返回值去汇合块；调用处的其余实参支配被调者的全部块。
+        let Term::Ret(results) = &block.end.term else {
             unreachable!()
         };
+        let return_args = results
+            .iter()
+            .copied()
+            .chain(next.args.iter().copied())
+            .collect::<Vec<_>>();
         block.body.push(Inst {
             results: vec![],
             op: Op::LeaveInline(root),
@@ -546,7 +544,7 @@ fn splice_call(
         block.end = Terminator {
             term: Term::Jump(Target {
                 block: continuation,
-                args: return_args.clone(),
+                args: return_args,
             }),
             at: None,
         };

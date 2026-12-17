@@ -1,12 +1,14 @@
 //! 区域内调用：未内联的调用经会话入口槽进入被调者的区域入口，调用者不编进被调者的符号。
+//! 全速版会展开这些小函数，这里降级时不内联，让调用都经入口槽。
 use faux_exec::{
     ir::Program,
     model::{Place, Root},
     reference::{FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    Image, lower_all_native_hosted,
+    Image,
     run::{Library, Session},
+    without_inlining,
 };
 use std::{fs, path::PathBuf, process::Command};
 
@@ -27,6 +29,10 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     assert!(clang.status().unwrap().success());
     let library = unsafe { Library::open(&library_path).unwrap() };
     (library, dir)
+}
+
+fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {
+    without_inlining(|| faux_native::program::lower_all_native_hosted(program, roots, targets))
 }
 
 fn resource(oracle: &mut Oracle, name: &str) -> serde_json::Value {

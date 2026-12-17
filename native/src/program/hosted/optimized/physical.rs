@@ -112,6 +112,15 @@ impl Physical {
         self.available = state;
     }
 
+    /// 当前可用的地址；分支的两条边各自从同一状态出发。
+    pub fn state(&self) -> BTreeSet<Key> {
+        self.available.clone()
+    }
+
+    pub fn restore(&mut self, state: BTreeSet<Key>) {
+        self.available = state;
+    }
+
     /// 探测遍里每个块单独看：只记回调和用到的地址，不跨块传。
     pub fn enter_probe(&mut self, block: BlockId) {
         self.block = Some(block);
@@ -202,7 +211,7 @@ impl Physical {
     }
 }
 
-fn successors(term: &Term) -> Vec<BlockId> {
+pub(super) fn successors(term: &Term) -> Vec<BlockId> {
     match term {
         Term::Br(_, yes, no) => vec![yes.block, no.block],
         Term::Jump(next) | Term::Yield { next, .. } | Term::Call { next, .. } | Term::Next { next, .. } => vec![next.block],
@@ -421,6 +430,18 @@ impl OptimizedEmitter<'_> {
         let fail = Self::invalid(site, ordinal);
         writeln!(self.body, "{{ const size_t at = (size_t)(int32_t){index}; if (!n6_array_parent(&{view}) || at >= *{view}.view->len) {fail}").unwrap();
         writeln!(self.body, "{element} = (N3RegionElementV2){{at, {view}.view->epoch, {view}.view->pages[at / 64].stamps[at % 64]}}; }}").unwrap();
+    }
+
+    /// 资源数组追加：与 `n3_region_v2_array_push` 同义，视图取地址值；尾页满时经回调追加，返回后重取地址。
+    pub(super) fn phys_push(&mut self, array: usize, item: &str, site: usize, ordinal: u32) {
+        let view = self.array_view(array);
+        let fail = Self::invalid(site, ordinal);
+        let refetch = self.phys.refetch();
+        writeln!(self.body, "{{ if (!n6_array_parent(&{view})) {fail}").unwrap();
+        writeln!(self.body, "const N3RegionArrayViewV2 *view = {view}.view; const size_t at = *view->len, width = entry->arrays[{array}].width;").unwrap();
+        writeln!(self.body, "if (at < view->tail.limit) {{ const size_t row = at % 64; for (size_t word = 0; word < width; ++word) view->tail.words[row * width + word] = {item}[word];").unwrap();
+        writeln!(self.body, "view->tail.stamps[row] = ++*ctx->witness; *view->len = at + 1; }}").unwrap();
+        writeln!(self.body, "else {{ N6_STATUS(n6_push_array(ctx, entry->arrays[{array}].index, {item}), {site}, {ordinal});\n{refetch}}} }}").unwrap();
     }
 
     pub(super) fn phys_len(&mut self, array: usize, output: &str, site: usize, ordinal: u32) {

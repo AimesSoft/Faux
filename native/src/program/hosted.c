@@ -210,6 +210,11 @@ static inline uint32_t n6_backup_array(const N3RegionContextV2 *ctx, size_t arra
     return ctx->callbacks->array_backup(ctx, array, number);
 }
 
+/* 追加慢路径，同上。 */
+static inline uint32_t n6_push_array(const N3RegionContextV2 *ctx, size_t array, const uint64_t *item) {
+    return ctx->callbacks->array_push(ctx, array, item);
+}
+
 /* 推进当前活动查询，返回物理行号；耗尽返回 0。 */
 static inline uint64_t n6_advance(const N3RegionContextV2 *ctx) {
     uint64_t page;

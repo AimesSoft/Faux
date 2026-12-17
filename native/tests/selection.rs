@@ -697,7 +697,8 @@ m:7 - Return "u"
 "#);
     let program: faux_exec::ir::Program = source("i32").parse().unwrap();
     let roots = ["main".to_owned()];
-    let mut image = lower_shared_hosted(&program, &roots, true).unwrap();
+    // 全速版会展开这个小被调者；不内联时调用才经入口槽。
+    let mut image = faux_native::program::without_inlining(|| lower_shared_hosted(&program, &roots, true)).unwrap();
     let sealed = image.symbols.clone();
     // 读表版的符号在共享镜像里另有编号；这里借用一个不与全速版相同的编号代表它。
     let table = BTreeMap::from([("helper".to_owned(), sealed.values().max().unwrap() + 1)]);

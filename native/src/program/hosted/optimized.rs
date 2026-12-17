@@ -109,6 +109,8 @@ struct OptimizedEmitter<'a> {
     phys: physical::Physical,
     /// 封闭镜像里有区域入口的函数；调用它们以外的函数不能编成区域内调用。共享镜像由会话选版决定，不限。
     callees: Option<&'a BTreeSet<String>>,
+    /// 世界位置有效性的结果名；证明了的断言里只有它们仍在原位点复验。
+    roots: BTreeSet<String>,
 }
 
 impl Lowering {
@@ -143,6 +145,8 @@ impl Lowering {
         emitter.functions = functions;
         emitter.phys.enabled = physical;
         emitter.callees = callees;
+        // 展开进本入口的被调者：会话选版要求它们的执行形没被改过。
+        emitter.legacy.image.inlined = emitter.function.frames.iter().skip(1).map(|frame| frame.region.clone()).collect();
         if physical {
             emitter.phys.plan(emitter.function, &probe_physical);
         }
@@ -250,6 +254,7 @@ impl<'a> OptimizedEmitter<'a> {
             functions: vec![],
             phys: Default::default(),
             callees: None,
+            roots: BTreeSet::new(),
         })
     }
 }
@@ -281,8 +286,9 @@ impl OptimizedEmitter<'_> {
         }
         writeln!(self.body, "goto {};\n", self.block_label(BlockId(0))).unwrap();
         // 值的表示在整个函数里有效：SSA 值的定义支配它的每次使用，C 名字都在函数作用域。
+        // 块按逆后序发射：定义先于使用，每个块的前向前驱都已发射，只有回边的前驱在后面。
         let mut env = BTreeMap::new();
-        for block in &self.function.blocks {
+        for block in reverse_postorder(self.function) {
             let Some(entries) = incoming.get(&block.id) else { continue };
             let current = entries[0];
             writeln!(self.body, "{}:;\n", self.block_label(block.id)).unwrap();
@@ -330,7 +336,7 @@ impl OptimizedEmitter<'_> {
             incoming.entry(edge.to).or_default().push(index);
         }
         let mut env = BTreeMap::new();
-        for block in &self.function.blocks {
+        for block in reverse_postorder(self.function) {
             let Some(entries) = incoming.get(&block.id) else { continue };
             for &edge in entries {
                 let label = self.edge_label(edge);
@@ -550,24 +556,24 @@ impl OptimizedEmitter<'_> {
         }
     }
 
-    fn edge(&mut self, edge: usize, edges: &[Edge], env: &BTreeMap<ValueId, Rep>, raw: Option<&BTreeMap<String, Slot>>) -> Result<(), String> {
+    fn edge(&mut self, edge: usize, edges: &[Edge], env: &BTreeMap<ValueId, Rep>, raw: Option<(&str, &BTreeMap<String, Slot>)>) -> Result<(), String> {
         let spec = &edges[edge];
         let target = &self.function.blocks[spec.to.0 as usize];
         let values = if let Some(args) = &spec.args {
             args.iter().map(|id| env.get(id).cloned().ok_or_else(|| format!("跳转实参缺值 {id}"))).collect::<Result<Vec<_>, _>>()?
         } else {
             let exit = spec.exit.as_ref().ok_or("原样边缺出口")?;
-            let slots = raw.ok_or("原样边缺槽视图")?;
+            let (region, slots) = raw.ok_or("原样边缺槽视图")?;
             let mut values = Vec::new();
             for output in &exit.outputs {
                 let slot = slots.get(output).ok_or_else(|| format!("原样输出缺槽 {output}"))?;
-                let count = self.slot_width(output)?;
+                let count = self.slot_width(region, output)?;
                 match slot {
                     Slot::Words(words) if count > 0 => {
                         for index in 0..count { values.push(Rep::Scalar(format!("({words} + {index})[0]"))); }
                     }
                     Slot::Words(_) => {}
-                    _ => values.push(self.slot_rep(output, slot.clone())?),
+                    _ => values.push(self.slot_rep(region, output, slot.clone())?),
                 }
             }
             values.extend(exit.target.args.iter().map(|id| env.get(id).cloned().ok_or_else(|| format!("跳转实参缺值 {id}"))).collect::<Result<Vec<_>, _>>()?);
@@ -587,18 +593,21 @@ impl OptimizedEmitter<'_> {
         Ok(())
     }
 
-    fn slot_width(&self, slot: &str) -> Result<usize, String> {
-        let frame = &self.function.frames[0];
-        let ty = super::super::slot_type(&self.legacy.program.regions[&frame.region], slot);
+    /// 内联帧执行的执行形区域；原样指令的槽名按它的槽表解释。
+    fn frame_region(&self, at: &At) -> String {
+        self.function.frames[at.frame.0 as usize].region.clone()
+    }
+
+    fn slot_width(&self, region: &str, slot: &str) -> Result<usize, String> {
+        let ty = super::super::slot_type(&self.legacy.program.regions[region], slot);
         match ty {
             Ty::Value(layout) => Ok(self.legacy.width(layout).unwrap_or(1)),
             _ => Ok(1),
         }
     }
 
-    fn slot_rep(&self, slot: &str, value: Slot) -> Result<Rep, String> {
-        let frame = &self.function.frames[0];
-        let ty = super::super::slot_type(&self.legacy.program.regions[&frame.region], slot);
+    fn slot_rep(&self, region: &str, slot: &str, value: Slot) -> Result<Rep, String> {
+        let ty = super::super::slot_type(&self.legacy.program.regions[region], slot);
         match ty {
             Ty::Inout(_) | Ty::ReadOnly(_) => Ok(Rep::Place(PlaceRep { slot: value, alive: None, whole: false })),
             _ => Ok(Rep::Opaque(value)),
@@ -757,11 +766,11 @@ impl OptimizedEmitter<'_> {
             Const(value) => {
                 if self.legacy.image.tabled {
                     let at = at.ok_or("读表常量缺位点")?;
-                    let frame = &self.function.frames[0];
-                    let pc = self.legacy.program.regions[&frame.region].steps.iter()
+                    let region = self.frame_region(at);
+                    let pc = self.legacy.program.regions[&region].steps.iter()
                         .position(|step| step.site == at.site).ok_or("读表常量位点不属于本区域")?;
                     let layout = self.value_layout(inst.results[0].0, env)?;
-                    let table = self.legacy.datum(super::Datum::Constant { function: frame.region.clone(), pc, layout });
+                    let table = self.legacy.datum(super::Datum::Constant { function: region, pc, layout });
                     return Ok(vec![self.scalar(&names[0], &format!("entry->tables[{table}][0]"))]);
                 }
                 let expr = self.const_word(&inst.results[0].1, value)?;
@@ -865,11 +874,14 @@ impl OptimizedEmitter<'_> {
                 writeln!(self.body, "if (!{}) return {fault};", scalar(*value)?).unwrap();
                 Ok(vec![])
             }
-            Assume(kind, value, _) => {
+            // 断言的条件已由凭据证明（校验器在最终形上复核），发布构建不再求值。世界根的有效性除外：
+            // 原生世界可经快照恢复成缺某个资源的状态，区域代码仍在原位点复验根，故障位点与证明前相同。
+            Assume(kind, value, _) if self.roots.contains(&scalar(*value)?) => {
                 let fault = self.fault(*kind, at);
                 writeln!(self.body, "if (!{}) return {fault};", scalar(*value)?).unwrap();
                 Ok(vec![])
             }
+            Assume(..) => Ok(vec![]),
             Charge(class) => {
                 let (site, ordinal) = self.site(at.cloned());
                 let force = match class { ChargeClass::Forced => 1, ChargeClass::Owned => 1, ChargeClass::Inherited => 0 };
@@ -878,6 +890,31 @@ impl OptimizedEmitter<'_> {
             }
             MeterGuard(budget, owned, inherited) => {
                 let expr = format!("(*ctx->budget >= {} && *ctx->fuel >= {} + (call->metered ? {} : 0))", scalar(*budget)?, scalar(*owned)?, scalar(*inherited)?);
+                Ok(vec![self.scalar(&names[0], &expr)])
+            }
+            // 余额局部化：观察者之间两本账在 C 局部里，观察者前写回、后重读；故障出口不写回（整帧作废）。
+            ReadLedger => Ok(vec![self.scalar(&names[0], "*ctx->budget"), self.scalar(&names[1], "*ctx->fuel")]),
+            WriteLedger(budget, fuel) => {
+                writeln!(self.body, "*ctx->budget = {}; *ctx->fuel = {};", scalar(*budget)?, scalar(*fuel)?).unwrap();
+                Ok(vec![])
+            }
+            ChargeLocal(class, budget, fuel) => {
+                let (site, ordinal) = self.site(at.cloned());
+                let force = match class { ChargeClass::Forced | ChargeClass::Owned => "1", ChargeClass::Inherited => "call->metered" };
+                let (budget, fuel) = (scalar(*budget)?, scalar(*fuel)?);
+                writeln!(self.declared, "uint64_t {}, {};", names[0], names[1]).unwrap();
+                writeln!(self.body, "if (!{budget}) return n3_region_v2_fault(ctx, N6_ABANDONED, {site}, {ordinal});").unwrap();
+                writeln!(self.body, "{} = {budget} - 1;", names[0]).unwrap();
+                writeln!(self.body, "if ({force}) {{ if (!{fuel}) return n3_region_v2_fault(ctx, N6_FUEL, {site}, {ordinal}); {} = {fuel} - 1; }} else {} = {fuel};", names[1], names[1]).unwrap();
+                Ok(vec![Rep::Scalar(names[0].clone()), Rep::Scalar(names[1].clone())])
+            }
+            MeterGuardLocal(budget, owned, inherited, live_budget, live_fuel) => {
+                // 燃料上界的和饱和：任何一步溢出就当守卫不成立。
+                let need = self.legacy.fresh("need");
+                let wrapped = self.legacy.fresh("wrapped");
+                writeln!(self.declared, "uint64_t {need}; int {wrapped};").unwrap();
+                writeln!(self.body, "{wrapped} = __builtin_add_overflow((uint64_t){}, call->metered ? (uint64_t){} : 0, &{need});", scalar(*owned)?, scalar(*inherited)?).unwrap();
+                let expr = format!("(!{wrapped} && {} >= {} && {} >= {need})", scalar(*live_budget)?, scalar(*budget)?, scalar(*live_fuel)?);
                 Ok(vec![self.scalar(&names[0], &expr)])
             }
             Resource(name) => {
@@ -912,8 +949,10 @@ impl OptimizedEmitter<'_> {
             }
             Valid(value) => {
                 let place = get(*value)?.place()?;
+                let world = matches!(place.slot, Slot::World(_));
                 let layout = self.place_layout_of(*value, env)?;
                 let expr = self.valid(place, &layout, at)?;
+                if world { self.roots.insert(names[0].clone()); }
                 Ok(vec![self.scalar(&names[0], &expr)])
             }
             CanTakeLocal(value) => {
@@ -1018,6 +1057,42 @@ impl OptimizedEmitter<'_> {
                 self.write_values(place, &layout, &values, at)?;
                 Ok(vec![])
             }
+            Clear(value) => {
+                let layout = self.place_layout_of(*value, env)?;
+                let Slot::World(world) = &get(*value)?.place()?.slot else { return Err("区域清空仅支持世界数组".into()) };
+                let Layout::Array(_) = self.legacy.layout(&layout) else { return Err("区域清空需要动态数组".into()) };
+                let path = intern(&mut self.legacy.image.paths, (world.kind, world.path.clone()));
+                let (site, ordinal) = self.site(at.cloned());
+                self.host(format_args!("N6_HOST(12, {path}, {}, {}, 0, 0, NULL, {site}, {ordinal});", world.entity, world.install));
+                Ok(vec![])
+            }
+            Push(value, items) => {
+                let layout = self.place_layout_of(*value, env)?;
+                let Slot::World(world) = get(*value)?.place()?.slot.clone() else { return Err("区域追加仅支持世界数组".into()) };
+                let Layout::Array(element) = self.legacy.layout(&layout).clone() else { return Err("区域追加需要动态数组".into()) };
+                let width = self.legacy.width(&element)?;
+                let item = self.legacy.fresh("item");
+                writeln!(self.declared, "uint64_t {item}[{}];", width.max(1)).unwrap();
+                for (index, id) in items.iter().enumerate() { writeln!(self.body, "{item}[{index}] = {};", scalar(*id)?).unwrap(); }
+                let (site, ordinal) = self.site(at.cloned());
+                // 资源上元素平铺的数组在区内追加（尾页快路径，满页经回调）；其余经宿主操作 13。
+                let array = match world.kind {
+                    Kind::Resource(resource) => self.legacy.array(resource, &world.path, &layout).ok(),
+                    _ => None,
+                };
+                match array {
+                    Some(array) if self.phys.enabled => self.phys_push(array, &item, site, ordinal),
+                    Some(array) => {
+                        writeln!(self.body, "N6_STATUS(n3_region_v2_array_push(ctx, entry->arrays[{array}], {item}), {site}, {ordinal});").unwrap();
+                        self.clobber();
+                    }
+                    None => {
+                        let op = intern(&mut self.legacy.image.array_ops, (world.kind, world.path.clone(), element));
+                        self.host(format_args!("N6_HOST_IN(13, {op}, {}, {}, 0, 0, NULL, {item}, {site}, {ordinal});", world.entity, world.install));
+                    }
+                }
+                Ok(vec![])
+            }
             TakeLocal(value) => {
                 let place = get(*value)?.place()?.clone();
                 let layout = self.place_layout_of(*value, env)?;
@@ -1064,6 +1139,8 @@ impl OptimizedEmitter<'_> {
                 Ok(names.iter().enumerate().map(|(index, name)| self.scalar(name, &format!("{output}[{index}]"))).collect())
             }
             RawOp { raw, outputs } => self.raw_op(raw, outputs, inst.at.as_ref(), &names, env),
+            // 内联帧的进入与离开在原生代码里没有动作：被调者的局部位置不会在返回后再被访问。
+            EnterInline(_) | LeaveInline(_) => Ok(vec![]),
             other => Err(format!("优化形指令尚未发射 {}", other_name(other))),
         }
     }
@@ -1179,6 +1256,20 @@ impl OptimizedEmitter<'_> {
     }
 
     fn checked_arithmetic(&mut self, number: Number, op: ArithOp, left: &str, right: &str) -> Result<(String, String), String> {
+        // 加减乘在语义类型上按溢出标志算：精确结果落在类型内与不溢出等价；`fix` 的加减是 64 位有符号整数加减。
+        let typed = match number {
+            Number::Integer { bits, signed, .. } => Some(int_type(bits, signed)),
+            Number::Fix if matches!(op, ArithOp::Add | ArithOp::Sub) => Some("int64_t".to_owned()),
+            _ => None,
+        };
+        if let Some(ty) = typed && matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul) {
+            let result = self.legacy.fresh("checked");
+            let ok = self.legacy.fresh("ok");
+            writeln!(self.declared, "{ty} {result}; uint64_t {ok};").unwrap();
+            let builtin = match op { ArithOp::Add => "add", ArithOp::Sub => "sub", _ => "mul" };
+            writeln!(self.body, "{ok} = !__builtin_{builtin}_overflow(({ty}){left}, ({ty}){right}, &{result});").unwrap();
+            return Ok((canonical(number, &result), ok));
+        }
         let exact = self.legacy.fresh("checked");
         let ok = self.legacy.fresh("ok");
         writeln!(self.declared, "__int128 {exact}; uint64_t {ok};").unwrap();
@@ -1320,16 +1411,17 @@ impl OptimizedEmitter<'_> {
     fn term(&mut self, end: &Terminator, edges: &[Edge], current: usize, env: &BTreeMap<ValueId, Rep>) -> Result<(), String> {
         match &end.term {
             Term::Br(test, _, _) => {
-                let test = env.get(test).ok_or("分支缺条件")?.scalar()?;
+                // 两条边各有落脚处：给后继的块参数赋值，再跳过去。两处之间物理化状态相同。
+                let test = env.get(test).ok_or("分支缺条件")?.scalar()?.to_owned();
                 let yes = self.find_edge(edges, current, 0);
                 let no = self.find_edge(edges, current, 1);
-                if self.phys.enabled {
-                    let code = self.phys.leave(yes, edges) + &self.phys.leave(no, edges);
-                    self.body.push_str(&code);
-                }
-                writeln!(self.body, "if ({test}) goto {}; else goto {};\n",
-                    self.block_label(edges[yes].to), self.block_label(edges[no].to)).unwrap();
-                Ok(())
+                let (yes_label, no_label) = (self.legacy.fresh("n6_yes"), self.legacy.fresh("n6_no"));
+                writeln!(self.body, "if ({test}) goto {yes_label}; else goto {no_label};\n{yes_label}:;").unwrap();
+                let state = self.phys.state();
+                self.edge(yes, edges, env, None)?;
+                self.phys.restore(state);
+                writeln!(self.body, "{no_label}:;").unwrap();
+                self.edge(no, edges, env, None)
             }
             Term::Jump(_) => self.edge(self.find_edge(edges, current, 0), edges, env, None),
             Term::Ret(values) => {
@@ -1466,10 +1558,10 @@ impl OptimizedEmitter<'_> {
         Ok(slots)
     }
 
-    fn ensure_raw_outputs(&mut self, outputs: &[Id], slots: &mut BTreeMap<String, Slot>) -> Result<(), String> {
+    fn ensure_raw_outputs(&mut self, region: &str, outputs: &[Id], slots: &mut BTreeMap<String, Slot>) -> Result<(), String> {
         for output in outputs {
             if slots.contains_key(output) { continue; }
-            let width = self.slot_width(output)?;
+            let width = self.slot_width(region, output)?;
             let temporary = self.legacy.fresh("raw_out");
             writeln!(self.declared, "uint64_t {temporary}[{}];", width.max(1)).unwrap();
             slots.insert(output.clone(), Slot::Words(temporary));
@@ -1478,53 +1570,51 @@ impl OptimizedEmitter<'_> {
     }
 
     fn raw_op(&mut self, raw: &Raw, outputs: &[Id], at: Option<&At>, names: &[String], env: &BTreeMap<ValueId, Rep>) -> Result<Vec<Rep>, String> {
-        let mut slots = self.raw_slots(raw, env)?;
-        self.ensure_raw_outputs(outputs, &mut slots)?;
         let at = at.ok_or("原样指令缺位点")?;
-        let frame = &self.function.frames[0];
-        let region = &self.legacy.program.regions[&frame.region];
-        let pc = region.steps.iter().position(|step| step.site == at.site).ok_or("原样位点不属于本区域")?;
+        let region = self.frame_region(at);
+        let mut slots = self.raw_slots(raw, env)?;
+        self.ensure_raw_outputs(&region, outputs, &mut slots)?;
+        let pc = self.legacy.program.regions[&region].steps.iter().position(|step| step.site == at.site).ok_or("原样位点不属于本区域")?;
         let step = Step { site: at.site.clone(), failure: raw.op.can_fail(), op: raw.op.clone() };
         let label = self.legacy.fresh("raw");
         let target = format!("{label}_stuck");
-        self.legacy.step(&mut self.body, &mut self.declared, &mut slots, &frame.region, pc, &step, "call->result", &|_| target.clone(), &label)?;
-        self.bind_raw_outputs(outputs, names, &slots)
+        self.legacy.step(&mut self.body, &mut self.declared, &mut slots, &region, pc, &step, "call->result", &|_| target.clone(), &label)?;
+        self.bind_raw_outputs(&region, outputs, names, &slots)
     }
 
     fn raw_term(&mut self, raw: &Raw, normal: &Exit, exhausted: &Exit, normal_edge: usize, exhausted_edge: usize,
         at: Option<&At>, env: &BTreeMap<ValueId, Rep>) -> Result<(), String>
     {
+        let at = at.ok_or("原样终结缺位点")?;
+        let region = self.frame_region(at);
         let mut slots = self.raw_slots(raw, env)?;
         for output in normal.outputs.iter().chain(&exhausted.outputs) {
             if !slots.contains_key(output) {
-                let width = self.slot_width(output)?;
+                let width = self.slot_width(&region, output)?;
                 let temporary = self.legacy.fresh("raw_out");
                 writeln!(self.declared, "uint64_t {temporary}[{}];", width.max(1)).unwrap();
                 slots.insert(output.clone(), Slot::Words(temporary));
             }
         }
-        let at = at.ok_or("原样终结缺位点")?;
-        let frame = &self.function.frames[0];
-        let region = &self.legacy.program.regions[&frame.region];
-        let pc = region.steps.iter().position(|step| step.site == at.site).ok_or("原样位点不属于本区域")?;
+        let pc = self.legacy.program.regions[&region].steps.iter().position(|step| step.site == at.site).ok_or("原样位点不属于本区域")?;
         let step = Step { site: at.site.clone(), failure: raw.op.can_fail(), op: raw.op.clone() };
         let label = self.legacy.fresh("raw");
         let exhausted_label = format!("{label}_exhausted");
-        self.legacy.step(&mut self.body, &mut self.declared, &mut slots, &frame.region, pc, &step, "call->result", &|_| exhausted_label.clone(), &label)?;
+        self.legacy.step(&mut self.body, &mut self.declared, &mut slots, &region, pc, &step, "call->result", &|_| exhausted_label.clone(), &label)?;
         let normal_label = format!("{label}_normal");
         writeln!(self.body, "{normal_label}:;\n").unwrap();
         let edges = self.edges()?;
-        self.edge(normal_edge, &edges, env, Some(&slots))?;
+        self.edge(normal_edge, &edges, env, Some((&region, &slots)))?;
         writeln!(self.body, "{exhausted_label}:;\n").unwrap();
-        self.edge(exhausted_edge, &edges, env, Some(&slots))
+        self.edge(exhausted_edge, &edges, env, Some((&region, &slots)))
     }
 
-    fn bind_raw_outputs(&mut self, outputs: &[Id], names: &[String], slots: &BTreeMap<String, Slot>) -> Result<Vec<Rep>, String> {
+    fn bind_raw_outputs(&mut self, region: &str, outputs: &[Id], names: &[String], slots: &BTreeMap<String, Slot>) -> Result<Vec<Rep>, String> {
         let mut reps = Vec::new();
         let mut offset = 0;
         for output in outputs {
             let slot = slots.get(output).ok_or("原样输出缺槽")?;
-            let width = self.slot_width(output)?;
+            let width = self.slot_width(region, output)?;
             match slot {
                 Slot::Words(words) => {
                     for index in 0..width {
@@ -1535,7 +1625,7 @@ impl OptimizedEmitter<'_> {
                 }
                 _ => {
                     let name = names.get(offset).ok_or("原样输出值缺名字")?;
-                    let rep = self.slot_rep(output, slot.clone())?;
+                    let rep = self.slot_rep(region, output, slot.clone())?;
                     let _ = name;
                     reps.push(rep);
                     offset += 1;
@@ -1658,4 +1748,27 @@ pub(crate) fn callee_fact(program: &Program, callee: &str) -> Option<String> {
     use faux_exec::abi::{Domain, EntryKey, EntryKind, Fact, Meter};
     let key = EntryKey { region: callee.to_owned(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind: EntryKind::Call };
     faux_pipeline::premises::fact_value(program, &Fact::Callee(key))
+}
+
+/// 从入口块可达的块，按逆后序。
+fn reverse_postorder(function: &Function) -> Vec<&Block> {
+    let index: BTreeMap<BlockId, usize> = function.blocks.iter().enumerate().map(|(index, block)| (block.id, index)).collect();
+    let mut seen = vec![false; function.blocks.len()];
+    let mut order = vec![];
+    let mut stack = vec![(0, 0)];
+    seen[0] = true;
+    while let Some((block, next)) = stack.pop() {
+        if let Some(successor) = physical::successors(&function.blocks[block].end.term).get(next) {
+            stack.push((block, next + 1));
+            let successor = index[successor];
+            if !seen[successor] {
+                seen[successor] = true;
+                stack.push((successor, 0));
+            }
+        } else {
+            order.push(&function.blocks[block]);
+        }
+    }
+    order.reverse();
+    order
 }
