@@ -1408,9 +1408,15 @@ impl<'a> Writer<'_, 'a> {
                 if !shape.constant(shape.layout(dst), constant, &mut leaves) {
                     return self.raw(open, pc);
                 }
+                // 来自常量或注册表事实的字面量带上位点，折叠遍据此区分开口版里不能折叠的值。
+                let text = site.to_string();
+                let backed = self.record.sites().iter().any(|(known, _)| *known == text);
                 let values = leaves
                     .into_iter()
-                    .map(|(ty, leaf)| self.pure(open, ty, Op::Const(leaf)))
+                    .map(|(ty, leaf)| {
+                        let at = backed.then(|| at(site.clone())).flatten();
+                        self.emit(open, vec![ty], Op::Const(leaf), at)[0]
+                    })
                     .collect();
                 Self::set(open, dst, values);
                 return;

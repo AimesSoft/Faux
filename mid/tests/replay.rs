@@ -121,6 +121,15 @@ fn promote_locals(module: &Module) -> Module {
     faux_mid::promote::apply(module).module
 }
 
+fn fold_constants(module: &Module) -> Module {
+    faux_mid::fold::run(
+        module,
+        &Default::default(),
+        faux_mid::fold::Options::closed(),
+    )
+    .unwrap()
+}
+
 fn wrong_const(module: &Module) -> Module {
     let mut module = module.clone();
     for function in module.functions.values_mut() {
@@ -258,7 +267,8 @@ fn public_query_and_tasks_replay_after_each_pass() {
                 ("重编号基本块", rename_blocks),
                 ("拆分返回", split_returns),
                 ("提升局部", promote_locals),
-                ],
+                ("折叠常量", fold_constants),
+            ],
             &entries,
         )
         .unwrap_or_else(|err| panic!("{name}：{err}"));
@@ -402,6 +412,7 @@ fn demo_hot_regions_replay_after_each_pass() {
             ("重编号基本块", rename_blocks),
             ("拆分返回", split_returns),
             ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
         ],
         &entries,
     )
@@ -472,6 +483,7 @@ fn calls_and_resumptions_replay_from_real_states() {
             ("重编号基本块", rename_blocks),
             ("拆分返回", split_returns),
             ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
         ],
         &entries,
     )
@@ -521,6 +533,7 @@ inner:1 - Return "v"
             ("重编号基本块", rename_blocks),
             ("拆分返回", split_returns),
             ("提升局部", promote_locals),
+            ("折叠常量", fold_constants),
         ],
         &entries,
     )
