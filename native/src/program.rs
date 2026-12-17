@@ -643,6 +643,26 @@ pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, St
     lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &BTreeMap::new())
 }
 
+thread_local! {
+    static PHYSICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// 区域代码是否做物理化：描述符的解析结果在两次回调之间复用。
+pub(crate) fn physical_enabled() -> bool {
+    PHYSICAL.with(std::cell::Cell::get)
+}
+
+/// 在 `f` 内降级出的区域代码不做物理化，每次访问都从区域上下文解析描述符，供量具做前后对照；
+/// 只影响当前线程。
+pub fn without_physicalization<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { PHYSICAL.with(|flag| flag.set(self.0)); }
+    }
+    let _restore = Restore(PHYSICAL.with(|flag| flag.replace(false)));
+    f()
+}
+
 /// 封闭全原生镜像，`targets` 走区域路径：段根直接进入；其余是同步调用入口，
 /// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
 pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {

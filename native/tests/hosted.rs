@@ -638,9 +638,14 @@ b:10 - Return "u"
     let hosted = lower_all_native_hosted(&program, &roots, &roots).unwrap();
     let (_, source) = hosted.hosted_source().unwrap();
     assert!(
-        source.contains("n3_region_v2_array_read(ctx,")
-            && source.contains("n3_region_v2_array_write(ctx,"),
+        source.contains("n6_element_valid(") && source.contains("n6_backup_array(ctx,"),
         "标量 [i32] 资源数组应直接走 Region v2 读写路径"
+    );
+    let plain = faux_native::program::without_physicalization(|| lower_all_native_hosted(&program, &roots, &roots).unwrap());
+    let (_, plain_source) = plain.hosted_source().unwrap();
+    assert!(
+        plain_source.contains("n3_region_v2_array_read(ctx,") && plain_source.contains("n3_region_v2_array_write(ctx,"),
+        "不做物理化时仍用逐次检查的数组读写"
     );
     let (library, dir) = compile(&hosted, "scalar-array");
     let mut native = unsafe { Session::new(&program, &hosted, &library).unwrap() };

@@ -299,6 +299,14 @@ uint64_t n3_v2_spawn(N3World *);
 uint32_t n3_v2_destroy(N3World *, uint64_t born);
 uint32_t n3_v2_destroy_root(N3World *, N3Root);
 
+/* 描述符加载计数（只用于量具）：定义 N3_DESCRIPTOR_COUNT 后，每次解引用 ctx->columns[…]（页表或步长）
+   与 ctx->arrays[…]（数组视图）各加一；未定义时不产生任何代码。计数器由区域代码所在的库定义。 */
+#ifdef N3_DESCRIPTOR_COUNT
+extern uint64_t n3_descriptor_loads;
+#define N3_DESCRIPTOR_LOAD() (++n3_descriptor_loads)
+#else
+#define N3_DESCRIPTOR_LOAD() ((void)0)
+#endif
 static inline N3RegionEntityV2 n3_region_v2_entity(const N3RegionContextV2 *ctx, uint64_t born) {
     N3RegionEntityV2 result = {born, born - 1 < ctx->births ? ctx->rows[born - 1] : 0};
     return result;
@@ -306,6 +314,7 @@ static inline N3RegionEntityV2 n3_region_v2_entity(const N3RegionContextV2 *ctx,
 static inline const N3RegionPageV2 *n3_region_v2_page(const N3RegionContextV2 *ctx, size_t column, uint32_t slot) {
     if (column == SIZE_MAX) return NULL;
     const N3RegionColumnV2 *view = ctx->columns + column;
+    N3_DESCRIPTOR_LOAD();
     size_t number = slot / 64;
     if (number >= view->count || !view->pages[number].stamps) return NULL;
     return view->pages + number;
@@ -339,7 +348,9 @@ static inline const N3RegionPageV2 *n3_region_v2_checked(const N3RegionContextV2
 static inline uint64_t *n3_region_v2_address(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
     const N3RegionPageV2 *page, uint32_t row) {
     if (!field.width) return NULL;
-    uint64_t *base = page->rows ? page->rows[row] : page->words + row * ctx->columns[field.column].stride;
+    uint64_t *base;
+    if (page->rows) base = page->rows[row];
+    else { N3_DESCRIPTOR_LOAD(); base = page->words + row * ctx->columns[field.column].stride; }
     return base + field.offset;
 }
 static inline uint32_t n3_region_v2_read(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
@@ -365,6 +376,7 @@ static inline uint32_t n3_region_v2_check_array_parent(const N3RegionContextV2 *
    成功时给出当前长度。是否超出 i32 由调用方在同一位点随后检查。 */
 static inline uint32_t n3_region_v2_array_len(const N3RegionContextV2 *ctx, N3RegionArrayV2 array, size_t *out) {
     if (n3_region_v2_stamp(ctx, array.column, 0) != 1) return N3_INVALID_LOCATION;
+    N3_DESCRIPTOR_LOAD();
     *out = *ctx->arrays[array.index].len;
     return N3_OK;
 }
@@ -372,6 +384,7 @@ static inline uint32_t n3_region_v2_array_index(const N3RegionContextV2 *ctx, N3
     int32_t index, N3RegionElementV2 *out) {
     const size_t at = (size_t)index;
     const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    N3_DESCRIPTOR_LOAD();
     if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || at >= *view->len) return N3_INVALID_LOCATION;
     *out = (N3RegionElementV2){at, view->epoch, view->pages[at / 64].stamps[at % 64]};
     return N3_OK;
@@ -382,6 +395,7 @@ static inline uint32_t n3_region_v2_array_index(const N3RegionContextV2 *ctx, N3
 static inline uint32_t n3_region_v2_check_array_element(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
     N3RegionElementV2 element) {
     const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    N3_DESCRIPTOR_LOAD();
     if (n3_region_v2_stamp(ctx, array.column, 0) != 1 || element.epoch != view->epoch || element.index >= *view->len)
         return N3_INVALID_LOCATION;
     return view->pages[element.index / 64].stamps[element.index % 64] == element.stamp ? N3_OK : N3_INVALID_LOCATION;
@@ -392,6 +406,7 @@ static inline uint32_t n3_region_v2_check_array_element(const N3RegionContextV2 
 static inline uint32_t n3_region_v2_array_read(const N3RegionContextV2 *ctx, N3RegionArrayV2 array,
     N3RegionElementV2 element, const uint64_t **out) {
     if (n3_region_v2_check_array_element(ctx, array, element)) return N3_INVALID_LOCATION;
+    N3_DESCRIPTOR_LOAD();
     *out = ctx->arrays[array.index].pages[element.index / 64].values + element.index % 64 * array.width;
     return N3_OK;
 }
@@ -402,11 +417,13 @@ static inline uint32_t n3_region_v2_array_write(const N3RegionContextV2 *ctx, N3
     N3RegionElementV2 element, uint64_t **out) {
     const size_t number = element.index / 64, row = element.index % 64;
     if (n3_region_v2_check_array_element(ctx, array, element)) return N3_INVALID_LOCATION;
+    N3_DESCRIPTOR_LOAD();
     const N3RegionArrayPageV2 *page = &ctx->arrays[array.index].pages[number];
     if (!array.width) { *out = NULL; return N3_OK; }
     if (!page->words) {
         const uint32_t status = ctx->callbacks->array_backup(ctx, array.index, number);
         if (status) return status;
+        N3_DESCRIPTOR_LOAD();
         page = &ctx->arrays[array.index].pages[number];
     }
     *out = page->words + row * array.width;
@@ -422,6 +439,7 @@ static inline uint32_t n3_region_v2_array_push(const N3RegionContextV2 *ctx, N3R
     const uint64_t *item) {
     if (n3_region_v2_stamp(ctx, array.column, 0) != 1) return N3_INVALID_LOCATION;
     const N3RegionArrayViewV2 *view = &ctx->arrays[array.index];
+    N3_DESCRIPTOR_LOAD();
     const size_t at = *view->len;
     if (at >= view->tail.limit) return ctx->callbacks->array_push(ctx, array.index, item);
     const size_t row = at % 64;
@@ -464,6 +482,7 @@ static inline uint32_t n3_region_v2_write(const N3RegionContextV2 *ctx, N3Region
     if (!page->dirty) {
         uint32_t status = n3_region_v2_backup(ctx, field.column, slot / 64);
         if (status) return status;
+        N3_DESCRIPTOR_LOAD();
         page = &ctx->columns[field.column].pages[slot / 64];
     }
     *out = n3_region_v2_address(ctx, field, page, slot % 64);

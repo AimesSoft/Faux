@@ -94,6 +94,8 @@ struct Edge {
     exit: Option<Exit>,
 }
 
+mod physical;
+
 struct OptimizedEmitter<'a> {
     legacy: Emitter<'a>,
     function: &'a Function,
@@ -104,6 +106,7 @@ struct OptimizedEmitter<'a> {
     frozen: Vec<Vec<Value>>,
     paths: Vec<Vec<String>>,
     functions: Vec<String>,
+    phys: physical::Physical,
 }
 
 impl Lowering {
@@ -119,11 +122,13 @@ impl Lowering {
     ) -> Result<Self, String> {
         let symbol = format!("n6_hosted_{index}");
         let mut probe_data = shared.clone();
-        let (phis, rows, frozen, paths, functions) = {
+        let physical = super::super::physical_enabled();
+        let (phis, rows, frozen, paths, functions, probe_physical) = {
             let mut probe = OptimizedEmitter::new(program, module, ids, target, index, root, tabled,
                 &mut probe_data.strings, probe_data.sites.len())?;
+            probe.phys.enabled = physical;
             probe.emit_duplicated()?;
-            (probe.phis, probe.rows, probe.frozen, probe.paths, probe.functions)
+            (probe.phis, probe.rows, probe.frozen, probe.paths, probe.functions, probe.phys)
         };
         let mut emitter = OptimizedEmitter::new(program, module, ids, target, index, root, tabled,
             &mut shared.strings, shared.sites.len())?;
@@ -132,6 +137,10 @@ impl Lowering {
         emitter.frozen = frozen;
         emitter.paths = paths;
         emitter.functions = functions;
+        emitter.phys.enabled = physical;
+        if physical {
+            emitter.phys.plan(emitter.function, &probe_physical);
+        }
         let source = emitter.emit()?;
         let buf_epochs = if emitter.legacy.image.buffers.is_empty() {
             String::new()
@@ -233,6 +242,7 @@ impl<'a> OptimizedEmitter<'a> {
             frozen: vec![],
             paths: vec![],
             functions: vec![],
+            phys: Default::default(),
         })
     }
 }
@@ -263,11 +273,12 @@ impl OptimizedEmitter<'_> {
             }
         }
         writeln!(self.body, "goto {};\n", self.block_label(BlockId(0))).unwrap();
+        // 值的表示在整个函数里有效：SSA 值的定义支配它的每次使用，C 名字都在函数作用域。
+        let mut env = BTreeMap::new();
         for block in &self.function.blocks {
             let Some(entries) = incoming.get(&block.id) else { continue };
             let current = entries[0];
             writeln!(self.body, "{}:;\n", self.block_label(block.id)).unwrap();
-            let mut env = BTreeMap::new();
             for (param, ty) in &block.params {
                 let rep = if matches!(ty, Type::Word(_) | Type::Bits) {
                     Rep::Scalar(self.value_name(*param))
@@ -276,16 +287,33 @@ impl OptimizedEmitter<'_> {
                 };
                 env.insert(*param, rep);
             }
-            for inst in &block.body {
-                let reps = self.inst(inst, &mut env)?;
-                for ((result, _), rep) in inst.results.iter().zip(reps) {
-                    env.insert(*result, rep);
-                }
+            if self.phys.enabled {
+                let params: Vec<String> = block.params.iter().map(|(id, _)| self.phi_name(*id)).collect();
+                self.phys.enter(block.id, entries, &edges, &params);
             }
-            self.term(&block.end, &edges, current, &mut env)?;
+            self.block(block, &edges, current, &mut env)?;
         }
         writeln!(self.body, "n6_return:;\n").unwrap();
-        Ok(std::mem::take(&mut self.body))
+        let body = std::mem::take(&mut self.body);
+        Ok(if self.phys.enabled { self.phys.fill(&body) } else { body })
+    }
+
+    /// 发射块体与终结指令。效果表登记为回调的指令之后全部地址值失效。
+    fn block(&mut self, block: &Block, edges: &[Edge], current: usize, env: &mut BTreeMap<ValueId, Rep>) -> Result<(), String> {
+        for inst in &block.body {
+            let reps = self.inst(inst, env)?;
+            if faux_mid::effects::effect(&inst.op).callback {
+                self.clobber();
+            }
+            for ((result, _), rep) in inst.results.iter().zip(reps) {
+                env.insert(*result, rep);
+            }
+        }
+        // 终结指令里的回调（调用、原样终结）发生在跳向后继之前；之间不用地址值，在这里杀死即可。
+        if faux_mid::effects::term_effect(&block.end.term).callback {
+            self.clobber();
+        }
+        self.term(&block.end, edges, current, env)
     }
 
     fn emit_duplicated(&mut self) -> Result<String, String> {
@@ -294,12 +322,12 @@ impl OptimizedEmitter<'_> {
         for (index, edge) in edges.iter().enumerate() {
             incoming.entry(edge.to).or_default().push(index);
         }
+        let mut env = BTreeMap::new();
         for block in &self.function.blocks {
             let Some(entries) = incoming.get(&block.id) else { continue };
             for &edge in entries {
                 let label = self.edge_label(edge);
                 writeln!(self.body, "{label}:;\n").unwrap();
-                let mut env = BTreeMap::new();
                 let mut param_index = 0;
                 for (param, ty) in &block.params {
                     let rep = if matches!(ty, Type::Word(_) | Type::Bits) {
@@ -314,13 +342,10 @@ impl OptimizedEmitter<'_> {
                     };
                     env.insert(*param, rep);
                 }
-                for inst in &block.body {
-                    let reps = self.inst(inst, &mut env)?;
-                    for ((result, _), rep) in inst.results.iter().zip(reps) {
-                        env.insert(*result, rep);
-                    }
+                if self.phys.enabled {
+                    self.phys.enter_probe(block.id);
                 }
-                self.term(&block.end, &edges, edge, &mut env)?;
+                self.block(block, &edges, edge, &mut env)?;
             }
         }
         writeln!(self.body, "n6_return:;\n").unwrap();
@@ -551,7 +576,7 @@ impl OptimizedEmitter<'_> {
                 _ => return Err("块参数类型不符".into()),
             }
         }
-        writeln!(self.body, "goto {};\n", self.block_label(spec.to)).unwrap();
+        self.goto(edge, edges);
         Ok(())
     }
 
@@ -651,7 +676,13 @@ impl OptimizedEmitter<'_> {
             Slot::Words(words) => {
                 for index in 0..count { writeln!(self.body, "{temporary}[{index}] = ({words} + {index})[0];").unwrap(); }
             }
-            Slot::World(world) => self.legacy.read_world(&mut self.body, world, layout, &temporary, site, ordinal)?,
+            Slot::World(world) if self.phys_applies(world, layout) => self.phys_read_world(world, layout, &temporary, site, ordinal)?,
+            Slot::World(world) => {
+                self.legacy.read_world(&mut self.body, world, layout, &temporary, site, ordinal)?;
+                // 文本经宿主取句柄。
+                if self.legacy.contains_text(layout) { self.clobber(); }
+            }
+            Slot::Element(array, element) if self.phys.enabled => self.phys_read_element(*array, element, &temporary, count, site, ordinal),
             Slot::Element(array, element) => {
                 writeln!(self.body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_array_read(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                 super::copy(&mut self.body, &temporary, "address", count);
@@ -666,7 +697,8 @@ impl OptimizedEmitter<'_> {
             Slot::TableRef { key, function, pc, path } => self.legacy.table_row(&mut self.body, key, function, *pc, path, layout, &temporary)?,
             Slot::Buffer(buffer) => {
                 let target = self.legacy.buffer(layout)?;
-                writeln!(self.body, "N6_COPY_BUFFER({target}, {buffer}, {}, {site}, {ordinal});", self.legacy.image.buffers[target]).unwrap();
+                let width = self.legacy.image.buffers[target];
+                self.host(format_args!("N6_COPY_BUFFER({target}, {buffer}, {width}, {site}, {ordinal});"));
                 return Ok(vec![]);
             }
             other => return Err(format!("该位置不能读成标量：{other:?}")),
@@ -683,7 +715,13 @@ impl OptimizedEmitter<'_> {
             Slot::Words(words) => {
                 for index in 0..values.len() { writeln!(self.body, "({words} + {index})[0] = {temporary}[{index}];").unwrap(); }
             }
-            Slot::World(world) => self.legacy.write_world(&mut self.body, world, layout, &temporary, site, ordinal)?,
+            Slot::World(world) if self.phys_applies(world, layout) => self.phys_write_world(world, layout, &temporary, site, ordinal)?,
+            Slot::World(world) => {
+                // 旧写入口的写屏障与文本写回都在里面回调，不重取这里的地址值。
+                self.legacy.write_world(&mut self.body, world, layout, &temporary, site, ordinal)?;
+                self.clobber();
+            }
+            Slot::Element(array, element) if self.phys.enabled => self.phys_write_element(*array, element, &temporary, values.len(), site, ordinal),
             Slot::Element(array, element) => {
                 writeln!(self.body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                 super::copy(&mut self.body, "address", &temporary, values.len());
@@ -845,7 +883,14 @@ impl OptimizedEmitter<'_> {
                 let row = self.legacy.fresh("born");
                 let install = self.legacy.fresh("stamp");
                 writeln!(self.declared, "uint64_t {row}, {install};").unwrap();
-                writeln!(self.body, "{row} = n6_row(call, {}); {install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {row}));", scalar(*entity)?).unwrap();
+                writeln!(self.body, "{row} = n6_row(call, {});", scalar(*entity)?).unwrap();
+                if self.phys.enabled {
+                    let place = WorldPlace { kind: Kind::Component(id), path: vec![], entity: row.clone(), install: install.clone() };
+                    let stamp = self.phys_stamp(&place)?;
+                    writeln!(self.body, "{install} = {stamp};").unwrap();
+                } else {
+                    writeln!(self.body, "{install} = n3_region_v2_component(ctx, {column}, n3_region_v2_entity(ctx, {row}));").unwrap();
+                }
                 Ok(vec![Rep::Place(PlaceRep { slot: Slot::World(WorldPlace { kind: Kind::Component(id), path: vec![], entity: row, install }), alive: None, whole: false })])
             }
             Local(values) => {
@@ -881,7 +926,11 @@ impl OptimizedEmitter<'_> {
                         let len = self.legacy.fresh("len");
                         writeln!(self.declared, "size_t {len};").unwrap();
                         let (site, ordinal) = self.site(at.cloned());
-                        writeln!(self.body, "N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{array}], &{len}), {site}, {ordinal});").unwrap();
+                        if self.phys.enabled {
+                            self.phys_len(array, &len, site, ordinal);
+                        } else {
+                            writeln!(self.body, "N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{array}], &{len}), {site}, {ordinal});").unwrap();
+                        }
                         format!("{len}")
                     }
                     other => return Err(format!("Len 不支持该位置：{other:?}")),
@@ -932,7 +981,11 @@ impl OptimizedEmitter<'_> {
                         let element = self.legacy.fresh("element");
                         writeln!(self.declared, "N3RegionElementV2 {element};").unwrap();
                         let (site, ordinal) = self.site(at.cloned());
-                        writeln!(self.body, "N6_STATUS(n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t){index}, &{element}), {site}, {ordinal});").unwrap();
+                        if self.phys.enabled {
+                            self.phys_index(array, &element, &index, site, ordinal);
+                        } else {
+                            writeln!(self.body, "N6_STATUS(n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t){index}, &{element}), {site}, {ordinal});").unwrap();
+                        }
                         Slot::Element(array, element)
                     }
                     Slot::Buffer(buffer) => {
@@ -968,12 +1021,13 @@ impl OptimizedEmitter<'_> {
             }
             Destroy(entity) => {
                 let (site, ordinal) = self.site(at.cloned());
-                writeln!(self.body, "N6_HOST(3, 0, {}[0], 0, 0, 0, NULL, {site}, {ordinal});", scalar(*entity)?).unwrap();
+                self.host(format_args!("N6_HOST(3, 0, {}, 0, 0, 0, NULL, {site}, {ordinal});", scalar(*entity)?));
                 Ok(vec![])
             }
             Spawn => {
                 let (site, ordinal) = self.site(at.cloned());
-                writeln!(self.body, "N6_HOST(8, 0, 0, 0, 0, 0, {}, {site}, {ordinal});", names[0]).unwrap();
+                writeln!(self.declared, "uint64_t {};", names[0]).unwrap();
+                self.host(format_args!("N6_HOST(8, 0, 0, 0, 0, 0, &{}, {site}, {ordinal});", names[0]));
                 Ok(vec![Rep::Scalar(names[0].clone())])
             }
             ExternCall(name, args, ret_layout) => {
@@ -999,7 +1053,7 @@ impl OptimizedEmitter<'_> {
                 let mut offset = 0;
                 for arg in args { for id in arg { writeln!(self.body, "{input}[{offset}] = {};", scalar(*id)?).unwrap(); offset += 1; } }
                 let (site, ordinal) = self.site(at.cloned());
-                writeln!(self.body, "N6_HOST_IN(20, {index}, 0, 0, {total}, 0, {output}, {input}, {site}, {ordinal});").unwrap();
+                self.host(format_args!("N6_HOST_IN(20, {index}, 0, 0, {total}, 0, {output}, {input}, {site}, {ordinal});"));
                 Ok(names.iter().enumerate().map(|(index, name)| self.scalar(name, &format!("{output}[{index}]"))).collect())
             }
             RawOp { raw, outputs } => self.raw_op(raw, outputs, inst.at.as_ref(), &names, env),
@@ -1216,6 +1270,9 @@ impl OptimizedEmitter<'_> {
                 if world.path.is_empty() && matches!(world.kind, Kind::Component(_)) {
                     match world.kind {
                         Kind::Component(component) => {
+                            if self.phys.enabled {
+                                return self.phys_valid_root(world);
+                            }
                             let column = intern(&mut self.legacy.image.components, component);
                             format!("({install} != 0 && n3_region_v2_component(ctx, entry->components[{column}], n3_region_v2_entity(ctx, {entity})) == {install})", entity = world.entity, install = world.install)
                         }
@@ -1228,16 +1285,23 @@ impl OptimizedEmitter<'_> {
                         let output = self.legacy.fresh("root_valid");
                         let (site, ordinal) = self.site(at.cloned());
                         writeln!(self.declared, "uint64_t {output};").unwrap();
-                        writeln!(self.body, "N6_HOST(23, {path}, 0, 0, 0, 0, &{output}, {site}, {ordinal});").unwrap();
+                        self.host(format_args!("N6_HOST(23, {path}, 0, 0, 0, 0, &{output}, {site}, {ordinal});"));
                         return Ok(output);
+                    }
+                    if self.phys.enabled {
+                        return self.phys_valid_root(world);
                     }
                     let field = intern(&mut self.legacy.image.fields, (Kind::Resource(resource), vec![], None));
                     format!("(n3_region_v2_check_root(ctx, entry->fields[{field}], n3_region_v2_entity(ctx, 0), 1) == N3_OK)")
                 } else {
                     let field = self.legacy.field(world, layout)?;
+                    if self.phys.enabled {
+                        return self.phys_valid_root(world);
+                    }
                     format!("(n3_region_v2_check_root(ctx, {field}, n3_region_v2_entity(ctx, {}), {}) == N3_OK)", world.entity, world.install)
                 }
             }
+            Slot::Element(array, element) if self.phys.enabled => self.phys_element_valid(*array, element),
             Slot::Element(array, element) => format!("(n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element}) == N3_OK)"),
             Slot::BufferElement(buffer, at, epoch) => format!("(buf_epoch[{buffer}] == {epoch} && (uint64_t){at} < call->buffers[{buffer}].len)"),
             Slot::Buffer(_) => "1".into(),
@@ -1252,6 +1316,10 @@ impl OptimizedEmitter<'_> {
                 let test = env.get(test).ok_or("分支缺条件")?.scalar()?;
                 let yes = self.find_edge(edges, current, 0);
                 let no = self.find_edge(edges, current, 1);
+                if self.phys.enabled {
+                    let code = self.phys.leave(yes, edges) + &self.phys.leave(no, edges);
+                    self.body.push_str(&code);
+                }
                 writeln!(self.body, "if ({test}) goto {}; else goto {};\n",
                     self.block_label(edges[yes].to), self.block_label(edges[no].to)).unwrap();
                 Ok(())
@@ -1309,7 +1377,7 @@ impl OptimizedEmitter<'_> {
                         }
                     }
                 }
-                writeln!(self.body, "goto {};\n", self.block_label(spec.to)).unwrap();
+                self.goto(target, edges);
                 Ok(())
             }
             Term::RawTerm { raw, normal, exhausted } => {
@@ -1319,6 +1387,15 @@ impl OptimizedEmitter<'_> {
             }
             Term::Yield { .. } => Err("优化形入口不能让出".into()),
         }
+    }
+
+    /// 沿 `edge` 跳到后继块；物理化时先记下这条边上可用的地址值，需要时预先解析循环里的地址。
+    fn goto(&mut self, edge: usize, edges: &[Edge]) {
+        if self.phys.enabled {
+            let code = self.phys.leave(edge, edges);
+            self.body.push_str(&code);
+        }
+        writeln!(self.body, "goto {};\n", self.block_label(edges[edge].to)).unwrap();
     }
 
     fn find_edge(&self, edges: &[Edge], current: usize, ordinal: usize) -> usize {

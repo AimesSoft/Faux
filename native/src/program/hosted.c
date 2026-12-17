@@ -109,6 +109,97 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
     call->buffers[target].len = call->buffers[source].len; \
 } while (0)
 
+#ifdef N3_DESCRIPTOR_COUNT
+uint64_t n3_descriptor_loads;
+#endif
+
+/* 物理化的地址值：某列里一个根所在页的描述符（资源的根恒在槽 0），连同列号、步长、槽号和
+   解析时实体是否存活。只在两次回调之间有效：回调后整份重取，写屏障慢路径返回后就地重取。 */
+typedef struct { const N3RegionPageV2 *page; size_t column, stride; uint32_t slot, live; } N6PageRef;
+/* 资源数组的地址值：父记录页（行 0）与数组视图。生命期同上。 */
+typedef struct { const N3RegionPageV2 *parent; const N3RegionArrayViewV2 *view; } N6ArrayRef;
+
+/* 与 n3_region_v2_entity、n3_region_v2_live、n3_region_v2_page 合起来同义，只取一次列描述符。 */
+static inline N6PageRef n6_page_ref(const N3RegionContextV2 *ctx, size_t column, uint64_t born, int resource) {
+    N6PageRef ref = {NULL, column, 0, 0, 1};
+    if (!resource) {
+        const N3RegionEntityV2 entity = n3_region_v2_entity(ctx, born);
+        ref.slot = entity.slot;
+        ref.live = (uint32_t)n3_region_v2_live(ctx, entity);
+    }
+    if (column != SIZE_MAX) {
+        const N3RegionColumnV2 *view = ctx->columns + column;
+        N3_DESCRIPTOR_LOAD();
+        const size_t number = ref.slot / 64;
+        ref.stride = view->stride;
+        if (number < view->count && view->pages[number].stamps) ref.page = view->pages + number;
+    }
+    return ref;
+}
+
+/* 与 n3_region_v2_check_root 同义：资源看根行已初始化，组件看实体存活且安装号未变。 */
+static inline int n6_root_valid(const N6PageRef *root, int resource, uint64_t install) {
+    if (resource) return root->page && root->page->stamps[0] != 0;
+    return install && root->live && root->page && root->page->stamps[root->slot % 64] == install;
+}
+
+/* 与 n3_region_v2_component 同义。 */
+static inline uint64_t n6_root_stamp(const N6PageRef *root) {
+    return root->live && root->page ? root->page->stamps[root->slot % 64] : 0;
+}
+
+/* 字段所在列里根所在的页及该列步长；与根同列时就是地址值里的页。 */
+static inline const N3RegionPageV2 *n6_column_page(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
+    const N6PageRef *root, size_t *stride) {
+    if (field.column == root->column) { *stride = root->stride; return root->page; }
+    const N3RegionPageV2 *page = n3_region_v2_page(ctx, field.column, root->slot);
+    if (page) { N3_DESCRIPTOR_LOAD(); *stride = ctx->columns[field.column].stride; }
+    return page;
+}
+
+/* 与 n3_region_v2_checked 同义：在原位点复验安装号，页取自地址值。 */
+static inline const N3RegionPageV2 *n6_field_page(const N3RegionContextV2 *ctx, N3RegionFieldV2 field,
+    const N6PageRef *root, uint64_t install, size_t *stride) {
+    if ((field.kind & ~N3_REGION_READ_ONLY) == N3_RESOURCE) install = 1;
+    else if (!install || !root->live) return NULL;
+    const N3RegionPageV2 *page = n6_column_page(ctx, field, root, stride);
+    return page && page->stamps[root->slot % 64] == install ? page : NULL;
+}
+
+/* 与 n3_region_v2_address 同义，步长取自地址值。 */
+static inline uint64_t *n6_address(N3RegionFieldV2 field, const N3RegionPageV2 *page, uint32_t row, size_t stride) {
+    if (!field.width) return NULL;
+    uint64_t *base = page->rows ? page->rows[row] : page->words + row * stride;
+    return base + field.offset;
+}
+
+static inline N6ArrayRef n6_array_ref(const N3RegionContextV2 *ctx, N3RegionArrayV2 array) {
+    N6ArrayRef ref = {n3_region_v2_page(ctx, array.column, 0), ctx->arrays + array.index};
+    N3_DESCRIPTOR_LOAD();
+    return ref;
+}
+
+/* 与 n3_region_v2_check_array_parent 同义。 */
+static inline int n6_array_parent(const N6ArrayRef *ref) {
+    return ref->parent && ref->parent->stamps[0] == 1;
+}
+
+/* 与 n3_region_v2_check_array_element 同义。 */
+static inline int n6_element_valid(const N6ArrayRef *ref, N3RegionElementV2 element) {
+    const N3RegionArrayViewV2 *view = ref->view;
+    return n6_array_parent(ref) && element.epoch == view->epoch && element.index < *view->len
+        && view->pages[element.index / 64].stamps[element.index % 64] == element.stamp;
+}
+
+/* 写屏障慢路径。返回后全部地址值都可能已失效，调用方必须重取还会用到的每一个。 */
+static inline uint32_t n6_backup_page(const N3RegionContextV2 *ctx, size_t column, size_t number) {
+    return ctx->callbacks->backup(ctx, column, number);
+}
+
+static inline uint32_t n6_backup_array(const N3RegionContextV2 *ctx, size_t array, size_t number) {
+    return ctx->callbacks->array_backup(ctx, array, number);
+}
+
 /* 推进当前活动查询，返回物理行号；耗尽返回 0。 */
 static inline uint64_t n6_advance(const N3RegionContextV2 *ctx) {
     uint64_t page;
