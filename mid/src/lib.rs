@@ -15,6 +15,7 @@ pub mod ir;
 pub mod kill;
 pub mod memory;
 pub mod meter;
+pub mod promote;
 pub mod sweep;
 mod text;
 pub mod transform_log;
