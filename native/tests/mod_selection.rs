@@ -210,20 +210,52 @@ fn old_versions_are_rejected_for_an_earlier_named_field_and_a_wider_branch() {
     assert!(sum.blamed("base::read", &Fact::Whole("base::Choice".into()), "addon::$extend(base::Choice)"));
 }
 
-/// 读表版的常量从字表取，但值的平铺照样按本体布局烘进代码：函数经可写参数投影一个局部记录，
-/// 模组既改它读的常量（全速版落选），又给记录加一个排在前面的字段，读表版也必须落选。
+/// 记录按声明序平铺，扩展字段接在末尾：函数经可写参数只投影排在前面的字段时，偏移不变，
+/// 模组改了它读的常量（全速版落选）也只退到读表版，不进解释器。
 #[test]
-fn a_read_table_version_is_rejected_when_a_value_layout_moves() {
+fn appending_a_field_keeps_versions_that_project_earlier_fields() {
     let outcome = run(
-        "table-layout",
+        "append-field",
         "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Pair { z: i32 }\nresource out { n: i32 }\nfn bump(p: inout Pair) { p.z = p.z + bonus }\nsystem tick in p {\n    var local = Pair { z: 10 }\n    bump(&local)\n    world.out.n = world.out.n + local.z\n}",
         "module addon : sim\nuse base.*\nextend Pair { a: i32 = 50 }\npatch more on bonus { add 2 }",
         3,
     );
     assert!(!outcome.full_speed("base::bump"));
-    assert!(outcome.interpreted("base::bump"), "{:?}", outcome.binding("base::bump"));
-    assert!(outcome.blamed("base::bump", &Fact::Whole("base::Pair".into()), "addon::$extend(base::Pair)"));
+    assert!(matches!(outcome.binding("base::bump"), Binding::Signed(_)), "{:?}", outcome.binding("base::bump"));
     assert!(outcome.blamed("base::bump", &Fact::Constant("base::bonus".into()), "addon::more"));
+    assert!(!outcome.audit.rejections.iter().any(|item| item.entry.region == "base::bump"
+        && matches!(item.fact, Fact::Offset(..) | Fact::Whole(_))), "{:?}", outcome.audit.rejections);
+    assert!(!summary_has_debt(&outcome));
+}
+
+/// 外层记录不变，排在被投影字段前面的内层成员被扩展：字段偏移移动，全速版与读表版都落选，
+/// 归因到内层成员的扩展。
+#[test]
+fn extending_an_earlier_inner_member_rejects_offset_dependent_versions() {
+    let outcome = run(
+        "inner-member",
+        "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Inner { a: i32 }\nstruct Outer { inner: Inner, x: i32 }\nresource out { n: i32 }\nfn get(o: inout Outer) -> i32 { o.x + bonus }\nsystem tick in p {\n    var local = Outer { inner: Inner { a: 2 }, x: 5 }\n    world.out.n = world.out.n + get(&local)\n}",
+        "module addon : sim\nuse base.*\nextend Inner { b: i64 = 7 }\npatch more on bonus { add 2 }",
+        3,
+    );
+    let offset = Fact::Offset("base::Outer".into(), "x".into());
+    assert!(outcome.interpreted("base::get"), "{:?}", outcome.binding("base::get"));
+    assert!(outcome.blamed("base::get", &offset, "addon::$extend(base::Inner)"), "{:?}", outcome.audit.rejections);
+    assert!(!summary_has_debt(&outcome));
+}
+
+/// 排在被投影字段前面的和型成员加了一个载荷更宽（两个字）的分支：字段偏移移动，旧版本被拒。
+#[test]
+fn widening_an_earlier_sum_member_rejects_offset_dependent_versions() {
+    let outcome = run(
+        "sum-member",
+        "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Two { a: i32, b: i32 }\nenum Choice { Narrow(i32), Empty }\nstruct Row { choice: Choice, x: i32 }\nresource out { n: i32 }\nfn get(r: inout Row) -> i32 { r.x + bonus }\nsystem tick in p {\n    var local = Row { choice: Choice.Narrow(3), x: 5 }\n    world.out.n = world.out.n + get(&local)\n}",
+        "module addon : sim\nuse base.*\nextend Choice { Wide(Two) else Choice.Empty }\npatch more on bonus { add 2 }",
+        3,
+    );
+    let offset = Fact::Offset("base::Row".into(), "x".into());
+    assert!(outcome.interpreted("base::get"), "{:?}", outcome.binding("base::get"));
+    assert!(outcome.blamed("base::get", &offset, "addon::$extend(base::Choice)"), "{:?}", outcome.audit.rejections);
     assert!(!summary_has_debt(&outcome));
 }
 

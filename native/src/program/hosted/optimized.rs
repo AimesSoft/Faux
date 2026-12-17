@@ -81,7 +81,14 @@ impl Emitter<'_> {
     fn resource_root_linkable(&self, layout: &str) -> bool {
         match self.layout(layout) {
             Layout::Record(fields) => {
-                fields.is_empty() || fields.values().any(|field| self.resource_root_linkable(field))
+                // 先看不会被模组扩展的成员：有一个成立就不必查看（也不依赖）记录与和型成员。
+                let nested = |field: &&String| {
+                    matches!(self.program.config.layouts[*field], Layout::Record(_) | Layout::Sum(_))
+                };
+                fields.is_empty()
+                    || fields.values().filter(|field| !nested(field))
+                        .chain(fields.values().filter(nested))
+                        .any(|field| self.resource_root_linkable(field))
             }
             Layout::Array(_) | Layout::FixedArray(..) => true,
             Layout::Sum(fields) => fields.values().all(|field| self.region_flat(field)),

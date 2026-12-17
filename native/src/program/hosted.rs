@@ -172,7 +172,7 @@ fn shapes(program: &Program, consulted: BTreeSet<String>, peeked: BTreeSet<Strin
         if shapes.contains_key(&id) { continue; }
         let layout = &program.config.layouts[&id];
         match layout {
-            Layout::Record(members) | Layout::Sum(members) => pending.extend(members.values().cloned()),
+            Layout::Record(_) | Layout::Sum(_) => pending.extend(layout.member_types().into_iter().cloned()),
             Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => pending.push(item.clone()),
             Layout::RegistryMap(key, item) => pending.extend([key.clone(), item.clone()]),
             _ => {}
@@ -444,7 +444,7 @@ impl<'a> Emitter<'a> {
     fn contains_text(&self, layout: &str) -> bool {
         match self.layout(layout) {
             Layout::Text => true,
-            Layout::Record(fields) | Layout::Sum(fields) => fields.values().any(|ty| self.contains_text(ty)),
+            shape @ (Layout::Record(_) | Layout::Sum(_)) => shape.member_types().into_iter().any(|ty| self.contains_text(ty)),
             _ => false,
         }
     }
@@ -1409,7 +1409,7 @@ impl<'a> Emitter<'a> {
 
     fn offset(&self, layout: &str, field: &str) -> Lowered<usize> {
         let Layout::Record(fields) = self.layout(layout) else { return Err("字段父级不是记录".into()); };
-        fields.range(..field.to_string()).try_fold(0, |sum, (_, ty)| Ok(sum + self.width(ty)?))
+        fields.before(field).try_fold(0, |sum, (_, ty)| Ok(sum + self.width(ty)?))
     }
 
     fn equals(&self, layout: &str, left: &str, right: &str) -> Lowered<String> {

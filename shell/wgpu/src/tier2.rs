@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Layout, Names},
+    abi::{Fields, Layout, Names},
     ir::Program,
     model::Fault,
     reference::{Event, ExecutionFault, FrameMeter},
@@ -83,7 +83,7 @@ pub fn default_aot_cache_dir() -> PathBuf {
 
 /// 为 `wgpu.gfx::Color` 注册 4 通道 `f64` 外部类型布局。
 pub fn wgpu_load_options() -> LoadOptions {
-    let color = Layout::Record(Names::from_iter(
+    let color = Layout::Record(Fields::from_iter(
         ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
     ));
     LoadOptions {

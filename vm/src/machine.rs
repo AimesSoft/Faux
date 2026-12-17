@@ -2138,14 +2138,16 @@ impl Driver<'_> {
                         let Some(value) = regs.borrowed(*src) else {
                             unreachable!()
                         };
+                        // 直接下标按布局的成员顺序编排。
                         let words: Vec<_> = match value {
                             Value::Array(items) => {
                                 items.iter().map(|v| v.as_i64().unwrap() as u64).collect()
                             }
-                            Value::Object(fields) => fields
-                                .values()
-                                .map(|v| v.as_i64().unwrap() as u64)
-                                .collect(),
+                            Value::Object(fields) => {
+                                let Ty::Value(ty) = &func.types[*src] else { unreachable!() };
+                                let Layout::Record(layout) = &cfg.layouts[ty] else { unreachable!() };
+                                layout.keys().map(|key| fields[key].as_i64().unwrap() as u64).collect()
+                            }
                             _ => unreachable!(),
                         };
                         self.copied += words.len() as u64 * 8;

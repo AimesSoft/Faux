@@ -1650,10 +1650,14 @@ impl<'a> Writer<'_, 'a> {
             Field(dst, base, name) | Case(dst, base, name) => {
                 let place = Self::scalar(open, base);
                 let layout = shape.place_layout(base);
+                // 世界位置按名链接，只依赖这个字段；值上的字段按平铺偏移访问，依赖它的字偏移
+                // 与类型；和型的载荷总在分支编号之后，依赖整个和型。
                 if shape.world[pc].contains(base) {
                     if matches!(step.op, Field(..)) {
                         self.record.note(Fact::Field(layout.clone(), name.clone()));
                     }
+                } else if matches!(step.op, Field(..)) {
+                    self.record.note(Fact::Offset(layout.clone(), name.clone()));
                 } else {
                     self.record.note(Fact::Whole(layout.clone()));
                 }

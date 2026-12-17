@@ -1963,8 +1963,11 @@ impl Body<'_> {
                 self.put(dst, &address);
             }
             Op::PackRecord(dst, fields) if plan.values.contains_key(dst.as_str()) => {
-                for (index, src) in fields.values().enumerate() {
-                    let value = self.get(src);
+                // 栈上的值按布局的成员顺序平铺，构造的实参表按字段名排。
+                let Layout::Record(layout) = self.layout(dst) else { unreachable!() };
+                let names: Vec<String> = layout.keys().cloned().collect();
+                for (index, name) in names.iter().enumerate() {
+                    let value = self.get(&fields[name]);
                     let cell = self.fun.offset(&data[dst.as_str()], &word(index));
                     self.fun.store(&cell, &value);
                 }
@@ -1987,7 +1990,7 @@ impl Body<'_> {
                 if plan.places.contains(dst.as_str()) => {
                 let base = self.stack_address(src);
                 let offset = match self.layout(src) {
-                    Layout::Record(fields) => word(fields.range(..field.clone()).map(|(_, ty)| stack::width(layouts, ty).unwrap()).sum::<usize>()),
+                    Layout::Record(fields) => word(fields.before(field).map(|(_, ty)| stack::width(layouts, ty).unwrap()).sum::<usize>()),
                     Layout::Sum(tags) => {
                         let tag = tags.keys().position(|name| name == field).unwrap();
                         let cell = self.fun.offset(&base, &word(0));

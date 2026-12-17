@@ -1,5 +1,5 @@
 use faux_exec::{
-    abi::{Layout, Names, Signature, Ty},
+    abi::{Fields, Layout, Names, Signature, Ty},
     ir::{Builtin, Config, Header, Op, Program, Region, Site, Step},
     number::{Number, Overflow},
     reference::FrameMeter,
@@ -81,7 +81,7 @@ fn rich_program() -> Program {
     layouts.insert("bool".into(), Layout::Bool);
     layouts.insert("text".into(), Layout::Text);
     layouts.insert("entity".into(), Layout::Entity);
-    layouts.insert("unit".into(), Layout::Record(Names::new()));
+    layouts.insert("unit".into(), Layout::Record(Fields::new()));
     layouts.insert("std.shell::SaveTicket".into(), Layout::SaveTicket);
     layouts.insert("std.shell::WorldSnapshot".into(), Layout::Snapshot);
     layouts.insert(
@@ -102,7 +102,7 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "tuple<i32,text>".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("0".into(), "i32".into()),
             ("1".into(), "text".into()),
         ])),
@@ -116,11 +116,11 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::Season".into(),
-        Layout::Record(Names::from([("$tag".into(), "i32".into())])),
+        Layout::Record(Fields::from([("$tag".into(), "i32".into())])),
     );
     layouts.insert(
         "tuple<i32,i32>".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("0".into(), "i32".into()),
             ("1".into(), "i32".into()),
         ])),
@@ -135,7 +135,7 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::State".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("score".into(), "i32".into()),
             ("big".into(), "i64".into()),
             ("tiny".into(), "i8".into()),
@@ -165,12 +165,12 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::Pos".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("x".into(), "i32".into()),
             ("y".into(), "i32".into()),
         ])),
     );
-    layouts.insert("game::Marker".into(), Layout::Record(Names::new()));
+    layouts.insert("game::Marker".into(), Layout::Record(Fields::new()));
 
     let f32_bits = 1.25f32.to_bits() as u64;
     let f64_bits = std::f64::consts::PI.to_bits();

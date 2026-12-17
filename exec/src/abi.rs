@@ -10,7 +10,7 @@ pub enum Layout {
     I64,
     Entity,
     Bool,
-    Record(Names<Id>),
+    Record(Fields),
     Array(Id),
     Map(Id),
     Sum(Names<Id>),
@@ -21,6 +21,160 @@ pub enum Layout {
     Snapshot,
     RegistryId(Vec<Id>),
     RegistryMap(Id, Id),
+}
+
+impl Layout {
+    /// 记录或和型的成员布局：记录按声明序，和型按分支名；其余为空。
+    pub fn member_types(&self) -> Vec<&Id> {
+        match self {
+            Layout::Record(fields) => fields.values().collect(),
+            Layout::Sum(arms) => arms.values().collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// 记录的成员表：按声明序排列（本体声明序在前，模组扩展字段按装载序接在后）。
+/// 平铺成字、字段偏移、逐字段比较都按这个顺序；按名查找与 `Names` 相同。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fields(Vec<(Id, Id)>);
+
+impl Fields {
+    pub fn new() -> Self {
+        Self(vec![])
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Id> {
+        self.0.iter().find(|(key, _)| key == name).map(|(_, ty)| ty)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// 已有同名成员时就地替换类型，否则接在末尾。
+    pub fn insert(&mut self, name: Id, ty: Id) -> Option<Id> {
+        if let Some((_, slot)) = self.0.iter_mut().find(|(key, _)| *key == name) {
+            return Some(std::mem::replace(slot, ty));
+        }
+        self.0.push((name, ty));
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&Id, &Id)> + ExactSizeIterator {
+        self.0.iter().map(|(name, ty)| (name, ty))
+    }
+
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Id> + ExactSizeIterator {
+        self.0.iter().map(|(name, _)| name)
+    }
+
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &Id> + ExactSizeIterator {
+        self.0.iter().map(|(_, ty)| ty)
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Id> {
+        self.0.iter_mut().map(|(_, ty)| ty)
+    }
+
+    /// 平铺时排在 `name` 前面的成员。
+    pub fn before(&self, name: &str) -> impl Iterator<Item = (&Id, &Id)> {
+        self.iter().take_while(move |(key, _)| *key != name)
+    }
+}
+
+impl std::ops::Index<&str> for Fields {
+    type Output = Id;
+    fn index(&self, name: &str) -> &Id {
+        self.get(name).unwrap_or_else(|| panic!("记录没有成员 {name}"))
+    }
+}
+
+impl std::ops::Index<&String> for Fields {
+    type Output = Id;
+    fn index(&self, name: &String) -> &Id {
+        &self[name.as_str()]
+    }
+}
+
+impl FromIterator<(Id, Id)> for Fields {
+    fn from_iter<T: IntoIterator<Item = (Id, Id)>>(iter: T) -> Self {
+        let mut fields = Self::new();
+        for (name, ty) in iter {
+            fields.insert(name, ty);
+        }
+        fields
+    }
+}
+
+impl<const N: usize> From<[(Id, Id); N]> for Fields {
+    fn from(items: [(Id, Id); N]) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl From<Names<Id>> for Fields {
+    fn from(items: Names<Id>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a Fields {
+    type Item = (&'a Id, &'a Id);
+    type IntoIter = std::iter::Map<std::slice::Iter<'a, (Id, Id)>, fn(&'a (Id, Id)) -> (&'a Id, &'a Id)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(name, ty)| (name, ty))
+    }
+}
+
+impl IntoIterator for Fields {
+    type Item = (Id, Id);
+    type IntoIter = std::vec::IntoIter<(Id, Id)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// 序列化成 JSON 对象，键按声明序写出；读回时按文本里的顺序。
+impl Serialize for Fields {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, ty) in &self.0 {
+            map.serialize_entry(name, ty)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Fields;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("记录成员表")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+                let mut fields = Fields::new();
+                while let Some((name, ty)) = map.next_entry::<Id, Id>()? {
+                    if fields.insert(name, ty).is_some() {
+                        return Err(serde::de::Error::custom("记录成员重名"));
+                    }
+                }
+                Ok(fields)
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

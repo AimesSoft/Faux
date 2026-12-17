@@ -131,19 +131,17 @@ impl Symbols {
             }
             Layout::Text | Layout::SaveTicket => R::Text,
             Layout::RegistryId(_) => R::Scalar(rt::Scalar::Registry),
-            Layout::Record(fields) | Layout::Sum(fields) => {
-                let record = matches!(cfg.layouts[ty], Layout::Record(_));
-                let domain = if record { &self.1.fields } else { &self.1.variants };
-                let parts = fields
+            Layout::Record(fields) => R::Record(
+                fields
                     .iter()
-                    .map(|(key, item)| (domain.resolve(key).unwrap(), self.shape(cfg, item)))
-                    .collect();
-                if record {
-                    R::Record(parts)
-                } else {
-                    R::Sum(parts)
-                }
-            }
+                    .map(|(key, item)| (self.1.fields.resolve(key).unwrap(), self.shape(cfg, item)))
+                    .collect(),
+            ),
+            Layout::Sum(arms) => R::Sum(
+                arms.iter()
+                    .map(|(key, item)| (self.1.variants.resolve(key).unwrap(), self.shape(cfg, item)))
+                    .collect(),
+            ),
         }
     }
     fn pack(&self, value: &Value, cfg: &Config, ty: &str) -> rt::Value {

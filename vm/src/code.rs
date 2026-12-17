@@ -279,7 +279,7 @@ pub fn compile_text(text: &str) -> Result<Code, String> {
                     let Some(faux_exec::abi::Layout::Record(shape)) = cfg.layouts.get(ty) else {
                         return Err("构造要求记录布局".into());
                     };
-                    if fields.keys().ne(shape.keys()) {
+                    if fields.len() != shape.len() || !shape.keys().all(|key| fields.contains_key(key)) {
                         return Err("记录构造字段不全".into());
                     }
                     for (field, layout) in shape {

@@ -914,8 +914,8 @@ fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> 
         return false;
     }
     let result = match &layouts[id] {
-        Layout::Record(fields) | Layout::Sum(fields) => {
-            fields.values().all(|ty| supported(layouts, ty, seen))
+        shape @ (Layout::Record(_) | Layout::Sum(_)) => {
+            shape.member_types().into_iter().all(|ty| supported(layouts, ty, seen))
         }
         Layout::Array(ty)
         | Layout::FixedArray(ty, _)

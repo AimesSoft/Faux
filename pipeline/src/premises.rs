@@ -237,11 +237,12 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
 fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> {
     use serde_json::json;
     Some(match program.config.layouts.get(layout)? {
+        // 记录按声明序平铺，成员表按声明序写成有序对，顺序变了值也变。
         Layout::Record(fields) => json!({
             "Record": fields
                 .iter()
-                .map(|(name, ty)| (name.clone(), expanded_layout(program, ty)))
-                .collect::<BTreeMap<_, _>>()
+                .map(|(name, ty)| json!([name, expanded_layout(program, ty)]))
+                .collect::<Vec<_>>()
         }),
         Layout::Sum(arms) => json!({
             "Sum": arms
@@ -343,8 +344,8 @@ fn reach(program: &Program, layout: &Id, out: &mut BTreeSet<Id>) {
         return;
     };
     match layout {
-        Layout::Record(fields) | Layout::Sum(fields) => {
-            for ty in fields.values() {
+        Layout::Record(_) | Layout::Sum(_) => {
+            for ty in layout.member_types() {
                 reach(program, ty, out);
             }
         }
@@ -384,7 +385,7 @@ pub fn offset_because(program: &Program, layout: &Id, field: &Id) -> Vec<Fact> {
     let mut out = BTreeSet::new();
     out.extend(layout_facts(program, layout));
     if let Some(Layout::Record(fields)) = program.config.layouts.get(layout) {
-        for ty in fields.range(..field.clone()).map(|(_, ty)| ty) {
+        for (_, ty) in fields.before(field) {
             for member in members(program, ty) {
                 out.extend(layout_facts(program, &member));
             }

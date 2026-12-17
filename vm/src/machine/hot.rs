@@ -969,8 +969,17 @@ impl Engine {
                 Some(Rc::new([keys.next().unwrap().clone(), keys.next().unwrap().clone()]))
             }).collect()).collect(),
             pair_shifts: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
-                if let Ins::Record(_, fields) = op && fields.len() == 2 {
-                    return if fields[0].0 > fields[1].0 { 32 } else { 0 };
+                // 成对值按布局的成员顺序放：低半字是第一个成员。构造的实参按字段名排，
+                // 名字序与成员顺序相反时要对调。
+                if let Ins::Record(dst, fields) = op && fields.len() == 2 {
+                    let first = match &func.types[*dst] {
+                        Ty::Value(id) => match code.cfg.layouts.get(id) {
+                            Some(Layout::Record(layout)) => layout.keys().next(),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    return if first == Some(&fields[0].0) { 0 } else { 32 };
                 }
                 if let Ins::Field(_, parent, key) = op
                     && let Ty::Inout(id) | Ty::ReadOnly(id) = &func.types[*parent]
