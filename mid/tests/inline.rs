@@ -689,3 +689,31 @@ fn inlining_replaces_the_callee_premise_with_its_recorded_facts() {
             .any(|fact| { matches!(fact, Fact::Callee(key) if key.region == "leaf") })
     );
 }
+
+#[test]
+fn callees_with_record_parameters_and_several_returns_inline_correctly() {
+    let program: Program = r#"{"session":"inline_shapes","entry":"main","layouts":{"i32":"I32","bool":"Bool","Pair":{"Record":{"x":"i32","y":"i32"}}},"resources":{"seed":["i32",3]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"pair":{"Value":"Pair"},"p":{"Inout":"i32"},"s":{"Value":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Const ["pair",{"x":5,"y":9}]
+main:1 - Resource ["p","seed"]
+main:2 ! Read ["s","p"]
+main:3 ! Call ["x","pick",{"pair":"pair","s":"s"}]
+main:6 - Return "x"
+region pick {"signature":{"params":[["pair",{"Value":"Pair"}],["s",{"Value":"i32"}]],"result":"i32"},"slots":{"q":{"Inout":"Pair"},"zero":{"Value":"i32"},"c":{"Value":"bool"},"left":{"Inout":"i32"},"r":{"Value":"i32"}},"owner":null,"lower":null}
+pick:0 - Int ["zero",0]
+pick:1 - Local ["q","pair"]
+pick:3 - Less ["c","zero","s"]
+pick:4 - Branch ["c","pick.big:0","pick.small:0"]
+pick.big:0 ! Field ["left","q","x"]
+pick.big:1 ! Read ["r","left"]
+pick.big:2 - Return "r"
+pick.small:0 ! Field ["left","q","y"]
+pick.small:1 ! Read ["r","left"]
+pick.small:2 - Return "r"
+"#
+    .parse()
+    .unwrap();
+    let after = optimized(&program, Options::load());
+    assert_eq!(calls(&after.module), 0);
+    matches("多叶参数与多个返回", &program, &after.module);
+}
