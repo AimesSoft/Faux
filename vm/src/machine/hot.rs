@@ -1013,7 +1013,7 @@ impl Engine {
                 Ins::Opt(op) => {
                     use crate::opt::{OptOp, Step};
                     match op {
-                        OptOp::Project(_, _, Step::Field(key)) => world.field_id(key),
+                        OptOp::Project(_, _, Step::Field(key)) | OptOp::LoadField(_, _, key) => world.field_id(key),
                         OptOp::Project(_, _, Step::Case(key)) => world.variant_id(key),
                         OptOp::Entry(_, key) => world.runtime_ids().entries.resolve(key).expect("条目不属于本会话"),
                         OptOp::Installed(_, _, key) | OptOp::Component(_, _, key) => world.component_id(key),

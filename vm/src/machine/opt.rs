@@ -95,6 +95,34 @@ impl Driver<'_> {
         loop {
             let pc = frame.pc;
             match &func.ops[pc] {
+                Ins::Opt(OptOp::CompareBranch(cmp, signed, left, right, yes, no)) => {
+                    self.count += 1;
+                    let (left, right) = (frame.regs.word(*left), frame.regs.word(*right));
+                    let order = if *signed { (left as i64).cmp(&(right as i64)) } else { left.cmp(&right) };
+                    frame.pc = if holds(*cmp, order) { *yes } else { *no };
+                }
+                Ins::Opt(OptOp::TagBranch(tag, index, yes, no)) => {
+                    self.count += 1;
+                    frame.pc = if frame.regs.word(*tag) == *index { *yes } else { *no };
+                }
+                Ins::Opt(OptOp::ChargeJump(class, target)) => {
+                    self.count += 1;
+                    let charged = self.budget.checked_sub(1).ok_or(Fault::Abandoned).and_then(|budget| {
+                        self.budget = budget;
+                        let fuel = match class {
+                            ChargeClass::Forced | ChargeClass::Owned => true,
+                            ChargeClass::Inherited => frame.owner.is_some(),
+                        };
+                        if fuel {
+                            self.fuel = self.fuel.checked_sub(1).ok_or(Fault::FuelExhausted)?;
+                        }
+                        Ok(())
+                    });
+                    if let Err(kind) = charged {
+                        return Err(Failure { kind, frame: self.frame - 1, segment: self.segment, site: func.sites[pc].clone() });
+                    }
+                    frame.pc = *target;
+                }
                 Ins::Opt(op) => {
                     self.count += 1;
                     frame.pc = pc + 1;
@@ -457,6 +485,27 @@ impl Driver<'_> {
                 let next = self.world.advance_entities(rows, false).and_then(|row| row[0]);
                 regs.set_word(*tag, arms[usize::from(next.is_some())]);
                 regs.set_word(*entity, next.unwrap_or(0));
+            }
+            O::LoadField(dst, src, _) => {
+                let word = self.world.read_field_word(&regs.side(*src).materialized(), symbol)?;
+                regs.set_word(*dst, word);
+            }
+            O::CompareBranch(..) | O::TagBranch(..) | O::ChargeJump(..) => unreachable!("转移在紧凑循环里执行"),
+            O::FillCell(layer, index, color) => {
+                // 与执行形 `FillCell` 产生同一个值，直接拼，不经 JSON 重新序列化。
+                let channel = |reg: &Reg| {
+                    let value = f64::from_bits(regs.word(*reg));
+                    Value::from(if value.is_finite() { value } else { 0.0 })
+                };
+                let args = vec![
+                    regs.value(*layer, &self.code.funcs[frame.func].types[*layer]),
+                    Value::from(regs.word(*index)),
+                    Value::Array(color.iter().map(channel).collect()),
+                ];
+                let mut effect = serde_json::Map::new();
+                effect.insert("call".into(), Value::from("tidegarden.render.fill_cell"));
+                effect.insert("args".into(), Value::Array(args));
+                self.effects.push(Effect::Overlay(Value::Object(effect)));
             }
             O::Tag(dst, layout, src) => {
                 let value = self.world.read(&regs.side(*src).materialized(), cfg, layout)?;

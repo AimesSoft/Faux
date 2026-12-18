@@ -173,6 +173,9 @@ struct Lower<'a> {
     pending_access: Option<(Site, bool)>,
     /// 每个值被用到的次数（断言也算）。
     use_counts: BTreeMap<ValueId, usize>,
+    /// 只有一个前驱、由它按分支编号转移过来的块：分支编号的值、是否相等、序号。
+    tag_facts: BTreeMap<BlockId, (ValueId, bool, u64)>,
+    tag_fact: Option<(ValueId, bool, u64)>,
 }
 
 impl<'a> Lower<'a> {
@@ -228,6 +231,8 @@ impl<'a> Lower<'a> {
             access: BTreeMap::new(),
             pending_access: None,
             use_counts: BTreeMap::new(),
+            tag_facts: BTreeMap::new(),
+            tag_fact: None,
         };
         for block in &source.blocks {
             for inst in &block.body {
@@ -1095,6 +1100,7 @@ impl<'a> Lower<'a> {
             window: vec![],
             result: None,
         });
+        self.tag_facts = self.tag_facts_of();
         let order = self.order();
         for (position, &block) in order.iter().enumerate() {
             let id = self.source.blocks[block].id;
@@ -1106,18 +1112,97 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// 分支编号判断的转移给唯一前驱是它的后继带去的事实。
+    fn tag_facts_of(&self) -> BTreeMap<BlockId, (ValueId, bool, u64)> {
+        let mut incoming: BTreeMap<BlockId, usize> = BTreeMap::new();
+        for block in &self.source.blocks {
+            for target in targets(&block.end.term) {
+                *incoming.entry(self.forward(target).block).or_default() += 1;
+            }
+        }
+        let mut facts = BTreeMap::new();
+        for block in &self.source.blocks {
+            let Term::Br(condition, yes, no) = &block.end.term else { continue };
+            let Some(&(at, position)) = self.defs.get(condition) else { continue };
+            let (tag, index) = match &self.source.blocks[at].body[position].op {
+                Op::IsCase(tag, arm) => {
+                    let Type::Word(Scalar::Tag(layout)) = &self.types[tag] else { continue };
+                    (*tag, self.arm_index(layout, arm))
+                }
+                _ => continue,
+            };
+            for (target, equal) in [(yes, true), (no, false)] {
+                let block = self.forward(target).block;
+                if incoming.get(&block) == Some(&1) {
+                    facts.insert(block, (tag, equal, index));
+                }
+            }
+        }
+        facts
+    }
+
+    /// 分支编号判断的结果若由块入口的事实决定，返回它。
+    fn known_tag(&self, tag: ValueId, index: u64) -> Option<bool> {
+        let (known, equal, other) = self.tag_fact?;
+        if self.find(known) != self.find(tag) {
+            return None;
+        }
+        let Type::Word(Scalar::Tag(layout)) = &self.types[&tag] else { return None };
+        match (equal, self.arms(layout).len()) {
+            (true, _) => Some(index == other),
+            (false, 2) => Some(index != other),
+            (false, _) if index == other => Some(false),
+            _ => None,
+        }
+    }
+
+    /// 投影出的字段位置只被紧跟的一次标量读用到时，两条合成一次按字段读。返回被并掉的读的位置。
+    fn field_load(&self, body: &[Inst], position: usize) -> Option<usize> {
+        let Op::ProjField(_, _) = &body[position].op else { return None };
+        let field = body[position].results[0].0;
+        let next = (position + 1..body.len())
+            .find(|&at| self.kept(&body[at]) && !self.skip.contains(&at) && !matches!(body[at].op, Op::Assume(..)))?;
+        let Op::Load(place) = &body[next].op else { return None };
+        if *place != field || body[next].results.len() != 1
+            || matches!(body[next].results[0].1, Type::Word(Scalar::Text))
+            || !matches!(body[next].results[0].1, Type::Word(_))
+        {
+            return None;
+        }
+        // 别处（含后面的块）不能再用这个位置：总用到次数减去本块里被并掉或不生成的指令里的用到。
+        let dropped = body
+            .iter()
+            .enumerate()
+            .filter(|(at, inst)| *at != next && (!self.kept(inst) || self.skip.contains(at) || matches!(inst.op, Op::Assume(..))))
+            .map(|(_, inst)| op_uses(&inst.op).iter().filter(|used| **used == field).count())
+            .sum::<usize>();
+        (self.uses_of(field) - dropped == 1).then_some(next)
+    }
+
     fn block(&mut self, index: usize, next: Option<BlockId>) -> Result<(), String> {
         self.checked.clear();
         self.cse.clear();
         self.absorb(index);
+        self.tag_fact = self.tag_facts.get(&self.source.blocks[index].id).copied();
         let block = &self.source.blocks[index];
         let body = &block.body;
+        let mut fused = BTreeSet::new();
         for (position, inst) in body.iter().enumerate() {
-            if !self.kept(inst) || self.skip.contains(&position) {
+            if !self.kept(inst) || self.skip.contains(&position) || fused.contains(&position) {
                 continue;
             }
             self.at(&inst.at);
             self.pending_access = self.access.get(&position).cloned();
+            if let Some(load) = self.field_load(body, position) {
+                let Op::ProjField(place, field) = &inst.op else { unreachable!() };
+                let place = self.reg(*place);
+                self.access_site();
+                let dst = self.reg(body[load].results[0].0);
+                self.opt(OptOp::LoadField(dst, place, field.clone()));
+                fused.insert(load);
+                self.pending_access = None;
+                continue;
+            }
             self.inst(inst, &body[position + 1..])?;
             self.pending_access = None;
         }
@@ -1293,6 +1378,24 @@ impl<'a> Lower<'a> {
         if next.is_some_and(|block| self.block_label.get(&block) == Some(&label)) {
             return;
         }
+        self.emit_jump(label);
+    }
+
+    /// 没有标号落在这里时，前一条指令可以和要发的转移合成一条。
+    fn fusible(&self) -> bool {
+        !self.label_pc.contains(&Some(self.ops.len()))
+    }
+
+    /// 跳转；前一条是计费（回边）时合成计费跳转。
+    fn emit_jump(&mut self, label: Label) {
+        if self.fusible()
+            && let Some(Ins::Opt(OptOp::Charge(class))) = self.ops.last()
+        {
+            let class = *class;
+            *self.ops.last_mut().unwrap() = Ins::Opt(OptOp::ChargeJump(class, label));
+            *self.labels.last_mut().unwrap() = "Opt.ChargeJump".into();
+            return;
+        }
         self.emit(Ins::Jump(label));
     }
 
@@ -1311,8 +1414,8 @@ impl<'a> Lower<'a> {
                 let label = self.edge(target, 0);
                 self.jump(label, next);
             }
-            Term::Br(test, yes, no) => {
-                let test = self.reg(*test);
+            Term::Br(condition, yes, no) => {
+                let test = self.reg(*condition);
                 let mut stubs = vec![];
                 let mut branch = |lower: &mut Self, target: &Target| {
                     if lower.needs_moves(target) {
@@ -1325,11 +1428,28 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let (yes, no) = (branch(self, yes), branch(self, no));
-                self.emit(Ins::Branch(test, yes, no));
+                // 条件只为这次转移而算、前一条就是算它的比较时，合成一条比较转移。
+                let single = self.uses_of(*condition) == 1 && self.regs.values().filter(|reg| **reg == test).count() == 1;
+                let fused = match self.ops.last() {
+                    Some(Ins::Opt(OptOp::Compare(dst, cmp, signed, left, right))) if *dst == test && single && self.fusible() => {
+                        Some(OptOp::CompareBranch(*cmp, *signed, *left, *right, yes, no))
+                    }
+                    Some(Ins::Opt(OptOp::IsTag(dst, tag, index))) if *dst == test && single && self.fusible() => {
+                        Some(OptOp::TagBranch(*tag, *index, yes, no))
+                    }
+                    _ => None,
+                };
+                match fused {
+                    Some(op) => {
+                        *self.labels.last_mut().unwrap() = label_of(&Ins::Opt(op.clone()));
+                        *self.ops.last_mut().unwrap() = Ins::Opt(op);
+                    }
+                    None => self.emit(Ins::Branch(test, yes, no)),
+                }
                 for (stub, target) in stubs {
                     self.place(stub);
                     let label = self.edge(&target, 0);
-                    self.emit(Ins::Jump(label));
+                    self.emit_jump(label);
                 }
             }
             Term::Ret(values) => {
@@ -1639,6 +1759,11 @@ impl<'a> Lower<'a> {
                     unreachable!()
                 };
                 let index = self.arm_index(&layout.clone(), arm);
+                if let Some(known) = self.known_tag(*tag, index) {
+                    let dst = dst(self);
+                    self.opt(O::Word(dst, u64::from(known)));
+                    return Ok(());
+                }
                 let tag = self.reg(*tag);
                 if self.reuse(format!("tag {tag} {index}"), inst.results[0].0) {
                     return Ok(());
@@ -2023,11 +2148,25 @@ impl<'a> Lower<'a> {
             }
             Op::FillCell(layer, index, color) => {
                 let color_layout = self.color_layout()?;
-                let color = self.canonical(color, &Ty::Value(color_layout))?;
-                let (layer, index) = (self.reg(*layer), self.reg(*index));
-                let index = self.as_slot(index, "u32")?;
-                let unit = self.unit()?;
-                self.emit(Ins::Builtin(unit, Builtin::FillCell, vec![layer, index, color], false));
+                let Layout::Record(fields) = &self.cfg.layouts[&color_layout] else { unreachable!() };
+                // 颜色的叶按布局的成员顺序，出箱里按字段名 "0"、"1"、"2" 排。
+                let order: Vec<usize> = ["0", "1", "2"]
+                    .iter()
+                    .map(|name| fields.iter().position(|(field, _)| field == name).unwrap())
+                    .collect();
+                let index_layout = matches!(self.types[index], Type::Word(Scalar::Number(Number::Integer { bits: 32, signed: false, .. })));
+                let layer_text = matches!(self.types[layer], Type::Word(Scalar::Text));
+                if index_layout && layer_text && color.len() == 3 {
+                    let leaves = self.regs(color);
+                    let (layer, index) = (self.reg(*layer), self.reg(*index));
+                    self.opt(O::FillCell(layer, index, [leaves[order[0]], leaves[order[1]], leaves[order[2]]]));
+                } else {
+                    let color = self.canonical(color, &Ty::Value(color_layout))?;
+                    let (layer, index) = (self.reg(*layer), self.reg(*index));
+                    let index = self.as_slot(index, "u32")?;
+                    let unit = self.unit()?;
+                    self.emit(Ins::Builtin(unit, Builtin::FillCell, vec![layer, index, color], false));
+                }
             }
             Op::PanelText(panel, text) => {
                 let (panel, text) = (self.reg(*panel), self.reg(*text));
@@ -2171,6 +2310,11 @@ impl<'a> Lower<'a> {
                 let ty = self.slot_ty(frame, src);
                 if let Some(Shape::Sum(arms, _)) = self.carried(&ty)? {
                     let index = arms.iter().position(|(name, _)| name == arm).unwrap() as u64;
+                    if let Some(known) = self.known_tag(input(src)[0], index) {
+                        let dst = self.reg(produced[dst][0]);
+                        self.opt(OptOp::Word(dst, u64::from(known)));
+                        return Ok(());
+                    }
                     let tag = self.reg(input(src)[0]);
                     if self.reuse(format!("tag {tag} {index}"), produced[dst][0]) {
                         return Ok(());
@@ -2247,6 +2391,36 @@ impl<'a> Lower<'a> {
                 let to = Number::of(&self.cfg.layouts[ty_layout(&self.slot_ty(frame, dst))]).unwrap();
                 let (dst, src) = (self.reg(produced[dst][0]), self.reg(input(src)[0]));
                 self.opt(OptOp::Convert(dst, from, to, src));
+                return Ok(());
+            }
+            ExecOp::Builtin(_, Builtin::FillCell, args, charged)
+                if matches!(self.slot_ty(frame, &args[1]), Ty::Value(ref key) if matches!(self.cfg.layouts.get(key),
+                    Some(Layout::Number(Number::Integer { bits: 32, signed: false, .. }))))
+                    && input(&args[0]).len() == 1
+                    && input(&args[2]).len() == 3 =>
+            {
+                let base = at.site.clone();
+                if *charged {
+                    self.site = Site { node: base.node.clone(), ordinal: base.ordinal + 1 };
+                    let class = if self.source.frames[frame.0 as usize].owner.is_some() {
+                        ChargeClass::Owned
+                    } else {
+                        ChargeClass::Inherited
+                    };
+                    self.opt(OptOp::Charge(class));
+                    self.site = Site { node: base.node.clone(), ordinal: base.ordinal + 2 };
+                }
+                let Ty::Value(color_layout) = self.slot_ty(frame, &args[2]) else { unreachable!() };
+                let Layout::Record(fields) = &self.cfg.layouts[&color_layout] else { unreachable!() };
+                let order: Vec<usize> = ["0", "1", "2"]
+                    .iter()
+                    .map(|name| fields.iter().position(|(field, _)| field == name).unwrap())
+                    .collect();
+                let leaves = self.regs(&input(&args[2]));
+                let layer = self.canonical(&input(&args[0]), &self.slot_ty(frame, &args[0]))?;
+                let index = self.reg(input(&args[1])[0]);
+                self.opt(OptOp::FillCell(layer, index, [leaves[order[0]], leaves[order[1]], leaves[order[2]]]));
+                // 结果是 unit：没有叶要写。
                 return Ok(());
             }
             ExecOp::Builtin(dst, builtin, args, charged)
@@ -2573,7 +2747,7 @@ impl<'a> Lower<'a> {
             }
             let label = self.edge(&exit.target, count);
             if is_normal {
-                self.emit(Ins::Jump(label));
+                self.emit_jump(label);
             } else {
                 self.jump(label, next);
             }
@@ -2708,6 +2882,7 @@ pub(crate) fn targets_mut(op: &mut Ins) -> Vec<&mut usize> {
         | Back(target)
         | Jump(target)
         | Yield(target) => vec![target],
+        Opt(op) => op.targets_mut(),
         _ => vec![],
     }
 }

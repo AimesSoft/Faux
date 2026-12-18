@@ -278,6 +278,12 @@ impl Code {
             O::Local(dst, _, layout, activation, _) => { place(*dst)?; word(*activation)?; self.cfg.layouts.get(layout).ok_or(()).map(|_| ()) }
             O::TakeLocal(_, src, layout, activation) => { place(*src)?; word(*activation)?; self.cfg.layouts.get(layout).ok_or(()).map(|_| ()) }
             O::LoadPair(left, right, src, _) => { word(*left)?; word(*right)?; place(*src) }
+            O::LoadField(dst, src, _) => { word(*dst)?; place(*src) }
+            O::FillCell(layer, index, color) => {
+                side(*layer)?;
+                word(*index)?;
+                color.iter().try_for_each(|reg| word(*reg))
+            }
             O::NextEntity(tag, entity, cursor, _) => {
                 word(*tag)?;
                 word(*entity)?;
@@ -1245,6 +1251,12 @@ impl Code {
                         }
                         after[reg] = true;
                     }
+                    let mut op = op.clone();
+                    let targets: Vec<usize> = op.targets_mut().into_iter().map(|target| *target).collect();
+                    if !targets.is_empty() {
+                        fall = false;
+                        successors.extend(targets.into_iter().map(|target| (target, after.clone())));
+                    }
                 }
                 Invoke { dst, target, layer, args } => {
                     let callee = self.funcs.get(*target).ok_or_else(bad)?;
@@ -1302,7 +1314,7 @@ impl Code {
             return Err("不可达指令".into());
         }
         // 每个环都要经过计费：执行形里是回边，优化代码里是显式的计费指令。
-        let charging = |op: &Ins| matches!(op, Back(_) | Opt(crate::opt::OptOp::Charge(_)));
+        let charging = |op: &Ins| matches!(op, Back(_) | Opt(crate::opt::OptOp::Charge(_) | crate::opt::OptOp::ChargeJump(..)));
         let mut degree = vec![0usize; end];
         for (pc, targets) in edges.iter().enumerate() {
             if !charging(&func.ops[pc]) {

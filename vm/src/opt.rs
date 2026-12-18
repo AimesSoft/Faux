@@ -197,9 +197,28 @@ pub(crate) enum OptOp {
     StorePair(Reg, Reg, Reg, Shape, String),
     /// 推进实体游标：分支编号（`none` 或 `some` 的序号）、实体、游标、[`none` 序号, `some` 序号]。
     NextEntity(Reg, Reg, Reg, [u64; 2]),
+    /// 给表现出箱加一格涂色：层名（文本）、格下标、颜色三个分量（字段 "0"、"1"、"2" 的 f64）。
+    FillCell(Reg, Reg, [Reg; 3]),
+    /// 读记录位置上一个标量字段：结果、记录位置、字段名（编号装载时解析）。
+    LoadField(Reg, Reg, String),
+    /// 比较后转移：谓词、是否有符号、左、右、成立时去向、否则去向。
+    CompareBranch(Cmp, bool, Reg, Reg, usize, usize),
+    /// 按分支编号转移：分支编号、序号、相等时去向、否则去向。
+    TagBranch(Reg, u64, usize, usize),
+    /// 计一次费后跳转（回边）。
+    ChargeJump(ChargeClass, usize),
 }
 
 impl OptOp {
+    /// 转移指令的去向。
+    pub(crate) fn targets_mut(&mut self) -> Vec<&mut usize> {
+        match self {
+            OptOp::CompareBranch(_, _, _, _, yes, no) | OptOp::TagBranch(_, _, yes, no) => vec![yes, no],
+            OptOp::ChargeJump(_, target) => vec![target],
+            _ => vec![],
+        }
+    }
+
     /// 读的寄存器。
     pub(crate) fn reads(&self) -> Vec<Reg> {
         use OptOp::*;
@@ -223,6 +242,11 @@ impl OptOp {
             Alive(_, src) | LoadPair(_, _, src, _) => vec![*src],
             StorePair(place, left, right, ..) => vec![*place, *left, *right],
             NextEntity(_, _, cursor, _) => vec![*cursor],
+            FillCell(layer, index, color) => vec![*layer, *index, color[0], color[1], color[2]],
+            LoadField(_, src, _) => vec![*src],
+            CompareBranch(_, _, left, right, ..) => vec![*left, *right],
+            TagBranch(tag, ..) => vec![*tag],
+            ChargeJump(..) => vec![],
             Spawn(_) => vec![],
             Start(_, args) => args.iter().map(|(_, src)| *src).collect(),
             Project(_, src, step) | HasKey(_, src, step) => match step {
@@ -246,7 +270,8 @@ impl OptOp {
             | Len(dst, _) | LoadWord(dst, _) | Installed(dst, ..) | Component(dst, ..)
             | Tag(dst, ..) | HasKey(dst, ..) | Local(dst, ..) | TakeLocal(dst, ..) | Alive(dst, _)
             | Spawn(dst) => vec![*dst],
-            Start(..) | StorePair(..) => vec![],
+            Start(..) | StorePair(..) | FillCell(..) | CompareBranch(..) | TagBranch(..) | ChargeJump(..) => vec![],
+            LoadField(dst, ..) => vec![*dst],
             LoadPair(left, right, ..) => vec![*left, *right],
             NextEntity(tag, entity, cursor, _) => vec![*tag, *entity, *cursor],
             Overflowing(value, ok, ..) | Shift(value, Some(ok), ..) => vec![*value, *ok],
