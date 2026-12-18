@@ -675,7 +675,10 @@ impl OptimizedEmitter<'_> {
                 Number::F32 => {
                     (value.as_u64().ok_or("浮点常量不是位模式")? as u32).to_string()
                 }
-                Number::F64 => format!("UINT64_C({})", value.as_u64().ok_or("浮点常量不是位模式")?),
+                Number::F64 => {
+                    let bits = value.as_u64().ok_or("浮点常量不是位模式")?;
+                    if bits > i64::MAX as u64 { format!("UINT64_C({bits})") } else { bits.to_string() }
+                }
                 _ => {
                     let number = value.as_u64().or_else(|| value.as_i64().map(|number| number as u64)).ok_or("数字常量不是整数字")?;
                     if number > i64::MAX as u64 { format!("UINT64_C({number})") } else { number.to_string() }
