@@ -21,6 +21,8 @@ pub struct Options {
     pub budget: Option<usize>,
     /// 调用方在解释器、被调者绑定到原生；跨方向时仍只接受小叶函数。
     pub native_callee: bool,
+    /// 调用者展开后的优化形普通指令上限：超过它的调用不展开，留作未内联的调用。
+    pub caller: Option<usize>,
 }
 
 impl Default for Options {
@@ -34,6 +36,7 @@ impl Options {
         Self {
             budget: Some(DEFAULT_BUDGET),
             native_callee: false,
+            caller: None,
         }
     }
 
@@ -45,6 +48,15 @@ impl Options {
         Self {
             budget: None,
             native_callee: false,
+            caller: None,
+        }
+    }
+
+    /// 全速版，但单个函数展开后不超过 `caller` 条普通指令：大被调者留作未内联的调用。
+    pub fn capped(caller: usize) -> Self {
+        Self {
+            caller: Some(caller),
+            ..Self::full()
         }
     }
 
@@ -153,11 +165,16 @@ fn inline_function(
             index += 1;
             continue;
         };
-        if !eligible(&output.module, callee, options) {
+        let size = |function: &Function| function.blocks.iter().map(|block| block.body.len()).sum::<usize>();
+        if !eligible(&output.module, callee, options)
+            || options.caller.is_some_and(|limit| {
+                size(&output.module.functions[id]) + size(&output.module.functions[callee]) > limit
+            })
+        {
             index += 1;
             continue;
         }
-        let before = output.module.clone();
+        let call = output.module.functions[id].blocks[index].id;
         let site = output.module.functions[id].blocks[index]
             .end
             .at
@@ -189,16 +206,11 @@ fn inline_function(
             .get_mut(id)
             .unwrap()
             .inline_callee(&callee, &callee_record);
+        // 逐步复核留给变换日志检查器（对整次运行的前后两份模块）；遍本身只在结束时过校验器。
         output.log.entries.push(Entry {
             function: id.clone(),
-            change: Change::Inline {
-                call: before.functions[id].blocks[index].id,
-                frame,
-            },
+            change: Change::Inline { call, frame },
         });
-        crate::verify::verify(&output.module).map_err(|errors| format!("{errors:#?}"))?;
-        let entry = output.log.entries.last().unwrap();
-        check_inline_step(&before, &output.module, entry)?;
     }
     Ok(())
 }
@@ -606,23 +618,6 @@ pub(crate) fn targets_mut(term: &mut Term) -> Vec<&mut Target> {
 
 /// 内联日志的独立复核：调用不能带挂起状态，调用处的门禁和计费原样保留，新帧归属与调用一致。
 pub fn check_inline(before: &Module, after: &Module, entry: &Entry) -> Result<(), String> {
-    check_inline_impl(before, after, entry, false)
-}
-
-pub(crate) fn check_inline_step(
-    before: &Module,
-    after: &Module,
-    entry: &Entry,
-) -> Result<(), String> {
-    check_inline_impl(before, after, entry, true)
-}
-
-fn check_inline_impl(
-    before: &Module,
-    after: &Module,
-    entry: &Entry,
-    exact_sites: bool,
-) -> Result<(), String> {
     let Change::Inline { call, frame } = &entry.change else {
         return Err("不是内联条目".into());
     };
@@ -666,14 +661,11 @@ fn check_inline_impl(
     for old in 0..callee_function.frames.len() {
         let expected = frame_site_counts(callee_function, FrameId(old as u32));
         let actual = frame_site_counts(target, FrameId((first + old) as u32));
-        let matches = if exact_sites {
-            expected == actual
-        } else {
-            actual
-                .iter()
-                .all(|(site, count)| expected.get(site).is_some_and(|expected| count <= expected))
-        };
-        if !matches {
+        // 日志按整次运行的前后两份模块复核：同一帧里后来的遍可以删去位点，不能多出来。
+        if !actual
+            .iter()
+            .all(|(site, count)| expected.get(site).is_some_and(|expected| count <= expected))
+        {
             return Err("被调者的位点或位点次数被改变".into());
         }
     }

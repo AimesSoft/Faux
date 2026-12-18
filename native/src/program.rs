@@ -688,36 +688,42 @@ pub fn without_physicalization<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 封闭全原生镜像，`targets` 走区域路径：段根直接进入；其余是同步调用入口，
-/// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
-/// 区域代码的优化形：全速版展开全部非递归调用，读表版只展开小叶函数；之后合并重复读、
-/// 转发存后读，凭结构性恒真与支配它的同条件检查把检查改成断言，再把两本账放进观察者之间的
-/// SSA 值。每一步之后都过校验器。
-fn optimized_module(program: &Program, options: faux_mid::inline::Options) -> Result<faux_mid::ir::Module, String> {
-    let verify = |module: &faux_mid::ir::Module, step: &str| faux_mid::verify::verify(module)
-        .map_err(|errors| format!("{step}后的优化形校验失败：{errors:?}"));
+/// 全速版单个函数展开后的普通指令上限：更大的被调者留在入口槽后面。事实分析的代价随函数体量
+/// 超线性增长，整份展开会让装载期的中端各遍跑到分钟级。
+const INLINE_CALLER_LIMIT: usize = 4000;
+
+/// 区域代码的优化形：全速版按体量上限展开非递归调用，读表版只展开小叶函数；再把局部提升成
+/// SSA 值，全速版折叠常量（读表版的常量与表内容可被补丁改，从字表读，不折叠）；之后合并重复读、
+/// 转发存后读，凭结构性恒真、值域与支配它的同条件检查把检查改成断言，最后把两本账放进观察者
+/// 之间的 SSA 值。各遍自己校验输入输出，最后整体再过一次校验器。
+pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir::Module, String> {
+    let options = if tabled { faux_mid::inline::Options::open() } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
     let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
-    verify(&module, "构形")?;
-    let mut module = if INLINING.with(std::cell::Cell::get) {
-        let module = faux_mid::inline::run(&module, options).map_err(|error| format!("内联失败：{error}"))?.module;
-        verify(&module, "内联")?;
-        module
+    let module = if INLINING.with(std::cell::Cell::get) {
+        faux_mid::inline::run(&module, options).map_err(|error| format!("内联失败：{error}"))?.module
     } else {
         module
     };
+    let module = faux_mid::promote::run(&module).map_err(|error| format!("局部提升失败：{error}"))?.module;
+    let mut module = if tabled {
+        module
+    } else {
+        faux_mid::fold::run(&module, &faux_exec::abi::Names::new(), faux_mid::fold::Options::closed())
+            .map_err(|error| format!("折叠失败：{error}"))?
+    };
     faux_mid::memory::eliminate(&mut module);
-    verify(&module, "读合并")?;
     faux_mid::checks::eliminate(&mut module);
-    verify(&module, "检查消除")?;
     faux_mid::meter::localize(&mut module);
-    verify(&module, "余额局部化")?;
+    faux_mid::verify::verify(&module).map_err(|errors| format!("优化形校验失败：{errors:?}"))?;
     faux_mid::meter::verify(&module).map_err(|errors| format!("余额局部化校验失败：{errors:?}"))?;
     Ok(module)
 }
 
+/// 封闭全原生镜像，`targets` 走区域路径：段根直接进入；其余是同步调用入口，
+/// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
 pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {
     let ids = runtime_ids(program);
-    let module = optimized_module(program, faux_mid::inline::Options::full())?;
+    let module = optimized_module(program, false)?;
     let sleeping = sleepers(program);
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
@@ -802,7 +808,7 @@ pub struct HostedSelection {
 
 pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
     let ids = runtime_ids(program);
-    let module = optimized_module(program, faux_mid::inline::Options::full()).expect("有效执行形应能构建优化形");
+    let module = optimized_module(program, false).expect("有效执行形应能构建优化形");
     let sleeping = sleepers(program);
     let mut selection = HostedSelection { roots: vec![], calls: vec![], legacy: vec![] };
     let mut seen = BTreeSet::new();
@@ -857,8 +863,8 @@ pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Ima
 /// 进区域入口，或经冻结入口表回退；原函数体照常生成。会话装载时只挑选，不再生成代码。
 pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let ids = runtime_ids(program);
-    let modules = [optimized_module(program, faux_mid::inline::Options::full())?,
-        optimized_module(program, faux_mid::inline::Options::open())?];
+    let modules = [optimized_module(program, false)?,
+        optimized_module(program, true)?];
     let sleeping = sleepers(program);
     let mut hosted = Vec::new();
     let mut hosted_data = hosted::StaticData::default();

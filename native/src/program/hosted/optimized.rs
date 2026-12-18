@@ -558,7 +558,7 @@ impl OptimizedEmitter<'_> {
 
     fn edge(&mut self, edge: usize, edges: &[Edge], env: &BTreeMap<ValueId, Rep>, raw: Option<(&str, &BTreeMap<String, Slot>)>) -> Result<(), String> {
         let spec = &edges[edge];
-        let target = &self.function.blocks[spec.to.0 as usize];
+        let target = block_of(self.function, spec.to);
         let values = if let Some(args) = &spec.args {
             args.iter().map(|id| env.get(id).cloned().ok_or_else(|| format!("跳转实参缺值 {id}"))).collect::<Result<Vec<_>, _>>()?
         } else {
@@ -819,7 +819,8 @@ impl OptimizedEmitter<'_> {
                 let tag = self.legacy.ids.variants.resolve(tag).ok_or("分支未编号")?;
                 Ok(vec![self.scalar(&names[0], &format!("({} == {tag})", scalar(*value)?))])
             }
-            Payload(value, _, _, index) => Ok(vec![self.scalar(&names[0], &format!("({} + {})[0]", scalar(*value)?, index + 1))]),
+            // 裸字已是该叶的那个字（会话布局下的规范字），在已知分支下按叶的类型解释不改变字本身。
+            Payload(value, ..) => Ok(vec![self.scalar(&names[0], &scalar(*value)?)]),
             Min(left, right) | Max(left, right) => {
                 let number = self.operand_number(*left, env)?;
                 let (left, right) = (scalar(*left)?, scalar(*right)?);
@@ -1481,7 +1482,7 @@ impl OptimizedEmitter<'_> {
                 let target = self.find_edge(edges, current, 0);
                 let spec = &edges[target];
                 let target_args = spec.args.as_ref().ok_or("调用边缺实参")?;
-                let block = &self.function.blocks[spec.to.0 as usize];
+                let block = block_of(self.function, spec.to);
                 let result_count = self.legacy.width(&region.header.signature.result)?;
                 for (index, (param, ty)) in block.params.iter().enumerate() {
                     if index < result_count {
@@ -1771,4 +1772,9 @@ fn reverse_postorder(function: &Function) -> Vec<&Block> {
     }
     order.reverse();
     order
+}
+
+/// 块号对应的块；遍会删块，块号不一定等于下标。
+fn block_of(function: &Function, id: BlockId) -> &Block {
+    function.blocks.iter().find(|block| block.id == id).expect("跳转目标块存在")
 }

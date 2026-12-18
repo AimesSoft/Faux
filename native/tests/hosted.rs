@@ -240,9 +240,10 @@ join:3 - Return "u"
 
 #[test]
 fn hosted_optimized_comparisons_use_new_emitter() {
-    let program: Program = r#"{"session":"native.comparison","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"picked":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
-region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"yes":{"Value":"i32"},"no":{"Value":"i32"},"picked_place":{"Inout":"i32"}},"owner":null,"lower":null}
-c:0 - Int ["left",20]
+    let program: Program = r#"{"session":"native.comparison","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"picked":["i32",0],"start":["i32",20]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"sp":{"Inout":"i32"},"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"yes":{"Value":"i32"},"no":{"Value":"i32"},"picked_place":{"Inout":"i32"}},"owner":null,"lower":null}
+c:0 - Resource ["sp","start"]
+cs:0 ! Read ["left","sp"]
 c:1 - Int ["right",22]
 c:2 - Less ["less","left","right"]
 c:3 - Branch ["less","yes:0","no:0"]
@@ -272,9 +273,10 @@ no:3 - Return "no"
 
 #[test]
 fn hosted_optimized_join_block_is_emitted_once() {
-    let program: Program = r#"{"session":"native.join","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
-region main {"signature":{"params":[],"result":"unit"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"picked":{"Value":"i32"},"two":{"Value":"i32"},"sum":{"Value":"i32"},"outp":{"Inout":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
-j:0 - Int ["left",20]
+    let program: Program = r#"{"session":"native.join","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"out":["i32",0],"start":["i32",20],"step":["i32",2]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"sp":{"Inout":"i32"},"tp":{"Inout":"i32"},"left":{"Value":"i32"},"right":{"Value":"i32"},"less":{"Value":"bool"},"picked":{"Value":"i32"},"two":{"Value":"i32"},"sum":{"Value":"i32"},"outp":{"Inout":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+j:0 - Resource ["sp","start"]
+js:0 ! Read ["left","sp"]
 j:1 - Int ["right",22]
 j:2 - Less ["less","left","right"]
 j:3 - Branch ["less","yes:0","no:0"]
@@ -282,7 +284,8 @@ yes:0 - Int ["picked",40]
 yes:1 - Jump "join:0"
 no:0 - Int ["picked",2]
 no:1 - Jump "join:0"
-join:0 - Int ["two",2]
+join:0 - Resource ["tp","step"]
+jt:0 ! Read ["two","tp"]
 join:1 ! Numeric ["sum","Add","picked","two"]
 join:2 - Resource ["outp","out"]
 join:3 ! Write ["outp","sum"]
@@ -292,7 +295,8 @@ join:5 - Return "u"
     let roots = ["main".into()];
     let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
     let (_, source) = image.hosted_source().unwrap();
-    assert_eq!(source.matches("N6_OVERFLOW, 0, 1").count(), 1, "汇合块应只发射一次");
+    // 操作数来自世界，加法的溢出检查留在汇合块里；汇合块只发射一次，这条检查就只有一处。
+    assert_eq!(source.matches("N6_OVERFLOW,").count(), 1, "汇合块应只发射一次");
     let (library, dir) = compile(&image, "join");
     let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
     let mut oracle = Oracle::new(&program).unwrap();
@@ -2574,8 +2578,8 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
 /// 64 位补码规范字编码：常量（含 `Int`）、算术结果、回绕溢出与 `MIN/-1` 都符号扩展进 64 位字槽。
 #[test]
 fn hosted_narrow_signed_world_words_are_sign_extended() {
-    let program: Program = r#"{"session":"native.narrow","entry":"main","layouts":{"bool":"Bool","i32":"I32","i64":"I64","i8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Check"}}},"i16":{"Number":{"Integer":{"bits":16,"signed":true,"overflow":"Check"}}},"wrap8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Wrap"}}},"wrap32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Wrap"}}},"sat32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Saturate"}}},"unit":{"Record":{}}},"resources":{"i8v":["i8",0],"i16v":["i16",0],"i32v":["i32",0],"wrap8v":["wrap8",0],"wrap8div":["wrap8",0],"wrapv":["wrap32",0],"satv":["sat32",0],"sum8":["i8",0],"sum16":["i16",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":32}
-region main {"signature":{"params":[],"result":"unit"},"slots":{"i8p":{"Inout":"i8"},"i16p":{"Inout":"i16"},"i32p":{"Inout":"i32"},"w8p":{"Inout":"wrap8"},"w8dp":{"Inout":"wrap8"},"wrap":{"Inout":"wrap32"},"sat":{"Inout":"sat32"},"sum8p":{"Inout":"i8"},"sum16p":{"Inout":"i16"},"n5":{"Value":"i8"},"n300":{"Value":"i16"},"n11":{"Value":"i32"},"n7":{"Value":"wrap32"},"n9":{"Value":"sat32"},"wmax":{"Value":"wrap8"},"wone":{"Value":"wrap8"},"wov":{"Value":"wrap8"},"wmin":{"Value":"wrap8"},"wm1":{"Value":"wrap8"},"wdiv":{"Value":"wrap8"},"a":{"Value":"i8"},"b":{"Value":"i16"},"n4":{"Value":"i8"},"n100":{"Value":"i16"},"r8":{"Value":"i8"},"r16":{"Value":"i16"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+    let program: Program = r#"{"session":"native.narrow","entry":"main","layouts":{"bool":"Bool","i32":"I32","i64":"I64","i8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Check"}}},"i16":{"Number":{"Integer":{"bits":16,"signed":true,"overflow":"Check"}}},"wrap8":{"Number":{"Integer":{"bits":8,"signed":true,"overflow":"Wrap"}}},"wrap32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Wrap"}}},"sat32":{"Number":{"Integer":{"bits":32,"signed":true,"overflow":"Saturate"}}},"unit":{"Record":{}}},"resources":{"i8v":["i8",0],"i16v":["i16",0],"i32v":["i32",0],"wrap8v":["wrap8",0],"wrap8div":["wrap8",0],"wrapv":["wrap32",0],"satv":["sat32",0],"sum8":["i8",0],"sum16":["i16",0],"a8":["i8",-3],"b16":["i16",-200]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":32}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"ap":{"Inout":"i8"},"bp":{"Inout":"i16"},"i8p":{"Inout":"i8"},"i16p":{"Inout":"i16"},"i32p":{"Inout":"i32"},"w8p":{"Inout":"wrap8"},"w8dp":{"Inout":"wrap8"},"wrap":{"Inout":"wrap32"},"sat":{"Inout":"sat32"},"sum8p":{"Inout":"i8"},"sum16p":{"Inout":"i16"},"n5":{"Value":"i8"},"n300":{"Value":"i16"},"n11":{"Value":"i32"},"n7":{"Value":"wrap32"},"n9":{"Value":"sat32"},"wmax":{"Value":"wrap8"},"wone":{"Value":"wrap8"},"wov":{"Value":"wrap8"},"wmin":{"Value":"wrap8"},"wm1":{"Value":"wrap8"},"wdiv":{"Value":"wrap8"},"a":{"Value":"i8"},"b":{"Value":"i16"},"n4":{"Value":"i8"},"n100":{"Value":"i16"},"r8":{"Value":"i8"},"r16":{"Value":"i16"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 m:0 - Resource ["i8p","i8v"]
 m:1 - Const ["n5",-5]
 m:2 ! Write ["i8p","n5"]
@@ -2601,12 +2605,14 @@ m:21 - Const ["wm1",-1]
 m:22 ! Numeric ["wdiv","Div","wmin","wm1"]
 m:23 - Resource ["w8dp","wrap8div"]
 m:24 ! Write ["w8dp","wdiv"]
-m:25 - Const ["a",-3]
+m:25 - Resource ["ap","a8"]
+ma:0 ! Read ["a","ap"]
 m:26 - Const ["n4",4]
 m:27 ! Numeric ["r8","Sub","a","n4"]
 m:28 - Resource ["sum8p","sum8"]
 m:29 ! Write ["sum8p","r8"]
-m:30 - Const ["b",-200]
+m:30 - Resource ["bp","b16"]
+mb:0 ! Read ["b","bp"]
 m:31 - Const ["n100",100]
 m:32 ! Numeric ["r16","Sub","b","n100"]
 m:33 - Resource ["sum16p","sum16"]
