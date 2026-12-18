@@ -262,3 +262,54 @@ fn widening_an_earlier_sum_member_rejects_offset_dependent_versions() {
 fn summary_has_debt(outcome: &Outcome) -> bool {
     outcome.audit.rejections.iter().any(|item| item.changes.iter().all(|change| change.patch.is_empty()))
 }
+
+/// 局部数组里的记录元素：模组往元素记录上追加字段，元素步长变了，
+/// 只按旧步长编出来的版本必须落选，结果与 exec 一致。
+#[test]
+fn extending_an_array_element_record_changes_the_stride() {
+    let outcome = run(
+        "array-stride",
+        "module base : sim\nphase p\nstruct Pair { x: i32, y: i32 }\nresource out { n: i32 }\nfn sum() -> i32 {\n    var xs = [Pair { x: 1, y: 2 }, Pair { x: 3, y: 4 }]\n    xs[1].x + xs[0].y + xs[1].y\n}\nsystem tick in p { world.out.n = world.out.n + sum() }",
+        "module addon : sim\nuse base.*\nextend Pair { z: i32 = 9 }",
+        3,
+    );
+    assert!(!outcome.full_speed("base::sum"), "{:?}", outcome.binding("base::sum"));
+    assert!(!summary_has_debt(&outcome));
+}
+
+/// 成员声明顺序与字段名顺序不同的记录：构造、传参、返回、投影、写回世界，
+/// 以及模组追加一个名字排在前面的字段后，结果都与 exec 一致。
+#[test]
+fn records_whose_declaration_order_differs_from_name_order_agree_with_exec() {
+    let host = "module base : sim\nphase p\n\
+struct Pair { y: i32, x: i32 }\n\
+struct Wide { b: i64, a: i64 }\n\
+struct Mixed { z: i32, b: i64, a: i32 }\n\
+struct Holder { second: Pair, first: Wide, tail: Mixed }\n\
+resource out { n: i32, w: i64, m: i32, held: Holder }\n\
+fn make(a: i32, b: i32) -> Pair { Pair { y: a, x: b } }\n\
+fn swap(p: Pair) -> Pair { Pair { y: p.x, x: p.y } }\n\
+fn widen(n: i64) -> Wide { Wide { b: n + 1, a: n + 2 } }\n\
+fn tail(m: Mixed) -> i64 { m.b - 3 }\nfn mix(m: Mixed) -> i32 { m.a * 10 + m.z }\n\
+fn nudge(p: inout Pair) { p.y = p.y + 1; p.x = p.x * 2 }\n\
+system tick in p {\n\
+    var p = swap(make(world.out.n + 3, 5))\n\
+    nudge(&p)\n\
+    let w = widen(world.out.w)\n\
+    let m = Mixed { z: 1, b: w.b, a: 7 }\n\
+    world.out.n = p.y - p.x\n\
+    world.out.w = tail(m) + w.a\n\
+    world.out.m = mix(m) + p.x\n\
+    world.out.held = Holder { second: p, first: w, tail: m }\n\
+}";
+    let addon = "module addon : sim\nuse base.*\nextend Pair { a_first: i32 = 100 }\nextend Wide { c: i64 = 1 }\nextend Mixed { aa: i32 = 3 }";
+    let outcome = run("declaration-order", host, addon, 4);
+    assert!(!summary_has_debt(&outcome));
+    // 模组不碰这些记录时，本体编出的版本照旧使用，结果仍与 exec 一致。
+    let untouched = "module addon : sim\nuse base.*\nconst unrelated: i32 = 1\npatch bump on unrelated { add 1 }";
+    let outcome = run("declaration-order-untouched", host, untouched, 4);
+    assert!(!summary_has_debt(&outcome));
+    for region in ["base::make", "base::swap", "base::widen", "base::tail", "base::mix", "base::nudge", "base::tick"] {
+        assert!(outcome.full_speed(region), "{region}: {:?}", outcome.binding(region));
+    }
+}

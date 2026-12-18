@@ -297,7 +297,7 @@ impl Lowering {
     }
 }
 
-/// 值的会话字宽：记录按字段名顺序相接，和型是分支编号加最宽载荷，标量与文本句柄一字。
+/// 值的会话字宽：记录按成员声明序相接，和型是分支编号加最宽载荷，标量与文本句柄一字。
 fn width(program: &Program, layout: &str) -> Lowered<usize> {
     match &program.config.layouts[layout] {
         Layout::Record(fields) => fields.values().try_fold(0, |sum, ty| Ok(sum + width(program, ty)?)),

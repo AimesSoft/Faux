@@ -90,7 +90,7 @@ fn whole_word_record_argument_returns_to_rust_frame() {
 {"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool","pair":{"Record":{"a":"i32","b":"i32"}}},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":20,"fuel":20}
 region main {"signature":{"params":[],"result":"i32"},"slots":{"left":{"Value":"i32"},"right":{"Value":"i32"},"arg":{"Value":"pair"},"out":{"Value":"i32"}},"owner":null,"lower":null}
 main.0:0 - Int ["left",-21]
-main.1:0 - Int ["right",4]
+main.1:0 - Const ["right",4]
 main.2:0 - PackRecord ["arg",{"a":"left","b":"right"}]
 main.3:0 ! Call ["out","leaf",{"value":"arg"}]
 main.4:0 ! Builtin ["out","Min",["out","right"],true]
@@ -369,5 +369,49 @@ fn layer_metering() {
                 code.batch::<false>(1).unwrap_err()
             )
         }
+    }
+}
+
+/// 成员声明顺序与字段名顺序相反的双字段记录：构造、传参、返回和字段读取在快慢两条路径与 exec 上一致。
+#[test]
+fn two_field_records_follow_declaration_order() {
+    for word in ["i32", "i64"] {
+        let add = if word == "i32" { "Add" } else { "Add64" };
+        let text = format!(
+            r#"
+{{"session":"order","entry":"main","layouts":{{"i32":"I32","i64":"I64","bool":"Bool","pair":{{"Record":{{"y":"{word}","x":"{word}"}}}}}},"resources":{{}},"components":{{}},"installed":[],"before_resume":null,"budget":40,"fuel":40}}
+region main {{"signature":{{"params":[],"result":"{word}"}},"slots":{{"left":{{"Value":"{word}"}},"right":{{"Value":"{word}"}},"arg":{{"Value":"pair"}},"back":{{"Value":"pair"}},"place":{{"Inout":"pair"}},"field":{{"Inout":"{word}"}},"out":{{"Value":"{word}"}},"scaled":{{"Value":"{word}"}},"ten":{{"Value":"{word}"}}}},"owner":null,"lower":null}}
+main.0:0 - Const ["left",3]
+main.1:0 - Const ["right",4]
+main.2:0 - PackRecord ["arg",{{"x":"right","y":"left"}}]
+main.3:0 ! Call ["back","swap",{{"value":"arg"}}]
+main.4:0 ! Call ["out","weigh",{{"value":"back"}}]
+main.5:0 - Return "out"
+region swap {{"signature":{{"params":[["value",{{"Value":"pair"}}]],"result":"pair"}},"slots":{{"record":{{"Inout":"pair"}},"field":{{"Inout":"{word}"}},"first":{{"Value":"{word}"}},"second":{{"Value":"{word}"}},"out":{{"Value":"pair"}}}},"owner":null,"lower":null}}
+swap.0:0 - Local ["record","value"]
+swap.1:0 ! Field ["field","record","y"]
+swap.2:0 ! Read ["first","field"]
+swap.3:0 ! Field ["field","record","x"]
+swap.4:0 ! Read ["second","field"]
+swap.5:0 - PackRecord ["out",{{"x":"first","y":"second"}}]
+swap.6:0 - Return "out"
+region weigh {{"signature":{{"params":[["value",{{"Value":"pair"}}]],"result":"{word}"}},"slots":{{"record":{{"Inout":"pair"}},"field":{{"Inout":"{word}"}},"out":{{"Value":"{word}"}},"rhs":{{"Value":"{word}"}},"ten":{{"Value":"{word}"}}}},"owner":null,"lower":null}}
+weigh.0:0 - Local ["record","value"]
+weigh.1:0 ! Field ["field","record","y"]
+weigh.2:0 ! Read ["out","field"]
+weigh.3:0 ! {add} ["out","out","out"]
+weigh.4:0 ! {add} ["out","out","out"]
+weigh.5:0 ! Field ["field","record","x"]
+weigh.6:0 ! Read ["rhs","field"]
+weigh.7:0 ! {add} ["out","out","rhs"]
+weigh.8:0 - Return "out"
+"#
+        );
+        let source: faux_exec::ir::Program = text.parse().unwrap();
+        let code = compile_text(&text).unwrap();
+        let fast = code.run_fast();
+        let safe = code.run_safe();
+        assert_eq!((&fast.trace, &fast.status), (&safe.trace, &safe.status), "{word}");
+        assert_eq!((safe.trace, safe.status), source.run().unwrap(), "{word}");
     }
 }

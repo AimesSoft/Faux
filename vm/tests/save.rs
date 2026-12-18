@@ -1221,3 +1221,26 @@ fn mixed_session_snapshot_capture_export_and_import() {
     assert_eq!(restored.snapshot().entities, session.snapshot().entities);
     assert_eq!(restored.snapshot().resources, session.snapshot().resources);
 }
+
+/// 存档里的记录按字段名存取：旧存档按名字序写出的字段表、与声明序不同的字段表，
+/// 读回后世界与原来一致，不依赖成员顺序。
+#[test]
+fn saved_records_load_in_any_field_order() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    sim.step::<true>(&["game::setup".into()], vec![], meter()).unwrap().unwrap();
+    let mut saved = sim.export_save().unwrap();
+    let EncodedValue::Record { fields, .. } = &mut saved.resources[0].value else { panic!() };
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    let sorted = fields.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let declared = vec!["score".to_owned(), "big".to_owned(), "tiny".to_owned()];
+    assert!(sorted.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_ne!(&sorted[..3], &declared[..], "{sorted:?}");
+    let mut restored = code.simulation();
+    restored.set_save_meta(rich_meta());
+    let report = restored.import_save(&saved).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(restored.resources()["game::state"], sim.resources()["game::state"]);
+}
