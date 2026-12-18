@@ -261,12 +261,6 @@ impl<'a> Lower<'a> {
     fn check_supported(&self) -> Result<(), String> {
         let f0 = &self.source.frames[0];
         for block in &self.source.blocks {
-            if matches!(
-                block.end.term,
-                Term::Yield { .. } | Term::Call { state: Some(_), .. } | Term::Next { state: Some(_), .. }
-            ) {
-                return Err("挂起点".into());
-            }
             for inst in &block.body {
                 let frame = inst.at.as_ref().map_or(FrameId(0), |at| at.frame);
                 match &inst.op {
@@ -1091,6 +1085,14 @@ impl<'a> Lower<'a> {
             }
         }
         self.prologue_at = self.ops.len();
+        // 还没开始执行的帧（已启动未运行的任务）以执行形区域的第一步作恢复点。
+        self.resume.push(Resume {
+            pc: 0,
+            point: self.canonical.sites[0].clone(),
+            slots: vec![],
+            window: vec![],
+            result: None,
+        });
         let order = self.order();
         for (position, &block) in order.iter().enumerate() {
             let id = self.source.blocks[block].id;
@@ -1422,30 +1424,42 @@ impl<'a> Lower<'a> {
     }
 
     /// 在挂起后继处登记规范帧：活槽所在的寄存器。挂起点之后的代码只读这里的寄存器（中端保证）。
+    /// 规范帧里的一个槽由哪些寄存器承载。
+    fn carry(&mut self, name: &Id, ty: Ty, values: &[ValueId]) -> Result<Carried, String> {
+        let shape = self.carried(&ty)?;
+        let regs = self.regs(values);
+        let shape = match shape {
+            Some(Shape::Leaf(leaf)) if regs.len() == 1 && self.compatible(regs[0], &ty) && leaf != Leaf::Registry => None,
+            other => other,
+        };
+        Ok(Carried {
+            name: name.clone(),
+            ty,
+            shape,
+            regs,
+        })
+    }
+
+    /// 在挂起后继处登记规范帧：活槽、参数窗口和挂起调用的结果所在的寄存器。挂起点之后的代码
+    /// 只读这些寄存器（中端校验器保证）。
     fn resume_point(&mut self, state: &FrameState, result: Option<Reg>) -> Result<(), String> {
         let frame = FrameId(0);
         let mut slots = vec![];
         for (name, values) in &state.slots {
             let ty = self.slot_ty(frame, name);
-            let shape = self.carried(&ty)?;
-            let regs = self.regs(values);
-            let shape = match shape {
-                Some(Shape::Leaf(leaf)) if regs.len() == 1 && self.compatible(regs[0], &ty) && leaf != Leaf::Registry => None,
-                other => other,
-            };
-            slots.push(Carried {
-                name: name.clone(),
-                ty,
-                shape,
-                regs,
-            });
+            slots.push(self.carry(name, ty, values)?);
         }
-        let _ = result;
+        let mut window = vec![];
+        for (name, values) in &state.window {
+            let ty = self.slot_ty(frame, name);
+            window.push(self.carry(name, ty, values)?);
+        }
         self.resume.push(Resume {
             pc: self.ops.len(),
             point: state.resume.clone(),
             slots,
-            result: state.result.clone(),
+            window,
+            result: state.result.clone().zip(result),
         });
         Ok(())
     }
@@ -2548,7 +2562,7 @@ impl<'a> Lower<'a> {
             }
         }
         for resume in &mut self.resume {
-            if resume.pc >= at {
+            if resume.pc >= at && resume.pc != 0 {
                 resume.pc += added;
             }
         }
@@ -2560,7 +2574,7 @@ impl<'a> Lower<'a> {
                 *target = label_pc[*target].expect("标号没有落位");
             }
         }
-        let suspendable = !self.resume.is_empty() || self.canonical.suspendable;
+        let suspendable = self.resume.len() > 1 || self.canonical.suspendable;
         Function {
             result: self.canonical.result.clone(),
             lower: self.canonical.lower,

@@ -39,7 +39,7 @@ fn json_word(leaf: &Leaf, value: &Value, world: &World) -> u64 {
 }
 
 /// 叶拼成执行形的值。
-fn pack(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, world: &World) -> Value {
+pub(super) fn pack(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, world: &World) -> Value {
     match shape {
         Shape::Leaf(Leaf::Text) => {
             let reg = *srcs.next().unwrap();
@@ -60,7 +60,7 @@ fn pack(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, w
 }
 
 /// 执行形的值拆成叶。
-fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &mut std::slice::Iter<'_, Reg>, world: &World) {
+pub(super) fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &mut std::slice::Iter<'_, Reg>, world: &World) {
     match shape {
         Shape::Leaf(Leaf::Text) => {
             let reg = *dsts.next().unwrap();

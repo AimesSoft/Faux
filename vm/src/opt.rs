@@ -268,6 +268,7 @@ pub(crate) struct Carried {
 }
 
 /// 优化函数的一个挂起后继：任务在这里挂起，恢复后从这里继续。挂起点之后的代码只读这里列出的寄存器。
+/// `pc` 为 0 的一项是还没开始执行的帧，恢复点是执行形区域的第一步。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Resume {
     /// 挂起后继在优化代码里的位置。
@@ -276,8 +277,10 @@ pub(crate) struct Resume {
     pub point: Site,
     /// 规范活槽。
     pub slots: Vec<Carried>,
-    /// 挂起调用的结果槽名；被调者返回时整值写进调用指令的目标寄存器。
-    pub result: Option<String>,
+    /// 参数窗口里挂起点之后还要用的参数。
+    pub window: Vec<Carried>,
+    /// 挂起调用的结果槽名，及被调者返回时整值写进的寄存器（调用指令的目标）。
+    pub result: Option<(String, Reg)>,
 }
 
 /// 字层面运算的语义，逐条对照 `faux_exec::number`：整数在 i128 上算出精确值再按溢出策略收回，
