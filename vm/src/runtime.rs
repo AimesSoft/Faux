@@ -1418,11 +1418,16 @@ impl World {
     }
     pub(crate) fn project_into(&mut self, place: &rt::Place, step: rt::Step, target: &mut rt::Place) -> Outcome<()> {
         self.check(place);
-        let index = matches!(step, rt::Step::Index(_));
+        // 父位置有效而子项缺失时，数组报 `OutOfBounds`、映射报 `MissingKey`，与参考执行器一致。
+        let missing = match step {
+            rt::Step::Index(_) => Some(Fault::OutOfBounds),
+            rt::Step::Key(_) => Some(Fault::MissingKey),
+            _ => None,
+        };
         match self.project_path_into(place, step, target) {
-            Err(rt::Fault::InvalidLocation) if index => {
+            Err(rt::Fault::InvalidLocation) if missing.is_some() => {
                 self.data.check_place(place).map_err(fault)?;
-                Err(Fault::OutOfBounds)
+                Err(missing.unwrap())
             }
             result => result.map_err(fault),
         }
@@ -1468,6 +1473,17 @@ impl World {
             Err(rt::Fault::InvalidLocation) => {
                 self.data.check_place(place).map_err(fault)?;
                 Err(Fault::OutOfBounds)
+            }
+            result => result.map_err(fault),
+        }
+    }
+    /// 映射键投影：父位置有效而键缺失时报 `MissingKey`，父位置失效仍报 `InvalidLocation`。
+    pub(crate) fn project_key(&mut self, place: &rt::Place, step: rt::Step) -> Outcome<rt::Place> {
+        self.check(place);
+        match self.data.project(place, step) {
+            Err(rt::Fault::InvalidLocation) => {
+                self.data.check_place(place).map_err(fault)?;
+                Err(Fault::MissingKey)
             }
             result => result.map_err(fault),
         }

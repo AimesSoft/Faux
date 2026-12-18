@@ -374,6 +374,7 @@ impl Driver<'_> {
                     let parent = place(regs, *src);
                     let target = match projection {
                         Projection::Index(index) => self.world.project_index(&parent, index)?,
+                        projection @ Projection::Key(_) => self.world.project_key(&parent, projection)?,
                         projection => self.world.project(&parent, projection)?,
                     };
                     regs.set(*dst, Slot::Location(target));

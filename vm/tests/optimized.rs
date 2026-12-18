@@ -504,3 +504,23 @@ fn bytecode_cache_rejects_damaged_or_forged_entries() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 未优化版在每个样例上逐帧的结果（含故障种类与位点）必须与参考执行器完全一致。
+#[test]
+fn unoptimized_samples_match_exec_fault_kind_and_site() {
+    for (name, program) in common::programs() {
+        let entry = program.config.entry.clone();
+        if !program.regions[&entry].header.signature.params.is_empty() {
+            continue;
+        }
+        let meter = || FrameMeter { budget: program.config.budget, fuel: program.config.fuel };
+        let code = compile(&program).unwrap();
+        let mut simulation = code.simulation();
+        let mut reference = Session::new(&program).unwrap();
+        for frame in 0..6 {
+            let (actual, expected) = step_both(std::slice::from_ref(&entry), vec![], meter, &mut simulation, &mut reference);
+            assert_eq!(actual, expected, "未优化版 {name} 第 {frame} 帧结果");
+            same(&name, frame, &simulation, &reference);
+        }
+    }
+}

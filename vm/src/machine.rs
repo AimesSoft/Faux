@@ -2602,7 +2602,7 @@ impl Driver<'_> {
                             self.world.project_into(&parent.materialized(), step, target)?;
                             self.places += 1;
                         } else {
-                            store!(dst, Slot::Location(self.world.project(place!(src), step)?));
+                            store!(dst, Slot::Location(self.world.project_key(place!(src), step)?));
                         }
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
