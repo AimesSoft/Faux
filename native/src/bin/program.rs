@@ -786,12 +786,19 @@ fn run() -> Result<(), String> {
     }
     if shared {
         // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
+        // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
         let mut code = match faux_vm::Passes::from_env() {
             Some(passes) => {
                 let start = Instant::now();
-                let (code, report) = faux_vm::compile_optimized(program, passes, faux_vm::Budget::default())?;
+                let (code, report, hit) = match std::env::var_os("FAUX_VM_CACHE") {
+                    Some(dir) => faux_vm::compile_cached(program, passes, faux_vm::Budget::default(), Path::new(&dir))?,
+                    None => {
+                        let (code, report) = faux_vm::compile_optimized(program, passes, faux_vm::Budget::default())?;
+                        (code, report, false)
+                    }
+                };
                 eprintln!("{}", json!({"load_optimized": report.optimized.len(), "load_kept": report.kept,
-                    "load_work": report.work, "load_ms": start.elapsed().as_millis()}));
+                    "load_work": report.work, "load_cache_hit": hit, "load_ms": start.elapsed().as_millis()}));
                 code
             }
             None => faux_vm::compile(program)?,

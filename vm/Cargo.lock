@@ -53,6 +53,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "faux"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "faux-exec"
 version = "0.1.0"
 dependencies = [
@@ -67,6 +76,18 @@ name = "faux-mid"
 version = "0.1.0"
 dependencies = [
  "faux-exec",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "faux-pipeline"
+version = "0.1.0"
+dependencies = [
+ "faux",
+ "faux-exec",
+ "faux-mid",
+ "num-bigint",
  "serde",
  "serde_json",
 ]
@@ -94,8 +115,10 @@ dependencies = [
 name = "faux-vm"
 version = "0.1.0"
 dependencies = [
+ "faux",
  "faux-exec",
  "faux-mid",
+ "faux-pipeline",
  "faux-portable",
  "faux-runtime",
  "num-bigint",

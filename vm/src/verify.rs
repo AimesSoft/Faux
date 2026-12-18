@@ -52,7 +52,12 @@ impl Code {
         {
             return Err("会话契约不符".into());
         }
-        for (func, decl) in image.funcs.iter().zip(&self.funcs) {
+        let sites = self.inlinable_sites();
+        for (index, (func, decl)) in image.funcs.iter().zip(&self.funcs).enumerate() {
+            if func.optimized {
+                self.check_optimized(func, decl, &sites[index])?;
+                continue;
+            }
             if func.name != decl.name
                 || func.owner != decl.owner
                 || func.result != decl.result
@@ -77,6 +82,222 @@ impl Code {
         }
         Ok(())
     }
+    /// 每个函数优化后允许出现的位点：本区域和它经调用、进入下层可达的区域的每一步，及其后两个微操作。
+    fn inlinable_sites(&self) -> Vec<BTreeSet<(String, u32)>> {
+        let own: Vec<BTreeSet<(String, u32)>> = self
+            .funcs
+            .iter()
+            .map(|func| {
+                func.sites
+                    .iter()
+                    .flat_map(|site| (0..3).map(move |phase| (site.node.to_string(), site.ordinal + phase)))
+                    .collect()
+            })
+            .collect();
+        (0..self.funcs.len())
+            .map(|start| {
+                let mut seen = BTreeSet::from([start]);
+                let mut pending = vec![start];
+                while let Some(index) = pending.pop() {
+                    for op in &self.funcs[index].ops {
+                        if let Ins::Enter { target, .. } = op
+                            && seen.insert(*target)
+                        {
+                            pending.push(*target);
+                        }
+                    }
+                }
+                seen.into_iter().flat_map(|index| own[index].iter().cloned()).collect()
+            })
+            .collect()
+    }
+
+    /// 优化函数的契约：签名和参数寄存器与执行形降级相同，位点属于本函数或可能被内联的区域，
+    /// 恢复表的每一项落在挂起后继上、恢复点是执行形的挂起后继、活槽与执行形的规范活槽相同。
+    fn check_optimized(&self, func: &Function, decl: &Function, sites: &BTreeSet<(String, u32)>) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("{} 优化代码契约不符：{what}", func.name));
+        if func.name != decl.name || func.owner != decl.owner || func.result != decl.result || func.lower != decl.lower
+            || func.params != decl.params
+        {
+            return bad("签名");
+        }
+        let size = func.types.len();
+        if func.names.len() != size || func.registers.entries.len() != size
+            || func.names[..func.params] != decl.names[..decl.params]
+            || func.types[..func.params] != decl.types[..decl.params]
+            || func.registers.entries[..func.params] != decl.registers.entries[..decl.params]
+        {
+            return bad("参数寄存器");
+        }
+        let (mut words, mut sides) = (vec![false; func.registers.words], vec![false; func.registers.sides]);
+        for entry in &func.registers.entries {
+            let used = match entry {
+                Register::Word(index, _) => words.get_mut(*index),
+                Register::Side(index) => sides.get_mut(*index),
+            };
+            match used {
+                Some(used) if !*used => *used = true,
+                _ => return bad("寄存器编号"),
+            }
+        }
+        if !words.iter().chain(&sides).all(|used| *used) {
+            return bad("寄存器编号");
+        }
+        let len = func.ops.len();
+        if len == 0 || func.sites.len() != len || func.labels.len() != len || func.direct.len() != len
+            || func.resume_slots.len() != len || func.resume_points.len() != len
+            || func.direct.iter().any(Option::is_some) || func.resume_points.iter().any(|point| *point)
+            || func.resume_slots.iter().any(|slots| !slots.is_empty())
+            || decl.suspendable && !func.suspendable
+        {
+            return bad("指令表");
+        }
+        for site in &func.sites {
+            if !sites.contains(&(site.node.to_string(), site.ordinal)) {
+                return bad("位点不属于本函数及其被内联者");
+            }
+        }
+        let mut entry = false;
+        for resume in &func.resume {
+            if resume.pc == 0 {
+                if resume.point != decl.sites[0] || !resume.slots.is_empty() || !resume.window.is_empty() || resume.result.is_some() {
+                    return bad("入口恢复点");
+                }
+                entry = true;
+                continue;
+            }
+            if resume.pc >= len {
+                return bad("恢复位置越界");
+            }
+            let Some(canonical) = decl.sites.iter().position(|site| *site == resume.point) else {
+                return bad("恢复点不是执行形的位点");
+            };
+            if !decl.resume_points[canonical] {
+                return bad("恢复点不是执行形的挂起后继");
+            }
+            let names: BTreeSet<&String> = resume.slots.iter().map(|carried| &carried.name).collect();
+            let expected: BTreeSet<&String> = decl.resume_slots[canonical].iter().collect();
+            if names != expected {
+                return bad("恢复点的活槽");
+            }
+            match (&func.ops[resume.pc - 1], &resume.result) {
+                (Ins::Yield(target), None) if *target == resume.pc => {}
+                (Ins::Invoke { dst, .. }, Some((_, reg))) if dst == reg => {}
+                _ => return bad("恢复位置不在挂起指令之后"),
+            }
+            for carried in resume.slots.iter().chain(&resume.window) {
+                let ok = match &carried.shape {
+                    None => carried.regs.len() == 1 && func.types.get(carried.regs[0]) == Some(&carried.ty),
+                    Some(shape) => shape.width() == carried.regs.len() && carried.regs.iter().all(|reg| *reg < size),
+                };
+                if !ok {
+                    return bad("恢复点的寄存器");
+                }
+            }
+            if resume.window.iter().any(|carried| !decl.names[..decl.params].contains(&carried.name)) {
+                return bad("恢复点的参数窗口");
+            }
+        }
+        if !entry {
+            return bad("缺入口恢复点");
+        }
+        for (pc, op) in func.ops.iter().enumerate() {
+            let needs = match op {
+                Ins::Yield(_) => true,
+                Ins::Invoke { target, .. } => self.funcs.get(*target).is_some_and(|callee| callee.suspendable),
+                _ => false,
+            };
+            if needs && !func.resume.iter().any(|resume| resume.pc == pc + 1) {
+                return bad("挂起指令之后没有恢复点");
+            }
+        }
+        Ok(())
+    }
+
+
+    /// 优化指令的操作数类别：哪些必须是字寄存器，哪些是旁寄存器，平铺的形状宽度与寄存器数一致。
+    fn opt_classes(&self, func: &Function, op: &crate::opt::OptOp) -> Result<(), ()> {
+        use crate::opt::{Leaf, OptOp as O, Shape, Step};
+        let entry = |reg: Reg| func.registers.entries.get(reg).copied().ok_or(());
+        let word = |reg: Reg| match entry(reg)? { Register::Word(..) => Ok(()), _ => Err(()) };
+        let side = |reg: Reg| match entry(reg)? { Register::Side(..) => Ok(()), _ => Err(()) };
+        let place = |reg: Reg| {
+            side(reg)?;
+            match func.types.get(reg) { Some(Ty::Inout(_) | Ty::ReadOnly(_)) => Ok(()), _ => Err(()) }
+        };
+        fn leaves(shape: &Shape, out: &mut Vec<bool>) {
+            match shape {
+                Shape::Leaf(leaf) => out.push(*leaf == Leaf::Text),
+                Shape::Record(fields) => fields.iter().for_each(|(_, shape)| leaves(shape, out)),
+                Shape::Sum(_, width) => out.extend(std::iter::repeat_n(false, 1 + width)),
+            }
+        }
+        let flat = |shape: &Shape, regs: &[Reg]| {
+            let mut texts = vec![];
+            leaves(shape, &mut texts);
+            if texts.len() != regs.len() {
+                return Err(());
+            }
+            texts.iter().zip(regs).try_for_each(|(text, reg)| if *text { side(*reg) } else { word(*reg) })
+        };
+        let step = |step: &Step| match step {
+            Step::Index(reg) | Step::Key(reg) | Step::Entry(reg) | Step::CheckedIndex(reg, _) => word(*reg),
+            Step::Field(_) | Step::Case(_) => Ok(()),
+        };
+        match op {
+            O::Value(dst, _) => side(*dst),
+            O::Clone(dst, src) => { side(*dst)?; side(*src) }
+            O::SelectSide(dst, test, yes, no) => { side(*dst)?; word(*test)?; side(*yes)?; side(*no) }
+            O::Disjoint(dst, places) => { word(*dst)?; places.iter().try_for_each(|reg| side(*reg)) }
+            O::Pack(dst, shape, srcs) => {
+                if matches!(entry(*dst)?, Register::Word(..)) && !matches!(shape, Shape::Leaf(_)) {
+                    return Err(());
+                }
+                flat(shape, srcs)
+            }
+            O::Unpack(dsts, shape, _) | O::Load(dsts, shape, _, _) => {
+                if let O::Load(_, _, layout, src) = op {
+                    place(*src)?;
+                    self.cfg.layouts.get(layout).ok_or(())?;
+                }
+                flat(shape, dsts)
+            }
+            O::Store(dst, shape, layout, srcs) => { place(*dst)?; self.cfg.layouts.get(layout).ok_or(())?; flat(shape, srcs) }
+            O::StorePair(dst, left, right, shape, layout) => {
+                place(*dst)?;
+                self.cfg.layouts.get(layout).ok_or(())?;
+                flat(shape, &[*left, *right])
+            }
+            O::EntryName(dst, src) => { side(*dst)?; word(*src) }
+            O::Valid(dst, src) | O::Len(dst, src) | O::LoadWord(dst, src) | O::Tag(dst, _, src) => { word(*dst)?; place(*src) }
+            O::CheckPlace(src) => place(*src),
+            O::Project(dst, src, projection) => { place(*dst)?; place(*src)?; step(projection) }
+            O::HasKey(dst, src, projection) => { word(*dst)?; place(*src)?; step(projection) }
+            O::StoreWord(dst, src) => { place(*dst)?; word(*src) }
+            O::Component(dst, entity, _) => { place(*dst)?; word(*entity) }
+            O::Local(dst, _, layout, activation, _) => { place(*dst)?; word(*activation)?; self.cfg.layouts.get(layout).ok_or(()).map(|_| ()) }
+            O::TakeLocal(_, src, layout, activation) => { place(*src)?; word(*activation)?; self.cfg.layouts.get(layout).ok_or(()).map(|_| ()) }
+            O::LoadPair(left, right, src, _) => { word(*left)?; word(*right)?; place(*src) }
+            O::NextEntity(tag, entity, cursor, _) => {
+                word(*tag)?;
+                word(*entity)?;
+                side(*cursor)?;
+                match func.types.get(*cursor) { Some(Ty::EntityCursor(_)) => Ok(()), _ => Err(()) }
+            }
+            O::Start(target, args) => {
+                let callee = self.funcs.get(*target).ok_or(())?;
+                if args.len() != callee.params || args.iter().any(|(arg, src)| *arg >= callee.params || func.types.get(*src) != Some(&callee.types[*arg])) {
+                    return Err(());
+                }
+                Ok(())
+            }
+            other => {
+                // 其余指令的操作数全是字。
+                other.reads().into_iter().chain(other.writes()).try_for_each(word)
+            }
+        }
+    }
+
     fn flow(&self, func: &Function) -> Result<(), String> {
         use Ins::*;
         let size = func.types.len();
@@ -84,8 +305,24 @@ impl Code {
         let mut states = vec![None; end];
         let mut initial = vec![false; size];
         initial[..func.params].fill(true);
-        states[0] = Some(initial);
+        states[0] = Some(initial.clone());
         let mut queue = VecDeque::from([0]);
+        // 优化函数的挂起后继：恢复时只有参数和恢复表里列出的寄存器有值。
+        for resume in func.resume.iter().filter(|resume| func.optimized && resume.pc != 0) {
+            let mut state = initial.clone();
+            for reg in resume.slots.iter().chain(&resume.window).flat_map(|carried| &carried.regs) {
+                *state.get_mut(*reg).ok_or("恢复表寄存器越界")? = true;
+            }
+            if let Some((_, reg)) = &resume.result {
+                *state.get_mut(*reg).ok_or("恢复表寄存器越界")? = true;
+            }
+            let entry = states.get_mut(resume.pc).ok_or("恢复位置越界")?;
+            *entry = Some(match entry.take() {
+                Some(old) => old.iter().zip(state).map(|(left, right)| *left && right).collect(),
+                None => state,
+            });
+            queue.push_back(resume.pc);
+        }
         let mut edges = vec![vec![]; end];
         while let Some(pc) = queue.pop_front() {
             let op = &func.ops[pc];
@@ -93,7 +330,7 @@ impl Code {
             let mut after = before.clone();
             let mut successors = vec![];
             let mut fall = true;
-            let bad = || format!("{} 字节码操作数不符", func.sites[pc]);
+            let bad = || format!("{} {} 字节码操作数不符", func.sites[pc], func.labels[pc]);
             let read = |reg: Reg| {
                 if before.get(reg) == Some(&true) {
                     Ok(&func.types[reg])
@@ -996,7 +1233,35 @@ impl Code {
                         return Err(bad());
                     }
                 }
-                Opt(_) | Invoke { .. } => return Err("执行形降级里出现优化指令".into()),
+                Opt(_) | Invoke { .. } if !func.optimized => return Err("执行形降级里出现优化指令".into()),
+                Opt(op) => {
+                    for reg in op.reads() {
+                        read(reg)?;
+                    }
+                    self.opt_classes(func, op).map_err(|_| bad())?;
+                    for reg in op.writes() {
+                        if reg >= size {
+                            return Err(bad());
+                        }
+                        after[reg] = true;
+                    }
+                }
+                Invoke { dst, target, layer, args } => {
+                    let callee = self.funcs.get(*target).ok_or_else(bad)?;
+                    // 展开了中间几层后，进入的是本函数下层链上更下面的某一层。
+                    let mut lowers = std::iter::successors(func.lower, |index| self.funcs.get(*index).and_then(|func| func.lower));
+                    if *layer && !lowers.any(|lower| lower == *target) || args.len() != callee.params {
+                        return Err(bad());
+                    }
+                    let mut seen = BTreeSet::new();
+                    for (arg, src) in args {
+                        if *arg >= callee.params || !seen.insert(arg) {
+                            return Err(bad());
+                        }
+                        expect(*src, &callee.types[*arg])?
+                    }
+                    set(*dst, value(&callee.result))?
+                }
                 Return(src) => {
                     expect(*src, &value(&func.result))?;
                     fall = false
@@ -1032,12 +1297,15 @@ impl Code {
                 }
             }
         }
-        if states.iter().any(Option::is_none) {
+        // 优化代码里故障之后的落脚跳转等可以不可达，它们不会执行；执行形降级不允许。
+        if !func.optimized && states.iter().any(Option::is_none) {
             return Err("不可达指令".into());
         }
+        // 每个环都要经过计费：执行形里是回边，优化代码里是显式的计费指令。
+        let charging = |op: &Ins| matches!(op, Back(_) | Opt(crate::opt::OptOp::Charge(_)));
         let mut degree = vec![0usize; end];
         for (pc, targets) in edges.iter().enumerate() {
-            if !matches!(func.ops[pc], Back(_)) {
+            if !charging(&func.ops[pc]) {
                 for target in targets {
                     degree[*target] += 1
                 }
@@ -1047,7 +1315,7 @@ impl Code {
         let mut visited = 0;
         while let Some(pc) = ready.pop() {
             visited += 1;
-            if !matches!(func.ops[pc], Back(_)) {
+            if !charging(&func.ops[pc]) {
                 for target in &edges[pc] {
                     degree[*target] -= 1;
                     if degree[*target] == 0 {
@@ -1058,6 +1326,9 @@ impl Code {
         }
         if visited != end {
             return Err("循环绕过计费".into());
+        }
+        if func.optimized {
+            return Ok(());
         }
         let mut planned = func.clone();
         planned.direct.fill(None);

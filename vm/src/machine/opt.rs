@@ -327,21 +327,29 @@ impl Driver<'_> {
             }
             O::CheckPlace(src) => self.world.check_place(&regs.side(*src).materialized())?,
             O::Project(dst, src, step) => {
-                let parent = place(regs, *src);
-                let target = match step {
-                    Step::Field(_) => self.world.project(&parent, Projection::Field(symbol))?,
-                    Step::Case(_) => self.world.project(&parent, Projection::Case(symbol))?,
-                    Step::Index(index) => self.world.project_index(&parent, regs.word(*index) as i64 as i32)?,
+                let projection = match step {
+                    Step::Field(_) => Projection::Field(symbol),
+                    Step::Case(_) => Projection::Case(symbol),
+                    Step::Index(index) => Projection::Index(regs.word(*index) as i64 as i32),
                     Step::CheckedIndex(index, signed) => {
                         let word = regs.word(*index);
                         let wide = if *signed { i128::from(word as i64) } else { i128::from(word) };
-                        let index = i32::try_from(wide).map_err(|_| Fault::OutOfBounds)?;
-                        self.world.project_index(&parent, index)?
+                        Projection::Index(i32::try_from(wide).map_err(|_| Fault::OutOfBounds)?)
                     }
-                    Step::Key(key) => self.world.project(&parent, Projection::Key((regs.word(*key) as i64 as i32).into()))?,
-                    Step::Entry(key) => self.world.project(&parent, Projection::Key(faux_runtime::Key::registry(regs.word(*key) as u32)))?,
+                    Step::Key(key) => Projection::Key((regs.word(*key) as i64 as i32).into()),
+                    Step::Entry(key) => Projection::Key(faux_runtime::Key::registry(regs.word(*key) as u32)),
                 };
-                regs.set(*dst, Slot::Location(target));
+                // 目标寄存器里已有位置时就地改写，循环里不必每圈分配路径。
+                if let Some((parent, target)) = regs.projection_slots(*dst, *src) {
+                    self.world.project_into(&parent.materialized(), projection, target)?;
+                } else {
+                    let parent = place(regs, *src);
+                    let target = match projection {
+                        Projection::Index(index) => self.world.project_index(&parent, index)?,
+                        projection => self.world.project(&parent, projection)?,
+                    };
+                    regs.set(*dst, Slot::Location(target));
+                }
                 self.places += 1;
             }
             O::HasKey(dst, src, step) => {

@@ -1365,8 +1365,14 @@ impl State {
                 vec![Datum::Word(json!(valid))]
             }
             EnterInline(frame) => {
-                let activation = self.serial + 1;
-                self.serial = activation;
+                // 展开的下层不建新激活：它的局部属于调用它的那一层的激活。
+                let info = &function.frames[frame.0 as usize];
+                let activation = if info.layer {
+                    self.frame_activation(info.caller.as_ref().unwrap().frame)
+                } else {
+                    self.serial += 1;
+                    self.serial
+                };
                 self.task
                     .last_mut()
                     .unwrap()
@@ -1376,7 +1382,9 @@ impl State {
             }
             LeaveInline(frame) => {
                 let activation = self.task.last_mut().unwrap().frames.remove(frame).unwrap();
-                self.world.leave(activation);
+                if !function.frames[frame.0 as usize].layer {
+                    self.world.leave(activation);
+                }
                 vec![]
             }
             Len(place) => {

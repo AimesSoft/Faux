@@ -705,6 +705,28 @@ pub fn verify(source: &Program, bytes: &[u8]) -> Result<Code, String> {
 pub fn verify_text(source: &str, bytes: &[u8]) -> Result<Code, String> {
     verify_image(compile_text(source)?, bytes)
 }
+impl Code {
+    /// 读入不可信的优化字节码：契约与流检查都过了才用；不序列化的运行时元数据取自本会话的执行形降级。
+    pub(crate) fn adopt(self, bytes: &[u8]) -> Result<Code, String> {
+        let mut image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
+        self.check_stream(&image)?;
+        image.leaf_cache = self.leaf_cache;
+        image.base_ids = self.base_ids;
+        #[cfg(feature = "portable")]
+        {
+            image.portable_enabled = self.portable_enabled;
+            image.whole = self
+                .whole
+                .into_iter()
+                .zip(&image.funcs)
+                .map(|(whole, func)| if func.optimized { None } else { whole })
+                .collect();
+        }
+        image.link_direct_calls();
+        Ok(image)
+    }
+}
+
 fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     let mut image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
     code.check_stream(&image)?;

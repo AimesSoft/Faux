@@ -5,6 +5,9 @@
 //! 本 crate 只依赖 `faux_exec`，并尽量沿用它的类型：位点是 `faux_exec::ir::Site`，
 //! 常量是 `serde_json::Value`，布局、槽类型、会话头都按名字指向执行形的定义。
 
+/// 中端的版本：优化形或各遍的语义变了就改它；进装载时优化的缓存键，不进恢复格式。
+pub const MID_VERSION: &str = "faux-mid.1";
+
 pub mod build;
 pub mod checks;
 pub mod effects;

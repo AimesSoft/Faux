@@ -991,7 +991,8 @@ impl DirectCall {
     fn link(code: &Code, caller: &Function, op: &Ins) -> Option<Self> {
         let Ins::Enter { target, layer: false, args, .. } = op else { return None };
         let callee = &code.funcs[*target];
-        if callee.lower.is_some() { return None; }
+        // 可挂起的被调者要保留入口窗口（挂起时存进规范帧），不走直接调用。
+        if callee.lower.is_some() || callee.suspendable { return None; }
         let mut plan = Self { target: *target, words: vec![], sides: vec![], exclusive: vec![],
             live: vec![0; callee.registers.words.div_ceil(64)].into_boxed_slice() };
         for &(arg, src) in args {
@@ -3109,7 +3110,10 @@ impl Code {
         }
     }
     fn driver(&self) -> Driver<'_> {
-        let mut world = World::new(self);
+        self.driver_with(World::new(self))
+    }
+    /// 用给定的世界建驱动；快路径的表按这份字节码重新链接。
+    fn driver_with(&self, mut world: World) -> Driver<'_> {
         #[allow(unused_mut)]
         let mut hot = hot::Engine::new(self, &mut world);
         #[cfg(feature = "portable")]

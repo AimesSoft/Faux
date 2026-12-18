@@ -188,9 +188,10 @@ fn verify(name: &str, function: &Function) {
         }
         for inst in &block.body {
             let effect = effect(&inst.op);
+            // 可取走判断要知道所在内联帧（据此取本激活），所以也带位点。
             let sited = effect.fails
                 || matches!(effect.family, Family::WorldWrite | Family::Raw)
-                || matches!(inst.op, Op::Local(_));
+                || matches!(inst.op, Op::Local(_) | Op::CanTakeLocal(_));
             assert_eq!(inst.at.is_some(), sited, "{name}：{} 的位点", block.id);
         }
     }

@@ -311,7 +311,7 @@ impl<'a> Lower<'a> {
 
     fn flat(&self, layout: &str) -> bool {
         match &self.cfg.layouts[layout] {
-            Layout::Record(fields) | Layout::Sum(fields) => fields.values().all(|ty| self.flat(ty)),
+            layout @ (Layout::Record(_) | Layout::Sum(_)) => layout.member_types().into_iter().all(|ty| self.flat(ty)),
             Layout::Array(_)
             | Layout::Map(_)
             | Layout::FixedArray(..)
@@ -424,10 +424,11 @@ impl<'a> Lower<'a> {
         };
         let placeholder = |name: &str| (Ty::Value(name.into()), Some(WordLayout::Unsigned));
         match ty {
-            Type::Word(Scalar::Text) => value(
-                self.key_for(|_, layout| *layout == Layout::Text)
-                    .expect("会话没有文本布局"),
-            ),
+            Type::Word(Scalar::Text) => value(if self.cfg.layouts.get("text") == Some(&Layout::Text) {
+                "text".into()
+            } else {
+                self.key_for(|_, layout| *layout == Layout::Text).expect("会话没有文本布局")
+            }),
             Type::Word(Scalar::Number(number)) => {
                 let exact = self.key_for(|key, layout| {
                     Number::of(layout) == Some(*number)
@@ -445,9 +446,11 @@ impl<'a> Lower<'a> {
                     self.key_for(|_, layout| *layout == Layout::Bool).expect("会话没有布尔布局")
                 },
             ),
-            Type::Word(Scalar::Entity) => self
-                .key_for(|_, layout| *layout == Layout::Entity)
-                .map_or_else(|| placeholder("$entity"), value),
+            Type::Word(Scalar::Entity) => if self.cfg.layouts.get("entity") == Some(&Layout::Entity) {
+                value("entity".into())
+            } else {
+                self.key_for(|_, layout| *layout == Layout::Entity).map_or_else(|| placeholder("$entity"), value)
+            },
             Type::Word(Scalar::Snapshot) => self
                 .key_for(|_, layout| *layout == Layout::Snapshot)
                 .map_or_else(|| placeholder("$snapshot"), value),
@@ -712,22 +715,10 @@ impl<'a> Lower<'a> {
         matches!(self.layout[reg], Register::Word(..))
     }
 
-    /// 寄存器能否直接当作这个执行形槽类型的寄存器用。
+    /// 寄存器能否直接当作这个执行形槽类型的寄存器用：执行形指令和字节码校验都按寄存器的槽类型
+    /// 解释它，所以类型必须相同。
     fn compatible(&self, reg: Reg, ty: &Ty) -> bool {
-        match (self.layout[reg], word_layout(ty, self.cfg)) {
-            // 执行形指令按寄存器的槽类型查布局：类型名必须是会话里同样的布局。
-            (Register::Word(_, have), Some(want)) => {
-                have == want
-                    && match (&self.tys[reg], ty) {
-                        (Ty::Value(have), Ty::Value(want)) => {
-                            self.cfg.layouts.get(have).is_some() && self.cfg.layouts.get(have) == self.cfg.layouts.get(want)
-                        }
-                        _ => false,
-                    }
-            }
-            (Register::Side(_), None) => !matches!(&self.tys[reg], Ty::Value(key) if key.starts_with('$')),
-            _ => false,
-        }
+        self.tys[reg] == *ty && word_layout(ty, self.cfg).is_some() == self.is_word(reg)
     }
 
     /// 值本来的寄存器类别与这个现成寄存器一致，可以直接放在它里面。
@@ -908,7 +899,14 @@ impl<'a> Lower<'a> {
                 let [value] = values else {
                     return Err(format!("{ty:?} 应由一个值承载"));
                 };
-                Ok(self.reg(*value))
+                let reg = self.reg(*value);
+                if self.compatible(reg, ty) || cursor_ty(ty) {
+                    return Ok(reg);
+                }
+                // 位置的权限不同（可写当只读用）等：复制到按槽类型声明的寄存器。
+                let dst = self.slot_reg(ty);
+                self.copy(dst, reg);
+                Ok(dst)
             }
         }
     }
@@ -930,7 +928,11 @@ impl<'a> Lower<'a> {
                 let [value] = values else {
                     return Err(format!("{ty:?} 应由一个值承载"));
                 };
-                Ok((self.reg(*value), None))
+                let reg = self.reg(*value);
+                if self.compatible(reg, ty) || cursor_ty(ty) {
+                    return Ok((reg, None));
+                }
+                Err(format!("{ty:?} 与承载它的值类型不同"))
             }
         }
     }
@@ -1052,12 +1054,12 @@ impl<'a> Lower<'a> {
         // 有局部的内联帧各用一个寄存器放激活号；参数之后才分配，参数总在最前面。
         for block in &self.source.blocks {
             for inst in &block.body {
-                if let (Op::Local(_) | Op::TakeLocal(_), Some(at)) = (&inst.op, &inst.at)
-                    && at.frame != FrameId(0)
-                    && !self.activations.contains_key(&at.frame)
-                {
-                    let reg = self.push_reg(format!("$f{}", at.frame.0), Ty::Value("$activation".into()), Some(WordLayout::Unsigned));
-                    self.activations.insert(at.frame, reg);
+                if let (Op::Local(_) | Op::TakeLocal(_), Some(at)) = (&inst.op, &inst.at) {
+                    let frame = self.activation_frame(at.frame);
+                    if frame != FrameId(0) && !self.activations.contains_key(&frame) {
+                        let reg = self.push_reg(format!("$f{}", frame.0), Ty::Value("$activation".into()), Some(WordLayout::Unsigned));
+                        self.activations.insert(frame, reg);
+                    }
                 }
             }
         }
@@ -1779,7 +1781,7 @@ impl<'a> Lower<'a> {
                 let (access, layout) = (*access, layout.clone());
                 let src = self.canonical(values, &Ty::Value(layout.clone()))?;
                 let dst = dst(self);
-                let frame = inst.at.as_ref().map_or(FrameId(0), |at| at.frame);
+                let frame = self.activation_frame(inst.at.as_ref().map_or(FrameId(0), |at| at.frame));
                 match self.activations.get(&frame) {
                     Some(&activation) => {
                         self.opt(O::Local(dst, src, layout, activation, access == Access::ReadOnly));
@@ -1817,7 +1819,7 @@ impl<'a> Lower<'a> {
                 let src = self.reg(*place);
                 let values: Vec<ValueId> = inst.results.iter().map(|(value, _)| *value).collect();
                 let (dst, pending) = self.output(&values, &ty)?;
-                let frame = inst.at.as_ref().map_or(FrameId(0), |at| at.frame);
+                let frame = self.activation_frame(inst.at.as_ref().map_or(FrameId(0), |at| at.frame));
                 match self.activations.get(&frame) {
                     Some(&activation) => {
                         let Ty::Value(layout) = &ty else { unreachable!() };
@@ -1940,7 +1942,7 @@ impl<'a> Lower<'a> {
                         self.emit(Ins::Builtin(unit, Builtin::ArrayPush, vec![base, item], false));
                     }
                     Op::Insert(_, index, _) => {
-                        let index = self.reg(*index);
+                        let index = self.canonical(&[*index], &Ty::Value("i32".into()))?;
                         self.emit(Ins::Insert(base, index, item));
                     }
                     Op::Put(_, key, _) => {
@@ -1958,7 +1960,8 @@ impl<'a> Lower<'a> {
                 return Err("弹出".into());
             }
             Op::Erase(place, index) => {
-                let (place, index) = (self.reg(*place), self.reg(*index));
+                let index = self.canonical(&[*index], &Ty::Value("i32".into()))?;
+                let place = self.reg(*place);
                 self.emit(Ins::Erase(place, index));
             }
             Op::Remove(place, key) => {
@@ -1978,26 +1981,35 @@ impl<'a> Lower<'a> {
                 self.emit(Ins::Clear(place));
             }
             Op::Destroy(entity) => {
-                let entity = self.reg(*entity);
+                let entity = self.entity(*entity)?;
                 self.emit(Ins::DestroyEntity(entity));
             }
             Op::Attach(entity, component, values) => {
                 let layout = self.cfg.components[component].clone();
                 let value = self.canonical(values, &Ty::Value(layout))?;
-                let entity = self.reg(*entity);
-                self.emit(Ins::Attach(entity, component.clone(), value));
+                match self.static_entity(*entity) {
+                    // 会话没有实体布局时实体只能是装载时就有的：用按出生号的安装。
+                    Some(born) => self.emit(Ins::Install(born, component.clone(), value)),
+                    None => {
+                        let entity = self.entity(*entity)?;
+                        self.emit(Ins::Attach(entity, component.clone(), value));
+                    }
+                }
             }
-            Op::Detach(entity, component) => {
-                let entity = self.reg(*entity);
-                self.emit(Ins::DetachEntity(entity, component.clone()));
-            }
+            Op::Detach(entity, component) => match self.static_entity(*entity) {
+                Some(born) => self.emit(Ins::Detach(born, component.clone())),
+                None => {
+                    let entity = self.entity(*entity)?;
+                    self.emit(Ins::DetachEntity(entity, component.clone()));
+                }
+            },
             Op::Schedule { target, args, delay } => {
                 let params = self.program.regions[target].header.signature.params.clone();
                 let mut regs = vec![];
                 for (index, (param, ty)) in params.iter().enumerate() {
                     regs.push((index, self.canonical(&args[param], ty)?));
                 }
-                let delay = self.reg(*delay);
+                let delay = self.canonical(&[*delay], &Ty::Value("i32".into()))?;
                 self.emit(Ins::Queue(self.entries[target], regs, Some(delay)));
             }
             Op::Emit(layout, values) => {
@@ -2083,6 +2095,31 @@ impl<'a> Lower<'a> {
         self.canonical(&[key], &ty)
     }
 
+    /// 局部归属的激活所在的帧：展开的下层不建新激活，沿调用者找到最近的非层帧。
+    fn activation_frame(&self, mut frame: FrameId) -> FrameId {
+        while self.source.frames[frame.0 as usize].layer {
+            frame = self.source.frames[frame.0 as usize].caller.as_ref().unwrap().frame;
+        }
+        frame
+    }
+
+    /// 放实体的执行形寄存器。
+    fn entity(&mut self, entity: ValueId) -> Result<Reg, String> {
+        if self.cfg.layouts.get("entity") != Some(&Layout::Entity) {
+            return Err("会话没有实体布局".into());
+        }
+        self.canonical(&[entity], &Ty::Value("entity".into()))
+    }
+
+    /// 会话没有实体布局时，实体值只能是装载时就有的实体的出生号常量。
+    fn static_entity(&mut self, entity: ValueId) -> Option<u64> {
+        if self.cfg.layouts.get("entity") == Some(&Layout::Entity) {
+            return None;
+        }
+        let reg = self.reg(entity);
+        self.known.get(&reg).copied()
+    }
+
     fn unit(&mut self) -> Result<Reg, String> {
         if !matches!(self.cfg.layouts.get("unit"), Some(Layout::Record(fields)) if fields.is_empty()) {
             return Err("会话没有 unit 布局".into());
@@ -2164,9 +2201,12 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             ExecOp::PackRecord(dst, fields) if self.carried(&self.slot_ty(frame, dst))?.is_some() => {
+                // 构造的实参按字段名给出，叶按布局的成员顺序排。
+                let Ty::Value(layout) = self.slot_ty(frame, dst) else { unreachable!() };
+                let Layout::Record(order) = &self.cfg.layouts[&layout] else { unreachable!() };
                 let mut leaves = vec![];
-                for slot in fields.values() {
-                    leaves.extend(input(slot));
+                for (field, _) in order.iter() {
+                    leaves.extend(input(&fields[field]));
                 }
                 let outputs = produced[dst].clone();
                 for (output, leaf) in outputs.iter().zip(&leaves) {

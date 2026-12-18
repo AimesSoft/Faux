@@ -117,6 +117,36 @@ region todo {"signature":{"params":[],"result":"i32"},"slots":{},"owner":null,"l
 todo:0 ! Todo
 "#;
 
+/// 层：三层链，上层对同一窗口两次进入下层（第二次替换一个参数），中层建局部、进入下层后在本层取走，
+/// 底层经可写参数改资源；上层被普通调用两次。
+pub const LAYERS: &str = r#"
+{"session":"layers","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",1]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"r":{"Inout":"i32"},"v":{"Value":"i32"},"w":{"Value":"i32"}},"owner":null,"lower":null}
+main.root:0 - Resource ["r","total"]
+main.three:0 - Int ["v",3]
+main.first:0 ! Call ["w","top",{"r":"r","v":"v"}]
+main.second:0 ! Call ["w","top",{"r":"r","v":"w"}]
+main.out:0 - Return "w"
+region top {"signature":{"params":[["r",{"Inout":"i32"}],["v",{"Value":"i32"}]],"result":"i32"},"slots":{"a":{"Value":"i32"},"b":{"Value":"i32"},"two":{"Value":"i32"}},"owner":"outer","lower":"middle"}
+top.first:0 ! Next ["a",{}]
+top.two:0 - Int ["two",2]
+top.second:0 ! Next ["b",{"v":"two"}]
+top.sum:0 ! Add ["a","a","b"]
+top.out:0 - Return "a"
+region middle {"signature":{"params":[["r",{"Inout":"i32"}],["v",{"Value":"i32"}]],"result":"i32"},"slots":{"x":{"Value":"i32"},"l":{"Inout":"i32"},"y":{"Value":"i32"}},"owner":"inner","lower":"bottom"}
+middle.local:0 - Local ["l","v"]
+middle.read:0 ! Read ["x","l"]
+middle.down:0 ! Next ["y",{"v":"x"}]
+middle.take:0 ! TakeLocal ["x","l"]
+middle.sum:0 ! Add ["y","y","x"]
+middle.out:0 - Return "y"
+region bottom {"signature":{"params":[["r",{"Inout":"i32"}],["v",{"Value":"i32"}]],"result":"i32"},"slots":{"t":{"Value":"i32"}},"owner":null,"lower":null}
+bottom.read:0 ! Read ["t","r"]
+bottom.sum:0 ! Add ["t","t","v"]
+bottom.write:0 ! Write ["r","t"]
+bottom.out:0 - Return "t"
+"#;
+
 /// 一个区域的步：位点、操作名、操作数。
 type Rows = Vec<(String, String, Value)>;
 
@@ -294,7 +324,7 @@ pub fn programs() -> Vec<(String, Program)> {
     let loads = LOADS
         .iter()
         .map(|(name, text)| (format!("loads/{name}"), canonical(text)));
-    let custom = [("scalar", SCALAR), ("shapes", SHAPES)]
+    let custom = [("scalar", SCALAR), ("shapes", SHAPES), ("layers", LAYERS)]
         .map(|(name, text)| (name.to_owned(), text.parse().unwrap()));
     samples.chain(loads).chain(custom).collect()
 }

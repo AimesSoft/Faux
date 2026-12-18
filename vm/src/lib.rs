@@ -9,7 +9,7 @@ mod runtime;
 pub mod save;
 mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
-pub use load::{Budget, Passes, Report, compile_optimized};
+pub use load::{Budget, Passes, Report, cache_key, compile_cached, compile_optimized, verify_optimized};
 pub use machine::{
     BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,

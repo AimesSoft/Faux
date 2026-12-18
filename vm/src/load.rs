@@ -4,12 +4,13 @@
 //! 指令数），超出预算或遇到尚未支持的构造的函数保留执行形降级的版本，并在报告里写明原因。
 
 use crate::code::{Code, compile};
-use faux_exec::{abi::Names, ir::Program};
+use faux_exec::{abi::Names, ir::Program, resume::digest};
 use faux_mid::ir::Module;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// 装载时开启的遍。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Passes {
     pub inline: bool,
     pub promote: bool,
@@ -42,7 +43,7 @@ impl Passes {
 }
 
 /// 确定的工作量预算。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Budget {
     /// 单个函数优化前的优化形指令数上限；超出的函数不优化。
     pub function: usize,
@@ -57,7 +58,7 @@ impl Default for Budget {
 }
 
 /// 装载时管线的结果说明。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// 换成优化代码的函数。
     pub optimized: Vec<String>,
@@ -73,7 +74,65 @@ fn size(module: &Module, name: &str) -> usize {
 
 /// 编译会话并在装载时优化。
 pub fn compile_optimized(program: &Program, passes: Passes, budget: Budget) -> Result<(Code, Report), String> {
-    let mut code = compile(program)?;
+    optimize(program, compile(program)?, passes, budget)
+}
+
+/// 缓存键：会话身份（规范执行形全文的摘要）、中端版本、字节码编码版本、portable 特性开关，加上遍和预算。
+pub fn cache_key(program: &Program, version: u32, passes: Passes, budget: Budget) -> String {
+    let key = serde_json::to_vec(&(
+        digest(program.to_string().as_bytes()),
+        faux_mid::MID_VERSION,
+        version,
+        cfg!(feature = "portable"),
+        passes,
+        budget,
+    ))
+    .unwrap();
+    digest(&key)
+}
+
+/// 带缓存的装载时优化。缓存文件是"内容摘要、报告、字节码"三行；读出的内容当不可信输入：
+/// 先核摘要，再按本会话重新降级的执行形逐项核对契约并做流检查，任何一步不过就重算并覆盖。
+/// 第三个返回值说明是否用了缓存。
+pub fn compile_cached(program: &Program, passes: Passes, budget: Budget, dir: &Path) -> Result<(Code, Report, bool), String> {
+    let canonical = compile(program)?;
+    let path = dir.join(format!("{}.vmc", cache_key(program, canonical.version, passes, budget)));
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok((code, report)) = read_cache(canonical, &bytes)
+    {
+        return Ok((code, report, true));
+    }
+    let (code, report) = optimize(program, compile(program)?, passes, budget)?;
+    let body = [serde_json::to_vec(&report).unwrap(), b"\n".to_vec(), code.bytes()].concat();
+    let file = [digest(&body).into_bytes(), b"\n".to_vec(), body].concat();
+    std::fs::create_dir_all(dir).map_err(|error| format!("无法创建缓存目录：{error}"))?;
+    let pending = path.with_extension("tmp");
+    std::fs::write(&pending, file)
+        .and_then(|()| std::fs::rename(&pending, &path))
+        .map_err(|error| format!("无法写入字节码缓存：{error}"))?;
+    Ok((code, report, false))
+}
+
+/// 核对一份优化字节码：按本会话重新降级执行形，逐项核对契约并做流检查。
+pub fn verify_optimized(program: &Program, bytes: &[u8]) -> Result<Code, String> {
+    compile(program)?.adopt(bytes)
+}
+
+fn read_cache(canonical: Code, bytes: &[u8]) -> Result<(Code, Report), String> {
+    let split = |bytes: &[u8]| -> Result<(Vec<u8>, Vec<u8>), String> {
+        let at = bytes.iter().position(|byte| *byte == b'\n').ok_or("缓存格式不符")?;
+        Ok((bytes[..at].to_vec(), bytes[at + 1..].to_vec()))
+    };
+    let (hash, body) = split(bytes)?;
+    if hash != digest(&body).into_bytes() {
+        return Err("缓存内容摘要不符".into());
+    }
+    let (report, code) = split(&body)?;
+    let report: Report = serde_json::from_slice(&report).map_err(|_| "缓存报告损坏")?;
+    Ok((canonical.adopt(&code)?, report))
+}
+
+fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget) -> Result<(Code, Report), String> {
     let mut report = Report::default();
     let built = faux_mid::build::module(program)?;
     report.work = program.regions.keys().map(|name| size(&built, name)).sum();
@@ -91,7 +150,7 @@ pub fn compile_optimized(program: &Program, passes: Passes, budget: Budget) -> R
         .collect();
     let mut module = built;
     if passes.inline {
-        module = faux_mid::inline::run(&module, faux_mid::inline::Options::load())?.module;
+        module = faux_mid::inline::run(&module, faux_mid::inline::Options::interpreter())?.module;
     }
     if passes.promote {
         module = faux_mid::promote::run(&module)?.module;

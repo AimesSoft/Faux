@@ -42,7 +42,63 @@ impl Code {
     }
 }
 
-impl Simulation<'_> {
+impl<'a> Simulation<'a> {
+    /// 在帧边界把会话换到同一会话的另一份字节码上，例如装载时优化完成后换上优化版，或换回
+    /// 执行形降级。世界、帧号、定时器和挂起任务（规范续体）原样带过去，挂起任务在下一帧由
+    /// 新字节码按规范帧恢复。
+    pub fn switch_code<'b>(self, code: &'b Code) -> Result<Simulation<'b>, String> {
+        let old = self.driver.code;
+        let same = old.cfg == code.cfg
+            && old.funcs.len() == code.funcs.len()
+            && old.funcs.iter().zip(&code.funcs).all(|(left, right)| {
+                left.name == right.name
+                    && left.params == right.params
+                    && left.types[..left.params] == right.types[..right.params]
+                    && left.result == right.result
+            });
+        if !same {
+            return Err("字节码不属于同一会话".into());
+        }
+        if !self.driver.ready.is_empty()
+            || !self.driver.started.is_empty()
+            || !self.driver.suspended.is_empty()
+            || !self.roots.is_empty()
+            || !self.next_sleeping.is_empty()
+        {
+            return Err("只能在帧边界换字节码".into());
+        }
+        let Simulation {
+            driver, frame, sleeping, timers, scheduled, root_events, save_dir, output, log, overlay, host_requests, ..
+        } = self;
+        let mut next = code.driver_with(driver.world);
+        next.frame = driver.frame;
+        next.segment = driver.segment;
+        next.serial = driver.serial;
+        next.budget = driver.budget;
+        next.fuel = driver.fuel;
+        next.publish_events = driver.publish_events;
+        next.launch_windows = driver.launch_windows;
+        next.save_meta = driver.save_meta;
+        next.active_timers = driver.active_timers;
+        next.dropped_tasks = driver.dropped_tasks;
+        next.extern_handler = driver.extern_handler;
+        Ok(Simulation {
+            driver: next,
+            frame,
+            sleeping,
+            next_sleeping: vec![],
+            timers,
+            scheduled,
+            roots: VecDeque::new(),
+            root_events,
+            save_dir,
+            output,
+            log,
+            overlay,
+            host_requests,
+        })
+    }
+
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.driver.extern_handler = handler;
     }
