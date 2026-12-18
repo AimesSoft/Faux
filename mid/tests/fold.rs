@@ -515,6 +515,23 @@ fn open_versions_do_not_fold_values_that_came_from_facts() {
     );
 }
 
+#[test]
+fn open_versions_do_not_fold_i32_constants_that_came_from_facts() {
+    let program = program("", FACT_PROGRAM);
+    let sites = Backed(BTreeMap::from([(
+        "main:1".parse().unwrap(),
+        Fact::Constant("step".into()),
+    )]));
+    let (module, records) = build::module_with(&program, &sites).unwrap();
+    verify::verify(&module).unwrap();
+    let open = folded(&module, &records, Options::open());
+    // b 来自 i32 常量事实：用到 b 的三次加法都留着。
+    assert!(count(&open, |op| matches!(op, Op::OvArith(..))) >= 3, "{open}");
+    assert_eq!(outcomes(&program, &open), vec![done(json!(15))]);
+    let closed = folded(&module, &records, Options::closed());
+    assert_eq!(count(&closed, |op| matches!(op, Op::OvArith(..))), 0);
+}
+
 const REGISTRY_PROGRAM: &str = r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"key":{"Value":"Reg"},"row":{"Value":"Row"},"p":{"Inout":"Row"},"r":{"Value":"i32"},"x":{"Inout":"i32"}},"owner":null,"lower":null}
 k:0 - Const ["key","b"]
 main:1 - RegistryLookup ["row","key",{"a":{"x":1,"y":2},"b":{"x":30,"y":40}}]

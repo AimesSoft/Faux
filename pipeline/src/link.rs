@@ -83,6 +83,10 @@ impl Linked {
         Ok((decl, types))
     }
 }
+/// 模组里一条扩展声明的归因名。
+pub fn extension_source(pkg: &str, target: &str) -> String {
+    format!("{pkg}::$extend({target})")
+}
 pub fn topo(items: &[(String, Vec<String>)], prior: &BTreeSet<String>) -> Check<Vec<String>> {
     let mut seen = prior.clone();
     let mut order = vec![];
@@ -342,6 +346,8 @@ pub fn link_modules(
                 return Err("不可扩展的声明".into());
             }
             let before = serde_json::to_string(&decl.members).unwrap();
+            // 归因到这条扩展声明本身，而不是整个模组。
+            let source = extension_source(&art.pkg, &id);
             for member in &ext.members {
                 if decl.members.iter().any(|m| m.name == member.name) {
                     return Err("扩展成员重名".into());
@@ -356,7 +362,7 @@ pub fn link_modules(
                     key: Fact::Field(id.clone(), member.name.clone()),
                     before: "null".into(),
                     after: serde_json::to_string(member).unwrap(),
-                    patch: art.pkg.clone(),
+                    patch: source.clone(),
                 });
             }
             changes.push(Change {
@@ -367,7 +373,7 @@ pub fn link_modules(
                 },
                 before,
                 after: serde_json::to_string(&decl.members).unwrap(),
-                patch: art.pkg.clone(),
+                patch: source,
             });
         }
     }

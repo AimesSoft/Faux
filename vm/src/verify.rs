@@ -577,10 +577,8 @@ impl Code {
                 Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _) => {
                     let shape = self.cfg.layouts.get(place(*src, false)?).ok_or_else(bad)?;
                     let item = match (op, shape) {
-                        (Field(_, _, key), Layout::Record(fields))
-                        | (Case(_, _, key), Layout::Sum(fields)) => {
-                            fields.get(key).ok_or_else(bad)?
-                        }
+                        (Field(_, _, key), Layout::Record(fields)) => fields.get(key).ok_or_else(bad)?,
+                        (Case(_, _, key), Layout::Sum(arms)) => arms.get(key).ok_or_else(bad)?,
                         (Index(_, _, key), Layout::Array(item) | Layout::FixedArray(item, _)) => {
                             index(*key)?;
                             item
@@ -609,10 +607,8 @@ impl Code {
                     let shape = self.cfg.layouts.get(base).ok_or_else(bad)?;
                     let item = match (projection, shape) {
                         (Project::Identity, _) => base,
-                        (Project::Field(key), Layout::Record(fields))
-                        | (Project::Case(key), Layout::Sum(fields)) => {
-                            fields.get(key).ok_or_else(bad)?
-                        }
+                        (Project::Field(key), Layout::Record(fields)) => fields.get(key).ok_or_else(bad)?,
+                        (Project::Case(key), Layout::Sum(arms)) => arms.get(key).ok_or_else(bad)?,
                         (
                             Project::Index(key),
                             Layout::Array(item) | Layout::FixedArray(item, _),

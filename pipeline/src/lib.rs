@@ -243,7 +243,7 @@ pub fn load_modules_with_options(
                 let artifact = artifacts.iter().find(|artifact| artifact.extensions.iter().any(|extension| {
                     key(&extension.target) == *variant && extension.members.iter().any(|member| &member.name == tag)
                 })).ok_or("旧标签回退缺扩展声明")?;
-                (artifact.pkg.clone(), json!(member.fallback))
+                (extension_source(&artifact.pkg, variant), json!(member.fallback))
             };
             causes.insert(cause);
             overlay.push(json!(["fallback", source, anchor, variant, tag, member.ty, fallback]));
@@ -300,6 +300,14 @@ impl Loaded {
 
     pub fn premises(&self, shapes: Option<&Names<String>>) -> Check<Names<Vec<abi::Premise>>> {
         premises::for_loaded(self, shapes)
+    }
+
+    /// 本会话程序上各区域某一种版本的前提，带来历；期望值取本会话的事实。
+    pub fn version_premises(
+        &self,
+        flavor: premises::Flavor,
+    ) -> Check<Names<Vec<premises::Sourced>>> {
+        premises::versions_for_loaded(self, flavor)
     }
 
     pub fn derived_backend_facts(

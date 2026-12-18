@@ -199,6 +199,33 @@ base:2 - Return "x"
     assert_eq!(frames.last().unwrap().outcome, Ok(Status::Done(json!(1))));
 }
 
+/// 记录的取用顺序可以不同，按集合比较。
+fn record_summary(
+    record: &faux_mid::facts::Record,
+) -> (
+    std::collections::BTreeSet<Fact>,
+    std::collections::BTreeSet<(String, Fact)>,
+    Option<Fact>,
+) {
+    (
+        record.used().iter().cloned().collect(),
+        record.sites().iter().cloned().collect(),
+        record.identity_key().cloned(),
+    )
+}
+
+#[test]
+fn merged_records_match_full_inlining_on_every_sample() {
+    for (name, program) in programs() {
+        let (module, records) = build::module_with(&program, &SessionFacts).unwrap();
+        let merged = inline::full_records(&module, records.clone()).unwrap();
+        let output = inline::run_with_records(&module, records, Options::full()).unwrap();
+        for (id, record) in &output.records {
+            assert_eq!(record_summary(record), record_summary(&merged[id]), "{name} {id}");
+        }
+    }
+}
+
 #[test]
 fn cyclic_call_graphs_still_process_callees_before_callers() {
     let program: Program = r#"{"session":"inline_cycles","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
@@ -229,8 +256,13 @@ e:2 - Return "x"
     .parse()
     .unwrap();
     let (module, records) = build::module_with(&program, &SessionFacts).unwrap();
+    let merged = inline::full_records(&module, records.clone()).unwrap();
     let output = inline::run_with_records(&module, records, Options::full()).unwrap();
     verify::verify(&output.module).unwrap();
+    // 只并记录的捷径与真正展开得到的记录逐函数相同。
+    for (id, record) in &output.records {
+        assert_eq!(record_summary(record), record_summary(&merged[id]), "{id}");
+    }
     assert_eq!(calls(&output.module), 7);
     assert!(
         !output.module.functions["a"]

@@ -144,7 +144,11 @@ impl Leaf {
                 Record(dst, fields) if fields.len() == 2 => {
                     let left = address(fields[0].1)?;
                     let right = address(fields[1].1)?;
-                    regs[*dst] = Some(if fields[0].0 < fields[1].0 {
+                    // 成对值按布局的成员顺序放，构造的实参按字段名排。
+                    let keys = engine.pairs[index][*dst]
+                        .as_ref()
+                        .or(engine.wide_pairs[index][*dst].as_ref())?;
+                    regs[*dst] = Some(if fields[0].0 == keys[0] {
                         Cells::Pair(left, right)
                     } else {
                         Cells::Pair(right, left)

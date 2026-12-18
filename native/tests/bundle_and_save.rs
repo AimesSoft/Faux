@@ -9,7 +9,7 @@
 
 use faux::{SourceFile, build, run::Session as Tier1Session};
 use faux_exec::{
-    abi::{Layout, Names},
+    abi::{Fields, Layout},
     model::{Place, Root},
     reference::{Event, FrameMeter, Session as Oracle},
 };
@@ -471,7 +471,6 @@ extend Point {
         &mut current,
         None,
         &domains,
-        &BTreeMap::new(),
         cache_mod.path(),
     )
     .unwrap();
@@ -778,7 +777,7 @@ system advance in tick {
 // ============================================================================
 
 fn wgpu_load_options() -> LoadOptions {
-    let color = Layout::Record(Names::from_iter(
+    let color = Layout::Record(Fields::from_iter(
         ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
     ));
     LoadOptions {

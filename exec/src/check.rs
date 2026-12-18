@@ -129,8 +129,8 @@ impl Program {
         let known = |ty: &Id| require(cfg.layouts.contains_key(ty), "未知布局");
         for layout in cfg.layouts.values() {
             match layout {
-                Layout::Record(fields) | Layout::Sum(fields) => {
-                    for ty in fields.values() {
+                Layout::Record(_) | Layout::Sum(_) => {
+                    for ty in layout.member_types() {
                         known(ty)?
                     }
                 }
@@ -155,7 +155,7 @@ impl Program {
             let ticket = |ty: &Id| cfg.layouts[ty] == Layout::SaveTicket;
             require(
                 !match layout {
-                    Layout::Record(fields) | Layout::Sum(fields) => fields.values().any(ticket),
+                    Layout::Record(_) | Layout::Sum(_) => layout.member_types().into_iter().any(ticket),
                     Layout::Array(ty) | Layout::Map(ty) | Layout::FixedArray(ty, _) => ticket(ty),
                     Layout::RegistryMap(_, ty) => ticket(ty),
                     _ => false,
@@ -412,7 +412,7 @@ impl Program {
                         require(cfg.layouts[ty] == layout, "外壳参数布局不符")
                     };
                     let color = |ty: &str| -> Check<()> {
-                        let fields = Names::from_iter(
+                        let fields = Fields::from_iter(
                             ["0", "1", "2"].map(|field| (field.into(), "f64".into())),
                         );
                         require(
@@ -453,7 +453,7 @@ impl Program {
                             };
                             color(ty)?;
                             require(
-                                cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                                cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                                 "缺空布局",
                             )?;
                             value("unit")
@@ -462,7 +462,7 @@ impl Program {
                             kind(panel, Layout::Text)?;
                             kind(text, Layout::Text)?;
                             require(
-                                cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                                cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                                 "缺空布局",
                             )?;
                             value("unit")
@@ -539,7 +539,7 @@ impl Program {
                                 ArrayClear => {
                                     require(
                                         cfg.layouts.get("unit")
-                                            == Some(&Layout::Record(Names::new())),
+                                            == Some(&Layout::Record(Fields::new())),
                                         "缺空布局",
                                     )?;
                                     value("unit")
@@ -553,7 +553,7 @@ impl Program {
                             };
                             expect(src, value(elem))?;
                             require(
-                                cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                                cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                                 "缺空布局",
                             )?;
                             value("unit")
@@ -594,7 +594,7 @@ impl Program {
                             };
                             require(cfg.layouts[text] == Layout::Text, "打印需要文本布局")?;
                             require(
-                                cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                                cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                                 "缺空布局",
                             )?;
                             value("unit")
@@ -620,7 +620,7 @@ impl Program {
                             kind(slot, Layout::Text)?;
                             kind(state, Layout::Snapshot)?;
                             require(
-                                cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                                cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                                 "缺空布局",
                             )?;
                             value("unit")
@@ -695,7 +695,7 @@ impl Program {
                                 ("some".into(), ty.clone()),
                                 ("none".into(), "unit".into()),
                             ])))
-                            && cfg.layouts.get("unit") == Some(&Layout::Record(Names::new())),
+                            && cfg.layouts.get("unit") == Some(&Layout::Record(Fields::new())),
                         "组件探测可选布局不符",
                     )?;
                     write(dst, value(optional))?;
@@ -832,7 +832,7 @@ impl Program {
                         "取行需要实体游标",
                     )?;
                     require(
-                        matches!(cfg.layouts.get("optional<entity>"), Some(Layout::Sum(cases)) if cases.len() == 2 && cases.get("some").map(String::as_str)==Some("entity") && cases.get("none").and_then(|layout| cfg.layouts.get(layout)) == Some(&Layout::Record(Names::new()))),
+                        matches!(cfg.layouts.get("optional<entity>"), Some(Layout::Sum(cases)) if cases.len() == 2 && cases.get("some").map(String::as_str)==Some("entity") && cases.get("none").and_then(|layout| cfg.layouts.get(layout)) == Some(&Layout::Record(Fields::new()))),
                         "缺实体可选布局",
                     )?;
                     write(dst, value("optional<entity>"))?;
@@ -857,7 +857,7 @@ impl Program {
                         return Err("探测需要可选值输出".into());
                     };
                     require(
-                        matches!(cfg.layouts.get(optional), Some(Layout::Sum(cases)) if cases.len() == 2 && cases.get("some") == Some(element) && cases.get("none").and_then(|layout| cfg.layouts.get(layout)) == Some(&Layout::Record(Names::new()))),
+                        matches!(cfg.layouts.get(optional), Some(Layout::Sum(cases)) if cases.len() == 2 && cases.get("some") == Some(element) && cases.get("none").and_then(|layout| cfg.layouts.get(layout)) == Some(&Layout::Record(Fields::new()))),
                         "探测可选值布局不符",
                     )?;
                     write(dst, value(optional))?;
@@ -979,7 +979,10 @@ impl Program {
                     let Layout::Record(shape) = &cfg.layouts[ty] else {
                         return Err("记录构造布局不符".into());
                     };
-                    require(shape.keys().eq(fields.keys()), "记录构造字段不符")?;
+                    require(
+                        shape.len() == fields.len() && shape.keys().all(|key| fields.contains_key(key)),
+                        "记录构造字段不符",
+                    )?;
                     for (key, slot) in fields {
                         expect(slot, value(&shape[key]))?;
                     }
@@ -1046,9 +1049,8 @@ impl Program {
                 | Key(dst, src, arg) => {
                     let base = place(src, false)?;
                     let t = match (&step.op, &cfg.layouts[base]) {
-                        (Field(..), Layout::Record(fields)) | (Case(..), Layout::Sum(fields)) => {
-                            fields.get(arg).ok_or("未知字段或分支")?
-                        }
+                        (Field(..), Layout::Record(fields)) => fields.get(arg).ok_or("未知字段或分支")?,
+                        (Case(..), Layout::Sum(arms)) => arms.get(arg).ok_or("未知字段或分支")?,
                         (Index(..), Layout::Array(t) | Layout::FixedArray(t, _)) => {
                             index_value(arg)?;
                             t
@@ -1076,9 +1078,11 @@ impl Program {
                     let base = place(src, false)?;
                     let layout = match (projection, &cfg.layouts[base]) {
                         (PlaceProjection::Identity, _) => base,
-                        (PlaceProjection::Field(name), Layout::Record(fields))
-                        | (PlaceProjection::Case(name), Layout::Sum(fields)) => {
+                        (PlaceProjection::Field(name), Layout::Record(fields)) => {
                             fields.get(name).ok_or("未知字段或分支")?
+                        }
+                        (PlaceProjection::Case(name), Layout::Sum(arms)) => {
+                            arms.get(name).ok_or("未知字段或分支")?
                         }
                         (PlaceProjection::Index(index), Layout::Array(item) | Layout::FixedArray(item, _)) => {
                             index_value(index)?;

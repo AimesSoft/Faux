@@ -160,14 +160,16 @@ pub fn publish(
                         .iter()
                         .filter(|change| change.key == *key && change.before != change.after)
                         .collect();
-                    let first = if index == 0 {
-                        history
-                            .iter()
-                            .rposition(|change| &change.after == expected)
-                            .map_or(0, |index| index + 1)
+                    // 本体会话里已有的那段历史不是这次装载带来的：主事实从期望值之后算，
+                    // 伴随事实从它的本体值之后算。
+                    let since = if index == 0 {
+                        Some(expected)
                     } else {
-                        0
+                        baseline.get(key)
                     };
+                    let first = since
+                        .and_then(|value| history.iter().rposition(|change| &change.after == value))
+                        .map_or(0, |index| index + 1);
                     for change in &history[first..] {
                         if !changes.iter().any(|existing: &Change| {
                             existing.key == change.key
@@ -248,7 +250,7 @@ pub fn summarize<'a>(rejections: impl IntoIterator<Item = &'a Rejection>) -> Str
             .changes
             .iter()
             .map(|change| change.patch.as_str())
-            .filter(|patch| seen.insert(*patch))
+            .filter(|patch| !patch.is_empty() && seen.insert(*patch))
             .collect::<Vec<_>>()
             .join("、");
         let cause = if causes.is_empty() {

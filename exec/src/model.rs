@@ -86,9 +86,12 @@ impl Cell {
             | Layout::RegistryId(_)
             | Layout::SaveTicket
             | Layout::Snapshot => Body::Scalar(value.clone()),
+            // 见证号按字段名顺序发放，与成员的声明序无关。
             Layout::Record(fields) => Body::Record(
                 fields
                     .iter()
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
                     .map(|(key, ty)| (key.clone(), Self::make(&value[key], ty, layouts, clock)))
                     .collect(),
             ),

@@ -369,7 +369,6 @@ impl AotModule {
         current: &mut Loaded,
         kickoff: Option<&str>,
         domains: &Names<Domain>,
-        folded_constants: &BTreeMap<(String, String), (String, String)>,
         cache_dir: &Path,
     ) -> Result<(Self, Audit), String> {
         let mut base_roots: Vec<String> = baseline
@@ -389,7 +388,6 @@ impl AotModule {
             &image,
             &table,
             domains,
-            folded_constants,
             true,
         )?;
         let sealed_symbols = image.symbols.clone();

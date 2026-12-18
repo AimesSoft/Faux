@@ -149,8 +149,10 @@ struct Emitter<'a> {
     site: String,
     cased: BTreeSet<String>,
     written: BTreeSet<String>,
-    /// 生成代码时查过的布局；字宽、字段偏移和分支形状都按它们烘进代码。
+    /// 按平铺字宽用过的布局；字宽、字段偏移和分支形状都按它们连同成员一起烘进代码。
     consulted: std::cell::RefCell<BTreeSet<String>>,
+    /// 只看过顶层形状（种类、成员名与成员布局名）的布局；成员本身用到时另记。
+    peeked: std::cell::RefCell<BTreeSet<String>>,
 }
 
 type Lowered<T> = Result<T, String>;
@@ -165,20 +167,24 @@ fn shape(layout: &Layout) -> Layout {
     }
 }
 
-/// `consulted` 连同它们的成员布局，按 `program` 的形状。
-fn shapes(program: &Program, consulted: BTreeSet<String>) -> BTreeMap<String, Layout> {
+/// `consulted` 连同它们的成员布局，加上 `peeked` 各自的顶层形状，按 `program` 的形状。
+fn shapes(program: &Program, consulted: BTreeSet<String>, peeked: BTreeSet<String>) -> BTreeMap<String, Layout> {
     let mut pending = consulted.into_iter().collect::<Vec<_>>();
     let mut shapes = BTreeMap::new();
     while let Some(id) = pending.pop() {
         if shapes.contains_key(&id) { continue; }
         let layout = &program.config.layouts[&id];
         match layout {
-            Layout::Record(members) | Layout::Sum(members) => pending.extend(members.values().cloned()),
+            Layout::Record(_) | Layout::Sum(_) => pending.extend(layout.member_types().into_iter().cloned()),
             Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => pending.push(item.clone()),
             Layout::RegistryMap(key, item) => pending.extend([key.clone(), item.clone()]),
             _ => {}
         }
         shapes.insert(id, shape(layout));
+    }
+    for id in peeked {
+        let layout = shape(&program.config.layouts[&id]);
+        shapes.entry(id).or_insert(layout);
     }
     shapes
 }
@@ -197,6 +203,7 @@ impl Lowering {
             program, ids, serial: 0, stack: vec![], site: String::new(), cased: BTreeSet::new(), written: BTreeSet::new(),
             strings: &mut shared.strings, site_base: shared.sites.len(), sites: vec![],
             consulted: Default::default(),
+            peeked: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
@@ -239,7 +246,7 @@ impl Lowering {
             Datum::Constant { layout, .. } | Datum::Rows { layout, .. } | Datum::Array { layout, .. } => Some(layout.clone()),
             Datum::Count { .. } => None,
         }));
-        emitter.image.layouts = shapes(program, consulted);
+        emitter.image.layouts = shapes(program, consulted, emitter.peeked.take());
         if tabled {
             // 先登记本体读表版用到的文本，模组替换字表时沿用这段编号。
             emitter.image.fill(program, ids, emitter.strings)?;
@@ -293,7 +300,7 @@ impl Lowering {
     }
 }
 
-/// 值的会话字宽：记录按字段名顺序相接，和型是分支编号加最宽载荷，标量与文本句柄一字。
+/// 值的会话字宽：记录按成员声明序相接，和型是分支编号加最宽载荷，标量与文本句柄一字。
 fn width(program: &Program, layout: &str) -> Lowered<usize> {
     match &program.config.layouts[layout] {
         Layout::Record(fields) => fields.values().try_fold(0, |sum, ty| Ok(sum + width(program, ty)?)),
@@ -395,7 +402,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn layout(&self, id: &str) -> &'a Layout {
-        self.consulted.borrow_mut().insert(id.to_owned());
+        self.peeked.borrow_mut().insert(id.to_owned());
         &self.program.config.layouts[id]
     }
 
@@ -440,7 +447,7 @@ impl<'a> Emitter<'a> {
     fn contains_text(&self, layout: &str) -> bool {
         match self.layout(layout) {
             Layout::Text => true,
-            Layout::Record(fields) | Layout::Sum(fields) => fields.values().any(|ty| self.contains_text(ty)),
+            shape @ (Layout::Record(_) | Layout::Sum(_)) => shape.member_types().into_iter().any(|ty| self.contains_text(ty)),
             _ => false,
         }
     }
@@ -1405,7 +1412,7 @@ impl<'a> Emitter<'a> {
 
     fn offset(&self, layout: &str, field: &str) -> Lowered<usize> {
         let Layout::Record(fields) = self.layout(layout) else { return Err("字段父级不是记录".into()); };
-        fields.range(..field.to_string()).try_fold(0, |sum, (_, ty)| Ok(sum + self.width(ty)?))
+        fields.before(field).try_fold(0, |sum, (_, ty)| Ok(sum + self.width(ty)?))
     }
 
     fn equals(&self, layout: &str, left: &str, right: &str) -> Lowered<String> {

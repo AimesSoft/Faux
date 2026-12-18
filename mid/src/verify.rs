@@ -399,7 +399,7 @@ impl<'a> Func<'a> {
                 return false;
             };
             let mut nested: Vec<&Id> = match shape {
-                Layout::Record(items) | Layout::Sum(items) => items.values().collect(),
+                Layout::Record(_) | Layout::Sum(_) => shape.member_types(),
                 Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => vec![item],
                 Layout::RegistryMap(key, item) => vec![key, item],
                 _ => vec![],

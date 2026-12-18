@@ -1,6 +1,6 @@
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Layout, Names},
+    abi::{Fields, Layout, Names},
     number::Number,
     reference::{FrameMeter, Session},
 };
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 fn wgpu_load_options() -> LoadOptions {
-    let color = Layout::Record(Names::from_iter(
+    let color = Layout::Record(Fields::from_iter(
         ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
     ));
     LoadOptions {

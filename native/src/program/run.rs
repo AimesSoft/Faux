@@ -588,7 +588,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             _ => unreachable!("布局必须在建立会话前检查"),
         }
     }
-    /// 区域字槽宽度：记录按字段名顺序相接，和型是分支编号加最宽载荷，其余一字。
+    /// 区域字槽宽度：记录按成员声明序相接，和型是分支编号加最宽载荷，其余一字。
     fn words(&self, id: &str) -> usize {
         match &self.layouts[id] {
             Layout::Record(fields) => fields.values().map(|ty| self.words(ty)).sum(),
@@ -914,8 +914,8 @@ fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> 
         return false;
     }
     let result = match &layouts[id] {
-        Layout::Record(fields) | Layout::Sum(fields) => {
-            fields.values().all(|ty| supported(layouts, ty, seen))
+        shape @ (Layout::Record(_) | Layout::Sum(_)) => {
+            shape.member_types().into_iter().all(|ty| supported(layouts, ty, seen))
         }
         Layout::Array(ty)
         | Layout::FixedArray(ty, _)

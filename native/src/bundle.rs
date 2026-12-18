@@ -24,8 +24,8 @@ pub const BUNDLE_FORMAT_VERSION: u32 = 1;
 /// AOT 预编译制品包清单文件名。
 pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
 /// AOT 预编译制品包 ABI 版本标识。v3 的托管入口按次接收调用数据，宿主操作包带入口编号；
-/// v4 的区域内调用经会话入口槽，调用数据带调用深度。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v4";
+/// v4 的记录按声明顺序平铺；v5 的区域内调用经会话入口槽，调用数据带调用深度。
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v5";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

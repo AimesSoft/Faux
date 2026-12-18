@@ -1,0 +1,159 @@
+{
+  "attributions": [
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::f"
+        },
+        {
+          "Offset": [
+            "t::Mood",
+            "$tag"
+          ]
+        },
+        {
+          "Whole": "t::Mood"
+        }
+      ],
+      "function": "t::f",
+      "patches": [
+        "m::$extend(t::Mood)",
+        "m::$extend.0.B",
+        "m::b"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::f"
+        },
+        {
+          "Offset": [
+            "t::Mood",
+            "$tag"
+          ]
+        },
+        {
+          "Whole": "t::Mood"
+        }
+      ],
+      "function": "t::f",
+      "patches": [
+        "m::$extend(t::Mood)",
+        "m::$extend.0.B",
+        "m::b"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::make"
+        },
+        {
+          "Whole": "t::Mood"
+        }
+      ],
+      "function": "t::make",
+      "patches": [
+        "m::$extend(t::Mood)",
+        "m::make_b"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::make"
+        },
+        {
+          "Whole": "t::Mood"
+        }
+      ],
+      "function": "t::make",
+      "patches": [
+        "m::$extend(t::Mood)",
+        "m::make_b"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Shape": "t::f"
+        },
+        {
+          "Shape": "t::make"
+        },
+        {
+          "Offset": [
+            "t::Mood",
+            "$tag"
+          ]
+        },
+        {
+          "Whole": "t::Mood"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::f"
+          }
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::make"
+          }
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::$extend(t::Mood)",
+        "m::$extend.0.B",
+        "m::b",
+        "m::make_b"
+      ],
+      "through": [
+        "t::f",
+        "t::make"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Whole": "t::Mood"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::$extend(t::Mood)"
+      ],
+      "through": [],
+      "version": "table"
+    }
+  ],
+  "placement": {
+    "t::f": "interpreter",
+    "t::make": "interpreter",
+    "t::s": "interpreter"
+  }
+}
