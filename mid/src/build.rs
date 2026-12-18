@@ -1402,7 +1402,13 @@ impl<'a> Writer<'_, 'a> {
                 }
                 return;
             }
-            Int(dst, number) => (dst, self.pure(open, word(i32), Op::Const(json!(number)))),
+            Int(dst, number) => {
+                // i32 常量也降成 `Int`：来自事实时同样带上位点，开口版里不折叠。
+                let text = site.to_string();
+                let backed = self.record.sites().iter().any(|(known, _)| *known == text);
+                let at = backed.then(|| at(site.clone())).flatten();
+                (dst, self.emit(open, vec![word(i32)], Op::Const(json!(number)), at)[0])
+            }
             Const(dst, constant) => {
                 let mut leaves = vec![];
                 if !shape.constant(shape.layout(dst), constant, &mut leaves) {
