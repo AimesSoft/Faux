@@ -1717,6 +1717,7 @@ impl<S: Storage> World<S> {
     }
 
     /// 原子恢复完整世界快照。先校验全部输入，发现任何非法数据直接返回 `Err` 且不破坏原世界状态。
+    /// 快照必须带上每个声明过的资源。
     pub fn restore_snapshot(
         &mut self,
         frame: u64,
@@ -1767,6 +1768,15 @@ impl<S: Storage> World<S> {
                     return Err(InvalidLocation);
                 }
             }
+        }
+
+        // 每个声明过的资源都存在，是世界的不变式：缺了某个资源的快照整份拒绝，不恢复出缺资源的世界。
+        if self
+            .columns
+            .keys()
+            .any(|kind| matches!(kind, Kind::Resource(id) if !seen_resources.contains(id)))
+        {
+            return Err(InvalidLocation);
         }
 
         for column in &mut self.pages.now.components {

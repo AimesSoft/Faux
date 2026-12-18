@@ -48,9 +48,13 @@ fn region_source_from(
     )))
 }
 
+/// `N6_REGION_DUMP` 指定路径时先把本次生成的托管区域 C 写到那里（供量具派生变体），再套替换钩子。
 fn region_source(
     generated: Option<(&'static str, String)>,
 ) -> Result<Option<(&'static str, String)>, String> {
+    if let (Some(path), Some((_, source))) = (std::env::var_os("N6_REGION_DUMP"), &generated) {
+        fs::write(&path, source).map_err(|error| format!("无法写出区域 C：{error}"))?;
+    }
     region_source_from(generated, std::env::var_os("N6_REGION_C").as_deref())
 }
 
@@ -953,7 +957,13 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 fn main() -> std::process::ExitCode {
-    match run() {
+    // N6_ASSUME_TRAP=1：区域代码带断言陷阱降级，核对已证明的断言与省去的访问检查在本次负载上零触发。
+    let outcome = if std::env::var("N6_ASSUME_TRAP").as_deref() == Ok("1") {
+        faux_native::program::with_assume_traps(run)
+    } else {
+        run()
+    };
+    match outcome {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

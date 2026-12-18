@@ -119,8 +119,10 @@ struct OptimizedEmitter<'a> {
     phys: physical::Physical,
     /// 封闭镜像里有区域入口的函数；调用它们以外的函数不能编成区域内调用。共享镜像由会话选版决定，不限。
     callees: Option<&'a BTreeSet<String>>,
-    /// 世界位置有效性的结果名；证明了的断言里只有它们仍在原位点复验。
-    roots: BTreeSet<String>,
+    /// 带断言陷阱：已证明的断言与省去的访问检查在原处复验。
+    traps: bool,
+    /// 要发射的指令结果；其余没有效果的指令（只被断言用到的条件及其上游）不发射。
+    needed: BTreeSet<ValueId>,
 }
 
 impl Lowering {
@@ -204,6 +206,7 @@ impl<'a> OptimizedEmitter<'a> {
         let region = program.regions.get(target).ok_or("没有执行形")?;
         let function = module.functions.get(target).ok_or("没有优化形")?;
         let symbol = format!("n6_hosted_{index}");
+        let traps = super::super::assume_traps();
         let mut legacy = Emitter {
             program,
             ids,
@@ -265,7 +268,8 @@ impl<'a> OptimizedEmitter<'a> {
             functions: vec![],
             phys: Default::default(),
             callees: None,
-            roots: BTreeSet::new(),
+            traps,
+            needed: needed_values(function, traps),
         })
     }
 }
@@ -325,6 +329,7 @@ impl OptimizedEmitter<'_> {
     /// 发射块体与终结指令。效果表登记为回调的指令之后全部地址值失效。
     fn block(&mut self, block: &Block, edges: &[Edge], current: usize, env: &mut BTreeMap<ValueId, Rep>) -> Result<(), String> {
         for inst in &block.body {
+            if !self.emits(inst) { continue; }
             let reps = self.inst(inst, env)?;
             if faux_mid::effects::effect(&inst.op).callback {
                 self.clobber();
@@ -338,6 +343,15 @@ impl OptimizedEmitter<'_> {
             self.clobber();
         }
         self.term(&block.end, edges, current, env)
+    }
+
+    /// 这条指令要不要发射：断言只在带陷阱时；没有效果的指令只在结果有人用时。
+    fn emits(&self, inst: &Inst) -> bool {
+        match &inst.op {
+            Op::Assume(..) => self.traps,
+            op if skippable(op) => inst.results.iter().any(|(value, _)| self.needed.contains(value)),
+            _ => true,
+        }
     }
 
     fn emit_duplicated(&mut self) -> Result<String, String> {
@@ -661,7 +675,7 @@ impl OptimizedEmitter<'_> {
                 Number::F32 => {
                     (value.as_u64().ok_or("浮点常量不是位模式")? as u32).to_string()
                 }
-                Number::F64 => value.as_u64().ok_or("浮点常量不是位模式")?.to_string(),
+                Number::F64 => format!("UINT64_C({})", value.as_u64().ok_or("浮点常量不是位模式")?),
                 _ => {
                     let number = value.as_u64().or_else(|| value.as_i64().map(|number| number as u64)).ok_or("数字常量不是整数字")?;
                     if number > i64::MAX as u64 { format!("UINT64_C({number})") } else { number.to_string() }
@@ -703,21 +717,20 @@ impl OptimizedEmitter<'_> {
             Slot::Words(words) => {
                 for index in 0..count { writeln!(self.body, "{temporary}[{index}] = ({words} + {index})[0];").unwrap(); }
             }
-            Slot::World(world) if self.phys_applies(world, layout) => self.phys_read_world(world, layout, &temporary, site, ordinal)?,
+            Slot::World(world) if self.phys_applies(world, layout) => self.phys_read_world(world, layout, &temporary)?,
             Slot::World(world) => {
                 self.legacy.read_world(&mut self.body, world, layout, &temporary, site, ordinal)?;
                 // 文本经宿主取句柄。
                 if self.legacy.contains_text(layout) { self.clobber(); }
             }
-            Slot::Element(array, element) if self.phys.enabled => self.phys_read_element(*array, element, &temporary, count, site, ordinal),
+            Slot::Element(array, element) if self.phys.enabled => self.phys_read_element(*array, element, &temporary, count),
             Slot::Element(array, element) => {
                 writeln!(self.body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_array_read(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                 super::copy(&mut self.body, &temporary, "address", count);
                 writeln!(self.body, "}}").unwrap();
             }
             Slot::BufferElement(buffer, position, epoch) => {
-                let fault = self.fault(Fault::InvalidLocation, at);
-                writeln!(self.body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){position} >= call->buffers[{buffer}].len) return {fault};").unwrap();
+                self.assume(format_args!("buf_epoch[{buffer}] == {epoch} && (uint64_t){position} < call->buffers[{buffer}].len"));
                 for index in 0..count { writeln!(self.body, "{temporary}[{index}] = call->buffers[{buffer}].words[(size_t){position} * {count} + {index}];").unwrap(); }
             }
             Slot::Table(key, rows) => self.legacy.select(&mut self.body, key, rows, layout, &temporary)?,
@@ -755,8 +768,7 @@ impl OptimizedEmitter<'_> {
                 writeln!(self.body, "}}").unwrap();
             }
             Slot::BufferElement(buffer, position, epoch) => {
-                let fault = self.fault(Fault::InvalidLocation, at);
-                writeln!(self.body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){position} >= call->buffers[{buffer}].len) return {fault};").unwrap();
+                self.assume(format_args!("buf_epoch[{buffer}] == {epoch} && (uint64_t){position} < call->buffers[{buffer}].len"));
                 for index in 0..values.len() { writeln!(self.body, "call->buffers[{buffer}].words[(size_t){position} * {} + {index}] = {temporary}[{index}];", values.len()).unwrap(); }
             }
             other => return Err(format!("该位置不能写入：{other:?}")),
@@ -886,14 +898,11 @@ impl OptimizedEmitter<'_> {
                 writeln!(self.body, "if (!{}) return {fault};", scalar(*value)?).unwrap();
                 Ok(vec![])
             }
-            // 断言的条件已由凭据证明（校验器在最终形上复核），发布构建不再求值。世界根的有效性除外：
-            // 原生世界可经快照恢复成缺某个资源的状态，区域代码仍在原位点复验根，故障位点与证明前相同。
-            Assume(kind, value, _) if self.roots.contains(&scalar(*value)?) => {
-                let fault = self.fault(*kind, at);
-                writeln!(self.body, "if (!{}) return {fault};", scalar(*value)?).unwrap();
+            // 断言的条件已由凭据证明（校验器在最终形上复核），只在带陷阱时发射并复验。
+            Assume(_, value, _) => {
+                writeln!(self.body, "N6_ASSUME({});", scalar(*value)?).unwrap();
                 Ok(vec![])
             }
-            Assume(..) => Ok(vec![]),
             Charge(class) => {
                 let (site, ordinal) = self.site(at.cloned());
                 let force = match class { ChargeClass::Forced => 1, ChargeClass::Owned => 1, ChargeClass::Inherited => 0 };
@@ -961,10 +970,8 @@ impl OptimizedEmitter<'_> {
             }
             Valid(value) => {
                 let place = get(*value)?.place()?;
-                let world = matches!(place.slot, Slot::World(_));
                 let layout = self.place_layout_of(*value, env)?;
                 let expr = self.valid(place, &layout, at)?;
-                if world { self.roots.insert(names[0].clone()); }
                 Ok(vec![self.scalar(&names[0], &expr)])
             }
             CanTakeLocal(value) => {
@@ -985,7 +992,7 @@ impl OptimizedEmitter<'_> {
                         writeln!(self.declared, "size_t {len};").unwrap();
                         let (site, ordinal) = self.site(at.cloned());
                         if self.phys.enabled {
-                            self.phys_len(array, &len, site, ordinal);
+                            self.phys_len(array, &len);
                         } else {
                             writeln!(self.body, "N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{array}], &{len}), {site}, {ordinal});").unwrap();
                         }
@@ -1040,7 +1047,7 @@ impl OptimizedEmitter<'_> {
                         writeln!(self.declared, "N3RegionElementV2 {element};").unwrap();
                         let (site, ordinal) = self.site(at.cloned());
                         if self.phys.enabled {
-                            self.phys_index(array, &element, &index, site, ordinal);
+                            self.phys_index(array, &element, &index);
                         } else {
                             writeln!(self.body, "N6_STATUS(n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t){index}, &{element}), {site}, {ordinal});").unwrap();
                         }
@@ -1782,6 +1789,36 @@ fn reverse_postorder(function: &Function) -> Vec<&Block> {
     }
     order.reverse();
     order
+}
+
+/// 没有效果、结果无人使用就不必发射的指令：纯计算、位置的根与投影、世界读。
+fn skippable(op: &Op) -> bool {
+    use faux_mid::effects::Family;
+    let effect = faux_mid::effects::effect(op);
+    matches!(effect.family, Family::Pure | Family::Float | Family::Root | Family::WorldRead)
+        && !effect.fails && effect.writes.is_empty() && !effect.callback && !effect.fresh
+}
+
+/// 要发射的指令结果：被终结指令、有效果的指令或另一条要发射的指令用到的值。断言只在带陷阱时
+/// 算使用，所以只为断言算的条件（连同它上游的有效性读）在发布构建里整条不发射。
+fn needed_values(function: &Function, traps: bool) -> BTreeSet<ValueId> {
+    let mut definitions = BTreeMap::new();
+    let mut pending = vec![];
+    for block in &function.blocks {
+        pending.extend(faux_mid::verify::term_uses(&block.end.term));
+        for inst in &block.body {
+            for (value, _) in &inst.results { definitions.insert(*value, inst); }
+            let live = match &inst.op { Op::Assume(..) => traps, op => !skippable(op) };
+            if live { pending.extend(faux_mid::verify::op_uses(&inst.op)); }
+        }
+    }
+    let mut needed = BTreeSet::new();
+    while let Some(value) = pending.pop() {
+        if needed.insert(value) && let Some(inst) = definitions.get(&value) && skippable(&inst.op) {
+            pending.extend(faux_mid::verify::op_uses(&inst.op));
+        }
+    }
+    needed
 }
 
 /// 块号对应的块；遍会删块，块号不一定等于下标。

@@ -74,7 +74,14 @@ typedef struct {
     const uint64_t *input;
 } N6Operands;
 
-enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS, N6_OVERLAPPING, N6_HOST_ERROR };
+enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS, N6_OVERLAPPING, N6_HOST_ERROR,
+    N6_ASSUME_FAILED };
+
+/* 断言陷阱：只出现在带陷阱降级出的区域代码里。条件是中端已证明的性质，不成立说明证明或发射有错；
+   位点栏放本文件的行号，供定位。 */
+#define N6_ASSUME(expr) do { \
+    if (!(expr)) return n3_region_v2_fault(ctx, N6_ASSUME_FAILED, __LINE__, 0); \
+} while (0)
 
 #define N6_STATUS(expr, site, ordinal) do { \
     uint32_t status = (expr); \
@@ -174,6 +181,12 @@ static inline const N3RegionPageV2 *n6_field_page(const N3RegionContextV2 *ctx, 
     else if (!install || !root->live) return NULL;
     const N3RegionPageV2 *page = n6_column_page(ctx, field, root, stride);
     return page && page->stamps[root->slot % 64] == install ? page : NULL;
+}
+
+/* 字段位置此刻是否有效；只供断言陷阱复验。 */
+static inline int n6_field_valid(const N3RegionContextV2 *ctx, N3RegionFieldV2 field, const N6PageRef *root, uint64_t install) {
+    size_t stride;
+    return n6_field_page(ctx, field, root, install, &stride) != NULL;
 }
 
 /* 与 n3_region_v2_address 同义，步长取自地址值。 */

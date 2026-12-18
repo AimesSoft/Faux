@@ -106,7 +106,9 @@ fn scan_loop_resolves_its_descriptors_once_before_the_loop() {
     let before = per_iteration(scan_program, "scan", false, "scan", &["acc", "items"]);
     let after = per_iteration(scan_program, "scan", true, "scan", &["acc", "items"]);
     println!("扫描循环每圈描述符加载：物理化前 {before}，物理化后 {after}");
-    assert_eq!((before, after), (20, 0));
+    // 物理化前每圈 11 次：取长 2、下标投影 2、读元素 3（数组项都含父页），累加记录的两读两写各 1。
+    // 已证明的有效性检查不求值，不计在内。
+    assert_eq!((before, after), (11, 0));
 }
 
 /// 二维网格扫描：外层按行、内层按列，下标是 y * 宽 + x；内外两层循环都没有回调。
@@ -153,9 +155,9 @@ fn nested_grid_scan_resolves_its_descriptors_once_per_frame() {
     let before = [loads(2, false), loads(6, false)];
     let after = [loads(2, true), loads(6, true)];
     println!("网格扫描每帧描述符加载（2 行，6 行）：物理化前 {before:?}，物理化后 {after:?}");
-    // 物理化前每格 12 次（读宽度 2，下标投影前的根检查、取长、投影 5，读元素 5），每行另有一次
-    // 行尾的读宽度 2；物理化后与行数无关。
-    assert_eq!(before[1] - before[0], 4 * (8 * 12 + 2));
+    // 物理化前每格 8 次（读宽度 1，取长 2，下标投影 2，读元素 3），每行另有一次行尾的读宽度 1；
+    // 物理化后与行数无关。
+    assert_eq!(before[1] - before[0], 4 * (8 * 8 + 1));
     assert_eq!(after[0], after[1]);
 }
 
@@ -190,9 +192,8 @@ fn a_callback_in_the_loop_refetches_what_follows_it_each_iteration() {
     let before = per_iteration(callback_loop_program, "main", false, "callback", &["acc"]);
     let after = per_iteration(callback_loop_program, "main", true, "callback", &["acc"]);
     println!("含回调的循环每圈描述符加载：物理化前 {before}，物理化后 {after}");
-    // 物理化后每圈恰好把循环用到的三个地址各解析一次：回调前的资源根页（1）与数组视图（2），
-    // 回调后的另一个资源根页（1）。
-    assert_eq!((before, after), (15, 4));
+    // 物理化后每圈恰好把循环用到的两个地址各解析一次：回调前的数组视图（2），回调后的资源根页（1）。
+    assert_eq!((before, after), (9, 3));
 }
 
 /// 直线代码：同一资源的两个字段读之间有没有回调。

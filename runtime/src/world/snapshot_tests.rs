@@ -276,7 +276,13 @@ fn restore_snapshot_rejects_invalid_inputs_without_mutating_world() {
     world.enqueue(0, Packet::Event(0, Value::Word(77)));
 
     let before = export_world(&world);
-    let valid_res = vec![(0, Value::Word(5))];
+    let valid_res = vec![
+        (0, Value::Word(5)),
+        (
+            1,
+            Value::Record([(0, Value::Array(vec![Value::Word(3)])), (1, Value::Word(4))].into()),
+        ),
+    ];
     let valid_comp = Value::Record([(0, Value::Word(1)), (1, Value::Word(2))].into());
 
     let assert_unchanged = |world: &World<Packed>| {
@@ -426,7 +432,21 @@ fn restore_snapshot_rejects_invalid_inputs_without_mutating_world() {
     );
     assert_unchanged(&world);
 
-    // 8. 事务进行中不允许恢复，且原世界丝毫未变
+    // 8. 缺少声明过的资源：只带资源 0，其余全部合法
+    assert_eq!(
+        world.restore_snapshot(
+            10,
+            2,
+            5,
+            5,
+            vec![(0, Value::Word(5))],
+            vec![(1, vec![(0, 1, valid_comp.clone())])],
+        ),
+        Err(InvalidLocation)
+    );
+    assert_unchanged(&world);
+
+    // 9. 事务进行中不允许恢复，且原世界丝毫未变
     world.begin();
     assert_eq!(
         world.restore_snapshot(

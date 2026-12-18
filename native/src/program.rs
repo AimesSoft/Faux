@@ -659,6 +659,24 @@ pub fn lower_all_native(program: &Program, roots: &[String]) -> Result<Image, St
 thread_local! {
     static PHYSICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static INLINING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static ASSUME_TRAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 区域代码是否带断言陷阱。
+pub(crate) fn assume_traps() -> bool {
+    ASSUME_TRAPS.with(std::cell::Cell::get)
+}
+
+/// 在 `f` 内降级出的区域代码带断言陷阱：凭凭据删去的检查、凭已校验的前置事实省去的访问检查
+/// 都在原处求值，不成立时整帧以专用故障退出，会话把它报成内部错误。用来核对中端的证明在真实
+/// 负载上零触发；只影响当前线程。
+pub fn with_assume_traps<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { ASSUME_TRAPS.with(|flag| flag.set(self.0)); }
+    }
+    let _restore = Restore(ASSUME_TRAPS.with(|flag| flag.replace(true)));
+    f()
 }
 
 /// 在 `f` 内降级出的区域代码不展开调用，未内联的调用一律经入口槽；供测试区域内调用与量具对照，

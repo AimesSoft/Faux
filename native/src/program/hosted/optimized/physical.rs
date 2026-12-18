@@ -4,8 +4,11 @@
 //! 规则是区域 ABI 的 A1：回调杀死全部地址值，没有例外。回调有三类：效果表登记为回调的指令
 //! （原样指令、未内联的调用、外部调用）；发射时经宿主桥或旧写入口实现的访问，由发射器在发出
 //! 那段代码的地方调 `clobber`；写屏障慢路径（页备份、数组页备份）。前两类之后地址全部失效；
-//! 慢路径就地重取当时还可能被用到的全部地址再继续，不打断缓存。检查一律留在原位点，缓存只
-//! 省去描述符的解析。
+//! 慢路径就地重取当时还可能被用到的全部地址再继续，不打断缓存。
+//!
+//! 检查是优化形里单独的指令，留在原位点。访问本身（取长、下标投影、读、写、追加）不再复验：
+//! 校验过的优化形保证每次访问都被它的前置事实（位置有效、下标在界内）支配，这些事实要么来自
+//! 仍在原位点的检查，要么有凭据。带断言陷阱降级时，省去的复验在原处作断言。
 //!
 //! 可用集沿控制流前向求交：块入口取各入边出口集的交。尚未发射的入边（回边）只在它所在的
 //! 自然循环不含回调时略去：循环里没有杀死，回边出口必然仍持有循环头入口的那些地址。不含回调
@@ -297,6 +300,11 @@ impl OptimizedEmitter<'_> {
         if self.phys.enabled { self.phys.kill(); }
     }
 
+    /// 访问的前置事实：校验过的优化形保证它成立，只在带断言陷阱时原处复验。
+    pub(super) fn assume(&mut self, condition: std::fmt::Arguments<'_>) {
+        if self.traps { writeln!(self.body, "N6_ASSUME({condition});").unwrap(); }
+    }
+
     /// 取地址变量；当前不可用时先发出解析代码。`column` 是根所在列的 C 表达式。
     fn address(&mut self, key: Key, column: &str) -> String {
         if !self.phys.variables.contains_key(&key) {
@@ -346,31 +354,26 @@ impl OptimizedEmitter<'_> {
         self.phys.enabled && matches!(world.kind, Kind::Resource(_) | Kind::Component(_)) && self.legacy.flat(layout)
     }
 
-    fn invalid(site: usize, ordinal: u32) -> String {
-        format!("return n3_region_v2_fault(ctx, N3_INVALID_LOCATION, {site}, {ordinal});")
-    }
-
-    /// 平铺字段读：原位点复验安装号，页描述符取地址值。
-    pub(super) fn phys_read_world(&mut self, world: &WorldPlace, layout: &str, temporary: &str, site: usize, ordinal: u32) -> Result<(), String> {
+    /// 平铺字段读：页描述符取地址值。
+    pub(super) fn phys_read_world(&mut self, world: &WorldPlace, layout: &str, temporary: &str) -> Result<(), String> {
         let width = self.legacy.width(layout)?;
         let field = self.legacy.field(world, layout)?;
         let root = self.root_page(world)?;
-        let fail = Self::invalid(site, ordinal);
-        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_field_page(ctx, {field}, &{root}, {}, &stride); if (!page) {fail}", world.install).unwrap();
+        self.assume(format_args!("n6_field_valid(ctx, {field}, &{root}, {})", world.install));
+        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_column_page(ctx, {field}, &{root}, &stride);").unwrap();
         writeln!(self.body, "const uint64_t *address = n6_address({field}, page, {root}.slot % 64, stride);").unwrap();
         super::super::copy(&mut self.body, temporary, "address", width);
         writeln!(self.body, "}}").unwrap();
         Ok(())
     }
 
-    /// 平铺字段写：原位点复验；页未脏时走页备份，返回后重取地址再写。
+    /// 平铺字段写：页未脏时走页备份，返回后重取地址再写。
     pub(super) fn phys_write_world(&mut self, world: &WorldPlace, layout: &str, source: &str, site: usize, ordinal: u32) -> Result<(), String> {
         let width = self.legacy.width(layout)?;
         let field = self.legacy.field(world, layout)?;
         let root = self.root_page(world)?;
-        let fail = Self::invalid(site, ordinal);
-        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_field_page(ctx, {field}, &{root}, {}, &stride);", world.install).unwrap();
-        writeln!(self.body, "if (!page || ({field}.kind & N3_REGION_READ_ONLY)) {fail}").unwrap();
+        self.assume(format_args!("n6_field_valid(ctx, {field}, &{root}, {}) && !({field}.kind & N3_REGION_READ_ONLY)", world.install));
+        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_column_page(ctx, {field}, &{root}, &stride);").unwrap();
         let refetch = self.phys.refetch();
         writeln!(self.body, "if (!page->dirty) {{ N6_STATUS(n6_backup_page(ctx, {field}.column, {root}.slot / 64), {site}, {ordinal});").unwrap();
         writeln!(self.body, "{refetch}page = n6_column_page(ctx, {field}, &{root}, &stride); }}").unwrap();
@@ -401,22 +404,20 @@ impl OptimizedEmitter<'_> {
         format!("n6_element_valid(&{view}, {element})")
     }
 
-    pub(super) fn phys_read_element(&mut self, array: usize, element: &str, temporary: &str, count: usize, site: usize, ordinal: u32) {
+    pub(super) fn phys_read_element(&mut self, array: usize, element: &str, temporary: &str, count: usize) {
         let view = self.array_view(array);
-        let fail = Self::invalid(site, ordinal);
-        writeln!(self.body, "{{ if (!n6_element_valid(&{view}, {element})) {fail}").unwrap();
-        writeln!(self.body, "const uint64_t *address = {view}.view->pages[{element}.index / 64].values + {element}.index % 64 * entry->arrays[{array}].width;").unwrap();
+        self.assume(format_args!("n6_element_valid(&{view}, {element})"));
+        writeln!(self.body, "{{ const uint64_t *address = {view}.view->pages[{element}.index / 64].values + {element}.index % 64 * entry->arrays[{array}].width;").unwrap();
         super::super::copy(&mut self.body, temporary, "address", count);
         writeln!(self.body, "}}").unwrap();
     }
 
-    /// 元素写：原位点复验；页不可就地写时走数组页备份，返回后重取地址再写。
+    /// 元素写：页不可就地写时走数组页备份，返回后重取地址再写。
     pub(super) fn phys_write_element(&mut self, array: usize, element: &str, source: &str, count: usize, site: usize, ordinal: u32) {
         let view = self.array_view(array);
-        let fail = Self::invalid(site, ordinal);
+        self.assume(format_args!("n6_element_valid(&{view}, {element})"));
         let refetch = self.phys.refetch();
-        writeln!(self.body, "{{ if (!n6_element_valid(&{view}, {element})) {fail}").unwrap();
-        writeln!(self.body, "if (entry->arrays[{array}].width) {{ const N3RegionArrayPageV2 *page = {view}.view->pages + {element}.index / 64;").unwrap();
+        writeln!(self.body, "{{ if (entry->arrays[{array}].width) {{ const N3RegionArrayPageV2 *page = {view}.view->pages + {element}.index / 64;").unwrap();
         writeln!(self.body, "if (!page->words) {{ N6_STATUS(n6_backup_array(ctx, entry->arrays[{array}].index, {element}.index / 64), {site}, {ordinal});").unwrap();
         writeln!(self.body, "{refetch}page = {view}.view->pages + {element}.index / 64; }}").unwrap();
         writeln!(self.body, "uint64_t *address = page->words + {element}.index % 64 * entry->arrays[{array}].width;").unwrap();
@@ -424,29 +425,28 @@ impl OptimizedEmitter<'_> {
         writeln!(self.body, "}} }}").unwrap();
     }
 
-    /// 资源数组下标投影：父数组复验与长度检查在原位点。
-    pub(super) fn phys_index(&mut self, array: usize, element: &str, index: &str, site: usize, ordinal: u32) {
+    /// 资源数组下标投影：元素位置带上此刻的代数与见证，供以后的有效性检查用。
+    pub(super) fn phys_index(&mut self, array: usize, element: &str, index: &str) {
         let view = self.array_view(array);
-        let fail = Self::invalid(site, ordinal);
-        writeln!(self.body, "{{ const size_t at = (size_t)(int32_t){index}; if (!n6_array_parent(&{view}) || at >= *{view}.view->len) {fail}").unwrap();
+        self.assume(format_args!("n6_array_parent(&{view}) && (size_t)(int32_t){index} < *{view}.view->len"));
+        writeln!(self.body, "{{ const size_t at = (size_t)(int32_t){index};").unwrap();
         writeln!(self.body, "{element} = (N3RegionElementV2){{at, {view}.view->epoch, {view}.view->pages[at / 64].stamps[at % 64]}}; }}").unwrap();
     }
 
     /// 资源数组追加：与 `n3_region_v2_array_push` 同义，视图取地址值；尾页满时经回调追加，返回后重取地址。
     pub(super) fn phys_push(&mut self, array: usize, item: &str, site: usize, ordinal: u32) {
         let view = self.array_view(array);
-        let fail = Self::invalid(site, ordinal);
+        self.assume(format_args!("n6_array_parent(&{view})"));
         let refetch = self.phys.refetch();
-        writeln!(self.body, "{{ if (!n6_array_parent(&{view})) {fail}").unwrap();
-        writeln!(self.body, "const N3RegionArrayViewV2 *view = {view}.view; const size_t at = *view->len, width = entry->arrays[{array}].width;").unwrap();
+        writeln!(self.body, "{{ const N3RegionArrayViewV2 *view = {view}.view; const size_t at = *view->len, width = entry->arrays[{array}].width;").unwrap();
         writeln!(self.body, "if (at < view->tail.limit) {{ const size_t row = at % 64; for (size_t word = 0; word < width; ++word) view->tail.words[row * width + word] = {item}[word];").unwrap();
         writeln!(self.body, "view->tail.stamps[row] = ++*ctx->witness; *view->len = at + 1; }}").unwrap();
         writeln!(self.body, "else {{ N6_STATUS(n6_push_array(ctx, entry->arrays[{array}].index, {item}), {site}, {ordinal});\n{refetch}}} }}").unwrap();
     }
 
-    pub(super) fn phys_len(&mut self, array: usize, output: &str, site: usize, ordinal: u32) {
+    pub(super) fn phys_len(&mut self, array: usize, output: &str) {
         let view = self.array_view(array);
-        let fail = Self::invalid(site, ordinal);
-        writeln!(self.body, "if (!n6_array_parent(&{view})) {fail}\n{output} = *{view}.view->len;").unwrap();
+        self.assume(format_args!("n6_array_parent(&{view})"));
+        writeln!(self.body, "{output} = *{view}.view->len;").unwrap();
     }
 }

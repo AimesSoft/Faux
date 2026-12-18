@@ -1481,7 +1481,8 @@ fh:8 - Return "u"
     assert!(source.contains("N6_HOST(17,"), "Text Equal 应走 N6_HOST(17)");
     assert!(source.contains("N6_HOST(18,"), "TextConcat 应走 N6_HOST(18)");
     assert!(source.contains("N6_HOST(19,"), "Format 应走 N6_HOST(19)");
-    assert!(source.contains("N6_HOST(23,"), "不可内联链接的资源根应走存在性探测");
+    // 资源根恒有效（每个声明过的资源都存在），根的有效性凭结构性恒真证明，不再向宿主探测。
+    assert!(!source.contains("N6_HOST(23,"), "资源根的有效性不应再经宿主探测");
 
     let (hosted_lib, hosted_dir) = compile(&hosted, "text-handles");
     let (legacy_lib, legacy_dir) = compile(&legacy, "text-handles-legacy");
@@ -1525,7 +1526,7 @@ fh:8 - Return "u"
     let got_neg = native.step(&["fmt_neg_digits".into()], vec![], 512, 512).unwrap_err();
     assert_eq!(got_neg, expected_neg);
     assert_eq!(got_neg.site.to_string(), "fn:10");
-    assert!(native.hosted_op_count(23) > 0, "文本资源根探测必须实际执行");
+    assert_eq!(native.hosted_op_count(23), 0, "资源根的有效性不应再经宿主探测");
     assert_eq!(native.resource("ui"), before_fault, "故障后世界 Text 写入必须回滚");
 
     // 3. Format digits > budget 故障（Abandoned）
@@ -2435,7 +2436,7 @@ f:18 - Return "u"
 }
 
 #[test]
-fn hosted_array_push_and_len_absent_parent_fault_sites() {
+fn a_snapshot_without_a_declared_resource_is_rejected() {
     let program: Program = r#"{"session":"native.push.absent","entry":"push_metered","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"}},"resources":{"arr":["arr",[]]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
 region push_metered {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
 pm:0 - Resource ["a","arr"]
@@ -2465,23 +2466,21 @@ lu:3 - Return "n"
     let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
     let (library, dir) = compile(&image, "push-absent");
     let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
-    // 构造“已声明但未创建”的资源世界状态。
-    native.native_world_mut().restore_snapshot(0, 0, 0, 0, vec![], vec![]).unwrap();
+    // 每个声明过的资源都存在，是区域代码依赖的世界不变式（资源根恒有效）：缺了资源的快照整份
+    // 拒绝，世界不变，造不出“已声明但未创建”的状态。
+    assert!(native.native_world_mut().restore_snapshot(0, 0, 0, 0, vec![], vec![]).is_err());
+    assert_eq!(native.resource("arr"), serde_json::json!([]));
 
-    // 带计费 push：预算 0 在第 1 相报 Abandoned；预算 1 扣完预算后在第 2 相报 InvalidLocation。
+    // 带计费 push：预算 0 在第 1 相报 Abandoned；预算 1 时追加成功。
     let err = native.step(&["push_metered".into()], vec![], 0, 8).unwrap_err();
     assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::Abandoned, "pm:3".into()));
-    let err = native.step(&["push_metered".into()], vec![], 1, 8).unwrap_err();
-    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "pm:4".into()));
-    // 不带计费 push：预算为 0 仍在原位点（+0）报 InvalidLocation，不扣费。
-    let err = native.step(&["push_unmetered".into()], vec![], 0, 8).unwrap_err();
-    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "pu:2".into()));
-    // 取长：父资源缺失报 InvalidLocation（带计费第 2 相，不带计费原位点）。
-    let err = native.step(&["len_metered".into()], vec![], 1, 8).unwrap_err();
-    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "lm:4".into()));
-    let err = native.step(&["len_unmetered".into()], vec![], 0, 8).unwrap_err();
-    assert_eq!((err.kind, err.site.to_string()), (faux_exec::model::Fault::InvalidLocation, "lu:2".into()));
-    assert_eq!(native.region_counts().array_pushes, 0);
+    native.step(&["push_metered".into()], vec![], 1, 8).unwrap();
+    // 不带计费的 push 与取长不扣费，预算为 0 也成功。
+    native.step(&["push_unmetered".into()], vec![], 0, 8).unwrap();
+    native.step(&["len_metered".into()], vec![], 1, 8).unwrap();
+    native.step(&["len_unmetered".into()], vec![], 0, 8).unwrap();
+    assert_eq!(native.resource("arr"), serde_json::json!([1, 1]));
+    assert_eq!(native.region_counts().array_pushes, 2);
     drop(native);
     drop(library);
     fs::remove_dir_all(dir).unwrap();
@@ -2540,6 +2539,11 @@ g:14 - Return "u"
 }
 
 fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
+    compile_edited(image, name, |source| source)
+}
+
+/// 同 `compile`，区域 C 先经 `edit` 改写（供测试注入错误）。
+fn compile_edited(image: &Image, name: &str, edit: impl Fn(String) -> String) -> (Library, PathBuf) {
     let dir = std::env::temp_dir().join(format!("nat-hosted-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let library_path = dir.join(format!("hosted.{}", std::env::consts::DLL_EXTENSION));
@@ -2548,7 +2552,7 @@ fn compile(image: &Image, name: &str) -> (Library, PathBuf) {
     clang.current_dir(&dir).args(["-O3", "-Wno-override-module", "program.ll"]);
     if let Some((header, source)) = image.hosted_source() {
         fs::write(dir.join("n3.h"), header).unwrap();
-        fs::write(dir.join("hosted.c"), source).unwrap();
+        fs::write(dir.join("hosted.c"), edit(source)).unwrap();
         clang.arg("hosted.c");
     }
     if cfg!(target_vendor = "apple") { clang.arg("-dynamiclib"); } else { clang.arg("-shared"); }
@@ -2980,4 +2984,62 @@ patch boost on delta { add 15 }
     drop(sess);
     drop(reloaded);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// 带断言陷阱降级：已证明的断言与省去的访问检查在原处复验，正常负载上零触发，结果不变；
+/// 把其中一条断言的条件改反，当帧就以内部错误报出。
+fn trapped_scan() -> (Program, Image) {
+    let program: Program = r#"{"session":"native.traps","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"items":{"Array":"i32"}},"resources":{"items":["items",[3,4,5]],"sum":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"unit"},"slots":{"xs":{"Inout":"items"},"e":{"Inout":"i32"},"sp":{"Inout":"i32"},"i":{"Value":"i32"},"n":{"Value":"i32"},"one":{"Value":"i32"},"more":{"Value":"bool"},"v":{"Value":"i32"},"s":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+m:0 - Resource ["xs","items"]
+m:1 - Resource ["sp","sum"]
+m:2 - Int ["i",0]
+m:3 - Int ["n",3]
+m:4 - Int ["one",1]
+h:0 - Less ["more","i","n"]
+h:1 - Branch ["more","b:0","d:0"]
+b:0 ! Index ["e","xs","i"]
+b:1 ! Read ["v","e"]
+b:2 ! Read ["s","sp"]
+b:3 ! Add ["s","s","v"]
+b:4 ! Write ["sp","s"]
+b:5 ! Add ["i","i","one"]
+b:6 ! Back "h:0"
+d:0 - Const ["u",{}]
+d:1 - Return "u"
+"#
+    .parse()
+    .unwrap();
+    let roots = ["main".to_owned()];
+    let image = faux_native::program::with_assume_traps(|| lower_all_native_hosted(&program, &roots, &roots).unwrap());
+    (program, image)
+}
+
+#[test]
+fn assume_traps_recheck_proved_facts_without_firing() {
+    let (program, image) = trapped_scan();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(source.contains("N6_ASSUME(n6_element_valid("), "省去的元素有效性复验应作断言");
+    let roots = ["main".to_owned()];
+    let plain = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let body = |source: &str| source[source.find("N6_EXPORT uint32_t n6_hosted_0").unwrap()..].to_owned();
+    assert!(!body(&plain.hosted_source().unwrap().1).contains("N6_ASSUME("), "发布构建不发射断言");
+    let (library, dir) = compile(&image, "traps");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    native.step(&["main".into()], vec![], 64, 64).unwrap();
+    assert_eq!(native.resource("sum"), serde_json::json!(12));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[should_panic(expected = "已证明的断言不成立")]
+fn a_false_assumption_is_reported_in_its_frame() {
+    let (program, image) = trapped_scan();
+    let (library, _dir) = compile_edited(&image, "false-assume", |source| {
+        source.replacen("N6_ASSUME(n6_element_valid(", "N6_ASSUME(!n6_element_valid(", 1)
+    });
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let _ = native.step(&["main".into()], vec![], 64, 64);
 }

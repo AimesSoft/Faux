@@ -239,7 +239,7 @@ pub(crate) fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + 
 }
 
 /// 终结指令用到的值。
-pub(crate) fn term_uses(term: &Term) -> Vec<ValueId> {
+pub fn term_uses(term: &Term) -> Vec<ValueId> {
     let targets = |targets: &[&Target]| -> Vec<ValueId> {
         targets
             .iter()

@@ -1688,6 +1688,7 @@ impl HostedFrame<'_> {
             entry.code, ptr::from_mut(&mut call).cast(), callback) }.expect("托管区域计划不属于当前世界");
         if status == 0 { return Ok(()); }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
+        assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);
         let kind = match fault.kind {
             1 => Fault::InvalidLocation,
             2 => Fault::AlreadyInstalled,
