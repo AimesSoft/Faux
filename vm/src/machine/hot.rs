@@ -1008,6 +1008,11 @@ impl Engine {
                         OptOp::Project(_, _, Step::Case(key)) => world.variant_id(key),
                         OptOp::Entry(_, key) => world.runtime_ids().entries.resolve(key).expect("条目不属于本会话"),
                         OptOp::Installed(_, _, key) | OptOp::Component(_, _, key) => world.component_id(key),
+                        // 两个字段的编号序与名字序相反时记 1，读写时交换。
+                        OptOp::LoadPair(_, _, _, [first, second]) => u32::from(world.field_id(first) > world.field_id(second)),
+                        OptOp::StorePair(_, _, _, crate::opt::Shape::Record(fields), _) => {
+                            u32::from(world.field_id(&fields[0].0) > world.field_id(&fields[1].0))
+                        }
                         _ => 0,
                     }
                 }

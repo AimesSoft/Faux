@@ -84,6 +84,8 @@ pub(crate) enum Step {
     Case(String),
     /// 数组下标：放 i32 的字寄存器。
     Index(Reg),
+    /// 数组下标，先查下标是否落在 i32 内（越界报 `OutOfBounds`）：下标寄存器、下标是否有符号。
+    CheckedIndex(Reg, bool),
     /// 整数键的表：放 i32 的字寄存器。
     Key(Reg),
     /// 注册表键的表：放条目编号的字寄存器。
@@ -188,6 +190,13 @@ pub(crate) enum OptOp {
     Spawn(Reg),
     /// 启动任务：目标函数、参数（被调者参数序号、寄存器）。
     Start(usize, Vec<(usize, Reg)>),
+    /// 读两个有符号字段（各自是 i64、`fix` 或带符号整数）的记录：前、后两个字段（按名字序）、位置、
+    /// 两个字段名。读不成时（扩展列等）退回一般的读。
+    LoadPair(Reg, Reg, Reg, [String; 2]),
+    /// 整值写这样的记录：位置、前、后两个字段、形状、布局名。写不成时退回一般的写。
+    StorePair(Reg, Reg, Reg, Shape, String),
+    /// 推进实体游标：分支编号（`none` 或 `some` 的序号）、实体、游标、[`none` 序号, `some` 序号]。
+    NextEntity(Reg, Reg, Reg, [u64; 2]),
 }
 
 impl OptOp {
@@ -211,11 +220,13 @@ impl OptOp {
             Select(_, test, yes, no) | SelectSide(_, test, yes, no) => vec![*test, *yes, *no],
             Disjoint(_, places) | Pack(_, _, places) => places.clone(),
             Local(_, src, _, activation, _) | TakeLocal(_, src, _, activation) => vec![*src, *activation],
-            Alive(_, src) => vec![*src],
+            Alive(_, src) | LoadPair(_, _, src, _) => vec![*src],
+            StorePair(place, left, right, ..) => vec![*place, *left, *right],
+            NextEntity(_, _, cursor, _) => vec![*cursor],
             Spawn(_) => vec![],
             Start(_, args) => args.iter().map(|(_, src)| *src).collect(),
             Project(_, src, step) | HasKey(_, src, step) => match step {
-                Step::Index(key) | Step::Key(key) | Step::Entry(key) => vec![*src, *key],
+                Step::Index(key) | Step::Key(key) | Step::Entry(key) | Step::CheckedIndex(key, _) => vec![*src, *key],
                 Step::Field(_) | Step::Case(_) => vec![*src],
             },
             Store(place, _, _, srcs) => std::iter::once(*place).chain(srcs.iter().copied()).collect(),
@@ -235,7 +246,9 @@ impl OptOp {
             | Len(dst, _) | LoadWord(dst, _) | Installed(dst, ..) | Component(dst, ..)
             | Tag(dst, ..) | HasKey(dst, ..) | Local(dst, ..) | TakeLocal(dst, ..) | Alive(dst, _)
             | Spawn(dst) => vec![*dst],
-            Start(..) => vec![],
+            Start(..) | StorePair(..) => vec![],
+            LoadPair(left, right, ..) => vec![*left, *right],
+            NextEntity(tag, entity, cursor, _) => vec![*tag, *entity, *cursor],
             Overflowing(value, ok, ..) | Shift(value, Some(ok), ..) => vec![*value, *ok],
             Shift(value, None, ..) => vec![*value],
             Unpack(dsts, ..) | Load(dsts, ..) => dsts.clone(),
@@ -265,4 +278,178 @@ pub(crate) struct Resume {
     pub slots: Vec<Carried>,
     /// 挂起调用的结果槽名；被调者返回时整值写进调用指令的目标寄存器。
     pub result: Option<String>,
+}
+
+/// 字层面运算的语义，逐条对照 `faux_exec::number`：整数在 i128 上算出精确值再按溢出策略收回，
+/// `fix` 是 Q32.32，浮点先换成 f64 计算再按目标精度取位模式。执行和装载时的常量折叠共用。
+pub(crate) mod eval {
+    use faux_exec::{
+        model::{Fault, Outcome},
+        number::{Number, Overflow},
+    };
+    use faux_mid::ir::{ArithOp, Cmp};
+    const SCALE: i128 = 1 << 32;
+
+    pub(crate) fn holds(cmp: Cmp, order: std::cmp::Ordering) -> bool {
+        match cmp {
+            Cmp::Eq => order.is_eq(),
+            Cmp::Ne => order.is_ne(),
+            Cmp::Lt => order.is_lt(),
+            Cmp::Le => order.is_le(),
+            Cmp::Gt => order.is_gt(),
+            Cmp::Ge => order.is_ge(),
+        }
+    }
+
+    /// 字按数类型读成 i128。
+    pub(crate) fn wide(number: Number, word: u64) -> i128 {
+        match number {
+            Number::Integer { signed: false, .. } => i128::from(word),
+            _ => i128::from(word as i64),
+        }
+    }
+
+    pub(crate) fn bounds(bits: u8, signed: bool) -> (i128, i128) {
+        if signed {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        }
+    }
+
+    /// 同 `faux_exec::number::fit`，结果是字。
+    pub(crate) fn fit(exact: Option<i128>, wrapped: i128, bits: u8, signed: bool, overflow: Overflow) -> Outcome<u64> {
+        let (min, max) = bounds(bits, signed);
+        let result = match (exact, overflow) {
+            (Some(exact), _) if (min..=max).contains(&exact) => exact,
+            (_, Overflow::Check) => return Err(Fault::Overflow),
+            (exact, Overflow::Saturate) => exact.map_or(max, |value| value.clamp(min, max)),
+            (_, Overflow::Wrap) => {
+                let low = wrapped & ((1i128 << bits) - 1);
+                if signed && low > max { low - (1i128 << bits) } else { low }
+            }
+        };
+        Ok(if signed { result as i64 as u64 } else { result as u64 })
+    }
+
+    /// 同 `Number::binary` 的算术部分；除数为零报 `DivideZero`。
+    pub(crate) fn arith(op: ArithOp, number: Number, left: u64, right: u64) -> Outcome<u64> {
+        match number {
+            Number::Integer { bits: 32, signed: true, overflow: Overflow::Check } if !matches!(op, ArithOp::Shl | ArithOp::Shr) => {
+                let (left, right) = (left as i64 as i32, right as i64 as i32);
+                let result = match op {
+                    ArithOp::Add => left.checked_add(right),
+                    ArithOp::Sub => left.checked_sub(right),
+                    ArithOp::Mul => left.checked_mul(right),
+                    ArithOp::Div | ArithOp::Rem if right == 0 => return Err(Fault::DivideZero),
+                    ArithOp::Div => left.checked_div(right),
+                    ArithOp::Rem => left.checked_rem(right),
+                    _ => unreachable!(),
+                };
+                result.map(|value| value as i64 as u64).ok_or(Fault::Overflow)
+            }
+            Number::Integer { bits, signed, overflow } => {
+                let (left, right) = (wide(number, left), wide(number, right));
+                if matches!(op, ArithOp::Div | ArithOp::Rem) && right == 0 {
+                    return Err(Fault::DivideZero);
+                }
+                let (exact, wrapped) = match op {
+                    ArithOp::Add => (left.checked_add(right), left.wrapping_add(right)),
+                    ArithOp::Sub => (left.checked_sub(right), left.wrapping_sub(right)),
+                    ArithOp::Mul => (left.checked_mul(right), left.wrapping_mul(right)),
+                    ArithOp::Div => (left.checked_div(right), left.wrapping_div(right)),
+                    ArithOp::Rem => (left.checked_rem(right), left.wrapping_rem(right)),
+                    ArithOp::Shl | ArithOp::Shr => unreachable!("移位不降级"),
+                };
+                fit(exact, wrapped, bits, signed, overflow)
+            }
+            Number::Fix => {
+                let (left, right) = (i128::from(left as i64), i128::from(right as i64));
+                if matches!(op, ArithOp::Div | ArithOp::Rem) && right == 0 {
+                    return Err(Fault::DivideZero);
+                }
+                let exact = match op {
+                    ArithOp::Add => left + right,
+                    ArithOp::Sub => left - right,
+                    ArithOp::Mul => (left * right) >> 32,
+                    ArithOp::Div => (left << 32) / right,
+                    ArithOp::Rem => left % right,
+                    ArithOp::Shl | ArithOp::Shr => unreachable!(),
+                };
+                i64::try_from(exact).map(|value| value as u64).map_err(|_| Fault::Overflow)
+            }
+            Number::F32 | Number::F64 => unreachable!("浮点走 Float"),
+        }
+    }
+
+    /// 同 `Number::binary` 的移位：右操作数按自己的符号读。
+    pub(crate) fn shift(op: ArithOp, number: Number, right_signed: bool, left: u64, right: u64) -> Outcome<u64> {
+        let Number::Integer { bits, signed, overflow } = number else { unreachable!("移位只用于整数") };
+        let left = wide(number, left);
+        let right = if right_signed { i128::from(right as i64) } else { i128::from(right) };
+        let (exact, wrapped) = match op {
+            ArithOp::Shl => (
+                u32::try_from(right).ok().and_then(|count| left.checked_shl(count).filter(|value| value >> count == left)),
+                left.wrapping_shl(right as u32),
+            ),
+            ArithOp::Shr => {
+                let value = left >> right.clamp(0, 127);
+                (Some(value), value)
+            }
+            _ => unreachable!(),
+        };
+        fit(exact, wrapped, bits, signed, overflow)
+    }
+
+    pub(crate) fn real(single: bool, word: u64) -> f64 {
+        if single { f32::from_bits(word as u32) as f64 } else { f64::from_bits(word) }
+    }
+
+    pub(crate) fn float(single: bool, value: f64) -> u64 {
+        if single { u64::from((value as f32).to_bits()) } else { value.to_bits() }
+    }
+
+    pub(crate) fn number_real(number: Number, word: u64) -> f64 {
+        match number {
+            Number::F32 => real(true, word),
+            Number::F64 => real(false, word),
+            _ => unreachable!(),
+        }
+    }
+
+    /// 同 `Number::convert`。
+    pub(crate) fn convert(from: Number, to: Number, word: u64) -> Outcome<u64> {
+        let whole = || match from {
+            Number::Integer { .. } => wide(from, word),
+            Number::Fix => i128::from(word as i64) / SCALE,
+            _ => number_real(from, word).trunc() as i128,
+        };
+        match to {
+            Number::Integer { bits, signed, overflow } => {
+                let whole = whole();
+                fit(Some(whole), whole, bits, signed, overflow)
+            }
+            Number::Fix => Ok(match from {
+                Number::Integer { .. } => i64::try_from(whole() * SCALE).map_err(|_| Fault::Overflow)? as u64,
+                Number::Fix => word,
+                _ => (number_real(from, word) * SCALE as f64).round() as i64 as u64,
+            }),
+            Number::F32 | Number::F64 => {
+                let single = to == Number::F32;
+                Ok(match from {
+                    Number::Integer { .. } if single => u64::from((whole() as f32).to_bits()),
+                    Number::Integer { .. } => float(false, whole() as f64),
+                    Number::Fix => float(single, (word as i64) as f64 / SCALE as f64),
+                    _ => float(single, number_real(from, word)),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn order(number: Number, left: u64, right: u64) -> std::cmp::Ordering {
+        match number {
+            Number::F32 | Number::F64 => number_real(number, left).total_cmp(&number_real(number, right)),
+            _ => wide(number, left).cmp(&wide(number, right)),
+        }
+    }
 }

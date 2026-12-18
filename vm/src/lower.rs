@@ -157,6 +157,22 @@ struct Lower<'a> {
     resume: Vec<Resume>,
     /// 有局部的内联帧 → 放它激活号的寄存器。
     activations: BTreeMap<FrameId, Reg>,
+    /// 没有挂起点的函数把常量和资源根提到入口执行一次（挂起点之后的值只能来自规范帧）。
+    hoist: bool,
+    prologue: Vec<(Ins, Site, String)>,
+    prologue_at: usize,
+    /// 只由常量指令写过一次的字寄存器及其值，装载时据此折叠。
+    known: BTreeMap<Reg, u64>,
+    /// 本块里已检查过（条件为真）的寄存器。
+    checked: BTreeSet<Reg>,
+    /// 本块里纯运算的结果：运算 → 寄存器。
+    cse: BTreeMap<String, Reg>,
+    /// 并进后面访问的检查链：本块里跳过的指令序号；访问指令序号 → 报故障的位点、是否先查 i32。
+    skip: BTreeSet<usize>,
+    access: BTreeMap<usize, (Site, bool)>,
+    pending_access: Option<(Site, bool)>,
+    /// 每个值被用到的次数（断言也算）。
+    use_counts: BTreeMap<ValueId, usize>,
 }
 
 impl<'a> Lower<'a> {
@@ -197,7 +213,32 @@ impl<'a> Lower<'a> {
             site: canonical.sites[0].clone(),
             resume: vec![],
             activations: BTreeMap::new(),
+            hoist: !source.blocks.iter().any(|block| {
+                matches!(
+                    block.end.term,
+                    Term::Yield { .. } | Term::Call { state: Some(_), .. } | Term::Next { state: Some(_), .. }
+                )
+            }),
+            prologue: vec![],
+            prologue_at: 0,
+            known: BTreeMap::new(),
+            checked: BTreeSet::new(),
+            cse: BTreeMap::new(),
+            skip: BTreeSet::new(),
+            access: BTreeMap::new(),
+            pending_access: None,
+            use_counts: BTreeMap::new(),
         };
+        for block in &source.blocks {
+            for inst in &block.body {
+                for value in op_uses(&inst.op) {
+                    *lower.use_counts.entry(value).or_default() += 1;
+                }
+            }
+            for value in term_uses(&block.end.term) {
+                *lower.use_counts.entry(value).or_default() += 1;
+            }
+        }
         for (index, block) in source.blocks.iter().enumerate() {
             for (value, ty) in &block.params {
                 lower.types.insert(*value, ty.clone());
@@ -680,7 +721,16 @@ impl<'a> Lower<'a> {
     /// 寄存器能否直接当作这个执行形槽类型的寄存器用。
     fn compatible(&self, reg: Reg, ty: &Ty) -> bool {
         match (self.layout[reg], word_layout(ty, self.cfg)) {
-            (Register::Word(_, have), Some(want)) => have == want,
+            // 执行形指令按寄存器的槽类型查布局：类型名必须是会话里同样的布局。
+            (Register::Word(_, have), Some(want)) => {
+                have == want
+                    && match (&self.tys[reg], ty) {
+                        (Ty::Value(have), Ty::Value(want)) => {
+                            self.cfg.layouts.get(have).is_some() && self.cfg.layouts.get(have) == self.cfg.layouts.get(want)
+                        }
+                        _ => false,
+                    }
+            }
             (Register::Side(_), None) => !matches!(&self.tys[reg], Ty::Value(key) if key.starts_with('$')),
             _ => false,
         }
@@ -699,25 +749,81 @@ impl<'a> Lower<'a> {
     // —— 发射 ——
 
     fn emit(&mut self, ins: Ins) {
-        let label = match &ins {
-            Ins::Opt(op) => match serde_json::to_value(op).unwrap() {
-                Value::Object(map) => format!("Opt.{}", map.into_iter().next().unwrap().0),
-                Value::String(name) => format!("Opt.{name}"),
-                _ => unreachable!(),
-            },
-            other => match serde_json::to_value(other).unwrap() {
-                Value::Object(map) => map.into_iter().next().unwrap().0,
-                Value::String(name) => name,
-                _ => unreachable!(),
-            },
-        };
+        let label = label_of(&ins);
         self.ops.push(ins);
         self.sites.push(self.site.clone());
         self.labels.push(label);
     }
 
+    /// 常量和资源根：没有挂起点时放进入口序言。
+    fn constant_ins(&mut self, ins: Ins) {
+        if self.hoist {
+            let label = label_of(&ins);
+            self.prologue.push((ins, self.site.clone(), label));
+        } else {
+            self.emit(ins);
+        }
+    }
+
     fn opt(&mut self, op: OptOp) {
-        self.emit(Ins::Opt(op));
+        if let Some(word) = self.fold(&op) {
+            let dst = op.writes()[0];
+            return self.opt(OptOp::Word(dst, word));
+        }
+        match op {
+            OptOp::Word(dst, word) => {
+                self.known.insert(dst, word);
+                self.constant_ins(Ins::Opt(op));
+            }
+            OptOp::Entry(..) | OptOp::Value(..) => self.constant_ins(Ins::Opt(op)),
+            op => self.emit(Ins::Opt(op)),
+        }
+    }
+
+    /// 操作数全是已知常量的纯字运算在装载时算出；会失败的不折叠。
+    fn fold(&self, op: &OptOp) -> Option<u64> {
+        use crate::opt::eval::*;
+        use OptOp as O;
+        let known = |reg: &Reg| self.known.get(reg).copied();
+        match op {
+            O::Compare(_, cmp, signed, left, right) => {
+                let (left, right) = (known(left)?, known(right)?);
+                let order = if *signed { (left as i64).cmp(&(right as i64)) } else { left.cmp(&right) };
+                Some(u64::from(holds(*cmp, order)))
+            }
+            O::Arith(_, op, number, left, right) | O::Checked(_, op, number, left, right) => {
+                arith(*op, *number, known(left)?, known(right)?).ok()
+            }
+            O::Shift(_, None, op, number, signed, left, right) => {
+                shift(*op, *number, *signed, known(left)?, known(right)?).ok()
+            }
+            O::Convert(_, from, to, src) => convert(*from, *to, known(src)?).ok(),
+            O::Float(_, op, single, left, right) => {
+                let (left, right) = (real(*single, known(left)?), real(*single, known(right)?));
+                Some(float(*single, match op {
+                    mid::FloatOp::Add => left + right,
+                    mid::FloatOp::Sub => left - right,
+                    mid::FloatOp::Mul => left * right,
+                    mid::FloatOp::Div => left / right,
+                    mid::FloatOp::Rem => left % right,
+                }))
+            }
+            O::IsTag(_, tag, index) => Some(u64::from(known(tag)? == *index)),
+            O::Bound(_, max, number, left, right) => {
+                let (first, second) = (known(left)?, known(right)?);
+                let greater = order(*number, first, second).is_gt();
+                Some(if *max == greater { first } else { second })
+            }
+            O::Clamp(_, number, value, low, high) => {
+                let (first, second, high) = (known(value)?, known(low)?, known(high)?);
+                let lower = if order(*number, first, second).is_gt() { first } else { second };
+                Some(if order(*number, lower, high).is_gt() { high } else { lower })
+            }
+            O::Select(_, test, yes, no) => {
+                if known(test)? != 0 { known(yes) } else { known(no) }
+            }
+            _ => None,
+        }
     }
 
     fn at(&mut self, at: &Option<mid::At>) {
@@ -984,6 +1090,7 @@ impl<'a> Lower<'a> {
                 self.opt(OptOp::Unpack(dsts, shape, index));
             }
         }
+        self.prologue_at = self.ops.len();
         let order = self.order();
         for (position, &block) in order.iter().enumerate() {
             let id = self.source.blocks[block].id;
@@ -996,17 +1103,167 @@ impl<'a> Lower<'a> {
     }
 
     fn block(&mut self, index: usize, next: Option<BlockId>) -> Result<(), String> {
+        self.checked.clear();
+        self.cse.clear();
+        self.absorb(index);
         let block = &self.source.blocks[index];
         let body = &block.body;
+        for (position, inst) in body.iter().enumerate() {
+            if !self.kept(inst) || self.skip.contains(&position) {
+                continue;
+            }
+            self.at(&inst.at);
+            self.pending_access = self.access.get(&position).cloned();
+            self.inst(inst, &body[position + 1..])?;
+            self.pending_access = None;
+        }
+        self.at(&block.end.at);
+        self.term(&block.end.term, &block.end.at, next)
+    }
+
+    /// 访问指令自己会做的检查：紧挨在它前面、同一位点、条件只为这次检查而算的那些检查并进访问，
+    /// 访问在该位点按同样的种类和先后报故障。往前找时只越过不失败也不改世界的指令。
+    fn absorb(&mut self, index: usize) {
+        #[derive(PartialEq)]
+        enum Want<'v> {
+            Valid(&'v ValueId),
+            Fit(&'v ValueId),
+            Bounds(&'v ValueId, &'v ValueId),
+            Case(&'v ValueId, &'v Id),
+            Installed(&'v ValueId, &'v Id),
+        }
+        self.skip.clear();
+        self.access.clear();
+        let body = &self.source.blocks[index].body;
+        let def = |value: &ValueId| -> Option<usize> {
+            self.defs.get(value).filter(|(block, _)| *block == index).map(|(_, position)| *position)
+        };
+        let passable = |op: &Op| {
+            use Op::*;
+            matches!(
+                op,
+                Assume(..) | Const(_) | Icmp(..) | Arith(..) | OvArith(..) | FitI32(_) | NarrowI32(_)
+                    | IndexInBounds(..) | Select(..) | IsCase(..) | Payload(..) | Min(..) | Max(..)
+                    | Clamp(..) | Floor(_) | SinTurns(_) | EqBits(..) | Fcmp(..) | TotalCmp(..)
+                    | Farith(..) | Fconvert(_) | PackOptional(_) | BorrowRead(_) | Valid(_)
+                    | Installed(..) | HasKey(..) | Resource(_)
+            )
+        };
         for (position, inst) in body.iter().enumerate() {
             if !self.kept(inst) {
                 continue;
             }
-            self.at(&inst.at);
-            self.inst(inst, &body[position + 1..])?;
+            let wants: Vec<Want> = match &inst.op {
+                Op::ProjField(place, _) | Op::Load(place) | Op::Store(place, _) | Op::Len(place)
+                | Op::ProjKey(place, _) => vec![Want::Valid(place)],
+                Op::ProjCase(place, arm) => vec![Want::Valid(place), Want::Case(place, arm)],
+                Op::ProjIndex(place, index) => {
+                    vec![Want::Valid(place), Want::Fit(index), Want::Bounds(index, place)]
+                }
+                Op::Component(entity, component) => vec![Want::Installed(entity, component)],
+                _ => continue,
+            };
+            let mut site: Option<Site> = None;
+            let mut chain = vec![];
+            let mut fit = false;
+            for back in (0..position).rev() {
+                let other = &body[back];
+                if self.skip.contains(&back) {
+                    break;
+                }
+                if chain.contains(&back) || passable(&other.op) {
+                    continue;
+                }
+                let Op::Check(kind, test) = &other.op else { break };
+                let Some(at) = def(test) else { break };
+                let single = |value: &ValueId| self.uses_of(*value) == 1;
+                let mut helpers = vec![at];
+                let found = match (&body[at].op, kind) {
+                    (Op::Valid(place), Fault::InvalidLocation) => wants.contains(&Want::Valid(place)),
+                    (Op::FitI32(index), Fault::OutOfBounds) => {
+                        let ok = wants.contains(&Want::Fit(index));
+                        fit |= ok;
+                        ok
+                    }
+                    (Op::IndexInBounds(index, len, false), Fault::OutOfBounds) => match def(len) {
+                        Some(len_at) => match &body[len_at].op {
+                            Op::Len(place) if single(len) && wants.contains(&Want::Bounds(index, place)) => {
+                                helpers.push(len_at);
+                                true
+                            }
+                            _ => false,
+                        },
+                        None => false,
+                    },
+                    (Op::IsCase(tag, arm), Fault::InvalidLocation) => match def(tag) {
+                        Some(tag_at) => match &body[tag_at].op {
+                            Op::Tag(place) if single(tag) && wants.contains(&Want::Case(place, arm)) => {
+                                helpers.push(tag_at);
+                                true
+                            }
+                            _ => false,
+                        },
+                        None => false,
+                    },
+                    (Op::Installed(entity, component), Fault::InvalidLocation) => {
+                        wants.contains(&Want::Installed(entity, component))
+                    }
+                    _ => false,
+                };
+                if !found || !single(test) {
+                    break;
+                }
+                let check_site = other.at.as_ref().unwrap().site.clone();
+                if site.as_ref().is_some_and(|known| *known != check_site) {
+                    break;
+                }
+                site = Some(check_site);
+                chain.push(back);
+                chain.extend(helpers);
+            }
+            if let Some(site) = site {
+                self.skip.extend(chain);
+                self.access.insert(position, (site, fit));
+            }
         }
-        self.at(&block.end.at);
-        self.term(&block.end.term, &block.end.at, next)
+    }
+
+    /// 访问指令：有并进来的检查时用检查的位点。
+    fn access_site(&mut self) -> bool {
+        match self.pending_access.take() {
+            Some((site, fit)) => {
+                self.site = site;
+                fit
+            }
+            None => false,
+        }
+    }
+
+    /// 让一个值直接用已有的寄存器（纯粹的换名）。
+    fn alias(&mut self, value: ValueId, src: Reg) {
+        let value = self.find(value);
+        if self.regs.contains_key(&value) {
+            let dst = self.reg(value);
+            return self.copy(dst, src);
+        }
+        let (_, word) = self.carrier(&self.types[&value]);
+        if word.is_some() == self.is_word(src) {
+            self.regs.insert(value, src);
+        } else {
+            let dst = self.reg(value);
+            self.copy(dst, src);
+        }
+    }
+
+    /// 本块里的公共子表达式：同样的纯运算只算一次。命中时结果直接用先前的寄存器。
+    fn reuse(&mut self, key: String, value: ValueId) -> bool {
+        if let Some(&reg) = self.cse.get(&key) {
+            self.alias(value, reg);
+            return true;
+        }
+        let reg = self.reg(value);
+        self.cse.insert(key, reg);
+        false
     }
 
     /// 进入一个块：一部分参数已由前面写好（`written` 个），其余取跳转里的实参。
@@ -1243,7 +1500,11 @@ impl<'a> Lower<'a> {
             }
             Op::Icmp(cmp, left, right) => {
                 let signed = self.signed(*left);
-                let (dst, left, right) = (dst(self), self.reg(*left), self.reg(*right));
+                let (left, right) = (self.reg(*left), self.reg(*right));
+                if self.reuse(format!("cmp {cmp:?} {signed} {left} {right}"), inst.results[0].0) {
+                    return Ok(());
+                }
+                let dst = dst(self);
                 if !self.is_word(left) {
                     return Err("比较旁寄存器".into());
                 }
@@ -1307,12 +1568,16 @@ impl<'a> Lower<'a> {
             }
             Op::FitI32(src) => {
                 let number = self.number_of(*src);
-                let (dst, src) = (dst(self), self.reg(*src));
+                let src = self.reg(*src);
+                if self.reuse(format!("fit {src}"), inst.results[0].0) {
+                    return Ok(());
+                }
+                let dst = dst(self);
                 self.opt(O::Unary(dst, Unary::FitI32, number, src));
             }
             Op::NarrowI32(src) => {
-                let (dst, src) = (dst(self), self.reg(*src));
-                self.opt(O::Move(dst, src));
+                let src = self.reg(*src);
+                self.alias(inst.results[0].0, src);
             }
             Op::IndexInBounds(index, len, inclusive) => {
                 let signed = self.signed(*index);
@@ -1328,8 +1593,8 @@ impl<'a> Lower<'a> {
                 }
             }
             Op::BorrowRead(src) => {
-                let (dst, src) = (dst(self), self.reg(*src));
-                self.opt(O::Clone(dst, src));
+                let src = self.reg(*src);
+                self.alias(inst.results[0].0, src);
             }
             Op::PackOptional(values) => {
                 let Type::Word(Scalar::Tag(layout)) = &inst.results[0].1 else {
@@ -1358,7 +1623,11 @@ impl<'a> Lower<'a> {
                     unreachable!()
                 };
                 let index = self.arm_index(&layout.clone(), arm);
-                let (dst, tag) = (dst(self), self.reg(*tag));
+                let tag = self.reg(*tag);
+                if self.reuse(format!("tag {tag} {index}"), inst.results[0].0) {
+                    return Ok(());
+                }
+                let dst = dst(self);
                 self.opt(O::IsTag(dst, tag, index));
             }
             Op::Payload(bits, _, _, _) => {
@@ -1369,7 +1638,15 @@ impl<'a> Lower<'a> {
                     Type::Word(Scalar::Text) => return Err("载荷里的文本".into()),
                     _ => Reinterpret::Plain,
                 };
-                let (dst, bits) = (dst(self), self.reg(*bits));
+                let bits = self.reg(*bits);
+                if how == Reinterpret::Plain {
+                    self.alias(inst.results[0].0, bits);
+                    return Ok(());
+                }
+                if self.reuse(format!("payload {bits} {how:?}"), inst.results[0].0) {
+                    return Ok(());
+                }
+                let dst = dst(self);
                 self.opt(O::Payload(dst, bits, how));
             }
             Op::Min(left, right) | Op::Max(left, right) => {
@@ -1437,7 +1714,9 @@ impl<'a> Lower<'a> {
                     }
                 } else {
                     let test = self.reg(*test);
-                    self.opt(O::Check(*kind, test));
+                    if self.known.get(&test) != Some(&1) && self.checked.insert(test) {
+                        self.opt(O::Check(*kind, test));
+                    }
                 }
             }
             Op::Assume(_, test, _) => {
@@ -1472,10 +1751,11 @@ impl<'a> Lower<'a> {
             }
             Op::Resource(id) => {
                 let dst = dst(self);
-                self.emit(Ins::Resource(dst, id.clone()));
+                self.constant_ins(Ins::Resource(dst, id.clone()));
             }
             Op::Component(entity, component) => {
                 let (dst, entity) = (dst(self), self.reg(*entity));
+                self.access_site();
                 self.opt(O::Component(dst, entity, component.clone()));
             }
             Op::Local(values) => {
@@ -1535,6 +1815,7 @@ impl<'a> Lower<'a> {
             }
             Op::Len(place) => {
                 let (dst, place) = (dst(self), self.reg(*place));
+                self.access_site();
                 self.opt(O::Len(dst, place));
             }
             Op::Tag(place) => {
@@ -1570,6 +1851,7 @@ impl<'a> Lower<'a> {
                     unreachable!()
                 };
                 let layout = layout.clone();
+                self.access_site();
                 if !self.flat(&layout) {
                     let (dst, src) = (dst(self), self.reg(*place));
                     self.emit(Ins::Read(dst, src));
@@ -1578,8 +1860,9 @@ impl<'a> Lower<'a> {
                 let shape = self.shape(&layout)?;
                 let src = self.reg(*place);
                 let dsts: Vec<Reg> = (0..inst.results.len()).map(|index| self.result(inst, index)).collect();
-                match (&shape, dsts.as_slice()) {
-                    (Shape::Leaf(leaf), [dst]) if *leaf != Leaf::Text => self.opt(O::LoadWord(*dst, src)),
+                match (&shape, dsts.as_slice(), self.signed_pair(&layout)) {
+                    (Shape::Leaf(leaf), [dst], _) if *leaf != Leaf::Text => self.opt(O::LoadWord(*dst, src)),
+                    (_, [first, second], Some(fields)) => self.opt(O::LoadPair(*first, *second, src, fields)),
                     _ => self.opt(O::Load(dsts, shape, layout, src)),
                 }
             }
@@ -1590,15 +1873,19 @@ impl<'a> Lower<'a> {
                     Step::Case(field.clone())
                 };
                 let (dst, place) = (dst(self), self.reg(*place));
+                self.access_site();
                 self.opt(O::Project(dst, place, step));
             }
             Op::ProjIndex(place, index) => {
+                let signed = self.signed(*index);
                 let (dst, place, index) = (dst(self), self.reg(*place), self.reg(*index));
-                self.opt(O::Project(dst, place, Step::Index(index)));
+                let step = if self.access_site() { Step::CheckedIndex(index, signed) } else { Step::Index(index) };
+                self.opt(O::Project(dst, place, step));
             }
             Op::ProjKey(place, key) => {
                 let step = self.key_step(*place, *key);
                 let (dst, place) = (dst(self), self.reg(*place));
+                self.access_site();
                 self.opt(O::Project(dst, place, step));
             }
             Op::Store(place, values) => {
@@ -1609,14 +1896,17 @@ impl<'a> Lower<'a> {
                 if !self.flat(&layout) {
                     let src = self.canonical(values, &Ty::Value(layout))?;
                     let place = self.reg(*place);
+                    self.access_site();
                     self.emit(Ins::Write(place, src));
                     return Ok(());
                 }
                 let shape = self.shape(&layout)?;
                 let place = self.reg(*place);
                 let srcs = self.regs(values);
-                match (&shape, srcs.as_slice()) {
-                    (Shape::Leaf(leaf), [src]) if *leaf != Leaf::Text => self.opt(O::StoreWord(place, *src)),
+                self.access_site();
+                match (&shape, srcs.as_slice(), self.signed_pair(&layout)) {
+                    (Shape::Leaf(leaf), [src], _) if *leaf != Leaf::Text => self.opt(O::StoreWord(place, *src)),
+                    (_, [first, second], Some(_)) => self.opt(O::StorePair(place, *first, *second, shape, layout)),
                     _ => self.opt(O::Store(place, shape, layout, srcs)),
                 }
             }
@@ -1737,15 +2027,25 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn uses_of(&self, value: ValueId) -> usize {
-        let mut count = 0;
-        for block in &self.source.blocks {
-            for inst in &block.body {
-                count += op_uses(&inst.op).iter().filter(|used| **used == value).count();
-            }
-            count += term_uses(&block.end.term).iter().filter(|used| **used == value).count();
+    /// 两个字段都是有符号字（i64、`fix`、带符号整数）的记录：两个字段名。
+    fn signed_pair(&self, layout: &str) -> Option<[String; 2]> {
+        let Layout::Record(fields) = &self.cfg.layouts[layout] else { return None };
+        if fields.len() != 2
+            || !fields.values().all(|ty| {
+                matches!(
+                    self.cfg.layouts[ty],
+                    Layout::I32 | Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, .. })
+                )
+            })
+        {
+            return None;
         }
-        count
+        let mut names = fields.keys().cloned();
+        Some([names.next().unwrap(), names.next().unwrap()])
+    }
+
+    fn uses_of(&self, value: ValueId) -> usize {
+        self.use_counts.get(&value).copied().unwrap_or(0)
     }
 
     fn key_step(&mut self, place: ValueId, key: ValueId) -> Step {
@@ -1821,6 +2121,9 @@ impl<'a> Lower<'a> {
                 if let Some(Shape::Sum(arms, _)) = self.carried(&ty)? {
                     let index = arms.iter().position(|(name, _)| name == arm).unwrap() as u64;
                     let tag = self.reg(input(src)[0]);
+                    if self.reuse(format!("tag {tag} {index}"), produced[dst][0]) {
+                        return Ok(());
+                    }
                     let dst = self.reg(produced[dst][0]);
                     self.opt(OptOp::IsTag(dst, tag, index));
                     return Ok(());
@@ -1853,8 +2156,8 @@ impl<'a> Lower<'a> {
                 }
                 let outputs = produced[dst].clone();
                 for (output, leaf) in outputs.iter().zip(&leaves) {
-                    let (dst, src) = (self.reg(*output), self.reg(*leaf));
-                    self.copy(dst, src);
+                    let src = self.reg(*leaf);
+                    self.alias(*output, src);
                 }
                 return Ok(());
             }
@@ -1862,22 +2165,26 @@ impl<'a> Lower<'a> {
                 let ty = self.slot_ty(frame, dst);
                 let Ty::Value(layout) = &ty else { unreachable!() };
                 let index = self.arm_index(&layout.clone(), arm);
-                let outputs = self.regs(&produced[dst]);
+                let outputs = produced[dst].clone();
                 let leaves = self.regs(&input(src));
-                self.opt(OptOp::Word(outputs[0], index));
-                for (index, dst) in outputs[1..].iter().enumerate() {
+                let tag = self.reg(outputs[0]);
+                self.opt(OptOp::Word(tag, index));
+                for (index, output) in outputs[1..].iter().enumerate() {
                     match leaves.get(index) {
-                        Some(src) => self.copy(*dst, *src),
-                        None => self.opt(OptOp::Word(*dst, 0)),
+                        Some(src) => self.alias(*output, *src),
+                        None => {
+                            let dst = self.reg(*output);
+                            self.opt(OptOp::Word(dst, 0));
+                        }
                     }
                 }
                 return Ok(());
             }
             ExecOp::Copy(dst, src) => {
-                let outputs = self.regs(&produced[dst]);
+                let outputs = produced[dst].clone();
                 let inputs = self.regs(&input(src));
-                for (dst, src) in outputs.into_iter().zip(inputs) {
-                    self.copy(dst, src);
+                for (output, src) in outputs.into_iter().zip(inputs) {
+                    self.alias(output, src);
                 }
                 return Ok(());
             }
@@ -1932,9 +2239,7 @@ impl<'a> Lower<'a> {
                     && arms[1].0 == "some"
                 {
                     let (tag, entity) = (self.reg(*tag), self.reg(*entity));
-                    let slot = self.slot_reg(&ty);
-                    self.emit(Ins::AdvanceEntity(slot, cursor_reg));
-                    self.opt(OptOp::Unpack(vec![tag, entity], self.carried(&ty)?.unwrap(), slot));
+                    self.opt(OptOp::NextEntity(tag, entity, cursor_reg, [0, 1]));
                     return Ok(());
                 }
             }
@@ -1960,17 +2265,19 @@ impl<'a> Lower<'a> {
                 }
                 let lefts = self.regs(left);
                 let rights = self.regs(right);
-                self.opt(OptOp::Compare(dst, Cmp::Eq, false, lefts[0], rights[0]));
+                // 每个寄存器只写一次：逐字段比较，前面都相等时才取下一个字段的结果。
+                let mut all = self.temp(&Type::Word(Scalar::Bool));
+                self.opt(OptOp::Compare(all, Cmp::Eq, false, lefts[0], rights[0]));
                 for index in 1..lefts.len() {
                     let flag = self.temp(&Type::Word(Scalar::Bool));
                     self.opt(OptOp::Compare(flag, Cmp::Eq, false, lefts[index], rights[index]));
-                    self.opt(OptOp::Select(dst, dst, flag, dst));
+                    let next = self.temp(&Type::Word(Scalar::Bool));
+                    self.opt(OptOp::Select(next, all, flag, all));
+                    all = next;
                 }
-                if negate {
-                    let zero = self.temp(&Type::Word(Scalar::Bool));
-                    self.opt(OptOp::Word(zero, 0));
-                    self.opt(OptOp::Compare(dst, Cmp::Eq, false, dst, zero));
-                }
+                let zero = self.temp(&Type::Word(Scalar::Bool));
+                self.opt(OptOp::Word(zero, 0));
+                self.opt(OptOp::Compare(dst, if negate { Cmp::Eq } else { Cmp::Ne }, false, all, zero));
                 Ok(Some(()))
             }
             Shape::Sum(arms, _) if arms.iter().all(|(_, shape)| shape.width() == 0) => {
@@ -2031,8 +2338,9 @@ impl<'a> Lower<'a> {
                     let dst = self.reg(*output);
                     let span = self.temp(&Type::Word(Scalar::Number(Number::F64)));
                     self.opt(OptOp::Float(span, mid::FloatOp::Sub, false, end, start));
-                    self.opt(OptOp::Float(span, mid::FloatOp::Mul, false, span, wide));
-                    self.opt(OptOp::Float(dst, mid::FloatOp::Add, false, start, span));
+                    let scaled = self.temp(&Type::Word(Scalar::Number(Number::F64)));
+                    self.opt(OptOp::Float(scaled, mid::FloatOp::Mul, false, span, wide));
+                    self.opt(OptOp::Float(dst, mid::FloatOp::Add, false, start, scaled));
                 }
             }
             _ => unreachable!(),
@@ -2219,7 +2527,31 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    fn finish(self) -> Function {
+    fn finish(mut self) -> Function {
+        let at = self.prologue_at;
+        let added = self.prologue.len();
+        let (ins, sites, labels): (Vec<_>, Vec<_>, Vec<_>) = self.prologue.drain(..).fold(
+            (vec![], vec![], vec![]),
+            |(mut ins, mut sites, mut labels), (op, site, label)| {
+                ins.push(op);
+                sites.push(site);
+                labels.push(label);
+                (ins, sites, labels)
+            },
+        );
+        self.ops.splice(at..at, ins);
+        self.sites.splice(at..at, sites);
+        self.labels.splice(at..at, labels);
+        for pc in self.label_pc.iter_mut().flatten() {
+            if *pc >= at {
+                *pc += added;
+            }
+        }
+        for resume in &mut self.resume {
+            if resume.pc >= at {
+                resume.pc += added;
+            }
+        }
         let count = self.ops.len();
         let label_pc = self.label_pc;
         let mut ops = self.ops;
@@ -2289,6 +2621,21 @@ fn value_of(op: &ExecOp) -> Value {
     match op {
         ExecOp::Const(_, value) => value.clone(),
         _ => unreachable!(),
+    }
+}
+
+fn label_of(ins: &Ins) -> String {
+    match ins {
+        Ins::Opt(op) => match serde_json::to_value(op).unwrap() {
+            Value::Object(map) => format!("Opt.{}", map.into_iter().next().unwrap().0),
+            Value::String(name) => format!("Opt.{name}"),
+            _ => unreachable!(),
+        },
+        other => match serde_json::to_value(other).unwrap() {
+            Value::Object(map) => map.into_iter().next().unwrap().0,
+            Value::String(name) => name,
+            _ => unreachable!(),
+        },
     }
 }
 

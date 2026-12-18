@@ -5,174 +5,12 @@
 //! Q32.32，浮点先换成 f64 计算再按目标精度取位模式。
 
 use super::*;
-use crate::opt::{Leaf, OptOp, Reinterpret, Shape, Step, Unary};
-use faux_exec::number::{Number, Overflow};
-use faux_mid::ir::{ArithOp, ChargeClass, Cmp, FloatOp};
-
-const SCALE: i128 = 1 << 32;
-
-fn holds(cmp: Cmp, order: std::cmp::Ordering) -> bool {
-    match cmp {
-        Cmp::Eq => order.is_eq(),
-        Cmp::Ne => order.is_ne(),
-        Cmp::Lt => order.is_lt(),
-        Cmp::Le => order.is_le(),
-        Cmp::Gt => order.is_gt(),
-        Cmp::Ge => order.is_ge(),
-    }
-}
-
-/// 字按数类型读成 i128。
-fn wide(number: Number, word: u64) -> i128 {
-    match number {
-        Number::Integer { signed: false, .. } => i128::from(word),
-        _ => i128::from(word as i64),
-    }
-}
-
-fn bounds(bits: u8, signed: bool) -> (i128, i128) {
-    if signed {
-        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-    } else {
-        (0, (1i128 << bits) - 1)
-    }
-}
-
-/// 同 `faux_exec::number::fit`，结果是字。
-fn fit(exact: Option<i128>, wrapped: i128, bits: u8, signed: bool, overflow: Overflow) -> Outcome<u64> {
-    let (min, max) = bounds(bits, signed);
-    let result = match (exact, overflow) {
-        (Some(exact), _) if (min..=max).contains(&exact) => exact,
-        (_, Overflow::Check) => return Err(Fault::Overflow),
-        (exact, Overflow::Saturate) => exact.map_or(max, |value| value.clamp(min, max)),
-        (_, Overflow::Wrap) => {
-            let low = wrapped & ((1i128 << bits) - 1);
-            if signed && low > max { low - (1i128 << bits) } else { low }
-        }
-    };
-    Ok(if signed { result as i64 as u64 } else { result as u64 })
-}
-
-/// 同 `Number::binary` 的算术部分；除数为零报 `DivideZero`。
-fn arith(op: ArithOp, number: Number, left: u64, right: u64) -> Outcome<u64> {
-    match number {
-        Number::Integer { bits: 32, signed: true, overflow: Overflow::Check } if !matches!(op, ArithOp::Shl | ArithOp::Shr) => {
-            let (left, right) = (left as i64 as i32, right as i64 as i32);
-            let result = match op {
-                ArithOp::Add => left.checked_add(right),
-                ArithOp::Sub => left.checked_sub(right),
-                ArithOp::Mul => left.checked_mul(right),
-                ArithOp::Div | ArithOp::Rem if right == 0 => return Err(Fault::DivideZero),
-                ArithOp::Div => left.checked_div(right),
-                ArithOp::Rem => left.checked_rem(right),
-                _ => unreachable!(),
-            };
-            result.map(|value| value as i64 as u64).ok_or(Fault::Overflow)
-        }
-        Number::Integer { bits, signed, overflow } => {
-            let (left, right) = (wide(number, left), wide(number, right));
-            if matches!(op, ArithOp::Div | ArithOp::Rem) && right == 0 {
-                return Err(Fault::DivideZero);
-            }
-            let (exact, wrapped) = match op {
-                ArithOp::Add => (left.checked_add(right), left.wrapping_add(right)),
-                ArithOp::Sub => (left.checked_sub(right), left.wrapping_sub(right)),
-                ArithOp::Mul => (left.checked_mul(right), left.wrapping_mul(right)),
-                ArithOp::Div => (left.checked_div(right), left.wrapping_div(right)),
-                ArithOp::Rem => (left.checked_rem(right), left.wrapping_rem(right)),
-                ArithOp::Shl | ArithOp::Shr => unreachable!("移位不降级"),
-            };
-            fit(exact, wrapped, bits, signed, overflow)
-        }
-        Number::Fix => {
-            let (left, right) = (i128::from(left as i64), i128::from(right as i64));
-            if matches!(op, ArithOp::Div | ArithOp::Rem) && right == 0 {
-                return Err(Fault::DivideZero);
-            }
-            let exact = match op {
-                ArithOp::Add => left + right,
-                ArithOp::Sub => left - right,
-                ArithOp::Mul => (left * right) >> 32,
-                ArithOp::Div => (left << 32) / right,
-                ArithOp::Rem => left % right,
-                ArithOp::Shl | ArithOp::Shr => unreachable!(),
-            };
-            i64::try_from(exact).map(|value| value as u64).map_err(|_| Fault::Overflow)
-        }
-        Number::F32 | Number::F64 => unreachable!("浮点走 Float"),
-    }
-}
-
-/// 同 `Number::binary` 的移位：右操作数按自己的符号读。
-fn shift(op: ArithOp, number: Number, right_signed: bool, left: u64, right: u64) -> Outcome<u64> {
-    let Number::Integer { bits, signed, overflow } = number else { unreachable!("移位只用于整数") };
-    let left = wide(number, left);
-    let right = if right_signed { i128::from(right as i64) } else { i128::from(right) };
-    let (exact, wrapped) = match op {
-        ArithOp::Shl => (
-            u32::try_from(right).ok().and_then(|count| left.checked_shl(count).filter(|value| value >> count == left)),
-            left.wrapping_shl(right as u32),
-        ),
-        ArithOp::Shr => {
-            let value = left >> right.clamp(0, 127);
-            (Some(value), value)
-        }
-        _ => unreachable!(),
-    };
-    fit(exact, wrapped, bits, signed, overflow)
-}
-
-fn real(single: bool, word: u64) -> f64 {
-    if single { f32::from_bits(word as u32) as f64 } else { f64::from_bits(word) }
-}
-
-fn float(single: bool, value: f64) -> u64 {
-    if single { u64::from((value as f32).to_bits()) } else { value.to_bits() }
-}
-
-fn number_real(number: Number, word: u64) -> f64 {
-    match number {
-        Number::F32 => real(true, word),
-        Number::F64 => real(false, word),
-        _ => unreachable!(),
-    }
-}
-
-/// 同 `Number::convert`。
-fn convert(from: Number, to: Number, word: u64) -> Outcome<u64> {
-    let whole = || match from {
-        Number::Integer { .. } => wide(from, word),
-        Number::Fix => i128::from(word as i64) / SCALE,
-        _ => number_real(from, word).trunc() as i128,
-    };
-    match to {
-        Number::Integer { bits, signed, overflow } => {
-            let whole = whole();
-            fit(Some(whole), whole, bits, signed, overflow)
-        }
-        Number::Fix => Ok(match from {
-            Number::Integer { .. } => i64::try_from(whole() * SCALE).map_err(|_| Fault::Overflow)? as u64,
-            Number::Fix => word,
-            _ => (number_real(from, word) * SCALE as f64).round() as i64 as u64,
-        }),
-        Number::F32 | Number::F64 => {
-            let single = to == Number::F32;
-            Ok(match from {
-                Number::Integer { .. } if single => u64::from((whole() as f32).to_bits()),
-                Number::Integer { .. } => float(false, whole() as f64),
-                Number::Fix => float(single, (word as i64) as f64 / SCALE as f64),
-                _ => float(single, number_real(from, word)),
-            })
-        }
-    }
-}
-
-fn order(number: Number, left: u64, right: u64) -> std::cmp::Ordering {
-    match number {
-        Number::F32 | Number::F64 => number_real(number, left).total_cmp(&number_real(number, right)),
-        _ => wide(number, left).cmp(&wide(number, right)),
-    }
-}
+use crate::opt::{
+    Leaf, OptOp, Reinterpret, Shape, Step, Unary,
+    eval::{arith, convert, fit, float, holds, order, real, shift, wide},
+};
+use faux_exec::number::Number;
+use faux_mid::ir::{ChargeClass, Cmp, FloatOp};
 
 fn word_json(leaf: &Leaf, word: u64, world: &World) -> Value {
     match leaf {
@@ -494,6 +332,12 @@ impl Driver<'_> {
                     Step::Field(_) => self.world.project(&parent, Projection::Field(symbol))?,
                     Step::Case(_) => self.world.project(&parent, Projection::Case(symbol))?,
                     Step::Index(index) => self.world.project_index(&parent, regs.word(*index) as i64 as i32)?,
+                    Step::CheckedIndex(index, signed) => {
+                        let word = regs.word(*index);
+                        let wide = if *signed { i128::from(word as i64) } else { i128::from(word) };
+                        let index = i32::try_from(wide).map_err(|_| Fault::OutOfBounds)?;
+                        self.world.project_index(&parent, index)?
+                    }
                     Step::Key(key) => self.world.project(&parent, Projection::Key((regs.word(*key) as i64 as i32).into()))?,
                     Step::Entry(key) => self.world.project(&parent, Projection::Key(faux_runtime::Key::registry(regs.word(*key) as u32)))?,
                 };
@@ -573,6 +417,38 @@ impl Driver<'_> {
                     }
                     self.launches.push((None, Launch { target: *target, owner: frame.owner, args: window }));
                 }
+            }
+            O::LoadPair(left, right, src, _) => {
+                let place = regs.side(*src).materialized().into_owned();
+                let (first, second) = match self.world.read_signed_pair(&place) {
+                    Ok(words) if symbol == 1 => (words[1], words[0]),
+                    Ok(words) => (words[0], words[1]),
+                    Err(_) => {
+                        let Some(Ty::ReadOnly(layout) | Ty::Inout(layout)) = self.code.funcs[frame.func].types.get(*src) else { unreachable!() };
+                        let value = self.world.read(&place, cfg, layout)?;
+                        let Some(Layout::Record(fields)) = cfg.layouts.get(layout) else { unreachable!() };
+                        let mut keys = fields.keys();
+                        let (first, second) = (keys.next().unwrap(), keys.next().unwrap());
+                        (value[first].as_i64().unwrap(), value[second].as_i64().unwrap())
+                    }
+                };
+                regs.set_word(*left, first as u64);
+                regs.set_word(*right, second as u64);
+            }
+            O::StorePair(dst, left, right, shape, layout) => {
+                let place = regs.side(*dst).materialized().into_owned();
+                let (first, second) = (regs.word(*left) as i64, regs.word(*right) as i64);
+                let words = if symbol == 1 { [second, first] } else { [first, second] };
+                if !matches!(self.world.store_signed_pair(&place, words), Ok(true)) {
+                    let value = pack(shape, regs, &mut [*left, *right].iter(), &self.world);
+                    self.world.write(&place, layout, &value, cfg)?;
+                }
+            }
+            O::NextEntity(tag, entity, cursor, arms) => {
+                let Slot::Entities(rows) = regs.side_mut(*cursor) else { unreachable!() };
+                let next = self.world.advance_entities(rows, false).and_then(|row| row[0]);
+                regs.set_word(*tag, arms[usize::from(next.is_some())]);
+                regs.set_word(*entity, next.unwrap_or(0));
             }
             O::Tag(dst, layout, src) => {
                 let value = self.world.read(&regs.side(*src).materialized(), cfg, layout)?;
