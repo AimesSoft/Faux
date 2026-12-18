@@ -208,8 +208,8 @@ fn ensure_prim_layout(name: &str, layouts: &mut Names<Layout>) {
 
 fn ensure_extern_layout_deps(shape: &Layout, layouts: &mut Names<Layout>) {
     match shape {
-        Layout::Record(fields) | Layout::Sum(fields) => {
-            for ty in fields.values() {
+        Layout::Record(_) | Layout::Sum(_) => {
+            for ty in shape.member_types() {
                 ensure_prim_layout(ty, layouts);
             }
         }
@@ -237,7 +237,7 @@ pub fn config(
         ("entity".into(), Layout::Entity),
         ("bool".into(), Layout::Bool),
         ("text".into(), Layout::Text),
-        ("unit".into(), Layout::Record(Names::new())),
+        ("unit".into(), Layout::Record(Fields::new())),
     ]);
     let mut resources = Names::new();
     let mut components = Names::new();
@@ -258,7 +258,7 @@ pub fn config(
             layouts.insert("f64".into(), Layout::Number(Number::F64));
             layouts.insert(
                 id.clone(),
-                Layout::Record(Names::from_iter(
+                Layout::Record(Fields::from_iter(
                     ["0", "1", "2"].map(|field| (field.into(), "f64".into())),
                 )),
             );
@@ -279,7 +279,7 @@ pub fn config(
                 .iter()
                 .all(|member| member.fallback_tree.is_none() && matches!(&member.ty,c::Ty::Prim{name} if name=="unit"))
             {
-                Layout::Record(Names::from([("$tag".into(), "i32".into())]))
+                Layout::Record(Fields::from([("$tag".into(), "i32".into())]))
             } else {
                 Layout::Sum(
                     d.members
@@ -397,7 +397,7 @@ fn closure_matches(decl: &c::Decl, api: &c::Interface, signature: &c::FunctionTy
 fn capture_layout(target: &str, api: &c::Interface, layouts: &mut Names<Layout>) -> Check<String> {
     let id = format!("$captures:{target}");
     let fields = api.captures.iter().map(|slot| Ok((slot.key.clone(), add_layout(&slot.ty, layouts)?)))
-        .collect::<Check<Names<_>>>()?;
+        .collect::<Check<Fields>>()?;
     layouts.insert(id.clone(), Layout::Record(fields));
     Ok(id)
 }

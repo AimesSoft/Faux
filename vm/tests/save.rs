@@ -1,5 +1,5 @@
 use faux_exec::{
-    abi::{Layout, Names, Signature, Ty},
+    abi::{Fields, Layout, Names, Signature, Ty},
     ir::{Builtin, Config, Header, Op, Program, Region, Site, Step},
     number::{Number, Overflow},
     reference::FrameMeter,
@@ -81,7 +81,7 @@ fn rich_program() -> Program {
     layouts.insert("bool".into(), Layout::Bool);
     layouts.insert("text".into(), Layout::Text);
     layouts.insert("entity".into(), Layout::Entity);
-    layouts.insert("unit".into(), Layout::Record(Names::new()));
+    layouts.insert("unit".into(), Layout::Record(Fields::new()));
     layouts.insert("std.shell::SaveTicket".into(), Layout::SaveTicket);
     layouts.insert("std.shell::WorldSnapshot".into(), Layout::Snapshot);
     layouts.insert(
@@ -102,7 +102,7 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "tuple<i32,text>".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("0".into(), "i32".into()),
             ("1".into(), "text".into()),
         ])),
@@ -116,11 +116,11 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::Season".into(),
-        Layout::Record(Names::from([("$tag".into(), "i32".into())])),
+        Layout::Record(Fields::from([("$tag".into(), "i32".into())])),
     );
     layouts.insert(
         "tuple<i32,i32>".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("0".into(), "i32".into()),
             ("1".into(), "i32".into()),
         ])),
@@ -135,7 +135,7 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::State".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("score".into(), "i32".into()),
             ("big".into(), "i64".into()),
             ("tiny".into(), "i8".into()),
@@ -165,12 +165,12 @@ fn rich_program() -> Program {
     );
     layouts.insert(
         "game::Pos".into(),
-        Layout::Record(Names::from([
+        Layout::Record(Fields::from([
             ("x".into(), "i32".into()),
             ("y".into(), "i32".into()),
         ])),
     );
-    layouts.insert("game::Marker".into(), Layout::Record(Names::new()));
+    layouts.insert("game::Marker".into(), Layout::Record(Fields::new()));
 
     let f32_bits = 1.25f32.to_bits() as u64;
     let f64_bits = std::f64::consts::PI.to_bits();
@@ -1220,4 +1220,27 @@ fn mixed_session_snapshot_capture_export_and_import() {
     assert_eq!(valid_timers[0].func, "game::on_timer");
     assert_eq!(restored.snapshot().entities, session.snapshot().entities);
     assert_eq!(restored.snapshot().resources, session.snapshot().resources);
+}
+
+/// 存档里的记录按字段名存取：旧存档按名字序写出的字段表、与声明序不同的字段表，
+/// 读回后世界与原来一致，不依赖成员顺序。
+#[test]
+fn saved_records_load_in_any_field_order() {
+    let program = rich_program();
+    let code = compile(&program).unwrap();
+    let mut sim = code.simulation();
+    sim.set_save_meta(rich_meta());
+    sim.step::<true>(&["game::setup".into()], vec![], meter()).unwrap().unwrap();
+    let mut saved = sim.export_save().unwrap();
+    let EncodedValue::Record { fields, .. } = &mut saved.resources[0].value else { panic!() };
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    let sorted = fields.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    let declared = vec!["score".to_owned(), "big".to_owned(), "tiny".to_owned()];
+    assert!(sorted.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_ne!(&sorted[..3], &declared[..], "{sorted:?}");
+    let mut restored = code.simulation();
+    restored.set_save_meta(rich_meta());
+    let report = restored.import_save(&saved).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(restored.resources()["game::state"], sim.resources()["game::state"]);
 }

@@ -1,0 +1,61 @@
+{
+  "attributions": [
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::f"
+        }
+      ],
+      "function": "t::f",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::f"
+        }
+      ],
+      "function": "t::f",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::f"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::f"
+          }
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::f"
+      ],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "t::f": "interpreter",
+    "t::s": "table"
+  }
+}

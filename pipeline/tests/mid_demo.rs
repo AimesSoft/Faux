@@ -351,3 +351,24 @@ fn tidegarden_buggy_mod_fault_and_rollback_match_exec() {
     let fault = hit.expect("暴潮期应当触发 buggy 模组的除零故障");
     assert_eq!(fault.kind, Fault::DivideZero);
 }
+
+/// 全速版的前提按"只并记录"取被内联者；在示范游戏（含模组）上与真正展开得到的记录逐函数相同。
+#[test]
+fn merged_full_records_match_real_inlining_on_the_demo() {
+    use faux_mid::{facts::NoFacts, inline};
+    use std::collections::BTreeSet;
+    let loaded = compile_demo(&["symbiosis", "ebbtide", "stormage"], 1 << 20, 1 << 20);
+    let (module, records) = build::module_with(&loaded.program, &NoFacts).unwrap();
+    let merged = inline::full_records(&module, records.clone()).unwrap();
+    let output = inline::run_with_records(&module, records, inline::Options::full()).unwrap();
+    for (id, record) in &output.records {
+        let summary = |record: &faux_mid::facts::Record| {
+            (
+                record.used().iter().cloned().collect::<BTreeSet<_>>(),
+                record.sites().iter().cloned().collect::<BTreeSet<_>>(),
+                record.identity_key().cloned(),
+            )
+        };
+        assert_eq!(summary(record), summary(&merged[id]), "{id}");
+    }
+}

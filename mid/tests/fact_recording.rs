@@ -61,7 +61,7 @@ main:4 - Return "v""#,
 }
 
 #[test]
-fn position_parameter_projection_records_whole() {
+fn position_parameter_projection_records_offset() {
     let program = program(
         r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"v":{"Value":"Pair"},"p":{"Inout":"Pair"},"n":{"Value":"i32"}},"owner":null,"lower":null}
 main:0 - Const ["v",{"x":1,"y":2}]
@@ -74,7 +74,9 @@ project:1 ! Read ["v","x"]
 project:2 - Return "v""#,
     );
     let (_, record) = faux_mid::build::function_with(&program, "project", &NoFacts);
-    assert!(record.used().contains(&Fact::Whole("Pair".into())));
+    // 值上的字段按平铺偏移访问：依赖这个字段的字偏移与类型，不依赖整份布局。
+    assert!(record.used().contains(&Fact::Offset("Pair".into(), "x".into())));
+    assert!(!record.used().contains(&Fact::Whole("Pair".into())));
     assert!(
         !record
             .used()
@@ -125,7 +127,8 @@ end:0 - Int ["zero",0]
 end:1 - Return "zero""#,
     );
     let (_, record) = faux_mid::build::function_with(&program, "main", &NoFacts);
-    assert!(record.used().contains(&Fact::Whole("Pair".into())));
+    // 局部数组元素上的字段按平铺偏移访问。
+    assert!(record.used().contains(&Fact::Offset("Pair".into(), "x".into())));
     assert!(
         !record
             .used()

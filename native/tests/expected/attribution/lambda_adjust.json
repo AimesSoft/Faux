@@ -1,0 +1,88 @@
+{
+  "attributions": [
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        }
+      ],
+      "function": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "no_candidate",
+      "facts": [
+        {
+          "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        }
+      ],
+      "function": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}",
+      "patches": [
+        "m::a"
+      ],
+      "through": [],
+      "version": "table"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+          }
+        }
+      ],
+      "function": "t::damage",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "t::damage"
+          }
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}",
+        "t::damage"
+      ],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "t::#derived{\"owner\":{\"pkg\":\"t\",\"name\":\"damage\"},\"node\":\"e8\"}": "interpreter",
+    "t::damage": "table",
+    "t::s": "table"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "attributions": [
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::s"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "std.core::floor"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Shape": "t::s"
+        }
+      ],
+      "function": "t::s",
+      "patches": [
+        "m::a"
+      ],
+      "through": [
+        "std.core::floor"
+      ],
+      "version": "table"
+    }
+  ],
+  "placement": {
+    "t::s": "interpreter"
+  }
+}

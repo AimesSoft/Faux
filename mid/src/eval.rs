@@ -535,7 +535,9 @@ impl<'a> Machine<'a> {
     /// 布局能否平铺成字：含数组、表或存档票的不能。
     fn flat(&self, layout: &str) -> bool {
         match &self.layouts()[layout] {
-            Layout::Record(fields) | Layout::Sum(fields) => fields.values().all(|ty| self.flat(ty)),
+            shape @ (Layout::Record(_) | Layout::Sum(_)) => {
+                shape.member_types().into_iter().all(|ty| self.flat(ty))
+            }
             Layout::Array(_)
             | Layout::Map(_)
             | Layout::FixedArray(..)

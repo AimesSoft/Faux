@@ -8,9 +8,8 @@ use faux_native::program::{
     lower_patchable,
     publication::{audit_session_tables, lower_session_tables},
 };
-use faux_pipeline::{link::link_modules, load};
+use faux_pipeline::load;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::fs;
 
 fn emit(directory: &std::path::Path, sources: &[faux::SourceFile]) {
@@ -39,34 +38,6 @@ fn host() -> faux::SourceFile {
     }
 }
 
-/// 和 `native/src/bin/program.rs`、`native/src/aot.rs` 同形：从本体链接结果里收集
-/// `(声明, 节点) → (常量身份, 值)`。位点映射因此直接挂到 `Const` 的位点上。
-fn folded_constants(
-    artifacts: Vec<faux::core::Artifact>,
-    hosts: usize,
-) -> BTreeMap<(String, String), (String, String)> {
-    let linked = link_modules(artifacts, hosts, None).unwrap();
-    let mut folded = BTreeMap::new();
-    for (name, decl) in &linked.decls {
-        let nodes = decl
-            .default_nodes
-            .iter()
-            .chain(decl.body.iter().flat_map(|body| &body.nodes));
-        for node in nodes {
-            let op = serde_json::to_value(&node.op).unwrap();
-            if let (Some(pkg), Some(constant)) = (
-                op["constant"]["id"]["pkg"].as_str(),
-                op["constant"]["id"]["name"].as_str(),
-            ) {
-                let id = format!("{pkg}::{constant}");
-                let initial = linked.decls[&id].initial.as_ref().unwrap();
-                folded.insert((name.clone(), node.key.clone()), (id, initial.value.to_string()));
-            }
-        }
-    }
-    folded
-}
-
 #[test]
 fn a_fix_constant_change_keeps_the_read_table_version_and_attributes_to_that_constant() {
     let directory = std::env::temp_dir().join(format!("faux-e1-const-{}", std::process::id()));
@@ -89,19 +60,12 @@ fn a_fix_constant_change_keeps_the_read_table_version_and_attributes_to_that_con
     let image = lower_patchable(&baseline.program, &roots).unwrap();
     let table = lower_session_tables(&baseline, &roots, &image).unwrap();
     let full_symbol = format!("region{}", image.symbols["base::tick"]);
-    let folded = folded_constants(vec![artifact(&directory, "base.json")], 1);
-    assert!(
-        folded.values().any(|(constant, _)| constant == "base::step"),
-        "折叠常量映射应包含 base::step：{:?}",
-        folded.values().map(|(c, _)| c.clone()).collect::<Vec<_>>()
-    );
     let report = audit_session_tables(
         &baseline,
         &mut current,
         &image,
         &table,
         &Names::new(),
-        &folded,
     )
     .unwrap();
 
@@ -200,14 +164,12 @@ fn selection_keeps_a_signed_version_when_no_patch_touches_the_program() {
     let roots = ["base::tick".to_owned()];
     let image = lower_patchable(&baseline.program, &roots).unwrap();
     let table = lower_session_tables(&baseline, &roots, &image).unwrap();
-    let folded = folded_constants(vec![artifact(&directory, "base.json")], 1);
     let report = audit_session_tables(
         &baseline,
         &mut current,
         &image,
         &table,
         &Names::new(),
-        &folded,
     )
     .unwrap();
     let binding = &report

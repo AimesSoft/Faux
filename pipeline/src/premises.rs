@@ -119,7 +119,14 @@ pub(crate) fn folded_sites(loaded: &super::Loaded) -> BTreeMap<Site, Fact> {
     let mut out = BTreeMap::new();
     for region in loaded.program.regions.values() {
         for step in &region.steps {
-            if !matches!(step.op, ExecOp::Const(..) | ExecOp::RegistryLookup(..)) {
+            // i32 常量降成 `Int`，其余常量与注册表条目降成 `Const`；冻结遍历的行烘在 `OpenFrozen` 里。
+            if !matches!(
+                step.op,
+                ExecOp::Const(..)
+                    | ExecOp::Int(..)
+                    | ExecOp::RegistryLookup(..)
+                    | ExecOp::OpenFrozen(..)
+            ) {
                 continue;
             }
             let Ok((owner, node, _)) =
@@ -135,13 +142,58 @@ pub(crate) fn folded_sites(loaded: &super::Loaded) -> BTreeMap<Site, Fact> {
     out
 }
 
+/// 降成内建操作或外部调用的调用点所调的声明：被调声明一旦加了补丁层，调用点就改降成
+/// 普通调用，区域因此改变，所以这些声明的代码与层是调用者区域身份的伴随事实。
+pub(crate) fn intrinsic_callees(loaded: &super::Loaded) -> Names<BTreeSet<Id>> {
+    let mut targets = BTreeMap::<(String, String), Id>::new();
+    let mut scan = |owner: &str, nodes: &[faux::core::Node]| {
+        for node in nodes {
+            if let faux::core::Op::Apply { plan } = &node.op
+                && let Ok((decl, _)) = loaded.linked.call_target(plan)
+            {
+                targets.insert((owner.to_owned(), node.key.clone()), key(&decl.id));
+            }
+        }
+    };
+    for (owner, decl) in &loaded.linked.decls {
+        scan(owner, &decl.default_nodes);
+        if let Some(body) = &decl.body {
+            scan(owner, &body.nodes);
+        }
+    }
+    for patch in &loaded.linked.patches {
+        if let Some(body) = &patch.body {
+            scan(&key(&patch.id), &body.nodes);
+        }
+    }
+    let mut out = Names::<BTreeSet<Id>>::new();
+    for (name, region) in &loaded.program.regions {
+        for step in &region.steps {
+            if !matches!(step.op, ExecOp::Builtin(..) | ExecOp::ExternCall(..)) {
+                continue;
+            }
+            let Ok((owner, node, _)) =
+                serde_json::from_str::<(String, String, serde_json::Value)>(&step.site.node)
+            else {
+                continue;
+            };
+            if let Some(decl) = targets.get(&(owner, node)) {
+                out.entry(name.clone()).or_default().insert(decl.clone());
+            }
+        }
+    }
+    out
+}
+
 fn scan_nodes(owner: &str, nodes: &[faux::core::Node], out: &mut BTreeMap<(String, String), Fact>) {
     for node in nodes {
         let fact = match &node.op {
             faux::core::Op::Constant { id } => Some(Fact::Constant(key(id))),
-            faux::core::Op::RegistryGet { id } | faux::core::Op::EntryId { registry: id, .. } => {
-                Some(Fact::Registry(key(id)))
-            }
+            faux::core::Op::RegistryGet { id }
+            | faux::core::Op::EntryId { registry: id, .. }
+            | faux::core::Op::OpenCursor {
+                source: faux::core::CursorSource::Registry { id },
+            } => Some(Fact::Registry(key(id))),
             _ => None,
         };
         if let Some(fact) = fact {
@@ -185,11 +237,12 @@ pub fn fact_value(program: &Program, key: &Fact) -> Option<Id> {
 fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> {
     use serde_json::json;
     Some(match program.config.layouts.get(layout)? {
+        // 记录按声明序平铺，成员表按声明序写成有序对，顺序变了值也变。
         Layout::Record(fields) => json!({
             "Record": fields
                 .iter()
-                .map(|(name, ty)| (name.clone(), expanded_layout(program, ty)))
-                .collect::<BTreeMap<_, _>>()
+                .map(|(name, ty)| json!([name, expanded_layout(program, ty)]))
+                .collect::<Vec<_>>()
         }),
         Layout::Sum(arms) => json!({
             "Sum": arms
@@ -205,6 +258,9 @@ fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> 
         Layout::RegistryMap(key, item) => {
             json!({"RegistryMap": [expanded_layout(program, key), expanded_layout(program, item)]})
         }
+        // 注册表编号占一字，本体条目的编号在会话里不变；条目清单的变化由折叠位点的
+        // `Registry` 前提承担，不算布局变化。
+        Layout::RegistryId(_) => json!("RegistryId"),
         other => serde_json::to_value(other).ok()?,
     })
 }
@@ -288,8 +344,8 @@ fn reach(program: &Program, layout: &Id, out: &mut BTreeSet<Id>) {
         return;
     };
     match layout {
-        Layout::Record(fields) | Layout::Sum(fields) => {
-            for ty in fields.values() {
+        Layout::Record(_) | Layout::Sum(_) => {
+            for ty in layout.member_types() {
                 reach(program, ty, out);
             }
         }
@@ -304,24 +360,19 @@ fn reach(program: &Program, layout: &Id, out: &mut BTreeSet<Id>) {
     }
 }
 
+/// 布局的语义来源：和型由枚举声明而来，记 `Variants`；只有单位分支的枚举降成只含
+/// `$tag` 的记录，同样记 `Variants`；其余记 `Layout`。
 fn layout_facts(program: &Program, layout: &Id) -> Vec<Fact> {
-    if matches!(program.config.layouts.get(layout), Some(Layout::Sum(_))) {
-        return vec![Fact::Variants(layout.clone())];
+    match program.config.layouts.get(layout) {
+        Some(Layout::Sum(_)) => vec![Fact::Variants(layout.clone())],
+        Some(Layout::Record(fields)) if fields.contains_key("$tag") => {
+            vec![Fact::Variants(layout.clone())]
+        }
+        _ => vec![Fact::Layout(layout.clone())],
     }
-    let mut out = vec![Fact::Layout(layout.clone())];
-    if matches!(
-        program.config.layouts.get(layout),
-        Some(Layout::RegistryId(_))
-    ) && let Some(registry) = layout
-        .strip_prefix("Id<")
-        .and_then(|name| name.strip_suffix('>'))
-    {
-        out.push(Fact::Registry(registry.to_owned()));
-    }
-    out
 }
 
-/// `Whole` 的伴随事实，记录取 `Layout`，和型取 `Variants`，注册表标识另带 `Registry`。
+/// `Whole` 的伴随事实，记录取 `Layout`，和型取 `Variants`。
 pub fn whole_because(program: &Program, layout: &Id) -> Vec<Fact> {
     members(program, layout)
         .into_iter()
@@ -334,7 +385,7 @@ pub fn offset_because(program: &Program, layout: &Id, field: &Id) -> Vec<Fact> {
     let mut out = BTreeSet::new();
     out.extend(layout_facts(program, layout));
     if let Some(Layout::Record(fields)) = program.config.layouts.get(layout) {
-        for ty in fields.range(..field.clone()).map(|(_, ty)| ty) {
+        for (_, ty) in fields.before(field) {
             for member in members(program, ty) {
                 out.extend(layout_facts(program, &member));
             }
@@ -354,7 +405,8 @@ pub fn closed_because(sum: &Id) -> Vec<Fact> {
     vec![Fact::Variants(sum.clone())]
 }
 
-fn definition(program: &Program, region: &Id) -> Id {
+/// 区域所属的声明：泛型实例与层区域归到源声明。
+pub fn definition(program: &Program, region: &Id) -> Id {
     program
         .regions
         .get(region)
@@ -397,6 +449,34 @@ pub fn callee_because(program: &Program, entry: &EntryKey) -> Vec<Fact> {
     out.into_iter().collect()
 }
 
+/// 读表形状还摘了本区域与它直接调用、启动、排队的目标是否可能挂起，这些是沿调用闭包
+/// 传递的性质：每个目标调用闭包里函数的代码变化都可能改它。
+pub fn shape_because(program: &Program, region: &Id) -> Vec<Fact> {
+    let mut targets = vec![region.clone()];
+    if let Some(body) = program.regions.get(region) {
+        for step in &body.steps {
+            match &step.op {
+                ExecOp::Call(_, target, _)
+                | ExecOp::Start(target, _)
+                | ExecOp::Schedule(target, ..) => targets.push(target.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for target in targets {
+        let entry = EntryKey {
+            region: target,
+            instance: vec![],
+            domain: Domain::Sim,
+            meter: Meter::Base,
+            kind: EntryKind::Call,
+        };
+        out.extend(callee_because(program, &entry));
+    }
+    out.into_iter().collect()
+}
+
 pub fn identity_because(decl: &Id, folded: &[Fact]) -> Vec<Fact> {
     let mut out = vec![
         Fact::Body(decl.clone()),
@@ -407,59 +487,202 @@ pub fn identity_because(decl: &Id, folded: &[Fact]) -> Vec<Fact> {
     out
 }
 
-/// 展开一个区域的记录；没有值的事实不产出前提。
+/// 区域身份的伴随事实：声明的代码、折叠进来的常量与注册表，以及以平铺字承载的值布局。
+/// 世界位置上按名投影的字段不影响降级结果，不列入。
+fn identity_causes(program: &Program, region: &Id, record: &faux_mid::facts::Record) -> Vec<Fact> {
+    let folded = record
+        .sites()
+        .iter()
+        .map(|(_, fact)| fact.clone())
+        .collect::<Vec<_>>();
+    let mut causes = identity_because(&definition(program, region), &folded);
+    for used in record.used() {
+        match used {
+            Fact::Whole(layout) => causes.extend(whole_because(program, layout)),
+            Fact::Offset(layout, field) => causes.extend(offset_because(program, layout, field)),
+            Fact::Closed(sum) => causes.extend(closed_because(sum)),
+            _ => {}
+        }
+    }
+    causes.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// 一条用到的事实（身份以外）的伴随事实。
+fn used_causes(program: &Program, key: &Fact) -> Vec<Fact> {
+    match key {
+        Fact::Whole(layout) => whole_because(program, layout),
+        Fact::Offset(layout, field) => offset_because(program, layout, field),
+        Fact::Field(layout, field) => field_because(layout, field),
+        Fact::Closed(sum) => closed_because(sum),
+        Fact::Callee(entry) => callee_because(program, entry),
+        _ => vec![],
+    }
+}
+
+/// 展开一个区域的记录；没有值的事实不产出前提。折叠位点用到的常量与注册表
+/// 也各记一条前提：全速版把它们的精确值烘进了代码。
 pub fn expand(
     program: &Program,
     region: &Id,
     record: &faux_mid::facts::Record,
     value: impl Fn(&Fact) -> Option<Id>,
 ) -> Vec<Premise> {
+    expand_with(program, region, record, &[], value)
+}
+
+/// 同 [`expand`]，`extra` 是区域身份另外的伴随事实。
+fn expand_with(
+    program: &Program,
+    region: &Id,
+    record: &faux_mid::facts::Record,
+    extra: &[Fact],
+    value: impl Fn(&Fact) -> Option<Id>,
+) -> Vec<Premise> {
     let mut out = vec![];
-    let folded = record
-        .sites()
-        .iter()
-        .map(|(_, fact)| fact.clone())
-        .collect::<Vec<_>>();
-    if let Some(key) = record.identity_key() {
-        let mut causes = identity_because(&definition(program, region), &folded);
-        for used in record.used() {
-            match used {
-                Fact::Whole(layout) => causes.extend(whole_because(program, layout)),
-                Fact::Offset(layout, field) => {
-                    causes.extend(offset_because(program, layout, field))
-                }
-                Fact::Field(layout, field) => causes.extend(field_because(layout, field)),
-                Fact::Closed(sum) => causes.extend(closed_because(sum)),
-                _ => {}
-            }
+    if let Some(key) = record.identity_key()
+        && let Some(expected) = value(key)
+    {
+        let mut causes = identity_causes(program, region, record);
+        causes.extend_from_slice(extra);
+        if matches!(key, Fact::Shape(_)) {
+            causes.extend(shape_because(program, region));
         }
-        let unique = causes
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if let Some(expected) = value(key) {
-            out.push(Premise::with_causes(key.clone(), expected, unique));
-        }
+        causes.sort();
+        causes.dedup();
+        out.push(Premise::with_causes(key.clone(), expected, causes));
     }
     for key in record.used() {
         if matches!(key, Fact::Region(_) | Fact::Shape(_)) {
             continue;
         }
-        let Some(expected) = value(key) else {
-            continue;
-        };
-        let because = match key {
-            Fact::Whole(layout) => whole_because(program, layout),
-            Fact::Offset(layout, field) => offset_because(program, layout, field),
-            Fact::Field(layout, field) => field_because(layout, field),
-            Fact::Closed(sum) => closed_because(sum),
-            Fact::Callee(entry) => callee_because(program, entry),
-            _ => vec![],
-        };
-        out.push(Premise::with_causes(key.clone(), expected, because));
+        if let Some(expected) = value(key) {
+            out.push(Premise::with_causes(
+                key.clone(),
+                expected,
+                used_causes(program, key),
+            ));
+        }
+    }
+    let mut seen = out.iter().map(|premise| premise.key.clone()).collect::<BTreeSet<_>>();
+    for (_, fact) in record.sites() {
+        if seen.insert(fact.clone())
+            && let Some(expected) = value(fact)
+        {
+            out.push(Premise::new(fact.clone(), expected));
+        }
     }
     out
+}
+
+/// 开口版的前提：身份只取形状，常量、注册表行与冻结表在装载时从会话程序填表，不记它们的值。
+pub fn expand_open(
+    program: &Program,
+    region: &Id,
+    record: &faux_mid::facts::Record,
+    extra: &[Fact],
+    value: impl Fn(&Fact) -> Option<Id>,
+) -> Vec<Premise> {
+    let mut out = vec![];
+    let shape = Fact::Shape(region.clone());
+    if let Some(expected) = value(&shape) {
+        let mut causes = identity_causes(program, region, record);
+        causes.retain(|fact| !matches!(fact, Fact::Constant(_) | Fact::Registry(_)));
+        causes.extend_from_slice(extra);
+        causes.extend(shape_because(program, region));
+        causes.sort();
+        causes.dedup();
+        out.push(Premise::with_causes(shape, expected, causes));
+    }
+    for key in record.used() {
+        if matches!(key, Fact::Region(_) | Fact::Shape(_)) {
+            continue;
+        }
+        if let Some(expected) = value(key) {
+            out.push(Premise::with_causes(
+                key.clone(),
+                expected,
+                used_causes(program, key),
+            ));
+        }
+    }
+    out
+}
+
+/// 版本的种类：全速版把会话常量、注册表行与被内联者烘进代码；开口版只依赖形状。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    Full,
+    Open,
+}
+
+/// 一条版本前提及其来历：`through` 为空是函数自己用到的，否则随这个被内联者带进来。
+#[derive(Clone, Debug)]
+pub struct Sourced {
+    pub premise: Premise,
+    pub through: Option<Id>,
+}
+
+/// 按版本种类展开各区域的前提。全速版按内联后的记录取被内联者，每个被内联者的
+/// 身份、折叠位点与用到的事实各记一份，并标明来历；被内联的调用不再记 `Callee`。
+pub fn version_premises(
+    program: &Program,
+    own: &Names<faux_mid::facts::Record>,
+    merged: &Names<faux_mid::facts::Record>,
+    intrinsics: &Names<BTreeSet<Id>>,
+    flavor: Flavor,
+    value: impl Fn(&Fact) -> Option<Id>,
+) -> Names<Vec<Sourced>> {
+    let extra = |region: &Id| {
+        intrinsics
+            .get(region)
+            .into_iter()
+            .flatten()
+            .flat_map(|decl| [Fact::Body(decl.clone()), Fact::Layers(decl.clone())])
+            .collect::<Vec<_>>()
+    };
+    own.iter()
+        .map(|(region, record)| {
+            if flavor == Flavor::Open {
+                let list = expand_open(program, region, record, &extra(region), &value)
+                    .into_iter()
+                    .map(|premise| Sourced { premise, through: None })
+                    .collect();
+                return (region.clone(), list);
+            }
+            let combined = &merged[region];
+            let inlined = combined
+                .used()
+                .iter()
+                .filter_map(|fact| match fact {
+                    Fact::Region(callee) | Fact::Shape(callee)
+                        if callee != region && own.contains_key(callee) =>
+                    {
+                        Some(callee.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            let kept = |premise: &Premise| match &premise.key {
+                Fact::Callee(_) => combined.used().contains(&premise.key),
+                _ => true,
+            };
+            let mut seen = BTreeSet::new();
+            let mut list = vec![];
+            for (through, source) in std::iter::once((None, region))
+                .chain(inlined.iter().map(|callee| (Some(callee.clone()), callee)))
+            {
+                for premise in expand_with(program, source, &own[source], &extra(source), &value) {
+                    if kept(&premise) && seen.insert(premise.key.clone()) {
+                        list.push(Sourced {
+                            premise,
+                            through: through.clone(),
+                        });
+                    }
+                }
+            }
+            (region.clone(), list)
+        })
+        .collect()
 }
 
 pub(crate) fn backend_values(
@@ -498,20 +721,43 @@ pub(crate) fn backend_values(
     out
 }
 
+fn session<'a>(loaded: &'a super::Loaded, shapes: Option<&Names<String>>) -> Session<'a> {
+    Session {
+        program: &loaded.program,
+        changes: &loaded.changes,
+        sites: folded_sites(loaded),
+        shapes: shapes.cloned().unwrap_or_else(|| shape_values(loaded)),
+        decls: &loaded.linked.decls,
+        domains: &loaded.linked.domains,
+        tables: &loaded.tables,
+    }
+}
+
+pub(crate) fn versions_for_loaded(
+    loaded: &super::Loaded,
+    flavor: Flavor,
+) -> Result<Names<Vec<Sourced>>, String> {
+    let session = session(loaded, None);
+    let (module, own) = faux_mid::build::module_with(&loaded.program, &session)?;
+    let merged = match flavor {
+        Flavor::Full => faux_mid::inline::full_records(&module, own.clone())?,
+        Flavor::Open => own.clone(),
+    };
+    Ok(version_premises(
+        &loaded.program,
+        &own,
+        &merged,
+        &intrinsic_callees(loaded),
+        flavor,
+        |key| session.get(key),
+    ))
+}
+
 pub(crate) fn for_loaded(
     loaded: &super::Loaded,
     shapes: Option<&Names<String>>,
 ) -> Result<Names<Vec<Premise>>, String> {
-    let shapes = shapes.cloned().unwrap_or_else(|| shape_values(loaded));
-    let session = Session {
-        program: &loaded.program,
-        changes: &loaded.changes,
-        sites: folded_sites(loaded),
-        shapes,
-        decls: &loaded.linked.decls,
-        domains: &loaded.linked.domains,
-        tables: &loaded.tables,
-    };
+    let session = session(loaded, shapes);
     let (_, records) = faux_mid::build::module_with(&loaded.program, &session)?;
     Ok(records
         .into_iter()

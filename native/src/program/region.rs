@@ -46,9 +46,9 @@ impl SealedPairs {
                 let id = ids.fields.resolve(name).unwrap();
                 let mut plan = world.region_plan_v2();
                 if let Ok(field) = world.link_region_field_v2(&mut plan, kind, &[id]) {
+                    // 世界按布局的成员顺序存放记录，两个字依次对应两个成员。
                     let mut keys = words.keys().map(|key| ids.fields.resolve(key).unwrap());
-                    let mut keys = [keys.next().unwrap(), keys.next().unwrap()];
-                    keys.sort_unstable();
+                    let keys = [keys.next().unwrap(), keys.next().unwrap()];
                     assert_eq!(field.width, 2, "成对读取字段宽度不符");
                     fields.insert((kind, id), (plan, field, keys));
                 }

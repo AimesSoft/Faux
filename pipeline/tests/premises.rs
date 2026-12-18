@@ -1,5 +1,5 @@
 use faux_exec::{
-    abi::{Domain, EntryKey, EntryKind, Fact, Layout, Meter, Names},
+    abi::{Domain, EntryKey, EntryKind, Fact, Fields, Layout, Meter, Names},
     ir::{Config, Program},
 };
 use faux_mid::facts::NoFacts;
@@ -13,7 +13,7 @@ fn config() -> Config {
         ("Ints".to_owned(), Layout::Array("i32".to_owned())),
         (
             "Pair".to_owned(),
-            Layout::Record(Names::from([
+            Layout::Record(Fields::from([
                 ("x".to_owned(), "i32".to_owned()),
                 ("y".to_owned(), "i32".to_owned()),
             ])),
@@ -27,14 +27,14 @@ fn config() -> Config {
         ),
         (
             "Nest".to_owned(),
-            Layout::Record(Names::from([
+            Layout::Record(Fields::from([
                 ("p".to_owned(), "Pair".to_owned()),
                 ("bag".to_owned(), "Ints".to_owned()),
                 ("maybe".to_owned(), "Sum".to_owned()),
                 ("id".to_owned(), "Id<base::Stock>".to_owned()),
             ])),
         ),
-        ("unit".to_owned(), Layout::Record(Names::new())),
+        ("unit".to_owned(), Layout::Record(Fields::new())),
         (
             "Id<base::Stock>".to_owned(),
             Layout::RegistryId(vec!["base::Stock::coin".to_owned()]),
@@ -74,13 +74,39 @@ fn whole_causes_include_nested_layouts_and_sum_variants() {
         Fact::Layout("Ints".into()),
         Fact::Variants("Sum".into()),
         Fact::Layout("unit".into()),
-        Fact::Registry("base::Stock".into()),
     ] {
         assert!(facts.contains(&expected), "{expected:?}: {facts:?}");
     }
     assert!(!facts.contains(&Fact::Layout("Sum".into())));
+    // 注册表编号占一字，条目增减不改平铺；条目清单由折叠位点的 `Registry` 前提承担。
+    assert!(!facts.contains(&Fact::Registry("base::Stock".into())));
     let unique: std::collections::BTreeSet<_> = facts.iter().collect();
     assert_eq!(unique.len(), facts.len());
+}
+
+#[test]
+fn whole_value_ignores_registry_entries() {
+    let program = program();
+    let before = premises::fact_value(&program, &Fact::Whole("Nest".into())).unwrap();
+    let mut changed = program.clone();
+    changed.config.layouts.insert(
+        "Id<base::Stock>".into(),
+        Layout::RegistryId(vec!["base::Stock::coin".into(), "addon::Stock::gem".into()]),
+    );
+    let after = premises::fact_value(&changed, &Fact::Whole("Nest".into())).unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn unit_enum_records_take_variants_as_causes() {
+    let mut program = program();
+    program.config.layouts.insert(
+        "Mood".into(),
+        Layout::Record(Fields::from([("$tag".to_owned(), "i32".to_owned())])),
+    );
+    let facts = premises::whole_because(&program, &"Mood".into());
+    assert!(facts.contains(&Fact::Variants("Mood".into())), "{facts:?}");
+    assert!(!facts.contains(&Fact::Layout("Mood".into())), "{facts:?}");
 }
 
 #[test]
@@ -99,11 +125,12 @@ fn whole_value_includes_nested_member_changes() {
 #[test]
 fn offset_field_and_closed_causes_follow_their_dependencies() {
     let program = program();
-    let offset = premises::offset_because(&program, &"Nest".into(), &"p".into());
+    // `Nest` 的成员按声明序是 p、bag、maybe、id：排在 maybe 前面的是 p 与 bag。
+    let offset = premises::offset_because(&program, &"Nest".into(), &"maybe".into());
     assert!(offset.contains(&Fact::Layout("Nest".into())));
+    assert!(offset.contains(&Fact::Layout("Pair".into())));
     assert!(offset.contains(&Fact::Layout("Ints".into())));
-    assert!(offset.contains(&Fact::Variants("Sum".into())));
-    assert!(!offset.contains(&Fact::Layout("Pair".into())));
+    assert!(!offset.contains(&Fact::Variants("Sum".into())));
     assert_eq!(
         premises::field_because(&"Pair".into(), &"x".into()),
         vec![
@@ -251,5 +278,63 @@ system plain in p { world.out.m = 1 }
         !plain
             .iter()
             .any(|premise| matches!(premise.key, Fact::Region(_)))
+    );
+}
+
+/// 记录按声明序平铺：偏移按成员的声明顺序累加，不按字段名。
+#[test]
+fn offsets_follow_declaration_order() {
+    let mut program = program();
+    program.config.layouts.insert(
+        "Late".into(),
+        Layout::Record(Fields::from([
+            ("z".to_owned(), "i32".to_owned()),
+            ("p".to_owned(), "Pair".to_owned()),
+            ("a".to_owned(), "i32".to_owned()),
+        ])),
+    );
+    let offset = |program: &faux_exec::ir::Program, field: &str| {
+        premises::fact_value(program, &Fact::Offset("Late".into(), field.into())).unwrap()
+    };
+    let encode = |words: u64| serde_json::to_string(&(words, "i32".to_owned())).unwrap();
+    assert_eq!(offset(&program, "z"), encode(0));
+    assert_eq!(offset(&program, "a"), encode(3));
+    let before = premises::offset_because(&program, &"Late".into(), &"a".into());
+    assert!(before.contains(&Fact::Layout("Pair".into())), "{before:?}");
+    assert!(!premises::offset_because(&program, &"Late".into(), &"z".into()).contains(&Fact::Layout("Pair".into())));
+
+    // 末尾接一个扩展字段：前面字段的偏移不变。
+    let mut appended = program.clone();
+    let Layout::Record(fields) = appended.config.layouts.get_mut("Late").unwrap() else { panic!() };
+    fields.insert("b".into(), "i64".into());
+    assert_eq!(offset(&appended, "a"), encode(3));
+    assert_ne!(
+        premises::fact_value(&appended, &Fact::Whole("Late".into())),
+        premises::fact_value(&program, &Fact::Whole("Late".into()))
+    );
+
+    // 排在前面的成员自己被扩展：后面字段的偏移移动。
+    let mut nested = program.clone();
+    let Layout::Record(fields) = nested.config.layouts.get_mut("Pair").unwrap() else { panic!() };
+    fields.insert("w".into(), "i32".into());
+    assert_eq!(offset(&nested, "z"), encode(0));
+    assert_eq!(offset(&nested, "a"), encode(4));
+}
+
+/// 成员顺序本身是布局的一部分：同样的成员换了顺序，整份布局的值不同。
+#[test]
+fn whole_values_distinguish_member_order() {
+    let program = program();
+    let mut swapped = program.clone();
+    swapped.config.layouts.insert(
+        "Pair".into(),
+        Layout::Record(Fields::from([
+            ("y".to_owned(), "i32".to_owned()),
+            ("x".to_owned(), "i32".to_owned()),
+        ])),
+    );
+    assert_ne!(
+        premises::fact_value(&program, &Fact::Whole("Pair".into())),
+        premises::fact_value(&swapped, &Fact::Whole("Pair".into()))
     );
 }

@@ -1,0 +1,69 @@
+{
+  "attributions": [
+    {
+      "cause": "inlined",
+      "facts": [
+        {
+          "Registry": "base::Stock"
+        },
+        {
+          "Region": "base::total"
+        },
+        {
+          "Direct": {
+            "domain": "Sim",
+            "instance": [],
+            "kind": "Call",
+            "meter": "Base",
+            "region": "base::total"
+          }
+        }
+      ],
+      "function": "base::count",
+      "patches": [
+        "gems::$entry0"
+      ],
+      "through": [
+        "base::total"
+      ],
+      "version": "full"
+    },
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Registry": "base::Stock"
+        }
+      ],
+      "function": "base::price",
+      "patches": [
+        "gems::$entry0"
+      ],
+      "through": [],
+      "version": "full"
+    },
+    {
+      "cause": "own",
+      "facts": [
+        {
+          "Registry": "base::Stock"
+        },
+        {
+          "Region": "base::total"
+        }
+      ],
+      "function": "base::total",
+      "patches": [
+        "gems::$entry0"
+      ],
+      "through": [],
+      "version": "full"
+    }
+  ],
+  "placement": {
+    "base::count": "table",
+    "base::price": "table",
+    "base::tick": "full",
+    "base::total": "table"
+  }
+}

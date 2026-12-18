@@ -1,6 +1,6 @@
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Layout, Names},
+    abi::{Fields, Layout},
     model::Fault,
     number::Number,
     reference::{Event, ExternFn, FrameMeter, HostRequest as OracleRequest, Session as Oracle},
@@ -33,7 +33,7 @@ fn unique_cache_dir(tag: &str) -> PathBuf {
 }
 
 fn wgpu_load_options() -> LoadOptions {
-    let color = Layout::Record(Names::from_iter(
+    let color = Layout::Record(Fields::from_iter(
         ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
     ));
     LoadOptions {
@@ -369,7 +369,6 @@ fn voxel_example_and_sunset_mod_frame_by_frame_consistency() {
         &mut loaded,
         Some("voxel.world::setup"),
         &domains,
-        &BTreeMap::new(),
         &cache_dir,
     )
     .unwrap();
@@ -826,7 +825,6 @@ patch warm on tint {
         &mut loaded,
         None,
         &domains,
-        &BTreeMap::new(),
         &cache_dir,
     )
     .unwrap();

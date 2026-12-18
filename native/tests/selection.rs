@@ -357,7 +357,6 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
         &mut current,
         &image,
         &Names::new(),
-        &BTreeMap::new(),
     )
     .unwrap();
     assert!(report.rejections.iter().any(|item| {
@@ -506,7 +505,6 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
         &image,
         &table,
         &Names::new(),
-        &BTreeMap::new(),
     )
     .unwrap();
     assert!(report.table.iter().any(|entry| entry.region == "base::run"));
@@ -627,7 +625,7 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
         let mut current = load(modules.into_iter().map(artifact).collect(), &script).unwrap();
         let table = lower_session_tables(&baseline, &roots, &image).unwrap();
         let audit = audit_session_tables_with_regions(
-            &baseline, &mut current, &image, &table, &Names::new(), &BTreeMap::new(), true,
+            &baseline, &mut current, &image, &table, &Names::new(), true,
         ).unwrap();
         let sealed = image.symbols.clone();
         let rejected = image.select_shared_hosted(&current.program, &audit.plan, &sealed, &table.image.symbols);
@@ -637,9 +635,16 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
         assert!(hosted.contains(&"base::bump"));
         assert_eq!(hosted.contains(&"base::keep"), keep);
         if !keep {
-            // 整值读写 Pair 的代码按本体字宽编成；模组加宽 Pair 后这份代码不能用，留给旧路径。
-            let reason = &rejected.iter().find(|(name, _)| name == "base::keep").unwrap().1;
-            assert!(reason.contains("base::Pair"), "{reason}");
+            // 整值读写 Pair 的代码按本体字宽编成；模组加宽 Pair 后全速版与读表版的 `Whole`
+            // 前提都不成立，选版时就退到解释器，并归因到加宽它的模组。
+            assert!(rejected.iter().any(|(name, _)| name == "base::keep"));
+            let keep_rejections = audit.rejections.iter()
+                .filter(|item| item.entry.region == "base::keep").collect::<Vec<_>>();
+            assert!(!keep_rejections.is_empty());
+            assert!(keep_rejections.iter().all(|item| item.fact == Fact::Whole("base::Pair".into())
+                && item.changes.iter().any(|change| change.patch == "addon::$extend(base::Pair)")), "{keep_rejections:?}");
+            assert!(audit.plan.entries.iter().any(|(entry, binding)|
+                entry.region == "base::keep" && matches!(binding, Binding::CheckedCode(_))));
         }
     }
     fs::remove_dir_all(dir).unwrap();

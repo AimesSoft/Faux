@@ -2,7 +2,7 @@
 
 use super::{Emitter, Lowering, Slot, StaticData, WorldPlace, intern, int_type, float_double, order_key, wide};
 use faux_exec::{
-    abi::{Id, Layout, Names, Ty},
+    abi::{Id, Layout, Ty},
     ir::{Program, Step},
     model::Fault,
     number::{Number, NumericOp, Overflow},
@@ -67,23 +67,33 @@ struct PhiInfo {
     whole: bool,
 }
 
-fn region_flat(layout: &Layout, layouts: &Names<Layout>) -> bool {
-    match layout {
-        Layout::Record(fields) => fields.values().all(|field| region_flat(&layouts[field], layouts)),
-        Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..)
-        | Layout::Sum(_) | Layout::Text | Layout::SaveTicket => false,
-        _ => true,
-    }
-}
-
-fn resource_root_linkable(layout: &Layout, layouts: &Names<Layout>) -> bool {
-    match layout {
-        Layout::Record(fields) => {
-            fields.is_empty() || fields.values().any(|field| resource_root_linkable(&layouts[field], layouts))
+impl Emitter<'_> {
+    /// 逐层查看经过的布局，查到的都记为依赖。
+    fn region_flat(&self, layout: &str) -> bool {
+        match self.layout(layout) {
+            Layout::Record(fields) => fields.values().all(|field| self.region_flat(field)),
+            Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..)
+            | Layout::Sum(_) | Layout::Text | Layout::SaveTicket => false,
+            _ => true,
         }
-        Layout::Array(_) | Layout::FixedArray(..) => true,
-        Layout::Sum(fields) => fields.values().all(|field| region_flat(&layouts[field], layouts)),
-        layout => region_flat(layout, layouts),
+    }
+
+    fn resource_root_linkable(&self, layout: &str) -> bool {
+        match self.layout(layout) {
+            Layout::Record(fields) => {
+                // 先看不会被模组扩展的成员：有一个成立就不必查看（也不依赖）记录与和型成员。
+                let nested = |field: &&String| {
+                    matches!(self.program.config.layouts[*field], Layout::Record(_) | Layout::Sum(_))
+                };
+                fields.is_empty()
+                    || fields.values().filter(|field| !nested(field))
+                        .chain(fields.values().filter(nested))
+                        .any(|field| self.resource_root_linkable(field))
+            }
+            Layout::Array(_) | Layout::FixedArray(..) => true,
+            Layout::Sum(fields) => fields.values().all(|field| self.region_flat(field)),
+            _ => self.region_flat(layout),
+        }
     }
 }
 
@@ -152,7 +162,7 @@ impl Lowering {
             consulted.extend(ext.arg_layouts.iter().map(|(layout, _)| layout.clone()));
             consulted.insert(ext.ret_layout.clone());
         }
-        emitter.legacy.image.layouts = super::shapes(program, consulted);
+        emitter.legacy.image.layouts = super::shapes(program, consulted, emitter.legacy.peeked.take());
         if tabled {
             emitter.legacy.image.fill(program, ids, emitter.legacy.strings)?;
         }
@@ -188,6 +198,7 @@ impl<'a> OptimizedEmitter<'a> {
             site_base,
             sites: vec![],
             consulted: Default::default(),
+            peeked: Default::default(),
             image: Lowering {
                 target: target.into(),
                 root,
@@ -1222,8 +1233,7 @@ impl OptimizedEmitter<'_> {
                         _ => unreachable!(),
                     }
                 } else if let Kind::Resource(resource) = world.kind {
-                    let root_layout = self.legacy.layout(layout);
-                    if !resource_root_linkable(root_layout, &self.legacy.program.config.layouts) {
+                    if !self.legacy.resource_root_linkable(layout) {
                         let path = intern(&mut self.legacy.image.paths, (Kind::Resource(resource), vec![]));
                         let output = self.legacy.fresh("root_valid");
                         let (site, ordinal) = self.site(at.cloned());
