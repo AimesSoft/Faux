@@ -296,6 +296,9 @@ fn loop_headers(function: &Func<'_>) -> Vec<bool> {
     headers
 }
 
+/// 一个循环头的入口状态变化这么多次之后，凡还在增长的区间都拓宽，不再只看它自己的参数。
+const WIDEN_ALL: usize = 64;
+
 /// 把事实传播到不动点，返回每个块的入口状态；不可达的块没有入口状态。
 fn entries(function: &Func<'_>) -> Vec<State> {
     let analysis = Analysis { function };
@@ -304,7 +307,8 @@ fn entries(function: &Func<'_>) -> Vec<State> {
     let mut entries = vec![None; blocks.len()];
     let mut incoming_edges: Vec<BTreeMap<(usize, usize), State>> =
         vec![BTreeMap::new(); blocks.len()];
-    let mut widened: Vec<BTreeSet<ValueId>> = vec![BTreeSet::new(); blocks.len()];
+    // 循环头上已拓宽的界：(下界, 上界)。拓宽过的界取类型的极值，没动过的那一界保留。
+    let mut widened: Vec<BTreeMap<ValueId, (bool, bool)>> = vec![BTreeMap::new(); blocks.len()];
     let mut entry = State::default();
     for (value, _) in &blocks[0].params {
         entry.current.insert(*value, Current::default());
@@ -356,9 +360,6 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                 }
                 acc
             };
-            for value in &widened[to] {
-                joined.ranges.remove(value);
-            }
             let changed = if let Some(old) = &entries[to] {
                 // 入口状态只朝保守方向走：本轮的汇合结果再与上次的入口状态汇合。传递函数并不单调——
                 // 值失效后，依赖它新算出的值和它流入的块参数不再继承它的读（这些值上的检查只是
@@ -368,20 +369,35 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                 // 所得状态覆盖每条入边的结果，凭据仍然可靠。
                 joined.merge(old);
                 if headers[to] && changes[to] >= 3 {
-                    let expanded: Vec<ValueId> = joined
-                        .ranges
-                        .iter()
-                        .filter_map(|(&value, &range)| {
-                            old.ranges
-                                .get(&value)
-                                .is_some_and(|&prev| prev != range && prev.union(range) != prev)
-                                .then_some(value)
-                        })
-                        .collect();
-                    for value in expanded {
-                        widened[to].insert(value);
-                        joined.ranges.remove(&value);
+                    // 拓宽只动还在长的那一界：归纳变量从常量出发单向走时，另一界是稳定的，留着它
+                    // 才证得出下标与算术的范围。先只拓宽本循环头自己的参数：区间沿回边增长必经
+                    // 循环头的参数，别处定义的值（外层的归纳变量）在这里变化只是跟着它自己的循环头
+                    // 走，那边拓宽后这里随之稳定。变化次数再多时一律拓宽，保证迭代终止；每个值的
+                    // 每一界至多拓宽一次。
+                    let own: BTreeSet<ValueId> =
+                        blocks[to].params.iter().map(|(value, _)| *value).collect();
+                    let every = changes[to] >= WIDEN_ALL;
+                    for (&value, &range) in &joined.ranges {
+                        if let Some(&prev) = old.ranges.get(&value)
+                            && (every || own.contains(&value))
+                        {
+                            let marks = widened[to].entry(value).or_default();
+                            marks.0 |= range.lo < prev.lo;
+                            marks.1 |= range.hi > prev.hi;
+                        }
                     }
+                }
+                for (&value, &(low, high)) in &widened[to] {
+                    let (Some(range), Some(limits)) =
+                        (joined.ranges.get(&value).copied(), analysis.full_range(value))
+                    else {
+                        continue;
+                    };
+                    let range = Interval {
+                        lo: if low { limits.lo } else { range.lo },
+                        hi: if high { limits.hi } else { range.hi },
+                    };
+                    analysis.set_range(&mut joined, value, range);
                 }
                 joined != *old
             } else {
@@ -427,13 +443,9 @@ pub(super) fn evidence(function: &Func<'_>) -> Vec<(Spot, Evidence)> {
         for (at, inst) in block.body.iter().enumerate() {
             if let Op::Check(_, test) = &inst.op {
                 let alias = analysis.alias(index, at + 1);
-                let proof = if analysis.proves(&state, &alias, *test, &Evidence::Structural) {
-                    Some(Evidence::Structural)
-                } else if analysis.proves(&state, &alias, *test, &Evidence::Dominated) {
-                    Some(Evidence::Dominated)
-                } else {
-                    None
-                };
+                let proof = [Evidence::Structural, Evidence::Dominated, Evidence::Range]
+                    .into_iter()
+                    .find(|evidence| analysis.proves(&state, &alias, *test, evidence));
                 if let Some(proof) = proof {
                     evidence.push((Spot::Inst(block.id, at), proof));
                 }
@@ -850,6 +862,12 @@ impl Analysis<'_, '_> {
             Tag(p) => return read(PlaceFact::Tag, *p, Some(Observation::Tag(place(*p)))),
             Load(p) | TakeLocal(p) | ArrayContains(p, _) => return read(PlaceFact::Val, *p, None),
             Pop(p) | Remove(p, _) => return read(PlaceFact::Val, *p, None),
+            // 收窄不改数值：收窄后的长度仍是那次长度读的观察，拿它作上界的比较照样成立。
+            NarrowI32(value) => {
+                if let Some(current) = state.current.get(value) {
+                    return current.clone();
+                }
+            }
             IsCase(tag, name) => {
                 if let Some(Observation::Tag(p)) = observed(*tag) {
                     return predicate(World::Case(*p, name.clone()));
@@ -1263,14 +1281,14 @@ impl Analysis<'_, '_> {
     ) -> bool {
         match evidence {
             Evidence::Range => self.truth(state, test, false) == Some(true),
+            // 同一个条件值已通过检查；或者条件观察的世界事实此刻仍成立：它由支配这里的检查、
+            // 所选的分支或建立该位置的投影留下，其间没有被杀死。条件值自己的观察也还活着，
+            // 所以它算出时世界上的这条性质与此刻相同。
             Evidence::Dominated => {
                 state.current.contains_key(&test) && state.facts.contains(&Fact::Checked(test))
-                    || state.observe(test).is_some_and(|read| {
-                        self.satisfies_observation(state, read)
-                            && read.predicate(true).is_some_and(|world| {
-                                state.facts.contains(&Fact::CheckedWorld(world.clone()))
-                            })
-                    })
+                    || state
+                        .observe(test)
+                        .is_some_and(|read| self.observed_truth(state, read, true))
             }
             Evidence::Structural => match self.inst(test).map(|inst| &inst.op) {
                 Some(Op::Valid(place)) => self.structural_valid(state, *place),

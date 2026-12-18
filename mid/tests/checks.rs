@@ -380,3 +380,187 @@ fn check_elimination_preserves_sample_execution() {
         }
     }
 }
+
+fn program(regions: &str) -> Program {
+    format!("{CONFIG}\n{regions}").parse().unwrap()
+}
+
+/// 消除检查后仍是检查的故障种类，按出现顺序。
+fn remaining(module: &Module) -> Vec<Fault> {
+    module
+        .functions
+        .values()
+        .flat_map(instructions)
+        .filter_map(|inst| match inst.op {
+            Op::Check(kind, _) => Some(kind),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 消除检查，过校验器，并在几组余额下与参考执行器、与消除前逐项对照。
+fn eliminated(program: &Program) -> Module {
+    let module = build::module(program).unwrap();
+    verify(&module).unwrap();
+    let mut eliminated = module.clone();
+    checks::eliminate(&mut eliminated);
+    verify(&eliminated).unwrap_or_else(|errors| panic!("{errors:#?}"));
+    for budget in [0, 1, 2, program.config.budget] {
+        for fuel in [0, 1, program.config.fuel] {
+            let expected = Differ::new(program, &module)
+                .unwrap()
+                .run_metered(budget, fuel)
+                .unwrap();
+            let actual = Differ::new(program, &eliminated)
+                .unwrap()
+                .run_metered(budget, fuel)
+                .unwrap_or_else(|err| panic!("预算 {budget}，燃料 {fuel}：{err}"));
+            assert_eq!(actual, expected, "预算 {budget}，燃料 {fuel}");
+        }
+    }
+    eliminated
+}
+
+#[test]
+fn an_upward_counted_loop_keeps_its_lower_bound() {
+    // 归纳变量从 0 往上走：拓宽只放开上界，循环体里它在 [0, n)，乘常数与自增都不溢出；
+    // 累加的和没有上界，那条加法的检查留着。
+    let module = eliminated(&program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"i":{"Value":"i32"},"n":{"Value":"i32"},"k":{"Value":"i32"},"one":{"Value":"i32"},"idx":{"Value":"i32"},"more":{"Value":"bool"},"sum":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["i",0]
+main:1 - Int ["n",3]
+main:2 - Int ["sum",0]
+head:0 - Less ["more","i","n"]
+head:1 - Branch ["more","body:0","done:0"]
+body:0 - Int ["k",715827882]
+body:1 ! Arithmetic32 ["idx","Mul","i","k"]
+body:2 - Int ["one",1]
+body:3 ! Add ["i","i","one"]
+body:4 ! Add ["sum","sum","idx"]
+body:5 ! Back "head:0"
+done:0 - Return "sum"
+"#,
+    ));
+    assert_eq!(remaining(&module), [Fault::Overflow]);
+    assert_eq!(assumptions(&module), [Evidence::Range, Evidence::Range]);
+}
+
+#[test]
+fn a_bound_that_moves_is_widened_away() {
+    // 起点来自世界、往下走的归纳变量：循环体里只知道它大于 0。减一不会溢出；乘常数可能溢出，
+    // 检查必须留着（起点 1 时不溢出，对照在这组输入上仍然一致）。
+    let module = eliminated(&program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"pp":{"Inout":"Pair"},"px":{"Inout":"i32"},"i":{"Value":"i32"},"zero":{"Value":"i32"},"k":{"Value":"i32"},"one":{"Value":"i32"},"idx":{"Value":"i32"},"more":{"Value":"bool"}},"owner":null,"lower":null}
+main:0 - Resource ["pp","pairs"]
+main:1 ! Field ["px","pp","x"]
+main:2 ! Read ["i","px"]
+main:3 - Int ["zero",0]
+main:4 - Int ["idx",0]
+head:0 - Less ["more","zero","i"]
+head:1 - Branch ["more","body:0","done:0"]
+body:0 - Int ["one",1]
+body:1 ! Arithmetic32 ["i","Sub","i","one"]
+body:2 - Int ["k",3]
+body:3 ! Arithmetic32 ["idx","Mul","i","k"]
+body:4 ! Back "head:0"
+done:0 - Return "idx"
+"#,
+    ));
+    assert_eq!(remaining(&module), [Fault::Overflow]);
+    assert!(assumptions(&module).contains(&Evidence::Range));
+
+    // 上下都动的变量两界都拓宽：一圈加一、一圈减二，循环体里的自增不能凭值域删。
+    let module = eliminated(&program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"i":{"Value":"i32"},"n":{"Value":"i32"},"one":{"Value":"i32"},"two":{"Value":"i32"},"more":{"Value":"bool"},"odd":{"Value":"bool"},"count":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["i",0]
+main:1 - Int ["count",0]
+main:2 - Int ["n",3]
+main:3 - Int ["one",1]
+main:4 - Int ["two",2]
+head:0 - Less ["more","count","n"]
+head:1 - Branch ["more","body:0","done:0"]
+body:0 ! Add ["count","count","one"]
+body:1 - Equal ["odd","count","two",false]
+body:2 - Branch ["odd","down:0","up:0"]
+down:0 ! Arithmetic32 ["i","Sub","i","two"]
+down:1 - Jump "again:0"
+up:0 ! Add ["i","i","one"]
+up:1 - Jump "again:0"
+again:0 ! Back "head:0"
+done:0 - Return "i"
+"#,
+    ));
+    // count 的自增可证（count < 3）；i 的加与减都留着。
+    assert_eq!(remaining(&module), [Fault::Overflow, Fault::Overflow]);
+}
+
+#[test]
+fn a_projected_element_is_valid_until_something_kills_it() {
+    // 下标投影刚建立的元素位置是有效的：随后的读不必再验；清空数组之后同一个位置的读必须再验，
+    // 并且确实在那里以无效位置失败。
+    let program = program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"Ints"},"e":{"Inout":"i32"},"i":{"Value":"i32"},"v":{"Value":"i32"},"w":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+main:0 - Resource ["a","items"]
+main:1 - Int ["i",1]
+main:2 ! Index ["e","a","i"]
+main:3 ! Read ["v","e"]
+main:4 ! Builtin ["u","ArrayClear",["a"],false]
+main:5 ! Read ["w","e"]
+main:6 - Return "v"
+"#,
+    );
+    let module = eliminated(&program);
+    let function = &module.functions["main"];
+    let validity: Vec<bool> = instructions(function)
+        .filter_map(|inst| match &inst.op {
+            Op::Check(Fault::InvalidLocation, test) | Op::Assume(Fault::InvalidLocation, test, _)
+                if matches!(definition(function, *test).map(|inst| &inst.op), Some(Op::Valid(_))) =>
+            {
+                Some(matches!(inst.op, Op::Check(..)))
+            }
+            _ => None,
+        })
+        .collect();
+    // 依次是：数组本身（结构性恒真）、投影出的元素（刚建立）、清空时的数组、清空后的元素。
+    assert_eq!(validity.last(), Some(&true), "清空之后的元素读必须仍是检查");
+    assert_eq!(validity.iter().filter(|check| **check).count(), 1, "{validity:?}");
+    let mut differ = Differ::new(&program, &module).unwrap();
+    let frames = differ.run_metered(program.config.budget, program.config.fuel).unwrap();
+    assert!(format!("{frames:?}").contains("InvalidLocation"), "{frames:?}");
+}
+
+#[test]
+fn a_branch_on_the_length_proves_the_index_until_the_array_changes() {
+    // 循环条件 i < len(a) 留下「i 在界内」的世界事实，循环体里同一数组的下标检查由它证明；
+    // 追加之后长度事实被杀，同一下标的第二次投影要重新检查。
+    let program = program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"Ints"},"r":{"ReadOnly":"Ints"},"e":{"Inout":"i32"},"f":{"Inout":"i32"},"i":{"Value":"i32"},"n":{"Value":"i32"},"one":{"Value":"i32"},"more":{"Value":"bool"},"v":{"Value":"i32"},"w":{"Value":"i32"},"sum":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+main:0 - Resource ["a","items"]
+main:1 - Int ["i",0]
+main:2 - Int ["sum",0]
+main:3 - BorrowRead ["r","a"]
+head:0 ! Builtin ["n","ArrayLength",["r"],false]
+head:1 - Less ["more","i","n"]
+head:2 - Branch ["more","body:0","done:0"]
+body:0 ! Index ["e","a","i"]
+body:1 ! Read ["v","e"]
+body:2 ! Builtin ["u","ArrayPush",["a","v"],false]
+body:3 ! Index ["f","a","i"]
+body:4 ! Read ["w","f"]
+body:5 - Int ["one",1]
+body:6 ! Add ["i","i","one"]
+body:7 - Equal ["more","i","one",false]
+body:8 - Branch ["more","again:0","done:0"]
+again:0 ! Back "head:0"
+done:0 - Return "sum"
+"#,
+    );
+    let module = eliminated(&program);
+    // 两次下标投影各有一条「下标对长度」的检查：第一条由分支证明，第二条在追加之后，留着。
+    assert_eq!(
+        remaining(&module).iter().filter(|kind| **kind == Fault::OutOfBounds).count(),
+        1,
+        "{:?}",
+        remaining(&module)
+    );
+}
