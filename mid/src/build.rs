@@ -300,39 +300,40 @@ impl<'a> Shape<'a> {
         let steps = &self.region.steps;
         let mut states: Vec<Option<BTreeSet<Id>>> = vec![None; steps.len()];
         states[0] = Some(BTreeSet::new());
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for pc in 0..steps.len() {
-                let Some(state) = states[pc].as_ref() else {
-                    continue;
-                };
-                let mut kept = state.clone();
-                for slot in &self.removed[pc] {
-                    kept.remove(slot);
+        // 状态只减不增，传递单调，只重算入口变了的步，与整遍反复扫到的不动点相同。
+        let mut pending = BTreeSet::from([0]);
+        while let Some(pc) = pending.pop_first() {
+            let mut kept = states[pc].clone().unwrap();
+            for slot in &self.removed[pc] {
+                kept.remove(slot);
+            }
+            let normal = if usage(&steps[pc].op).second.is_none() {
+                self.writes[pc].as_slice()
+            } else {
+                &[]
+            };
+            for edge in &self.edges[pc] {
+                let mut out = kept.clone();
+                for slot in normal.iter().chain(&edge.outputs) {
+                    if self.world_output(&steps[pc].op, slot, &kept) {
+                        out.insert(slot.clone());
+                    } else {
+                        out.remove(slot);
+                    }
                 }
-                let normal = if usage(&steps[pc].op).second.is_none() {
-                    self.writes[pc].as_slice()
-                } else {
-                    &[]
+                let changed = match &mut states[edge.target] {
+                    Some(old) => {
+                        let before = old.len();
+                        old.retain(|slot| out.contains(slot));
+                        old.len() != before
+                    }
+                    first => {
+                        *first = Some(out);
+                        true
+                    }
                 };
-                for edge in &self.edges[pc] {
-                    let mut out = kept.clone();
-                    for slot in normal.iter().chain(&edge.outputs) {
-                        if self.world_output(&steps[pc].op, slot, &kept) {
-                            out.insert(slot.clone());
-                        } else {
-                            out.remove(slot);
-                        }
-                    }
-                    let merged = match &states[edge.target] {
-                        Some(old) => old.intersection(&out).cloned().collect(),
-                        None => out.clone(),
-                    };
-                    if states[edge.target].as_ref() != Some(&merged) {
-                        states[edge.target] = Some(merged);
-                        changed = true;
-                    }
+                if changed {
+                    pending.insert(edge.target);
                 }
             }
         }
@@ -511,24 +512,28 @@ impl<'a> Shape<'a> {
             })
             .collect();
         self.live = vec![BTreeSet::new(); steps.len()];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for pc in (0..steps.len()).rev() {
-                let mut live = uses[pc].clone();
-                for edge in &self.edges[pc] {
-                    for var in &self.live[edge.target] {
-                        let written = matches!(var, Var::Slot(slot)
-                            if self.writes[pc].contains(slot) || edge.outputs.contains(slot));
-                        if !written {
-                            live.insert(var.clone());
-                        }
+        let mut predecessors = vec![vec![]; steps.len()];
+        for (pc, edges) in self.edges.iter().enumerate() {
+            for edge in edges {
+                predecessors[edge.target].push(pc);
+            }
+        }
+        // 自后向前，后继的活跃集变了才重算。
+        let mut pending: BTreeSet<usize> = (0..steps.len()).collect();
+        while let Some(pc) = pending.pop_last() {
+            let mut live = uses[pc].clone();
+            for edge in &self.edges[pc] {
+                for var in &self.live[edge.target] {
+                    let written = matches!(var, Var::Slot(slot)
+                        if self.writes[pc].contains(slot) || edge.outputs.contains(slot));
+                    if !written {
+                        live.insert(var.clone());
                     }
                 }
-                if live != self.live[pc] {
-                    self.live[pc] = live;
-                    changed = true;
-                }
+            }
+            if live != self.live[pc] {
+                self.live[pc] = live;
+                pending.extend(&predecessors[pc]);
             }
         }
     }

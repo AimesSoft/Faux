@@ -76,7 +76,7 @@ struct Shape<'a> {
     uses: Vec<BTreeSet<Id>>,
     /// 每步之前在所有路径上都在场的槽（前向取交）。
     present: Vec<BTreeSet<Id>>,
-    /// 每步之前每个槽的到达定义。
+    /// 每步之前每个槽的到达定义；区域没有挂起点时为空。
     reaching: Vec<BTreeMap<Id, BTreeSet<Def>>>,
 }
 
@@ -106,7 +106,10 @@ impl<'a> Shape<'a> {
             .map(|pc| shape.step_edges(pc, &suspending, &types, program))
             .collect();
         shape.present = shape.always_present();
-        shape.reaching = shape.reach();
+        // 到达定义只用来从挂起点追溯局部根；没有挂起点的区域不必算。
+        if shape.edges.iter().flatten().any(|edge| edge.suspend) {
+            shape.reaching = shape.reach();
+        }
         shape
     }
 
@@ -209,26 +212,29 @@ impl<'a> Shape<'a> {
     /// 每步之前活跃的槽。
     fn live(&self) -> Vec<BTreeSet<Id>> {
         let mut before = vec![BTreeSet::new(); self.region.steps.len()];
-        loop {
-            let mut changed = false;
-            for pc in (0..before.len()).rev() {
-                let mut live = self.uses[pc].clone();
-                for edge in &self.edges[pc] {
-                    for slot in &before[edge.target] {
-                        if !edge.writes.contains(slot) && !edge.kills.contains(slot) {
-                            live.insert(slot.clone());
-                        }
-                    }
-                }
-                if live != before[pc] {
-                    before[pc] = live;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return before;
+        let mut predecessors = vec![vec![]; before.len()];
+        for (pc, edges) in self.edges.iter().enumerate() {
+            for edge in edges {
+                predecessors[edge.target].push(pc);
             }
         }
+        // 自后向前，后继的活跃集变了才重算。
+        let mut pending: BTreeSet<usize> = (0..before.len()).collect();
+        while let Some(pc) = pending.pop_last() {
+            let mut live = self.uses[pc].clone();
+            for edge in &self.edges[pc] {
+                for slot in &before[edge.target] {
+                    if !edge.writes.contains(slot) && !edge.kills.contains(slot) {
+                        live.insert(slot.clone());
+                    }
+                }
+            }
+            if live != before[pc] {
+                before[pc] = live;
+                pending.extend(&predecessors[pc]);
+            }
+        }
+        before
     }
 
     /// 每个程序点之前每个槽的到达定义。

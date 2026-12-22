@@ -47,6 +47,20 @@ impl Options {
 /// 对整个模块折叠。`records` 给出各函数里来自事实的位点，开口版据此认出不能折叠的字面量。
 pub fn run(module: &Module, records: &Names<Record>, options: Options) -> Result<Module, String> {
     crate::verify::verify(module).map_err(|errors| format!("{errors:#?}"))?;
+    let output = apply(module, records, options);
+    crate::verify::verify(&output).map_err(|errors| format!("折叠后未通过校验：{errors:#?}"))?;
+    Ok(output)
+}
+
+/// 管线里的一步：输出只查结构，事实留给管线末尾的整体校验重新证明。
+pub fn step(module: &Module, records: &Names<Record>, options: Options) -> Result<Module, String> {
+    let output = apply(module, records, options);
+    crate::verify::verify_structure(&output)
+        .map_err(|errors| format!("折叠后结构不成立：{errors:#?}"))?;
+    Ok(output)
+}
+
+fn apply(module: &Module, records: &Names<Record>, options: Options) -> Module {
     let mut output = module.clone();
     for (name, function) in &mut output.functions {
         let backed: BTreeSet<String> = records
@@ -61,8 +75,7 @@ pub fn run(module: &Module, records: &Names<Record>, options: Options) -> Result
             .unwrap_or_default();
         fold_function(module, function, &backed, options);
     }
-    crate::verify::verify(&output).map_err(|errors| format!("折叠后未通过校验：{errors:#?}"))?;
-    Ok(output)
+    output
 }
 
 /// 折叠一遍还会改写的指令条数（含检查改断言）；折叠完成后应为零。

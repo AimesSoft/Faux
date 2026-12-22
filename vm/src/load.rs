@@ -150,13 +150,13 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget) -
         .collect();
     let mut module = built;
     if passes.inline {
-        module = faux_mid::inline::run(&module, faux_mid::inline::Options::interpreter())?.module;
+        module = faux_mid::inline::step(&module, faux_mid::inline::Options::interpreter())?.module;
     }
     if passes.promote {
-        module = faux_mid::promote::run(&module)?.module;
+        module = faux_mid::promote::step(&module)?.module;
     }
     if passes.fold {
-        module = faux_mid::fold::run(&module, &Default::default(), faux_mid::fold::Options::closed())?;
+        module = faux_mid::fold::step(&module, &Default::default(), faux_mid::fold::Options::closed())?;
     }
     if passes.checks {
         faux_mid::checks::eliminate(&mut module);

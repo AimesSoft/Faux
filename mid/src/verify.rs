@@ -76,13 +76,13 @@ pub fn verify_structure(module: &Module) -> Result<(), Vec<Error>> {
 }
 
 fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
-    let mut errors = vec![];
-    for (name, function) in &module.functions {
-        let valid = Func::new(module, name, function, &mut errors).run(facts);
-        if valid && crate::meter::is_localized(function) {
-            errors.extend(crate::meter::verify_function(name, function));
-        }
-    }
+    let functions: Vec<_> = module.functions.iter().collect();
+    let errors: Vec<Error> = crate::parallel::map(module, &functions, |(name, function)| {
+        check_function(module, name, function, facts)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     if errors.is_empty() {
         Ok(())
     } else {
@@ -92,17 +92,30 @@ fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
 
 /// 只校验一个函数（连同它的事实）；各遍试做一次变换后用它决定留不留。
 pub fn verify_function(module: &Module, name: &Id) -> Result<(), Vec<Error>> {
-    let mut errors = vec![];
-    let function = &module.functions[name];
-    let valid = Func::new(module, name, function, &mut errors).run(true);
-    if valid && crate::meter::is_localized(function) {
-        errors.extend(crate::meter::verify_function(name, function));
-    }
+    verify_candidate(module, name, &module.functions[name])
+}
+
+/// 校验 `function` 能否顶替模块里的函数 `name`；模块本身不动。
+pub(crate) fn verify_candidate(
+    module: &Module,
+    name: &Id,
+    function: &Function,
+) -> Result<(), Vec<Error>> {
+    let errors = check_function(module, name, function, true);
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
     }
+}
+
+fn check_function(module: &Module, name: &Id, function: &Function, facts: bool) -> Vec<Error> {
+    let mut errors = vec![];
+    let valid = Func::new(module, name, function, &mut errors).run(facts);
+    if valid && crate::meter::is_localized(function) {
+        errors.extend(crate::meter::verify_function(name, function));
+    }
+    errors
 }
 
 /// 一个没有账本观察者、算得出计费上界的循环：循环头、循环体各块、一次进入里三类计费次数的上界
@@ -163,19 +176,28 @@ pub(crate) fn check_evidence(
     module: &Module,
     names: &BTreeSet<Id>,
 ) -> BTreeMap<(Id, BlockId, usize), Evidence> {
-    let mut evidence = BTreeMap::new();
-    let mut errors = vec![];
-    for (name, function) in module.functions.iter().filter(|(name, _)| names.contains(*name)) {
+    let functions: Vec<_> = module
+        .functions
+        .iter()
+        .filter(|(name, _)| names.contains(*name))
+        .collect();
+    crate::parallel::map(module, &functions, |(name, function)| {
+        let mut errors = vec![];
         let mut func = Func::new(module, name, function, &mut errors);
-        if func.prepare() {
-            for (spot, proof) in facts::evidence(&func) {
-                if let Spot::Inst(block, index) = spot {
-                    evidence.insert((name.clone(), block, index), proof);
-                }
-            }
+        if !func.prepare() {
+            return vec![];
         }
-    }
-    evidence
+        facts::evidence(&func)
+            .into_iter()
+            .filter_map(|(spot, proof)| match spot {
+                Spot::Inst(block, index) => Some((((*name).clone(), block, index), proof)),
+                _ => None,
+            })
+            .collect()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 type Check = Result<(), String>;
@@ -382,9 +404,35 @@ struct Func<'a> {
     index: BTreeMap<BlockId, usize>,
     defs: BTreeMap<ValueId, Def>,
     reachable: Vec<bool>,
-    idom: Vec<usize>,
+    /// 支配树上的先序进入号与离开号：`a` 支配 `b` 当且仅当 `b` 的进入号落在 `a` 的区间里。
+    tree: Vec<(usize, usize)>,
     /// 挂起点的后继块：挂起之后的代码只能用从帧状态来的值。
     resumes: Vec<usize>,
+}
+
+/// 支配树各块的先序区间：（进入号，子树之后的号）。`order` 是逆后序，直接支配者总排在前面；
+/// 不可达的块得到空区间。
+fn tree_spans(idom: &[usize], order: &[usize]) -> Vec<(usize, usize)> {
+    let mut size = vec![1; idom.len()];
+    for &block in order.iter().skip(1).rev() {
+        size[idom[block]] += size[block];
+    }
+    let mut spans = vec![(0, 0); idom.len()];
+    // 各块下一个子块的进入号。
+    let mut next = vec![0; idom.len()];
+    for (position, &block) in order.iter().enumerate() {
+        let enter = if position == 0 {
+            0
+        } else {
+            let parent = idom[block];
+            let enter = next[parent];
+            next[parent] += size[block];
+            enter
+        };
+        spans[block] = (enter, enter + size[block]);
+        next[block] = enter + 1;
+    }
+    spans
 }
 
 impl<'a> Func<'a> {
@@ -403,7 +451,7 @@ impl<'a> Func<'a> {
             index: BTreeMap::new(),
             defs: BTreeMap::new(),
             reachable: vec![],
-            idom: vec![],
+            tree: vec![],
             resumes: vec![],
         }
     }
@@ -828,8 +876,8 @@ impl<'a> Func<'a> {
                 }
             }
         }
+        self.tree = tree_spans(&idom, &order);
         self.reachable = seen;
-        self.idom = idom;
         self.resumes = blocks
             .iter()
             .filter_map(|block| match &block.end.term {
@@ -851,19 +899,8 @@ impl<'a> Func<'a> {
 
     /// 块 `a` 支配块 `b`。
     fn dominates(&self, a: usize, b: usize) -> bool {
-        if !self.reachable[b] {
-            return false;
-        }
-        let mut block = b;
-        loop {
-            if block == a {
-                return true;
-            }
-            if block == 0 {
-                return false;
-            }
-            block = self.idom[block];
-        }
+        let (enter, leave) = self.tree[a];
+        self.reachable[b] && enter <= self.tree[b].0 && self.tree[b].0 < leave
     }
 
     fn ty(&self, value: ValueId) -> Result<&Type, String> {

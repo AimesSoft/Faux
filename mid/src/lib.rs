@@ -19,6 +19,7 @@ pub mod ir;
 pub mod kill;
 pub mod memory;
 pub mod meter;
+mod parallel;
 pub mod promote;
 pub mod sweep;
 mod text;

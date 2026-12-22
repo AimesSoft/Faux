@@ -719,15 +719,15 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
     let options = if tabled { faux_mid::inline::Options::open() } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
     let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
     let module = if INLINING.with(std::cell::Cell::get) {
-        faux_mid::inline::run(&module, options).map_err(|error| format!("内联失败：{error}"))?.module
+        faux_mid::inline::step(&module, options).map_err(|error| format!("内联失败：{error}"))?.module
     } else {
         module
     };
-    let module = faux_mid::promote::run(&module).map_err(|error| format!("局部提升失败：{error}"))?.module;
+    let module = faux_mid::promote::step(&module).map_err(|error| format!("局部提升失败：{error}"))?.module;
     let mut module = if tabled {
         module
     } else {
-        faux_mid::fold::run(&module, &faux_exec::abi::Names::new(), faux_mid::fold::Options::closed())
+        faux_mid::fold::step(&module, &faux_exec::abi::Names::new(), faux_mid::fold::Options::closed())
             .map_err(|error| format!("折叠失败：{error}"))?
     };
     faux_mid::memory::eliminate(&mut module);

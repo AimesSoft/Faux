@@ -37,55 +37,67 @@ const BOOL: Type = Type::Word(Scalar::Bool);
 
 /// 对模块里每个已局部化余额的函数做循环版本化；返回改动了的函数。
 pub fn run(module: &mut Module) -> BTreeSet<Id> {
-    let names: Vec<Id> = module.functions.keys().cloned().collect();
+    let names: Vec<Id> = module
+        .functions
+        .iter()
+        .filter(|(_, function)| meter::is_localized(function))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let versions = {
+        let module = &*module;
+        crate::parallel::map(module, &names, |name| version_function(module, name))
+    };
     let mut changed = BTreeSet::new();
-    for name in names {
-        if !meter::is_localized(&module.functions[&name]) {
-            continue;
-        }
-        let original = module.functions[&name].clone();
-        let size = |blocks: &BTreeSet<BlockId>| -> usize {
-            original
-                .blocks
-                .iter()
-                .filter(|block| blocks.contains(&block.id))
-                .map(|block| block.body.len())
-                .sum()
-        };
-        let (loops, checks) = verify::loop_facts(module, &name);
-        let targets: Vec<MeteredLoop> = loops
-            .into_iter()
-            .filter(|found| {
-                (MIN_CHARGES..=MAX_CHARGES).contains(&found.bound[0])
-                    && size(&found.blocks) <= MAX_COPIED
-            })
-            .collect();
-        // 各循环互不相交，依次做在同一份函数上，做完整体复核一次；带长度项的不过就只留批量预检。
-        for lengths in [true, false] {
-            let mut function = original.clone();
-            let mut made = 0;
-            for target in &targets {
-                let candidate = lengths
-                    .then(|| version(&function, target, &checks, true))
-                    .flatten()
-                    .or_else(|| version(&function, target, &checks, false));
-                if let Some(next) = candidate {
-                    function = next;
-                    made += 1;
-                }
-            }
-            if made == 0 {
-                break;
-            }
+    for (name, function) in names.into_iter().zip(versions) {
+        if let Some(function) = function {
             module.functions.insert(name.clone(), function);
-            if verify::verify_function(module, &name).is_ok() {
-                changed.insert(name.clone());
-                break;
-            }
-            module.functions.insert(name.clone(), original.clone());
+            changed.insert(name);
         }
     }
     changed
+}
+
+/// 一个函数版本化后的样子；没有可做的循环或复核不过时没有结果。
+fn version_function(module: &Module, name: &Id) -> Option<Function> {
+    let original = &module.functions[name];
+    let size = |blocks: &BTreeSet<BlockId>| -> usize {
+        original
+            .blocks
+            .iter()
+            .filter(|block| blocks.contains(&block.id))
+            .map(|block| block.body.len())
+            .sum()
+    };
+    let (loops, checks) = verify::loop_facts(module, name);
+    let targets: Vec<MeteredLoop> = loops
+        .into_iter()
+        .filter(|found| {
+            (MIN_CHARGES..=MAX_CHARGES).contains(&found.bound[0])
+                && size(&found.blocks) <= MAX_COPIED
+        })
+        .collect();
+    // 各循环互不相交，依次做在同一份函数上，做完整体复核一次；带长度项的不过就只留批量预检。
+    for lengths in [true, false] {
+        let mut function = original.clone();
+        let mut made = 0;
+        for target in &targets {
+            let candidate = lengths
+                .then(|| version(&function, target, &checks, true))
+                .flatten()
+                .or_else(|| version(&function, target, &checks, false));
+            if let Some(next) = candidate {
+                function = next;
+                made += 1;
+            }
+        }
+        if made == 0 {
+            return None;
+        }
+        if verify::verify_candidate(module, name, &function).is_ok() {
+            return Some(function);
+        }
+    }
+    None
 }
 
 /// 资源上的静态字段路径。

@@ -97,7 +97,6 @@ pub struct Output {
 
 /// 对整个模块运行普通调用内联。
 pub fn run(module: &Module, options: Options) -> Result<Output, String> {
-    verify(module)?;
     let records = module
         .functions
         .keys()
@@ -109,10 +108,32 @@ pub fn run(module: &Module, options: Options) -> Result<Output, String> {
 /// 内联并合并被调者已取用的事实；调用点自己的 `Callee` 前提随调用消失。
 pub fn run_with_records(
     module: &Module,
-    mut records: Names<Record>,
+    records: Names<Record>,
     options: Options,
 ) -> Result<Output, String> {
     verify(module)?;
+    let output = apply(module, records, options)?;
+    verify(&output.module)?;
+    Ok(output)
+}
+
+/// 管线里的一步：输入输出只查结构，事实留给管线末尾的整体校验重新证明。
+pub fn step(module: &Module, options: Options) -> Result<Output, String> {
+    let structure = |module: &Module| {
+        crate::verify::verify_structure(module).map_err(|errors| format!("{errors:#?}"))
+    };
+    structure(module)?;
+    let records = module.functions.keys().map(|id| (id.clone(), Record::default())).collect();
+    let output = apply(module, records, options)?;
+    structure(&output.module)?;
+    Ok(output)
+}
+
+fn apply(
+    module: &Module,
+    mut records: Names<Record>,
+    options: Options,
+) -> Result<Output, String> {
     let mut output = Output {
         module: module.clone(),
         log: Log::default(),
@@ -150,7 +171,6 @@ pub fn run_with_records(
             pending.remove(&id);
         }
     }
-    verify(&output.module)?;
     output.records = records;
     Ok(output)
 }

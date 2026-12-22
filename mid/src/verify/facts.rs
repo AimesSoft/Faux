@@ -11,7 +11,11 @@ use faux_exec::{
     number::{Number, Overflow},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum World {
@@ -83,7 +87,8 @@ impl Current {
 struct State {
     facts: BTreeSet<Fact>,
     ranges: BTreeMap<ValueId, Interval>,
-    current: BTreeMap<ValueId, Current>,
+    /// 状态沿每条边复制，多数条目原样带过去，共享而不深拷贝。
+    current: BTreeMap<ValueId, Rc<Current>>,
     /// 条件区间：（布尔值，取值）成立时，这些值落在这些区间里。它们是 SSA 值之间的蕴含，
     /// 在汇合块上由「该布尔参数可能取这个值的那些入边」的区间取包络得到，不会被世界写杀死。
     implied: BTreeMap<(ValueId, bool), BTreeMap<ValueId, Interval>>,
@@ -116,9 +121,14 @@ impl State {
             let Some(new) = other.current.get(value) else {
                 return false;
             };
-            old.reads.extend(new.reads.iter().cloned());
+            if Rc::ptr_eq(old, new) {
+                return true;
+            }
+            if !new.reads.is_subset(&old.reads) {
+                Rc::make_mut(old).reads.extend(new.reads.iter().cloned());
+            }
             if old.observation.is_some() && old.observation != new.observation {
-                old.observation = None;
+                Rc::make_mut(old).observation = None;
             }
             true
         });
@@ -247,7 +257,30 @@ impl Observation {
     }
 }
 
+impl World {
+    fn all_values(&self, all: &dyn Fn(ValueId) -> bool) -> bool {
+        match self {
+            Self::Valid(p) | Self::WholeLocal(p, _) | Self::Case(p, _) => all(*p),
+            Self::UpperBound(p, index, _) => all(*p) && all(*index),
+            Self::Key(p, key) => all(*p) && all(*key),
+            Self::Installed(e, _) | Self::Alive(e) => all(*e),
+        }
+    }
+}
+
 impl Current {
+    /// 读与观察涉及的值全都满足 `kept`：沿边过去原样不变。
+    fn survives(&self, kept: &dyn Fn(ValueId) -> bool) -> bool {
+        self.reads.iter().all(|read| match read {
+            Read::Place(_, p) => kept(*p),
+            Read::Predicate(world) => world.all_values(kept),
+            Read::Opaque => true,
+        }) && self.observation.as_ref().is_none_or(|seen| match seen {
+            Observation::Len(p) | Observation::Tag(p) => kept(*p),
+            Observation::Test(world) | Observation::Bounds(world) => world.all_values(kept),
+        })
+    }
+
     fn rename(&self, value: Rename<'_>) -> Option<Self> {
         let reads = self
             .reads
@@ -398,7 +431,7 @@ pub(super) fn solve(function: &Func<'_>) -> Solution {
     let mut widened: Vec<BTreeMap<ValueId, (bool, bool)>> = vec![BTreeMap::new(); blocks.len()];
     let mut entry = State::default();
     for (value, _) in &blocks[0].params {
-        entry.current.insert(*value, Current::default());
+        entry.current.insert(*value, Rc::default());
     }
     entries[0] = Some(entry);
     // 待处理的块按逆后序取：一个块第一次处理时，它的前向前驱都已处理过，汇合处看到的是全部
@@ -430,20 +463,23 @@ pub(super) fn solve(function: &Func<'_>) -> Solution {
             .reads
             .intersects(Parts::WORLD.with(Parts::STRUCTURE));
         for (edge_index, (target, branch)) in edges.into_iter().enumerate() {
-            let mut state = state.clone();
+            // 只有分支给状态添东西，其余的边直接借用。
+            let mut state = Cow::Borrowed(&state);
             if let Some((test, yes)) = branch {
+                let state = state.to_mut();
                 if state.current.contains_key(&test) {
                     state.facts.insert(Fact::Branch(test, yes));
                 }
-                analysis.learn(&mut state, test, yes, false);
+                analysis.learn(state, test, yes, false);
             }
+            let state = &*state;
             let to = function.index[&target.block];
-            let incoming = analysis.edge(&state, to, target, opaque);
+            let incoming = analysis.edge(state, to, target, opaque);
             if !shaped[to].is_empty() && matches!(term, Term::Br(..) | Term::Jump(_)) {
                 let mut cases = Cases::new();
                 for &position in &shaped[to] {
                     let (arg, param) = (target.args[position], blocks[to].params[position].0);
-                    let known = analysis.truth(&state, arg, true);
+                    let known = analysis.truth(state, arg, true);
                     for yes in [true, false] {
                         let ranges = match known {
                             Some(truth) if truth != yes => None,
@@ -451,7 +487,7 @@ pub(super) fn solve(function: &Func<'_>) -> Solution {
                             None => {
                                 let mut assumed = state.clone();
                                 analysis.learn(&mut assumed, arg, yes, false);
-                                Some(analysis.edge(&assumed, to, target, opaque).ranges)
+                                Some(analysis.edge_ranges(&assumed, to, target))
                             }
                         };
                         cases.insert((param, yes), ranges);
@@ -705,6 +741,32 @@ impl Analysis<'_, '_> {
     }
 
     /// 边上的参数是同时赋值的。旧块参数与本块指令的上一圈结果不能留在新一圈。
+    /// 沿边进入 `to` 时带过去的区间：支配 `to` 的值原样保留，块参数取实参的区间。
+    fn edge_ranges(
+        &self,
+        state: &State,
+        to: usize,
+        target: &Target,
+    ) -> BTreeMap<ValueId, Interval> {
+        let params = &self.function.function.blocks[to].params;
+        let outputs = params.len() - target.args.len();
+        let mut ranges: BTreeMap<ValueId, Interval> = state
+            .ranges
+            .iter()
+            .filter(|(value, _)| {
+                let from = self.function.defs[value].block;
+                from != to && self.function.dominates(from, to)
+            })
+            .map(|(value, range)| (*value, *range))
+            .collect();
+        for (arg, (param, _)) in target.args.iter().zip(&params[outputs..]) {
+            if let Some(&range) = state.ranges.get(arg) {
+                ranges.insert(*param, range);
+            }
+        }
+        ranges
+    }
+
     fn edge(&self, state: &State, to: usize, target: &Target, opaque: bool) -> State {
         let params = &self.function.function.blocks[to].params;
         let outputs = params.len() - target.args.len();
@@ -742,14 +804,17 @@ impl Analysis<'_, '_> {
         for fact in &state.facts {
             next.facts.extend(fact.renames(&choices));
         }
-        for (&value, &range) in &state.ranges {
-            if keep(value).is_some() {
-                next.ranges.insert(value, range);
-            }
-        }
+        next.ranges = self.edge_ranges(state, to, target);
         for (&value, current) in &state.current {
             if keep(value).is_some()
-                && let Some(current) = current.rename(&keep).or_else(|| current.rename(&rename))
+                && let Some(current) = if current.survives(&|value| keep(value).is_some()) {
+                    Some(current.clone())
+                } else {
+                    current
+                        .rename(&keep)
+                        .or_else(|| current.rename(&rename))
+                        .map(Rc::new)
+                }
             {
                 next.current.insert(value, current);
             }
@@ -768,15 +833,12 @@ impl Analysis<'_, '_> {
             }
         }
         for (arg, (param, _)) in copies {
-            if let Some(&range) = state.ranges.get(&arg) {
-                next.ranges.insert(*param, range);
-            }
             let current = state
                 .current
                 .get(&arg)
                 .map(|current| current.rename_with(&choices, &rename))
                 .unwrap_or_default();
-            next.current.insert(*param, current);
+            next.current.insert(*param, Rc::new(current));
             if self.structural_valid(state, arg) {
                 next.learn(World::Valid(*param), true);
             }
@@ -787,7 +849,7 @@ impl Analysis<'_, '_> {
             } else {
                 Current::default()
             };
-            next.current.insert(*param, current);
+            next.current.insert(*param, Rc::new(current));
         }
         next
     }
@@ -1079,7 +1141,7 @@ impl Analysis<'_, '_> {
             // 收窄不改数值：收窄后的长度仍是那次长度读的观察，拿它作上界的比较照样成立。
             NarrowI32(value) => {
                 if let Some(current) = state.current.get(value) {
-                    return current.clone();
+                    return Current::clone(current);
                 }
             }
             IsCase(tag, name) => {
@@ -1196,7 +1258,7 @@ impl Analysis<'_, '_> {
         );
         self.kill(state, edit, &alias);
         if !inst.results.is_empty() {
-            let current = self.read(state, inst);
+            let current = Rc::new(self.read(state, inst));
             for (value, ty) in &inst.results {
                 if let Some(range) = self.result_range(state, op, *value) {
                     self.set_range(state, *value, range);

@@ -480,15 +480,31 @@ pub fn run(module: &Module) -> Result<Output, String> {
     Ok(output)
 }
 
+/// 管线里的一步：输出只查结构，事实留给管线末尾的整体校验重新证明。
+pub fn step(module: &Module) -> Result<Output, String> {
+    let output = apply(module);
+    crate::verify::verify_structure(&output.module)
+        .map_err(|errors| format!("提升后结构不成立：{errors:#?}"))?;
+    Ok(output)
+}
+
 /// 提升但不校验。
 pub fn apply(module: &Module) -> Output {
     let verdicts = analyze(module);
-    let mut module = module.clone();
-    let layouts = module.config.layouts.clone();
+    let mut chosen: BTreeMap<&Id, Vec<ValueId>> = BTreeMap::new();
     for verdict in verdicts.iter().filter(|verdict| verdict.keep.is_none()) {
-        let function = module.functions.get_mut(&verdict.function).unwrap();
-        promote(&layouts, function, verdict.local);
+        chosen.entry(&verdict.function).or_default().push(verdict.local);
     }
+    let chosen: Vec<_> = chosen.into_iter().collect();
+    let functions = crate::parallel::map(module, &chosen, |(name, locals)| {
+        let mut function = module.functions[*name].clone();
+        for local in locals {
+            promote(&module.config.layouts, &mut function, *local);
+        }
+        ((*name).clone(), function)
+    });
+    let mut module = module.clone();
+    module.functions.extend(functions);
     Output { module, verdicts }
 }
 
