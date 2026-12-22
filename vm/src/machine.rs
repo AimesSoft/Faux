@@ -18,6 +18,7 @@ mod portable;
 pub(crate) mod whole;
 pub use mixed::*;
 mod numeric;
+mod opt;
 mod simulation;
 pub use simulation::Simulation;
 use std::rc::Rc;
@@ -176,8 +177,11 @@ impl Frame {
         }
     }
 
-    fn to_segment(&self, code: &Code, world: &World, parent: Option<&Function>) -> Segment {
+    fn to_segment(&self, code: &Code, world: &World, parent: Option<(&Function, usize)>) -> Segment {
         let func = &code.funcs[self.func];
+        if func.optimized {
+            return self.optimized_segment(code, world, parent);
+        }
         let window: faux_exec::abi::Names<Operand> = if self.pc == 0 {
             (0..func.params)
                 .map(|reg| {
@@ -219,7 +223,7 @@ impl Frame {
             activation: self.activation,
             region: func.name.clone(),
             point: func.sites[self.pc].clone(),
-            result: self.result.map(|reg| parent.expect("非根帧必须属于调用者").names[reg].clone()),
+            result: self.result.map(|reg| result_name(parent, reg)),
             layer: self.layer,
             window,
             slots,
@@ -227,11 +231,82 @@ impl Frame {
         }
     }
 
+    /// 优化函数的帧换成规范段：恢复点、活槽和参数窗口都按恢复表取。
+    fn optimized_segment(&self, code: &Code, world: &World, parent: Option<(&Function, usize)>) -> Segment {
+        let func = &code.funcs[self.func];
+        let resume = func.resume.iter().find(|resume| resume.pc == self.pc).expect("挂起后继不在恢复表里");
+        let params = || (0..func.params).map(|reg| {
+            (func.names[reg].clone(), canonical_operand(&self.regs.get(reg), &func.types[reg], &code.cfg, world))
+        }).collect::<faux_exec::abi::Names<Operand>>();
+        let window = if self.pc == 0 {
+            params()
+        } else {
+            self.window
+                .as_ref()
+                .expect("可挂起帧必须保留入口窗口")
+                .iter()
+                .enumerate()
+                .map(|(reg, slot)| (func.names[reg].clone(), canonical_operand(slot, &func.types[reg], &code.cfg, world)))
+                .collect()
+        };
+        let slots = if self.pc == 0 {
+            window.clone()
+        } else {
+            resume.slots.iter().map(|carried| (carried.name.clone(), carried_operand(carried, &self.regs, &code.cfg, world))).collect()
+        };
+        Segment {
+            activation: self.activation,
+            region: func.name.clone(),
+            point: resume.point.clone(),
+            result: self.result.map(|reg| result_name(parent, reg)),
+            layer: self.layer,
+            window,
+            slots,
+            owner: self.owner.and_then(|func| code.funcs[func].owner.clone()),
+        }
+    }
+
+    /// 规范段恢复成优化函数的帧：按恢复点找到挂起后继，活槽和窗口写回承载它们的寄存器。
+    fn optimized_frame(code: &Code, world: &mut World, segment: Segment, parent: Option<(&Function, usize)>,
+        func_index: usize) -> Result<Self, String>
+    {
+        let func = &code.funcs[func_index];
+        let resume = func.resume.iter().find(|resume| resume.point == segment.point).ok_or("逻辑恢复点不存在")?;
+        let mut args = vec![Slot::Empty; func.params];
+        for (reg, name) in func.names[..func.params].iter().enumerate() {
+            let operand = segment.window.get(name).ok_or("规范帧缺少参数窗口")?;
+            args[reg] = restore_slot(operand.clone(), &func.types[reg], world)?;
+        }
+        let result = segment.result.as_deref().map(|name| result_register(parent, name)).transpose()?;
+        let owner = segment
+            .owner
+            .map(|owner| {
+                code.funcs
+                    .iter()
+                    .position(|func| func.owner.as_deref() == Some(owner.as_str()))
+                    .ok_or("续体的计量归属不存在")
+            })
+            .transpose()?;
+        let mut frame = Self::new(code, func_index, segment.activation, owner, result, segment.layer, args);
+        frame.pc = resume.pc;
+        if resume.pc != 0 {
+            for carried in &resume.slots {
+                let operand = segment.slots.get(&carried.name).ok_or("规范帧缺少活槽")?;
+                restore_carried(carried, operand.clone(), &mut frame.regs, world)?;
+            }
+            for carried in &resume.window {
+                let operand = segment.window.get(&carried.name).ok_or("规范帧缺少参数窗口")?;
+                restore_carried(carried, operand.clone(), &mut frame.regs, world)?;
+            }
+        }
+        Ok(frame)
+    }
+
     fn from_segment(
         code: &Code,
         world: &mut World,
         segment: Segment,
-        parent: Option<&Function>,
+        parent: Option<(&Function, usize)>,
     ) -> Result<Self, String> {
         let func_index = code
             .funcs
@@ -239,6 +314,10 @@ impl Frame {
             .position(|func| func.name == segment.region)
             .ok_or("续体的区域不存在")?;
         let func = &code.funcs[func_index];
+        if func.optimized {
+            return Self::optimized_frame(code, world, segment, parent, func_index);
+        }
+        let parent_frame = parent;
         let pc = func
             .sites
             .iter()
@@ -261,15 +340,8 @@ impl Frame {
         }
         let result = segment
             .result
-            .map(|name| {
-                let parent = parent.ok_or("根帧不能有挂起结果")?;
-                let reg = parent
-                    .names
-                    .iter()
-                    .position(|slot| slot == &name)
-                    .ok_or("挂起结果槽不存在")?;
-                Ok::<usize, &str>(reg)
-            })
+            .as_deref()
+            .map(|name| result_register(parent_frame, name))
             .transpose()?;
         let owner = segment
             .owner
@@ -300,6 +372,55 @@ impl Frame {
         }
         Ok(frame)
     }
+}
+
+/// 子帧的挂起结果在调用者里的槽名：优化的调用者按它挂起后继的恢复表取。
+fn result_name(parent: Option<(&Function, usize)>, reg: Reg) -> String {
+    let (parent, pc) = parent.expect("非根帧必须属于调用者");
+    if parent.optimized {
+        let resume = parent.resume.iter().find(|resume| resume.pc == pc).expect("挂起后继不在恢复表里");
+        let (name, target) = resume.result.as_ref().expect("挂起后继没有调用结果");
+        debug_assert_eq!(*target, reg);
+        name.clone()
+    } else {
+        parent.names[reg].clone()
+    }
+}
+
+/// 规范段的结果槽名换成调用者里接收返回值的寄存器。
+fn result_register(parent: Option<(&Function, usize)>, name: &str) -> Result<Reg, String> {
+    let (parent, pc) = parent.ok_or("根帧不能有挂起结果")?;
+    if parent.optimized {
+        let resume = parent.resume.iter().find(|resume| resume.pc == pc).ok_or("挂起后继不在恢复表里")?;
+        match &resume.result {
+            Some((slot, reg)) if slot == name => Ok(*reg),
+            _ => Err("挂起结果槽不存在".into()),
+        }
+    } else {
+        parent.names.iter().position(|slot| slot == name).ok_or_else(|| "挂起结果槽不存在".into())
+    }
+}
+
+/// 恢复表里一个槽的规范操作数：平铺的叶拼回执行形的值。
+fn carried_operand(carried: &crate::opt::Carried, regs: &Registers, cfg: &faux_exec::ir::Config, world: &World) -> Operand {
+    match &carried.shape {
+        None => canonical_operand(&regs.get(carried.regs[0]), &carried.ty, cfg, world),
+        Some(shape) => Operand::Data(opt::pack(shape, regs, &mut carried.regs.iter(), world)),
+    }
+}
+
+fn restore_carried(carried: &crate::opt::Carried, operand: Operand, regs: &mut Registers, world: &mut World) -> Result<(), String> {
+    match &carried.shape {
+        None => {
+            let slot = restore_slot(operand, &carried.ty, world)?;
+            regs.set(carried.regs[0], slot);
+        }
+        Some(shape) => {
+            let Operand::Data(value) = operand else { return Err("规范帧槽类型不符".into()) };
+            opt::unpack(shape, &value, regs, &mut carried.regs.iter(), world);
+        }
+    }
+    Ok(())
 }
 
 fn register(func: &Function, name: &str) -> Reg {
@@ -743,7 +864,7 @@ impl Code {
         }
         let frames = frames.into_iter().rev().flatten().collect::<Vec<_>>();
         for (index, frame) in frames.iter().enumerate() {
-            let parent = index.checked_sub(1).map(|parent| &self.funcs[frames[parent].func]);
+            let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             segments.push(frame.to_segment(self, world, parent));
         }
         Saved::from_task(
@@ -760,7 +881,7 @@ impl Code {
         let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
         let mut frames: Vec<Frame> = Vec::with_capacity(task.segments.len());
         for (index, segment) in task.segments.into_iter().enumerate() {
-            let parent = index.checked_sub(1).map(|parent| &self.funcs[frames[parent].func]);
+            let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             frames.push(Frame::from_segment(self, world, segment, parent)?);
         }
         Ok(Stack { head: None, frames })
@@ -870,7 +991,8 @@ impl DirectCall {
     fn link(code: &Code, caller: &Function, op: &Ins) -> Option<Self> {
         let Ins::Enter { target, layer: false, args, .. } = op else { return None };
         let callee = &code.funcs[*target];
-        if callee.lower.is_some() { return None; }
+        // 可挂起的被调者要保留入口窗口（挂起时存进规范帧），不走直接调用。
+        if callee.lower.is_some() || callee.suspendable { return None; }
         let mut plan = Self { target: *target, words: vec![], sides: vec![], exclusive: vec![],
             live: vec![0; callee.registers.words.div_ceil(64)].into_boxed_slice() };
         for &(arg, src) in args {
@@ -1175,11 +1297,22 @@ impl Driver<'_> {
         &mut self,
         stack: &mut Stack,
     ) -> Result<SegmentExit, Failure> {
+        let previous = crate::count::switch(crate::count::Owner::Vm);
+        let result = self.execute_stack::<TRACE, FAST>(stack);
+        crate::count::flush(self.count);
+        crate::count::switch(previous);
+        result
+    }
+    fn execute_stack<const TRACE: bool, const FAST: bool>(
+        &mut self,
+        stack: &mut Stack,
+    ) -> Result<SegmentExit, Failure> {
         let mut memo_fill = None;
         loop {
             #[cfg(feature = "portable")]
             let canonical_stack = stack.has_suspendable(self.code);
             let frame = stack.last_mut().unwrap();
+            crate::count::seen(self.code, frame.func, self.count);
             let func = &self.code.funcs[frame.func];
             #[cfg(feature = "portable")]
             if FAST && !TRACE && !canonical_stack && !self.code.leaf_cache && self.mixed_identity.is_none() && frame.native.is_none()
@@ -1216,10 +1349,14 @@ impl Driver<'_> {
                     mixed::NativeState::Resume(_) => None,
                 };
                 let mut context = MixedNativeContext { driver: self, activation: frame.activation, owner: frame.owner, target: frame.func };
+                crate::count::native_call();
+                let previous = crate::count::switch(crate::count::Owner::Native);
                 let result = match native {
                     mixed::NativeState::Enter(handler) => handler(&mut context, args.unwrap()),
                     mixed::NativeState::Resume(resume) => resume(&mut context),
-                }?;
+                };
+                crate::count::switch(previous);
+                let result = result?;
                 match result {
                     MixedNativeOutcome::Suspended(resume) => {
                         frame.native = Some(mixed::NativeState::Resume(resume));
@@ -1239,6 +1376,9 @@ impl Driver<'_> {
                         continue;
                     }
                 }
+            }
+            if func.optimized {
+                self.run_opt(frame, func)?;
             }
             let pc = frame.pc;
             let entry = if FAST && !TRACE { self.hot.entries[frame.func][pc] } else { hot::Entry::Ordinary };
@@ -2462,7 +2602,7 @@ impl Driver<'_> {
                             self.world.project_into(&parent.materialized(), step, target)?;
                             self.places += 1;
                         } else {
-                            store!(dst, Slot::Location(self.world.project(place!(src), step)?));
+                            store!(dst, Slot::Location(self.world.project_key(place!(src), step)?));
                         }
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
@@ -2817,6 +2957,40 @@ impl Driver<'_> {
                             mark!("Back");
                         }
                     }
+                    Invoke { dst, target, layer, args } => {
+                        let (target, native) = self.resolve_call(*target, frame.owner);
+                        let callee = &self.code.funcs[target];
+                        let activation = if *layer {
+                            frame.activation
+                        } else {
+                            self.serial += 1;
+                            self.serial
+                        };
+                        mark!("{} {}", if *layer { "Next" } else { "Call" }, callee.name);
+                        let keep = callee.lower.is_some() || callee.suspendable;
+                        let banks = if FAST && !TRACE && !*layer && callee.lower.is_none() {
+                            self.call_slots.pop().unwrap_or_default()
+                        } else { Banks::default() };
+                        let mut child = Registers::new(callee, vec![], banks);
+                        let mut window = keep.then(|| vec![Slot::Empty; callee.params]);
+                        for &(arg, src) in args {
+                            if window.is_none() && regs.is_word(src) && child.is_word(arg) {
+                                child.set_word(arg, regs.word(src));
+                                self.copied += 8;
+                                continue;
+                            }
+                            let value = regs.get(src).into_owned();
+                            self.copied += value.bytes();
+                            if let Some(window) = &mut window {
+                                window[arg] = value.clone();
+                            }
+                            child.set(arg, value);
+                        }
+                        enter = Some(Frame { func: target, pc: 0, activation,
+                            owner: callee.owner.as_ref().map(|_| target).or(frame.owner), result: Some(*dst),
+                            layer: *layer, window: window.map(Rc::new), regs: child, blocks: vec![], native });
+                    }
+                    Opt(_) => unreachable!("优化指令由紧凑循环执行"),
                     Yield(next) => {
                         frame.pc = *next;
                         yielded = true;
@@ -2936,13 +3110,16 @@ impl Code {
         }
     }
     fn driver(&self) -> Driver<'_> {
-        let mut world = World::new(self);
+        self.driver_with(World::new(self))
+    }
+    /// 用给定的世界建驱动；快路径的表按这份字节码重新链接。
+    fn driver_with(&self, mut world: World) -> Driver<'_> {
         #[allow(unused_mut)]
         let mut hot = hot::Engine::new(self, &mut world);
         #[cfg(feature = "portable")]
         let portable = if self.portable_enabled {
             self.funcs.iter().zip(&mut hot.entries).map(|(func, entries)| {
-                let image = portable::VerifiedImage::new(func, &self.cfg, |pc| entries[pc] == hot::Entry::Ordinary);
+                let image = portable::VerifiedImage::new(func, &self.cfg, |pc| !func.optimized && entries[pc] == hot::Entry::Ordinary);
                 for (pc, entry) in entries.iter_mut().enumerate() {
                     if image.starts(pc) {
                         *entry = hot::Entry::Portable;

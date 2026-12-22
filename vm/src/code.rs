@@ -27,23 +27,27 @@ pub(crate) struct RegisterLayout {
     pub words: usize,
     pub sides: usize,
 }
+/// 执行形槽类型在字节码里是否放进字寄存器，及字的解释。
+pub(crate) fn word_layout(ty: &Ty, cfg: &Config) -> Option<WordLayout> {
+    use faux_exec::{abi::Layout, number::Number};
+    match ty {
+        Ty::Value(key) => match &cfg.layouts[key] {
+            Layout::I32 if key == "i32" => Some(WordLayout::Int),
+            Layout::I32 => Some(WordLayout::Signed32),
+            Layout::Bool if key == "bool" => Some(WordLayout::Bool),
+            Layout::Bool => Some(WordLayout::BoolObject),
+            Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => Some(WordLayout::Signed),
+            Layout::Entity | Layout::Snapshot | Layout::Number(_) => Some(WordLayout::Unsigned),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 impl RegisterLayout {
     fn new(slots: &[(&String, &Ty)], cfg: &Config) -> Self {
-        use faux_exec::{abi::Layout, number::Number};
         let (mut words, mut sides) = (0, 0);
         let entries = slots.iter().map(|(_, ty)| {
-            let word = match ty {
-                Ty::Value(key) => match &cfg.layouts[key] {
-                    Layout::I32 if key == "i32" => Some(WordLayout::Int),
-                    Layout::I32 => Some(WordLayout::Signed32),
-                    Layout::Bool if key == "bool" => Some(WordLayout::Bool),
-                    Layout::Bool => Some(WordLayout::BoolObject),
-                    Layout::I64 | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => Some(WordLayout::Signed),
-                    Layout::Entity | Layout::Snapshot | Layout::Number(_) => Some(WordLayout::Unsigned),
-                    _ => None,
-                },
-                _ => None,
-            };
+            let word = word_layout(ty, cfg);
             if let Some(word) = word {
                 words += 1;
                 Register::Word(words - 1, word)
@@ -157,6 +161,16 @@ pub(crate) enum Ins {
     Jump(usize),
     Back(usize),
     Branch(Reg, usize, usize),
+    /// 优化代码的字层面指令，见 `opt.rs`。
+    Opt(crate::opt::OptOp),
+    /// 优化代码里未内联的调用或进入下层：重叠门禁和计费已由前面的指令做过，这里只建帧。
+    /// 进入下层时 `args` 是替换后的完整窗口。
+    Invoke {
+        dst: Reg,
+        target: usize,
+        layer: bool,
+        args: Vec<(Reg, Reg)>,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Fixed {
@@ -183,6 +197,12 @@ pub(crate) struct Function {
     pub resume_slots: Vec<Vec<String>>,
     pub resume_points: Vec<bool>,
     pub suspendable: bool,
+    /// 由中端优化后降级的函数：寄存器不再与执行形的槽一一对应，挂起时按 `resume` 换成规范帧。
+    #[serde(default)]
+    pub optimized: bool,
+    /// 优化函数的恢复表：每个挂起后继对应的规范恢复点和活槽所在的寄存器。
+    #[serde(default)]
+    pub resume: Vec<crate::opt::Resume>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -645,6 +665,8 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         }
         Queue(_, args, delay) => *delay == Some(reg) || args.iter().any(|(_, src)| *src == reg),
         Detach(..) | Yield(_) | Back(_) | Jump(_) => false,
+        Opt(op) => op.reads().contains(&reg) || op.writes().contains(&reg),
+        Invoke { dst, args, .. } => *dst == reg || args.iter().any(|(_, src)| *src == reg),
     }
 }
 
@@ -683,6 +705,28 @@ pub fn verify(source: &Program, bytes: &[u8]) -> Result<Code, String> {
 pub fn verify_text(source: &str, bytes: &[u8]) -> Result<Code, String> {
     verify_image(compile_text(source)?, bytes)
 }
+impl Code {
+    /// 读入不可信的优化字节码：契约与流检查都过了才用；不序列化的运行时元数据取自本会话的执行形降级。
+    pub(crate) fn adopt(self, bytes: &[u8]) -> Result<Code, String> {
+        let mut image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
+        self.check_stream(&image)?;
+        image.leaf_cache = self.leaf_cache;
+        image.base_ids = self.base_ids;
+        #[cfg(feature = "portable")]
+        {
+            image.portable_enabled = self.portable_enabled;
+            image.whole = self
+                .whole
+                .into_iter()
+                .zip(&image.funcs)
+                .map(|(whole, func)| if func.optimized { None } else { whole })
+                .collect();
+        }
+        image.link_direct_calls();
+        Ok(image)
+    }
+}
+
 fn verify_image(code: Code, bytes: &[u8]) -> Result<Code, String> {
     let mut image: Code = serde_json::from_slice(bytes).map_err(|_| "字节码编码损坏")?;
     code.check_stream(&image)?;
@@ -750,196 +794,13 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             resume_slots,
             resume_points,
             suspendable,
+            optimized: false,
+            resume: vec![],
         };
         for (pc, step) in region.steps.iter().enumerate() {
-            use Op::*;
             let reg = |key: &String| regs[key];
             let addr = |key: &String| targets[key];
-            let ins = match &step.op {
-                Int(dst, num) => Ins::Int(reg(dst), *num),
-                Const(dst, value) => Ins::Const(reg(dst), value.clone()),
-                Add(dst, left, right) => Ins::Add(reg(dst), reg(left), reg(right)),
-                Add64(dst, left, right) => Ins::Add64(reg(dst), reg(left), reg(right)),
-                Adjust {
-                    dst,
-                    src,
-                    delta,
-                    scale,
-                    floor,
-                    cap,
-                } => Ins::Adjust(
-                    reg(dst),
-                    reg(src),
-                    [
-                        Some(delta.clone()),
-                        Some(scale.clone()),
-                        floor.clone(),
-                        cap.clone(),
-                    ],
-                ),
-                Arithmetic32(dst, kind, left, right) => {
-                    Ins::Arithmetic32(reg(dst), *kind, reg(left), reg(right))
-                }
-                Numeric(dst, kind, left, right) => {
-                    Ins::Numeric(reg(dst), *kind, reg(left), reg(right))
-                }
-                Convert(dst, src) => Ins::Convert(reg(dst), reg(src)),
-                Equal(dst, left, right, negate) => {
-                    Ins::Equal(reg(dst), reg(left), reg(right), *negate)
-                }
-                Mark => Ins::Mark,
-                Todo => Ins::Todo,
-                Snapshot(dst) => Ins::Snapshot(reg(dst)),
-                PackSum(dst, tag, src) => Ins::PackSum(reg(dst), tag.clone(), reg(src)),
-                IsCase(dst, src, tag) => Ins::IsCase(reg(dst), reg(src), tag.clone()),
-                PackRecord(dst, fields) => Ins::Record(
-                    reg(dst),
-                    fields
-                        .iter()
-                        .map(|(key, src)| (key.clone(), reg(src)))
-                        .collect(),
-                ),
-                Less(dst, left, right) => Ins::Less(reg(dst), reg(left), reg(right)),
-                Copy(dst, src) => Ins::Copy(reg(dst), reg(src)),
-                Local(dst, src) => Ins::Local(reg(dst), reg(src)),
-                ReadOnlyLocal(dst, src) => Ins::ReadOnlyLocal(reg(dst), reg(src)),
-                BorrowRead(dst, src) => Ins::BorrowRead(reg(dst), reg(src)),
-                IntegerRepr(dst, src) => Ins::IntegerRepr(reg(dst), reg(src)),
-                ProbePlace(dst, src, step, end) => {
-                    use faux_exec::ir::PlaceProjection as P;
-                    let step = match step {
-                        P::Identity => Project::Identity,
-                        P::Field(key) => Project::Field(key.clone()),
-                        P::Case(key) => Project::Case(key.clone()),
-                        P::Index(key) => Project::Index(reg(key)),
-                        P::Key(key) => Project::Key(reg(key)),
-                    };
-                    Ins::ProbePlace(reg(dst), reg(src), step, addr(end))
-                }
-                Resource(dst, key) => Ins::Resource(reg(dst), key.clone()),
-                Component(dst, born, key) => Ins::Component(reg(dst), *born, key.clone()),
-                Field(dst, src, key) => Ins::Field(reg(dst), reg(src), key.clone()),
-                Case(dst, src, key) => Ins::Case(reg(dst), reg(src), key.clone()),
-                Index(dst, src, key) => Ins::Index(reg(dst), reg(src), reg(key)),
-                Key(dst, src, key) => Ins::Key(reg(dst), reg(src), reg(key)),
-                Read(dst, src) => Ins::Read(reg(dst), reg(src)),
-                TryRead(dst, src) => Ins::TryRead(reg(dst), reg(src)),
-                Write(dst, src) => Ins::Write(reg(dst), reg(src)),
-                Put(dst, key, src) => Ins::Put(reg(dst), reg(key), reg(src)),
-                Remove(dst, key) => Ins::Remove(reg(dst), reg(key)),
-                Insert(dst, key, src) => Ins::Insert(reg(dst), reg(key), reg(src)),
-                Erase(dst, key) => Ins::Erase(reg(dst), reg(key)),
-                Sort(dst) => Ins::Sort(reg(dst)),
-                Clear(dst) => Ins::Clear(reg(dst)),
-                Install(born, key, src) => Ins::Install(*born, key.clone(), reg(src)),
-                Detach(born, key) => Ins::Detach(*born, key.clone()),
-                Open(dst, key) => Ins::Open(reg(dst), key.clone()),
-                Row(dst, cur, end) => Ins::Row(reg(dst), reg(cur), addr(end)),
-                Call(dst, _, args) | Next(dst, args) => {
-                    let layer = matches!(step.op, Next(..));
-                    let target = if let Call(_, key, _) = &step.op {
-                        key
-                    } else {
-                        header.lower.as_ref().unwrap()
-                    };
-                    let args = source.regions[target]
-                        .header
-                        .signature
-                        .params
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, (key, _))| args.get(key).map(|src| (index, reg(src))))
-                        .collect();
-                    Ins::Enter {
-                        dst: reg(dst),
-                        target: entries[target],
-                        args,
-                        layer,
-                    }
-                }
-                Yield => Ins::Yield(pc + 1),
-                Return(src) => Ins::Return(reg(src)),
-                Jump(key) => Ins::Jump(addr(key)),
-                Back(key) => Ins::Back(addr(key)),
-                Branch(test, yes, no) => Ins::Branch(reg(test), addr(yes), addr(no)),
-                Spawn(dst) => Ins::SpawnEntity(reg(dst)),
-                Destroy(src) => Ins::DestroyEntity(reg(src)),
-                Attach(entity, key, src) => Ins::Attach(reg(entity), key.clone(), reg(src)),
-                DetachEntity(entity, key) => Ins::DetachEntity(reg(entity), key.clone()),
-                EntityComponent(dst, entity, key, writable) => {
-                    Ins::EntityComponent(reg(dst), reg(entity), key.clone(), *writable, None)
-                }
-                ProbeComponentPlace(dst, entity, key, writable, end) => Ins::EntityComponent(
-                    reg(dst),
-                    reg(entity),
-                    key.clone(),
-                    *writable,
-                    Some(addr(end)),
-                ),
-                ProbeComponent(dst, entity, key) => {
-                    Ins::ProbeComponent(reg(dst), reg(entity), key.clone())
-                }
-                OpenEntities(dst, keys) => Ins::OpenEntities(reg(dst), keys.clone()),
-                AdvanceEntity(dst, cursor) => Ins::AdvanceEntity(reg(dst), reg(cursor)),
-                OpenQuery(dst, terms, pairs) => Ins::OpenQuery(reg(dst), terms.clone(), *pairs),
-                AdvanceQuery(cursor, bindings, end) => Ins::AdvanceQuery(
-                    reg(cursor),
-                    bindings
-                        .iter()
-                        .map(|binding| binding.as_ref().map(&reg))
-                        .collect(),
-                    addr(end),
-                ),
-                ProbeIndex(dst, base, key) => Ins::ProbeIndex(reg(dst), reg(base), reg(key)),
-                OpenArray(dst, src, writable) => Ins::OpenArray(reg(dst), reg(src), *writable),
-                AdvanceArray(cursor, dst, end) => {
-                    Ins::AdvanceArray(reg(cursor), reg(dst), addr(end))
-                }
-                OpenFrozen(dst, ty, rows) => {
-                    Ins::OpenFrozen(reg(dst), ty.clone(), rows.clone().into())
-                }
-                AdvanceFrozen(cursor, dst, end) => {
-                    Ins::AdvanceFrozen(reg(cursor), dst.as_ref().map(&reg), addr(end))
-                }
-                OpenInputs(dst, ty) => Ins::OpenInputs(reg(dst), ty.clone()),
-                AdvanceInput(cursor, dst, end) => {
-                    Ins::AdvanceInput(reg(cursor), dst.as_ref().map(&reg), addr(end))
-                }
-                Emit(ty, src) => Ins::Emit(ty.clone(), reg(src)),
-                Events(dst, ty) => Ins::Events(reg(dst), ty.clone()),
-                RegistryLookup(dst, key, rows) => {
-                    Ins::RegistryLookup(reg(dst), reg(key), rows.clone())
-                }
-                Charge(_) => Ins::Charge,
-                ChargeNext => Ins::ChargeNext,
-                GuardInout(slots, charge) => Ins::GuardInout(slots.iter().map(reg).collect(), *charge),
-                TakeLocal(dst, src) => Ins::TakeLocal(reg(dst), reg(src)),
-                Builtin(dst, kind, args, charge) => {
-                    Ins::Builtin(reg(dst), *kind, args.iter().map(&reg).collect(), *charge)
-                }
-                ExternCall(dst, name, args, charge) => Ins::ExternCall(
-                    reg(dst),
-                    name.clone(),
-                    args.iter().map(&reg).collect(),
-                    *charge,
-                ),
-                Start(target, args) | Schedule(target, args, _) => {
-                    let delay = if let Schedule(_, _, delay) = &step.op {
-                        Some(reg(delay))
-                    } else {
-                        None
-                    };
-                    let args = source.regions[target]
-                        .header
-                        .signature
-                        .params
-                        .iter()
-                        .enumerate()
-                        .map(|(param, (key, _))| (param, reg(&args[key])))
-                        .collect();
-                    Ins::Queue(entries[target], args, delay)
-                }
-            };
+            let ins = instruction(source, &entries, header.lower.as_ref(), &step.op, pc, &reg, &addr);
             let repr = serde_json::to_value(&step.op).unwrap();
             function.labels.push(match repr {
                 serde_json::Value::Object(map) => map.into_iter().next().unwrap().0,
@@ -1008,6 +869,203 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
         code.link_direct_calls();
     }
     Ok(code)
+}
+/// 把一个执行形操作换成字节码指令：`reg` 给出槽所在的寄存器，`addr` 给出跳转目标的位置。
+pub(crate) fn instruction(
+    source: &Program,
+    entries: &Names<usize>,
+    lower: Option<&String>,
+    op: &Op,
+    pc: usize,
+    reg: &dyn Fn(&String) -> Reg,
+    addr: &dyn Fn(&String) -> usize,
+) -> Ins {
+    use Op::*;
+    match op {
+        Int(dst, num) => Ins::Int(reg(dst), *num),
+        Const(dst, value) => Ins::Const(reg(dst), value.clone()),
+        Add(dst, left, right) => Ins::Add(reg(dst), reg(left), reg(right)),
+        Add64(dst, left, right) => Ins::Add64(reg(dst), reg(left), reg(right)),
+        Adjust {
+            dst,
+            src,
+            delta,
+            scale,
+            floor,
+            cap,
+        } => Ins::Adjust(
+            reg(dst),
+            reg(src),
+            [
+                Some(delta.clone()),
+                Some(scale.clone()),
+                floor.clone(),
+                cap.clone(),
+            ],
+        ),
+        Arithmetic32(dst, kind, left, right) => {
+            Ins::Arithmetic32(reg(dst), *kind, reg(left), reg(right))
+        }
+        Numeric(dst, kind, left, right) => {
+            Ins::Numeric(reg(dst), *kind, reg(left), reg(right))
+        }
+        Convert(dst, src) => Ins::Convert(reg(dst), reg(src)),
+        Equal(dst, left, right, negate) => {
+            Ins::Equal(reg(dst), reg(left), reg(right), *negate)
+        }
+        Mark => Ins::Mark,
+        Todo => Ins::Todo,
+        Snapshot(dst) => Ins::Snapshot(reg(dst)),
+        PackSum(dst, tag, src) => Ins::PackSum(reg(dst), tag.clone(), reg(src)),
+        IsCase(dst, src, tag) => Ins::IsCase(reg(dst), reg(src), tag.clone()),
+        PackRecord(dst, fields) => Ins::Record(
+            reg(dst),
+            fields
+                .iter()
+                .map(|(key, src)| (key.clone(), reg(src)))
+                .collect(),
+        ),
+        Less(dst, left, right) => Ins::Less(reg(dst), reg(left), reg(right)),
+        Copy(dst, src) => Ins::Copy(reg(dst), reg(src)),
+        Local(dst, src) => Ins::Local(reg(dst), reg(src)),
+        ReadOnlyLocal(dst, src) => Ins::ReadOnlyLocal(reg(dst), reg(src)),
+        BorrowRead(dst, src) => Ins::BorrowRead(reg(dst), reg(src)),
+        IntegerRepr(dst, src) => Ins::IntegerRepr(reg(dst), reg(src)),
+        ProbePlace(dst, src, step, end) => {
+            use faux_exec::ir::PlaceProjection as P;
+            let step = match step {
+                P::Identity => Project::Identity,
+                P::Field(key) => Project::Field(key.clone()),
+                P::Case(key) => Project::Case(key.clone()),
+                P::Index(key) => Project::Index(reg(key)),
+                P::Key(key) => Project::Key(reg(key)),
+            };
+            Ins::ProbePlace(reg(dst), reg(src), step, addr(end))
+        }
+        Resource(dst, key) => Ins::Resource(reg(dst), key.clone()),
+        Component(dst, born, key) => Ins::Component(reg(dst), *born, key.clone()),
+        Field(dst, src, key) => Ins::Field(reg(dst), reg(src), key.clone()),
+        Case(dst, src, key) => Ins::Case(reg(dst), reg(src), key.clone()),
+        Index(dst, src, key) => Ins::Index(reg(dst), reg(src), reg(key)),
+        Key(dst, src, key) => Ins::Key(reg(dst), reg(src), reg(key)),
+        Read(dst, src) => Ins::Read(reg(dst), reg(src)),
+        TryRead(dst, src) => Ins::TryRead(reg(dst), reg(src)),
+        Write(dst, src) => Ins::Write(reg(dst), reg(src)),
+        Put(dst, key, src) => Ins::Put(reg(dst), reg(key), reg(src)),
+        Remove(dst, key) => Ins::Remove(reg(dst), reg(key)),
+        Insert(dst, key, src) => Ins::Insert(reg(dst), reg(key), reg(src)),
+        Erase(dst, key) => Ins::Erase(reg(dst), reg(key)),
+        Sort(dst) => Ins::Sort(reg(dst)),
+        Clear(dst) => Ins::Clear(reg(dst)),
+        Install(born, key, src) => Ins::Install(*born, key.clone(), reg(src)),
+        Detach(born, key) => Ins::Detach(*born, key.clone()),
+        Open(dst, key) => Ins::Open(reg(dst), key.clone()),
+        Row(dst, cur, end) => Ins::Row(reg(dst), reg(cur), addr(end)),
+        Call(dst, _, args) | Next(dst, args) => {
+            let layer = matches!(op, Next(..));
+            let target = if let Call(_, key, _) = op {
+                key
+            } else {
+                lower.unwrap()
+            };
+            let args = source.regions[target]
+                .header
+                .signature
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (key, _))| args.get(key).map(|src| (index, reg(src))))
+                .collect();
+            Ins::Enter {
+                dst: reg(dst),
+                target: entries[target],
+                args,
+                layer,
+            }
+        }
+        Yield => Ins::Yield(pc + 1),
+        Return(src) => Ins::Return(reg(src)),
+        Jump(key) => Ins::Jump(addr(key)),
+        Back(key) => Ins::Back(addr(key)),
+        Branch(test, yes, no) => Ins::Branch(reg(test), addr(yes), addr(no)),
+        Spawn(dst) => Ins::SpawnEntity(reg(dst)),
+        Destroy(src) => Ins::DestroyEntity(reg(src)),
+        Attach(entity, key, src) => Ins::Attach(reg(entity), key.clone(), reg(src)),
+        DetachEntity(entity, key) => Ins::DetachEntity(reg(entity), key.clone()),
+        EntityComponent(dst, entity, key, writable) => {
+            Ins::EntityComponent(reg(dst), reg(entity), key.clone(), *writable, None)
+        }
+        ProbeComponentPlace(dst, entity, key, writable, end) => Ins::EntityComponent(
+            reg(dst),
+            reg(entity),
+            key.clone(),
+            *writable,
+            Some(addr(end)),
+        ),
+        ProbeComponent(dst, entity, key) => {
+            Ins::ProbeComponent(reg(dst), reg(entity), key.clone())
+        }
+        OpenEntities(dst, keys) => Ins::OpenEntities(reg(dst), keys.clone()),
+        AdvanceEntity(dst, cursor) => Ins::AdvanceEntity(reg(dst), reg(cursor)),
+        OpenQuery(dst, terms, pairs) => Ins::OpenQuery(reg(dst), terms.clone(), *pairs),
+        AdvanceQuery(cursor, bindings, end) => Ins::AdvanceQuery(
+            reg(cursor),
+            bindings
+                .iter()
+                .map(|binding| binding.as_ref().map(&reg))
+                .collect(),
+            addr(end),
+        ),
+        ProbeIndex(dst, base, key) => Ins::ProbeIndex(reg(dst), reg(base), reg(key)),
+        OpenArray(dst, src, writable) => Ins::OpenArray(reg(dst), reg(src), *writable),
+        AdvanceArray(cursor, dst, end) => {
+            Ins::AdvanceArray(reg(cursor), reg(dst), addr(end))
+        }
+        OpenFrozen(dst, ty, rows) => {
+            Ins::OpenFrozen(reg(dst), ty.clone(), rows.clone().into())
+        }
+        AdvanceFrozen(cursor, dst, end) => {
+            Ins::AdvanceFrozen(reg(cursor), dst.as_ref().map(&reg), addr(end))
+        }
+        OpenInputs(dst, ty) => Ins::OpenInputs(reg(dst), ty.clone()),
+        AdvanceInput(cursor, dst, end) => {
+            Ins::AdvanceInput(reg(cursor), dst.as_ref().map(&reg), addr(end))
+        }
+        Emit(ty, src) => Ins::Emit(ty.clone(), reg(src)),
+        Events(dst, ty) => Ins::Events(reg(dst), ty.clone()),
+        RegistryLookup(dst, key, rows) => {
+            Ins::RegistryLookup(reg(dst), reg(key), rows.clone())
+        }
+        Charge(_) => Ins::Charge,
+        ChargeNext => Ins::ChargeNext,
+        GuardInout(slots, charge) => Ins::GuardInout(slots.iter().map(reg).collect(), *charge),
+        TakeLocal(dst, src) => Ins::TakeLocal(reg(dst), reg(src)),
+        Builtin(dst, kind, args, charge) => {
+            Ins::Builtin(reg(dst), *kind, args.iter().map(&reg).collect(), *charge)
+        }
+        ExternCall(dst, name, args, charge) => Ins::ExternCall(
+            reg(dst),
+            name.clone(),
+            args.iter().map(&reg).collect(),
+            *charge,
+        ),
+        Start(target, args) | Schedule(target, args, _) => {
+            let delay = if let Schedule(_, _, delay) = op {
+                Some(reg(delay))
+            } else {
+                None
+            };
+            let args = source.regions[target]
+                .header
+                .signature
+                .params
+                .iter()
+                .enumerate()
+                .map(|(param, (key, _))| (param, reg(&args[key])))
+                .collect();
+            Ins::Queue(entries[target], args, delay)
+        }
+    }
 }
 pub(crate) fn plan_direct(func: &mut Function, cfg: &Config) {
     use Ins::*;

@@ -98,6 +98,7 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
     if warmup >= script.frames || repeats == 0 { return Err("计时帧数和轮数必须为正".into()); }
     let meter = || FrameMeter { budget: script.budget, fuel: script.fuel };
     let mut rounds = Vec::new();
+    let mut counts = faux_vm::count::Stats::default();
     for _ in 0..repeats {
         let session = unsafe { table.session(code, plan) }?;
         let link = |names: &[String]| names.iter().map(|name| session.link(name)).collect::<Result<Vec<_>, _>>();
@@ -111,7 +112,10 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
         }
         let mut start = Instant::now();
         for index in 0..script.frames {
-            if index == warmup { start = Instant::now(); }
+            if index == warmup {
+                faux_vm::count::start();
+                start = Instant::now();
+            }
             let input = inputs.get(index as usize).map(Vec::as_slice).unwrap_or_default();
             let (segments, emitted) = scheduler.step(input.to_vec(), &mut meter(), roots.len(), |frame, index| frame.enter_root(&roots[index]))?
                 .map_err(|error| mixed_fault(&error).to_string())?;
@@ -123,8 +127,9 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
             }
         }
         rounds.push(start.elapsed().as_nanos());
+        counts = faux_vm::count::take();
     }
-    println!("{}", json!({"timed": script.frames - warmup, "warmup": warmup, "native_ns": rounds}));
+    println!("{}", json!({"timed": script.frames - warmup, "warmup": warmup, "native_ns": rounds, "vm_count": counts}));
     Ok(())
 }
 
@@ -784,7 +789,24 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if shared {
-        let mut code = faux_vm::compile(program)?;
+        // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
+        // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
+        let mut code = match faux_vm::Passes::from_env() {
+            Some(passes) => {
+                let start = Instant::now();
+                let (code, report, hit) = match std::env::var_os("FAUX_VM_CACHE") {
+                    Some(dir) => faux_vm::compile_cached(program, passes, faux_vm::Budget::default(), Path::new(&dir))?,
+                    None => {
+                        let (code, report) = faux_vm::compile_optimized(program, passes, faux_vm::Budget::default())?;
+                        (code, report, false)
+                    }
+                };
+                eprintln!("{}", json!({"load_optimized": report.optimized.len(), "load_kept": report.kept,
+                    "load_work": report.work, "load_cache_hit": hit, "load_ms": start.elapsed().as_millis()}));
+                code
+            }
+            None => faux_vm::compile(program)?,
+        };
         // 会话编号本体段在前：本体身份沿用镜像构建时的编号，模组新增的接在后面。
         if let Some(base) = image.base_ids() {
             code.set_base_ids(base.clone());

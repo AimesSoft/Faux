@@ -101,6 +101,7 @@ fn full_version_inlines_large_callees_but_not_cycles_or_layers() {
                     budget: Some(256),
                     native_callee: true,
                     caller: None,
+                    layers: false,
                 },
             )
             .module
@@ -750,4 +751,40 @@ pick.small:2 - Return "r"
     let after = optimized(&program, Options::load());
     assert_eq!(calls(&after.module), 0);
     matches("多叶参数与多个返回", &program, &after.module);
+}
+
+fn nexts(module: &Module) -> usize {
+    module
+        .functions
+        .values()
+        .flat_map(|function| &function.blocks)
+        .filter(|block| matches!(block.end.term, Term::Next { .. }))
+        .count()
+}
+
+#[test]
+fn interpreter_inlining_expands_small_layers_bottom_up() {
+    let mut expanded = 0;
+    for (name, program) in programs() {
+        let before = shape(&program);
+        let after = optimized(&program, Options::interpreter());
+        expanded += nexts(&before) - nexts(&after.module);
+        matches(&name, &program, &after.module);
+        let report = faux_mid::sweep::sweep(&program, &after.module).unwrap_or_else(|err| panic!("{name}：{err}"));
+        assert!(report.total_cases() > 0, "{name}");
+        // 展开的层帧带层标记，局部归属于调用它的那一层。
+        for function in after.module.functions.values() {
+            for frame in &function.frames {
+                if frame.layer {
+                    let caller = &function.frames[frame.caller.as_ref().unwrap().frame.0 as usize];
+                    assert_eq!(after.module.functions[&caller.region].header.lower.as_ref(), Some(&frame.region), "{name}");
+                }
+            }
+        }
+    }
+    let layers = programs().into_iter().find(|(name, _)| name == "layers").unwrap().1;
+    let after = optimized(&layers, Options::interpreter());
+    assert_eq!(nexts(&after.module), 0, "层链没有全部展开");
+    assert_eq!(calls(&after.module), 0, "上层没有内联进入口");
+    assert!(expanded >= 4, "只展开了 {expanded} 处进入下层");
 }

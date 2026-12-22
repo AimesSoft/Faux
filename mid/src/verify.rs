@@ -300,7 +300,7 @@ pub fn op_uses(op: &Op) -> Vec<ValueId> {
     }
 }
 
-pub(crate) fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + '_ {
+pub fn state_uses(state: &FrameState) -> impl Iterator<Item = ValueId> + '_ {
     state
         .slots
         .values()

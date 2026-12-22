@@ -1010,6 +1010,21 @@ impl Engine {
                 _ => None,
             }).collect()).collect(),
             symbols: code.funcs.iter().map(|func| func.ops.iter().map(|op| match op {
+                Ins::Opt(op) => {
+                    use crate::opt::{OptOp, Step};
+                    match op {
+                        OptOp::Project(_, _, Step::Field(key)) | OptOp::LoadField(_, _, key) => world.field_id(key),
+                        OptOp::Project(_, _, Step::Case(key)) => world.variant_id(key),
+                        OptOp::Entry(_, key) => world.runtime_ids().entries.resolve(key).expect("条目不属于本会话"),
+                        OptOp::Installed(_, _, key) | OptOp::Component(_, _, key) => world.component_id(key),
+                        // 两个字段的编号序与名字序相反时记 1，读写时交换。
+                        OptOp::LoadPair(_, _, _, [first, second]) => u32::from(world.field_id(first) > world.field_id(second)),
+                        OptOp::StorePair(_, _, _, crate::opt::Shape::Record(fields), _) => {
+                            u32::from(world.field_id(&fields[0].0) > world.field_id(&fields[1].0))
+                        }
+                        _ => 0,
+                    }
+                }
                 Ins::Field(_, _, key) | Ins::ProbePlace(_, _, Project::Field(key), _) => world.field_id(key),
                 Ins::Case(_, _, key) | Ins::ProbePlace(_, _, Project::Case(key), _) => world.variant_id(key),
                 Ins::Resource(_, key) => world.resource_id(key),
@@ -1148,9 +1163,37 @@ impl Engine {
                 engine.resource_adds[index][pc] = Some(ResourceAdd { prefix: 1, ..*add });
             }
         }
+        // 优化后的函数不套用按执行形样式识别的快路径；只保留符号、查询这些与样式无关的表。
+        for (index, func) in code.funcs.iter().enumerate() {
+            if !func.optimized {
+                continue;
+            }
+            let ops = func.ops.len();
+            let regs = func.types.len();
+            engine.locations[index] = vec![None; ops];
+            engine.field_reads[index] = vec![None; ops];
+            engine.field_stores[index] = vec![None; ops];
+            engine.resource_words[index] = (0..ops).map(|_| None).collect();
+            engine.resource_adds[index] = vec![None; ops];
+            engine.entity_loops[index] = (0..ops).map(|_| None).collect();
+            engine.constant_reads[index] = (0..ops).map(|_| None).collect();
+            engine.literal_blocks[index] = vec![None; ops];
+            engine.frame_locals[index] = vec![false; regs];
+            engine.pairs[index] = vec![None; regs];
+            engine.wide_pairs[index] = vec![None; regs];
+            engine.pair_shifts[index] = vec![0; ops];
+            engine.columns[index] = (0..ops).map(|_| None).collect();
+            engine.spawns[index] = (0..ops).map(|_| None).collect();
+            engine.field_loops[index] = vec![None; ops];
+            engine.flat_leaves[index] = None;
+            if let Some(memo) = engine.memo.get_mut(index) {
+                *memo = None;
+            }
+        }
         engine.entries = code.funcs.iter().enumerate().map(|(index, func)| {
             (0..func.ops.len()).map(|pc| {
-                if engine.spawns[index][pc].is_some() { Entry::Spawn }
+                if func.optimized { Entry::Ordinary }
+                else if engine.spawns[index][pc].is_some() { Entry::Spawn }
                 else if world.column_order() && engine.columns[index][pc].is_some() { Entry::Column }
                 else if engine.resource_adds[index][pc].is_some() { Entry::ResourceAdd }
                 else if engine.active(index, pc) { Entry::Words }

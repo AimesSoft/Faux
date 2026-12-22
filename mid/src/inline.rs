@@ -23,6 +23,8 @@ pub struct Options {
     pub native_callee: bool,
     /// 调用者展开后的优化形普通指令上限：超过它的调用不展开，留作未内联的调用。
     pub caller: Option<usize>,
+    /// 也展开进入下层（层链对本会话固定时，即装载时）：下层不建新激活，返回处不结束局部。
+    pub layers: bool,
 }
 
 impl Default for Options {
@@ -37,6 +39,15 @@ impl Options {
             budget: Some(DEFAULT_BUDGET),
             native_callee: false,
             caller: None,
+            layers: false,
+        }
+    }
+
+    /// 解释器的装载时内联：叶函数之外，也展开同样够小的下层。
+    pub fn interpreter() -> Self {
+        Self {
+            layers: true,
+            ..Self::load()
         }
     }
 
@@ -49,6 +60,7 @@ impl Options {
             budget: None,
             native_callee: false,
             caller: None,
+            layers: false,
         }
     }
 
@@ -111,10 +123,21 @@ pub fn run_with_records(
         let ready: Vec<Id> = pending
             .iter()
             .filter(|id| {
-                calls_to(&output.module, id).iter().all(|callee| {
+                let module = &output.module;
+                if options.layers {
+                    // 进入下层也是一条边：下层先处理；成环的（下层又调回上层）同环一起处理。
+                    let mut targets = calls_to(module, id);
+                    targets.extend(lowers_of(module, id));
+                    return targets.iter().all(|target| {
+                        !pending.contains(target)
+                            || reaches_through_layers(module, id, target)
+                                && reaches_through_layers(module, target, id)
+                    });
+                }
+                calls_to(module, id).iter().all(|callee| {
                     !pending.contains(callee)
-                        || reaches(&output.module, id, callee)
-                            && reaches(&output.module, callee, id)
+                        || reaches(module, id, callee)
+                            && reaches(module, callee, id)
                 })
             })
             .cloned()
@@ -180,6 +203,38 @@ fn calls_to(module: &Module, id: &str) -> BTreeSet<Id> {
         .collect()
 }
 
+/// 经调用或进入下层能否从 `from` 到 `to`。
+fn reaches_through_layers(module: &Module, from: &Id, to: &Id) -> bool {
+    let next = |id: &Id| {
+        let mut targets = calls_to(module, id);
+        targets.extend(lowers_of(module, id));
+        targets
+    };
+    let mut seen = BTreeSet::new();
+    let mut pending = next(from);
+    while let Some(id) = pending.pop_first() {
+        if id == *to {
+            return true;
+        }
+        if seen.insert(id.clone()) {
+            pending.extend(next(&id));
+        }
+    }
+    false
+}
+
+/// 未展开的进入下层的目标。
+fn lowers_of(module: &Module, id: &str) -> BTreeSet<Id> {
+    module.functions[id]
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.end.term {
+            Term::Next { lower, .. } => Some(lower.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn inline_function(
     output: &mut Output,
     records: &mut Names<Record>,
@@ -188,15 +243,23 @@ fn inline_function(
 ) -> Result<(), String> {
     let mut index = 0;
     while index < output.module.functions[id].blocks.len() {
-        let Term::Call {
-            callee,
-            args,
-            state: None,
-            next,
-        } = &output.module.functions[id].blocks[index].end.term
-        else {
-            index += 1;
-            continue;
+        let (callee, args, next, layer) = match &output.module.functions[id].blocks[index].end.term {
+            Term::Call {
+                callee,
+                args,
+                state: None,
+                next,
+            } => (callee, args, next, false),
+            Term::Next {
+                lower,
+                window,
+                state: None,
+                next,
+            } if options.layers => (lower, window, next, true),
+            _ => {
+                index += 1;
+                continue;
+            }
         };
         let size = |function: &Function| function.blocks.iter().map(|block| block.body.len()).sum::<usize>();
         if !eligible(&output.module, callee, options)
@@ -233,6 +296,7 @@ fn inline_function(
             &next,
             caller_frame,
             site.clone(),
+            layer,
         )?;
         let callee_record = records[&callee].clone();
         records
@@ -250,7 +314,13 @@ fn inline_function(
 
 fn eligible(module: &Module, callee: &Id, options: Options) -> bool {
     let function = &module.functions[callee];
-    if function.header.lower.is_some() || recursive(module).contains(callee) {
+    // 展开下层时，被调者自己的下层已先展开（自底向上），剩下没展开的进入下层不能搬进调用者。
+    let layered = if options.layers {
+        function.blocks.iter().any(|block| matches!(block.end.term, Term::Next { .. }))
+    } else {
+        function.header.lower.is_some()
+    };
+    if layered || recursive(module).contains(callee) {
         return false;
     }
     if function.blocks.iter().any(|block| {
@@ -368,6 +438,7 @@ fn splice_call(
     next: &Target,
     caller_frame: FrameId,
     site: faux_exec::ir::Site,
+    layer: bool,
 ) -> Result<FrameId, String> {
     let source = module.functions[callee].clone();
     let mut fresh = module.functions[id]
@@ -404,7 +475,8 @@ fn splice_call(
             .owner
             .clone());
     let root = FrameId(module.functions[id].frames.len() as u32);
-    let mut frames = BTreeMap::from([(FrameId(0), caller_frame)]);
+    // 被调者自己的内联帧原来挂在它的本体 f0 下，展开后挂在新的内联帧下。
+    let mut frames = BTreeMap::from([(FrameId(0), root)]);
     module
         .functions
         .get_mut(id)
@@ -416,7 +488,7 @@ fn splice_call(
                 frame: caller_frame,
                 site,
             }),
-            layer: false,
+            layer,
             owner,
         });
     for old in 1..source.frames.len() {
@@ -431,8 +503,7 @@ fn splice_call(
         frame.caller.as_mut().unwrap().frame = caller;
         module.functions.get_mut(id).unwrap().frames.push(frame);
     }
-    let mut inline_frames = frames.clone();
-    inline_frames.insert(FrameId(0), root);
+    let inline_frames = frames.clone();
     let owned = module.functions[id]
         .frames
         .iter()
@@ -667,13 +738,18 @@ pub fn check_inline(before: &Module, after: &Module, entry: &Entry) -> Result<()
         .iter()
         .find(|block| block.id == *call)
         .ok_or("变换前缺少调用块")?;
-    let Term::Call {
-        callee,
-        state: None,
-        ..
-    } = &block.end.term
-    else {
-        return Err("被展开的调用不能带挂起状态".into());
+    let (callee, layer) = match &block.end.term {
+        Term::Call {
+            callee,
+            state: None,
+            ..
+        } => (callee, false),
+        Term::Next {
+            lower,
+            state: None,
+            ..
+        } => (lower, true),
+        _ => return Err("被展开的调用不能带挂起状态".into()),
     };
     let callee_function = &before.functions[callee];
     let at = block.end.at.as_ref().ok_or("调用点位点缺失")?;
@@ -681,7 +757,7 @@ pub fn check_inline(before: &Module, after: &Module, entry: &Entry) -> Result<()
         .frames
         .get(frame.0 as usize)
         .ok_or("变换后缺少内联帧")?;
-    if info.region != *callee || info.layer {
+    if info.region != *callee || info.layer != layer {
         return Err("内联帧的区域或层标记不符".into());
     }
     let first = frame.0 as usize;
@@ -714,7 +790,15 @@ pub fn check_inline(before: &Module, after: &Module, entry: &Entry) -> Result<()
     if info.owner != expected_owner {
         return Err("内联帧归属不符".into());
     }
-    if callee_function.header.lower.is_some()
+    // 被调者里没展开的进入下层不能搬进调用者；看变换后的被调者（它的下层已先展开）。
+    let unexpanded = after
+        .functions
+        .get(callee)
+        .ok_or("变换后缺少被调者")?
+        .blocks
+        .iter()
+        .any(|block| matches!(block.end.term, Term::Next { .. }));
+    if unexpanded
         || callee_function
             .blocks
             .iter()
