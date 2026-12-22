@@ -5,8 +5,9 @@
 //! 里任何执行路径上计费次数的上界，要求不超过守卫的三个数。区域里不得有账本观察者，终结指令
 //! 只能是跳转与分支。
 //!
-//! 上界按循环嵌套自内向外算：循环的上界 = 回边次数的上界 × 循环头到回边最贵的路径 + 循环头到
-//! 出口最贵的路径（最后不完整的那一圈）；内层循环在外层的路径上当作一个带权的点。三类次数各取
+//! 上界按循环嵌套自内向外算：循环的上界 = 回边次数的上界 × 循环头到回边最贵的路径 + 最后不完整的
+//! 那一圈：循环头到出口，或到某条可能失败的指令为止，最贵的路径（失败的那一圈已经付过它之前的
+//! 计费，少算它就会越过耗尽、报出后面的故障）；内层循环在外层的路径上当作一个带权的点。三类次数各取
 //! 各的最贵路径。回边次数的上界来自归纳变量：循环头的一个整数参数，每条回边传回的都是它加上（或都是
 //! 减去）一个正的常量，且那次算术的溢出已被检查或证明。回边上传回的值于是严格单调，回边次数不
 //! 超过这些值所在区间的宽度除以步长再加一；区间取事实分析在回边上的状态。找不到这样的参数、
@@ -53,6 +54,16 @@ fn block_cost(block: &Block, from: usize) -> Cost {
         }
     }
     cost
+}
+
+/// 块里最后一条可能失败的指令之后的计费次数：在块里失败时付不到它们。没有这样的指令时没有结果。
+fn unpaid_at_failure(block: &Block) -> Option<Cost> {
+    let last = block.body.iter().rposition(|inst| effect(&inst.op).fails)?;
+    Some(block_cost(block, last))
+}
+
+fn minus(a: Cost, b: Cost) -> Cost {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// 区域里的自然循环：按循环体从小到大排列的循环头，各自的循环体，以及紧邻的外层循环。
@@ -361,7 +372,7 @@ impl Region<'_, '_> {
                             .any(|block| self.successors(block).contains(&header))
                     })
                     .fold([0; 3], |best, (_, cost)| longer(best, *cost));
-                // 最后不完整的一圈：从循环头走到某个有出边离开循环的点。
+                // 最后不完整的一圈：从循环头走到某个有出边离开循环的点，或停在某条失败的指令上。
                 let body = &loops.body[&header];
                 let partial = distance
                     .iter()
@@ -378,6 +389,23 @@ impl Region<'_, '_> {
                         })
                     })
                     .fold([0; 3], |best, (_, cost)| longer(best, *cost));
+                let failing = distance
+                    .iter()
+                    .filter_map(|(node, cost)| match node {
+                        Node::Block(block) => {
+                            let block = &self.function.function.blocks[*block];
+                            Some(minus(*cost, unpaid_at_failure(block)?))
+                        }
+                        // 内层循环的上界已含它自己停在失败上的那一圈。
+                        Node::Loop(inner) => loops.body[inner]
+                            .iter()
+                            .any(|block| {
+                                unpaid_at_failure(&self.function.function.blocks[*block]).is_some()
+                            })
+                            .then_some(*cost),
+                    })
+                    .fold([0; 3], longer);
+                let partial = longer(partial, failing);
                 plus(times(lap, self.trips(loops, header)?)?, partial)
             })();
             if let Some(total) = total {

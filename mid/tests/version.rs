@@ -86,7 +86,8 @@ fn a_counted_scan_gets_a_guarded_fast_version() {
     assert_eq!(count(&module, |op| matches!(op, Op::DebitLocal(..))), 2);
     assert_eq!(count(&module, |op| matches!(op, Op::ChargeLocal(..))), 2);
     assert_eq!(count(&module, |op| matches!(op, Op::MeterGuardLocal(..))), 1);
-    // 守卫的上界：外层 8 圈，每圈内层 8 次回边加自己的一次回边，共 72 次，都沿袭入口。
+    // 守卫的上界：外层 8 圈，每圈内层 8 次回边加自己的一次回边，共 72 次；再加停在失败上的一圈
+    // 至多走完内层的 8 次。都沿袭入口。
     let main = &module.functions["main"];
     let limits: Vec<u64> = instructions(main)
         .find_map(|inst| match &inst.op {
@@ -105,7 +106,7 @@ fn a_counted_scan_gets_a_guarded_fast_version() {
                 .unwrap()
         })
         .collect();
-    assert_eq!(limits, [72, 0, 72]);
+    assert_eq!(limits, [80, 0, 80]);
     // 快版里的下标检查已凭守卫里的长度条件证明：只剩原样副本里那一条。
     let bounds = count(&module, |op| matches!(op, Op::Check(faux_exec::model::Fault::OutOfBounds, _)));
     assert_eq!(bounds, 1, "{module}");
@@ -316,4 +317,27 @@ fn the_verifier_recomputes_what_a_guard_covers() {
         .parse()
         .unwrap();
     rejected(&stray, "不在守卫");
+}
+
+#[test]
+fn a_last_lap_that_ends_in_a_fault_is_counted() {
+    // 检查把下标收紧到 64 以内，回边至多走 64 次；但第 65 圈会先付费，再在检查上失败。这一圈
+    // 不经过任何出口，守卫也得付得起它，否则余额恰差一次时报出的是后面的越界，不是耗尽。
+    let looping = r#"b1(v10: u64, v11: u64):
+  v20: i32 = Const 0
+  v21: i32 = Const 1
+  v22: i32 = Const 64
+  Jump ["b4",["v20","v10","v11"]]
+b4(v23: i32, v24: u64, v25: u64):
+  v26: bool = Icmp ["Eq","v24","v25"]
+  Br ["v26",["b3",["v24","v25"]],["b5",["v24","v25"]]]
+b5(v27: u64, v28: u64):
+  v12: u64, v13: u64 = DebitLocal ["Forced","v27","v28","v5"] @"main.next:0" f0
+  v29: bool = Icmp ["Lt","v23","v22"]
+  Check ["OutOfBounds","v29"] @"main.at:0" f0
+  v30: i32, v31: bool = OvArith ["Add","v23","v21"]
+  Check ["Overflow","v31"] @"main.add:0" f0
+  Jump ["b4",["v30","v12","v13"]]"#;
+    rejected(&guarded([64, 64, 0], looping), "超过预检");
+    verify(&guarded([65, 65, 0], looping)).unwrap_or_else(|errors| panic!("{errors:#?}"));
 }
