@@ -11,7 +11,7 @@ use faux_exec::{
     number::{Number, Overflow},
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum World {
@@ -84,6 +84,9 @@ struct State {
     facts: BTreeSet<Fact>,
     ranges: BTreeMap<ValueId, Interval>,
     current: BTreeMap<ValueId, Current>,
+    /// 条件区间：（布尔值，取值）成立时，这些值落在这些区间里。它们是 SSA 值之间的蕴含，
+    /// 在汇合块上由「该布尔参数可能取这个值的那些入边」的区间取包络得到，不会被世界写杀死。
+    implied: BTreeMap<(ValueId, bool), BTreeMap<ValueId, Interval>>,
 }
 
 impl State {
@@ -118,6 +121,19 @@ impl State {
                 old.observation = None;
             }
             true
+        });
+        self.implied.retain(|key, old| {
+            let Some(new) = other.implied.get(key) else {
+                return false;
+            };
+            old.retain(|value, range| {
+                let Some(other) = new.get(value) else {
+                    return false;
+                };
+                *range = range.union(*other);
+                true
+            });
+            !old.is_empty()
         });
     }
 }
@@ -296,17 +312,88 @@ fn loop_headers(function: &Func<'_>) -> Vec<bool> {
     headers
 }
 
+/// 各块在逆后序里的位置；入口块最小。
+fn postorder_ranks(function: &Func<'_>) -> Vec<usize> {
+    let blocks = &function.function.blocks;
+    let mut order = vec![];
+    let mut seen = vec![false; blocks.len()];
+    let mut stack = vec![(0usize, 0usize)];
+    seen[0] = true;
+    while let Some((block, next)) = stack.pop() {
+        if let Some(&target) = function.successors(&blocks[block]).get(next) {
+            stack.push((block, next + 1));
+            if !seen[target] {
+                seen[target] = true;
+                stack.push((target, 0));
+            }
+        } else {
+            order.push(block);
+        }
+    }
+    let mut rank = vec![usize::MAX; blocks.len()];
+    for (position, block) in order.iter().rev().enumerate() {
+        rank[*block] = position;
+    }
+    rank
+}
+
 /// 一个循环头的入口状态变化这么多次之后，凡还在增长的区间都拓宽，不再只看它自己的参数。
 const WIDEN_ALL: usize = 64;
 
+/// 事实分析的不动点：各块的入口状态，以及每条边带进目标块的状态。
+pub(super) struct Solution {
+    entries: Vec<State>,
+    /// 按目标块：（来源块，来源块终结指令的第几条出边）→ 沿这条边进入时的状态。
+    incoming: Vec<BTreeMap<(usize, usize), State>>,
+}
+
+impl Solution {
+    /// 沿 `from` 块的第 `edge` 条出边进入 `to` 时，`to` 的整数参数 `param` 的区间。
+    pub(super) fn edge_range(
+        &self,
+        function: &Func<'_>,
+        to: usize,
+        from: usize,
+        edge: usize,
+        param: ValueId,
+    ) -> Option<Interval> {
+        let state = self.incoming[to].get(&(from, edge))?;
+        Analysis { function }.range(state, param)
+    }
+}
+
 /// 把事实传播到不动点，返回每个块的入口状态；不可达的块没有入口状态。
 fn entries(function: &Func<'_>) -> Vec<State> {
+    solve(function).entries
+}
+
+pub(super) fn solve(function: &Func<'_>) -> Solution {
     let analysis = Analysis { function };
     let blocks = &function.function.blocks;
     let headers = loop_headers(function);
     let mut entries = vec![None; blocks.len()];
     let mut incoming_edges: Vec<BTreeMap<(usize, usize), State>> =
         vec![BTreeMap::new(); blocks.len()];
+    // 短路形的布尔参数：某条入边传进来的是布尔常量（`and`、`or` 的短路汇合）。只对它们算条件区间。
+    let mut shaped: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); blocks.len()];
+    for block in blocks {
+        let targets: Vec<&Target> = match &block.end.term {
+            Term::Br(_, yes, no) => vec![yes, no],
+            Term::Jump(next) => vec![next],
+            _ => vec![],
+        };
+        for target in targets {
+            let to = function.index[&target.block];
+            for (position, arg) in target.args.iter().enumerate() {
+                if analysis.literal(*arg).is_some_and(Value::is_boolean) {
+                    shaped[to].insert(position);
+                }
+            }
+        }
+    }
+    // 按目标块：入边 →（布尔参数，取值）→ 实参取该值时沿这条边进入后的区间；实参不可能取该值时为空。
+    type Cases = BTreeMap<(ValueId, bool), Option<BTreeMap<ValueId, Interval>>>;
+    let mut conditional: Vec<BTreeMap<(usize, usize), Cases>> = vec![BTreeMap::new(); blocks.len()];
     // 循环头上已拓宽的界：(下界, 上界)。拓宽过的界取类型的极值，没动过的那一界保留。
     let mut widened: Vec<BTreeMap<ValueId, (bool, bool)>> = vec![BTreeMap::new(); blocks.len()];
     let mut entry = State::default();
@@ -314,11 +401,12 @@ fn entries(function: &Func<'_>) -> Vec<State> {
         entry.current.insert(*value, Current::default());
     }
     entries[0] = Some(entry);
-    let mut queue = VecDeque::from([0]);
-    let mut pending = BTreeSet::from([0]);
+    // 待处理的块按逆后序取：一个块第一次处理时，它的前向前驱都已处理过，汇合处看到的是全部
+    // 前向入边（条件区间要靠这一点才完整），也少走冤枉的轮次。
+    let rank = postorder_ranks(function);
+    let mut pending = BTreeSet::from([(rank[0], 0)]);
     let mut changes = vec![0; blocks.len()];
-    while let Some(index) = queue.pop_front() {
-        pending.remove(&index);
+    while let Some((_, index)) = pending.pop_first() {
         let block = &blocks[index];
         let mut state = entries[index].as_ref().unwrap().clone();
         for (at, inst) in block.body.iter().enumerate() {
@@ -351,6 +439,26 @@ fn entries(function: &Func<'_>) -> Vec<State> {
             }
             let to = function.index[&target.block];
             let incoming = analysis.edge(&state, to, target, opaque);
+            if !shaped[to].is_empty() && matches!(term, Term::Br(..) | Term::Jump(_)) {
+                let mut cases = Cases::new();
+                for &position in &shaped[to] {
+                    let (arg, param) = (target.args[position], blocks[to].params[position].0);
+                    let known = analysis.truth(&state, arg, true);
+                    for yes in [true, false] {
+                        let ranges = match known {
+                            Some(truth) if truth != yes => None,
+                            Some(_) => Some(incoming.ranges.clone()),
+                            None => {
+                                let mut assumed = state.clone();
+                                analysis.learn(&mut assumed, arg, yes, false);
+                                Some(analysis.edge(&assumed, to, target, opaque).ranges)
+                            }
+                        };
+                        cases.insert((param, yes), ranges);
+                    }
+                }
+                conditional[to].insert((index, edge_index), cases);
+            }
             incoming_edges[to].insert((index, edge_index), incoming);
             let mut joined = {
                 let mut iter = incoming_edges[to].values();
@@ -360,6 +468,61 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                 }
                 acc
             };
+            // 条件区间：布尔参数取某个值，只可能是从实参能取该值的那些入边进来的；各值的区间取这些
+            // 入边上的包络，比无条件的汇合结果更窄的才记。它是当前各入边状态的函数，每次重算，
+            // 不参与与旧入口状态的汇合（下游的入口状态照旧只升不降，吸收它的变化）。
+            let own = |joined: &mut State| {
+                for &position in &shaped[to] {
+                    let param = blocks[to].params[position].0;
+                    for yes in [true, false] {
+                        joined.implied.remove(&(param, yes));
+                        let mut envelope: Option<BTreeMap<ValueId, Interval>> = None;
+                        let mut covered = true;
+                        for key in incoming_edges[to].keys() {
+                            let ranges = match conditional[to]
+                                .get(key)
+                                .and_then(|cases| cases.get(&(param, yes)))
+                            {
+                                // 这条入边不是跳转或分支，说不出参数取什么值：不记条件区间。
+                                None => {
+                                    covered = false;
+                                    break;
+                                }
+                                Some(None) => continue,
+                                Some(Some(ranges)) => ranges,
+                            };
+                            envelope = Some(match envelope {
+                                None => ranges.clone(),
+                                Some(mut seen) => {
+                                    seen.retain(|value, range| {
+                                        let Some(other) = ranges.get(value) else {
+                                            return false;
+                                        };
+                                        *range = range.union(*other);
+                                        true
+                                    });
+                                    seen
+                                }
+                            });
+                        }
+                        if !covered {
+                            continue;
+                        }
+                        let tighter: BTreeMap<ValueId, Interval> = envelope
+                            .into_iter()
+                            .flatten()
+                            .filter(|(value, range)| {
+                                analysis
+                                    .range(joined, *value)
+                                    .is_some_and(|whole| *range != whole && range.within(whole))
+                            })
+                            .collect();
+                        if !tighter.is_empty() {
+                            joined.implied.insert((param, yes), tighter);
+                        }
+                    }
+                }
+            };
             let changed = if let Some(old) = &entries[to] {
                 // 入口状态只朝保守方向走：本轮的汇合结果再与上次的入口状态汇合。传递函数并不单调——
                 // 值失效后，依赖它新算出的值和它流入的块参数不再继承它的读（这些值上的检查只是
@@ -367,7 +530,11 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                 // 入边重算时，先到的入边和还停在上一轮的入边交替主导汇合，入口状态会来回摆动。
                 // 与上次汇合后入口状态单调上升；事实与读集合有限，区间在循环头拓宽，迭代必然终止；
                 // 所得状态覆盖每条入边的结果，凭据仍然可靠。
+                // 条件区间不与旧入口状态求交：它们是 SSA 值之间恒成立的蕴含，只取各入边此刻都带着的；
+                // 与旧状态求交会让后来才成形的条件区间永远进不来。
+                let implied = std::mem::take(&mut joined.implied);
                 joined.merge(old);
+                joined.implied = implied;
                 if headers[to] && changes[to] >= 3 {
                     // 拓宽只动还在长的那一界：归纳变量从常量出发单向走时，另一界是稳定的，留着它
                     // 才证得出下标与算术的范围。先只拓宽本循环头自己的参数：区间沿回边增长必经
@@ -387,6 +554,9 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                         }
                     }
                 }
+                if headers[to] && changes[to] >= WIDEN_ALL {
+                    joined.implied.clear();
+                }
                 for (&value, &(low, high)) in &widened[to] {
                     let (Some(range), Some(limits)) =
                         (joined.ranges.get(&value).copied(), analysis.full_range(value))
@@ -399,30 +569,57 @@ fn entries(function: &Func<'_>) -> Vec<State> {
                     };
                     analysis.set_range(&mut joined, value, range);
                 }
+                own(&mut joined);
                 joined != *old
             } else {
+                own(&mut joined);
                 true
             };
             if changed {
                 entries[to] = Some(joined);
                 changes[to] += 1;
-                if pending.insert(to) {
-                    queue.push_back(to);
-                }
+                pending.insert((rank[to], to));
             }
         }
     }
 
-    entries.into_iter().map(|entry| entry.unwrap()).collect()
+    Solution {
+        entries: entries.into_iter().map(|entry| entry.unwrap()).collect(),
+        incoming: incoming_edges,
+    }
+}
+
+/// 每条「下标对长度」检查处下标的区间：（块，指令下标，长度值，区间）。
+pub(super) fn index_checks(
+    function: &Func<'_>,
+    solution: &Solution,
+) -> Vec<(BlockId, usize, ValueId, Interval)> {
+    let analysis = Analysis { function };
+    let blocks = &function.function.blocks;
+    let mut checks = vec![];
+    for (index, (block, entry)) in blocks.iter().zip(&solution.entries).enumerate() {
+        let mut state = entry.clone();
+        for (at, inst) in block.body.iter().enumerate() {
+            if let Op::Check(_, test) = &inst.op
+                && let Some(Op::IndexInBounds(item, len, false)) =
+                    analysis.inst(*test).map(|inst| &inst.op)
+                && let Some(range) = analysis.range(&state, *item)
+            {
+                checks.push((block.id, at, *len, range));
+            }
+            analysis.step(&mut state, index, at, inst);
+        }
+    }
+    checks
 }
 
 /// 等回边与汇合都稳定后再报错。只看到首条入边时，事实可能过强。
-pub(super) fn verify(function: &Func<'_>) -> Vec<(Spot, String)> {
+pub(super) fn verify(function: &Func<'_>, solution: &Solution) -> Vec<(Spot, String)> {
     let analysis = Analysis { function };
     let blocks = &function.function.blocks;
     let mut errors = vec![];
-    for (index, (block, entry)) in blocks.iter().zip(entries(function)).enumerate() {
-        let mut state = entry;
+    for (index, (block, entry)) in blocks.iter().zip(&solution.entries).enumerate() {
+        let mut state = entry.clone();
         for (at, inst) in block.body.iter().enumerate() {
             if let Err(message) = analysis.check(&state, index, at, inst) {
                 errors.push((Spot::Inst(block.id, at), message));
@@ -555,6 +752,19 @@ impl Analysis<'_, '_> {
                 && let Some(current) = current.rename(&keep).or_else(|| current.rename(&rename))
             {
                 next.current.insert(value, current);
+            }
+        }
+        for (&(test, yes), ranges) in &state.implied {
+            if keep(test).is_none() {
+                continue;
+            }
+            let kept: BTreeMap<ValueId, Interval> = ranges
+                .iter()
+                .filter(|(value, _)| keep(**value).is_some())
+                .map(|(value, range)| (*value, *range))
+                .collect();
+            if !kept.is_empty() {
+                next.implied.insert((test, yes), kept);
             }
         }
         for (arg, (param, _)) in copies {
@@ -752,6 +962,10 @@ impl Alias for Aliases<'_, '_, '_> {
                     && self.may_same_entity(&value, entity)
             }
         }
+    }
+
+    fn may_be_local(&self, root: &ValueId) -> bool {
+        matches!(self.analysis.root(*root), Root::Local | Root::Unknown)
     }
 }
 
@@ -1030,6 +1244,14 @@ impl Analysis<'_, '_> {
         while let Some((test, yes)) = pending.pop() {
             if !seen.insert((test, yes)) {
                 continue;
+            }
+            // 条件区间本身就是该取值下的界；与已知区间不相交说明这条路径上取不到该值，仍取它。
+            if let Some(ranges) = state.implied.get(&(test, yes)).cloned() {
+                for (value, range) in ranges {
+                    if let Some(have) = self.range(state, value) {
+                        self.set_range(state, value, have.intersect(range).unwrap_or(range));
+                    }
+                }
             }
             if let Some(world) = state
                 .observe(test)
@@ -1410,6 +1632,13 @@ impl Analysis<'_, '_> {
             Op::Assume(_, test, evidence) => {
                 if !self.proves(state, &self.alias(block, at + 1), *test, evidence) {
                     return Err(format!("无法复核 {test} 的断言凭据 {evidence:?}"));
+                }
+            }
+            Op::DebitLocal(.., guard) => {
+                if !(state.current.contains_key(guard)
+                    && state.facts.contains(&Fact::Branch(*guard, true)))
+                {
+                    return Err(format!("不在守卫 {guard} 成立的一侧"));
                 }
             }
             Op::ProjKey(map, key) => {

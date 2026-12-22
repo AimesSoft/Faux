@@ -22,3 +22,4 @@ mod text;
 pub mod transform_log;
 pub mod usage;
 pub mod verify;
+pub mod version;

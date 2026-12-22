@@ -14,7 +14,7 @@ macro_rules! samples {
 }
 samples!(
     scalar, integers, loop, fix, float, sum, index, grid, record, case, map, array, entity, outbox,
-    extern, meter, balance, raw, cursor, query, rows, inline, yield, call, layer,
+    extern, meter, balance, debit, raw, cursor, query, rows, inline, yield, call, layer,
 );
 
 fn name(value: impl serde::Serialize) -> String {

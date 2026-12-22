@@ -95,6 +95,8 @@ pub trait Alias {
         entity: &Self::Entity,
         component: Option<&str>,
     ) -> bool;
+    /// 根是否可能是某个激活的局部根。
+    fn may_be_local(&self, root: &Self::Root) -> bool;
 }
 
 /// 路径模式的一步。
@@ -145,6 +147,8 @@ pub struct KillSet<R, D, E> {
     pub alive: Vec<E>,
     /// 新出生号可能与任一已计算的实体号相同。
     pub not_alive: bool,
+    /// 可能以局部为根的全部位置事实。
+    pub locals: bool,
 }
 
 /// 一条写：种类与它作用的位置、操作数。
@@ -175,6 +179,8 @@ pub enum Edit<R, D, E> {
     Install(E, Id),
     Destroy(E),
     Spawn,
+    /// 一个激活结束，它的局部根全部移除。按哪个激活不区分：凡可能以局部为根的位置事实都算。
+    Leave,
 }
 
 impl<R, D> Position<R, D> {
@@ -271,6 +277,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
             components: vec![],
             alive: vec![],
             not_alive: false,
+            locals: false,
         };
         let mut at = |position: &Position<R, D>, areas: Vec<Area<D>>| {
             set.root = Some(position.root.clone());
@@ -359,6 +366,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
                 set.alive = vec![entity.clone()];
             }
             Self::Spawn => set.not_alive = true,
+            Self::Leave => set.locals = true,
         }
         set
     }
@@ -382,6 +390,7 @@ impl<R: Clone, D: Clone, E> KillSet<R, D, E> {
                         })
                 });
                 local
+                    || self.locals && alias.may_be_local(&position.root)
                     || self.components.iter().any(|(entity, component)| {
                         alias.may_be_component(&position.root, entity, component.as_deref())
                     })
@@ -476,6 +485,7 @@ impl<R> Edit<R, ValueId, ValueId> {
             ) => Self::Install(*entity, component.clone()),
             (Kills::Destroy, Op::Destroy(entity)) => Self::Destroy(*entity),
             (Kills::Spawn, Op::Spawn) => Self::Spawn,
+            (Kills::Locals, Op::LeaveInline(_)) => Self::Leave,
             (kills, op) => unreachable!("效果表的杀死规则 {kills:?} 与指令不符：{op:?}"),
         }
     }

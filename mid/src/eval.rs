@@ -1306,6 +1306,20 @@ impl State {
                 }
                 vec![Datum::Word(json!(budget)), Datum::Word(json!(fuel))]
             }
+            // 守卫覆盖的扣减：余额不够说明守卫的上界算错了，按断言失败陷入。
+            DebitLocal(class, budget, fuel, _) => {
+                let at = at.unwrap();
+                let metered = match class {
+                    ChargeClass::Forced | ChargeClass::Owned => true,
+                    ChargeClass::Inherited => self.owner(function, at.frame).is_some(),
+                };
+                let mut budget = word(self, *budget)?.as_u64().unwrap();
+                let mut fuel = word(self, *fuel)?.as_u64().unwrap();
+                if spend(&mut budget, &mut fuel, metered).is_err() {
+                    return trap(name, site, "批量预检覆盖的计费余额不足");
+                }
+                vec![Datum::Word(json!(budget)), Datum::Word(json!(fuel))]
+            }
             MeterGuard(budget, owned, inherited) => {
                 let count = |state: &Self, value| word(state, value).map(|v| v.as_u64().unwrap());
                 let (budget, owned, inherited) = (

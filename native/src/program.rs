@@ -712,8 +712,9 @@ const INLINE_CALLER_LIMIT: usize = 4000;
 
 /// 区域代码的优化形：全速版按体量上限展开非递归调用，读表版只展开小叶函数；再把局部提升成
 /// SSA 值，全速版折叠常量（读表版的常量与表内容可被补丁改，从字表读，不折叠）；之后合并重复读、
-/// 转发存后读，凭结构性恒真、值域与支配它的同条件检查把检查改成断言，最后把两本账放进观察者
-/// 之间的 SSA 值。各遍自己校验输入输出，最后整体再过一次校验器。
+/// 转发存后读，凭结构性恒真、值域与仍然成立的事实把检查改成断言，把两本账放进观察者之间的
+/// SSA 值；全速版再给没有观察者的计数循环做带守卫的快版（批量预检、下标对长度）。各遍自己校验
+/// 输入输出，最后整体再过一次校验器。
 pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir::Module, String> {
     let options = if tabled { faux_mid::inline::Options::open() } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
     let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
@@ -732,6 +733,11 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
     faux_mid::memory::eliminate(&mut module);
     faux_mid::checks::eliminate(&mut module);
     faux_mid::meter::localize(&mut module);
+    // 循环版本化凭的计费上界与下标区间来自常量；读表版的常量可被补丁改，不做。
+    if !tabled {
+        let versioned = faux_mid::version::run(&mut module);
+        faux_mid::checks::eliminate_in(&mut module, &versioned);
+    }
     faux_mid::verify::verify(&module).map_err(|errors| format!("优化形校验失败：{errors:?}"))?;
     faux_mid::meter::verify(&module).map_err(|errors| format!("余额局部化校验失败：{errors:?}"))?;
     Ok(module)

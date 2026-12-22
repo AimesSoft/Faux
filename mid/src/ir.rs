@@ -312,6 +312,9 @@ pub enum Op {
     ChargeLocal(ChargeClass, ValueId, ValueId),
     /// 用局部余额做批量预检；前三个参数同 `MeterGuard`，后两个是预算、燃料。
     MeterGuardLocal(ValueId, ValueId, ValueId, ValueId, ValueId),
+    /// 批量预检已经覆盖的计费：只在守卫成立的一侧，不再看余额，直接扣减。参数依次是类别、预算、
+    /// 燃料、守卫（所在分支的条件）；结果依次是扣减后的预算、燃料。位点仍是原计费的位点。
+    DebitLocal(ChargeClass, ValueId, ValueId, ValueId),
 
     // —— 位置的根 ——
     /// 进入一个内联帧，分配只属于该帧的局部激活号。

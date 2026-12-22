@@ -169,7 +169,7 @@ impl Lowering {
             format!("    uint64_t buf_epoch[{}] = {{0}};\n    (void)buf_epoch;\n", emitter.legacy.image.buffers.len())
         };
         emitter.legacy.image.source = format!(
-            "\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    const N6Call *call = data;\n    const N6Entry *entry = call->entry;\n    size_t active = SIZE_MAX;\n{buf_epochs}{}{}return N3_OK;\n}}\n",
+            "\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    const N6Call *call = data;\n    const N6Entry *entry = call->entry;\n    size_t active = SIZE_MAX;\n    const uint64_t n6_metered = call->metered != 0;\n    (void)n6_metered;\n{buf_epochs}{}{}return N3_OK;\n}}\n",
             emitter.declared, source
         );
         let mut consulted = emitter.legacy.consulted.take();
@@ -349,6 +349,9 @@ impl OptimizedEmitter<'_> {
     fn emits(&self, inst: &Inst) -> bool {
         match &inst.op {
             Op::Assume(..) => self.traps,
+            // 读表版的常量可被补丁改值：含常量的函数照旧整体交给旧发射器（常量发射处报错退回），
+            // 这样走到这里的读表版里没有任何依赖字面值的证明。
+            Op::Const(_) if self.legacy.image.tabled => true,
             op if skippable(op) => inst.results.iter().any(|(value, _)| self.needed.contains(value)),
             _ => true,
         }
@@ -924,7 +927,7 @@ impl OptimizedEmitter<'_> {
             }
             ChargeLocal(class, budget, fuel) => {
                 let (site, ordinal) = self.site(at.cloned());
-                let force = match class { ChargeClass::Forced | ChargeClass::Owned => "1", ChargeClass::Inherited => "call->metered" };
+                let force = match class { ChargeClass::Forced | ChargeClass::Owned => "1", ChargeClass::Inherited => "n6_metered" };
                 let (budget, fuel) = (scalar(*budget)?, scalar(*fuel)?);
                 writeln!(self.declared, "uint64_t {}, {};", names[0], names[1]).unwrap();
                 writeln!(self.body, "if (!{budget}) return n3_region_v2_fault(ctx, N6_ABANDONED, {site}, {ordinal});").unwrap();
@@ -932,12 +935,21 @@ impl OptimizedEmitter<'_> {
                 writeln!(self.body, "if ({force}) {{ if (!{fuel}) return n3_region_v2_fault(ctx, N6_FUEL, {site}, {ordinal}); {} = {fuel} - 1; }} else {} = {fuel};", names[1], names[1]).unwrap();
                 Ok(vec![Rep::Scalar(names[0].clone()), Rep::Scalar(names[1].clone())])
             }
+            // 批量预检覆盖的计费：守卫成立的一侧余额必然够，直接扣减；带陷阱时原处复验。
+            DebitLocal(class, budget, fuel, _) => {
+                let force = match class { ChargeClass::Forced | ChargeClass::Owned => "1", ChargeClass::Inherited => "n6_metered" };
+                let (budget, fuel) = (scalar(*budget)?, scalar(*fuel)?);
+                writeln!(self.declared, "uint64_t {}, {};", names[0], names[1]).unwrap();
+                self.assume(format_args!("{budget} != 0 && (!{force} || {fuel} != 0)"));
+                writeln!(self.body, "{} = {budget} - 1; {} = {fuel} - {force};", names[0], names[1]).unwrap();
+                Ok(vec![Rep::Scalar(names[0].clone()), Rep::Scalar(names[1].clone())])
+            }
             MeterGuardLocal(budget, owned, inherited, live_budget, live_fuel) => {
                 // 燃料上界的和饱和：任何一步溢出就当守卫不成立。
                 let need = self.legacy.fresh("need");
                 let wrapped = self.legacy.fresh("wrapped");
                 writeln!(self.declared, "uint64_t {need}; int {wrapped};").unwrap();
-                writeln!(self.body, "{wrapped} = __builtin_add_overflow((uint64_t){}, call->metered ? (uint64_t){} : 0, &{need});", scalar(*owned)?, scalar(*inherited)?).unwrap();
+                writeln!(self.body, "{wrapped} = __builtin_add_overflow((uint64_t){}, n6_metered ? (uint64_t){} : 0, &{need});", scalar(*owned)?, scalar(*inherited)?).unwrap();
                 let expr = format!("(!{wrapped} && {} >= {} && {} >= {need})", scalar(*live_budget)?, scalar(*budget)?, scalar(*live_fuel)?);
                 Ok(vec![self.scalar(&names[0], &expr)])
             }

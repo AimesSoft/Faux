@@ -631,6 +631,11 @@ pub(crate) fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
             *d = resolve(*d);
             *e = resolve(*e);
         }
+        DebitLocal(_, a, b, c) => {
+            *a = resolve(*a);
+            *b = resolve(*b);
+            *c = resolve(*c);
+        }
         Disjoint(values) | Local(values) | Emit(_, values) => rewrite_values(values, resolve),
         PackOptional(values) => {
             for value in values.iter_mut().flatten() {

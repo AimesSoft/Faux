@@ -3,6 +3,7 @@
 //! 单个函数通过结构校验后，从最终优化形重算事实和凭据。凡是承载执行形槽的地方，平铺值按叶
 //! 展开，和型是分支编号加载荷宽度个裸字。错误连同所在函数和位置一起报出。
 
+mod debit;
 mod facts;
 mod range;
 
@@ -89,13 +90,82 @@ fn check_module(module: &Module, facts: bool) -> Result<(), Vec<Error>> {
     }
 }
 
+/// 只校验一个函数（连同它的事实）；各遍试做一次变换后用它决定留不留。
+pub fn verify_function(module: &Module, name: &Id) -> Result<(), Vec<Error>> {
+    let mut errors = vec![];
+    let function = &module.functions[name];
+    let valid = Func::new(module, name, function, &mut errors).run(true);
+    if valid && crate::meter::is_localized(function) {
+        errors.extend(crate::meter::verify_function(name, function));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// 一个没有账本观察者、算得出计费上界的循环：循环头、循环体各块、一次进入里三类计费次数的上界
+/// （全部、强制加已归属、沿袭入口）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeteredLoop {
+    pub header: BlockId,
+    pub blocks: BTreeSet<BlockId>,
+    pub bound: [u64; 3],
+}
+
+/// 一条「下标对长度」的检查：所在块与块内位置、长度值、下标在该处的区间。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexCheck {
+    pub block: BlockId,
+    pub index: usize,
+    pub len: ValueId,
+    pub low: i128,
+    pub high: i128,
+}
+
+/// 循环版本化要用的事实，与校验器复核时用的是同一份分析：函数里最外层的可批量预检的循环，
+/// 以及每条「下标对长度」检查处下标的区间。
+pub fn loop_facts(module: &Module, name: &Id) -> (Vec<MeteredLoop>, Vec<IndexCheck>) {
+    let mut errors = vec![];
+    let function = &module.functions[name];
+    let mut func = Func::new(module, name, function, &mut errors);
+    if !func.prepare() {
+        return (vec![], vec![]);
+    }
+    let solution = facts::solve(&func);
+    let id = |block: usize| function.blocks[block].id;
+    let loops = debit::metered_loops(&func, &solution)
+        .into_iter()
+        .map(|found| MeteredLoop {
+            header: id(found.header),
+            blocks: found.body.into_iter().map(id).collect(),
+            bound: found.bound,
+        })
+        .collect();
+    let checks = facts::index_checks(&func, &solution)
+        .into_iter()
+        .map(|(block, index, len, range)| IndexCheck {
+            block,
+            index,
+            len,
+            low: range.lo,
+            high: range.hi,
+        })
+        .collect();
+    (loops, checks)
+}
+
 /// 逐函数收集检查的凭据：能由结构性恒真或同条件检查的支配证明的位点。
 ///
 /// 事实传播与校验用的是同一份分析，删除检查不会建立另一套不一致的世界事实。
-pub(crate) fn check_evidence(module: &Module) -> BTreeMap<(Id, BlockId, usize), Evidence> {
+pub(crate) fn check_evidence(
+    module: &Module,
+    names: &BTreeSet<Id>,
+) -> BTreeMap<(Id, BlockId, usize), Evidence> {
     let mut evidence = BTreeMap::new();
     let mut errors = vec![];
-    for (name, function) in &module.functions {
+    for (name, function) in module.functions.iter().filter(|(name, _)| names.contains(*name)) {
         let mut func = Func::new(module, name, function, &mut errors);
         if func.prepare() {
             for (spot, proof) in facts::evidence(&func) {
@@ -207,6 +277,7 @@ pub fn op_uses(op: &Op) -> Vec<ValueId> {
         WriteLedger(a, b) => vec![*a, *b],
         ChargeLocal(_, a, b) => vec![*a, *b],
         MeterGuardLocal(a, b, c, d, e) => vec![*a, *b, *c, *d, *e],
+        DebitLocal(_, a, b, c) => vec![*a, *b, *c],
         Disjoint(values) | Local(values) | Emit(_, values) => values.clone(),
         PackOptional(values) => values.iter().flatten().copied().collect(),
         Assume(_, condition, evidence) => {
@@ -380,7 +451,10 @@ impl<'a> Func<'a> {
             return false;
         }
         if facts {
-            for (spot, message) in facts::verify(&self) {
+            let solution = facts::solve(&self);
+            let mut found = facts::verify(&self, &solution);
+            found.extend(debit::verify(&self, &solution));
+            for (spot, message) in found {
                 self.report(spot, message);
             }
         }
@@ -1260,7 +1334,10 @@ impl<'a> Func<'a> {
                 )?;
                 none()
             }
-            ChargeLocal(class, budget, fuel) => {
+            ChargeLocal(class, budget, fuel) | DebitLocal(class, budget, fuel, _) => {
+                if let DebitLocal(.., guard) = op {
+                    of(*guard, |ty| *ty == BOOL, "布尔守卫")?;
+                }
                 let owner = self.frame_of(at).and_then(|frame| frame.owner.as_ref());
                 require(
                     match class {

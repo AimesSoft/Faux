@@ -15,7 +15,7 @@ use faux_exec::{
 };
 use std::collections::BTreeMap;
 
-fn ledger_type() -> Type {
+pub(crate) fn ledger_type() -> Type {
     Type::Word(Scalar::Number(Number::integer(64, false, Overflow::Check)))
 }
 
@@ -24,18 +24,18 @@ fn is_ledger(ty: &Type) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Balance {
+pub(crate) struct Balance {
     budget: ValueId,
     fuel: ValueId,
 }
 
-struct Ids {
+pub(crate) struct Ids {
     value: u32,
     block: u32,
 }
 
 impl Ids {
-    fn new(function: &Function) -> Self {
+    pub(crate) fn new(function: &Function) -> Self {
         let value = function
             .blocks
             .iter()
@@ -58,13 +58,13 @@ impl Ids {
         Self { value, block }
     }
 
-    fn value(&mut self) -> ValueId {
+    pub(crate) fn value(&mut self) -> ValueId {
         let value = ValueId(self.value);
         self.value += 1;
         value
     }
 
-    fn block(&mut self) -> BlockId {
+    pub(crate) fn block(&mut self) -> BlockId {
         let block = BlockId(self.block);
         self.block += 1;
         block
@@ -143,7 +143,7 @@ fn value_types(layouts: &Names<Layout>, layout: &Id) -> Vec<Type> {
         .unwrap_or_else(|| vec![Type::Opaque(Ty::Value(layout.clone()))])
 }
 
-fn types(function: &Function) -> BTreeMap<ValueId, Type> {
+pub(crate) fn types(function: &Function) -> BTreeMap<ValueId, Type> {
     let mut types = BTreeMap::new();
     for block in &function.blocks {
         for (value, ty) in &block.params {
@@ -286,6 +286,7 @@ pub(crate) fn is_localized(function: &Function) -> bool {
                 Op::ReadLedger
                     | Op::WriteLedger(..)
                     | Op::ChargeLocal(..)
+                    | Op::DebitLocal(..)
                     | Op::MeterGuardLocal(..)
             )
         })
@@ -440,7 +441,7 @@ fn read_balance(inst: &Inst) -> Option<Balance> {
     })
 }
 
-fn bridge_balance(block: &Block) -> Option<Balance> {
+pub(crate) fn bridge_balance(block: &Block) -> Option<Balance> {
     if block.body.len() != 1 || !matches!(block.end.term, Term::Jump(..)) {
         return None;
     }
@@ -455,7 +456,7 @@ fn block_map(function: &Function) -> BTreeMap<BlockId, &Block> {
         .collect()
 }
 
-fn has_balance_params(block: &Block) -> bool {
+pub(crate) fn has_balance_params(block: &Block) -> bool {
     block.params.len() >= 2
         && is_ledger(&block.params[block.params.len() - 2].1)
         && is_ledger(&block.params[block.params.len() - 1].1)
@@ -558,7 +559,7 @@ pub(crate) fn verify_function(name: &Id, function: &Function) -> Vec<Error> {
                 Op::Charge(..) | Op::MeterGuard(..) => {
                     report(spot, "局部余额形里仍有直接访问账本的计费".into())
                 }
-                Op::ChargeLocal(_, budget, fuel) => {
+                Op::ChargeLocal(_, budget, fuel) | Op::DebitLocal(_, budget, fuel, _) => {
                     if *budget != current.budget || *fuel != current.fuel {
                         report(spot.clone(), "局部计费用的不是当前余额".into());
                     }

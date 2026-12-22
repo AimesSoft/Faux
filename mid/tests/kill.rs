@@ -287,6 +287,9 @@ impl Alias for Concrete {
             || matches!(root, Root::Component(born, key, _)
                 if born == entity && component.is_none_or(|component| component == key))
     }
+    fn may_be_local(&self, root: &Root) -> bool {
+        self.vague || matches!(root, Root::Local(..))
+    }
 }
 
 /// 在模型上做编辑，核对杀死集；返回模型里真的变了的事实条数。
@@ -797,6 +800,25 @@ fn take_local_kills_everything_under_that_local() {
             val(other.clone()),
             valid(at(&fx.locals[1], &[i(1)])),
             val(at(&res("box"), &[f("a")])),
+        ],
+    );
+    assert!(changed > 0);
+}
+
+#[test]
+fn leaving_an_activation_kills_only_facts_rooted_at_locals() {
+    let fx = fixture();
+    let changed = verify(
+        &fx,
+        &W::Leave,
+        |w, _| w.leave(ACTIVATION),
+        &[
+            valid(at(&res("box"), &[f("a")])),
+            val(at(&res("box"), &[])),
+            valid(at(&component(&fx, 2, "Bag"), &[f("xs"), i(0)])),
+            val(at(&component(&fx, 2, "Health"), &[])),
+            Fact::Installed(2, "Health".into()),
+            Fact::Alive(2),
         ],
     );
     assert!(changed > 0);

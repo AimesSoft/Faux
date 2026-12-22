@@ -623,7 +623,7 @@ fn rewrite_frame_op(op: &mut Op, frames: &BTreeMap<FrameId, FrameId>) {
 
 fn rewrite_charge_class(op: &mut Op, owned: bool) {
     let class = match op {
-        Op::Charge(class) | Op::ChargeLocal(class, ..) => class,
+        Op::Charge(class) | Op::ChargeLocal(class, ..) | Op::DebitLocal(class, ..) => class,
         _ => return,
     };
     if *class != ChargeClass::Forced {

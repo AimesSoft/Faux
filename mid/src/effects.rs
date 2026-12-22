@@ -125,6 +125,8 @@ pub enum Kills {
     AttachDetach,
     Destroy,
     Spawn,
+    /// 一个激活结束：它的局部根全部移除，以局部为根的位置事实失效；资源、组件与实体的事实不动。
+    Locals,
     /// 全部事实。
     All,
 }
@@ -245,6 +247,11 @@ const CHARGE_LOCAL: Effect = Effect {
     pre: Pre::Pinned,
     ..CHARGE
 };
+/// 守卫已覆盖的扣减不会失败。
+const DEBIT_LOCAL: Effect = Effect {
+    fails: false,
+    ..CHARGE_LOCAL
+};
 const METER_GUARD_LOCAL: Effect = Effect {
     family: Family::Charge,
     reads: Parts::LEDGER,
@@ -276,7 +283,7 @@ const ENTER_INLINE: Effect = Effect {
 };
 const LEAVE_INLINE: Effect = Effect {
     writes: Parts::WORLD,
-    kills: Kills::All,
+    kills: Kills::Locals,
     ..ENTER_INLINE
 };
 const READ: Effect = Effect {
@@ -437,6 +444,7 @@ pub fn effect(op: &Op) -> Effect {
         Op::WriteLedger(..) => WRITE_LEDGER,
         Op::ChargeLocal(..) => CHARGE_LOCAL,
         Op::MeterGuardLocal(..) => METER_GUARD_LOCAL,
+        Op::DebitLocal(..) => DEBIT_LOCAL,
         Op::Resource(..) => RESOURCE,
         Op::Component(..) => COMPONENT,
         Op::EnterInline(..) => ENTER_INLINE,

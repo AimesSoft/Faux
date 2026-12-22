@@ -564,3 +564,36 @@ done:0 - Return "sum"
         remaining(&module)
     );
 }
+
+#[test]
+fn a_short_circuit_result_carries_the_ranges_of_the_path_that_set_it() {
+    // 布尔槽在两条路径上分别置真置假后汇合：之后按它分支，真的一侧只可能从置真的路径来，
+    // 那条路径上「j < 4」成立，j * k 不溢出；假的一侧没有这个范围，同样的乘法检查留着。
+    let module = eliminated(&program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"pp":{"Inout":"Pair"},"px":{"Inout":"i32"},"j":{"Value":"i32"},"zero":{"Value":"i32"},"four":{"Value":"i32"},"k":{"Value":"i32"},"t":{"Value":"bool"},"ok":{"Value":"bool"},"r":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Resource ["pp","pairs"]
+main:1 ! Field ["px","pp","x"]
+main:2 ! Read ["j","px"]
+main:3 - Int ["zero",0]
+main:4 - Int ["four",4]
+main:5 - Int ["k",500000000]
+main:6 - Less ["t","j","zero"]
+main:7 - Branch ["t","no:0","low:0"]
+low:0 - Less ["t","j","four"]
+low:1 - Branch ["t","yes:0","no:0"]
+yes:0 - Const ["ok",true]
+yes:1 - Jump "join:0"
+no:0 - Const ["ok",false]
+no:1 - Jump "join:0"
+join:0 - Branch ["ok","in:0","out:0"]
+in:0 ! Arithmetic32 ["r","Mul","j","k"]
+in:1 - Return "r"
+out:0 ! Arithmetic32 ["r","Sub","j","j"]
+out:1 ! Arithmetic32 ["r","Mul","r","k"]
+out:2 - Return "r"
+"#,
+    ));
+    // 真的一侧的乘法已证明；假的一侧 j - j 的减法与随后的乘法都没有范围可凭（j 任意）……
+    // 其中减法结果恒为 0 分析不出，两条都留着。
+    assert_eq!(remaining(&module), [Fault::Overflow, Fault::Overflow], "{module}");
+}
