@@ -161,7 +161,7 @@ impl<S> Page<S> {
 struct ResidentPage<S> {
     rows: Page<S>,
     dirty: bool,
-    scalar_resource: bool,
+    flat_resource: bool,
 }
 #[derive(Default)]
 struct Life {
@@ -222,7 +222,7 @@ type IdlePages<S> = SmallVec<[Box<ResidentPage<S>>; IDLE_FLAT_PAGES]>;
 struct PageDirectory<S> {
     components: Vec<PageColumn<S>>,
     flat: Vec<Option<Rc<AbiShape>>>,
-    scalar_resources: Vec<bool>,
+    flat_resources: Vec<bool>,
     idle: Vec<IdlePages<S>>,
     other: BTreeMap<(Kind, Option<Id>, u64), ResidentPage<S>>,
     region: Option<region_v2::RegionCache>,
@@ -255,7 +255,7 @@ impl<S> PageDirectory<S> {
         }
     }
     fn get_or_insert(&mut self, key: PageKey) -> &mut ResidentPage<S> {
-        let empty = |scalar_resource| ResidentPage { rows: Page::Rows(Vec::new()), dirty: false, scalar_resource };
+        let empty = |flat_resource| ResidentPage { rows: Page::Rows(Vec::new()), dirty: false, flat_resource };
         match key {
             PageKey::Column(column, number) => {
                 let number = usize::try_from(number).expect("列页号超出地址空间");
@@ -269,9 +269,9 @@ impl<S> PageDirectory<S> {
                         Some(shape) => ResidentPage {
                             rows: Page::Flat(FlatPage { shape: shape.clone(), records: RecordPage::new(shape.cells) }),
                             dirty: false,
-                            scalar_resource: false,
+                            flat_resource: false,
                         },
-                        None => empty(self.scalar_resources[column]),
+                        None => empty(self.flat_resources[column]),
                     }))
                 })
             }
@@ -308,6 +308,7 @@ enum PageBackup {
     Rows(std::ops::Range<usize>),
     Flat(RecordBackup),
     ResourceWord(u64),
+    ResourceWords(usize),
 }
 struct PageUndo<S> {
     pages: Vec<(PageKey, PageBackup)>,
@@ -333,8 +334,7 @@ impl<S: Storage> Pages<S> {
         self.now.components.push(Vec::new());
         self.now.flat.push((matches!(kind, Kind::Component(_)) && S::FLAT_COMPONENTS
             && S::PAGE_ROWS == 64 && shape.is_flat()).then(|| shape.clone()));
-        self.now.scalar_resources.push(S::FLAT_COMPONENTS && matches!(kind, Kind::Resource(_))
-            && matches!(shape.plan, Plan::Word));
+        self.now.flat_resources.push(S::FLAT_COMPONENTS && matches!(kind, Kind::Resource(_)) && shape.is_flat());
         self.now.idle.push(IdlePages::new());
     }
     fn key(&self, kind: Kind, side: Option<Id>, number: u64) -> PageKey {
@@ -375,8 +375,17 @@ impl<S: Storage> Pages<S> {
     fn save(undo: &mut PageUndo<S>, copies: &mut u64, key: PageKey, page: &mut ResidentPage<S>) {
         let (backup, occupied) = match &page.rows {
             Page::Rows(rows) => {
-                if page.scalar_resource && let [Some(cell)] = rows.as_slice() {
-                    (PageBackup::ResourceWord(cell.data.flat_words()[0]), true)
+                // 已初始化的定长资源不能移除，行号、安装号和布局不变；没有堆句柄或内部见证。
+                // 新建行仍备份原本的空页，撤销时整行移除。
+                if page.flat_resource && let [Some(cell)] = rows.as_slice() {
+                    let words = cell.data.flat_words();
+                    if let [word] = words {
+                        (PageBackup::ResourceWord(*word), true)
+                    } else {
+                        let start = undo.words.len();
+                        undo.words.extend_from_slice(words);
+                        (PageBackup::ResourceWords(start), true)
+                    }
                 } else {
                     (undo.save_rows(rows), !page.rows.is_empty())
                 }
@@ -402,9 +411,11 @@ impl<S: Storage> Pages<S> {
                     (Page::Flat(flat), PageBackup::Flat(saved)) =>
                         flat.records.restore(saved, &self.undo.words),
                     (Page::Rows(rows), PageBackup::ResourceWord(word)) => {
-                        let mut witness = 0;
-                        rows[0].as_mut().unwrap().data.edit(&[], &Edit::Write(Value::Word(word)), &mut witness)
-                            .expect("单字资源页不能改变布局或移除");
+                        rows[0].as_mut().unwrap().data.flat_words_mut()[0] = word;
+                    }
+                    (Page::Rows(rows), PageBackup::ResourceWords(start)) => {
+                        let words = rows[0].as_mut().unwrap().data.flat_words_mut();
+                        words.copy_from_slice(&self.undo.words[start..start + words.len()]);
                     }
                     _ => unreachable!(),
                 }
@@ -879,7 +890,7 @@ impl<S: Storage> Default for World<S> {
             has_sides: false,
             windows: FrameWindows::default(),
             pages: Pages {
-                now: PageDirectory { components: Vec::new(), flat: Vec::new(), scalar_resources: Vec::new(),
+                now: PageDirectory { components: Vec::new(), flat: Vec::new(), flat_resources: Vec::new(),
                     idle: Vec::new(), other: BTreeMap::new(), region: None, region_epoch: 0 },
                 column_ids: BTreeMap::new(),
                 undo: PageUndo { pages: Vec::new(), words: Vec::new(), rows: Vec::new() },

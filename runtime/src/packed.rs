@@ -1262,6 +1262,7 @@ impl Storage for Packed {
         Self { shape: shape.clone(), grid: Grid { words: SmallVec::from_slice(words), ..Default::default() } }
     }
     fn flat_words(&self) -> &[u64] { &self.grid.words }
+    fn flat_words_mut(&mut self) -> &mut [u64] { &mut self.grid.words }
     fn make(shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Self {
         let mut grid = Grid {
             words: smallvec![0; shape.cells],

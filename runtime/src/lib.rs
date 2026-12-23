@@ -117,6 +117,8 @@ pub trait Storage: Clone {
     fn from_flat_words(_shape: &Rc<AbiShape>, _words: &[u64]) -> Self { unreachable!() }
     #[doc(hidden)]
     fn flat_words(&self) -> &[u64] { unreachable!() }
+    #[doc(hidden)]
+    fn flat_words_mut(&mut self) -> &mut [u64] { unreachable!() }
     fn make(shape: &Rc<AbiShape>, value: &Value, clock: &mut Serial) -> Self;
     fn read(&self, path: &[(Step, Witness)]) -> Result<Value>;
     fn witness(&self, path: &[(Step, Witness)], step: Step) -> Result<Witness>;

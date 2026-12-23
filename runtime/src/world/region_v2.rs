@@ -474,9 +474,11 @@ impl RegionDirectory {
                     let indirect = self.indirect[number].get_or_insert_with(|| Box::new(RegionRows {
                         stamps: [0; ROWS], words: [ptr::null_mut(); ROWS],
                     }));
-                    indirect.stamps.fill(0);
+                    // 定长资源整列只可能有第零行，其余目录项自创建起一直为空。
+                    let slots = if resident.flat_resource { 1 } else { ROWS };
+                    indirect.stamps[..slots].fill(0);
                     if self.access == ColumnAccess::Words {
-                        indirect.words.fill(ptr::null_mut());
+                        indirect.words[..slots].fill(ptr::null_mut());
                         for (index, cell) in rows.iter_mut().enumerate() {
                             if let Some(cell) = cell {
                                 indirect.stamps[index] = cell.install.max(1);
