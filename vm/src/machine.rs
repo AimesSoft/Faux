@@ -9,6 +9,7 @@ use faux_exec::{
 };
 use faux_runtime::{Place, Root, Step as Projection};
 use serde_json::{Value, json};
+mod compact;
 mod hot;
 mod flat_leaf;
 mod mixed;
@@ -676,12 +677,14 @@ impl Registers {
     }
     fn reset(&mut self, func: &Function) {
         self.query_places.clear();
+        // 优化代码的初始化由装载时的流检查保证，紧凑映像写字寄存器时不记，这里直接算全有值。
+        let live = if func.optimized { !0 } else { 0 };
         if Rc::ptr_eq(&self.layout, &func.registers)
             && let RegisterStorage::Active(banks) = &mut self.storage
             && banks.words.len() == func.registers.words
             && banks.side.len() == func.registers.sides
         {
-            banks.live.fill(0);
+            banks.live.fill(live);
             banks.side.fill_with(|| Slot::Empty);
             self.copied = 0;
             return;
@@ -690,7 +693,7 @@ impl Registers {
         let banks = self.active();
         banks.words.resize(func.registers.words, 0);
         banks.live.clear();
-        banks.live.resize(func.registers.words.div_ceil(64), 0);
+        banks.live.resize(func.registers.words.div_ceil(64), live);
         banks.side.clear();
         banks.side.resize(func.registers.sides, Slot::Empty);
         self.copied = 0;
@@ -994,7 +997,7 @@ impl DirectCall {
         // 可挂起的被调者要保留入口窗口（挂起时存进规范帧），不走直接调用。
         if callee.lower.is_some() || callee.suspendable { return None; }
         let mut plan = Self { target: *target, words: vec![], sides: vec![], exclusive: vec![],
-            live: vec![0; callee.registers.words.div_ceil(64)].into_boxed_slice() };
+            live: vec![if callee.optimized { !0 } else { 0 }; callee.registers.words.div_ceil(64)].into_boxed_slice() };
         for &(arg, src) in args {
             match (callee.registers.entries[arg], caller.registers.entries[src]) {
                 (Register::Word(dst, _), Register::Word(src, _)) => {

@@ -1133,6 +1133,17 @@ impl Packed {
         if !Rc::ptr_eq(layout, &self.shape) {return Err(InvalidLocation)}
         Ok(&self.grid.words[offset..offset+width])
     }
+    /// 固定偏移上字元素数组的一个元素；下标越界时没有值。
+    #[inline]
+    pub(crate) fn array_element(&self, layout: &Rc<AbiShape>, offset: usize, index: i64) -> Result<Option<u64>> {
+        if !Rc::ptr_eq(layout, &self.shape) { return Err(InvalidLocation) }
+        let Ok(index) = usize::try_from(index) else { return Ok(None) };
+        Ok(match &*self.grid.heaps[&offset] {
+            Heap::Records(items) => items.word(index),
+            Heap::Words(grid, stamps) => (index < stamps.len()).then(|| grid.words[index]),
+            _ => return Err(InvalidLocation),
+        })
+    }
     #[inline]
     pub(crate) fn span_mut(&mut self, offset: usize, width: usize) -> &mut [u64] {
         &mut self.grid.words[offset..offset+width]

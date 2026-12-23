@@ -1,5 +1,4 @@
-//! 优化代码的执行：字层面指令、跳转和分支在一个紧凑循环里连续执行，遇到执行形指令
-//! （原样操作、调用、返回、挂起）才交回执行循环。
+//! 优化代码里紧凑映像（`compact.rs`）不直接执行的字层面指令：世界访问、不常见的运算。
 //!
 //! 数值语义逐条对照 `faux_exec::number`：整数在 i128 上算出精确值再按溢出策略收回，`fix` 是
 //! Q32.32，浮点先换成 f64 计算再按目标精度取位模式。
@@ -90,8 +89,8 @@ pub(super) fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &
 }
 
 impl Driver<'_> {
-    /// 执行优化代码里连续的字层面指令、跳转和分支，停在下一条交给执行循环的指令上。
-    pub(super) fn run_opt(&mut self, frame: &mut Frame, func: &Function) -> Result<(), Failure> {
+    /// 没有紧凑映像的函数：逐条解释字节码里的字层面指令、跳转和分支，停在下一条交给执行循环的指令上。
+    pub(super) fn run_plain(&mut self, frame: &mut Frame, func: &Function) -> Result<(), Failure> {
         loop {
             let pc = frame.pc;
             match &func.ops[pc] {
@@ -148,7 +147,7 @@ impl Driver<'_> {
         }
     }
 
-    fn opt_step(&mut self, frame: &mut Frame, pc: usize, op: &OptOp) -> Outcome<()> {
+    pub(super) fn opt_step(&mut self, frame: &mut Frame, pc: usize, op: &OptOp) -> Outcome<()> {
         use OptOp as O;
         let regs = &mut frame.regs;
         let cfg = &self.code.cfg;

@@ -586,49 +586,94 @@ fn compile_base(text: &str) -> Result<Code, String> {
     Ok(code)
 }
 pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
+    let mut found = false;
+    mentions(op, &mut |other| found |= other == reg);
+    found
+}
+
+/// 指令提到的每个寄存器，不分读写。
+pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
     use Ins::*;
     match op {
-        Literal(dst, _) => *dst == reg,
-        Record(dst, args) => *dst == reg || args.iter().any(|(_, src)| *src == reg),
-        Int(dst, _)
-        | Const(dst, _)
-        | Resource(dst, _)
-        | Component(dst, ..)
-        | Open(dst, _)
-        | Clear(dst)
-        | Sort(dst)
-        | Return(dst)
-        | DestroyRow(dst) => *dst == reg,
-        Mark | Todo | Charge | ChargeNext => false,
-        GuardInout(slots, _) => slots.contains(&reg),
-        Builtin(dst, _, args, _) | ExternCall(dst, _, args, _) => *dst == reg || args.contains(&reg),
-        SpawnEntity(dst)
-        | DestroyEntity(dst)
-        | DetachEntity(dst, _)
-        | OpenEntities(dst, _)
-        | OpenQuery(dst, ..)
-        | OpenFrozen(dst, ..)
-        | OpenInputs(dst, _)
-        | Events(dst, _)
-        | Emit(_, dst) => *dst == reg,
-        EntityComponent(dst, src, ..) | ProbeComponent(dst, src, _) | AdvanceEntity(dst, src) => {
-            [*dst, *src].contains(&reg)
+        Mark | Todo | Charge | ChargeNext | Detach(..) | Yield(_) | Back(_) | Jump(_) => {}
+        Literal(reg, _)
+        | Int(reg, _)
+        | Const(reg, _)
+        | Resource(reg, _)
+        | Component(reg, ..)
+        | Open(reg, _)
+        | Clear(reg)
+        | Sort(reg)
+        | Return(reg)
+        | DestroyRow(reg)
+        | SpawnEntity(reg)
+        | DestroyEntity(reg)
+        | DetachEntity(reg, _)
+        | OpenEntities(reg, _)
+        | OpenQuery(reg, ..)
+        | OpenFrozen(reg, ..)
+        | OpenInputs(reg, _)
+        | Events(reg, _)
+        | Emit(_, reg)
+        | Snapshot(reg)
+        | Spawn(_, reg)
+        | Install(_, _, reg)
+        | Branch(reg, ..) => each(*reg),
+        Record(dst, args) => {
+            each(*dst);
+            args.iter().for_each(|(_, src)| each(*src));
         }
-        Attach(entity, _, src) => [*entity, *src].contains(&reg),
-        AdvanceQuery(cursor, bindings, _) => *cursor == reg || bindings.contains(&Some(reg)),
+        GuardInout(slots, _) => slots.iter().for_each(|reg| each(*reg)),
+        Builtin(dst, _, args, _) | ExternCall(dst, _, args, _) => {
+            each(*dst);
+            args.iter().for_each(|reg| each(*reg));
+        }
+        AdvanceQuery(cursor, bindings, _) => {
+            each(*cursor);
+            bindings.iter().flatten().for_each(|reg| each(*reg));
+        }
         AdvanceFrozen(cursor, dst, _) | AdvanceInput(cursor, dst, _) => {
-            *cursor == reg || *dst == Some(reg)
+            each(*cursor);
+            dst.iter().for_each(|reg| each(*reg));
         }
-        OpenArray(dst, src, _) | AdvanceArray(dst, src, _) | RegistryLookup(dst, src, _) => {
-            [*dst, *src].contains(&reg)
-        }
-        ProbeIndex(dst, base, key) => [*dst, *base, *key].contains(&reg),
-        Snapshot(dst) => *dst == reg,
         ProbePlace(dst, src, step, _) => {
-            [*dst, *src].contains(&reg)
-                || matches!(step, Project::Index(key) | Project::Key(key) if *key == reg)
+            each(*dst);
+            each(*src);
+            if let Project::Index(key) | Project::Key(key) = step {
+                each(*key);
+            }
         }
-        Convert(dst, src) | Adjust(dst, src, _) => [*dst, *src].contains(&reg),
+        EntityComponent(left, right, ..)
+        | ProbeComponent(left, right, _)
+        | AdvanceEntity(left, right)
+        | Attach(left, _, right)
+        | OpenArray(left, right, _)
+        | AdvanceArray(left, right, _)
+        | RegistryLookup(left, right, _)
+        | Convert(left, right)
+        | Adjust(left, right, _)
+        | Copy(left, right)
+        | Move(left, right)
+        | Local(left, right)
+        | TakeLocal(left, right)
+        | ReadOnlyLocal(left, right)
+        | BorrowRead(left, right)
+        | IntegerRepr(left, right)
+        | PackSum(left, _, right)
+        | IsCase(left, right, _)
+        | Field(left, right, _)
+        | Case(left, right, _)
+        | Read(left, right)
+        | TryRead(left, right)
+        | Write(left, right)
+        | Remove(left, right)
+        | Erase(left, right)
+        | Row(left, right, _)
+        | MulImm(left, right, _)
+        | RemImm(left, right, _) => {
+            each(*left);
+            each(*right);
+        }
         Fixed(_, dst, left, right)
         | Numeric(dst, _, left, right)
         | Arithmetic32(dst, _, left, right)
@@ -639,34 +684,21 @@ pub(crate) fn uses(op: &Ins, reg: Reg) -> bool {
         | Index(dst, left, right)
         | Key(dst, left, right)
         | Put(dst, left, right)
-        | Insert(dst, left, right) => [*dst, *left, *right].contains(&reg),
-        Copy(dst, src)
-        | Move(dst, src)
-        | Local(dst, src)
-        | TakeLocal(dst, src)
-        | ReadOnlyLocal(dst, src)
-        | BorrowRead(dst, src)
-        | IntegerRepr(dst, src)
-        | PackSum(dst, _, src)
-        | IsCase(dst, src, _)
-        | Field(dst, src, _)
-        | Case(dst, src, _)
-        | Read(dst, src)
-        | TryRead(dst, src)
-        | Write(dst, src)
-        | Remove(dst, src)
-        | Erase(dst, src)
-        | Row(dst, src, _)
-        | MulImm(dst, src, _)
-        | RemImm(dst, src, _) => *dst == reg || *src == reg,
-        Spawn(_, src) | Install(_, _, src) | Branch(src, ..) => *src == reg,
-        Start { dst, args, .. } | Enter { dst, args, .. } => {
-            *dst == reg || args.iter().any(|(_, src)| *src == reg)
+        | Insert(dst, left, right)
+        | ProbeIndex(dst, left, right) => {
+            each(*dst);
+            each(*left);
+            each(*right);
         }
-        Queue(_, args, delay) => *delay == Some(reg) || args.iter().any(|(_, src)| *src == reg),
-        Detach(..) | Yield(_) | Back(_) | Jump(_) => false,
-        Opt(op) => op.reads().contains(&reg) || op.writes().contains(&reg),
-        Invoke { dst, args, .. } => *dst == reg || args.iter().any(|(_, src)| *src == reg),
+        Start { dst, args, .. } | Enter { dst, args, .. } | Invoke { dst, args, .. } => {
+            each(*dst);
+            args.iter().for_each(|(_, src)| each(*src));
+        }
+        Queue(_, args, delay) => {
+            delay.iter().for_each(|reg| each(*reg));
+            args.iter().for_each(|(_, src)| each(*src));
+        }
+        Opt(op) => op.reads().into_iter().chain(op.writes()).for_each(each),
     }
 }
 

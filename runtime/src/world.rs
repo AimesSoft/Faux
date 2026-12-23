@@ -806,6 +806,10 @@ impl FixedPath {
 #[derive(Clone)]
 pub struct ResourceWordPlan(FixedPath);
 
+/// 装载时解析的资源数组，元素是一个字。使用范围同 [`ResourceWordPlan`]。
+#[derive(Clone)]
+pub struct ResourceArrayPlan(FixedPath);
+
 /// 同一会话内记录根的字段投影计划。只含声明字段与基列编号，不保存位置、安装号或页地址。
 pub struct RootFieldPlan {
     kind: Kind,
@@ -2055,6 +2059,31 @@ impl Fast {
         let Page::Rows(rows) = page else { return Err(InvalidLocation) };
         let cell = rows.first().and_then(Option::as_ref).ok_or(InvalidLocation)?;
         Ok(cell.data.span(&path.layout, path.offset, 1)?[0])
+    }
+
+    /// 固定字段路径是否落在资源的一个记录上。
+    pub fn has_resource_record(&self, resource: Id, fields: &[Id]) -> bool {
+        self.link_fixed_path(Kind::Resource(resource), fields)
+            .is_ok_and(|(_, shape)| matches!(shape.plan, Plan::Fields(_)))
+    }
+
+    /// 把资源根或固定字段路径上的动态数组链接到页列及字偏移；元素必须是一个字。
+    pub fn link_resource_array(&self, resource: Id, fields: &[Id]) -> Result<ResourceArrayPlan> {
+        let (path, shape) = self.link_fixed_path(Kind::Resource(resource), fields)?;
+        let Plan::Array(item) = &shape.plan else { return Err(InvalidLocation) };
+        if !matches!(item.plan, Plan::Word) { return Err(InvalidLocation); }
+        Ok(ResourceArrayPlan(path))
+    }
+
+    /// 按链接好的数组读一个元素，不构造位置；下标不在长度内时没有值。
+    /// 每次都重新校验布局和资源活性，等同于在同一处投影再读。
+    #[inline]
+    pub fn load_resource_element(&self, plan: &ResourceArrayPlan, index: i64) -> Result<Option<u64>> {
+        let ResourceArrayPlan(path) = plan;
+        let page = self.pages.get(path.page(0)).ok_or(InvalidLocation)?;
+        let Page::Rows(rows) = page else { return Err(InvalidLocation) };
+        let cell = rows.first().and_then(Option::as_ref).ok_or(InvalidLocation)?;
+        cell.data.array_element(&path.layout, path.offset, index)
     }
 
     /// 写入链接好的资源字槽。先验证同一世界的布局和资源活性，再走同一帧的页屏障；

@@ -223,6 +223,8 @@ pub(super) struct Engine {
     pub(super) frame_locals: Vec<Vec<bool>>,
     pub(super) numbers: Vec<Vec<Option<faux_exec::number::Number>>>,
     pub(super) symbols: Vec<Vec<u32>>,
+    /// 优化函数的紧凑映像，第一次执行时译；里面为空表示这个函数译不了。
+    pub(super) images: Vec<Option<Rc<Option<super::compact::Image>>>>,
     pub(super) queries: Vec<Vec<Option<crate::runtime::LinkedQuery>>>,
     pub(super) query_steps: Vec<Vec<Option<QueryStep>>>,
     pub(super) columns: Vec<Vec<Option<Column>>>,
@@ -1009,6 +1011,7 @@ impl Engine {
                 Ty::Value(id) => code.cfg.layouts.get(id).and_then(faux_exec::number::Number::of),
                 _ => None,
             }).collect()).collect(),
+            images: code.funcs.iter().map(|_| None).collect(),
             symbols: code.funcs.iter().map(|func| func.ops.iter().map(|op| match op {
                 Ins::Opt(op) => {
                     use crate::opt::{OptOp, Step};
