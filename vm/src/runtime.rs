@@ -579,6 +579,41 @@ impl Entities {
         self.candidates.roots[row.offset + field]
     }
 }
+/// 活着的局部根：身份 → （所属激活，规范时钟，布局）。另按激活编排，函数返回时只碰它自己的
+/// 局部；循环里建的局部要到外层返回才离场，逐个返回都扫全表会变成平方级。
+#[derive(Default)]
+struct LocalRoots {
+    roots: BTreeMap<u64, (u64, u64, u32)>,
+    owned: std::collections::BTreeSet<(u64, u64)>,
+}
+
+impl LocalRoots {
+    fn insert(&mut self, identity: u64, root: (u64, u64, u32)) -> Option<(u64, u64, u32)> {
+        let previous = self.remove(identity);
+        self.roots.insert(identity, root);
+        self.owned.insert((root.0, identity));
+        previous
+    }
+
+    fn remove(&mut self, identity: u64) -> Option<(u64, u64, u32)> {
+        let previous = self.roots.remove(&identity);
+        if let Some((owner, ..)) = previous {
+            self.owned.remove(&(owner, identity));
+        }
+        previous
+    }
+
+    /// 某个激活名下身份最小的局部。
+    fn first_of(&self, activation: u64) -> Option<u64> {
+        self.owned.range((activation, 0)..=(activation, u64::MAX)).next().map(|&(_, identity)| identity)
+    }
+
+    fn clear(&mut self) {
+        self.roots.clear();
+        self.owned.clear();
+    }
+}
+
 pub struct World {
     data: rt::Fast,
     component_access: Vec<ComponentAccess>,
@@ -591,7 +626,7 @@ pub struct World {
     ordered: bool,
     direct_entities: bool,
     serial: u64,
-    local_roots: BTreeMap<u64, (u64, u64, u32)>,
+    local_roots: LocalRoots,
     local_root_undo: Vec<(u64, Option<(u64, u64, u32)>)>,
     checkpoint: Option<WorldCheckpoint>,
     born: u64,
@@ -798,7 +833,7 @@ impl World {
             ordered,
             direct_entities,
             serial,
-            local_roots: BTreeMap::new(),
+            local_roots: LocalRoots::default(),
             local_root_undo: vec![],
             checkpoint: None,
             inserted: vec![],
@@ -816,7 +851,7 @@ impl World {
     pub(crate) fn canonical_root(&self, root: rt::Root) -> CanonicalRoot {
         match root {
             rt::Root::Local(identity, _) => {
-                let (activation, clock, _) = self.local_roots[&identity];
+                let (activation, clock, _) = self.local_roots.roots[&identity];
                 CanonicalRoot::Local(activation, clock)
             }
             rt::Root::Resource(id) => CanonicalRoot::Resource(
@@ -834,7 +869,7 @@ impl World {
     pub(crate) fn runtime_root(&self, root: &CanonicalRoot) -> rt::Root {
         match root {
             CanonicalRoot::Local(activation, clock) => {
-                let (identity, _, layout) = self.local_roots.iter().find_map(|(&identity, &(owner, stamp, layout))| {
+                let (identity, _, layout) = self.local_roots.roots.iter().find_map(|(&identity, &(owner, stamp, layout))| {
                     (owner == *activation && stamp == *clock).then_some((identity, owner, layout))
                 }).expect("规范局部根不存在");
                 rt::Root::Local(identity, layout)
@@ -1054,7 +1089,7 @@ impl World {
             if let Some(previous) = previous {
                 self.local_roots.insert(identity, previous);
             } else {
-                self.local_roots.remove(&identity);
+                self.local_roots.remove(identity);
             }
         }
         (self.serial, self.born, self.entities, self.direct_entities) = (serial, born, entities, direct_entities);
@@ -1079,12 +1114,9 @@ impl World {
     }
     pub fn leave(&mut self, activation: u64) {
         self.data.leave(activation);
-        let removed = self.local_roots.iter().filter_map(|(&identity, &(owner, clock, layout))| {
-            (owner == activation).then_some((identity, (owner, clock, layout)))
-        }).collect::<Vec<_>>();
-        for (identity, previous) in removed {
-            self.local_roots.remove(&identity);
-            self.local_root_undo.push((identity, Some(previous)));
+        while let Some(identity) = self.local_roots.first_of(activation) {
+            let previous = self.local_roots.remove(identity);
+            self.local_root_undo.push((identity, previous));
         }
     }
     pub(crate) fn take_local(
@@ -1097,7 +1129,7 @@ impl World {
         let value = self.read(place, cfg, ty)?;
         self.data.consume_local(activation, place).map_err(fault)?;
         if let rt::Root::Local(identity, _) = place.root {
-            let previous = self.local_roots.remove(&identity);
+            let previous = self.local_roots.remove(identity);
             self.local_root_undo.push((identity, previous));
         }
         Ok(value)
