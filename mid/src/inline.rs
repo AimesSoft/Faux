@@ -15,6 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 装载时与开口版的叶函数预算；全速版在直接调用启用前不设上限。
 pub const DEFAULT_BUDGET: usize = 64;
 
+/// 解释器的叶函数预算。解释器里一次调用（建帧、传参，被调者是原生时还要过边界）抵得上几十条
+/// 字运算，所以比原生侧放宽：带界内判断的数组读写这类小函数也展开。
+pub const INTERPRETER_BUDGET: usize = 128;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// 被调者的优化形普通指令上限。
@@ -46,6 +50,7 @@ impl Options {
     /// 解释器的装载时内联：叶函数之外，也展开同样够小的下层。
     pub fn interpreter() -> Self {
         Self {
+            budget: Some(INTERPRETER_BUDGET),
             layers: true,
             ..Self::load()
         }
