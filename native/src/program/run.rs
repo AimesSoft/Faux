@@ -3646,9 +3646,7 @@ impl<'a, E: Entries> Session<'a, E> {
         budget: u64,
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
-        self.context.frame_inputs = Cow::Owned(inputs);
-        self.context.input_columns = None;
-        self.advance(systems, budget, fuel)
+        self.step_inputs(systems, Cow::Owned(inputs), None, budget, fuel)
     }
     /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
     pub fn step_borrowed(
@@ -3658,9 +3656,7 @@ impl<'a, E: Entries> Session<'a, E> {
         budget: u64,
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
-        self.context.frame_inputs = Cow::Borrowed(inputs);
-        self.context.input_columns = None;
-        self.advance(systems, budget, fuel)
+        self.step_inputs(systems, Cow::Borrowed(inputs), None, budget, fuel)
     }
     /// 同步区域只能经结构接口改实体和发送宿主请求，不会读写事件出箱、排队或挂起。
     /// 先核对整帧入口，再开始事务；只要有一个普通段，就仍由调度器按原序推进整帧。

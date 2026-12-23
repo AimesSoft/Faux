@@ -40,9 +40,21 @@ impl<'a, E: Entries> Session<'a, E> {
         if !ptr::eq(self.program, inputs.program) || !ptr::eq(self.image, inputs.image) {
             return self.step_borrowed(systems, inputs.events, budget, fuel);
         }
-        self.context.frame_inputs = Cow::Borrowed(inputs.events);
-        self.context.input_columns = Some(inputs.columns.clone());
-        self.advance(systems, budget, fuel)
+        self.step_inputs(systems, Cow::Borrowed(inputs.events), Some(inputs.columns.clone()), budget, fuel)
+    }
+
+    pub(super) fn step_inputs(&mut self, systems: &[String], events: Cow<'a, [Event]>, columns: Option<Rc<[InputColumn]>>,
+        budget: u64, fuel: u64) -> Result<(), ExecutionFault>
+    {
+        // 视图和单独调用的根能继续读取最近一次提交的输入。失败时原值和字列必须一起恢复。
+        let old_events = std::mem::replace(&mut self.context.frame_inputs, events);
+        let old_columns = std::mem::replace(&mut self.context.input_columns, columns);
+        let result = self.advance(systems, budget, fuel);
+        if result.is_err() {
+            self.context.frame_inputs = old_events;
+            self.context.input_columns = old_columns;
+        }
+        result
     }
 }
 
