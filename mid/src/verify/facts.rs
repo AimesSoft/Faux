@@ -85,6 +85,10 @@ impl Current {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct State {
+    /// 条件与已知区间矛盾：控制到不了这里。汇合时它不参与，其中的指令不需要凭据；离开所在块时
+    /// 不带任何内容，走不到的循环因此不会一格一格地推区间。
+    /// 没有这个标记时，已知的越多反而可能证得越少，前一遍凭条件删掉的检查会复核不回来。
+    dead: bool,
     facts: BTreeSet<Fact>,
     ranges: BTreeMap<ValueId, Interval>,
     /// 状态沿每条边复制，多数条目原样带过去，共享而不深拷贝。
@@ -109,6 +113,13 @@ impl State {
 
     /// 汇合处只保留每条入边都成立的事实，区间取包络。
     fn merge(&mut self, other: &State) {
+        if other.dead {
+            return;
+        }
+        if self.dead {
+            *self = other.clone();
+            return;
+        }
         self.facts.retain(|fact| other.facts.contains(fact));
         self.ranges.retain(|value, old| {
             let Some(new) = other.ranges.get(value) else {
@@ -381,6 +392,11 @@ pub(super) struct Solution {
 }
 
 impl Solution {
+    /// 这条边走不到。
+    pub(super) fn unreachable(&self, to: usize, from: usize, edge: usize) -> bool {
+        self.incoming[to].get(&(from, edge)).is_some_and(|state| state.dead)
+    }
+
     /// 沿 `from` 块的第 `edge` 条出边进入 `to` 时，`to` 的整数参数 `param` 的区间。
     pub(super) fn edge_range(
         &self,
@@ -391,6 +407,7 @@ impl Solution {
         param: ValueId,
     ) -> Option<Interval> {
         let state = self.incoming[to].get(&(from, edge))?;
+        debug_assert!(!state.dead);
         Analysis { function }.range(state, param)
     }
 }
@@ -482,12 +499,13 @@ pub(super) fn solve(function: &Func<'_>) -> Solution {
                     let known = analysis.truth(state, arg, true);
                     for yes in [true, false] {
                         let ranges = match known {
+                            _ if incoming.dead => None,
                             Some(truth) if truth != yes => None,
                             Some(_) => Some(incoming.ranges.clone()),
                             None => {
                                 let mut assumed = state.clone();
                                 analysis.learn(&mut assumed, arg, yes, false);
-                                Some(analysis.edge_ranges(&assumed, to, target))
+                                (!assumed.dead).then(|| analysis.edge_ranges(&assumed, to, target))
                             }
                         };
                         cases.insert((param, yes), ranges);
@@ -800,6 +818,12 @@ impl Analysis<'_, '_> {
                 .and_then(|mapped| mapped.first().copied())
                 .or_else(|| keep(value))
         };
+        if state.dead {
+            return State {
+                dead: true,
+                ..State::default()
+            };
+        }
         let mut next = State::default();
         for fact in &state.facts {
             next.facts.extend(fact.renames(&choices));
@@ -1307,11 +1331,14 @@ impl Analysis<'_, '_> {
             if !seen.insert((test, yes)) {
                 continue;
             }
-            // 条件区间本身就是该取值下的界；与已知区间不相交说明这条路径上取不到该值，仍取它。
+            // 条件区间本身就是该取值下的界；与已知区间不相交说明这条路径上取不到该值。
             if let Some(ranges) = state.implied.get(&(test, yes)).cloned() {
                 for (value, range) in ranges {
                     if let Some(have) = self.range(state, value) {
-                        self.set_range(state, value, have.intersect(range).unwrap_or(range));
+                        match have.intersect(range) {
+                            Some(range) => self.set_range(state, value, range),
+                            None => state.dead = true,
+                        }
                     }
                 }
             }
@@ -1338,8 +1365,9 @@ impl Analysis<'_, '_> {
                     for (value, have, cmp, want) in
                         [(*a, left, cmp, right), (*b, right, reverse(cmp), left)]
                     {
-                        if let Some(range) = have.refine(cmp, want) {
-                            self.set_range(state, value, range);
+                        match have.refine(cmp, want) {
+                            Some(range) => self.set_range(state, value, range),
+                            None => state.dead = true,
                         }
                         if cmp == Cmp::Ne
                             && let Some(n) = want.exact()
@@ -1350,8 +1378,9 @@ impl Analysis<'_, '_> {
                 }
                 Op::FitI32(a) if yes => {
                     state.facts.insert(Fact::FitsI32(*a));
-                    if let Some(range) = self.range(state, *a).unwrap().intersect(Interval::I32) {
-                        self.set_range(state, *a, range);
+                    match self.range(state, *a).unwrap().intersect(Interval::I32) {
+                        Some(range) => self.set_range(state, *a, range),
+                        None => state.dead = true,
                     }
                 }
                 Op::IndexInBounds(index, len, inclusive) if yes => {
@@ -1362,8 +1391,9 @@ impl Analysis<'_, '_> {
                         lo: 0,
                         hi: len.hi - i128::from(!*inclusive),
                     };
-                    if let Some(range) = index_range.intersect(bounds) {
-                        self.set_range(state, *index, range);
+                    match index_range.intersect(bounds) {
+                        Some(range) => self.set_range(state, *index, range),
+                        None => state.dead = true,
                     }
                 }
                 Op::OvArith(ArithOp::Div, a, b)
@@ -1622,6 +1652,9 @@ impl Analysis<'_, '_> {
     }
 
     fn check(&self, state: &State, block: usize, at: usize, inst: &Inst) -> Result<(), String> {
+        if state.dead {
+            return Ok(());
+        }
         let op = &inst.op;
         let valid = |place| {
             if self.valid(state, place) {

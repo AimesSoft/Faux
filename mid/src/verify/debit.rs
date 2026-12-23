@@ -257,10 +257,14 @@ impl Region<'_, '_> {
                 _ => return None,
             };
             for (edge, target) in targets.into_iter().enumerate() {
-                if target.block == blocks[header].id {
+                // 走不到的回边不算圈数。
+                if target.block == blocks[header].id && !self.solution.unreachable(header, block, edge) {
                     back.push((block, edge, &target.args));
                 }
             }
+        }
+        if back.is_empty() {
+            return Some(0);
         }
         let constant = |value: ValueId| -> Option<i128> {
             let def = &function.defs[&value];
