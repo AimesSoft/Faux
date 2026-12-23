@@ -19,7 +19,7 @@ use super::*;
 use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}, reference::{Event, FrameMeter}};
 use std::{cell::Cell, collections::BTreeMap};
 mod words;
-pub use words::{MixedNativeWords, MixedWords};
+pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
 
 /// 链接后的入口及其参数布局，只能用于签发它的会话。
 pub struct MixedEntry {
@@ -305,7 +305,10 @@ pub struct MixedNativeContext<'frame, 'code> {
     pub(super) target: usize,
 }
 
-impl MixedNativeContext<'_, '_> {
+impl<'code> MixedNativeContext<'_, 'code> {
+    pub fn region(&mut self) -> MixedRegionContext<'_, 'code> {
+        MixedRegionContext { driver: self.driver, metered: self.owner.is_some() }
+    }
     pub fn world(&mut self) -> MixedWorld<'_> {
         MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
     }
@@ -411,6 +414,22 @@ impl MixedNativeContext<'_, '_> {
             &mut u64,
         ) -> T,
     ) -> T {
+        self.region().with_native_region_extern(run)
+    }
+}
+
+impl MixedRegionContext<'_, '_> {
+    /// 借出世界、宿主和账本的范围仅限本次同步区域，不得建立局部位置或重入 VM。
+    pub fn with_native_region_extern<T>(
+        &mut self,
+        run: impl FnOnce(
+            &mut faux_runtime::Fast,
+            &mut MixedEntities<'_>,
+            &mut MixedRegionHost<'_>,
+            &mut u64,
+            &mut u64,
+        ) -> T,
+    ) -> T {
         let driver = &mut *self.driver;
         let (fast, directory) = driver.world.split_native();
         let mut entities = MixedEntities { directory, cfg: &driver.code.cfg };
@@ -420,6 +439,9 @@ impl MixedNativeContext<'_, '_> {
         };
         run(fast, &mut entities, &mut host, &mut driver.budget, &mut driver.fuel)
     }
+}
+
+impl MixedNativeContext<'_, '_> {
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }
     }

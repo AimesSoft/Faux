@@ -14,7 +14,7 @@ pub use machine::{
     BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,
     MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedNativeWords, MixedOutcome,
-    MixedQuery, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,
+    MixedQuery, MixedRegionContext, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,
     MixedWords, MixedWorld, Run,
     Session, Simulation,
 };

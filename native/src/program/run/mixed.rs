@@ -2,7 +2,7 @@ use super::*;
 use faux_exec::abi::{Binding, Domain, EntryKind, Meter, SessionPlan};
 use faux_vm::{
     Code, Failure, MixedArgument, MixedEffect, MixedEntry, MixedNative, MixedNativeContext, MixedNativeOutcome,
-    MixedNativeResult, MixedNativeWords, MixedQuery, MixedSession, MixedVmOutcome, MixedWords,
+    MixedNativeResult, MixedNativeWords, MixedQuery, MixedRegionContext, MixedSession, MixedVmOutcome, MixedWords,
 };
 use std::{cell::OnceCell, rc::Rc};
 
@@ -1026,7 +1026,7 @@ struct SharedHosted {
 
 impl SharedHosted {
     /// 同步值调用：参数按链接好的寄存器编号收集，成功才把结果散回调用者。
-    fn invoke_words(&self, context: &mut MixedNativeContext<'_, '_>, window: MixedWords<'_>) -> Result<(), Failure> {
+    fn invoke_words(&self, context: &mut MixedRegionContext<'_, '_>, window: MixedWords<'_>) -> Result<(), Failure> {
         let session = self.session.get().unwrap();
         let codec = Codec { layouts: &self.layouts, ids: &session.ids };
         let mut frame = session.frame(self.index);
@@ -1068,11 +1068,11 @@ impl SharedHosted {
             let (words, mut texts) = frame.params();
             params(&codec, layouts, words, &mut texts);
         }
-        self.execute(context, &codec, &mut frame)?;
+        self.execute(&mut context.region(), &codec, &mut frame)?;
         Ok(frame.result(&codec))
     }
 
-    fn execute(&self, context: &mut MixedNativeContext<'_, '_>,
+    fn execute(&self, context: &mut MixedRegionContext<'_, '_>,
         codec: &Codec<'_, &rt::RuntimeIds>, frame: &mut HostedFrame<'_>) -> Result<(), Failure>
     {
         if let Some(layout) = frame.entry.lowering.inputs.as_deref() {

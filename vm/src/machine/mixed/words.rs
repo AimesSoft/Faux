@@ -4,7 +4,29 @@
 use super::*;
 
 /// 与逻辑值入口执行同一段代码；只在实体号可直用时进入，不得挂起。
-pub type MixedNativeWords = Rc<dyn Fn(&mut MixedNativeContext<'_, '_>, MixedWords<'_>) -> Result<(), Failure>>;
+pub type MixedNativeWords = Rc<dyn Fn(&mut MixedRegionContext<'_, '_>, MixedWords<'_>) -> Result<(), Failure>>;
+
+/// 区域没有 VM 局部位置，不借出激活号，也不能从这里进入解释器。
+/// 局部值随原生调用栈退出，无需到世界里查找并释放局部根。
+pub struct MixedRegionContext<'frame, 'code> {
+    pub(super) driver: &'frame mut Driver<'code>,
+    pub(super) metered: bool,
+}
+
+impl MixedRegionContext<'_, '_> {
+    pub fn metered(&self) -> bool { self.metered }
+    pub fn meter(&mut self) -> (&mut u64, &mut u64) { (&mut self.driver.budget, &mut self.driver.fuel) }
+    pub fn symbol(&self, name: &str) -> u32 { self.driver.world.resource_id(name) }
+    pub fn world(&mut self) -> MixedWorld<'_> {
+        MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
+    }
+    pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
+        self.driver.inputs.iter().filter(move |event| event.layout == layout).map(|event| &event.value)
+    }
+    pub fn failure(&self, kind: Fault, site: Site) -> Failure {
+        Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }
+    }
+}
 
 /// 参数和结果可能复用寄存器，先读完参数，正常返回后才写结果。
 pub struct MixedWords<'a> {
@@ -35,7 +57,7 @@ enum Output {
 }
 
 struct Call {
-    target: usize,
+    owned: bool,
     entries: [Option<MixedNativeWords>; 2],
     charge: bool,
     layer: bool,
@@ -71,7 +93,7 @@ impl Call {
                 Output::Unit(dst, Rc::new(json!({}))),
             _ => return None,
         };
-        Some(Self { target, entries, charge, layer, params, result })
+        Some(Self { owned: callee.owner.is_some(), entries, charge, layer, params, result })
     }
 }
 
@@ -108,20 +130,15 @@ impl Driver<'_> {
         }
         let entry = entry.clone();
         let call = call.clone();
-        let target = call.target;
-        let owner = self.code.funcs[target].owner.as_ref().map(|_| target).or(frame.owner);
-        let activation = if call.layer { frame.activation } else {
-            self.serial += 1;
-            self.serial
-        };
+        // 普通调用依旧占用一个激活号，进入下层则沿用原号。
+        if !call.layer { self.serial += 1; }
         self.copied += call.params.len() as u64 * 8;
-        let mut context = MixedNativeContext { driver: self, activation, owner, target };
+        let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited };
         crate::count::native_call();
         let previous = crate::count::switch(crate::count::Owner::Native);
         let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
         crate::count::switch(previous);
         result?;
-        if !call.layer { self.world.leave(activation); }
         frame.pc += 1;
         Ok(true)
     }
