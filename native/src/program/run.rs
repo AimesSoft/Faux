@@ -1729,8 +1729,10 @@ impl HostedFrame<'_> {
             };
             execute().err().unwrap_or(0)
         };
-        let status = unsafe { world.with_region_v2_host(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
-            entry.code, ptr::from_mut(&mut call).cast(), callback) }.expect("托管区域计划不属于当前世界");
+        // 生成器已计入内联的数组写入；经入口槽调用的下游不在此标记内。
+        let reads_arrays_only = entry.lowering.reads_arrays_only && entry.slots.is_empty();
+        let status = unsafe { world.with_region_v2_host_access(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
+            entry.code, ptr::from_mut(&mut call).cast(), reads_arrays_only, callback) }.expect("托管区域计划不属于当前世界");
         if status == 0 { return Ok(()); }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);

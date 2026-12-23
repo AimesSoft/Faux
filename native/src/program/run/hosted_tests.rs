@@ -2,6 +2,40 @@ use super::*;
 use crate::aot::compile_image;
 
 #[test]
+fn array_access_is_linked_from_emitted_operations() {
+    let program: Program = r#"{"session":"array.access","entry":"get","layouts":{"bool":"Bool","i32":"I32","items":{"Array":"i32"},"unit":{"Record":{}}},"resources":{"data":["items",[1]]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
+region get {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"items"},"i":{"Value":"i32"},"p":{"Inout":"i32"},"n":{"Value":"i32"}},"owner":null,"lower":null}
+get:0 - Resource ["a","data"]
+get:1 - Int ["i",0]
+get:2 ! Index ["p","a","i"]
+get:3 ! Read ["n","p"]
+get:4 - Return "n"
+region set {"signature":{"params":[],"result":"i32"},"slots":{"a":{"Inout":"items"},"i":{"Value":"i32"},"p":{"Inout":"i32"}},"owner":null,"lower":null}
+set:0 - Resource ["a","data"]
+set:1 - Int ["i",0]
+set:2 ! Index ["p","a","i"]
+set:3 ! Write ["p","i"]
+set:4 - Return "i"
+region append {"signature":{"params":[],"result":"unit"},"slots":{"a":{"Inout":"items"},"n":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
+append:0 - Resource ["a","data"]
+append:1 - Int ["n",3]
+append:2 ! Builtin ["u","ArrayPush",["a","n"],true]
+append:5 - Return "u"
+"#.parse().unwrap();
+    let roots = ["get".into(), "set".into(), "append".into()];
+    let image = lower_shared_hosted(&program, &roots, true).unwrap();
+    let ids = runtime_ids(&program);
+    for name in &roots {
+        let legacy = hosted::Lowering::compile(&program, &ids, name, 0, false, false, &mut Default::default()).unwrap();
+        let generated = image.hosted.iter().filter(|entry| entry.target == *name);
+        assert!(generated.clone().next().is_some());
+        for entry in generated.chain([&legacy]) {
+            assert_eq!(entry.reads_arrays_only, name == "get", "{name}");
+        }
+    }
+}
+
+#[test]
 fn hosted_entries_share_text_sites_and_array_handles() {
     let base: Program = r#"{"session":"shared","entry":"left","layouts":{"array":{"Array":"i32"},"bool":"Bool","i32":"I32","text":"Text"},"resources":{"first":["array",[1]],"second":["array",[2]],"left_text":["text",""],"right_text":["text",""]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
 region left {"signature":{"params":[],"result":"text"},"slots":{"a":{"Inout":"array"},"e":{"Inout":"i32"},"p":{"Inout":"text"},"arr":{"Value":"array"},"n":{"Value":"i32"},"i":{"Value":"i32"},"text":{"Value":"text"}},"owner":null,"lower":null}
