@@ -21,7 +21,9 @@ use std::{
     ffi::{CString, c_void},
     path::Path,
     ptr,
+    rc::Rc,
 };
+pub use inputs::PreparedInputs;
 pub use value_vm::ValueVmCode;
 pub use mixed::MixedTable;
 pub use scheduler::MixedScheduler;
@@ -1112,6 +1114,7 @@ struct Context<'a> {
     extern_handler: Option<faux_vm::ExternHandler>,
     inputs: Vec<(Vec<Value>, usize)>,
     frame_inputs: Cow<'a, [Event]>,
+    input_columns: Option<Rc<[inputs::InputColumn]>>,
 }
 
 struct Births(Vec<u64>);
@@ -1222,6 +1225,7 @@ struct HostedEntry {
     _table_words: Vec<*const u64>,
     input_item: usize,
     input_plan: Option<inputs::InputPlan>,
+    input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
     host_ops: [Cell<u64>; 24],
 }
@@ -1241,6 +1245,8 @@ struct HostedSession {
     entries: Vec<HostedEntry>,
     data: super::hosted::StaticData,
     literals: HashMap<String, u64>,
+    /// 每种输入布局选一个段根负责解码，其余段根共用同一列。
+    input_sources: Vec<usize>,
     ids: rt::RuntimeIds,
     /// 空闲缓冲组经 `next` 串起，借还时只转移该组的所有权。
     pool: Cell<Option<Box<HostedScratch>>>,
@@ -1289,6 +1295,7 @@ fn link_resource_root(world: &rt::Fast, plan: &mut rt::RegionPlanV2, kind: rt::K
 struct HostedFrame<'a> {
     session: &'a HostedSession,
     entry: &'a HostedEntry,
+    inputs: Option<&'a inputs::InputColumn>,
     scratch: Option<Box<HostedScratch>>,
 }
 
@@ -1318,6 +1325,8 @@ impl HostedSession {
         let mut entries: Vec<HostedEntry> = indices.iter().enumerate().map(|(index, &image_index)| {
             HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings)
         }).collect::<Result<_, _>>()?;
+        let mut input_sources = Vec::new();
+        let mut columns = BTreeMap::new();
         // 入口槽指向被调者的代码和描述符；描述符在 `entries` 的堆上，之后不再移动。
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
@@ -1329,9 +1338,15 @@ impl HostedSession {
             entry.data.slots = entry.slots.as_ptr();
             // 所有读表入口都已填完，静态表不再增长。
             entry.data.literal_count = data.strings.len();
+            if entry.lowering.root && let Some(layout) = &entry.lowering.inputs {
+                entry.input_column = *columns.entry(layout.clone()).or_insert_with(|| {
+                    input_sources.push(index);
+                    input_sources.len() - 1
+                });
+            }
         }
         let literals = data.strings.iter().enumerate().map(|(i, text)| (text.clone(), i as u64)).collect();
-        Ok(Self { plan: RefCell::new(plan), entries, data, literals, ids: ids.clone(), pool: Cell::new(None) })
+        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(), pool: Cell::new(None) })
     }
 
     fn frame(&self, index: usize) -> HostedFrame<'_> {
@@ -1350,7 +1365,7 @@ impl HostedSession {
         scratch.buffers.extend(roots.iter_mut().zip(widths).map(|(words, &width)| super::hosted::Buffer {
             words: words.as_mut_ptr(), len: 0, cap: words.len().checked_div(width).unwrap_or(0),
         }));
-        HostedFrame { session: self, entry, scratch: Some(scratch) }
+        HostedFrame { session: self, entry, inputs: None, scratch: Some(scratch) }
     }
 }
 
@@ -1398,6 +1413,7 @@ impl HostedEntry {
         Ok(Self {
             lowering: lowering.clone(), code, input_item,
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
+            input_column: 0,
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
                 arrays: arrays.as_ptr(), tables: table_words.as_ptr(), slots: ptr::null(),
                 buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()), literal_count: 0 },
@@ -1445,9 +1461,16 @@ impl HostedFrame<'_> {
         let entry = self.entry;
         let session = self.session;
         let births = structure.births();
+        let (inputs, inputs_len) = if let Some(column) = self.inputs {
+            // 段根没有参数，动态句柄的起点相同。调用期间产生的新文本仍归这次调用。
+            dynamic_texts.extend_from_slice(&column.texts);
+            (column.words.as_ptr(), column.count)
+        } else {
+            (input_words.as_ptr(), *input_count)
+        };
         let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(),
             params: params.as_ptr(), result: result.as_mut_ptr(), buffers,
-            inputs: input_words.as_ptr(), inputs_len: *input_count, inputs_item: entry.input_item, metered: metered.into(), depth: 0 };
+            inputs, inputs_len, inputs_item: entry.input_item, metered: metered.into(), depth: 0 };
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
         // 栈顶是当前开查询的激活：段根，或经入口槽进入的会开查询的被调者。
@@ -3290,6 +3313,7 @@ impl<'a, E: Entries> Session<'a, E> {
             visible: vec![],
             inputs: vec![],
             frame_inputs: Cow::Borrowed(&[]),
+            input_columns: None,
             output: vec![],
             log: vec![],
             overlay: vec![],
@@ -3411,8 +3435,12 @@ impl<'a, E: Entries> Session<'a, E> {
         let context = &mut self.context;
         let mut call = context.hosted.as_ref().unwrap().frame(index);
         if let Some(layout) = call.entry.lowering.inputs.as_deref() {
-            call.prepare_inputs(context.frame_inputs.iter().filter(|event| layout == event.layout)
-                .map(|event| &event.value));
+            if let Some(columns) = &context.input_columns {
+                call.inputs = Some(&columns[call.entry.input_column]);
+            } else {
+                call.prepare_inputs(context.frame_inputs.iter().filter(|event| layout == event.layout)
+                    .map(|event| &event.value));
+            }
         }
         let mut structure = SealedStructure {
             births: &context.births,
@@ -3619,6 +3647,7 @@ impl<'a, E: Entries> Session<'a, E> {
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
         self.context.frame_inputs = Cow::Owned(inputs);
+        self.context.input_columns = None;
         self.advance(systems, budget, fuel)
     }
     /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
@@ -3630,6 +3659,7 @@ impl<'a, E: Entries> Session<'a, E> {
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
         self.context.frame_inputs = Cow::Borrowed(inputs);
+        self.context.input_columns = None;
         self.advance(systems, budget, fuel)
     }
     /// 同步区域只能经结构接口改实体和发送宿主请求，不会读写事件出箱、排队或挂起。

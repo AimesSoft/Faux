@@ -1,5 +1,51 @@
 use super::*;
 
+/// 宿主在解码输入时构造。保留原值供普通段和续体使用；同步区域按布局共用只读字表。
+/// 编号和静态文本取决于程序与镜像，不保存任何指向世界或执行栈的地址。
+pub struct PreparedInputs<'a> {
+    program: &'a Program,
+    image: &'a Image,
+    events: &'a [Event],
+    columns: Rc<[InputColumn]>,
+}
+
+pub(super) struct InputColumn {
+    pub words: Vec<u64>,
+    pub count: usize,
+    pub texts: Vec<String>,
+}
+
+impl<'a, E: Entries> Session<'a, E> {
+    pub fn prepare_inputs(&self, events: &'a [Event]) -> PreparedInputs<'a> {
+        let columns = self.context.hosted.iter().flat_map(|hosted| {
+            hosted.input_sources.iter().map(|&index| {
+                let mut call = hosted.frame(index);
+                let layout = call.entry.lowering.inputs.as_ref().unwrap();
+                call.prepare_inputs(events.iter().filter(|event| event.layout == *layout).map(|event| &event.value));
+                let scratch = call.scratch.as_deref_mut().unwrap();
+                InputColumn {
+                    words: std::mem::take(&mut scratch.input_words),
+                    count: scratch.input_count,
+                    texts: std::mem::take(&mut scratch.dynamic_texts),
+                }
+            })
+        }).collect();
+        PreparedInputs { program: self.program, image: self.image, events, columns }
+    }
+
+    /// 同一组制品可建多个会话，事件表只需解码一次。换版后按新布局读取原事件。
+    pub fn step_prepared(&mut self, systems: &[String], inputs: &PreparedInputs<'a>, budget: u64, fuel: u64)
+        -> Result<(), ExecutionFault>
+    {
+        if !ptr::eq(self.program, inputs.program) || !ptr::eq(self.image, inputs.image) {
+            return self.step_borrowed(systems, inputs.events, budget, fuel);
+        }
+        self.context.frame_inputs = Cow::Borrowed(inputs.events);
+        self.context.input_columns = Some(inputs.columns.clone());
+        self.advance(systems, budget, fuel)
+    }
+}
+
 /// 只在链接时查布局、分支编号和字段偏移。输入的对象顺序不一定是记录声明序。
 pub(super) enum InputPlan {
     Record(Vec<(String, usize, InputPlan)>),

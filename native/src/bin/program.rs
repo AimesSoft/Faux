@@ -773,14 +773,19 @@ fn run() -> Result<(), String> {
         let repeats: u64 = std::env::var("N6_REPEATS").map_or(Ok(5), |value| value.parse()).map_err(|_| "轮数不合法")?;
         if warmup >= script.frames || repeats == 0 { return Err("没有计时帧或轮数为零".into()); }
         let mut rounds = Vec::new();
+        let mut prepared = None;
         for _ in 0..repeats {
             let mut native = unsafe { Session::new(program, &image, &library) }?;
+            let (frames, empty) = prepared.get_or_insert_with(|| (
+                inputs.iter().map(|events| native.prepare_inputs(events)).collect::<Vec<_>>(),
+                native.prepare_inputs(&[]),
+            ));
             if let Some(target) = &kickoff { native.root(target, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?; }
             let mut start = Instant::now();
             for index in 0..script.frames {
                 if index == warmup { start = Instant::now(); }
-                let input = inputs.get(index as usize).map_or(&[][..], Vec::as_slice);
-                native.step_borrowed(&systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
+                let input = frames.get(index as usize).unwrap_or(empty);
+                native.step_prepared(&systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
                 if let Some(failure) = native.views(&views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
             }
             rounds.push(start.elapsed().as_nanos());
@@ -826,6 +831,8 @@ fn run() -> Result<(), String> {
     }
     let mut oracle = Oracle::new(program)?;
     let mut native = unsafe { Session::new(program, &image, &library) }?;
+    let prepared = inputs.iter().map(|events| native.prepare_inputs(events)).collect::<Vec<_>>();
+    let empty = native.prepare_inputs(&[]);
     let meter = || FrameMeter {
         budget: script.budget,
         fuel: script.fuel,
@@ -865,7 +872,8 @@ fn run() -> Result<(), String> {
             let input = inputs.get(native.frame() as usize).map_or(&[][..], Vec::as_slice);
             let oracle_input = input.to_vec();
             let start = Instant::now();
-            let actual = native.step_borrowed(&systems, input, script.budget, script.fuel);
+            let frame = prepared.get(native.frame() as usize).unwrap_or(&empty);
+            let actual = native.step_prepared(&systems, frame, script.budget, script.fuel);
             let native_elapsed = start.elapsed().as_nanos();
             let start = Instant::now();
             let expected = oracle.step(&systems, oracle_input, meter())?;
