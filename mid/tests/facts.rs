@@ -1164,3 +1164,30 @@ b10():
 "#,
     );
 }
+
+#[test]
+fn an_unreachable_branch_needs_no_proof() {
+    // 值已知不小于 0，分支又要求它小于 0：这一侧走不到，不需要凭据；知道得多不该证得少。
+    let body = r#"
+b0(v0: i32):
+  v1: i32 = Const 0
+  v2: i32 = Const 1
+  v3: bool = Icmp ["Lt","v0","v1"]
+  Br ["v3",["b3",[]],["b1",[]]]
+b1():
+  v4: bool = Icmp ["Lt","v0","v1"]
+  Br ["v4",["b2",[]],["b3",[]]]
+b2():
+  v5: i32, v6: bool = OvArith ["Add","v0","v2"]
+  Assume ["Overflow","v6","Range"] @"add:0" f0
+  Jump ["b3",[]]
+b3():
+  Ret []
+"#;
+    accepts(r#"["n",{"Value":"i32"}]"#, body);
+    rejects(
+        &shape(r#"["n",{"Value":"i32"}]"#, &body.replace(r#"v4: bool = Icmp ["Lt","v0","v1"]"#, r#"v4: bool = Icmp ["Ge","v0","v1"]"#)),
+        2,
+        "Range",
+    );
+}
