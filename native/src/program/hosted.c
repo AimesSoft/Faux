@@ -261,21 +261,22 @@ static inline uint64_t n6_row(const N6Call *call, uint64_t born) {
     return call->births[low] == born ? low + 1 : 0;
 }
 
-/* 与 exec 的 Number::sin_turns 逐位一致：四分之一周期内的七项泰勒展开。 */
-static inline uint64_t n6_sin_turns(uint64_t turns) {
-    const uint64_t fraction = turns & UINT64_C(0xffffffff);
-    const uint64_t quadrant = fraction >> 30;
-    __int128 within = (__int128)(fraction & UINT64_C(0x3fffffff));
-    if (quadrant % 2 == 1) within = ((__int128)1 << 30) - within;
-    const __int128 angle = (within * INT64_C(6746518852)) >> 30;
-    const __int128 square = (angle * angle) >> 32;
-    __int128 term = angle, sum = angle;
-    static const int divisors[5] = {6, 20, 42, 72, 110};
-    for (int index = 0; index < 5; ++index) {
-        term = -((term * square) >> 32) / divisors[index];
-        sum += term;
-    }
-    return (uint64_t)(int64_t)(quadrant >= 2 ? -sum : sum);
+/* 按参考实现逐项算绝对值，保留每次舍入：负项乘平方后算术右移向下取整，
+   所以从负项算下一项要把乘积向上取整，再作向零截断的整数除法。 */
+static inline __attribute__((always_inline)) uint64_t n6_sin_turns(uint64_t turns) {
+    uint64_t within = turns & UINT64_C(0x3fffffff);
+    if (turns & (UINT64_C(1) << 30)) within = (UINT64_C(1) << 30) - within;
+    const uint64_t x = (within * UINT64_C(6746518852)) >> 30;
+    const uint64_t square = ((unsigned __int128)x * x) >> 32;
+    const uint64_t t3 = (uint64_t)(((unsigned __int128)x * square) >> 32) / 6;
+    const uint64_t t5 = (uint64_t)(((unsigned __int128)t3 * square + UINT32_MAX) >> 32) / 20;
+    /* 代入 x 上界可得 square < 2^34、t3 < 2^32、t5 < 2^29。
+       其后各项递减，乘积加舍入量也放得下 64 位。 */
+    const uint64_t t7 = ((t5 * square) >> 32) / 42;
+    const uint64_t t9 = ((t7 * square + UINT32_MAX) >> 32) / 72;
+    const uint64_t t11 = ((t9 * square) >> 32) / 110;
+    const uint64_t sum = x - t3 + t5 - t7 + t9 - t11;
+    return (turns & (UINT64_C(1) << 31)) ? -sum : sum;
 }
 
 /* 零 UB 浮点位转换与精确排序/饱和转换，与 exec/src/number.rs 逐位一致。 */
