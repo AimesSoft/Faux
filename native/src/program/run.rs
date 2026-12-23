@@ -1302,6 +1302,10 @@ impl Drop for HostedFrame<'_> {
 }
 
 impl HostedSession {
+    fn root(&self, target: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.lowering.root && entry.lowering.target == target)
+    }
+
     fn link(world: &rt::Fast, image: &Image, indices: impl IntoIterator<Item = usize>, library: &Library,
         program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
     {
@@ -1447,7 +1451,8 @@ impl HostedFrame<'_> {
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
         // 栈顶是当前开查询的激活：段根，或经入口槽进入的会开查询的被调者。
-        let mut activations = vec![HostedActivation::default()];
+        let mut root = HostedActivation::default();
+        let mut activations = Vec::<HostedActivation>::new();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             _fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let args = unsafe { &*data.cast::<Operands>() };
@@ -1457,13 +1462,13 @@ impl HostedFrame<'_> {
             let lowering = &source.lowering;
             // 进出会开查询的被调者：换下、换回调用者的活动游标，被调者从空的查询状态开始。
             if operation == 21 {
-                activations.last_mut().unwrap().suspended = cursor.take();
+                activations.last_mut().unwrap_or(&mut root).suspended = cursor.take();
                 activations.push(HostedActivation::default());
                 return 0;
             }
             if operation == 22 {
                 activations.pop();
-                *cursor = activations.last_mut().unwrap().suspended.take();
+                *cursor = activations.last_mut().unwrap_or(&mut root).suspended.take();
                 return 0;
             }
             let mut texts = TextPool { session, dynamic: dynamic_texts };
@@ -1478,7 +1483,7 @@ impl HostedFrame<'_> {
                         unsafe { args.output.write(u64::from(exists)) };
                     }
                     1 | 2 => {
-                        let query = activations.last_mut().unwrap();
+                        let query = activations.last_mut().unwrap_or(&mut root);
                         query.saved.resize_with(lowering.queries.len(), || None);
                         if let Some(old) = query.active.replace(args.index) { query.saved[old] = cursor.take(); }
                         *cursor = Some(if operation == 1 { world.open(&lowering.queries[args.index]) }
@@ -1509,13 +1514,13 @@ impl HostedFrame<'_> {
                         buffer.cap = cap;
                     }
                     6 => {
-                        let query = activations.last_mut().unwrap();
+                        let query = activations.last_mut().unwrap_or(&mut root);
                         query.pairs.resize_with(lowering.queries.len(), || None);
                         query.pairs[args.index] = Some((world.open(&lowering.queries[args.index]), None));
                     }
                     7 => {
                         // 与旧路径的成对推进同序：左行在每一对到达时重验可见，右行由右游标复核。
-                        let query = activations.last_mut().unwrap();
+                        let query = activations.last_mut().unwrap_or(&mut root);
                         let (next, pair) = query.pairs[args.index].as_mut().expect("未打开成对查询");
                         let output = unsafe { std::slice::from_raw_parts_mut(args.output, 3) };
                         loop {
@@ -2980,6 +2985,7 @@ pub struct Session<'a, E = DynamicEntries<'a>> {
     entries: E,
     context: Context<'a>,
     frame: u64,
+    sync_roots: Vec<usize>,
     queued: Vec<Launch>,
     published: Vec<(u64, Event)>,
     pub events: Vec<Event>,
@@ -3299,6 +3305,7 @@ impl<'a, E: Entries> Session<'a, E> {
             entries,
             context,
             frame: 0,
+            sync_roots: vec![],
             queued: vec![],
             published: vec![],
             events: vec![],
@@ -3398,6 +3405,25 @@ impl<'a, E: Entries> Session<'a, E> {
     pub fn task_count(&self) -> usize {
         self.queued.len()
     }
+    fn invoke_hosted(&mut self, index: usize, segment: u64, meter: &mut [u64; 2], metered: bool)
+        -> Result<(), ExecutionFault>
+    {
+        let context = &mut self.context;
+        let mut call = context.hosted.as_ref().unwrap().frame(index);
+        if let Some(layout) = call.entry.lowering.inputs.as_deref() {
+            call.prepare_inputs(context.frame_inputs.iter().filter(|event| layout == event.layout)
+                .map(|event| &event.value));
+        }
+        let mut structure = SealedStructure {
+            births: &context.births,
+            entities: &mut context.entities,
+            codec: &context.codec,
+            extern_handler: context.extern_handler.as_ref(),
+            host_requests: &mut context.host_requests,
+        };
+        call.invoke(context.world.fast_mut(), &mut structure, meter, metered)
+            .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site })
+    }
     fn invoke(
         &mut self,
         mut launch: Launch,
@@ -3406,23 +3432,10 @@ impl<'a, E: Entries> Session<'a, E> {
     ) -> Result<(), ExecutionFault> {
         self.context.segment = segment;
         if let Some(hosted) = &self.context.hosted
-            && let Some(index) = hosted.entries.iter().position(|entry| entry.lowering.root && entry.lowering.target == launch.target)
+            && let Some(index) = hosted.root(&launch.target)
         {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
-            let mut call = hosted.frame(index);
-            if let Some(layout) = call.entry.lowering.inputs.as_deref() {
-                call.prepare_inputs(self.context.frame_inputs.iter().filter(|event| layout == event.layout)
-                    .map(|event| &event.value));
-            }
-            let mut structure = SealedStructure {
-                births: &self.context.births,
-                entities: &mut self.context.entities,
-                codec: &self.context.codec,
-                extern_handler: self.context.extern_handler.as_ref(),
-                host_requests: &mut self.context.host_requests,
-            };
-            return call.invoke(self.context.world.fast_mut(), &mut structure, meter, launch.metered)
-                .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site });
+            return self.invoke_hosted(index, segment, meter, launch.metered);
         }
         let mut parents = std::mem::take(&mut launch.parents);
         loop {
@@ -3606,7 +3619,7 @@ impl<'a, E: Entries> Session<'a, E> {
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
         self.context.frame_inputs = Cow::Owned(inputs);
-        self.attempt(systems, budget, fuel, true)
+        self.advance(systems, budget, fuel)
     }
     /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
     pub fn step_borrowed(
@@ -3617,7 +3630,51 @@ impl<'a, E: Entries> Session<'a, E> {
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
         self.context.frame_inputs = Cow::Borrowed(inputs);
-        self.attempt(systems, budget, fuel, true)
+        self.advance(systems, budget, fuel)
+    }
+    /// 同步区域只能经结构接口改实体和发送宿主请求，不会读写事件出箱、排队或挂起。
+    /// 先核对整帧入口，再开始事务；只要有一个普通段，就仍由调度器按原序推进整帧。
+    fn advance(&mut self, systems: &[String], budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
+        let Some(hosted) = &self.context.hosted else {
+            return self.attempt(systems, budget, fuel, true);
+        };
+        if !self.queued.is_empty() || !self.context.schedules.is_empty() {
+            return self.attempt(systems, budget, fuel, true);
+        }
+        if self.sync_roots.len() != systems.len() || self.sync_roots.iter().zip(systems)
+            .any(|(&index, target)| hosted.entries[index].lowering.target != *target)
+        {
+            self.sync_roots.clear();
+            for target in systems {
+                let Some(index) = hosted.root(target) else {
+                    return self.attempt(systems, budget, fuel, true);
+                };
+                assert!(hosted.entries[index].lowering.params.is_empty(), "根入口需要参数");
+                self.sync_roots.push(index);
+            }
+        }
+        let mut meter = [budget, fuel];
+        let entities = self.context.entities.clone();
+        self.context.world.begin();
+        self.context.frame = self.frame;
+        for segment in 0..self.sync_roots.len() {
+            self.context.segment = segment as u64;
+            if let Err(fault) = self.invoke_hosted(self.sync_roots[segment], segment as u64, &mut meter, false) {
+                self.context.world.finish(true);
+                self.context.entities = entities;
+                self.context.host_requests.clear();
+                return Err(fault);
+            }
+        }
+        self.context.world.finish(false);
+        self.events.clear();
+        self.published.clear();
+        self.overlay.clear();
+        self.host_requests.clear();
+        std::mem::swap(&mut self.host_requests, &mut self.context.host_requests);
+        self.frame += 1;
+        self.last_segments = systems.len() as u64;
+        Ok(())
     }
     pub fn root(&mut self, target: &str, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
         self.attempt(&[target.into()], budget, fuel, false)
