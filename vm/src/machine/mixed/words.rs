@@ -72,7 +72,8 @@ impl Call {
             Ins::Enter { dst, target, layer, args } => (*dst, *target, *layer, args, true),
             _ => return None,
         };
-        let routes = &routes[target];
+        // 链接会遍历不可达指令；流检查只为可达操作数背书。
+        let routes = routes.get(target)?;
         let entries = std::array::from_fn(|i| match routes[i].as_ref().or(routes[0].as_ref()) {
             Some(Route::Native(_, words)) => words.clone(),
             _ => None,
@@ -84,11 +85,15 @@ impl Call {
         }
         let mut params = vec![0; callee.params];
         for &(param, src) in args {
-            let Register::Word(index, _) = func.registers.entries[src] else { return None };
+            // 优化函数可用字寄存器存中间结果。能否按字传递由被调签名决定。
+            let Register::Word(index, layout) = *func.registers.entries.get(src)? else { return None };
+            let Register::Word(_, expected) = *callee.registers.entries[..callee.params].get(param)? else { return None };
+            if layout != expected { return None; }
             params[param] = index;
         }
-        let result = match func.registers.entries[dst] {
-            Register::Word(index, _) => Output::Word(index),
+        let result = match *func.registers.entries.get(dst)? {
+            Register::Word(index, layout) if word_layout(&Ty::Value(callee.result.clone()), &code.cfg) == Some(layout) =>
+                Output::Word(index),
             Register::Side(_) if matches!(&code.cfg.layouts[&callee.result], Layout::Record(fields) if fields.is_empty()) =>
                 Output::Unit(dst, Rc::new(json!({}))),
             _ => return None,
@@ -142,4 +147,27 @@ impl Driver<'_> {
         frame.pc += 1;
         Ok(true)
     }
+}
+
+#[test]
+fn link_checks_both_ends_of_the_word_window() {
+    let code = crate::compile_text(include_str!("../../../../exec/samples/default.exec")).unwrap();
+    let target = code.funcs.iter().position(|f| f.name == "echo").unwrap();
+    let mut routes: Vec<_> = code.funcs.iter().map(|_| [None, None]).collect();
+    routes[target][0] = Some(Route::Native(Rc::new(|_, _| unreachable!()), Some(Rc::new(|_, _| unreachable!()))));
+    let mut caller = code.funcs[code.root].clone();
+    // 模拟优化函数中的中间字：物理宽度相同，但字的解释不是签名所需的整数。
+    caller.registers = Rc::new(RegisterLayout {
+        entries: vec![Register::Word(0, WordLayout::Int), Register::Word(1, WordLayout::Bool)],
+        words: 2, sides: 0,
+    });
+    let linked = |dst, target, src| {
+        let op = Ins::Invoke { dst, target, args: vec![(0, src)], layer: false };
+        Call::link(&code, &caller, &op, &routes).is_some()
+    };
+    assert!(linked(0, target, 0));
+    assert!(!linked(1, target, 0));
+    assert!(!linked(0, target, 1));
+    assert!(!linked(0, routes.len(), 0));
+    assert!(!linked(0, target, 2));
 }
