@@ -779,7 +779,8 @@ fn run() -> Result<(), String> {
             let mut start = Instant::now();
             for index in 0..script.frames {
                 if index == warmup { start = Instant::now(); }
-                native.step(&systems, inputs.get(index as usize).cloned().unwrap_or_default(), script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
+                let input = inputs.get(index as usize).map_or(&[][..], Vec::as_slice);
+                native.step_borrowed(&systems, input, script.budget, script.fuel).map_err(|failure| fault(&failure).to_string())?;
                 if let Some(failure) = native.views(&views, script.budget, script.fuel).first() { return Err(fault(failure).to_string()); }
             }
             rounds.push(start.elapsed().as_nanos());
@@ -861,13 +862,10 @@ fn run() -> Result<(), String> {
     'compare: loop {
         if advance {
             let attempt = frames + 1;
-            let input = inputs
-                .get(native.frame() as usize)
-                .cloned()
-                .unwrap_or_default();
-            let oracle_input = input.clone();
+            let input = inputs.get(native.frame() as usize).map_or(&[][..], Vec::as_slice);
+            let oracle_input = input.to_vec();
             let start = Instant::now();
-            let actual = native.step(&systems, input, script.budget, script.fuel);
+            let actual = native.step_borrowed(&systems, input, script.budget, script.fuel);
             let native_elapsed = start.elapsed().as_nanos();
             let start = Instant::now();
             let expected = oracle.step(&systems, oracle_input, meter())?;

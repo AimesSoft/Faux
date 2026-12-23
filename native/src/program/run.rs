@@ -1,5 +1,6 @@
 use super::*;
 mod interpreted;
+mod inputs;
 mod mixed;
 mod scheduler;
 mod value_vm;
@@ -14,6 +15,7 @@ use faux_runtime as rt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::{CString, c_void},
@@ -1106,7 +1108,7 @@ struct Context<'a> {
     host_requests: Vec<faux_vm::HostRequest>,
     extern_handler: Option<faux_vm::ExternHandler>,
     inputs: Vec<(Vec<Value>, usize)>,
-    frame_inputs: Vec<Event>,
+    frame_inputs: Cow<'a, [Event]>,
 }
 
 struct Births(Vec<u64>);
@@ -1216,6 +1218,7 @@ struct HostedEntry {
     _tables: Vec<Vec<u64>>,
     _table_words: Vec<*const u64>,
     input_item: usize,
+    input_plan: Option<inputs::InputPlan>,
     /// 各宿主操作的调用次数，供计量核对走向。
     host_ops: [Cell<u64>; 24],
 }
@@ -1383,6 +1386,7 @@ impl HostedEntry {
         })?;
         Ok(Self {
             lowering: lowering.clone(), code, input_item,
+            input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
                 arrays: arrays.as_ptr(), tables: table_words.as_ptr(), slots: ptr::null(),
                 buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()) },
@@ -1405,17 +1409,16 @@ impl HostedFrame<'_> {
         codec.unflatten(&self.entry.lowering.result, &mut scratch.result.iter().copied(), &texts)
     }
 
-    /// 按本入口的布局平铺本帧事件。
-    fn prepare_inputs(&mut self, layout: &str, inputs: impl Iterator<Item = rt::Value>,
-        codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>)
-    {
+    /// 只读当前帧的事件，直接填入本次调用的字槽；零宽事件也要计数。
+    fn prepare_inputs<'a>(&mut self, inputs: impl Iterator<Item = &'a Value>) {
         let HostedScratch { input_words, input_count, dynamic_texts, .. } = self.scratch.as_deref_mut().unwrap();
         let width = self.entry.input_item;
+        let plan = self.entry.input_plan.as_ref().unwrap();
         let mut texts = TextPool { statics: &self.session.data.strings, dynamic: dynamic_texts };
         for value in inputs {
             let start = input_words.len();
             input_words.resize(start + width, 0);
-            codec.flatten_into(layout, &value, &mut input_words[start..], &mut texts);
+            plan.encode(value, &mut input_words[start..], &self.session.ids, &mut texts);
             *input_count += 1;
         }
     }
@@ -3273,7 +3276,7 @@ impl<'a, E: Entries> Session<'a, E> {
             emitted: vec![],
             visible: vec![],
             inputs: vec![],
-            frame_inputs: vec![],
+            frame_inputs: Cow::Borrowed(&[]),
             output: vec![],
             log: vec![],
             overlay: vec![],
@@ -3401,9 +3404,8 @@ impl<'a, E: Entries> Session<'a, E> {
             assert!(launch.resume.is_none() && launch.parents.is_empty() && launch.args.is_empty(), "区域入口须为同步段根");
             let mut call = hosted.frame(index);
             if let Some(layout) = call.entry.lowering.inputs.as_deref() {
-                let inputs = self.context.frame_inputs.iter().filter(|event| layout == event.layout)
-                    .map(|event| self.context.codec.to_value(layout, &event.value));
-                call.prepare_inputs(layout, inputs, &self.context.codec);
+                call.prepare_inputs(self.context.frame_inputs.iter().filter(|event| layout == event.layout)
+                    .map(|event| &event.value));
             }
             let mut structure = SealedStructure {
                 births: &self.context.births,
@@ -3596,7 +3598,18 @@ impl<'a, E: Entries> Session<'a, E> {
         budget: u64,
         fuel: u64,
     ) -> Result<(), ExecutionFault> {
-        self.context.frame_inputs = inputs;
+        self.context.frame_inputs = Cow::Owned(inputs);
+        self.attempt(systems, budget, fuel, true)
+    }
+    /// 输入在本帧之后的视图和根调用中仍可见。已有长寿命事件表的宿主可直接借出切片。
+    pub fn step_borrowed(
+        &mut self,
+        systems: &[String],
+        inputs: &'a [Event],
+        budget: u64,
+        fuel: u64,
+    ) -> Result<(), ExecutionFault> {
+        self.context.frame_inputs = Cow::Borrowed(inputs);
         self.attempt(systems, budget, fuel, true)
     }
     pub fn root(&mut self, target: &str, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {

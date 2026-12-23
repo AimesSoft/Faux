@@ -1052,8 +1052,7 @@ impl SharedHosted {
             params(&codec, layouts, words, &mut texts);
         }
         if let Some(layout) = frame.entry.lowering.inputs.as_deref() {
-            let inputs = context.inputs(layout).map(|value| codec.to_value(layout, value));
-            frame.prepare_inputs(layout, inputs, &codec);
+            frame.prepare_inputs(context.inputs(layout));
         }
         let metered = context.metered();
         let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
