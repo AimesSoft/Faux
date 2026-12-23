@@ -1346,7 +1346,14 @@ impl HostedSession {
             }
         }
         let literals = data.strings.iter().enumerate().map(|(i, text)| (text.clone(), i as u64)).collect();
-        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(), pool: Cell::new(None) })
+        // 同步调用的窗口按会话最大宽度预留；只有重入才需要从池外取另一组。
+        let scratch = HostedScratch {
+            params: Vec::with_capacity(entries.iter().map(|e| e.lowering.param_words).max().unwrap_or(0)),
+            result: Vec::with_capacity(entries.iter().map(|e| e.lowering.result_words).max().unwrap_or(0)),
+            ..Default::default()
+        };
+        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(),
+            pool: Cell::new(Some(Box::new(scratch))) })
     }
 
     fn frame(&self, index: usize) -> HostedFrame<'_> {

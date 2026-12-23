@@ -1381,6 +1381,12 @@ impl Driver<'_> {
                 self.run_opt(frame, func)?;
             }
             let pc = frame.pc;
+            if FAST && !TRACE && self.routes.is_some()
+                && matches!(func.ops[pc], Ins::Invoke { .. } | Ins::Enter { .. })
+                && self.call_words(frame, func)?
+            {
+                continue;
+            }
             let entry = if FAST && !TRACE { self.hot.entries[frame.func][pc] } else { hot::Entry::Ordinary };
             #[cfg(feature = "portable")]
             if entry == hot::Entry::Portable {

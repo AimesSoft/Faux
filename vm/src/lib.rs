@@ -13,9 +13,9 @@ pub use load::{Budget, Passes, Report, cache_key, compile_cached, compile_optimi
 pub use machine::{
     BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,
-    MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedOutcome,
+    MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedNativeWords, MixedOutcome,
     MixedQuery, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,
-    MixedWorld, Run,
+    MixedWords, MixedWorld, Run,
     Session, Simulation,
 };
 pub use runtime::World;
