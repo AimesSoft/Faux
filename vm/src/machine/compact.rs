@@ -6,6 +6,7 @@
 //! - 只由常量写过一次的寄存器当立即数用；块内传播复制和常量；
 //! - 只有一条转移的块并进跳到它的地方，条件已知的转移直接接过去，对同一个字的上下界判断合成一条；
 //! - 计费往后挪过不失败、不改世界的指令，相邻的合成一条（余量不够时逐次扣，故障位点不变）；
+//! - 按字的取值区间去掉恒定的界内判断（循环变量的上下界由循环自己的判断给出）；
 //! - 从资源根出发、只经字段的位置在译码时链接好；只为这种访问而算的投影不再执行；
 //! - 结果没人读的纯指令删去（挂起点按恢复表算活）。
 //!
@@ -261,6 +262,17 @@ fn removable(op: &OptOp) -> bool {
     )
 }
 
+/// 交给执行循环的指令会不会改写它提到的这个寄存器。执行形指令不区分读写，能确定只读的几种
+/// 之外都当作会改写。
+fn written(op: &Ins, reg: Reg) -> bool {
+    match op {
+        Ins::Read(dst, _) | Ins::Invoke { dst, .. } => *dst == reg,
+        Ins::Return(_) | Ins::Branch(..) | Ins::Write(..) | Ins::Put(..) | Ins::Remove(..) | Ins::Insert(..)
+        | Ins::Erase(..) | Ins::Sort(_) | Ins::Clear(_) => false,
+        _ => true,
+    }
+}
+
 /// 寄存器集合。
 #[derive(Clone, PartialEq)]
 struct Bits(Vec<u64>);
@@ -315,6 +327,9 @@ impl Image {
         builder.split();
         builder.thread();
         builder.simplify();
+        builder.bound();
+        builder.thread();
+        builder.merge();
         builder.sink_charges();
         builder.sweep();
         builder.fuse();
@@ -336,14 +351,7 @@ impl Builder<'_> {
                     op.reads().into_iter().for_each(|reg| self.reads[reg] += 1);
                 }
                 other => crate::code::mentions(other, &mut |reg| {
-                    // 执行形指令不区分读写，能确定只读的几种之外都当作写过。
-                    let written = match other {
-                        Ins::Read(dst, _) | Ins::Invoke { dst, .. } => *dst == reg,
-                        Ins::Return(_) | Ins::Branch(..) | Ins::Write(..) | Ins::Put(..) | Ins::Remove(..)
-                        | Ins::Insert(..) | Ins::Erase(..) | Ins::Sort(_) | Ins::Clear(_) => false,
-                        _ => true,
-                    };
-                    writes[reg] += u32::from(written);
+                    writes[reg] += u32::from(written(other, reg));
                     if !matches!(other, Ins::Resource(..)) { self.reads[reg] += 1; }
                 }),
             }
@@ -686,7 +694,8 @@ impl Builder<'_> {
                 };
             }
             if let End::Exit(_) = &block.end {
-                crate::code::mentions(&self.func.ops[block.end_pc as usize], &mut |reg| forget(&mut facts, reg));
+                let op = &self.func.ops[block.end_pc as usize];
+                crate::code::mentions(op, &mut |reg| if written(op, reg) { forget(&mut facts, reg) });
             }
             for next in Self::successors(&block.end) {
                 if next > index && incoming[next] == 1 { handed[next] = Some(facts.clone()); }
@@ -711,6 +720,188 @@ impl Builder<'_> {
             _ => {}
         }
         if let Node::Move(dst, src) = node && let Some(word) = word(*src) { *node = Node::Word(*dst, word); }
+    }
+
+    /// 各字的取值区间沿控制流传播，恒真或恒假的转移改成跳转。
+    /// 循环里还在变的界放宽到函数里出现过的下一个常量，所以很快稳定，又停在循环自己的上下界上。
+    fn bound(&mut self) {
+        type Range = (i64, i64);
+        const ANY: Range = (i64::MIN, i64::MAX);
+        const INT: Range = (i32::MIN as i64, i32::MAX as i64);
+        let registers = self.func.types.len();
+        if registers * self.blocks.len() > 1 << 20
+            || !self.blocks.iter().any(|block| matches!(block.end, End::Branch(_, true, _, Operand::Imm(_), ..)))
+        {
+            return;
+        }
+        let mut marks = vec![i64::MIN, INT.0, -1, 0, 1, INT.1, i64::MAX];
+        for block in &self.blocks {
+            if let End::Branch(_, _, _, Operand::Imm(imm), ..) = block.end { marks.extend([-1, 0, 1].map(|step| i64::from(imm) + step)); }
+            for (_, node) in &block.nodes {
+                if let Node::Word(_, word) = node { marks.push(*word as i64); }
+            }
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        let hull = |left: Range, right: Range| (left.0.min(right.0), left.1.max(right.1));
+        let exact = |low: Option<i64>, high: Option<i64>, fails: bool| -> Range {
+            match (low, high) {
+                (Some(low), Some(high)) if low >= INT.0 && high <= INT.1 => (low, high),
+                (Some(low), Some(high)) if low <= INT.1 && high >= INT.0 => {
+                    let range = (low.max(INT.0), high.min(INT.1));
+                    // 不报故障的算术溢出时写 0。
+                    if fails { range } else { hull(range, (0, 0)) }
+                }
+                _ => INT,
+            }
+        };
+        let transfer = |block: &Block, state: &mut Vec<Range>| {
+            for (pc, node) in &block.nodes {
+                let int = |reg: Reg| { let range = state[reg]; if range.0 >= INT.0 && range.1 <= INT.1 { range } else { INT } };
+                let value = match node {
+                    Node::Word(_, word) => (*word as i64, *word as i64),
+                    Node::Move(_, src) => state[*src],
+                    Node::Compare(..) => (0, 1),
+                    Node::Arith(_, op @ (ArithOp::Add | ArithOp::Mul), I32, left, Operand::Imm(imm), fails) => {
+                        let (range, imm) = (int(*left), i64::from(*imm));
+                        match op {
+                            ArithOp::Add => exact(Some(range.0 + imm), Some(range.1 + imm), *fails),
+                            _ => {
+                                let (first, second) = (range.0 * imm, range.1 * imm);
+                                exact(Some(first.min(second)), Some(first.max(second)), *fails)
+                            }
+                        }
+                    }
+                    Node::Arith(_, ArithOp::Add, I32, left, Operand::Reg(right), fails) => {
+                        let (left, right) = (int(*left), int(*right));
+                        exact(Some(left.0 + right.0), Some(left.1 + right.1), *fails)
+                    }
+                    Node::Arith(_, _, I32, ..) => INT,
+                    _ => ANY,
+                };
+                node.writes(&self.func.ops[*pc as usize], |reg| state[reg] = value);
+            }
+            if let End::Exit(_) = block.end {
+                let op = &self.func.ops[block.end_pc as usize];
+                crate::code::mentions(op, &mut |reg| if written(op, reg) { state[reg] = ANY });
+            }
+        };
+        // 块尾和被判断的寄存器同值的寄存器：之后没有改写过的复制。
+        let equals = |block: &Block, tested: Reg| -> Vec<Reg> {
+            let mut same = vec![tested];
+            let mut changed: Vec<Reg> = vec![];
+            for (pc, node) in block.nodes.iter().rev() {
+                if let Node::Move(dst, src) = node && !changed.contains(dst) && !changed.contains(src) {
+                    if same.contains(src) && !same.contains(dst) { same.push(*dst); } else if same.contains(dst) && !same.contains(src) { same.push(*src); }
+                }
+                node.writes(&self.func.ops[*pc as usize], |reg| changed.push(reg));
+                if changed.contains(&tested) { break; }
+            }
+            same
+        };
+        let decide = |block: &Block, state: &[Range]| -> Option<bool> {
+            let End::Branch(cmp, signed, left, Operand::Imm(imm), ..) = block.end else { return None };
+            let (range, imm) = (state[left], i64::from(imm));
+            match cmp {
+                Cmp::Eq | Cmp::Ne if range.1 < imm || range.0 > imm => Some(cmp == Cmp::Ne),
+                Cmp::Eq | Cmp::Ne if range == (imm, imm) => Some(cmp == Cmp::Eq),
+                Cmp::Lt | Cmp::Ge if signed && range.1 < imm => Some(cmp == Cmp::Lt),
+                Cmp::Lt | Cmp::Ge if signed && range.0 >= imm => Some(cmp == Cmp::Ge),
+                Cmp::Gt | Cmp::Le if signed && range.0 > imm => Some(cmp == Cmp::Gt),
+                Cmp::Gt | Cmp::Le if signed && range.1 <= imm => Some(cmp == Cmp::Le),
+                _ => None,
+            }
+        };
+        let mut states: Vec<Option<Vec<Range>>> = vec![None; self.blocks.len()];
+        let mut visits = vec![0u32; self.blocks.len()];
+        let mut queue = std::collections::BTreeSet::from([0]);
+        states[0] = Some(vec![ANY; registers]);
+        for resume in &self.func.resume {
+            let start = self.starts[resume.pc];
+            states[start] = Some(vec![ANY; registers]);
+            queue.insert(start);
+        }
+        while let Some(index) = queue.pop_first() {
+            let block = &self.blocks[index];
+            let mut state = states[index].clone().unwrap();
+            transfer(block, &mut state);
+            let edges: Vec<(usize, Option<(Vec<Reg>, Range)>)> = match &block.end {
+                End::Branch(cmp, signed, left, Operand::Imm(imm), yes, no) => {
+                    let decided = decide(block, &state);
+                    [(*yes, *cmp, true), (*no, negate(*cmp), false)].into_iter()
+                        .filter(|(.., taken)| decided.is_none_or(|known| known == *taken))
+                        .map(|(next, cmp, _)| {
+                            let range = match cmp {
+                                Cmp::Eq => Some((i64::from(*imm), i64::from(*imm))),
+                                Cmp::Ne => None,
+                                _ if !signed => None,
+                                _ => interval(cmp, *imm).map(|(low, high)| (low, if high == i64::MAX { high } else { high - 1 })),
+                            };
+                            (next, range.map(|range| (equals(block, *left), range)))
+                        })
+                        .collect()
+                }
+                end => Self::successors(end).into_iter().map(|next| (next, None)).collect(),
+            };
+            for (next, refine) in edges {
+                let mut out = state.clone();
+                if let Some((regs, range)) = refine {
+                    for reg in regs { out[reg] = (out[reg].0.max(range.0), out[reg].1.min(range.1)); }
+                }
+                let changed = match &mut states[next] {
+                    None => { states[next] = Some(out); true }
+                    Some(known) => {
+                        let mut changed = false;
+                        for (old, new) in known.iter_mut().zip(out) {
+                            let mut merged = hull(*old, new);
+                            if merged == *old { continue; }
+                            if visits[next] > 1 {
+                                if merged.0 < old.0 { merged.0 = marks[marks.partition_point(|mark| *mark <= merged.0) - 1]; }
+                                if merged.1 > old.1 { merged.1 = marks[marks.partition_point(|mark| *mark < merged.1)]; }
+                            }
+                            *old = merged;
+                            changed = true;
+                        }
+                        changed
+                    }
+                };
+                if changed { visits[next] += 1; queue.insert(next); }
+            }
+        }
+        let mut ends = vec![];
+        for (index, block) in self.blocks.iter().enumerate() {
+            let Some(state) = &states[index] else { continue };
+            let End::Branch(.., yes, no) = block.end else { continue };
+            let mut state = state.clone();
+            transfer(block, &mut state);
+            if let Some(known) = decide(block, &state) { ends.push((index, if known { yes } else { no })); }
+        }
+        for (index, target) in ends { self.blocks[index].end = End::Jump(target); }
+    }
+
+    /// 只有一个前驱、由它直接跳来的块并进前驱。
+    fn merge(&mut self) {
+        let reachable = self.reachable();
+        let mut incoming = vec![0u32; self.blocks.len()];
+        incoming[0] = 2;
+        for resume in &self.func.resume { incoming[self.starts[resume.pc]] = 2; }
+        for (block, _) in self.blocks.iter().zip(&reachable).filter(|(_, reachable)| **reachable) {
+            // 从执行循环进来的块要有自己的入口。
+            let weight = if matches!(block.end, End::Exit(_)) { 2 } else { 1 };
+            for next in Self::successors(&block.end) { incoming[next] += weight; }
+        }
+        for index in 0..self.blocks.len() {
+            if !reachable[index] { continue; }
+            while let End::Jump(next) = self.blocks[index].end && next != index && incoming[next] == 1 {
+                let nodes = std::mem::take(&mut self.blocks[next].nodes);
+                self.blocks[index].nodes.extend(nodes);
+                self.blocks[index].end = self.blocks[next].end.clone();
+                self.blocks[index].end_pc = self.blocks[next].end_pc;
+                // 并走的块不再可达；它的去向由前驱接手，入边数不变。
+                incoming[next] = 0;
+                self.blocks[next].end = End::Jump(next);
+            }
+        }
     }
 
     /// 计费往后挪到下一条可能失败或碰世界的指令之前，相邻的合起来。
