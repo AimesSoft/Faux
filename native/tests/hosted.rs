@@ -1823,6 +1823,65 @@ fn shared_hosted_session(
 }
 
 #[test]
+fn scalar_call_preserves_host_callbacks_and_retries_after_faults() {
+    use faux_exec::abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan};
+    use faux_exec::model::Fault;
+    use faux_native::program::{lower_shared_hosted, run::MixedTable};
+    let program: Program = r#"{"session":"scalar.callback","entry":"main","layouts":{"bool":"Bool","i32":"I32","text":"Text"},"resources":{"msg":["text","a"]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region append {"signature":{"params":[["x",{"Value":"i32"}]],"result":"i32"},"slots":{"p":{"Inout":"text"},"s":{"Value":"text"},"v":{"Value":"text"}},"owner":null,"lower":null}
+child:0 - Resource ["p","msg"]
+child:1 ! Read ["s","p"]
+child:2 ! Builtin ["v","TextConcat",["s","s"],false]
+child:5 ! Write ["p","v"]
+child:6 ! Charge {"node":"child","ordinal":6}
+child:7 - Return "x"
+region main {"signature":{"params":[],"result":"i32"},"slots":{"n":{"Value":"i32"}},"owner":"patch","lower":null}
+main:0 - Int ["n",-23]
+main:1 ! Call ["n","append",{"x":"n"}]
+main:4 - Return "n"
+"#.parse().unwrap();
+    let mut image = lower_shared_hosted(&program, &["append".into()], true).unwrap();
+    image.attach_region_fields();
+    let symbols = image.symbols.clone();
+    let plan = SessionPlan { session: program.config.session.clone(), entries: vec![(
+        EntryKey { region: "append".into(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind: EntryKind::Call },
+        Binding::Signed(format!("region{}", symbols["append"])),
+    )] };
+    assert!(image.select_shared_hosted(&program, &plan, &symbols, &Default::default()).is_empty());
+    let (library, dir) = compile(&image, "scalar-callback");
+    let table = MixedTable { program: &program, library: std::rc::Rc::new(library), sites: image.sites.clone().into(), image: &image };
+    let (mut code, report) = faux_vm::compile_optimized(&program, faux_vm::Passes::NONE, Default::default()).unwrap();
+    assert!(report.optimized.iter().any(|name| name == "main"));
+    code.set_base_ids(image.base_ids().unwrap().clone());
+    let mut session = unsafe { table.session(&code, &plan) }.unwrap();
+    let main = session.link("main").unwrap();
+    let mut oracle = Oracle::new(&program).unwrap();
+    for (budget, fuel, fault) in [(1, 1, Some(Fault::Abandoned)), (2, 1, Some(Fault::FuelExhausted)), (2, 2, None)] {
+        let expected = oracle.step(&["main".into()], vec![], FrameMeter { budget, fuel }).unwrap();
+        assert_eq!(expected.as_ref().err().map(|failure| &failure.kind), fault.as_ref());
+        let mut meter = FrameMeter { budget, fuel };
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        match (expected, frame.enter_root(&main).unwrap()) {
+            (Err(a), Err(b)) => {
+                assert_eq!((a.kind, a.site, a.frame, a.segment), (b.kind, b.site, b.frame, b.segment));
+                assert!(frame.commit().is_err());
+                assert_eq!(session.snapshot().resources["msg"], "a");
+            }
+            (Ok(_), Ok(faux_vm::MixedOutcome::Returned(n))) => {
+                assert_eq!(n, -23);
+                assert_eq!((frame.meter().budget, frame.meter().fuel), (0, 0));
+                frame.commit().unwrap();
+                assert_eq!(session.snapshot().resources["msg"], "aa");
+            }
+            _ => panic!("原生调用结果不符"),
+        }
+    }
+    drop(session);
+    drop(table);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hosted_array_push_metered_budget_and_fuel_exhaustion() {
     let program: Program = r#"{"session":"native.push.meter","entry":"push_one","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}},"arr":{"Array":"i32"},"box":{"Record":{"xs":"arr"}}},"resources":{"box":["box",{"xs":[]}]},"components":{},"installed":[],"before_resume":null,"budget":16,"fuel":16}
 region push_one {"signature":{"params":[],"result":"unit"},"slots":{"bp":{"Inout":"box"},"xs":{"Inout":"arr"},"v":{"Value":"i32"},"u":{"Value":"unit"}},"owner":null,"lower":null}
