@@ -212,6 +212,8 @@ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize,
         if pages.active && view.dirty == 0 {
             let resident = pages.now.components[column][number].as_deref_mut().unwrap();
             Pages::save(&mut pages.undo, &mut pages.copies, PageKey::Column(column, number as u64), resident);
+            // 这里直接重借物理页，不经过 mark。其他计划也须重新核对父页可写性。
+            if directory.has_arrays { fresh(&mut cache.array_revision); }
             directory.publish(number, Some(resident));
             if (*state.plan).arrays.iter().any(|link| link.column == column) {
                 state.refresh_arrays(context.cast_mut(), Some(column));
@@ -265,6 +267,7 @@ pub struct RegionPlanV2 {
     optional: Vec<usize>,
     arrays: Vec<ArrayLink>,
     array_views: Vec<ArrayView>,
+    readonly_revision: Option<u64>,
 }
 
 impl RegionPlanV2 {
@@ -279,6 +282,8 @@ pub(super) struct RegionCache {
     directories: Vec<RegionDirectory>,
     pending: Vec<(usize, usize)>,
     slot_epoch: u64,
+    /// 任何已发布数组的父列被重借时递增。同一世界的所有计划共用。
+    array_revision: u64,
     /// 每列被回滚恢复的次数。回滚把父行倒回旧堆，帧序号也随之倒回，同样的编辑可能在
     /// 同一地址上重建出指纹相同的堆；数组描述符的缓存键带上它，恢复过的列必定重描述。
     restores: Vec<u64>,
@@ -287,6 +292,7 @@ pub(super) struct RegionCache {
 #[derive(Default)]
 struct RegionDirectory {
     access: ColumnAccess,
+    has_arrays: bool,
     pages: Vec<RegionPageV2>,
     indirect: Vec<Option<Box<RegionRows>>>,
     pending: Vec<bool>,
@@ -316,7 +322,7 @@ impl Fast {
     pub fn region_plan_v2(&self) -> RegionPlanV2 {
         RegionPlanV2 { world: self.query_world.clone(), linked: BTreeMap::new(), linked_pending: false,
             cache_epoch: None, query: None, query_recheck: false, query_columns: 0, required: Vec::new(),
-            without: Vec::new(), optional: Vec::new(), arrays: Vec::new(), array_views: Vec::new() }
+            without: Vec::new(), optional: Vec::new(), arrays: Vec::new(), array_views: Vec::new(), readonly_revision: None }
     }
 
     /// 链接组件根的安装号列；即使组件没有可内联的定长字段，也可在区域内探测。
@@ -383,6 +389,7 @@ impl Fast {
             });
         // 重新链接（例如恢复快照后复用计划）必须重描述，旧页地址不再可信。
         plan.arrays[index].cached = None;
+        plan.readonly_revision = None;
         Ok(RegionArrayV2 { index, root_column, column, width: element.cells })
     }
 
@@ -512,6 +519,7 @@ impl RegionCache {
     pub(super) fn mark(&mut self, column: usize, number: usize) {
         let Some(directory) = self.directories.get_mut(column) else { return; };
         if directory.access == ColumnAccess::None { return; }
+        if directory.has_arrays { fresh(&mut self.array_revision); }
         if number >= directory.pending.len() { directory.pending.resize(number + 1, false); }
         if !directory.pending[number] {
             directory.pending[number] = true;
@@ -579,10 +587,20 @@ impl RegionState<'_> {
         let active = world.pages.active;
         let now = &mut world.pages.now;
         let epoch = now.region_epoch;
+        // 帧内父页全都未备份时，视图没有写指针和可追加尾页。快照共享或释放只改变
+        // 独占性，不会使这些只读地址失效。父页重借、备份和回滚推进世界代数；整份
+        // 恢复和重新链接则清掉计划上的记录。局部刷新不能为其他列背书。
+        let mut readonly = active && column.is_none();
+        if readonly && plan.readonly_revision == Some(now.region.as_ref().unwrap().array_revision) {
+            context.arrays = plan.array_views.as_ptr();
+            return;
+        }
+        plan.readonly_revision = None;
         plan.array_views.resize_with(plan.arrays.len(), ArrayView::empty);
         let mut any = false;
         for (link, view) in plan.arrays.iter_mut().zip(&mut plan.array_views) {
             if column.is_some_and(|column| column != link.column) { continue; }
+            now.region.as_mut().unwrap().directories[link.column].has_arrays = true;
             let tag = now.components.get(link.column).and_then(|pages| pages.first())
                 .and_then(|page| page.as_deref())
                 .filter(|page| matches!(page.rows, Page::Rows(_)))
@@ -594,6 +612,7 @@ impl RegionState<'_> {
                     rows[0].as_ref().and_then(|row| row.data.record_array_tag(link.offset))
                         .map(|tag| (epoch, restores, writable, tag))
                 });
+            readonly &= matches!(tag, Some((_, _, false, _)));
             if tag.is_some() && link.cached == tag {
                 continue;
             }
@@ -618,6 +637,9 @@ impl RegionState<'_> {
             let cache = now.region.as_mut().unwrap();
             cache.publish_pending(&mut now.components);
         }
+        if readonly {
+            plan.readonly_revision = Some(now.region.as_ref().unwrap().array_revision);
+        }
         context.arrays = plan.array_views.as_ptr();
     }
 
@@ -633,6 +655,7 @@ impl RegionState<'_> {
         cache.publish_pending(&mut now.components);
         let stride = |column: usize| now.flat[column].as_ref().map_or(0, |shape| shape.cells);
         if plan.cache_epoch != Some(now.region_epoch) {
+            plan.readonly_revision = None;
             plan.linked_pending = true;
             plan.query = None;
             plan.query_recheck = false;
