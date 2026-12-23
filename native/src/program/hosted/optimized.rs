@@ -27,6 +27,24 @@ enum Rep {
     Opaque(Slot),
 }
 
+/// 把文本里整词的 `name` 换成 `new`；没有出现时没有结果。
+fn rename_word(text: &str, name: &str, new: &str) -> Option<String> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    let mut found = false;
+    while let Some(at) = rest.find(name) {
+        let end = at + name.len();
+        let whole = !rest[..at].ends_with(word) && !rest[end..].starts_with(word);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { new } else { name });
+        found |= whole;
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    found.then_some(out)
+}
+
 impl Rep {
     fn scalar(&self) -> Result<&str, String> {
         match self {
@@ -608,16 +626,51 @@ impl OptimizedEmitter<'_> {
             values
         };
         if values.len() != target.params.len() { return Err("块参数个数不符".into()); }
-        for ((param, ty), value) in target.params.iter().zip(values) {
-            match (ty, value) {
-                (Type::Word(_) | Type::Bits, Rep::Scalar(expr)) => {
-                    writeln!(self.body, "{} = {expr};", self.value_name(*param)).unwrap();
-                }
-                (Type::Place(_, _) | Type::Opaque(_), value) => self.save_phi(*param, &value)?,
-                _ => return Err("块参数类型不符".into()),
-            }
-        }
+        self.assign_params(&target.params, &values)?;
         self.goto(edge, edges);
+        Ok(())
+    }
+
+    /// 一条边上给块参数赋值。各参数同时取新值：后面的赋值要读前面已经改掉的参数时，读它先存下的旧值。
+    fn assign_params(&mut self, params: &[(ValueId, Type)], values: &[Rep]) -> Result<(), String> {
+        let mut writes: Vec<(String, &str, String)> = Vec::new();
+        for ((param, ty), value) in params.iter().zip(values) {
+            let start = self.body.len();
+            let (name, kind) = match (ty, value) {
+                (Type::Word(_) | Type::Bits, Rep::Scalar(expr)) => {
+                    let name = self.value_name(*param);
+                    if *expr == name { continue; }
+                    writeln!(self.body, "{name} = {expr};").unwrap();
+                    (name, "uint64_t")
+                }
+                (Type::Place(_, _) | Type::Opaque(_), value) => {
+                    self.save_phi(*param, value)?;
+                    (self.phi_name(*param), "N6Phi")
+                }
+                _ => return Err("块参数类型不符".into()),
+            };
+            let text = self.body.split_off(start);
+            writes.push((name, kind, text));
+        }
+        let mut saved = String::new();
+        for index in 0..writes.len() {
+            let (name, kind) = (writes[index].0.clone(), writes[index].1);
+            let old = format!("old_{name}");
+            let mut stale = false;
+            for (_, _, text) in &mut writes[index + 1..] {
+                if let Some(next) = rename_word(text, &name, &old) {
+                    *text = next;
+                    stale = true;
+                }
+            }
+            if stale { writeln!(saved, "const {kind} {old} = {name};").unwrap(); }
+        }
+        let text: String = writes.into_iter().map(|(_, _, text)| text).collect();
+        if saved.is_empty() {
+            self.body.push_str(&text);
+        } else {
+            writeln!(self.body, "{{ {saved}{text}}}").unwrap();
+        }
         Ok(())
     }
 
@@ -1516,21 +1569,13 @@ impl OptimizedEmitter<'_> {
                 let target_args = spec.args.as_ref().ok_or("调用边缺实参")?;
                 let block = block_of(self.function, spec.to);
                 let result_count = self.legacy.width(&region.header.signature.result)?;
-                for (index, (param, ty)) in block.params.iter().enumerate() {
-                    if index < result_count {
-                        match ty {
-                            Type::Word(_) | Type::Bits => writeln!(self.body, "{} = {output}[{index}];", self.value_name(*param)).unwrap(),
-                            _ => return Err("调用结果不是标量".into()),
-                        }
-                    } else {
-                        let value = env.get(&target_args[index]).ok_or("调用后实参缺值")?;
-                        match (ty, value) {
-                            (Type::Word(_) | Type::Bits, Rep::Scalar(expr)) => writeln!(self.body, "{} = {expr};", self.value_name(*param)).unwrap(),
-                            (Type::Place(..) | Type::Opaque(_), value) => self.save_phi(*param, value)?,
-                            _ => return Err("调用后块参数类型不符".into()),
-                        }
-                    }
+                // 调用结果是后继块参数的前缀，边上的实参只对应其余的参数。
+                let mut values: Vec<Rep> = (0..result_count).map(|index| Rep::Scalar(format!("{output}[{index}]"))).collect();
+                for id in target_args {
+                    values.push(env.get(id).cloned().ok_or("调用后实参缺值")?);
                 }
+                if values.len() != block.params.len() { return Err("调用后块参数个数不符".into()); }
+                self.assign_params(&block.params, &values)?;
                 self.goto(target, edges);
                 Ok(())
             }

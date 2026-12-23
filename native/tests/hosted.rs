@@ -3043,3 +3043,45 @@ fn a_false_assumption_is_reported_in_its_frame() {
     let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
     let _ = native.step(&["main".into()], vec![], 64, 64);
 }
+
+#[test]
+fn hosted_loop_variables_take_their_new_values_together() {
+    // 回边上 `trail` 取 `i` 的旧值、`i` 取加一后的值，`a` 与 `b` 对换：逐个赋值会让后一个读到新值。
+    let program: Program = r#"{"session":"native.rotate","entry":"main","layouts":{"bool":"Bool","i32":"I32","unit":{"Record":{}}},"resources":{"out":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"i32"},"i":{"Value":"i32"},"trail":{"Value":"i32"},"a":{"Value":"i32"},"b":{"Value":"i32"},"t":{"Value":"i32"},"n":{"Value":"i32"},"one":{"Value":"i32"},"ten":{"Value":"i32"},"sum":{"Value":"i32"},"more":{"Value":"bool"}},"owner":null,"lower":null}
+s:0 - Int ["i",0]
+s:1 - Int ["trail",0]
+s:2 - Int ["a",1]
+s:3 - Int ["b",2]
+s:4 - Int ["n",5]
+s:5 - Int ["one",1]
+s:6 - Int ["ten",10]
+s:7 - Int ["sum",0]
+head:0 - Less ["more","i","n"]
+head:1 - Branch ["more","body:0","done:0"]
+body:0 ! Arithmetic32 ["sum","Mul","sum","ten"]
+body:1 ! Add ["sum","sum","trail"]
+body:2 ! Add ["sum","sum","a"]
+body:3 - Copy ["trail","i"]
+body:4 - Copy ["t","a"]
+body:5 - Copy ["a","b"]
+body:6 - Copy ["b","t"]
+body:7 ! Add ["i","i","one"]
+body:8 ! Back "head:0"
+done:0 - Resource ["p","out"]
+done:1 ! Write ["p","sum"]
+done:2 - Return "sum"
+"#.parse().unwrap();
+    let roots = ["main".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (library, dir) = compile(&image, "rotate");
+    let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+    let mut oracle = Oracle::new(&program).unwrap();
+    oracle.step(&roots, vec![], FrameMeter { budget: 64, fuel: 64 }).unwrap().unwrap();
+    native.step(&roots, vec![], 64, 64).unwrap();
+    assert_eq!(native.resource("out"), oracle.world.resource_snapshot()["out"]);
+    assert_eq!(native.resource("out"), serde_json::json!(12_244));
+    drop(native);
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}
