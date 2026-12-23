@@ -1048,6 +1048,15 @@ impl Driver<'_> {
             Some(image) => image.clone(),
             None => {
                 let image = Rc::new(Image::build(func, &self.hot.symbols[frame.func], &self.world));
+                #[cfg(feature = "count")]
+                if let (Some(image), Ok(names)) = (image.as_ref(), std::env::var("FAUX_VM_DUMP"))
+                    && names.split(',').any(|name| func.name.contains(name))
+                {
+                    eprintln!("== {} 紧凑映像", func.name);
+                    for (ip, op) in image.code.iter().enumerate() {
+                        eprintln!("{ip:4} {op:?} @{} {}", image.pcs[ip], func.labels[image.pcs[ip] as usize]);
+                    }
+                }
                 linked.insert(image).clone()
             }
         };
