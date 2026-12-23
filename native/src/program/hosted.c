@@ -32,6 +32,8 @@ struct N6Entry {
     size_t buffer_count, input_item;
     /* 本入口会打开区域查询：调用它前后由宿主换下、换回调用者的活动游标。 */
     uint32_t queries;
+    /* 动态句柄从这一编号开始，内容与会话静态表不相交。 */
+    size_t literal_count;
 };
 
 /* 调用方为这次进入提供参数、结果、计量标志和缓冲。区域内的实体字是逻辑出生号，

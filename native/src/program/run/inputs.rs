@@ -54,7 +54,7 @@ impl InputPlan {
             }
             Self::Registry => out[0] = ids.entries.resolve(value.as_str().unwrap()).unwrap().into(),
             Self::Bool => out[0] = value.as_bool().unwrap().into(),
-            Self::Text => out[0] = texts.intern(value.as_str().unwrap().into()),
+            Self::Text => out[0] = texts.intern(value.as_str().unwrap()),
             Self::Integer(..) | Self::Word => {
                 let raw = value.as_u64().unwrap_or_else(|| value.as_i64().unwrap() as u64);
                 out[0] = match self {

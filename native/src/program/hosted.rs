@@ -1441,7 +1441,7 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    /// 含 `Layout::Text` 的值比较：按内容经宿主比较文本，和型只比较活动分支。
+    /// 静态文本按内容唯一，只有两个不同的动态句柄才回宿主。和型只比较活动分支。
     fn emit_equals(&mut self, body: &mut String, layout: &str, left: &str, right: &str, dst: &str, site: usize, ordinal: u32) -> Lowered<()> {
         if !self.contains_text(layout) {
             let expr = self.equals(layout, left, right)?;
@@ -1451,7 +1451,7 @@ impl<'a> Emitter<'a> {
         match self.layout(layout).clone() {
             Layout::Text => {
                 writeln!(body, "{dst} = ({left}[0] == {right}[0]);").unwrap();
-                writeln!(body, "if (!{dst}) {{ N6_HOST(17, 0, 0, 0, {left}[0], {right}[0], &{dst}, {site}, {ordinal}); }}").unwrap();
+                writeln!(body, "if (!{dst} && {left}[0] >= entry->literal_count && {right}[0] >= entry->literal_count) {{ N6_HOST(17, 0, 0, 0, {left}[0], {right}[0], &{dst}, {site}, {ordinal}); }}").unwrap();
                 Ok(())
             }
             Layout::Record(fields) => {
@@ -1705,6 +1705,7 @@ pub(super) struct Entry {
     pub buffer_count: usize,
     pub input_item: usize,
     pub queries: u32,
+    pub literal_count: usize,
 }
 
 /// 会话入口槽：被调者选中的区域入口代码与它的描述符。

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::{CString, c_void},
     path::Path,
     ptr,
@@ -457,26 +457,29 @@ impl Entries for LinkedEntries {
 
 /// 区域执行期间的 1 字宽文本句柄池：静态字面量表（0 号固定为 `""`）+ 本次调用动态分配区。
 struct TextPool<'a> {
-    statics: &'a [String],
+    session: &'a HostedSession,
     dynamic: &'a mut Vec<String>,
 }
 
 impl TextPool<'_> {
     fn get(&self, handle: u64) -> &str {
         let index = handle as usize;
-        if index < self.statics.len() {
-            &self.statics[index]
+        let statics = &self.session.data.strings;
+        if index < statics.len() {
+            &statics[index]
         } else {
-            &self.dynamic[index - self.statics.len()]
+            &self.dynamic[index - statics.len()]
         }
     }
 
-    fn intern(&mut self, text: String) -> u64 {
-        if text.is_empty() && self.statics.first().is_some_and(|s| s.is_empty()) {
-            return 0;
+    /// 动态区绝不含静态表里已有的文本。两个不同句柄只有同在动态区才可能内容相同。
+    fn intern<'s>(&mut self, text: impl Into<Cow<'s, str>>) -> u64 {
+        let text = text.into();
+        if let Some(&handle) = self.session.literals.get(text.as_ref()) {
+            return handle;
         }
-        let handle = (self.statics.len() + self.dynamic.len()) as u64;
-        self.dynamic.push(text);
+        let handle = (self.session.data.strings.len() + self.dynamic.len()) as u64;
+        self.dynamic.push(text.into_owned());
         handle
     }
 }
@@ -612,7 +615,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 out.resize(end, 0);
             }
             (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {}
-            (Layout::Text, rt::Value::Text(text)) => out.push(texts.intern(text.clone())),
+            (Layout::Text, rt::Value::Text(text)) => out.push(texts.intern(text.as_str())),
             (_, rt::Value::Word(word)) => out.push(*word),
             _ => unreachable!("区域入口值与布局不符"),
         }
@@ -635,7 +638,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 self.flatten_into(arm, item, &mut out[1..1 + payload], texts);
                 out[1 + payload..].fill(0);
             }
-            (Layout::Text, rt::Value::Text(text)) => out[0] = texts.intern(text.clone()),
+            (Layout::Text, rt::Value::Text(text)) => out[0] = texts.intern(text.as_str()),
             (_, rt::Value::Word(word)) => out[0] = *word,
             _ => unreachable!("区域入口值与布局不符"),
         }
@@ -1237,6 +1240,7 @@ struct HostedSession {
     plan: RefCell<rt::RegionPlanV2>,
     entries: Vec<HostedEntry>,
     data: super::hosted::StaticData,
+    literals: HashMap<String, u64>,
     ids: rt::RuntimeIds,
     /// 空闲缓冲组经 `next` 串起，借还时只转移该组的所有权。
     pool: Cell<Option<Box<HostedScratch>>>,
@@ -1319,8 +1323,11 @@ impl HostedSession {
             let entry = &mut entries[index];
             entry.slots = slots;
             entry.data.slots = entry.slots.as_ptr();
+            // 所有读表入口都已填完，静态表不再增长。
+            entry.data.literal_count = data.strings.len();
         }
-        Ok(Self { plan: RefCell::new(plan), entries, data, ids: ids.clone(), pool: Cell::new(None) })
+        let literals = data.strings.iter().enumerate().map(|(i, text)| (text.clone(), i as u64)).collect();
+        Ok(Self { plan: RefCell::new(plan), entries, data, literals, ids: ids.clone(), pool: Cell::new(None) })
     }
 
     fn frame(&self, index: usize) -> HostedFrame<'_> {
@@ -1389,7 +1396,7 @@ impl HostedEntry {
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
                 arrays: arrays.as_ptr(), tables: table_words.as_ptr(), slots: ptr::null(),
-                buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()) },
+                buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()), literal_count: 0 },
             slots: Vec::new(),
             _fields: fields, _sums: sums, _components: components, arrays,
             _tables: tables, _table_words: table_words, host_ops: Default::default(),
@@ -1400,12 +1407,12 @@ impl HostedEntry {
 impl HostedFrame<'_> {
     fn params(&mut self) -> (&mut Vec<u64>, TextPool<'_>) {
         let scratch = self.scratch.as_deref_mut().unwrap();
-        (&mut scratch.params, TextPool { statics: &self.session.data.strings, dynamic: &mut scratch.dynamic_texts })
+        (&mut scratch.params, TextPool { session: self.session, dynamic: &mut scratch.dynamic_texts })
     }
 
     fn result(&mut self, codec: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> rt::Value {
         let scratch = self.scratch.as_deref_mut().unwrap();
-        let texts = TextPool { statics: &self.session.data.strings, dynamic: &mut scratch.dynamic_texts };
+        let texts = TextPool { session: self.session, dynamic: &mut scratch.dynamic_texts };
         codec.unflatten(&self.entry.lowering.result, &mut scratch.result.iter().copied(), &texts)
     }
 
@@ -1414,7 +1421,7 @@ impl HostedFrame<'_> {
         let HostedScratch { input_words, input_count, dynamic_texts, .. } = self.scratch.as_deref_mut().unwrap();
         let width = self.entry.input_item;
         let plan = self.entry.input_plan.as_ref().unwrap();
-        let mut texts = TextPool { statics: &self.session.data.strings, dynamic: dynamic_texts };
+        let mut texts = TextPool { session: self.session, dynamic: dynamic_texts };
         for value in inputs {
             let start = input_words.len();
             input_words.resize(start + width, 0);
@@ -1459,7 +1466,7 @@ impl HostedFrame<'_> {
                 *cursor = activations.last_mut().unwrap().suspended.take();
                 return 0;
             }
-            let mut texts = TextPool { statics: &session.data.strings, dynamic: dynamic_texts };
+            let mut texts = TextPool { session, dynamic: dynamic_texts };
             // 返回区域故障码：1 位置失效、2 重复安装、16 溢出、18 预算耗尽、22 宿主错误。
             let mut execute = || -> Result<(), u32> {
                 match operation {
