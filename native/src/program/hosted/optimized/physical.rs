@@ -354,14 +354,26 @@ impl OptimizedEmitter<'_> {
         self.phys.enabled && matches!(world.kind, Kind::Resource(_) | Kind::Component(_)) && self.legacy.flat(layout)
     }
 
+    /// 只有封闭镜像在编译时给出完整的被调集合。它按合并后的声明建资源列，
+    /// 所有字段都在根页的第零行，仍使用链接偏移。共享世界保留逐字段选列。
+    fn field_address(&self, world: &WorldPlace, root: &str, field: &str) -> (String, String) {
+        if self.callees.is_some() && matches!(world.kind, Kind::Resource(_)) {
+            (format!("{root}.page"), format!("page->rows[0] + {field}.offset"))
+        } else {
+            (format!("n6_column_page(ctx, {field}, &{root}, &stride)"),
+                format!("n6_address({field}, page, {root}.slot % 64, stride)"))
+        }
+    }
+
     /// 平铺字段读：页描述符取地址值。
     pub(super) fn phys_read_world(&mut self, world: &WorldPlace, layout: &str, temporary: &str) -> Result<(), String> {
         let width = self.legacy.width(layout)?;
         let field = self.legacy.field(world, layout)?;
         let root = self.root_page(world)?;
         self.assume(format_args!("n6_field_valid(ctx, {field}, &{root}, {})", world.install));
-        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_column_page(ctx, {field}, &{root}, &stride);").unwrap();
-        writeln!(self.body, "const uint64_t *address = n6_address({field}, page, {root}.slot % 64, stride);").unwrap();
+        let (page, address) = self.field_address(world, &root, &field);
+        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = {page};").unwrap();
+        writeln!(self.body, "const uint64_t *address = {address};").unwrap();
         super::super::copy(&mut self.body, temporary, "address", width);
         writeln!(self.body, "}}").unwrap();
         Ok(())
@@ -373,11 +385,12 @@ impl OptimizedEmitter<'_> {
         let field = self.legacy.field(world, layout)?;
         let root = self.root_page(world)?;
         self.assume(format_args!("n6_field_valid(ctx, {field}, &{root}, {}) && !({field}.kind & N3_REGION_READ_ONLY)", world.install));
-        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = n6_column_page(ctx, {field}, &{root}, &stride);").unwrap();
+        let (page, address) = self.field_address(world, &root, &field);
+        writeln!(self.body, "{{ size_t stride; const N3RegionPageV2 *page = {page};").unwrap();
         let refetch = self.phys.refetch();
         writeln!(self.body, "if (!page->dirty) {{ N6_STATUS(n6_backup_page(ctx, {field}.column, {root}.slot / 64), {site}, {ordinal});").unwrap();
-        writeln!(self.body, "{refetch}page = n6_column_page(ctx, {field}, &{root}, &stride); }}").unwrap();
-        writeln!(self.body, "uint64_t *address = n6_address({field}, page, {root}.slot % 64, stride);").unwrap();
+        writeln!(self.body, "{refetch}page = {page}; }}").unwrap();
+        writeln!(self.body, "uint64_t *address = {address};").unwrap();
         super::super::copy(&mut self.body, "address", source, width);
         writeln!(self.body, "}}").unwrap();
         Ok(())
