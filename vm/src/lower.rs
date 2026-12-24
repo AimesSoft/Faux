@@ -814,6 +814,9 @@ impl<'a> Lower<'a> {
                 let greater = order(*number, first, second).is_gt();
                 Some(if *max == greater { first } else { second })
             }
+            O::Bits(_, builtin, left, right) => {
+                Some(faux_exec::builtin::bitwise_words(*builtin, known(left)?, known(right)?))
+            }
             O::Clamp(_, number, value, low, high) => {
                 let (first, second, high) = (known(value)?, known(low)?, known(high)?);
                 let lower = if order(*number, first, second).is_gt() { first } else { second };
@@ -2473,6 +2476,11 @@ impl<'a> Lower<'a> {
                         | Builtin::CosTurns
                         | Builtin::ColorRgb
                         | Builtin::ColorMix
+                        | Builtin::BitAnd
+                        | Builtin::BitOr
+                        | Builtin::BitXor
+                        | Builtin::FixBits
+                        | Builtin::FixFromBits
                 ) =>
             {
                 let base = at.site.clone();
@@ -2589,6 +2597,14 @@ impl<'a> Lower<'a> {
                 let number = number(self, &slots[0]);
                 let (value, low, high) = (self.reg(args[0][0]), self.reg(args[1][0]), self.reg(args[2][0]));
                 self.opt(OptOp::Clamp(dst, number, value, low, high));
+            }
+            Builtin::BitAnd | Builtin::BitOr | Builtin::BitXor => {
+                let (left, right) = (self.reg(args[0][0]), self.reg(args[1][0]));
+                self.opt(OptOp::Bits(dst, builtin, left, right));
+            }
+            Builtin::FixBits | Builtin::FixFromBits => {
+                let src = self.reg(args[0][0]);
+                self.opt(OptOp::Move(dst, src));
             }
             Builtin::ColorRgb => {
                 for (channel, output) in outputs.iter().enumerate() {

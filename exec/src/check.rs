@@ -511,6 +511,51 @@ impl Program {
                             kind(right, Layout::Text)?;
                             value("text")
                         }
+                        (BitAnd | BitOr | BitXor, [left, right]) => {
+                            let Ty::Value(ty) = read(left)? else {
+                                return Err("位运算需要值槽".into());
+                            };
+                            require(
+                                matches!(Number::of(&cfg.layouts[ty]), Some(Number::Integer { .. })),
+                                "位运算需要整数布局",
+                            )?;
+                            expect(right, value(ty))?;
+                            value(ty)
+                        }
+                        (FixBits | FixFromBits, [src]) => {
+                            let bits = Number::integer(64, true, crate::number::Overflow::Check);
+                            let (from, to) = if *builtin == FixBits { (Number::Fix, bits) } else { (bits, Number::Fix) };
+                            let (Ty::Value(input), Some(Ty::Value(ty))) = (read(src)?, types.get(dst)) else {
+                                return Err("定点位转换需要值槽".into());
+                            };
+                            require(
+                                Number::of(&cfg.layouts[input]) == Some(from) && Number::of(&cfg.layouts[ty]) == Some(to),
+                                "定点位转换布局不符",
+                            )?;
+                            value(ty)
+                        }
+                        (TextCodes, [src]) => {
+                            kind(src, Layout::Text)?;
+                            let Some(Ty::Value(ty)) = types.get(dst) else {
+                                return Err("码点数组需要值槽".into());
+                            };
+                            require(
+                                matches!(&cfg.layouts[ty], Layout::Array(item) if cfg.layouts[item] == Layout::I32),
+                                "码点数组布局不符",
+                            )?;
+                            value(ty)
+                        }
+                        (TextFromCodes, [src]) => {
+                            let Ty::Value(ty) = read(src)? else {
+                                return Err("码点数组需要值槽".into());
+                            };
+                            require(
+                                matches!(&cfg.layouts[ty], Layout::Array(item) if cfg.layouts[item] == Layout::I32)
+                                    && cfg.layouts.get("text") == Some(&Layout::Text),
+                                "码点数组布局不符",
+                            )?;
+                            value("text")
+                        }
                         (EntryName, [src]) => {
                             let Ty::Value(ty) = read(src)? else {
                                 return Err("条目名称需要标识值槽".into());

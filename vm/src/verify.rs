@@ -509,6 +509,47 @@ impl Code {
                             kind(*right, Layout::Text)?;
                             text()?
                         }
+                        (BitAnd | BitOr | BitXor, [left, right]) => {
+                            if !matches!(Number::of(shape(*left)?), Some(Number::Integer { .. })) {
+                                return Err(bad());
+                            }
+                            let ty = read(*left)?;
+                            expect(*right, ty)?;
+                            ty.clone()
+                        }
+                        (FixBits | FixFromBits, [src]) => {
+                            let bits = Number::integer(64, true, faux_exec::number::Overflow::Check);
+                            let (from, to) = if *builtin == FixBits {
+                                (Number::Fix, bits)
+                            } else {
+                                (bits, Number::Fix)
+                            };
+                            let ty = destination()?;
+                            if Number::of(shape(*src)?) != Some(from)
+                                || self.cfg.layouts.get(ty).and_then(Number::of) != Some(to)
+                            {
+                                return Err(bad());
+                            }
+                            value(ty)
+                        }
+                        (TextCodes, [src]) => {
+                            kind(*src, Layout::Text)?;
+                            let ty = destination()?;
+                            if !matches!(self.cfg.layouts.get(ty), Some(Layout::Array(item))
+                                if self.cfg.layouts.get(item) == Some(&Layout::I32))
+                            {
+                                return Err(bad());
+                            }
+                            value(ty)
+                        }
+                        (TextFromCodes, [src]) => {
+                            if !matches!(shape(*src)?, Layout::Array(item)
+                                if self.cfg.layouts.get(item) == Some(&Layout::I32))
+                            {
+                                return Err(bad());
+                            }
+                            text()?
+                        }
                         (EntryName, [src]) => {
                             if !matches!(shape(*src)?, Layout::RegistryId(_)) {
                                 return Err(bad());

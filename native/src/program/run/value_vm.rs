@@ -234,6 +234,13 @@ fn value_op(op: &Op) -> bool {
                 | ValueBuiltin::ColorRgb
                 | ValueBuiltin::ColorMix
                 | ValueBuiltin::EntryName
+                | ValueBuiltin::BitAnd
+                | ValueBuiltin::BitOr
+                | ValueBuiltin::BitXor
+                | ValueBuiltin::FixBits
+                | ValueBuiltin::FixFromBits
+                | ValueBuiltin::TextCodes
+                | ValueBuiltin::TextFromCodes
         ),
         _ => false,
     }

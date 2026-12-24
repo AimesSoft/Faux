@@ -1006,6 +1006,12 @@ impl Driver<'_, '_> {
                                 json!(left.as_str().unwrap().to_owned() + right.as_str().unwrap())
                             }
                             (EntryName, [src]) => val(src),
+                            (BitAnd | BitOr | BitXor, [left, right]) => {
+                                crate::builtin::bitwise(*builtin, &val(left), &val(right))
+                            }
+                            (FixBits | FixFromBits, [src]) => val(src),
+                            (TextCodes, [src]) => crate::builtin::codes(&val(src)),
+                            (TextFromCodes, [src]) => crate::builtin::from_codes(&val(src)),
                             (ArrayLength | ArrayFirst | ArrayContains, [array, ..]) => {
                                 let items = state.world.read(&place(array))?;
                                 let items = items.as_array().unwrap();

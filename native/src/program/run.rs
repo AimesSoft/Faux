@@ -2386,6 +2386,15 @@ impl Context<'_> {
                             });
                             self.value(rt::Value::Record(BTreeMap::new()))
                         }
+                        TextCodes | TextFromCodes => {
+                            let input = self.codec.decode(ty(src), &self.raw(ty(src), left));
+                            let output = if *kind == TextCodes {
+                                faux_exec::builtin::codes(&input)
+                            } else {
+                                faux_exec::builtin::from_codes(&input)
+                            };
+                            self.value(self.codec.to_value(ty(dst), &output))
+                        }
                         TextConcat => {
                             let rt::Value::Text(mut prefix) = self.raw(ty(src), left) else {
                                 unreachable!("拼接左值不是文本")

@@ -1189,6 +1189,11 @@ impl<'a> Emitter<'a> {
                     let number = |slot: &str| Number::of(&program.config.layouts[layout(slot)]).ok_or("内建函数需要数字");
                     let result = match (builtin, args.as_slice()) {
                         (Intrinsic::Floor, [src]) if number(src)? == Number::Fix => Some(format!("({}[0] & UINT64_C(18446744069414584320))", val(&slots, src)?)),
+                        (Intrinsic::FixBits | Intrinsic::FixFromBits, [src]) => Some(format!("{}[0]", val(&slots, src)?)),
+                        (Intrinsic::BitAnd | Intrinsic::BitOr | Intrinsic::BitXor, [left, right]) => {
+                            let sign = match builtin { Intrinsic::BitAnd => "&", Intrinsic::BitOr => "|", _ => "^" };
+                            Some(format!("({}[0] {sign} {}[0])", val(&slots, left)?, val(&slots, right)?))
+                        }
                         (Intrinsic::SinTurns | Intrinsic::CosTurns, [src]) if number(src)? == Number::Fix => {
                             let shift = if *builtin == Intrinsic::CosTurns { " + (UINT64_C(1) << 30)" } else { "" };
                             Some(format!("n6_sin_turns({}[0]{shift})", val(&slots, src)?))

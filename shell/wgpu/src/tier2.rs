@@ -920,10 +920,11 @@ pub fn export_aot_bundle(
     if base_files.is_empty() {
         return Err("缺少本体源文件，无法导出 AOT 预编译制品包".into());
     }
-    let hosts = base_files.len();
     let has_mods = !mod_files.is_empty();
-    let mut all_files = base_files.clone();
-    all_files.extend(mod_files);
+    base_files.extend(mod_files);
+    let all_files = faux::library::complete(base_files);
+    let base_files: Vec<SourceFile> = all_files.iter().filter(|file| !file.is_mod).cloned().collect();
+    let hosts = base_files.len();
 
     let script = tier2_script();
     let options = wgpu_load_options();
@@ -1007,10 +1008,11 @@ impl Tier2Session {
         if base_files.is_empty() {
             return Err("缺少本体源文件，无法启动第二档会话".into());
         }
-        let hosts = base_files.len();
         let has_mods = !mod_files.is_empty();
-        let mut all_files = base_files.clone();
-        all_files.extend(mod_files);
+        base_files.extend(mod_files);
+        let all_files = faux::library::complete(base_files);
+        let base_files: Vec<SourceFile> = all_files.iter().filter(|file| !file.is_mod).cloned().collect();
+        let hosts = base_files.len();
 
         let script = tier2_script();
         let options = wgpu_load_options();

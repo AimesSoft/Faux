@@ -505,6 +505,23 @@ fn builtin(id: &c::Id) -> Option<Builtin> {
             _ => return None,
         });
     }
+    if id.pkg == "std.bits" {
+        return Some(match id.name.as_str() {
+            "bit_and" => Builtin::BitAnd,
+            "bit_or" => Builtin::BitOr,
+            "bit_xor" => Builtin::BitXor,
+            "fix_to_bits" => Builtin::FixBits,
+            "fix_from_bits" => Builtin::FixFromBits,
+            _ => return None,
+        });
+    }
+    if id.pkg == "std.text" {
+        return Some(match id.name.as_str() {
+            "Text.codes" => Builtin::TextCodes,
+            "text_from_codes" => Builtin::TextFromCodes,
+            _ => return None,
+        });
+    }
     if id.pkg != "std.core" {
         return None;
     }
@@ -938,7 +955,13 @@ impl Builder<'_> {
             return Err("函数值调用签名不符".into());
         }
         let (fn_layout, cases) = self.closure_cases(&callee.ty)?;
-        if cases.is_empty() { return Err("函数类型没有可调用的目标".into()); }
+        if cases.is_empty() {
+            // 整个程序里没有这种签名的函数值，所以这次调用不会执行到。库里没被用上的高阶函数就是这样。
+            let layout = add_layout(&call.ty, &mut self.pool.layouts)?;
+            let result = self.temp(Ty::Value(layout));
+            self.emit(id, Op::Todo);
+            return Ok(result);
+        }
         let value = self.expr(nodes, &callee.key, env)?;
         let place = self.temp(Ty::ReadOnly(fn_layout));
         self.emit(id, Op::ReadOnlyLocal(place.clone(), value.clone()));

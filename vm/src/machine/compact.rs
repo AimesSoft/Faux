@@ -396,7 +396,7 @@ fn removable(op: &OptOp) -> bool {
     use OptOp::*;
     matches!(
         op,
-        Entry(..) | Value(..) | Clone(..) | Float(..) | FloatCompare(..) | TotalCompare(..) | Bound(..)
+        Entry(..) | Value(..) | Clone(..) | Float(..) | FloatCompare(..) | TotalCompare(..) | Bound(..) | Bits(..)
             | Clamp(..) | InBounds(..) | SelectSide(..) | EntryName(..) | TextPayload(..) | TextWord(..)
             | Unary(_, crate::opt::Unary::Floor | crate::opt::Unary::SinTurns | crate::opt::Unary::CosTurns
                 | crate::opt::Unary::FitI32, ..)
@@ -443,7 +443,7 @@ fn quiet(op: &Ins) -> bool {
 fn wordwise(op: &OptOp) -> Option<bool> {
     use crate::opt::Unary;
     Some(match op {
-        OptOp::Float(..) | OptOp::FloatCompare(..) | OptOp::TotalCompare(..) | OptOp::Bound(..) | OptOp::Clamp(..)
+        OptOp::Float(..) | OptOp::FloatCompare(..) | OptOp::TotalCompare(..) | OptOp::Bound(..) | OptOp::Bits(..) | OptOp::Clamp(..)
         | OptOp::InBounds(..) => true,
         OptOp::Unary(_, unary, ..) => !matches!(unary, Unary::Abs),
         OptOp::Convert(..) | OptOp::Shift(_, None, ..) => false,

@@ -1798,7 +1798,12 @@ impl Driver<'_> {
                                 val!(left).as_str().unwrap().to_owned()
                                     + val!(right).as_str().unwrap()
                             ),
-                            (EntryName | SaveSlot | IssueTicket, [src]) => val!(src),
+                            (EntryName | SaveSlot | IssueTicket | FixBits | FixFromBits, [src]) => val!(src),
+                            (BitAnd | BitOr | BitXor, [left, right]) => {
+                                faux_exec::builtin::bitwise(*builtin, &val!(left), &val!(right))
+                            }
+                            (TextCodes, [src]) => faux_exec::builtin::codes(&val!(src)),
+                            (TextFromCodes, [src]) => faux_exec::builtin::from_codes(&val!(src)),
                             (Print, [src]) => {
                                 self.effects
                                     .push(Effect::Print(val!(src).as_str().unwrap().to_owned()));

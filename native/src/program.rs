@@ -1120,7 +1120,10 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             }
         }
         let stack = if sealed && !has_layers && !sleepers.contains(&name) {
-            stack::Plan::build(program, region, &predecessors)
+            // 从不露出位置的局部直接存值：从它们读出来的不是位置，不能当作栈布局的来源。
+            let (mut kept, fields) = private_slots(region);
+            kept.extend(fields);
+            stack::Plan::build(program, region, &predecessors, &kept)
         } else {
             stack::Plan::default()
         };
@@ -1578,6 +1581,11 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::Floor
                             | crate::program::Builtin::SinTurns
                             | crate::program::Builtin::CosTurns
+                            | crate::program::Builtin::BitAnd
+                            | crate::program::Builtin::BitOr
+                            | crate::program::Builtin::BitXor
+                            | crate::program::Builtin::FixBits
+                            | crate::program::Builtin::FixFromBits
                     ) =>
                 {
                     if *charge {
@@ -1590,6 +1598,13 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let result = match kind {
                         Floor => body.fun.bin("and", &first, &int(64, -(1i128 << 32))),
                         SinTurns | CosTurns => sine(&mut body.fun, first, *kind == CosTurns),
+                        FixBits | FixFromBits => first,
+                        // 槽里是规范字，按位运算的结果仍是规范字。
+                        BitAnd | BitOr | BitXor => {
+                            let second = body.get(&args[1]);
+                            let op = match kind { BitAnd => "and", BitOr => "or", _ => "xor" };
+                            body.fun.bin(op, &first, &second)
+                        }
                         Min | Max | Clamp => {
                             let num = body.num(&args[0])?;
                             let second = body.get(&args[1]);
@@ -1624,6 +1639,8 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::MapLength
                             | crate::program::Builtin::Abs
                             | crate::program::Builtin::EntryName
+                            | crate::program::Builtin::TextCodes
+                            | crate::program::Builtin::TextFromCodes
                             | crate::program::Builtin::SaveSlot
                             | crate::program::Builtin::IssueTicket
                             | crate::program::Builtin::WriteSave

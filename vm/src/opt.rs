@@ -128,6 +128,8 @@ pub(crate) enum OptOp {
     Unary(Reg, Unary, Number, Reg),
     /// 最小值或最大值（`true` 为最大）。
     Bound(Reg, bool, Number, Reg, Reg),
+    /// 规范字上的逐位与、或、异或：结果、哪一种、左、右。
+    Bits(Reg, faux_exec::ir::Builtin, Reg, Reg),
     /// 夹取：结果、数类型、值、下界、上界。
     Clamp(Reg, Number, Reg, Reg, Reg),
     /// 下标是否落在长度内：结果、下标、长度、是否允许等于长度、下标是否有符号。
@@ -237,7 +239,7 @@ impl OptOp {
             Compare(_, _, _, left, right) | Arith(_, _, _, left, right)
             | Checked(_, _, _, left, right) | Overflowing(_, _, _, _, left, right)
             | Float(_, _, _, left, right) | FloatCompare(_, _, _, left, right)
-            | TotalCompare(_, _, _, left, right) | Bound(_, _, _, left, right)
+            | TotalCompare(_, _, _, left, right) | Bound(_, _, _, left, right) | Bits(_, _, left, right)
             | InBounds(_, left, right, ..) | StoreWord(left, right)
             | Shift(_, _, _, _, _, left, right) => vec![*left, *right],
             Clamp(_, _, value, low, high) => vec![*value, *low, *high],
@@ -269,7 +271,7 @@ impl OptOp {
             Word(dst, _) | Entry(dst, _) | Value(dst, _) | Move(dst, _) | Clone(dst, _)
             | Compare(dst, ..) | Arith(dst, ..) | Checked(dst, ..) | Float(dst, ..)
             | FloatCompare(dst, ..) | TotalCompare(dst, ..) | Convert(dst, ..) | Unary(dst, ..)
-            | Bound(dst, ..) | Clamp(dst, ..) | InBounds(dst, ..) | Select(dst, ..)
+            | Bound(dst, ..) | Bits(dst, ..) | Clamp(dst, ..) | InBounds(dst, ..) | Select(dst, ..)
             | SelectSide(dst, ..) | IsTag(dst, ..) | Payload(dst, ..) | TextPayload(dst, _) | TextWord(dst, _) | Disjoint(dst, _)
             | Activate(dst) | Pack(dst, ..) | EntryName(dst, _) | Valid(dst, _) | Project(dst, ..)
             | Len(dst, _) | LoadWord(dst, _) | Installed(dst, ..) | Component(dst, ..)

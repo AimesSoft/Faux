@@ -6,6 +6,7 @@ pub mod emit;
 pub mod check;
 pub mod code;
 pub mod lexer;
+pub mod library;
 pub mod lineage;
 pub mod instances;
 pub mod lower;

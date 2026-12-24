@@ -93,6 +93,7 @@ fn main() -> ExitCode {
             }
         }
     }
+    let sources = faux::library::complete(sources);
     if emitting {
         let Some(dir) = directory else { eprintln!("emit 需要 -o 目录"); return ExitCode::FAILURE; };
         return match faux::emit::write_version_with_prior(&sources, dir.as_ref(), &base, prior.as_deref().map(std::path::Path::new)) {

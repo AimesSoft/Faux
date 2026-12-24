@@ -24,9 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         "render",
         "setup",
     ];
-    let mut files = ["std/core.fx".into(), "std/shell.fx".into()]
+    let files = game
+        .map(|name| format!("demo/src/game/{name}.fx"))
         .into_iter()
-        .chain(game.map(|name| format!("demo/src/game/{name}.fx")))
         .map(|path| {
             Ok(SourceFile {
                 text: fs::read_to_string(root.join(&path))?,
@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
         })
         .collect::<std::io::Result<Vec<_>>>()?;
+    let mut files = faux::library::complete(files);
     let emit = |files: &[SourceFile]| emit_artifacts(files).map_err(|errors| errors.join("\n"));
     let artifacts = emit(&files)?;
     fs::write(out.join("base.json"), serde_json::to_vec(&artifacts)?)?;

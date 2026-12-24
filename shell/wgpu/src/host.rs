@@ -556,7 +556,7 @@ impl SessionHost {
                         is_mod: entry.is_mod,
                     })
                     .collect();
-                let built = build(&files).map_err(|errs| errs.join("\n"))?;
+                let built = build(&faux::library::complete(files)).map_err(|errs| errs.join("\n"))?;
                 let _cache_guard = RenderCacheScope::enter(&render_cache);
                 let mut session = Session::new(built.code, protocol::NATIVES)
                     .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;

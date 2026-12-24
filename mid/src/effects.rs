@@ -670,7 +670,8 @@ fn builtin_effect(builtin: Builtin) -> Effect {
     use Builtin::*;
     match builtin {
         Abs | Floor | SaveSlot | IssueTicket | Min | Max | Clamp | SinTurns | CosTurns
-        | TextConcat | ColorRgb | ColorMix | EntryName => RAW,
+        | TextConcat | ColorRgb | ColorMix | EntryName | BitAnd | BitOr | BitXor
+        | FixBits | FixFromBits | TextCodes | TextFromCodes => RAW,
         MapLength | ArrayLength | ArrayFirst | ArrayContains => Effect {
             reads: Parts::WORLD,
             ..RAW

@@ -587,8 +587,10 @@ impl MixedTable<'_> {
                     Op::Builtin(_, Builtin::MapRemove, args, _) => {
                         StepPlan::MapRemove(MapKey::link(typed(&args[1])?)?)
                     }
-                    Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp, _, _) => StepPlan::Inline,
-                    Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs), args, _) => {
+                    Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp
+                        | Builtin::BitAnd | Builtin::BitOr | Builtin::BitXor | Builtin::FixBits | Builtin::FixFromBits, _, _) => StepPlan::Inline,
+                    Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs
+                        | Builtin::TextCodes | Builtin::TextFromCodes), args, _) => {
                         let count = if *kind == Builtin::WriteSave { 2 } else { args.len() };
                         StepPlan::Host(*kind, args[..count].iter().map(|src| operand(src)).collect::<Result<_, _>>()?, layout_id(slot_type(region, dst)).into())
                     }
@@ -1453,6 +1455,8 @@ unsafe extern "C" fn bridge(
             let text = |value: &Value| value.as_str().unwrap().to_owned();
             let value = match kind {
                 EntryName | SaveSlot | IssueTicket => first,
+                TextCodes => faux_exec::builtin::codes(&first),
+                TextFromCodes => faux_exec::builtin::from_codes(&first),
                 Print => { call.context.effect(MixedEffect::Print(text(&first))); json!({}) }
                 WriteSave => {
                     let slot = text(&decode(1, right));
