@@ -1,53 +1,114 @@
 # Faux 文档索引
 
-共收录 **4** 个模块、**54** 项声明（执行域分布：`any` 2 · `sim` 2）。
+共收录 **24** 个模块、**398** 项声明（执行域分布：`any` 22 · `sim` 2）。
 
 ## 模块列表
 
 | 模块 | 执行域 | 声明数 | 分类构成 | 摘要 |
 | --- | --- | ---: | --- | --- |
+| [`std.bits`](std.bits.md) | `any` | 14 | 接口 1 · 接口实现 8 · 函数 5 | — |
+| [`std.canvas`](std.canvas.md) | `any` | 17 | 结构 1 · 函数 16 | — |
+| [`std.collections`](std.collections.md) | `any` | 18 | 结构 2 · 函数 16 | — |
+| [`std.color`](std.color.md) | `any` | 17 | 结构 2 · 函数 15 | — |
 | [`std.core`](std.core.md) | `any` | 26 | 接口 1 · 函数 25 | — |
 | [`std.game`](std.game.md) | `sim` | 21 | 接口 2 · 结构 3 · 接口实现 1 · 注册表 2 · 模块状态 1 · 函数 10 · 声明形式 2 | — |
+| [`std.grid`](std.grid.md) | `any` | 9 | 结构 1 · 函数 8 | — |
+| [`std.hash`](std.hash.md) | `any` | 9 | 函数 9 | — |
+| [`std.list`](std.list.md) | `any` | 25 | 函数 25 | — |
+| [`std.machine`](std.machine.md) | `any` | 2 | 函数 2 | — |
+| [`std.math`](std.math.md) | `any` | 23 | 函数 23 | — |
+| [`std.motion`](std.motion.md) | `any` | 23 | 结构 4 · 枚举 1 · 函数 18 | — |
+| [`std.names`](std.names.md) | `any` | 12 | 结构 3 · 函数 9 | — |
+| [`std.noise`](std.noise.md) | `any` | 14 | 结构 1 · 函数 13 | — |
+| [`std.path`](std.path.md) | `any` | 11 | 函数 11 | — |
+| [`std.random`](std.random.md) | `any` | 22 | 结构 3 · 函数 19 | — |
 | [`std.shell`](std.shell.md) | `sim` | 7 | 结构 2 · 唯一结构 1 · 函数 4 | — |
+| [`std.stats`](std.stats.md) | `any` | 10 | 结构 1 · 函数 9 | — |
+| [`std.text`](std.text.md) | `any` | 29 | 函数 29 | — |
 | [`std.tide`](std.tide.md) | `any` | 0 | — | — |
+| [`std.toys`](std.toys.md) | `any` | 6 | 函数 6 | — |
+| [`std.vec`](std.vec.md) | `any` | 42 | 结构 4 · 函数 38 | — |
+| [`std.voxel`](std.voxel.md) | `any` | 33 | 结构 3 · 常量 3 · 函数 27 | — |
+| [`std.worldgen`](std.worldgen.md) | `any` | 8 | 函数 8 | — |
 
 ## 声明分类速查
 
 | 类别 | 数量 |
 | --- | ---: |
-| [接口](#index-interface) | 3 |
-| [结构](#index-struct) | 5 |
+| [接口](#index-interface) | 4 |
+| [结构](#index-struct) | 30 |
 | [唯一结构](#index-unique-struct) | 1 |
-| [接口实现](#index-impl) | 1 |
+| [枚举](#index-enum) | 1 |
+| [接口实现](#index-impl) | 9 |
 | [注册表](#index-registry) | 2 |
+| [常量](#index-const) | 3 |
 | [模块状态](#index-var) | 1 |
-| [函数](#index-fn) | 39 |
+| [函数](#index-fn) | 345 |
 | [声明形式](#index-form) | 2 |
 
 <a id="index-interface"></a>
-### 接口（3）
+### 接口（4）
 
+- [`Bits`](std.bits.md#interface-bits) — [`std.bits`](std.bits.md)
 - [`TypeIndex`](std.core.md#interface-typeindex) — [`std.core`](std.core.md)
 - [`Component`](std.game.md#interface-component) — [`std.game`](std.game.md)
 - [`Event`](std.game.md#interface-event) — [`std.game`](std.game.md)
 
 <a id="index-struct"></a>
-### 结构（5）
+### 结构（30）
 
+- [`Canvas`](std.canvas.md#struct-canvas) — [`std.canvas`](std.canvas.md)
+- [`Ring`](std.collections.md#struct-ring) — [`std.collections`](std.collections.md)
+- [`Groups`](std.collections.md#struct-groups) — [`std.collections`](std.collections.md)
+- [`Rgb`](std.color.md#struct-rgb) — [`std.color`](std.color.md)
+- [`Hsv`](std.color.md#struct-hsv) — [`std.color`](std.color.md)
 - [`Entity`](std.game.md#struct-entity) — [`std.game`](std.game.md)
 - [`Phase`](std.game.md#struct-phase) — [`std.game`](std.game.md)
 - [`System`](std.game.md#struct-system) — [`std.game`](std.game.md)
+- [`Area`](std.grid.md#struct-area) — [`std.grid`](std.grid.md)
+- [`Tween`](std.motion.md#struct-tween) — [`std.motion`](std.motion.md)
+- [`Spring`](std.motion.md#struct-spring) — [`std.motion`](std.motion.md)
+- [`Cooldown`](std.motion.md#struct-cooldown) — [`std.motion`](std.motion.md)
+- [`Beat`](std.motion.md#struct-beat) — [`std.motion`](std.motion.md)
+- [`NameStyle`](std.names.md#struct-namestyle) — [`std.names`](std.names.md)
+- [`Link`](std.names.md#struct-link) — [`std.names`](std.names.md)
+- [`Voice`](std.names.md#struct-voice) — [`std.names`](std.names.md)
+- [`Cellular`](std.noise.md#struct-cellular) — [`std.noise`](std.noise.md)
+- [`Rng`](std.random.md#struct-rng) — [`std.random`](std.random.md)
+- [`Bag`](std.random.md#struct-bag) — [`std.random`](std.random.md)
+- [`Dice`](std.random.md#struct-dice) — [`std.random`](std.random.md)
 - [`SaveSlot`](std.shell.md#struct-saveslot) — [`std.shell`](std.shell.md)
 - [`WorldSnapshot`](std.shell.md#struct-worldsnapshot) — [`std.shell`](std.shell.md)
+- [`Tally`](std.stats.md#struct-tally) — [`std.stats`](std.stats.md)
+- [`Vec2`](std.vec.md#struct-vec2) — [`std.vec`](std.vec.md)
+- [`Vec3`](std.vec.md#struct-vec3) — [`std.vec`](std.vec.md)
+- [`Int2`](std.vec.md#struct-int2) — [`std.vec`](std.vec.md)
+- [`Int3`](std.vec.md#struct-int3) — [`std.vec`](std.vec.md)
+- [`Box`](std.voxel.md#struct-box) — [`std.voxel`](std.voxel.md)
+- [`Ray`](std.voxel.md#struct-ray) — [`std.voxel`](std.voxel.md)
+- [`Body`](std.voxel.md#struct-body) — [`std.voxel`](std.voxel.md)
 
 <a id="index-unique-struct"></a>
 ### 唯一结构（1）
 
 - [`SaveTicket`](std.shell.md#unique-struct-saveticket) — [`std.shell`](std.shell.md)
 
-<a id="index-impl"></a>
-### 接口实现（1）
+<a id="index-enum"></a>
+### 枚举（1）
 
+- [`Ease`](std.motion.md#enum-ease) — [`std.motion`](std.motion.md)
+
+<a id="index-impl"></a>
+### 接口实现（9）
+
+- [`impl Bits for i8`](std.bits.md#impl-bits-for-i8) — [`std.bits`](std.bits.md)
+- [`impl Bits for i16`](std.bits.md#impl-bits-for-i16) — [`std.bits`](std.bits.md)
+- [`impl Bits for i32`](std.bits.md#impl-bits-for-i32) — [`std.bits`](std.bits.md)
+- [`impl Bits for i64`](std.bits.md#impl-bits-for-i64) — [`std.bits`](std.bits.md)
+- [`impl Bits for u8`](std.bits.md#impl-bits-for-u8) — [`std.bits`](std.bits.md)
+- [`impl Bits for u16`](std.bits.md#impl-bits-for-u16) — [`std.bits`](std.bits.md)
+- [`impl Bits for u32`](std.bits.md#impl-bits-for-u32) — [`std.bits`](std.bits.md)
+- [`impl Bits for u64`](std.bits.md#impl-bits-for-u64) — [`std.bits`](std.bits.md)
 - [`impl<T: Component> TypeIndex<T> for Entity`](std.game.md#impl-typeindex-for-entity) — [`std.game`](std.game.md)
 
 <a id="index-registry"></a>
@@ -56,14 +117,73 @@
 - [`Phases`](std.game.md#registry-phases) — [`std.game`](std.game.md)
 - [`Systems`](std.game.md#registry-systems) — [`std.game`](std.game.md)
 
+<a id="index-const"></a>
+### 常量（3）
+
+- [`chunk_bits`](std.voxel.md#const-chunk_bits) — [`std.voxel`](std.voxel.md)
+- [`never`](std.voxel.md#const-never) — [`std.voxel`](std.voxel.md)
+- [`still`](std.voxel.md#const-still) — [`std.voxel`](std.voxel.md)
+
 <a id="index-var"></a>
 ### 模块状态（1）
 
 - [`components`](std.game.md#var-components) — [`std.game`](std.game.md)
 
 <a id="index-fn"></a>
-### 函数（39）
+### 函数（345）
 
+- [`bit_and`](std.bits.md#fn-bit_and) — [`std.bits`](std.bits.md)
+- [`bit_or`](std.bits.md#fn-bit_or) — [`std.bits`](std.bits.md)
+- [`bit_xor`](std.bits.md#fn-bit_xor) — [`std.bits`](std.bits.md)
+- [`fix_to_bits`](std.bits.md#fn-fix_to_bits) — [`std.bits`](std.bits.md)
+- [`fix_from_bits`](std.bits.md#fn-fix_from_bits) — [`std.bits`](std.bits.md)
+- [`canvas`](std.canvas.md#fn-canvas) — [`std.canvas`](std.canvas.md)
+- [`ink`](std.canvas.md#fn-ink) — [`std.canvas`](std.canvas.md)
+- [`Canvas.dot`](std.canvas.md#fn-canvas-dot) — [`std.canvas`](std.canvas.md)
+- [`Canvas.stamp`](std.canvas.md#fn-canvas-stamp) — [`std.canvas`](std.canvas.md)
+- [`Canvas.write`](std.canvas.md#fn-canvas-write) — [`std.canvas`](std.canvas.md)
+- [`Canvas.line`](std.canvas.md#fn-canvas-line) — [`std.canvas`](std.canvas.md)
+- [`Canvas.fill`](std.canvas.md#fn-canvas-fill) — [`std.canvas`](std.canvas.md)
+- [`Canvas.frame`](std.canvas.md#fn-canvas-frame) — [`std.canvas`](std.canvas.md)
+- [`Canvas.circle`](std.canvas.md#fn-canvas-circle) — [`std.canvas`](std.canvas.md)
+- [`Canvas.lines`](std.canvas.md#fn-canvas-lines) — [`std.canvas`](std.canvas.md)
+- [`Canvas.show`](std.canvas.md#fn-canvas-show) — [`std.canvas`](std.canvas.md)
+- [`shade`](std.canvas.md#fn-shade) — [`std.canvas`](std.canvas.md)
+- [`one_of`](std.canvas.md#fn-one_of) — [`std.canvas`](std.canvas.md)
+- [`sparkline`](std.canvas.md#fn-sparkline) — [`std.canvas`](std.canvas.md)
+- [`bar`](std.canvas.md#fn-bar) — [`std.canvas`](std.canvas.md)
+- [`table`](std.canvas.md#fn-table) — [`std.canvas`](std.canvas.md)
+- [`Array.heap_push`](std.collections.md#fn-array-heap_push) — [`std.collections`](std.collections.md)
+- [`Array.heap_pop`](std.collections.md#fn-array-heap_pop) — [`std.collections`](std.collections.md)
+- [`priority_at`](std.collections.md#fn-priority_at) — [`std.collections`](std.collections.md)
+- [`exchange`](std.collections.md#fn-exchange) — [`std.collections`](std.collections.md)
+- [`ring`](std.collections.md#fn-ring) — [`std.collections`](std.collections.md)
+- [`Ring.slot`](std.collections.md#fn-ring-slot) — [`std.collections`](std.collections.md)
+- [`Ring.is_full`](std.collections.md#fn-ring-is_full) — [`std.collections`](std.collections.md)
+- [`Ring.push_back`](std.collections.md#fn-ring-push_back) — [`std.collections`](std.collections.md)
+- [`Ring.push_front`](std.collections.md#fn-ring-push_front) — [`std.collections`](std.collections.md)
+- [`Ring.pop_front`](std.collections.md#fn-ring-pop_front) — [`std.collections`](std.collections.md)
+- [`Ring.pop_back`](std.collections.md#fn-ring-pop_back) — [`std.collections`](std.collections.md)
+- [`groups`](std.collections.md#fn-groups) — [`std.collections`](std.collections.md)
+- [`Groups.leader`](std.collections.md#fn-groups-leader) — [`std.collections`](std.collections.md)
+- [`Groups.same`](std.collections.md#fn-groups-same) — [`std.collections`](std.collections.md)
+- [`Groups.size_of`](std.collections.md#fn-groups-size_of) — [`std.collections`](std.collections.md)
+- [`Groups.join`](std.collections.md#fn-groups-join) — [`std.collections`](std.collections.md)
+- [`rgb`](std.color.md#fn-rgb) — [`std.color`](std.color.md)
+- [`hex`](std.color.md#fn-hex) — [`std.color`](std.color.md)
+- [`byte_of`](std.color.md#fn-byte_of) — [`std.color`](std.color.md)
+- [`Rgb.to_hex`](std.color.md#fn-rgb-to_hex) — [`std.color`](std.color.md)
+- [`hex_byte`](std.color.md#fn-hex_byte) — [`std.color`](std.color.md)
+- [`hex_digit`](std.color.md#fn-hex_digit) — [`std.color`](std.color.md)
+- [`Rgb.pack`](std.color.md#fn-rgb-pack) — [`std.color`](std.color.md)
+- [`hsv`](std.color.md#fn-hsv) — [`std.color`](std.color.md)
+- [`hue_part`](std.color.md#fn-hue_part) — [`std.color`](std.color.md)
+- [`Rgb.to_hsv`](std.color.md#fn-rgb-to_hsv) — [`std.color`](std.color.md)
+- [`Rgb.mix`](std.color.md#fn-rgb-mix) — [`std.color`](std.color.md)
+- [`Rgb.tint`](std.color.md#fn-rgb-tint) — [`std.color`](std.color.md)
+- [`Rgb.brightness`](std.color.md#fn-rgb-brightness) — [`std.color`](std.color.md)
+- [`Array.gradient`](std.color.md#fn-array-gradient) — [`std.color`](std.color.md)
+- [`distinct`](std.color.md#fn-distinct) — [`std.color`](std.color.md)
 - [`abs`](std.core.md#fn-abs) — [`std.core`](std.core.md)
 - [`min`](std.core.md#fn-min) — [`std.core`](std.core.md)
 - [`max`](std.core.md#fn-max) — [`std.core`](std.core.md)
@@ -99,10 +219,264 @@
 - [`query3`](std.game.md#fn-query3) — [`std.game`](std.game.md)
 - [`query4`](std.game.md#fn-query4) — [`std.game`](std.game.md)
 - [`pairs`](std.game.md#fn-pairs) — [`std.game`](std.game.md)
+- [`Area.count`](std.grid.md#fn-area-count) — [`std.grid`](std.grid.md)
+- [`Area.has`](std.grid.md#fn-area-has) — [`std.grid`](std.grid.md)
+- [`Area.index`](std.grid.md#fn-area-index) — [`std.grid`](std.grid.md)
+- [`Area.at`](std.grid.md#fn-area-at) — [`std.grid`](std.grid.md)
+- [`four_ways`](std.grid.md#fn-four_ways) — [`std.grid`](std.grid.md)
+- [`eight_ways`](std.grid.md#fn-eight_ways) — [`std.grid`](std.grid.md)
+- [`Area.near`](std.grid.md#fn-area-near) — [`std.grid`](std.grid.md)
+- [`line`](std.grid.md#fn-line) — [`std.grid`](std.grid.md)
+- [`mix`](std.hash.md#fn-mix) — [`std.hash`](std.hash.md)
+- [`seeded`](std.hash.md#fn-seeded) — [`std.hash`](std.hash.md)
+- [`finish`](std.hash.md#fn-finish) — [`std.hash`](std.hash.md)
+- [`hash`](std.hash.md#fn-hash) — [`std.hash`](std.hash.md)
+- [`hash2`](std.hash.md#fn-hash2) — [`std.hash`](std.hash.md)
+- [`hash3`](std.hash.md#fn-hash3) — [`std.hash`](std.hash.md)
+- [`hash_text`](std.hash.md#fn-hash_text) — [`std.hash`](std.hash.md)
+- [`seed_from`](std.hash.md#fn-seed_from) — [`std.hash`](std.hash.md)
+- [`fraction`](std.hash.md#fn-fraction) — [`std.hash`](std.hash.md)
+- [`numbers`](std.list.md#fn-numbers) — [`std.list`](std.list.md)
+- [`filled`](std.list.md#fn-filled) — [`std.list`](std.list.md)
+- [`Array.last`](std.list.md#fn-array-last) — [`std.list`](std.list.md)
+- [`Array.index_of`](std.list.md#fn-array-index_of) — [`std.list`](std.list.md)
+- [`Array.find`](std.list.md#fn-array-find) — [`std.list`](std.list.md)
+- [`Array.any`](std.list.md#fn-array-any) — [`std.list`](std.list.md)
+- [`Array.all`](std.list.md#fn-array-all) — [`std.list`](std.list.md)
+- [`Array.count`](std.list.md#fn-array-count) — [`std.list`](std.list.md)
+- [`Array.best`](std.list.md#fn-array-best) — [`std.list`](std.list.md)
+- [`Array.lower_bound`](std.list.md#fn-array-lower_bound) — [`std.list`](std.list.md)
+- [`Array.map`](std.list.md#fn-array-map) — [`std.list`](std.list.md)
+- [`Array.filter`](std.list.md#fn-array-filter) — [`std.list`](std.list.md)
+- [`Array.fold`](std.list.md#fn-array-fold) — [`std.list`](std.list.md)
+- [`Array.slice`](std.list.md#fn-array-slice) — [`std.list`](std.list.md)
+- [`Array.zip`](std.list.md#fn-array-zip) — [`std.list`](std.list.md)
+- [`Array.unique`](std.list.md#fn-array-unique) — [`std.list`](std.list.md)
+- [`Array.swap`](std.list.md#fn-array-swap) — [`std.list`](std.list.md)
+- [`Array.reverse`](std.list.md#fn-array-reverse) — [`std.list`](std.list.md)
+- [`Array.append`](std.list.md#fn-array-append) — [`std.list`](std.list.md)
+- [`Array.insert_at`](std.list.md#fn-array-insert_at) — [`std.list`](std.list.md)
+- [`Array.remove_at`](std.list.md#fn-array-remove_at) — [`std.list`](std.list.md)
+- [`Array.swap_remove`](std.list.md#fn-array-swap_remove) — [`std.list`](std.list.md)
+- [`Array.sort`](std.list.md#fn-array-sort) — [`std.list`](std.list.md)
+- [`Array.sort_by`](std.list.md#fn-array-sort_by) — [`std.list`](std.list.md)
+- [`merge_runs`](std.list.md#fn-merge_runs) — [`std.list`](std.list.md)
+- [`Array.after`](std.machine.md#fn-array-after) — [`std.machine`](std.machine.md)
+- [`Array.reachable`](std.machine.md#fn-array-reachable) — [`std.machine`](std.machine.md)
+- [`div_floor`](std.math.md#fn-div_floor) — [`std.math`](std.math.md)
+- [`div_ceil`](std.math.md#fn-div_ceil) — [`std.math`](std.math.md)
+- [`wrap`](std.math.md#fn-wrap) — [`std.math`](std.math.md)
+- [`sign`](std.math.md#fn-sign) — [`std.math`](std.math.md)
+- [`gcd`](std.math.md#fn-gcd) — [`std.math`](std.math.md)
+- [`power`](std.math.md#fn-power) — [`std.math`](std.math.md)
+- [`root`](std.math.md#fn-root) — [`std.math`](std.math.md)
+- [`ceil`](std.math.md#fn-ceil) — [`std.math`](std.math.md)
+- [`round`](std.math.md#fn-round) — [`std.math`](std.math.md)
+- [`fract`](std.math.md#fn-fract) — [`std.math`](std.math.md)
+- [`cell_of`](std.math.md#fn-cell_of) — [`std.math`](std.math.md)
+- [`lerp`](std.math.md#fn-lerp) — [`std.math`](std.math.md)
+- [`unlerp`](std.math.md#fn-unlerp) — [`std.math`](std.math.md)
+- [`unit`](std.math.md#fn-unit) — [`std.math`](std.math.md)
+- [`smoothstep`](std.math.md#fn-smoothstep) — [`std.math`](std.math.md)
+- [`approach`](std.math.md#fn-approach) — [`std.math`](std.math.md)
+- [`ping_pong`](std.math.md#fn-ping_pong) — [`std.math`](std.math.md)
+- [`sqrt`](std.math.md#fn-sqrt) — [`std.math`](std.math.md)
+- [`pow`](std.math.md#fn-pow) — [`std.math`](std.math.md)
+- [`exp2`](std.math.md#fn-exp2) — [`std.math`](std.math.md)
+- [`log2`](std.math.md#fn-log2) — [`std.math`](std.math.md)
+- [`angle_of`](std.math.md#fn-angle_of) — [`std.math`](std.math.md)
+- [`turn_between`](std.math.md#fn-turn_between) — [`std.math`](std.math.md)
+- [`ease_in`](std.motion.md#fn-ease_in) — [`std.motion`](std.motion.md)
+- [`ease_out`](std.motion.md#fn-ease_out) — [`std.motion`](std.motion.md)
+- [`ease_in_out`](std.motion.md#fn-ease_in_out) — [`std.motion`](std.motion.md)
+- [`bounce`](std.motion.md#fn-bounce) — [`std.motion`](std.motion.md)
+- [`tween`](std.motion.md#fn-tween) — [`std.motion`](std.motion.md)
+- [`Tween.step`](std.motion.md#fn-tween-step) — [`std.motion`](std.motion.md)
+- [`Tween.value`](std.motion.md#fn-tween-value) — [`std.motion`](std.motion.md)
+- [`Tween.is_done`](std.motion.md#fn-tween-is_done) — [`std.motion`](std.motion.md)
+- [`spring`](std.motion.md#fn-spring) — [`std.motion`](std.motion.md)
+- [`Spring.step`](std.motion.md#fn-spring-step) — [`std.motion`](std.motion.md)
+- [`Spring.kick`](std.motion.md#fn-spring-kick) — [`std.motion`](std.motion.md)
+- [`chase`](std.motion.md#fn-chase) — [`std.motion`](std.motion.md)
+- [`cooldown`](std.motion.md#fn-cooldown) — [`std.motion`](std.motion.md)
+- [`Cooldown.tick`](std.motion.md#fn-cooldown-tick) — [`std.motion`](std.motion.md)
+- [`Cooldown.is_ready`](std.motion.md#fn-cooldown-is_ready) — [`std.motion`](std.motion.md)
+- [`Cooldown.use_up`](std.motion.md#fn-cooldown-use_up) — [`std.motion`](std.motion.md)
+- [`beat`](std.motion.md#fn-beat) — [`std.motion`](std.motion.md)
+- [`Beat.tick`](std.motion.md#fn-beat-tick) — [`std.motion`](std.motion.md)
+- [`elven`](std.names.md#fn-elven) — [`std.names`](std.names.md)
+- [`dwarven`](std.names.md#fn-dwarven) — [`std.names`](std.names.md)
+- [`chinese_place`](std.names.md#fn-chinese_place) — [`std.names`](std.names.md)
+- [`NameStyle.make`](std.names.md#fn-namestyle-make) — [`std.names`](std.names.md)
+- [`NameStyle.many`](std.names.md#fn-namestyle-many) — [`std.names`](std.names.md)
+- [`link_before`](std.names.md#fn-link_before) — [`std.names`](std.names.md)
+- [`learn`](std.names.md#fn-learn) — [`std.names`](std.names.md)
+- [`Voice.make`](std.names.md#fn-voice-make) — [`std.names`](std.names.md)
+- [`find_link`](std.names.md#fn-find_link) — [`std.names`](std.names.md)
+- [`fade`](std.noise.md#fn-fade) — [`std.noise`](std.noise.md)
+- [`signed`](std.noise.md#fn-signed) — [`std.noise`](std.noise.md)
+- [`value2`](std.noise.md#fn-value2) — [`std.noise`](std.noise.md)
+- [`value3`](std.noise.md#fn-value3) — [`std.noise`](std.noise.md)
+- [`slope2`](std.noise.md#fn-slope2) — [`std.noise`](std.noise.md)
+- [`gradient2`](std.noise.md#fn-gradient2) — [`std.noise`](std.noise.md)
+- [`slope3`](std.noise.md#fn-slope3) — [`std.noise`](std.noise.md)
+- [`gradient3`](std.noise.md#fn-gradient3) — [`std.noise`](std.noise.md)
+- [`octave_seed`](std.noise.md#fn-octave_seed) — [`std.noise`](std.noise.md)
+- [`fractal2`](std.noise.md#fn-fractal2) — [`std.noise`](std.noise.md)
+- [`fractal3`](std.noise.md#fn-fractal3) — [`std.noise`](std.noise.md)
+- [`ridged2`](std.noise.md#fn-ridged2) — [`std.noise`](std.noise.md)
+- [`cellular2`](std.noise.md#fn-cellular2) — [`std.noise`](std.noise.md)
+- [`flood`](std.path.md#fn-flood) — [`std.path`](std.path.md)
+- [`reach`](std.path.md#fn-reach) — [`std.path`](std.path.md)
+- [`downhill`](std.path.md#fn-downhill) — [`std.path`](std.path.md)
+- [`regions`](std.path.md#fn-regions) — [`std.path`](std.path.md)
+- [`find_path`](std.path.md#fn-find_path) — [`std.path`](std.path.md)
+- [`trail`](std.path.md#fn-trail) — [`std.path`](std.path.md)
+- [`sight`](std.path.md#fn-sight) — [`std.path`](std.path.md)
+- [`scan`](std.path.md#fn-scan) — [`std.path`](std.path.md)
+- [`round_up`](std.path.md#fn-round_up) — [`std.path`](std.path.md)
+- [`round_down`](std.path.md#fn-round_down) — [`std.path`](std.path.md)
+- [`half_floor`](std.path.md#fn-half_floor) — [`std.path`](std.path.md)
+- [`rng`](std.random.md#fn-rng) — [`std.random`](std.random.md)
+- [`Rng.next`](std.random.md#fn-rng-next) — [`std.random`](std.random.md)
+- [`Rng.fork`](std.random.md#fn-rng-fork) — [`std.random`](std.random.md)
+- [`Rng.below`](std.random.md#fn-rng-below) — [`std.random`](std.random.md)
+- [`Rng.between`](std.random.md#fn-rng-between) — [`std.random`](std.random.md)
+- [`Rng.unit`](std.random.md#fn-rng-unit) — [`std.random`](std.random.md)
+- [`Rng.within`](std.random.md#fn-rng-within) — [`std.random`](std.random.md)
+- [`Rng.chance`](std.random.md#fn-rng-chance) — [`std.random`](std.random.md)
+- [`Rng.normal`](std.random.md#fn-rng-normal) — [`std.random`](std.random.md)
+- [`Array.pick`](std.random.md#fn-array-pick) — [`std.random`](std.random.md)
+- [`Array.weighted`](std.random.md#fn-array-weighted) — [`std.random`](std.random.md)
+- [`Array.shuffle`](std.random.md#fn-array-shuffle) — [`std.random`](std.random.md)
+- [`Array.sample`](std.random.md#fn-array-sample) — [`std.random`](std.random.md)
+- [`bag`](std.random.md#fn-bag) — [`std.random`](std.random.md)
+- [`Bag.draw`](std.random.md#fn-bag-draw) — [`std.random`](std.random.md)
+- [`dice`](std.random.md#fn-dice) — [`std.random`](std.random.md)
+- [`Rng.roll`](std.random.md#fn-rng-roll) — [`std.random`](std.random.md)
+- [`Dice.lowest`](std.random.md#fn-dice-lowest) — [`std.random`](std.random.md)
+- [`Dice.highest`](std.random.md#fn-dice-highest) — [`std.random`](std.random.md)
 - [`SaveSlot.custom`](std.shell.md#fn-saveslot-custom) — [`std.shell`](std.shell.md)
 - [`snapshot`](std.shell.md#fn-snapshot) — [`std.shell`](std.shell.md)
 - [`save_ticket`](std.shell.md#fn-save_ticket) — [`std.shell`](std.shell.md)
 - [`write_save`](std.shell.md#fn-write_save) — [`std.shell`](std.shell.md)
+- [`total`](std.stats.md#fn-total) — [`std.stats`](std.stats.md)
+- [`mean`](std.stats.md#fn-mean) — [`std.stats`](std.stats.md)
+- [`variance`](std.stats.md#fn-variance) — [`std.stats`](std.stats.md)
+- [`deviation`](std.stats.md#fn-deviation) — [`std.stats`](std.stats.md)
+- [`quantile`](std.stats.md#fn-quantile) — [`std.stats`](std.stats.md)
+- [`histogram`](std.stats.md#fn-histogram) — [`std.stats`](std.stats.md)
+- [`tally`](std.stats.md#fn-tally) — [`std.stats`](std.stats.md)
+- [`Tally.add`](std.stats.md#fn-tally-add) — [`std.stats`](std.stats.md)
+- [`Tally.deviation`](std.stats.md#fn-tally-deviation) — [`std.stats`](std.stats.md)
+- [`Text.codes`](std.text.md#fn-text-codes) — [`std.text`](std.text.md)
+- [`text_from_codes`](std.text.md#fn-text_from_codes) — [`std.text`](std.text.md)
+- [`Text.len`](std.text.md#fn-text-len) — [`std.text`](std.text.md)
+- [`Text.slice`](std.text.md#fn-text-slice) — [`std.text`](std.text.md)
+- [`piece`](std.text.md#fn-piece) — [`std.text`](std.text.md)
+- [`Text.find`](std.text.md#fn-text-find) — [`std.text`](std.text.md)
+- [`find_from`](std.text.md#fn-find_from) — [`std.text`](std.text.md)
+- [`matches_at`](std.text.md#fn-matches_at) — [`std.text`](std.text.md)
+- [`Text.starts_with`](std.text.md#fn-text-starts_with) — [`std.text`](std.text.md)
+- [`Text.ends_with`](std.text.md#fn-text-ends_with) — [`std.text`](std.text.md)
+- [`Text.split`](std.text.md#fn-text-split) — [`std.text`](std.text.md)
+- [`Array.join`](std.text.md#fn-array-join) — [`std.text`](std.text.md)
+- [`Text.replace`](std.text.md#fn-text-replace) — [`std.text`](std.text.md)
+- [`is_blank`](std.text.md#fn-is_blank) — [`std.text`](std.text.md)
+- [`Text.trim`](std.text.md#fn-text-trim) — [`std.text`](std.text.md)
+- [`Text.repeat`](std.text.md#fn-text-repeat) — [`std.text`](std.text.md)
+- [`Text.reversed`](std.text.md#fn-text-reversed) — [`std.text`](std.text.md)
+- [`Text.upper`](std.text.md#fn-text-upper) — [`std.text`](std.text.md)
+- [`Text.lower`](std.text.md#fn-text-lower) — [`std.text`](std.text.md)
+- [`shift_letters`](std.text.md#fn-shift_letters) — [`std.text`](std.text.md)
+- [`Text.width`](std.text.md#fn-text-width) — [`std.text`](std.text.md)
+- [`code_width`](std.text.md#fn-code_width) — [`std.text`](std.text.md)
+- [`Text.pad_left`](std.text.md#fn-text-pad_left) — [`std.text`](std.text.md)
+- [`Text.pad_right`](std.text.md#fn-text-pad_right) — [`std.text`](std.text.md)
+- [`Text.center`](std.text.md#fn-text-center) — [`std.text`](std.text.md)
+- [`Text.to_int`](std.text.md#fn-text-to_int) — [`std.text`](std.text.md)
+- [`read_digits`](std.text.md#fn-read_digits) — [`std.text`](std.text.md)
+- [`Text.to_fix`](std.text.md#fn-text-to_fix) — [`std.text`](std.text.md)
+- [`share_bits`](std.text.md#fn-share_bits) — [`std.text`](std.text.md)
+- [`life`](std.toys.md#fn-life) — [`std.toys`](std.toys.md)
+- [`lives_on`](std.toys.md#fn-lives_on) — [`std.toys`](std.toys.md)
+- [`rule_step`](std.toys.md#fn-rule_step) — [`std.toys`](std.toys.md)
+- [`grow`](std.toys.md#fn-grow) — [`std.toys`](std.toys.md)
+- [`grow_one`](std.toys.md#fn-grow_one) — [`std.toys`](std.toys.md)
+- [`turtle`](std.toys.md#fn-turtle) — [`std.toys`](std.toys.md)
+- [`vec2`](std.vec.md#fn-vec2) — [`std.vec`](std.vec.md)
+- [`vec3`](std.vec.md#fn-vec3) — [`std.vec`](std.vec.md)
+- [`int2`](std.vec.md#fn-int2) — [`std.vec`](std.vec.md)
+- [`int3`](std.vec.md#fn-int3) — [`std.vec`](std.vec.md)
+- [`Vec2.plus`](std.vec.md#fn-vec2-plus) — [`std.vec`](std.vec.md)
+- [`Vec2.minus`](std.vec.md#fn-vec2-minus) — [`std.vec`](std.vec.md)
+- [`Vec2.times`](std.vec.md#fn-vec2-times) — [`std.vec`](std.vec.md)
+- [`Vec2.dot`](std.vec.md#fn-vec2-dot) — [`std.vec`](std.vec.md)
+- [`Vec2.cross`](std.vec.md#fn-vec2-cross) — [`std.vec`](std.vec.md)
+- [`Vec2.length`](std.vec.md#fn-vec2-length) — [`std.vec`](std.vec.md)
+- [`Vec2.distance`](std.vec.md#fn-vec2-distance) — [`std.vec`](std.vec.md)
+- [`Vec2.normalized`](std.vec.md#fn-vec2-normalized) — [`std.vec`](std.vec.md)
+- [`Vec2.lerp`](std.vec.md#fn-vec2-lerp) — [`std.vec`](std.vec.md)
+- [`Vec2.rotated`](std.vec.md#fn-vec2-rotated) — [`std.vec`](std.vec.md)
+- [`Vec2.angle`](std.vec.md#fn-vec2-angle) — [`std.vec`](std.vec.md)
+- [`Vec2.cell`](std.vec.md#fn-vec2-cell) — [`std.vec`](std.vec.md)
+- [`Vec3.plus`](std.vec.md#fn-vec3-plus) — [`std.vec`](std.vec.md)
+- [`Vec3.minus`](std.vec.md#fn-vec3-minus) — [`std.vec`](std.vec.md)
+- [`Vec3.times`](std.vec.md#fn-vec3-times) — [`std.vec`](std.vec.md)
+- [`Vec3.dot`](std.vec.md#fn-vec3-dot) — [`std.vec`](std.vec.md)
+- [`Vec3.cross`](std.vec.md#fn-vec3-cross) — [`std.vec`](std.vec.md)
+- [`Vec3.length`](std.vec.md#fn-vec3-length) — [`std.vec`](std.vec.md)
+- [`Vec3.distance`](std.vec.md#fn-vec3-distance) — [`std.vec`](std.vec.md)
+- [`Vec3.normalized`](std.vec.md#fn-vec3-normalized) — [`std.vec`](std.vec.md)
+- [`Vec3.lerp`](std.vec.md#fn-vec3-lerp) — [`std.vec`](std.vec.md)
+- [`Vec3.cell`](std.vec.md#fn-vec3-cell) — [`std.vec`](std.vec.md)
+- [`facing`](std.vec.md#fn-facing) — [`std.vec`](std.vec.md)
+- [`Int2.plus`](std.vec.md#fn-int2-plus) — [`std.vec`](std.vec.md)
+- [`Int2.minus`](std.vec.md#fn-int2-minus) — [`std.vec`](std.vec.md)
+- [`Int2.times`](std.vec.md#fn-int2-times) — [`std.vec`](std.vec.md)
+- [`Int2.steps`](std.vec.md#fn-int2-steps) — [`std.vec`](std.vec.md)
+- [`Int2.king_steps`](std.vec.md#fn-int2-king_steps) — [`std.vec`](std.vec.md)
+- [`Int2.center`](std.vec.md#fn-int2-center) — [`std.vec`](std.vec.md)
+- [`Int3.plus`](std.vec.md#fn-int3-plus) — [`std.vec`](std.vec.md)
+- [`Int3.minus`](std.vec.md#fn-int3-minus) — [`std.vec`](std.vec.md)
+- [`Int3.times`](std.vec.md#fn-int3-times) — [`std.vec`](std.vec.md)
+- [`Int3.steps`](std.vec.md#fn-int3-steps) — [`std.vec`](std.vec.md)
+- [`Int3.center`](std.vec.md#fn-int3-center) — [`std.vec`](std.vec.md)
+- [`chunk_of`](std.voxel.md#fn-chunk_of) — [`std.voxel`](std.voxel.md)
+- [`chunk_origin`](std.voxel.md#fn-chunk_origin) — [`std.voxel`](std.voxel.md)
+- [`chunk_slot`](std.voxel.md#fn-chunk_slot) — [`std.voxel`](std.voxel.md)
+- [`pack`](std.voxel.md#fn-pack) — [`std.voxel`](std.voxel.md)
+- [`unpack`](std.voxel.md#fn-unpack) — [`std.voxel`](std.voxel.md)
+- [`coordinate`](std.voxel.md#fn-coordinate) — [`std.voxel`](std.voxel.md)
+- [`sides`](std.voxel.md#fn-sides) — [`std.voxel`](std.voxel.md)
+- [`opposite_side`](std.voxel.md#fn-opposite_side) — [`std.voxel`](std.voxel.md)
+- [`Box.size`](std.voxel.md#fn-box-size) — [`std.voxel`](std.voxel.md)
+- [`Box.has`](std.voxel.md#fn-box-has) — [`std.voxel`](std.voxel.md)
+- [`Box.is_empty`](std.voxel.md#fn-box-is_empty) — [`std.voxel`](std.voxel.md)
+- [`Box.meet`](std.voxel.md#fn-box-meet) — [`std.voxel`](std.voxel.md)
+- [`Box.overlaps`](std.voxel.md#fn-box-overlaps) — [`std.voxel`](std.voxel.md)
+- [`ray`](std.voxel.md#fn-ray) — [`std.voxel`](std.voxel.md)
+- [`way_sign`](std.voxel.md#fn-way_sign) — [`std.voxel`](std.voxel.md)
+- [`stride_of`](std.voxel.md#fn-stride_of) — [`std.voxel`](std.voxel.md)
+- [`first_wall`](std.voxel.md#fn-first_wall) — [`std.voxel`](std.voxel.md)
+- [`Ray.advance`](std.voxel.md#fn-ray-advance) — [`std.voxel`](std.voxel.md)
+- [`body`](std.voxel.md#fn-body) — [`std.voxel`](std.voxel.md)
+- [`block_body`](std.voxel.md#fn-block_body) — [`std.voxel`](std.voxel.md)
+- [`Body.moved`](std.voxel.md#fn-body-moved) — [`std.voxel`](std.voxel.md)
+- [`Body.touches`](std.voxel.md#fn-body-touches) — [`std.voxel`](std.voxel.md)
+- [`Body.blocks`](std.voxel.md#fn-body-blocks) — [`std.voxel`](std.voxel.md)
+- [`Body.clip_x`](std.voxel.md#fn-body-clip_x) — [`std.voxel`](std.voxel.md)
+- [`Body.clip_y`](std.voxel.md#fn-body-clip_y) — [`std.voxel`](std.voxel.md)
+- [`Body.clip_z`](std.voxel.md#fn-body-clip_z) — [`std.voxel`](std.voxel.md)
+- [`clip`](std.voxel.md#fn-clip) — [`std.voxel`](std.voxel.md)
+- [`cave`](std.worldgen.md#fn-cave) — [`std.worldgen`](std.worldgen.md)
+- [`smooth_cave`](std.worldgen.md#fn-smooth_cave) — [`std.worldgen`](std.worldgen.md)
+- [`keep_largest`](std.worldgen.md#fn-keep_largest) — [`std.worldgen`](std.worldgen.md)
+- [`maze`](std.worldgen.md#fn-maze) — [`std.worldgen`](std.worldgen.md)
+- [`scatter`](std.worldgen.md#fn-scatter) — [`std.worldgen`](std.worldgen.md)
+- [`place_point`](std.worldgen.md#fn-place_point) — [`std.worldgen`](std.worldgen.md)
+- [`has_room`](std.worldgen.md#fn-has_room) — [`std.worldgen`](std.worldgen.md)
+- [`island`](std.worldgen.md#fn-island) — [`std.worldgen`](std.worldgen.md)
 
 <a id="index-form"></a>
 ### 声明形式（2）
