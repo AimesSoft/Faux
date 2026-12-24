@@ -72,6 +72,8 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub(crate) stores: HashMap<(usize, NodeId), Expr>,
+    pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
     pub state_args: HashMap<(usize, NodeId), Ty>,
     pub instances: Vec<(SymId, crate::core::Ty)>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
@@ -83,6 +85,12 @@ pub struct Checked {
     pub effects: HashMap<SymId, Effect>,
     pub(crate) literals: HashMap<(usize, NodeId), Value>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Checked {
+    pub(crate) fn index<'a>(&'a self, file: usize, base: &'a Expr, index: &'a Expr) -> (&'a Expr, &'a Expr) {
+        self.stores.get(&(file, index.id)).map_or((base, index), |store| (store, base))
+    }
 }
 
 pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
@@ -120,6 +128,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         skippable: HashSet::new(),
         routine_owner: None,
         state_args: HashMap::new(),
+        stores: HashMap::new(),
+        store_roots: HashMap::new(),
+        node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
     };
     let mut c = checker();
@@ -192,7 +203,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { state_args: c.state_args, instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let mut checked = Checked { stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+        instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
+        effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -251,6 +264,9 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    stores: HashMap<(usize, NodeId), Expr>,
+    store_roots: HashMap<(usize, NodeId), Target>,
+    node_counts: Vec<u32>,
     state_args: HashMap<(usize, NodeId), Ty>,
     skippable: HashSet<(usize, NodeId)>,
     routine_owner: Option<SymId>,
@@ -1545,8 +1561,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn type_index(&mut self, owner: Ty, index: &Expr, arg: Ty, pos: Pos) -> (Ty, Access) {
+        let pair = Ty::Tuple(vec![owner, arg]);
+        let mut candidates = self.implementations(&pair).into_iter().filter_map(|(i, types)| Some((i.store.as_ref()?, types)));
+        let Some((path, types)) = candidates.next() else { return self.bad(pos, "找不到满足接口约束的 TypeIndex 实现"); };
+        if candidates.next().is_some() { return self.bad(pos, "TypeIndex 实现冲突"); }
+        let access = self.world(pos);
+        let mut store = None;
+        for (name, ty) in &path.steps {
+            self.node_counts[self.file] += 1;
+            let id = NodeId(self.node_counts[self.file]);
+            let key = (self.file, id);
+            let kind = if let Some(base) = store {
+                ExprKind::Field { base: Box::new(base), name: name.clone() }
+            } else {
+                self.store_roots.insert(key, Target::Sym(path.root));
+                if let Some(arg) = &path.argument { self.state_args.insert(key, instantiate(arg, &types)); }
+                ExprKind::Name(name.clone())
+            };
+            self.types.insert(key, instantiate(ty, &types));
+            self.access.insert(key, access);
+            store = Some(Expr { pos, id, kind });
+        }
+        let store = store.unwrap();
+        let element = match &self.types[&(self.file, store.id)] {
+            Ty::Array(t) | Ty::FixedArray(t, _) | Ty::Map(_, t) | Ty::OrderedMap(_, t) => *t.clone(),
+            _ => unreachable!(),
+        };
+        self.stores.insert((self.file, index.id), store);
+        (element, access)
+    }
+
     /// `base[index]`。`base` 的类型和访问方式已经求出。
     fn index_into(&mut self, base_ty: &Ty, access: Access, index: &Expr, pos: Pos) -> (Ty, Access) {
+        if let Some(path) = crate::resolve::as_path(index)
+            && match self.target(index) {
+                Some(Target::Sym(id)) => matches!(self.kind(*id), SymKind::Record | SymKind::Enum),
+                Some(Target::Generic) => true,
+                Some(Target::Intrinsic) => INTRINSIC_TYPES.contains(&path[0].as_str()),
+                _ => false,
+            }
+        {
+            let arg = self.lower(&Type::Named { id: index.id, pos: index.pos, path, args: vec![] }, pos);
+            if self.shallow(base_ty) != Ty::Entity {
+                return self.type_index(self.resolve(base_ty), index, arg, pos);
+            }
+        }
         match self.shallow(base_ty) {
             // `注册表[编号]`：`registry_or` 把注册表记成了它的编号类型。
             Ty::Id(registry) if access == Access::Value && self.kind(registry) == SymKind::Registry => {

@@ -975,6 +975,7 @@ impl Tree<'_> {
                 }
             }
             Index { base, index } => {
+                let (base, index) = ctx.checked.index(self.file, base, index);
                 if let Some(Target::Sym(registry)) = ctx.res.refs.get(&(self.file, base.id))
                     && ctx.sigs.registries.contains_key(registry)
                 {
@@ -1516,6 +1517,7 @@ impl Tree<'_> {
                 StmtKind::Expr(expr) => self.expr(expr, false)?,
                 StmtKind::Assign { place, op: None, value } => {
                     if let ExprKind::Index { base, index } = &place.kind
+                        && let (base, index) = self.ctx.checked.index(self.file, base, index)
                         && matches!(
                             self.ctx.checked.types.get(&(self.file, base.id)),
                             Some(Type::Map(..) | Type::OrderedMap(..))

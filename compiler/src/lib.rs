@@ -99,7 +99,7 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     }
     forms::expand(&mut files)?;
     let program = resolve::Program { files };
-    let resolution = resolve::resolve(&program);
+    let mut resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
     }
@@ -111,6 +111,7 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));
     }
+    resolution.refs.extend(checked.store_roots.drain());
     if !checked.state_args.is_empty() {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|e| vec![e])?;
         for (id, arg) in program_instances(&artifacts).map_err(|e| vec![e])?.roots {

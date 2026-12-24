@@ -997,9 +997,10 @@ impl<'a> Lower<'a> {
             }
             // `表[键] = 值`：键不在就插入。
             StmtKind::Assign { place, op: None, value }
-                if matches!(&peel(place).kind, ExprKind::Index { base, .. } if matches!(self.ty(base), Ty::Map(..) | Ty::OrderedMap(..))) =>
+                if matches!(&peel(place).kind, ExprKind::Index { base, index } if matches!(self.ty(self.checked.index(self.file, base, index).0), Ty::Map(..) | Ty::OrderedMap(..))) =>
             {
                 let ExprKind::Index { base, index } = &peel(place).kind else { unreachable!() };
+                let (base, index) = self.checked.index(self.file, base, index);
                 let want = self.ty(place);
                 let table = self.place(base);
                 let key = self.expr(index);
@@ -1689,7 +1690,9 @@ impl<'a> Lower<'a> {
                     }
                 }
             },
-            ExprKind::Index { base, index } => match self.ty(base) {
+            ExprKind::Index { base, index } => {
+                let (base, index) = self.checked.index(self.file, base, index);
+                match self.ty(base) {
                 Ty::Entity => {
                     let entity = self.expr(base);
                     if let Some(Target::Sym(component)) = self.target(index) {
@@ -1702,7 +1705,8 @@ impl<'a> Lower<'a> {
                     self.pos = expr.pos;
                     self.emit(Instr::Index(dst, whole, index));
                 }
-            },
+                }
+            }
             ExprKind::Force(inner) => {
                 let whole = self.place(inner);
                 self.emit(Instr::Inner(dst, whole));

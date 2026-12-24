@@ -289,8 +289,17 @@ impl Parser {
         self.expect("impl")?;
         let generics = self.generic_params()?;
         let iface = self.path()?;
+        let index = if self.eat("<") {
+            let arg = self.type_()?;
+            self.close_angle()?;
+            Some(arg)
+        } else { None };
         self.expect("for")?;
-        let for_type = self.type_()?;
+        let owner = self.type_()?;
+        // 用 (Self, T) 作为实现匹配键，沿用普通接口的约束与唯一性检查。
+        let indexed = index.is_some();
+        let for_type = if let Some(arg) = index { Type::Tuple(vec![owner, arg]) } else { owner };
+        let mut store = None;
         let name = if self.eat("as") { self.name()? } else { format!("$impl.{}", decls.len()) };
         self.expect("{")?;
         self.skip_newlines();
@@ -302,6 +311,13 @@ impl Parser {
                 let item = self.name()?;
                 self.expect("=")?;
                 assoc.push((item, self.type_()?));
+            } else if self.eat("alias") {
+                if !indexed || store.is_some() { return self.fail("这里不能声明关联位置"); }
+                self.expect("store")?;
+                self.expect("=")?;
+                let path = self.expr()?;
+                if as_path(&path).is_none() { return self.fail("关联位置只能是状态根和静态字段投影"); }
+                store = Some(path);
             } else {
                 self.expect("fn")?;
                 let mut routine = self.routine(RoutineKind::Fn, true)?;
@@ -322,7 +338,8 @@ impl Parser {
             }
             self.end_of_statement()?;
         }
-        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, methods } });
+        if indexed && store.is_none() { return self.fail("实现缺少关联位置 store"); }
+        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
         decls.extend(routines);
         Ok(())
     }
@@ -351,6 +368,12 @@ impl Parser {
             "enum" => DeclKind::Enum { name: self.name()?, variants: self.list("{", "}", Self::variant)? },
             "interface" => {
                 let name = self.name()?;
+                let indexed = self.eat("<");
+                if indexed {
+                    self.name()?;
+                    self.close_angle()?;
+                }
+                let mut alias = false;
                 let mut assoc = vec![];
                 let mut methods = vec![];
                 self.expect("{")?;
@@ -358,6 +381,19 @@ impl Parser {
                 while !self.eat("}") {
                     if self.eat("type") {
                         assoc.push(self.name()?);
+                        if indexed {
+                            self.expect(":")?;
+                            self.expect("Index")?;
+                            self.expect("<")?;
+                            self.expect("Self")?;
+                            self.close_angle()?;
+                        }
+                    } else if indexed && self.eat("alias") {
+                        if alias { return self.fail("关联位置重复"); }
+                        self.expect("store")?;
+                        self.expect(":")?;
+                        self.expect("Store")?;
+                        alias = true;
                     } else {
                         self.expect("fn")?;
                         let method = self.routine(RoutineKind::Fn, false)?;
@@ -369,6 +405,9 @@ impl Parser {
                         methods.push(method);
                     }
                     self.end_of_statement()?;
+                }
+                if indexed && (!alias || assoc != ["Store"] || name != "TypeIndex") {
+                    return self.fail("类型下标接口需要 Store 和关联位置 store");
                 }
                 DeclKind::Interface { name, assoc, methods }
             }

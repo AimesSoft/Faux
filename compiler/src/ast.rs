@@ -77,7 +77,7 @@ pub enum DeclKind {
     Record { flavor: Record, name: Name, fields: Vec<Field> },
     Enum { name: Name, variants: Vec<Variant> },
     Interface { name: Name, assoc: Vec<Name>, methods: Vec<Routine> },
-    Impl { name: Name, generics: GenericParams, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, methods: Vec<(Name, Name)> },
+    Impl { name: Name, generics: GenericParams, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, store: Option<Expr>, methods: Vec<(Name, Name)> },
     Registry { name: Name, entry: Type },
     Stage { name: Name, order: Vec<Order> },
     /// 系统所在的阶段。

@@ -507,12 +507,13 @@ impl<'a> Resolver<'a> {
                             if let Some(ty) = &method.result { self.type_(ctx, ty); }
                         }
                     }
-                    DeclKind::Impl { generics, iface, for_type, assoc, methods, .. } => {
+                    DeclKind::Impl { generics, iface, for_type, assoc, methods, store, .. } => {
                         let names = generics.iter().map(|(name, _, _)| name.clone()).collect::<Vec<_>>();
                         let constants = generics.iter().filter_map(|(name, ty, _)| Some((name.clone(), ty.clone()?))).collect::<Vec<_>>();
                         let bounds = generics.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect::<Vec<_>>();
                         self.generic_params(ctx, &names, &constants, &bounds, pos);
                         self.type_(ctx, for_type);
+                        if let Some(store) = store { self.expr(ctx, store); }
                         let mut names = vec![];
                         for (name, ty) in assoc {
                             self.add_member(&mut names, name, file, pos, "关联类型绑定");
@@ -522,6 +523,10 @@ impl<'a> Resolver<'a> {
                         for (name, _) in methods { self.add_member(&mut names, name, file, pos, "实现方法"); }
                         if let Some(Target::Sym(iface)) = self.lookup_path(ctx, iface) && self.kind(iface) == SymKind::Interface {
                             let implementation = self.out.decl_syms[&(file, index)];
+                            let interface = &self.out.symbols[iface.0];
+                            if (interface.name == "TypeIndex" && interface.module == PRELUDE) != store.is_some() {
+                                self.error(file, pos, "关联位置需要 TypeIndex<T> 接口");
+                            }
                             let methods = methods.iter().map(|(name, symbol)| (name.clone(), self.modules[&self.module_name(file)][symbol])).collect();
                             self.out.impls.insert(implementation, (iface, methods));
                         } else {
@@ -951,6 +956,21 @@ impl<'a> Resolver<'a> {
             }
             ExprKind::Index { base, index } => {
                 self.expr(ctx, base);
+                if let ExprKind::Name(name) = &index.kind {
+                    let generic = ctx.generics.contains(name);
+                    let ty = self.lookup(&Ctx::new(ctx.file), name).is_some_and(|t| match t {
+                        Target::Sym(id) => matches!(self.kind(id), SymKind::Record | SymKind::Enum),
+                        Target::Intrinsic => INTRINSIC_TYPES.contains(&name.as_str()),
+                        _ => false,
+                    });
+                    if (generic || ty) && matches!(self.lookup(ctx, name), Some(Target::Local(_) | Target::ConstGeneric)) {
+                        self.error(ctx.file, index.pos, format!("下标 `{name}` 既是类型又是值"));
+                    }
+                    if generic {
+                        self.out.refs.insert((ctx.file, index.id), Target::Generic);
+                        return;
+                    }
+                }
                 self.expr(ctx, index);
             }
             ExprKind::Call { callee, const_args, args } => {

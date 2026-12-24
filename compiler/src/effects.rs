@@ -388,6 +388,7 @@ impl<'src> Analysis<'src> {
     }
 
     fn place(&self, file: usize, expr: &Expr) -> Option<Alias> {
+        if let ExprKind::Index { index, .. } = &expr.kind && self.checked.stores.contains_key(&(file, index.id)) { return Some(Alias::World); }
         match self.res.refs.get(&(file, expr.id)) {
             Some(Target::Local(local)) => return self.local(*local),
             Some(Target::Sym(id)) if self.res.symbols[id.0].kind == SymKind::State => return Some(Alias::World),
