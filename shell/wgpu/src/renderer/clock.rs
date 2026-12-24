@@ -36,11 +36,16 @@ impl Clock {
             end_of_pass_write_index: (!start).then_some(1),
         }
     }
-    pub fn resolve(&self, encoder: &mut CommandEncoder) {
+    fn resolve(&self, encoder: &mut CommandEncoder) {
         encoder.resolve_query_set(&self.set, 0..2, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, 16);
     }
     pub fn milliseconds(&self, d: &Device, q: &Queue) -> Option<f64> {
+        // 时间戳在绘制真正完成以后才落定，等完再读，否则拿到的是上一帧的结束时刻。
+        d.poll(Maintain::Wait);
+        let mut encoder = d.create_command_encoder(&Default::default());
+        self.resolve(&mut encoder);
+        q.submit(Some(encoder.finish()));
         let slice = self.read.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(MapMode::Read, move |r| {

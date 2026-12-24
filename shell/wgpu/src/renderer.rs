@@ -1002,9 +1002,6 @@ impl GpuRenderer {
             pass.draw(0..3, 0..1);
         }
 
-        if let Some(clock) = &self.clock {
-            clock.resolve(&mut encoder);
-        }
         self.queue.submit(Some(encoder.finish()));
     }
 
