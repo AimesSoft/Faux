@@ -495,7 +495,7 @@ impl MixedNativeContext<'_, '_> {
         if !Rc::ptr_eq(self.driver.mixed_identity.as_ref().unwrap(), &entry.session) {
             return Err("入口不属于此混合会话".into());
         }
-        let stack = prepare_entry(self.driver, entry, args.into_iter(), self.owner, layer.then_some(self.activation))?;
+        let stack = prepare_entry::<true>(self.driver, entry, args.into_iter(), self.owner, layer.then_some(self.activation))?;
         Ok(self.execute(stack))
     }
 
@@ -515,9 +515,9 @@ impl MixedNativeContext<'_, '_> {
     }
 }
 
-fn prepare_entry(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, owner: Option<usize>, shared: Option<u64>) -> Result<Stack, String> {
+fn prepare_entry<const INTERNAL: bool>(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, owner: Option<usize>, shared: Option<u64>) -> Result<Stack, String> {
     let mut slots = std::mem::take(&mut driver.argument_slots);
-    if let Err(error) = arguments_into(driver, entry, args, false, &mut slots) {
+    if let Err(error) = arguments_into::<INTERNAL>(driver, entry, args, false, &mut slots) {
         slots.clear();
         driver.argument_slots = slots;
         return Err(error);
@@ -539,15 +539,18 @@ fn prepare_entry(driver: &mut Driver<'_>, entry: &MixedEntry, args: impl ExactSi
 
 fn arguments(driver: &Driver<'_>, entry: &MixedEntry, args: Vec<MixedArgument>, disjoint: bool) -> Result<Result<Vec<Slot>, ()>, String> {
     let mut slots = Vec::with_capacity(args.len());
-    Ok(arguments_into(driver, entry, args.into_iter(), disjoint, &mut slots)?.map(|()| slots))
+    Ok(arguments_into::<false>(driver, entry, args.into_iter(), disjoint, &mut slots)?.map(|()| slots))
 }
 
-fn arguments_into(driver: &Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, disjoint: bool, slots: &mut Vec<Slot>) -> Result<Result<(), ()>, String> {
+fn arguments_into<const INTERNAL: bool>(driver: &Driver<'_>, entry: &MixedEntry, args: impl ExactSizeIterator<Item = MixedArgument>, disjoint: bool, slots: &mut Vec<Slot>) -> Result<Result<(), ()>, String> {
     let func = &driver.code.funcs[entry.target];
     if args.len() != func.params { return Err("区域实参数量不符".into()); }
     for (index, arg) in args.enumerate() {
         let ty = &func.types[index];
         let slot = match (ty, arg) {
+            // 已校验的原生调用者可以移动本帧签发的票据。外壳入口仍不能用文本构造票据。
+            (Ty::Value(layout), MixedArgument::Value(value)) if INTERNAL && value.is_string()
+                && driver.code.cfg.layouts[layout] == Layout::SaveTicket => Slot::data(value, ty),
             (Ty::Value(layout), MixedArgument::Value(value)) if crate::verify::fits(&value, layout, &driver.code.cfg.layouts) => Slot::data(value, ty),
             (Ty::Inout(_) | Ty::ReadOnly(_), MixedArgument::Place(place)) => {
                 if driver.world.native_read().check_place_shape(&place, entry.places[index].as_ref().unwrap()).is_err() {
@@ -1028,7 +1031,7 @@ impl MixedFrame<'_, '_> {
     {
         let owner = self.owner(meter_owner)?;
         self.check(&entry.session)?;
-        let stack = prepare_entry(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
+        let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.into_iter(), owner, None)?;
         Ok(self.execute(stack))
     }
 
@@ -1039,7 +1042,7 @@ impl MixedFrame<'_, '_> {
     {
         let owner = self.owner(meter_owner)?;
         self.check(&entry.session)?;
-        let stack = prepare_entry(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
+        let stack = prepare_entry::<false>(&mut self.session.driver, entry, args.iter().cloned().map(MixedArgument::Value), owner, None)?;
         Ok(self.execute(stack))
     }
 

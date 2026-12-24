@@ -77,6 +77,37 @@ pub fn meter() -> FrameMeter {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn only_internal_calls_can_pass_a_save_ticket() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out");
+    let paths = Paths {
+        mods: out.join("Mods"),
+        data: out.join("ticket-test"),
+        cache: out.join("ticket-test/Cache"),
+    };
+    let module = Module::load(&paths, &["overreach".into()]).unwrap();
+    let mut session = module.code.mixed_session();
+    let entry = session.link("tidegarden.commands::write_save").unwrap();
+    let mut ledger = meter();
+    let mut frame = session.begin(0, vec![], &mut ledger).unwrap();
+    assert!(
+        frame
+            .enter_values(&entry, &[json!("a"), json!("a")], None)
+            .is_err()
+    );
+
+    let mut game = module.start().unwrap();
+    let command = game
+        .command(&json!({"type":"Command","value":{"Save":["a"]}}))
+        .unwrap();
+    assert!(game.advance(vec![command]).unwrap().is_some());
+    assert_eq!(
+        game.session.log,
+        ["第 0 帧：拒绝存档。票是发给「a」的，请求写的是「../../elsewhere」"]
+    );
+}
+
 pub struct Module {
     pub loaded: Loaded,
     image: Image,
