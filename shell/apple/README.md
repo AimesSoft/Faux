@@ -1,8 +1,8 @@
 # 在 macOS 与 iOS 上原生运行《潮庭》
 
-本目录将示范游戏《潮庭》的逻辑与模组打包为原生 macOS / iOS 应用。游戏本体与模组以 `.fx` 源码随应用分发；开局时由 Swift 从应用包读入勾选的源码，交给静态链接的 Rust 编译器 `fauxc` 织入并生成指令，再由 Rust 参考解释器逐帧执行。整个过程不生成设备机器码，不需要 JIT 权限。`WKWebView` 只负责界面、输入和 three.js 绘制，不装载浏览器版的 WebAssembly 模块。
+构建机把本体的全速版和读表版编成 arm64 目标文件，连同静态地址表、本体核心形和剥离源码的候选清单链接进应用。模组各自是一份核心形 JSON。开局或切换模组时，设备组合制品、冻结数据表，按当前事实核对每个候选的前提；保留适用的原生入口，补丁和没有可用候选的函数交给共享世界的快速 VM。装载时优化字节码，按内容摘要缓存到应用缓存目录，命中仍要校验。设备不调用 clang、不动态装载生成代码、不需要 JIT。
 
-创建会话时，外壳登记 `tidegarden.render` 中有返回值的外部函数（如颜色构造与混合）；没有返回值的绘制函数由解释器记为请求，交给视图层处理。
+表现域计算和叠加层请求使用管线已有的颜色、热图和面板操作。`WKWebView` 只负责界面、输入和 three.js 绘制。存档在提交帧后验票写入 `Documents/Faux/Saves`；现行磁盘格式保留定时器但不保存挂起栈。
 
 ## 构建与运行
 
@@ -11,14 +11,15 @@
 ```sh
 cd shell/apple
 rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
-export CARGO_TARGET_DIR=/tmp/faux-apple-shell-target
 ./prepare.sh
 open TideGarden.xcodeproj
 ```
 
-在 Xcode 中选择 `TideMac` 配合本机，或选择 `TidePhone` 配合 iPhone 模拟器运行。部署到 iPhone 真机时，在 `TidePhone` 的「Signing & Capabilities」中选定开发团队并按需修改 Bundle Identifier，选择已开启开发者模式的设备即可，不要添加 JIT 相关 entitlement。
+在 Xcode 中选择 `TideMac` 配合本机，或选择 `TidePhone` 配合 iPhone 模拟器运行。
 
-`prepare.sh` 会编译三个目标（`aarch64-apple-darwin`、`aarch64-apple-ios`、`aarch64-apple-ios-sim`）的静态库、复制 `.fx` 源码、打包前端视图并运行 `xcodegen generate`。修改 `.fx`、Rust 或前端代码后，需重新运行一次 `./prepare.sh` 刷新应用包内资源。脚本只读复用已有的 `demo/view/node_modules`，不存在时按原锁文件在 `out/deps` 中安装。
+`prepare.sh` 先运行 `native/pack`，再构建三个目标的静态库、打包前端并运行 XcodeGen。修改本体、内置模组、Rust 或前端代码后重新运行。脚本只读复用已有的 `demo/view/node_modules`，不存在时按原锁文件在 `out/deps` 中安装。
+
+额外模组不需要重新签包。用同版本的 `fauxc emit` 对本体和新模组发制品，只取新模组的 `<包名>.json`，通过文件共享放入应用的 `Documents/Faux/Mods`，重开应用后即可在清单勾选。内置同名包优先。只在启动时扫描文件，切换选择会重新装载。
 
 ## 界面手动核对
 
@@ -37,11 +38,35 @@ open TideGarden.xcodeproj
 脚本按顺序完成以下检查：
 
 - 以 Release 配置构建 `TideMac`（macOS）、`TidePhone`（iOS 模拟器）和未签名的 `TidePhone`（iOS 真机），日志分别写入 `out/{macosx,iphonesimulator,iphoneos}.log`。
-- 对 `TideMac.app` 执行临时签名并启用 Hardened Runtime（不授予任何 entitlement），随后直接运行 `TideMac --verify`，经由与界面相同的 Swift/C 入口校验开局、切换模组、存档输入以及第 1000 帧故障与重试，输出记入 `out/verify.log`。该模式不启动网页，不能代替界面绘制与触屏验收。
-- 运行 `native/examples/frames.rs` 并将结果记入 `out/frames.log`。每组模组新开一局、预热 60 帧，再逐帧计时 600 次无输入的 `Session::step`（包含帧首检查点与每帧表现域执行，不含开局编译、JSON 快照、WebKit 通信或 three.js / GPU 绘制）。该采样对象是第一档参考解释器，且属于 Mac 本机模拟耗时，不代表 iPhone 帧率。
+- 检查真机 arm64 静态入口、包内容和装载接口。对 Mac 应用做不使用身份的临时签名并开启 Hardened Runtime。在 Mac 和 iOS 模拟器上分别运行 `--verify`。模拟器用 `simctl spawn --standalone`，不安装应用；可用 `FAUX_SIMULATOR` 指定已存在的模拟器 UDID。
+- 经 Swift/C 入口核对切换、存档、故障及重试。无模组、每个内置模组单独启用、全开各与 `exec` 逐帧比较，含存盘、推进、读回后继续运行；另对照 1000 帧及除零回滚和重试。结果见 `out/verify{,-sim}.log` 的 `FAUX_VERIFY_OK`。
+- 两端再运行 `--benchmark`，分别用空缓存，结果见 `out/frames{,-sim}.{log,json}`。Mac 和模拟器结果均非手机数据。
+
+基准只测无模组和全部八个内置模组。每组先预热 60 帧，计时两局各 1000 帧（帧号 0 至 999）。全开在帧号 1000 故意报错，因此两组均重开一次，保留所有模组。每帧包含模拟和表现域，不含开局、快照转 JSON、WebKit 或绘制。输出中位数、p95、p99、最大值，单位毫秒。`load_ms` 包含装载、选版、字节码和开局，`load.cache_hit` 表示本次是否命中，`reload_ms` 是紧接着命中缓存再开局的时间。`load` 列出选版结果；`entered` 来自计时后同种子、同输入重放一局实际进入的原生和解释入口，不把内联体算作独立调用。
+
+## 真机签名、安装与采样（由设备所有者执行）
+
+在本目录，使用已配置的签名身份及匹配的描述文件。将下列三个变量换成自己的值；签名构建使用单独的输出目录。
+
+```sh
+./prepare.sh
+DEVICE_ID='设备的 UDID'
+TEAM_ID='团队 ID'
+APP_ID='已配置的应用包标识符'
+nice -n 10 xcodebuild -jobs 5 -project TideGarden.xcodeproj -scheme TidePhone \
+  -sdk iphoneos -configuration Release -destination "platform=iOS,id=$DEVICE_ID" \
+  -derivedDataPath "$PWD/out/signed" DEVELOPMENT_TEAM="$TEAM_ID" \
+  PRODUCT_BUNDLE_IDENTIFIER="$APP_ID" CODE_SIGN_STYLE=Automatic CODE_SIGNING_ALLOWED=YES build
+xcrun devicectl device install app --device "$DEVICE_ID" \
+  "$PWD/out/signed/Build/Products/Release-iphoneos/TidePhone.app"
+xcrun devicectl device process launch --device "$DEVICE_ID" --terminate-existing \
+  --console "$APP_ID" -- --benchmark | tee out/phone-benchmark.log
+```
+
+保持屏幕解锁并让应用留在前台。控制台打印两行 `FAUX_BENCH ios` 和一行 `FAUX_BENCH_OK` 后退出。应用也会写入 `Documents/Faux/benchmark.json`。重复启动可能已命中缓存，以每组的 `cache_hit` 为准。
 
 ## 视图层接入方式
 
-浏览器版继续使用 `demo/view/src/sim.js`；原生构建通过 `node build-view.cjs view/sim.js` 替换为原生适配器，复用同一份 `main.js` 和 HTML，不引入 Wasm，模组源码也不会进入 JavaScript 包。Swift 通过 `WKUIDelegate` 拦截本地页面的同步 `prompt` 调用来转发请求（不弹出对话框），保持工具条、模组列表和故障卡片的同步交互逻辑。单个窗口对应一个会话，推进与重试在主线程执行，长快进期间需等该批帧完成后再刷新画面。
+浏览器版继续使用 `demo/view/src/sim.js`；原生构建通过 `node build-view.cjs view/sim.js` 替换为原生适配器，复用同一份 `main.js` 和 HTML，不引入 Wasm，模组源码也不会进入 JavaScript 包。Swift 通过 `WKUIDelegate` 拦截本地页面的同步 `prompt` 调用来转发请求（不弹出对话框）。会话留在专用线程，界面同步等待回复，长快进期间需等该批帧完成后再刷新画面。
 
 无 JIT 结论仅针对本体和模组的执行路径，不依赖也不控制系统 WebKit 的内部行为。iPhone 真机上的实际验证尚未完成。
