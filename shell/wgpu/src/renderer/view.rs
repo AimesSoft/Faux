@@ -35,14 +35,15 @@ pub(super) fn layouts(
     Layouts { frame, image, shadow, grade }
 }
 
-/// 主画面、日光和倒影各一份画面参数，骨骼共用。
+/// 主画面、两级日光和倒影各一份画面参数，骨骼共用。
 pub(super) struct Frames {
-    buffers: [wgpu::Buffer; 3],
+    buffers: [wgpu::Buffer; 4],
     groups: Vec<wgpu::BindGroup>,
 }
 const MAIN: usize = 0;
 const SUN: usize = 1;
 const MIRROR: usize = 2;
+const NEAR: usize = 3;
 
 impl Frames {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -125,7 +126,9 @@ pub(super) struct Scene {
     boxes: Vec<Boxes>,
     main: Shot,
     mirror: Option<Shot>,
-    /// 日光看到的曲面：先倒影世界，再真实世界；两边一样时只有一份。
+    /// 近处那一级阴影，两个世界共用。
+    near: Option<Shot>,
+    /// 大范围阴影：先倒影世界，再真实世界；两边一样时只有一份。
     suns: Vec<(Shot, bool)>,
     settings: [f32; 4],
     sky: bool,
@@ -194,6 +197,13 @@ impl GpuRenderer {
         let axis = |view: &[[f32; 4]; 4], i: usize, k: f32, w: f32| [view[0][i] * k, view[1][i] * k, view[2][i] * k, w];
         let forward = axis(&view, 2, -1., 0.);
         let light = &frame.light;
+        self.world.begin(&self.device, frame);
+        let cast = quality >= 1. && light.dir[1] > 0. && self.pipes().shadow;
+        let near = (cast && look).then(|| {
+            let forward = [forward[0], forward[1], forward[2]];
+            let (center, r) = self.world.focus(&mat4_mul(proj, view), frame.camera.eye, forward);
+            (effects::sun_matrix(center, r, light.dir, quality as i32), effects::texel(r, quality as i32))
+        });
         let uniforms = |view: [[f32; 4]; 4], clip: [[f32; 4]; 4], eye: [f32; 3], size: [u32; 2]| Uniforms3D {
             eye: [eye[0], eye[1], eye[2], seconds],
             settings: [fog, quality, exposure, bloom],
@@ -201,7 +211,7 @@ impl GpuRenderer {
             forward: axis(&view, 2, -1., 0.),
             right: axis(&view, 0, 1. / proj[0][0], 2. / size[0] as f32),
             up: axis(&view, 1, 1. / proj[1][1], 2. / size[1] as f32),
-            sun_vp: effects::sun_matrix(
+            sun_vp: effects::wide_sun(
                 frame.camera.eye,
                 [forward[0], forward[1], forward[2]],
                 light.dir,
@@ -212,16 +222,21 @@ impl GpuRenderer {
             ambient: [light.ambient, frame.clear_color[0], frame.clear_color[1], frame.clear_color[2]],
             params: self.look.params,
             world: [0., frame.mirror.unwrap_or(0.), 1. / self.logical_width, 1. / self.logical_height],
+            near_vp: near.map_or([[0.; 4]; 4], |n| n.0),
+            near_step: [near.map_or(0., |n| n.1), 0., 0., 0.],
         };
         let eye = frame.camera.eye;
         let main = uniforms(view, proj, eye, size);
         let write = |i: usize, u: &Uniforms3D| self.queue.write_buffer(&self.frames.buffers[i], 0, bytemuck::bytes_of(u));
         write(MAIN, &main);
-        let cast = quality >= 1. && light.dir[1] > 0. && self.pipes().shadow;
         if cast {
             write(SUN, &Uniforms3D { view_proj: main.sun_vp, ..main });
         }
+        if let Some((near, _)) = near {
+            write(NEAR, &Uniforms3D { view_proj: near, ..main });
+        }
         // 没有画风取用倒影就不画那一遍。
+        let split = cast && self.world.split(frame);
         let height = frame.mirror.filter(|_| look && self.pipes().mirror);
         let reflected = height.map(|h| {
             let size = size.map(|v| (v / 2).max(1));
@@ -234,6 +249,10 @@ impl GpuRenderer {
             let eye = [eye[0], 2. * h - eye[1], eye[2]];
             let mut u = uniforms(flipped, clip_at(proj, [n[0], n[1], n[2], d]), eye, size);
             u.world[0] = 1.;
+            if split {
+                // 近处那一级只有真实世界的投影物，倒影改用自己的大范围阴影图。
+                u.near_step[0] = 0.;
+            }
             write(MIRROR, &u);
             (u, eye, size)
         });
@@ -249,7 +268,6 @@ impl GpuRenderer {
             self.mirror = Some(Mirror { size: *size, color, depth, group });
         }
 
-        self.world.begin(&self.device, frame);
         let layers: Vec<u8> = (1..=3).filter(|l| frame.boxes.iter().any(|b| b.layer == *l)).collect();
         let boxes: Vec<Boxes> = layers
             .iter()
@@ -272,19 +290,19 @@ impl GpuRenderer {
                 }
             })
             .collect();
-        let mut shoot = |u: &Uniforms3D, eye, bit| self.shoot(frame, &boxes, u.view_proj, eye, bit, false);
+        let mut shoot = |u: &Uniforms3D, eye, bit| self.shoot(frame, &boxes, u.view_proj, eye, bit, false, None);
         let main_shot = shoot(&main, eye, 1);
         let mirror_shot = reflected.as_ref().map(|(u, eye, _)| shoot(u, *eye, 2));
         self.visible_chunks = main_shot.chunks.len();
         let mut suns = vec![];
         if cast {
             // 两个世界的投影物不同时，倒影先用自己的一张，随后重画成真实世界的。
-            let split = mirror_shot.is_some() && self.world.split(frame);
-            if split {
-                suns.push((self.shoot(frame, &boxes, main.sun_vp, eye, 2, true), true));
+            if split && mirror_shot.is_some() {
+                suns.push((self.shoot(frame, &boxes, main.sun_vp, eye, 2, true, None), true));
             }
-            suns.push((self.shoot(frame, &boxes, main.sun_vp, eye, 1, true), false));
+            suns.push((self.shoot(frame, &boxes, main.sun_vp, eye, 1, true, near.map(|n| n.0)), false));
         }
+        let near = near.map(|(near, _)| self.shoot(frame, &boxes, near, eye, 1, true, None));
         if self.world.flush(&self.device, &self.queue) || self.frames.groups.is_empty() {
             self.frames.bind(&self.device, &self.layouts.frame, self.world.bone_buffer());
         }
@@ -292,12 +310,14 @@ impl GpuRenderer {
             boxes,
             main: main_shot,
             mirror: mirror_shot,
+            near,
             suns,
             settings: main.settings,
             sky: look || frame.atmosphere.is_some(),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn shoot(
         &mut self,
         frame: &FrameCommands,
@@ -306,8 +326,9 @@ impl GpuRenderer {
         eye: [f32; 3],
         bit: u8,
         shadow: bool,
+        near: Option<[[f32; 4]; 4]>,
     ) -> Shot {
-        let seen = self.world.see(frame, &Eye { frustum: Frustum::new(&view_proj), pos: eye, bit, shadow });
+        let seen = self.world.see(frame, &Eye { frustum: Frustum::new(&view_proj), pos: eye, bit, shadow, near });
         let mut chunks: Vec<(f32, i32)> = meshes(frame, bit)
             .filter_map(|id| self.chunks.get(&id).map(|m| (id, &m.bounds)))
             .filter(|(_, bounds)| bounds.visible(&view_proj))
@@ -359,15 +380,18 @@ impl GpuRenderer {
         let targets = &self.fx.targets;
         let mirror = scene.mirror.as_ref().zip(self.mirror.as_ref());
         let split = scene.suns.first().is_some_and(|(_, mirrored)| *mirrored);
+        if let Some(near) = &scene.near {
+            self.draw_shadow(encoder, frame, scene, near, NEAR, begin.take());
+        }
         if let Some((sun, _)) = scene.suns.first() {
-            self.draw_shadow(encoder, frame, scene, sun, begin.take());
+            self.draw_shadow(encoder, frame, scene, sun, SUN, begin.take());
         }
         if let Some((shot, to)) = mirror {
             let clear = wgpu::Color::TRANSPARENT;
             self.draw_view(encoder, frame, scene, shot, [&to.color, &to.depth], None, MIRROR, clear, begin.take());
         }
         if split && let Some((sun, _)) = scene.suns.get(1) {
-            self.draw_shadow(encoder, frame, scene, sun, None);
+            self.draw_shadow(encoder, frame, scene, sun, SUN, None);
         }
         let [r, g, b, _] = frame.clear_color.map(f64::from);
         let clear = wgpu::Color { r, g, b, a: 1. };
@@ -393,17 +417,20 @@ impl GpuRenderer {
         frame: &FrameCommands,
         scene: &Scene,
         sun: &Shot,
+        which: usize,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
+        let targets = &self.fx.targets;
+        let view = if which == NEAR { &targets.near } else { &targets.shadow };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sun"),
             color_attachments: &[],
-            depth_stencil_attachment: Some(depth_target(&self.fx.targets.shadow, true)),
+            depth_stencil_attachment: Some(depth_target(view, true)),
             timestamp_writes,
             occlusion_query_set: None,
         });
         let pipes = self.pipes();
-        pass.set_bind_group(0, &self.frames.groups[SUN], &[]);
+        pass.set_bind_group(0, &self.frames.groups[which], &[]);
         if !sun.chunks.is_empty() {
             pass.set_pipeline(pipes.get(Pipe::ShadowChunk, false));
             for id in &sun.chunks {
@@ -505,6 +532,7 @@ impl GpuRenderer {
             // 内置天空的管线布局只有组 0，之后要重新绑上其余的组。
             pass.set_bind_group(2, &self.fx.targets.sample, &[]);
         }
+        self.world.draw_lines(&mut pass, pipes, &self.textures, &shot.seen, mirrored);
         if !shot.chunks.is_empty() {
             pass.set_pipeline(pipes.get(Pipe::ChunkClear, mirrored));
             pass.set_bind_group(1, white, &[]);

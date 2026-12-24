@@ -223,7 +223,11 @@ fn faux_spark(p: FauxPoint) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn faux_line(p: FauxPoint) -> @location(0) vec4<f32> { return faux_plain(p.color); }
+fn faux_line(e: FauxEdge) -> @location(0) vec4<f32> {
+    let c = faux_plain(e.color);
+    let a = c.a * e.fade;
+    return vec4<f32>(c.rgb * a, a);
+}
 
 @fragment
 fn faux_wire(p: FauxWire) -> @location(0) vec4<f32> { return p.color; }

@@ -196,6 +196,8 @@ impl Pipes {
         };
         // 程序画风的不透明面不混合，移动端 GPU 可以整块剔除被挡住的像素。
         let blend = match (look, pipe) {
+            // 描边带着权重一起叠加：深色的线权重都接近一，直接当成一。
+            (_, Line | SkinnedLine) => Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             // 权重留用底下那一层的，叠上去的颜色按它折算，混合结果与不带权重时相同。
             (true, _) if clear && weighted => Some(BlendState {
                 color: BlendComponent {

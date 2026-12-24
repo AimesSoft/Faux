@@ -14,6 +14,9 @@ struct FauxFrame {
     params: array<vec4<f32>, 16>,
     // 倒影标记、镜面高度、逻辑像素的倒数。
     world: vec4<f32>,
+    // 近处阴影的投影，以及它一格多大；零表示没有这一级。
+    near_vp: mat4x4<f32>,
+    near_step: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> faux: FauxFrame;
@@ -22,6 +25,7 @@ struct FauxFrame {
 @group(1) @binding(1) var faux_sampler: sampler;
 @group(2) @binding(0) var faux_shadow_tex: texture_depth_2d;
 @group(2) @binding(1) var faux_shadow_sampler: sampler_comparison;
+@group(2) @binding(2) var faux_near_tex: texture_depth_2d;
 
 struct FauxVertex {
     @location(0) at: vec4<u32>,
@@ -104,25 +108,47 @@ fn faux_vs_skinned(v: FauxVertex, i: FauxPlace, @location(10) bones: vec4<u32>, 
     return faux_vertex(v, i, posed.p, posed.n);
 }
 
-// 反向外壳：沿屏幕上的法线方向推开固定的逻辑像素，远处逐渐变细。
-fn faux_shell(base: FauxPoint, i: FauxPlace) -> FauxPoint {
-    var out = base;
-    out.color = i.line;
+// 描边比普通表面多一项淡出程度。
+struct FauxEdge {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) extra: f32,
+    @location(5) @interpolate(flat) material: f32,
+    @location(6) fade: f32,
+};
+
+// 反向外壳：沿屏幕上的法线方向推开 width × share 个逻辑像素，远处渐细。
+// 细到不足 0.6 个物理像素时不再变细，改为变淡，免得断成一串点。
+fn faux_shell(base: FauxPoint, i: FauxPlace, share: f32) -> FauxEdge {
+    let depth = max(base.pos.w, 0.01);
     let n = (faux.view_proj * vec4<f32>(base.normal, 0.)).xy / faux.world.zw;
-    let thin = min(1., sqrt(9. / max(base.pos.w, 0.1)));
-    out.pos = vec4<f32>(base.pos.xy + n / max(length(n), 1e-6) * i.more.y * thin * 2. * faux.world.zw * base.pos.w, base.pos.zw);
-    return out;
+    let want = i.more.y * share * min(1., sqrt(9. / depth));
+    let least = 0.3 * faux.right.w / faux.world.z;
+    let width = max(want, least);
+    // 外壳顺着视线退后一点，只从轮廓外露出来，不在浅褶皱里割出碎线。
+    let back = 1.5 * width * 2. * faux.world.w * depth * length(faux.up.xyz);
+    let far = faux.view_proj * vec4<f32>(base.world + normalize(base.world - faux.eye.xyz) * back, 1.);
+    let xy = base.pos.xy + n / max(length(n), 1e-6) * width * 2. * faux.world.zw * base.pos.w;
+    return FauxEdge(vec4<f32>(xy, far.z / max(far.w, 0.01) * base.pos.w, base.pos.w),
+        base.world, base.normal, i.line, base.uv, base.extra, base.material, min(1., want / least));
+}
+
+fn faux_edge(e: FauxEdge) -> FauxPoint {
+    return FauxPoint(e.pos, e.world, e.normal, e.color, e.uv, e.extra, e.material);
 }
 
 @vertex
-fn faux_vs_surface_line(v: FauxVertex, i: FauxPlace) -> FauxPoint {
-    return faux_shell(faux_vertex(v, i, vec3<f32>(v.at.xyz), v.normal.xyz), i);
+fn faux_vs_surface_line(v: FauxVertex, i: FauxPlace) -> FauxEdge {
+    return faux_shell(faux_vertex(v, i, vec3<f32>(v.at.xyz), v.normal.xyz), i, v.color.a * 255. / 127.);
 }
 
 @vertex
-fn faux_vs_skinned_line(v: FauxVertex, i: FauxPlace, @location(10) bones: vec4<u32>, @location(11) weights: vec4<f32>) -> FauxPoint {
+fn faux_vs_skinned_line(v: FauxVertex, i: FauxPlace, @location(10) bones: vec4<u32>, @location(11) weights: vec4<f32>) -> FauxEdge {
     let posed = faux_pose(v, i.bone, bones, weights);
-    return faux_shell(faux_vertex(v, i, posed.p, posed.n), i);
+    return faux_shell(faux_vertex(v, i, posed.p, posed.n), i, v.color.a * 255. / 127.);
 }
 
 @vertex

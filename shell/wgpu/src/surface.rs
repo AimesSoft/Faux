@@ -57,8 +57,9 @@ pub(crate) struct Upload {
     pub vertices: Vec<Vertex>,
     /// 与顶点一一对应；没有骨骼时为空。
     pub skin: Vec<Skin>,
-    /// 前 `opaque` 个索引是不透明的面。
+    /// 前 `opaque` 个索引是不透明的面，其中前 `lined` 个要描边。
     pub indices: Vec<u32>,
+    pub lined: u32,
     pub opaque: u32,
     pub ball: Ball,
     /// 每块骨头带动的顶点在绑定姿势下的包围球；用不到的骨头半径为负。
@@ -176,7 +177,11 @@ fn parse(kind: Kind, origin: [f32; 3], scale: f32, words: &[u32], indices: &[u32
     // 不透明的面排在前面；一面的材质以第一个顶点为准，与着色器里的平插一致。
     let clear = |face: &&[u32]| vertices[face[0] as usize].at[3] >= CLEAR;
     let mut order = Vec::with_capacity(indices.len());
-    indices.chunks_exact(3).filter(|f| !clear(f)).for_each(|f| order.extend_from_slice(f));
+    // 三个顶点的附加值都是零的面不描边，根本不提交。
+    let lined = |face: &&[u32]| face.iter().any(|&i| vertices[i as usize].color[3] > 0);
+    indices.chunks_exact(3).filter(|f| !clear(f) && lined(f)).for_each(|f| order.extend_from_slice(f));
+    let edge = order.len() as u32;
+    indices.chunks_exact(3).filter(|f| !clear(f) && !lined(f)).for_each(|f| order.extend_from_slice(f));
     let opaque = order.len() as u32;
     if order.len() < indices.len() {
         indices.chunks_exact(3).filter(clear).for_each(|f| order.extend_from_slice(f));
@@ -190,6 +195,7 @@ fn parse(kind: Kind, origin: [f32; 3], scale: f32, words: &[u32], indices: &[u32
         vertices,
         skin,
         indices: order,
+        lined: edge,
         opaque,
         ball: extent.ball(),
         bones: bones.iter().map(Extent::ball).collect(),
@@ -295,6 +301,14 @@ mod tests {
         assert_eq!(mesh.vertices[2].color, [0x11, 0x22, 0x33, 0x7f]);
         assert_eq!(mesh.ball.center[0], 2.);
         assert_eq!(mesh.ball.center[2], 5.);
+    }
+
+    #[test]
+    fn faces_without_outlines_go_after_the_outlined_ones() {
+        let bare = |x: u32, material: u32| [x, material << 16, UP, 0];
+        let words = [bare(0, 3), bare(1, 3), bare(2, 3), point(3, 0, 0, 3), point(4, 0, 0, 64)].concat();
+        let mesh = parse(PLAIN, [0.; 3], 1., &words, &[4, 3, 2, 0, 1, 2, 1, 2, 3]).unwrap();
+        assert_eq!((mesh.indices, mesh.lined, mesh.opaque), (vec![1, 2, 3, 0, 1, 2, 4, 3, 2], 3, 6));
     }
 
     #[test]
