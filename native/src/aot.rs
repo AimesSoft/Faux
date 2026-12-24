@@ -44,6 +44,9 @@ pub struct AotArtifact {
 /// 2. 其次系统 `PATH` 中的 `clang`；
 /// 3. Windows 下自动探测 `C:\Program Files\LLVM\bin\clang.exe` 兜底。
 pub fn find_clang() -> Result<PathBuf, String> {
+    if cfg!(target_os = "ios") {
+        return Err("iOS 仅支持构建时静态链接的原生镜像".into());
+    }
     if let Some(custom) = std::env::var_os("FAUX_CLANG")
         && !custom.is_empty()
     {
@@ -82,6 +85,9 @@ pub fn compile_image(
     exports: &[usize],
     shared_region_symbols: bool,
 ) -> Result<AotArtifact, String> {
+    if cfg!(target_os = "ios") {
+        return Err("iOS 不在设备上编译或缓存原生镜像".into());
+    }
     fs::create_dir_all(cache_dir).map_err(|err| format!("无法创建 AOT 缓存目录：{err}"))?;
     let mut sorted_exports: Vec<usize> = exports.to_vec();
     sorted_exports.sort_unstable();

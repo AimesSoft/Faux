@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct Entry {
     @MainActor static func main() {
-        #if os(macOS)
+        #if os(macOS) || targetEnvironment(simulator)
         if CommandLine.arguments.contains("--verify") {
             do { try verify(); return }
             catch { print("验证失败：\(error)"); exit(1) }

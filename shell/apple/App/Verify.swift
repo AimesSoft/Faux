@@ -1,4 +1,4 @@
-#if os(macOS)
+#if os(macOS) || targetEnvironment(simulator)
 import Foundation
 
 func verify() throws {
@@ -32,5 +32,7 @@ func verify() throws {
     let retry = try send(#"{"op":"retry"}"#)
     precondition((retry["fault"] as! NSDictionary).isEqual(to: fault) && retry["frame"] as? Int == stopped["frame"] as? Int)
     print("故障：停在第 \(stopped["frame"]!) 帧，\(fault)，重试未越过故障帧")
+    let checked = try send(#"{"op":"verify"}"#)
+    print("FAUX_VERIFY_OK \(checked)")
 }
 #endif

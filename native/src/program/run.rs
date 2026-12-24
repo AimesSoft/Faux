@@ -188,6 +188,9 @@ impl Library {
     /// # Safety
     /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
     pub unsafe fn open(path: &Path) -> Result<Self, String> {
+        if cfg!(target_os = "ios") {
+            return Err("iOS 不装载原生动态镜像".into());
+        }
         #[cfg(unix)]
         let handle = {
             let path =
@@ -220,6 +223,9 @@ impl Library {
             }
             Symbols::Dynamic(handle) => handle,
         };
+        if cfg!(target_os = "ios") {
+            unreachable!("iOS 只有静态入口表");
+        }
         let name = CString::new(name).map_err(|_| "符号含空字节")?;
         #[cfg(unix)]
         let target = unsafe { dlsym(handle, name.as_ptr()) };
@@ -246,6 +252,9 @@ fn dl_error() -> String {
 impl Drop for Library {
     fn drop(&mut self) {
         let Symbols::Dynamic(handle) = self.0 else { return };
+        if cfg!(target_os = "ios") {
+            unreachable!("iOS 只有静态入口表");
+        }
         unsafe {
             #[cfg(unix)]
             dlclose(handle);

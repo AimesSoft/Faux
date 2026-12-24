@@ -1,10 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/faux-apple-shell-target}"
+export CARGO_TARGET_DIR="$(cd ../.. && pwd)/target"
+export PATH="$PATH:/opt/homebrew/opt/llvm/bin"
 ./prepare.sh
+nice -n 10 cargo test --locked --release -j 5 --manifest-path native/Cargo.toml --lib
 build() {
-  xcodebuild -project TideGarden.xcodeproj -scheme "$1" -sdk "$2" -destination "$3" \
+  nice -n 10 xcodebuild -jobs 5 -project TideGarden.xcodeproj -scheme "$1" -sdk "$2" -destination "$3" \
     -configuration Release -derivedDataPath "$PWD/out/build" CODE_SIGNING_ALLOWED=NO build >"out/$2.log" 2>&1 || {
     tail -40 "out/$2.log"; return 1;
   }
@@ -13,10 +15,36 @@ build() {
 build TideMac macosx 'platform=macOS,arch=arm64'
 build TidePhone iphonesimulator 'generic/platform=iOS Simulator'
 build TidePhone iphoneos 'generic/platform=iOS'
-app=out/build/Build/Products/Release/TideMac.app
+products="$PWD/out/build/Build/Products"
+app="$products/Release/TideMac.app"
+phone="$products/Release-iphoneos/TidePhone.app"
+sim="$products/Release-iphonesimulator/TidePhone.app/TidePhone"
+file "$phone/TidePhone" | grep arm64
+nm -A -u out/lib/aarch64-apple-ios/libfaux_apple.a > out/iphoneos-symbols.log 2>/dev/null
+if grep -E ':faux_native-.* _(dlopen|dlsym|dlclose)$' out/iphoneos-symbols.log; then
+  echo "真机 Faux 仍然引用动态装载接口" >&2
+  exit 1
+fi
+if find "$phone" \( -name '*.fx' -o -name '*.ll' -o -name '*.c' -o -name '*.dylib' \) | grep .; then
+  echo "真机包中出现非预期的源码或动态库" >&2
+  exit 1
+fi
 codesign --force --sign - --options runtime --timestamp=none "$app"
 codesign --verify --strict "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep 'flags=.*runtime'
-"$app/Contents/MacOS/TideMac" --verify | tee out/verify.log
-cargo run --locked --release --manifest-path native/Cargo.toml --example frames \
-  --target aarch64-apple-darwin | tee out/frames.log
+device="${FAUX_SIMULATOR:-$(xcrun simctl list devices available -j | node -e '
+  const devices = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
+  const ids = Object.entries(devices).filter(([rt]) => rt.includes(".iOS-")).flatMap(([, list]) => list);
+  if (!ids.length) throw Error("没有可用的 iOS 模拟器");
+  console.log(ids[0].udid);
+')}"
+mac_run() {
+  FAUX_APP_DATA="$PWD/out/mac-data" nice -n 10 "$app/Contents/MacOS/TideMac" "$@"
+}
+sim_run() {
+  SIMCTL_CHILD_FAUX_APP_DATA="$PWD/out/sim-data" nice -n 10 xcrun simctl spawn --standalone "$device" "$sim" "$@"
+}
+mac_run --verify 2>&1 | tee out/verify.log
+grep -q FAUX_VERIFY_OK out/verify.log
+sim_run --verify 2>&1 | tee out/verify-sim.log
+grep -q FAUX_VERIFY_OK out/verify-sim.log
