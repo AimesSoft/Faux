@@ -1142,7 +1142,9 @@ impl Driver<'_> {
     }
     fn reuse_frame(&mut self, target: usize, activation: u64, owner: Option<usize>, layer: bool) -> Frame {
         let func = &self.code.funcs[target];
-        let mut frame = self.task_frames.pop().unwrap_or_else(|| Frame::new(
+        // 优先取同一个函数用过的帧：寄存器组大小相同，不必重新分配。
+        let known = self.task_frames.iter().rposition(|frame| Rc::ptr_eq(&frame.regs.layout, &func.registers));
+        let mut frame = known.map(|index| self.task_frames.swap_remove(index)).unwrap_or_else(|| Frame::new(
             self.code, target, activation, None, None, layer, vec![],
         ));
         frame.func = target;

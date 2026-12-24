@@ -77,6 +77,8 @@ enum Op {
     ChargeEntryJump(u16),
     /// 计一次费（总计燃料）再按有符号小于立即数转移。
     ChargeOwnedLessImm(u16, i32, u16, u16),
+    /// 循环步进：加常量（溢出写 0），计一次费（总计燃料），再按有符号小于立即数转移。
+    StepOwnedLessImm(u16, i16, i32, u16, u16),
     /// 静态资源位置上的一个字。
     LoadResource(u16, u16),
     StoreResource(u16, u16),
@@ -330,6 +332,7 @@ impl Image {
         builder.bound();
         builder.thread();
         builder.merge();
+        builder.step_in_place();
         builder.sink_charges();
         builder.sweep();
         builder.fuse();
@@ -728,12 +731,34 @@ impl Builder<'_> {
         type Range = (i64, i64);
         const ANY: Range = (i64::MIN, i64::MAX);
         const INT: Range = (i32::MIN as i64, i32::MAX as i64);
-        let registers = self.func.types.len();
-        if registers * self.blocks.len() > 1 << 20
-            || !self.blocks.iter().any(|block| matches!(block.end, End::Branch(_, true, _, Operand::Imm(_), ..)))
-        {
-            return;
+        // 只跟踪被判断的寄存器和它们的值经复制、加、乘来自的寄存器；其余共用 0 号，恒为任意值。
+        let mut slots = vec![0usize; self.func.types.len()];
+        let mut registers = 1;
+        let mut wanted: Vec<Reg> = self.blocks.iter().filter_map(|block| match block.end {
+            End::Branch(_, _, left, Operand::Imm(_), ..) => Some(left),
+            _ => None,
+        }).collect();
+        let mut sources: Vec<(Reg, Reg)> = vec![];
+        for (_, node) in self.blocks.iter().flat_map(|block| &block.nodes) {
+            match node {
+                Node::Move(dst, src) => sources.push((*dst, *src)),
+                Node::Arith(dst, ArithOp::Add | ArithOp::Mul, I32, left, right, _) => {
+                    sources.push((*dst, *left));
+                    if let Operand::Reg(right) = right { sources.push((*dst, *right)); }
+                }
+                _ => {}
+            }
         }
+        sources.sort_unstable();
+        while let Some(reg) = wanted.pop() {
+            if slots[reg] != 0 { continue; }
+            slots[reg] = registers;
+            registers += 1;
+            let first = sources.partition_point(|(dst, _)| *dst < reg);
+            wanted.extend(sources[first..].iter().take_while(|(dst, _)| *dst == reg).map(|(_, src)| *src));
+        }
+        if registers == 1 || registers * self.blocks.len() > 1 << 20 { return; }
+        let slots = &slots;
         let mut marks = vec![i64::MIN, INT.0, -1, 0, 1, INT.1, i64::MAX];
         for block in &self.blocks {
             if let End::Branch(_, _, _, Operand::Imm(imm), ..) = block.end { marks.extend([-1, 0, 1].map(|step| i64::from(imm) + step)); }
@@ -757,10 +782,10 @@ impl Builder<'_> {
         };
         let transfer = |block: &Block, state: &mut Vec<Range>| {
             for (pc, node) in &block.nodes {
-                let int = |reg: Reg| { let range = state[reg]; if range.0 >= INT.0 && range.1 <= INT.1 { range } else { INT } };
+                let int = |reg: Reg| { let range = state[slots[reg]]; if range.0 >= INT.0 && range.1 <= INT.1 { range } else { INT } };
                 let value = match node {
                     Node::Word(_, word) => (*word as i64, *word as i64),
-                    Node::Move(_, src) => state[*src],
+                    Node::Move(_, src) => state[slots[*src]],
                     Node::Compare(..) => (0, 1),
                     Node::Arith(_, op @ (ArithOp::Add | ArithOp::Mul), I32, left, Operand::Imm(imm), fails) => {
                         let (range, imm) = (int(*left), i64::from(*imm));
@@ -779,11 +804,11 @@ impl Builder<'_> {
                     Node::Arith(_, _, I32, ..) => INT,
                     _ => ANY,
                 };
-                node.writes(&self.func.ops[*pc as usize], |reg| state[reg] = value);
+                node.writes(&self.func.ops[*pc as usize], |reg| if slots[reg] != 0 { state[slots[reg]] = value });
             }
             if let End::Exit(_) = block.end {
                 let op = &self.func.ops[block.end_pc as usize];
-                crate::code::mentions(op, &mut |reg| if written(op, reg) { state[reg] = ANY });
+                crate::code::mentions(op, &mut |reg| if slots[reg] != 0 && written(op, reg) { state[slots[reg]] = ANY });
             }
         };
         // 块尾和被判断的寄存器同值的寄存器：之后没有改写过的复制。
@@ -801,7 +826,7 @@ impl Builder<'_> {
         };
         let decide = |block: &Block, state: &[Range]| -> Option<bool> {
             let End::Branch(cmp, signed, left, Operand::Imm(imm), ..) = block.end else { return None };
-            let (range, imm) = (state[left], i64::from(imm));
+            let (range, imm) = (state[slots[left]], i64::from(imm));
             match cmp {
                 Cmp::Eq | Cmp::Ne if range.1 < imm || range.0 > imm => Some(cmp == Cmp::Ne),
                 Cmp::Eq | Cmp::Ne if range == (imm, imm) => Some(cmp == Cmp::Eq),
@@ -846,7 +871,9 @@ impl Builder<'_> {
             for (next, refine) in edges {
                 let mut out = state.clone();
                 if let Some((regs, range)) = refine {
-                    for reg in regs { out[reg] = (out[reg].0.max(range.0), out[reg].1.min(range.1)); }
+                    for slot in regs.into_iter().map(|reg| slots[reg]).filter(|slot| *slot != 0) {
+                        out[slot] = (out[slot].0.max(range.0), out[slot].1.min(range.1));
+                    }
                 }
                 let changed = match &mut states[next] {
                     None => { states[next] = Some(out); true }
@@ -900,6 +927,66 @@ impl Builder<'_> {
                 // 并走的块不再可达；它的去向由前驱接手，入边数不变。
                 incoming[next] = 0;
                 self.blocks[next].end = End::Jump(next);
+            }
+        }
+    }
+
+    /// 循环头上先算好的 `n = x + k` 在回边上写回 `x`：如果到那里 `x` 还没变过，就在 `x` 上原地加，
+    /// 之后的判断也看 `x`；`n` 没有别人读时随后删去。
+    fn step_in_place(&mut self) {
+        let mut sums = std::collections::BTreeMap::new();
+        for (_, node) in self.blocks.iter().flat_map(|block| &block.nodes) {
+            if let Node::Arith(next, ArithOp::Add, I32, from, Operand::Imm(step), _) = node && self.writes[*next] == 1 && next != from {
+                sums.insert(*next, (*from, *step));
+            }
+        }
+        let pairs: std::collections::BTreeSet<(Reg, Reg)> = self.blocks.iter().flat_map(|block| &block.nodes).filter_map(|(_, node)| match node {
+            Node::Move(dst, next) if sums.get(next).is_some_and(|(from, _)| from == dst) => Some((*next, *dst)),
+            _ => None,
+        }).collect();
+        for (next, from) in pairs {
+            let step = sums[&next].1;
+            // `n = x + k` 是否成立：算出 `n` 时成立，改写 `x` 后不成立；各入边都成立才算成立。
+            let walk = |block: &Block, mut holds: bool| {
+                for (pc, node) in &block.nodes {
+                    let mut hit = false;
+                    node.writes(&self.func.ops[*pc as usize], |reg| hit |= reg == from || reg == next);
+                    if hit { holds = matches!(node, Node::Arith(dst, ArithOp::Add, ..) if *dst == next); }
+                }
+                if let End::Exit(_) = block.end {
+                    let op = &self.func.ops[block.end_pc as usize];
+                    crate::code::mentions(op, &mut |reg| if (reg == from || reg == next) && written(op, reg) { holds = false });
+                }
+                holds
+            };
+            let mut entry = vec![true; self.blocks.len()];
+            entry[0] = false;
+            for resume in &self.func.resume { entry[self.starts[resume.pc]] = false; }
+            loop {
+                let mut changed = false;
+                for (index, block) in self.blocks.iter().enumerate() {
+                    if walk(block, entry[index]) { continue; }
+                    for successor in Self::successors(&block.end) { changed |= std::mem::replace(&mut entry[successor], false); }
+                }
+                if !changed { break; }
+            }
+            for (index, block) in self.blocks.iter_mut().enumerate() {
+                let mut holds = entry[index];
+                let mut same = false;
+                for (pc, node) in &mut block.nodes {
+                    if holds && matches!(node, Node::Move(dst, src) if *dst == from && *src == next) {
+                        *node = Node::Arith(from, ArithOp::Add, I32, from, Operand::Imm(step), false);
+                        (holds, same) = (false, true);
+                        continue;
+                    }
+                    let mut hit = false;
+                    node.writes(&self.func.ops[*pc as usize], |reg| hit |= reg == from || reg == next);
+                    if hit {
+                        holds = matches!(node, Node::Arith(dst, ArithOp::Add, ..) if *dst == next);
+                        same = false;
+                    }
+                }
+                if same && let End::Branch(_, _, left, ..) = &mut block.end && *left == next { *left = from; }
             }
         }
     }
@@ -1081,6 +1168,13 @@ impl Builder<'_> {
                 }.map(|op| (*pc, op));
                 if tail.is_some() { nodes.pop(); }
             }
+            if let Some((_, Op::ChargeOwnedLessImm(reg, imm, yes, no))) = tail
+                && let Some((_, Node::Arith(dst, ArithOp::Add, I32, from, Operand::Imm(step), false))) = nodes.last()
+                && dst == from && self.word(*dst) == reg && let Ok(step) = i16::try_from(*step)
+            {
+                tail = tail.map(|(pc, _)| (pc, Op::StepOwnedLessImm(reg, step, imm, yes, no)));
+                nodes.pop();
+            }
             for (pc, node) in &nodes {
                 code.push(self.op(node)?);
                 pcs.push(*pc);
@@ -1105,7 +1199,7 @@ impl Builder<'_> {
                 Op::Jump(target) | Op::ChargeOwnedJump(target) | Op::ChargeEntryJump(target) => *target = entry[usize::from(*target)],
                 Op::BranchEq(.., yes, no) | Op::BranchLess(.., yes, no) | Op::BranchBelow(.., yes, no)
                 | Op::BranchEqImm(.., yes, no) | Op::BranchLessImm(.., yes, no) | Op::BranchWithin(.., yes, no)
-                | Op::ChargeOwnedLessImm(.., yes, no) => {
+                | Op::ChargeOwnedLessImm(.., yes, no) | Op::StepOwnedLessImm(.., yes, no) => {
                     (*yes, *no) = (entry[usize::from(*yes)], entry[usize::from(*no)]);
                 }
                 _ => {}
@@ -1382,6 +1476,11 @@ impl Driver<'_> {
                 Op::ChargeOwnedLessImm(left, imm, yes, no) => {
                     charge!(true);
                     jump!((get!(left) as i64) < i64::from(imm), yes, no)
+                }
+                Op::StepOwnedLessImm(reg, step, imm, yes, no) => {
+                    put!(reg, int!(reg).checked_add(i32::from(step)).unwrap_or(0));
+                    charge!(true);
+                    jump!((get!(reg) as i64) < i64::from(imm), yes, no)
                 }
                 Op::LoadResource(dst, plan) => {
                     match self.world.native_read().load_resource_word(&image.words[usize::from(plan)].0) {
