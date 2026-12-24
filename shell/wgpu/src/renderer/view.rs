@@ -376,22 +376,24 @@ impl GpuRenderer {
 
     /// 依次画阴影、倒影和主画面，再调色写进界面底图。
     pub(super) fn draw_scene(&self, encoder: &mut wgpu::CommandEncoder, frame: &FrameCommands, scene: &Scene) {
-        let mut begin = self.clock.as_ref().map(|clock| clock.stamp(true));
+        if let Some(clock) = &self.clock {
+            clock.begin();
+        }
         let targets = &self.fx.targets;
         let mirror = scene.mirror.as_ref().zip(self.mirror.as_ref());
         let split = scene.suns.first().is_some_and(|(_, mirrored)| *mirrored);
         if let Some(near) = &scene.near {
-            self.draw_shadow(encoder, frame, scene, near, NEAR, begin.take());
+            self.draw_shadow(encoder, frame, scene, near, NEAR);
         }
         if let Some((sun, _)) = scene.suns.first() {
-            self.draw_shadow(encoder, frame, scene, sun, SUN, begin.take());
+            self.draw_shadow(encoder, frame, scene, sun, SUN);
         }
         if let Some((shot, to)) = mirror {
             let clear = wgpu::Color::TRANSPARENT;
-            self.draw_view(encoder, frame, scene, shot, [&to.color, &to.depth], None, MIRROR, clear, begin.take());
+            self.draw_view(encoder, frame, scene, shot, [&to.color, &to.depth], None, MIRROR, clear);
         }
         if split && let Some((sun, _)) = scene.suns.get(1) {
-            self.draw_shadow(encoder, frame, scene, sun, SUN, None);
+            self.draw_shadow(encoder, frame, scene, sun, SUN);
         }
         let [r, g, b, _] = frame.clear_color.map(f64::from);
         let clear = wgpu::Color { r, g, b, a: 1. };
@@ -399,7 +401,7 @@ impl GpuRenderer {
             Some([color, depth]) => ([color, depth], Some(&targets.hdr)),
             None => ([&targets.hdr, &targets.depth], None),
         };
-        self.draw_view(encoder, frame, scene, &scene.main, views, resolve, MAIN, clear, begin.take());
+        self.draw_view(encoder, frame, scene, &scene.main, views, resolve, MAIN, clear);
         let look = self.look.pipes.as_ref().and_then(|p| p.grade.as_ref());
         let reflection = mirror.map_or(&self.no_mirror, |(_, to)| &to.group);
         self.fx.finish(
@@ -407,6 +409,7 @@ impl GpuRenderer {
             &self.queue,
             &self.scene_view,
             scene.settings,
+            self.clock.as_ref(),
             look.map(|pipe| (pipe, [&self.frames.groups[MAIN], reflection])),
         );
     }
@@ -418,7 +421,6 @@ impl GpuRenderer {
         scene: &Scene,
         sun: &Shot,
         which: usize,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
         let targets = &self.fx.targets;
         let view = if which == NEAR { &targets.near } else { &targets.shadow };
@@ -426,7 +428,7 @@ impl GpuRenderer {
             label: Some("sun"),
             color_attachments: &[],
             depth_stencil_attachment: Some(depth_target(view, true)),
-            timestamp_writes,
+            timestamp_writes: self.stamp(if which == NEAR { "near shadow" } else { "shadow" }),
             occlusion_query_set: None,
         });
         let pipes = self.pipes();
@@ -473,7 +475,6 @@ impl GpuRenderer {
         resolve_target: Option<&wgpu::TextureView>,
         which: usize,
         clear: wgpu::Color,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("faux_pass_3d"),
@@ -487,7 +488,7 @@ impl GpuRenderer {
             })],
             // 只有内置调色还要读深度。
             depth_stencil_attachment: Some(depth_target(depth, self.look.pipes.is_none())),
-            timestamp_writes,
+            timestamp_writes: self.stamp(if which == MIRROR { "mirror" } else { "main" }),
             occlusion_query_set: None,
         });
         let pipes = self.pipes();

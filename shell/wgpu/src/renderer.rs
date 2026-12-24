@@ -8,6 +8,7 @@ mod effects;
 mod glyphs;
 mod labels;
 mod pipes;
+mod shader;
 mod view;
 mod world;
 use crate::protocol::{
@@ -309,10 +310,7 @@ impl GpuRenderer {
             anisotropy_clamp: 4,
             ..Default::default()
         });
-        let mod_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("faux_shader_2d"),
-            source: wgpu::ShaderSource::Wgsl(SHADER_2D.into()),
-        });
+        let mod_2d = shader::compile(&device, "faux_shader_2d", SHADER_2D);
         let layout_2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_layout_2d"),
             bind_group_layouts: &[&layouts.image],
@@ -589,10 +587,7 @@ impl GpuRenderer {
         wgsl: &str,
     ) -> Result<wgpu::RenderPipeline, String> {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-        });
+        let module = shader::compile(device, label, wgsl);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_post_layout"),
             bind_group_layouts: &[post_bgl],
@@ -769,7 +764,16 @@ impl GpuRenderer {
     }
 
     pub fn gpu_ms(&self) -> Option<f64> {
+        self.gpu_passes().map(|(all, _)| all)
+    }
+
+    /// 基准模式下上一帧的 GPU 毫秒数：整帧，以及按先后排列的各个绘制通道。
+    pub fn gpu_passes(&self) -> Option<(f64, Vec<(&'static str, f64)>)> {
         self.clock.as_ref()?.milliseconds(&self.device, &self.queue)
+    }
+
+    fn stamp(&self, name: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.clock.as_ref()?.stamp(name)
     }
 
     pub fn resident_chunks(&self) -> usize {
@@ -886,7 +890,7 @@ impl GpuRenderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.stamp("hud"),
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline_2d);
@@ -911,7 +915,7 @@ impl GpuRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: self.clock.as_ref().map(|clock| clock.stamp(false)),
+                timestamp_writes: self.stamp("post"),
                 occlusion_query_set: None,
             });
             let pipe = self

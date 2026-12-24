@@ -68,6 +68,8 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 
 没有用到的部分不产生开销：着色器文本里不出现 `reflection` 就不画倒影，不出现 `shadow` 就不画阴影图。着色器编译不过时，外壳在标准错误里说明原因并退回内置画风，行号按程序自己的文本计算。
 
+着色器里的循环尽量写成 `for (var i = 0; i < 常量; i++)`，循环体里不要改 `i`。这样的循环能证明必定结束，外壳才会放心让驱动优化；只要有一个循环证明不了，整份着色器都会带上保护代码，在苹果 GPU 上可能慢上几倍。
+
 ## 声音
 
 `wgpu.sound` 的声音全部实时合成，不读取音频文件。源文件里列上 [sound.fx](api/sound.fx)，在表现域里调用即可：
@@ -154,6 +156,8 @@ system ambience in render {
 
 - `--present-mode <vsync|mailbox|immediate>`：设置窗口模式 GPU 交换链呈现模式（默认 `vsync` 即 `AutoVsync`；`mailbox` 优先选 `Mailbox`、不支持时回退 `AutoNoVsync`；`immediate` 优先选 `Immediate`、不支持时回退 `AutoNoVsync`）。
 - `--headless-png <文件> --frames <帧数>`：逐帧执行模拟、视图、命令采集与真实 GPU 渲染，并在结束时输出精确分项平均耗时（第二档打印 `sim` / `view` / `collect` / `gpu` 与总计 ms/帧；第一档打印 `step_sim+view` / `collect` / `gpu` 与总计 ms/帧）。
+- `--gpu-times`：离屏模式最后把末帧连画许多遍，报告整帧与各绘制通道 GPU 毫秒数的中位数。
+- `--scale <倍数>`：离屏模式一个逻辑像素占几个物理像素，用来按手机的密度检查描边和界面。
 
 ## 执行引擎后端（`--backend`、`--aot-cache` 与 AOT 预编译制品包）
 
