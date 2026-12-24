@@ -490,7 +490,7 @@ impl Image {
     pub fn append_table(&mut self, table: Image) {
         self.region_fields = table.region_fields;
         self.sites.extend(table.sites);
-        self.ll.push_str(&table.ll);
+        append_module(&mut self.ll, &table.ll);
     }
 
     /// 附加共享世界区域字段访问助手（供 `MixedTable` 链接 `n6_region_load`/`store`/`read4`）。
@@ -2057,6 +2057,22 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         hosted_data: Default::default(),
         shared: None,
     })
+}
+
+/// 把另一个模块的文本接到后面。两边都用到的外部声明只留一份，LLVM 不接受重复声明。
+fn append_module(ll: &mut String, other: &str) {
+    let known: BTreeSet<String> = ll.lines().filter(|line| line.starts_with("declare ")).map(Into::into).collect();
+    for line in other.lines().filter(|line| !known.contains(*line)) {
+        ll.push_str(line);
+        ll.push('\n');
+    }
+}
+
+#[test]
+fn joined_modules_declare_each_external_once() {
+    let mut ll = "declare i64 @a(double)\ndefine void @f() {\n}\n".to_string();
+    append_module(&mut ll, "declare i64 @a(double)\ndeclare i64 @b(double)\ndefine void @g() {\n}\n");
+    assert_eq!(ll, "declare i64 @a(double)\ndefine void @f() {\n}\ndeclare i64 @b(double)\ndefine void @g() {\n}\n");
 }
 
 fn sine(fun: &mut Fun, turns: Val, cosine: bool) -> Val {
