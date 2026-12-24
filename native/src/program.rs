@@ -385,6 +385,20 @@ impl Image {
         shared.enabled.get(name).map(|&index| self.hosted[index].tabled)
     }
 
+    /// 共享世界里没有区域入口的本体函数改由解释器执行：旧原生桥逐操作回调宿主、经逻辑值传参，比优化过的
+    /// 字节码慢。其余绑定不变；封闭镜像没有这种选择，原样返回。
+    pub fn interpret_bridged(&self, plan: &faux_exec::abi::SessionPlan) -> faux_exec::abi::SessionPlan {
+        use faux_exec::abi::Binding;
+        let mut plan = plan.clone();
+        let Some(shared) = self.shared.as_ref().filter(|shared| !shared.enabled.is_empty()) else { return plan };
+        for (key, binding) in &mut plan.entries {
+            if matches!(binding, Binding::Signed(_) | Binding::Bridge(_)) && !shared.enabled.contains_key(&key.region) {
+                *binding = Binding::CheckedCode(key.region.clone());
+            }
+        }
+        plan
+    }
+
     /// 共享世界镜像构建时用的本体编号；会话须按它分段编号（本体段在前）。
     pub fn base_ids(&self) -> Option<&faux_runtime::RuntimeIds> {
         self.shared.as_ref().map(|shared| &shared.base)

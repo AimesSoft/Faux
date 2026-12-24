@@ -629,11 +629,14 @@ impl Builder<'_> {
             let ids = &self.world.runtime_ids().entries;
             let Some(mut found) = rows.iter().map(|(name, row)| Some((ids.resolve(name)?, row))).collect::<Option<Vec<_>>>() else { continue };
             found.sort_by_key(|(id, _)| *id);
-            // 同一注册表的条目编号连续才能当下标用。
-            let Some(&(first, _)) = found.first() else { continue };
-            if found.iter().zip(first..).any(|((id, _), want)| *id != want) { continue; }
+            // 按条目编号排成稠密的列。模组新增的条目编号接在本体之后，中间的空位不属于这个注册表，不会取到，
+            // 用第一行填上；空位太多时不建表。
+            let (Some(&(first, filler)), Some(&(last, _))) = (found.first(), found.last()) else { continue };
+            if (last - first) as usize > found.len() * 8 + 256 { continue; }
             let mut leaves = vec![];
-            if found.iter().any(|(_, row)| {
+            let mut rows = found.iter().peekable();
+            if (first..=last).any(|id| {
+                let row = rows.next_if(|(found, _)| *found == id).map_or(filler, |(_, row)| *row);
                 let mut cells = vec![];
                 let plain = opt::cells(shape, row, self.world, &mut cells);
                 leaves.push(cells);

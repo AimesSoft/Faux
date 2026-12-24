@@ -406,6 +406,14 @@ impl Frame {
     }
 }
 
+/// 共用的常量值放进寄存器：成块的值不复制。
+fn shared_row(value: Rc<Value>, ty: &Ty) -> Slot {
+    match &*value {
+        Value::Array(_) | Value::Object(_) | Value::String(_) => Slot::Shared(value),
+        value => Slot::data(value.clone(), ty),
+    }
+}
+
 /// 子帧的挂起结果在调用者里的槽名：优化的调用者按它挂起后继的恢复表取。
 fn result_name(parent: Option<(&Function, usize)>, reg: Reg) -> String {
     let (parent, pc) = parent.expect("非根帧必须属于调用者");
@@ -2110,6 +2118,19 @@ impl Driver<'_> {
                             .collect();
                         store!(dst, Slot::FrozenCursor(rows, 0));
                     }
+                    AdvanceFrozen(cursor, dst, end) if FAST && !TRACE && !func.suspendable => {
+                        let Slot::FrozenCursor(rows, index) = regs.side_mut(*cursor) else { unreachable!() };
+                        if *index < rows.len() {
+                            let row = self.world.frozen_row(rows, *index);
+                            *index += 1;
+                            if let Some(dst) = dst {
+                                let value = shared_row(row, &func.types[*dst]);
+                                store!(dst, value);
+                            }
+                        } else {
+                            frame.pc = *end;
+                        }
+                    }
                     AdvanceFrozen(cursor, dst, end) | AdvanceInput(cursor, dst, end) => {
                         let Slot::FrozenCursor(rows, index) = regs.side_mut(*cursor) else {
                             unreachable!()
@@ -2505,6 +2526,14 @@ impl Driver<'_> {
                         store!(dst, moved);
                     }
                     Local(dst, src) | ReadOnlyLocal(dst, src) => {
+                        // 位置不会活过本帧时，常量行的只读局部可以一直用同一个。
+                        if FAST && !TRACE && !func.suspendable && matches!(op, ReadOnlyLocal(..)) {
+                            let shared = match &*regs.get(*src) { Slot::Shared(value) => Some(value.clone()), _ => None };
+                            if let Some(place) = shared.and_then(|value| self.world.frozen_local(&value, layout(*src), cfg)) {
+                                store!(dst, Slot::Location(place));
+                                return Ok(());
+                            }
+                        }
                         let place =
                             self.world
                                 .local(frame.activation, layout(*src), &val!(src), cfg);
@@ -2728,9 +2757,14 @@ impl Driver<'_> {
                         let words = self.world.read_signed_pair(place!(src))?;
                         store!(dst, Slot::WidePair(words, self.hot.wide_pairs[frame.func][*dst].as_ref().unwrap().clone()));
                     }
-                    Read(dst, src) if FAST && !TRACE => store!(dst, Slot::data(
-                        self.world.read_typed(place!(src), self.hot.symbols[frame.func][pc])?, &func.types[*dst]
-                    )),
+                    Read(dst, src) if FAST && !TRACE => {
+                        let symbol = self.hot.symbols[frame.func][pc];
+                        if !func.suspendable && let Some(value) = self.world.frozen_read(place!(src), symbol) {
+                            store!(dst, shared_row(value?, &func.types[*dst]));
+                            return Ok(());
+                        }
+                        store!(dst, Slot::data(self.world.read_typed(place!(src), symbol)?, &func.types[*dst]))
+                    }
                     Read(dst, src) => store!(
                         dst,
                         Slot::data(

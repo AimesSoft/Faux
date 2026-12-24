@@ -8,7 +8,7 @@ use faux_exec::{
 use faux_runtime as rt;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -614,8 +614,24 @@ impl LocalRoots {
     }
 }
 
+/// 执行形里写死的常量行（注册表遍历等）。遍历它们时，每行的值、为只读借用建的局部和从中整读出的
+/// 子值都只造一次。行内容不变，局部只读；回滚把局部撤掉的话，下次用到时重建。
+#[derive(Default)]
+struct Frozen {
+    /// 行表的地址和行号 → 行的值；行表一并留着，地址不会被别的表用上。
+    rows: HashMap<(usize, usize), (Rc<[Value]>, Rc<Value>)>,
+    /// 值的地址 → 值、建好的局部。
+    places: HashMap<usize, (Rc<Value>, Option<rt::Place>)>,
+    /// 局部的编号和字段路径 → 整读出的子值。
+    reads: BTreeMap<(u64, Vec<(rt::Step, rt::Witness)>), Rc<Value>>,
+}
+
+/// 常量行局部的编号从这里起，不与按时钟编号的普通局部相撞；归在不会离开的激活名下。
+const FROZEN_LOCALS: u64 = 1 << 63;
+
 pub struct World {
     data: rt::Fast,
+    frozen: Frozen,
     /// 本帧里放进和型载荷字的文本，字里是下标；开帧时清空。
     texts: Vec<Rc<Value>>,
     component_access: Vec<ComponentAccess>,
@@ -825,6 +841,7 @@ impl World {
             rows: vec![],
             query_entities: vec![],
             data,
+            frozen: Frozen::default(),
             texts: vec![],
             component_access,
             resource_access,
@@ -1124,6 +1141,42 @@ impl World {
         self.local_root_undo.push((identity, previous));
         place
     }
+    /// 常量行表的一行。
+    pub(crate) fn frozen_row(&mut self, rows: &Rc<[Value]>, index: usize) -> Rc<Value> {
+        let Self { frozen: Frozen { rows: known, places, .. }, .. } = self;
+        known.entry((rows.as_ptr() as usize, index)).or_insert_with(|| {
+            let value = Rc::new(rows[index].clone());
+            places.insert(Rc::as_ptr(&value) as usize, (value.clone(), None));
+            (rows.clone(), value)
+        }).1.clone()
+    }
+    /// 常量行（或其子值）的只读局部；不是常量行时没有。
+    pub(crate) fn frozen_local(&mut self, value: &Rc<Value>, ty: &str, cfg: &Config) -> Option<rt::Place> {
+        let (_, place) = self.frozen.places.get(&(Rc::as_ptr(value) as usize))?;
+        if let Some(place) = place {
+            if self.data.check_place(place).is_ok() { return Some(place.clone()); }
+        }
+        let identity = match place {
+            Some(rt::Place { root: rt::Root::Local(identity, _), .. }) => *identity,
+            _ => FROZEN_LOCALS + self.frozen.places.values().filter(|(_, place)| place.is_some()).count() as u64,
+        };
+        let place = self.data.scoped_local(u64::MAX, identity, self.id(ty), &self.symbols.pack(value, cfg, ty));
+        self.frozen.places.get_mut(&(Rc::as_ptr(value) as usize)).unwrap().1 = Some(place.clone());
+        Some(place)
+    }
+    /// 整读常量行局部里的子值，同一处总是同一份；别的位置没有。
+    pub(crate) fn frozen_read(&mut self, place: &rt::Place, layout: u32) -> Option<Outcome<Rc<Value>>> {
+        let rt::Root::Local(identity @ FROZEN_LOCALS.., _) = place.root else { return None };
+        if !place.path.iter().all(|(step, _)| matches!(step, rt::Step::Field(_))) { return None; }
+        let key = (identity, place.path.clone());
+        if let Some(value) = self.frozen.reads.get(&key) { return Some(Ok(value.clone())); }
+        Some(self.read_typed(place, layout).map(|value| {
+            let value = Rc::new(value);
+            self.frozen.places.insert(Rc::as_ptr(&value) as usize, (value.clone(), None));
+            self.frozen.reads.insert(key, value.clone());
+            value
+        }))
+    }
     pub fn leave(&mut self, activation: u64) {
         self.data.leave(activation);
         while let Some(identity) = self.local_roots.first_of(activation) {
@@ -1280,11 +1333,20 @@ impl World {
             output.rows.clear();
             output.roots.clear();
             output.width = query.required.len();
-            self.query_entities.clear();
-            self.query_entities.extend(self.entities.iter().map(|(&entity, &id)| (id, entity)));
-            self.query_entities.sort_unstable_by_key(|&(id, _)| id);
+            // 实体号就是出生号的世界不必建对照表。
+            let direct = self.direct_entities;
+            if !direct {
+                self.query_entities.clear();
+                self.query_entities.extend(self.entities.iter().map(|(&entity, &id)| (id, entity)));
+                self.query_entities.sort_unstable_by_key(|&(id, _)| id);
+            }
             self.data.visit_query_bound(query, |slot, roots| {
                 let id = slot.generation;
+                if direct {
+                    output.rows.push((id, id, output.roots.len()));
+                    output.roots.extend_from_slice(roots);
+                    return;
+                }
                 if let Ok(index) = self.query_entities.binary_search_by_key(&id, |&(runtime, _)| runtime) {
                     output.rows.push((self.query_entities[index].1, id, output.roots.len()));
                     output.roots.extend_from_slice(roots);
@@ -1330,7 +1392,8 @@ impl World {
     }
     pub(crate) fn advance_entity_rows(&mut self, rows: &mut Entities, pairs: bool) -> Option<[Option<EntityRow>; 2]> {
         let mut valid = |&(entity, id, offset): &(u64, u64, usize)| {
-            (rows.revision == self.topology || (self.entities.get(&entity) == Some(&id)
+            // 实体号就是出生号时，下面核对组件已经核对了实体的代数。
+            (rows.revision == self.topology || ((self.direct_entities && rows.candidates.width != 0 || self.entities.get(&entity) == Some(&id))
                 && rows.candidates.roots[offset..offset + rows.candidates.width].iter().all(|root| self.installed(*root))
                 && rows.query.without.iter().all(|key| self.data.component(id, *key).is_err())))
                 .then_some(EntityRow { entity, offset })

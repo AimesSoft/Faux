@@ -815,6 +815,7 @@ fn run() -> Result<(), String> {
         // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
         // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
         let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
+        let plan = &image.interpret_bridged(plan);
         let mut code = match faux_vm::Passes::from_env() {
             Some(passes) => {
                 let start = Instant::now();
