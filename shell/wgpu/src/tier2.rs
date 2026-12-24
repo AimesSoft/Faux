@@ -192,7 +192,7 @@ pub fn wgpu_extern_handler(
     })
 }
 
-fn encode_fix_q32(v: f64) -> Result<i64, String> {
+pub(crate) fn encode_fix_q32(v: f64) -> Result<i64, String> {
     if !v.is_finite() {
         return Err(format!("fix 输入包含非有限浮点数：{v}"));
     }
