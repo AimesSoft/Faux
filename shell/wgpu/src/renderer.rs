@@ -1,10 +1,10 @@
 //! 跨平台原生 GPU 渲染器（基于 wgpu + naga：macOS/iOS Metal、Windows DX12、Linux/Android Vulkan）。
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
-use crate::{chunk,font8x8};
-mod effects;
+use crate::{chunk, font8x8};
 mod clock;
-#[cfg(target_vendor="apple")]
+mod effects;
+#[cfg(target_vendor = "apple")]
 mod glyphs;
 use crate::protocol::{
     BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
@@ -118,13 +118,13 @@ struct Uniforms3D {
     view_proj: [[f32; 4]; 4],
     light_dir: [f32; 4],
     ambient: [f32; 4],
-    sun_vp:[[f32;4];4],
-    eye:[f32;4],
-    settings:[f32;4],
-    forward:[f32;4],
-    right:[f32;4],
-    up:[f32;4],
-    lamps:[[[f32;4];2];4],
+    sun_vp: [[f32; 4]; 4],
+    eye: [f32; 4],
+    settings: [f32; 4],
+    forward: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    lamps: [[[f32; 4]; 2]; 4],
 }
 
 #[repr(C)]
@@ -136,7 +136,7 @@ struct Vertex3D {
     color: [f32; 4],
 }
 
-const BOX_LAYOUT:wgpu::VertexBufferLayout<'static>=wgpu::VertexBufferLayout{
+const BOX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: std::mem::size_of::<Vertex3D>() as wgpu::BufferAddress,
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4],
@@ -201,8 +201,8 @@ struct BakedBoxes {
 }
 
 pub struct GpuRenderer {
-    #[cfg(target_vendor="apple")]
-    glyphs:glyphs::Atlas,
+    #[cfg(target_vendor = "apple")]
+    glyphs: glyphs::Atlas,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub target_format: wgpu::TextureFormat,
@@ -229,18 +229,18 @@ pub struct GpuRenderer {
     scene_tex: wgpu::Texture,
     scene_view: wgpu::TextureView,
     scene_bg: wgpu::BindGroup,
-    fx:effects::Effects,
-    shadow_layout:wgpu::BindGroupLayout,
+    fx: effects::Effects,
+    shadow_layout: wgpu::BindGroupLayout,
 
     textures: HashMap<i32, wgpu::BindGroup>,
     loaded_paths: HashMap<i32, String>,
     cached_meshes: HashMap<i32, GpuStaticMesh>,
-    chunks: HashMap<i32,chunk::Mesh>,
-    chunk_solid:wgpu::RenderPipeline,
-    chunk_water:wgpu::RenderPipeline,
-    pub visible_chunks:usize,
-    pub upload_ms:f64,
-    clock:Option<clock::Clock>,
+    chunks: HashMap<i32, chunk::Mesh>,
+    chunk_solid: wgpu::RenderPipeline,
+    chunk_water: wgpu::RenderPipeline,
+    pub visible_chunks: usize,
+    pub upload_ms: f64,
+    clock: Option<clock::Clock>,
 }
 
 impl GpuRenderer {
@@ -330,55 +330,63 @@ impl GpuRenderer {
             label: Some("faux_shader_3d"),
             source: wgpu::ShaderSource::Wgsl(SHADER_3D.into()),
         });
-        let shadow_layout=effects::shadow_layout(&device);
-        let fx=effects::Effects::new(&device,&mod_3d,&uniform_bgl,&shadow_layout,(width,height,-1));
+        let shadow_layout = effects::shadow_layout(&device);
+        let fx = effects::Effects::new(
+            &device,
+            &mod_3d,
+            &uniform_bgl,
+            &shadow_layout,
+            (width, height, -1),
+        );
         let layout_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_layout_3d"),
-            bind_group_layouts: &[&uniform_bgl, &tex_bgl,&shadow_layout],
+            bind_group_layouts: &[&uniform_bgl, &tex_bgl, &shadow_layout],
             push_constant_ranges: &[],
         });
-        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>, chunk:bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout_3d),
-                vertex: wgpu::VertexState {
-                    module: &mod_3d,
-                    entry_point: Some(if chunk {"vs_chunk"} else {"vs_main"}),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[if chunk {chunk::LAYOUT} else {BOX_LAYOUT}],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &mod_3d,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: effects::HDR,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode,
-                    front_face: wgpu::FrontFace::Ccw,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled,
-                    depth_compare: wgpu::CompareFunction::Less,
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-                cache: None,
-            })
-        };
-        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back),false);
-        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None,false);
-        let chunk_solid=make_pipeline_3d("chunk_solid",true,None,true);
-        let chunk_water=make_pipeline_3d("chunk_water",false,None,true);
+        let make_pipeline_3d =
+            |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>, chunk: bool| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout_3d),
+                    vertex: wgpu::VertexState {
+                        module: &mod_3d,
+                        entry_point: Some(if chunk { "vs_chunk" } else { "vs_main" }),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[if chunk { chunk::LAYOUT } else { BOX_LAYOUT }],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &mod_3d,
+                        entry_point: Some("fs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: effects::HDR,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode,
+                        front_face: wgpu::FrontFace::Ccw,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled,
+                        depth_compare: wgpu::CompareFunction::Less,
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview: None,
+                    cache: None,
+                })
+            };
+        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back), false);
+        let pipeline_3d_translucent =
+            make_pipeline_3d("faux_pipeline_3d_translucent", false, None, false);
+        let chunk_solid = make_pipeline_3d("chunk_solid", true, None, true);
+        let chunk_water = make_pipeline_3d("chunk_water", false, None, true);
 
         let mod_line_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_line_3d"),
@@ -505,20 +513,41 @@ impl GpuRenderer {
         )
         .expect("built-in passthrough shader must compile");
 
-        let (scene_tex, scene_view, scene_bg) =
-            Self::create_targets(&device, &post_bgl, &sampler_linear, scene_format, width, height);
+        let (scene_tex, scene_view, scene_bg) = Self::create_targets(
+            &device,
+            &post_bgl,
+            &sampler_linear,
+            scene_format,
+            width,
+            height,
+        );
 
         let mut textures = HashMap::new();
-        let white_bg = Self::upload_rgba_texture(&device, &queue, &tex_bgl, &sampler_nearest, 1, 1, &[255, 255, 255, 255]);
+        let white_bg = Self::upload_rgba_texture(
+            &device,
+            &queue,
+            &tex_bgl,
+            &sampler_nearest,
+            1,
+            1,
+            &[255, 255, 255, 255],
+        );
         textures.insert(-1, white_bg);
         let (font_w, font_h, font_rgba) = font8x8::build_atlas_rgba();
-        let font_bg =
-            Self::upload_rgba_texture(&device, &queue, &tex_bgl, &sampler_nearest, font_w, font_h, &font_rgba);
+        let font_bg = Self::upload_rgba_texture(
+            &device,
+            &queue,
+            &tex_bgl,
+            &sampler_nearest,
+            font_w,
+            font_h,
+            &font_rgba,
+        );
         textures.insert(BUILTIN_FONT_SLOT, font_bg);
 
         Self {
-            #[cfg(target_vendor="apple")]
-            glyphs:Default::default(),
+            #[cfg(target_vendor = "apple")]
+            glyphs: Default::default(),
             device,
             queue,
             target_format,
@@ -542,12 +571,17 @@ impl GpuRenderer {
             scene_tex,
             scene_view,
             scene_bg,
-            fx,shadow_layout,
+            fx,
+            shadow_layout,
             textures,
             loaded_paths: HashMap::new(),
             cached_meshes: HashMap::new(),
-            chunks:HashMap::new(),chunk_solid,chunk_water,visible_chunks:0,upload_ms:0.,
-            clock:None,
+            chunks: HashMap::new(),
+            chunk_solid,
+            chunk_water,
+            visible_chunks: 0,
+            upload_ms: 0.,
+            clock: None,
         }
     }
 
@@ -702,14 +736,20 @@ impl GpuRenderer {
 
     fn sync_resources(&mut self, frame: &FrameCommands, asset_root: &Path) {
         for tex in &frame.textures {
-            if tex.slot <= BUILTIN_FONT_SLOT+1 || tex.slot == -1 {
+            if tex.slot <= BUILTIN_FONT_SLOT + 1 || tex.slot == -1 {
                 eprintln!("faux-wgpu: 贴图槽位 {} 为外壳保留槽位，已忽略", tex.slot);
                 continue;
             }
-            if self.loaded_paths.get(&tex.slot).is_some_and(|p| p == &tex.path) {
+            if self
+                .loaded_paths
+                .get(&tex.slot)
+                .is_some_and(|p| p == &tex.path)
+            {
                 continue;
             }
-            match asset_path(asset_root, &tex.path).and_then(|path| image::open(path).map_err(|err| err.to_string())) {
+            match asset_path(asset_root, &tex.path)
+                .and_then(|path| image::open(path).map_err(|err| err.to_string()))
+            {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let bg = Self::upload_rgba_texture(
@@ -787,57 +827,105 @@ impl GpuRenderer {
         }
     }
 
-    pub fn benchmark(&mut self, active:bool) {
-        if !active { self.clock=None; }
-        else if self.clock.is_none() && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-            self.clock=Some(clock::Clock::new(&self.device));
+    pub fn benchmark(&mut self, active: bool) {
+        if !active {
+            self.clock = None;
+        } else if self.clock.is_none()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            self.clock = Some(clock::Clock::new(&self.device));
         }
     }
 
-    pub fn gpu_ms(&self)->Option<f64>{
-        self.clock.as_ref()?.milliseconds(&self.device,&self.queue)
+    pub fn gpu_ms(&self) -> Option<f64> {
+        self.clock.as_ref()?.milliseconds(&self.device, &self.queue)
     }
 
-    pub fn resident_chunks(&self)->usize{self.chunks.len()}
+    pub fn resident_chunks(&self) -> usize {
+        self.chunks.len()
+    }
 
-    pub fn render_to_view(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path) {
+    pub fn render_to_view(
+        &mut self,
+        target_view: &wgpu::TextureView,
+        frame: &FrameCommands,
+        asset_root: &Path,
+    ) {
         self.sync_resources(frame, asset_root);
-        let start=std::time::Instant::now();
+        let start = std::time::Instant::now();
         for id in &frame.removed {
             self.chunks.remove(id);
             self.cached_meshes.remove(id);
         }
         for upload in &frame.chunks {
             self.cached_meshes.remove(&upload.id);
-            if !self.chunks.get(&upload.id).is_some_and(|mesh|mesh.rev==upload.rev) {
-                self.chunks.insert(upload.id,chunk::Mesh::new(&self.device,upload));
+            if !self
+                .chunks
+                .get(&upload.id)
+                .is_some_and(|mesh| mesh.rev == upload.rev)
+            {
+                self.chunks
+                    .insert(upload.id, chunk::Mesh::new(&self.device, upload));
             }
         }
-        for mesh in &frame.mesh_uploads {self.chunks.remove(&mesh.id);}
+        for mesh in &frame.mesh_uploads {
+            self.chunks.remove(&mesh.id);
+        }
         self.upload_static_meshes(&frame.mesh_uploads);
-        self.upload_ms=start.elapsed().as_secs_f64()*1000.;
+        self.upload_ms = start.elapsed().as_secs_f64() * 1000.;
 
         let aspect = self.width as f32 / self.height as f32;
         let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
         let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 512.0);
-        let [seconds,fog,quality,exposure,bloom]=frame.atmosphere.unwrap_or([0.,1.,-1.,1.,0.]);
-        self.fx.prepare(&self.device,&self.shadow_layout,(self.width,self.height,quality as i32));
-        let targets=&self.fx.targets;
-        let [x,y,z]=frame.camera.eye;
-        let forward=[-view[0][2],-view[1][2],-view[2][2]];
-        let basis=|i:usize,s:f32|[view[0][i]/proj[i][i],view[1][i]/proj[i][i],view[2][i]/proj[i][i],2./s];
-        let mut lamps=[[[0.;4];2];4];
-        for (out,lamp) in lamps.iter_mut().zip(&frame.lamps) {*out=*lamp;}
-        let uniforms = Uniforms3D {
-            eye:[x,y,z,seconds],settings:[fog,quality,exposure,bloom],lamps,
-            forward:[forward[0],forward[1],forward[2],0.],
-            right:basis(0,targets.width as f32),up:basis(1,targets.height as f32),
-            sun_vp:effects::sun_matrix(frame.camera.eye,forward,frame.light.dir,quality as i32),
-            view_proj: mat4_mul(proj, view),
-            light_dir: [frame.light.dir[0], frame.light.dir[1], frame.light.dir[2], frame.light.intensity],
-            ambient: [frame.light.ambient, frame.clear_color[0], frame.clear_color[1], frame.clear_color[2]],
+        let [seconds, fog, quality, exposure, bloom] =
+            frame.atmosphere.unwrap_or([0., 1., -1., 1., 0.]);
+        self.fx.prepare(
+            &self.device,
+            &self.shadow_layout,
+            (self.width, self.height, quality as i32),
+        );
+        let targets = &self.fx.targets;
+        let [x, y, z] = frame.camera.eye;
+        let forward = [-view[0][2], -view[1][2], -view[2][2]];
+        let basis = |i: usize, s: f32| {
+            [
+                view[0][i] / proj[i][i],
+                view[1][i] / proj[i][i],
+                view[2][i] / proj[i][i],
+                2. / s,
+            ]
         };
-        self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        let mut lamps = [[[0.; 4]; 2]; 4];
+        for (out, lamp) in lamps.iter_mut().zip(&frame.lamps) {
+            *out = *lamp;
+        }
+        let uniforms = Uniforms3D {
+            eye: [x, y, z, seconds],
+            settings: [fog, quality, exposure, bloom],
+            lamps,
+            forward: [forward[0], forward[1], forward[2], 0.],
+            right: basis(0, targets.width as f32),
+            up: basis(1, targets.height as f32),
+            sun_vp: effects::sun_matrix(frame.camera.eye, forward, frame.light.dir, quality as i32),
+            view_proj: mat4_mul(proj, view),
+            light_dir: [
+                frame.light.dir[0],
+                frame.light.dir[1],
+                frame.light.dir[2],
+                frame.light.intensity,
+            ],
+            ambient: [
+                frame.light.ambient,
+                frame.clear_color[0],
+                frame.clear_color[1],
+                frame.clear_color[2],
+            ],
+        };
+        self.queue
+            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
         // 仅在存在动态 3D 盒体时构建临时不透明批次，避免稳态全缓存帧的无用 HashMap 与空缓冲分配。
         let dyn_baked = bake_boxes(&frame.boxes);
@@ -854,10 +942,14 @@ impl GpuRenderer {
 
         // 半透明阶段：合并常驻静态网格的半透明面与动态半透明面，按距相机由远到近排序后合批上传。
         let eye = frame.camera.eye;
-        let mut visible=frame.draw_meshes.iter().filter_map(|id|self.chunks.get(id))
-            .filter(|m|m.bounds.visible(&uniforms.view_proj)).collect::<Vec<_>>();
-        visible.sort_unstable_by(|a,b|a.bounds.distance(eye).total_cmp(&b.bounds.distance(eye)));
-        self.visible_chunks=visible.len();
+        let mut visible = frame
+            .draw_meshes
+            .iter()
+            .filter_map(|id| self.chunks.get(id))
+            .filter(|m| m.bounds.visible(&uniforms.view_proj))
+            .collect::<Vec<_>>();
+        visible.sort_unstable_by(|a, b| a.bounds.distance(eye).total_cmp(&b.bounds.distance(eye)));
+        self.visible_chunks = visible.len();
         let mut translucent_refs: Vec<(f32, &TranslucentFace)> = Vec::new();
         for mesh_id in &frame.draw_meshes {
             if let Some(mesh) = self.cached_meshes.get(mesh_id)
@@ -911,47 +1003,81 @@ impl GpuRenderer {
         };
 
         // 按真实提交顺序合批 2D 矩形与文本（相邻同贴图槽位自动合批，避免底层文字穿透盖在后提交遮罩之上）
-        #[cfg(target_vendor="apple")]
-        if let Some(rgba)=self.glyphs.prepare(frame) {
-            self.textures.insert(glyphs::SLOT,self.glyphs.upload(self,&rgba));
+        #[cfg(target_vendor = "apple")]
+        if let Some(rgba) = self.glyphs.prepare(frame) {
+            self.textures
+                .insert(glyphs::SLOT, self.glyphs.upload(self, &rgba));
         }
-        let cpu_2d_batches = build_batches(frame, self.logical_width, self.logical_height,
-            #[cfg(target_vendor="apple")] Some(&self.glyphs));
+        let cpu_2d_batches = build_batches(
+            frame,
+            self.logical_width,
+            self.logical_height,
+            #[cfg(target_vendor = "apple")]
+            Some(&self.glyphs),
+        );
         let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::with_capacity(cpu_2d_batches.len());
         for (slot, verts) in cpu_2d_batches {
-            let label = if slot == BUILTIN_FONT_SLOT { "faux_batch_2d_text" } else { "faux_batch_2d" };
-            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+            let label = if slot == BUILTIN_FONT_SLOT {
+                "faux_batch_2d_text"
+            } else {
+                "faux_batch_2d"
+            };
+            let buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
             gpu_2d.push((slot, buf, verts.len() as u32));
         }
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("faux_frame_encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("faux_frame_encoder"),
+            });
 
-        let mut begin=self.clock.as_ref().map(|clock|clock.stamp(true));
-        if quality>=1. && frame.light.dir[1]>0. {
-            let sun=Uniforms3D{view_proj:uniforms.sun_vp,..uniforms};
-            self.queue.write_buffer(&self.fx.sun_buffer,0,bytemuck::bytes_of(&sun));
-            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{
-                label:Some("sun"),color_attachments:&[],
-                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
-                    view:&targets.shadow,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None
-                }),timestamp_writes:begin.take(),occlusion_query_set:None
+        let mut begin = self.clock.as_ref().map(|clock| clock.stamp(true));
+        if quality >= 1. && frame.light.dir[1] > 0. {
+            let sun = Uniforms3D {
+                view_proj: uniforms.sun_vp,
+                ..uniforms
+            };
+            self.queue
+                .write_buffer(&self.fx.sun_buffer, 0, bytemuck::bytes_of(&sun));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sun"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.shadow,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: begin.take(),
+                occlusion_query_set: None,
             });
             pass.set_pipeline(&self.fx.shadow_chunk);
-            pass.set_bind_group(0,&self.fx.sun_bg,&[]);
+            pass.set_bind_group(0, &self.fx.sun_bg, &[]);
             for id in &frame.draw_meshes {
-                if let Some(m)=self.chunks.get(id) && m.bounds.visible(&sun.view_proj) {m.draw(&mut pass,false);}
+                if let Some(m) = self.chunks.get(id)
+                    && m.bounds.visible(&sun.view_proj)
+                {
+                    m.draw(&mut pass, false);
+                }
             }
             pass.set_pipeline(&self.fx.shadow_box);
-            let cached=frame.draw_meshes.iter().filter_map(|id|self.cached_meshes.get(id)).flat_map(|m|&m.opaque_batches);
-            for (_,buf,count) in cached.chain(&gpu_3d_opaque){
-                pass.set_vertex_buffer(0,buf.slice(..));
-                pass.draw(0..*count,0..1);
+            let cached = frame
+                .draw_meshes
+                .iter()
+                .filter_map(|id| self.cached_meshes.get(id))
+                .flat_map(|m| &m.opaque_batches);
+            for (_, buf, count) in cached.chain(&gpu_3d_opaque) {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..*count, 0..1);
             }
         }
         // 主视图：先不透明、再天空和透明面。
@@ -981,11 +1107,13 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline_3d);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
-            pass.set_bind_group(2,&targets.sample,&[]);
+            pass.set_bind_group(2, &targets.sample, &[]);
             if !visible.is_empty() {
                 pass.set_pipeline(&self.chunk_solid);
-                pass.set_bind_group(1,&self.textures[&-1],&[]);
-                for m in &visible {m.draw(&mut pass,false);}
+                pass.set_bind_group(1, &self.textures[&-1], &[]);
+                for m in &visible {
+                    m.draw(&mut pass, false);
+                }
                 pass.set_pipeline(&self.pipeline_3d);
             }
             let mut last_opaque_slot: Option<i32> = None;
@@ -1011,16 +1139,18 @@ impl GpuRenderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
             }
-            if frame.atmosphere.is_some(){
+            if frame.atmosphere.is_some() {
                 pass.set_pipeline(&self.fx.sky);
-                pass.draw(0..3,0..1);
+                pass.draw(0..3, 0..1);
                 pass.set_pipeline(&self.pipeline_3d);
-                pass.set_bind_group(2,&targets.sample,&[]);
+                pass.set_bind_group(2, &targets.sample, &[]);
             }
             if !visible.is_empty() {
                 pass.set_pipeline(&self.chunk_water);
-                pass.set_bind_group(1,&self.textures[&-1],&[]);
-                for m in visible.iter().rev() {m.draw(&mut pass,true);}
+                pass.set_bind_group(1, &self.textures[&-1], &[]);
+                for m in visible.iter().rev() {
+                    m.draw(&mut pass, true);
+                }
             }
             if !gpu_3d_translucent.is_empty() {
                 pass.set_pipeline(&self.pipeline_3d_translucent);
@@ -1044,7 +1174,12 @@ impl GpuRenderer {
             }
         }
 
-        self.fx.finish(&mut encoder,&self.queue,&self.scene_view,uniforms.settings);
+        self.fx.finish(
+            &mut encoder,
+            &self.queue,
+            &self.scene_view,
+            uniforms.settings,
+        );
         // 界面以原生分辨率绘制，避开曝光和泛光。
         if !gpu_2d.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1074,19 +1209,28 @@ impl GpuRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target_view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: self.clock.as_ref().map(|clock|clock.stamp(false)),
+                timestamp_writes: self.clock.as_ref().map(|clock| clock.stamp(false)),
                 occlusion_query_set: None,
             });
-            let pipe = self.custom_post.as_ref().map(|c| &c.pipeline).unwrap_or(&self.post_passthrough);
+            let pipe = self
+                .custom_post
+                .as_ref()
+                .map(|c| &c.pipeline)
+                .unwrap_or(&self.post_passthrough);
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &self.scene_bg, &[]);
             pass.draw(0..3, 0..1);
         }
 
-        if let Some(clock)=&self.clock {clock.resolve(&mut encoder);}
+        if let Some(clock) = &self.clock {
+            clock.resolve(&mut encoder);
+        }
         self.queue.submit(Some(encoder.finish()));
     }
 
@@ -1422,21 +1566,36 @@ fn push_text_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, cmd: &Text2DCmd, 
 /// 若 `frame.draw_2d` 为空但 `rects_2d`/`texts_2d` 非空，兼容回退为先画 `rects_2d` 再画 `texts_2d`。
 #[cfg(test)]
 fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Vertex2D>)> {
-    build_batches(frame,vw,vh,#[cfg(target_vendor="apple")]None)
+    build_batches(
+        frame,
+        vw,
+        vh,
+        #[cfg(target_vendor = "apple")]
+        None,
+    )
 }
 
-fn build_batches(frame: &FrameCommands, vw: f32, vh: f32,#[cfg(target_vendor="apple")] atlas:Option<&glyphs::Atlas>) -> Vec<(i32, Vec<Vertex2D>)> {
-    let text=|batches:&mut Vec<(i32,Vec<Vertex2D>)>,t:&Text2DCmd|{
-        #[cfg(target_vendor="apple")]
-        if let Some(atlas)=atlas && !t.text.is_ascii(){return atlas.emit(t,batches,vw,vh);}
-        push_text_2d_batch(batches,t,vw,vh)
+fn build_batches(
+    frame: &FrameCommands,
+    vw: f32,
+    vh: f32,
+    #[cfg(target_vendor = "apple")] atlas: Option<&glyphs::Atlas>,
+) -> Vec<(i32, Vec<Vertex2D>)> {
+    let text = |batches: &mut Vec<(i32, Vec<Vertex2D>)>, t: &Text2DCmd| {
+        #[cfg(target_vendor = "apple")]
+        if let Some(atlas) = atlas
+            && !t.text.is_ascii()
+        {
+            return atlas.emit(t, batches, vw, vh);
+        }
+        push_text_2d_batch(batches, t, vw, vh)
     };
     let mut batches: Vec<(i32, Vec<Vertex2D>)> = Vec::new();
     if !frame.draw_2d.is_empty() {
         for item in &frame.draw_2d {
             match item {
                 Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh),
-                Draw2DCmd::Text(t) => text(&mut batches,t),
+                Draw2DCmd::Text(t) => text(&mut batches, t),
             }
         }
     } else {
@@ -1444,7 +1603,7 @@ fn build_batches(frame: &FrameCommands, vw: f32, vh: f32,#[cfg(target_vendor="ap
             push_rect_2d_batch(&mut batches, r, vw, vh);
         }
         for t in &frame.texts_2d {
-            text(&mut batches,t);
+            text(&mut batches, t);
         }
     }
     batches

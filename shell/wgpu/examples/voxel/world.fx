@@ -28,7 +28,10 @@ resource cam {
 resource state {
     hour: fix
     quality: i32
+    radius: i32
+    previous_radius: i32
     revision: i32
+    previous_revision: i32
     elapsed: fix
     crystal_x: fix
     crystal_y: fix
@@ -53,6 +56,8 @@ fn setup() {
     cam.pitch = -0.14
     world.state.hour = 0.32
     world.state.quality = 1
+    world.state.radius = -1
+    world.state.previous_radius = -1
 
     // 浮空岛底部锥形岩体（y = -2）
     for x in -1..2 {
@@ -117,6 +122,8 @@ fn setup() {
 system handle_input in input {
     alias cam = world.cam
     alias st = world.state
+    st.previous_radius = st.radius
+    st.previous_revision = st.revision
     for ev in inputs(InputEvent) {
         match ev {
             InputEvent.Key(k, down) => {
@@ -168,6 +175,7 @@ system handle_input in input {
             _ => {}
         }
     }
+    st.radius = min(12, 2 + i32(st.elapsed*9.0))
 }
 
 system orbit_crystal in update {

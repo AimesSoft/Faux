@@ -125,17 +125,32 @@ fn fir(x: f32, y: f32, z: f32, size: f32) {
     }
 }
 
-fn lake() {
-    let radius = min(12, 2 + i32(world.state.elapsed*9.0))
-    for i in -radius..radius+1 {
-        for j in -radius..radius+1 {
-            let id = (i+12)*25 + j+12
-            let rev = if id == 312 {world.state.revision} else {0}
-            if not mesh_cached(id,rev) { tile(id,rev,i*16,j*16) }
-            draw_mesh(id)
+// 造面只在新增环带和中心改动时执行，离线录制绘制命令也不需要查询显存。
+system stream_tiles in render {
+    let radius = world.state.radius
+    let previous = world.state.previous_radius
+    if previous < 0 or world.state.revision != world.state.previous_revision {
+        tile(312,world.state.revision,0,0)
+    }
+    if radius > previous {
+        for i in -radius..radius+1 {
+            for j in -radius..radius+1 {
+                if max(abs(i), abs(j)) > max(0,previous) {
+                    tile((i+12)*25+j+12,0,i*16,j*16)
+                }
+            }
         }
     }
-    if not mesh_cached(700, 0) {
+}
+
+fn lake() {
+    let radius = world.state.radius
+    for i in -radius..radius+1 {
+        for j in -radius..radius+1 {
+            draw_mesh((i+12)*25+j+12)
+        }
+    }
+    if world.state.previous_radius < 0 {
         begin_mesh(700,0)
         for i in 0..12 {
             let a = f32(i)

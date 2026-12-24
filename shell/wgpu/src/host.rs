@@ -205,8 +205,11 @@ impl SessionHost {
             SessionBackend::Interp(session) => protocol::collect_frame(&session.overlay),
             SessionBackend::Tier2(tier2) => tier2.collect_frame(),
         };
-        if !frame.textures.is_empty() || !frame.mesh_uploads.is_empty()
-            || !frame.chunks.is_empty() || !frame.removed.is_empty() {
+        if !frame.textures.is_empty()
+            || !frame.mesh_uploads.is_empty()
+            || !frame.chunks.is_empty()
+            || !frame.removed.is_empty()
+        {
             self.render_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

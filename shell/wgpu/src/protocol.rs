@@ -107,8 +107,12 @@ impl RenderCacheState {
     }
 
     pub fn record_frame(&mut self, frame: &FrameCommands) {
-        for id in &frame.removed { self.meshes.remove(id); }
-        for chunk in &frame.chunks { self.meshes.insert(chunk.id,chunk.rev); }
+        for id in &frame.removed {
+            self.meshes.remove(id);
+        }
+        for chunk in &frame.chunks {
+            self.meshes.insert(chunk.id, chunk.rev);
+        }
         for tex in &frame.textures {
             if tex.slot != -1 && tex.slot > i32::MIN + 1 {
                 self.textures.insert(tex.slot);
@@ -280,8 +284,8 @@ pub struct MeshUploadCmd {
 
 #[derive(Clone, Debug)]
 pub struct FrameCommands {
-    pub atmosphere: Option<[f32;5]>,
-    pub lamps: Vec<[[f32;4];2]>,
+    pub atmosphere: Option<[f32; 5]>,
+    pub lamps: Vec<[[f32; 4]; 2]>,
     pub(crate) chunks: Vec<crate::chunk::Upload>,
     pub(crate) removed: Vec<i32>,
     pub clear_color: [f32; 4],
@@ -303,8 +307,8 @@ impl Default for FrameCommands {
     fn default() -> Self {
         Self {
             chunks: Vec::new(),
-            atmosphere:None,
-            lamps:Vec::new(),
+            atmosphere: None,
+            lamps: Vec::new(),
             removed: Vec::new(),
             clear_color: [0.46, 0.74, 0.98, 1.0],
             camera: CameraCmd::default(),
@@ -385,11 +389,17 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     };
     for req in requests {
         match (req.name.as_str(), req.args.as_slice()) {
-            ("wgpu.gfx.atmosphere", [seconds,fog,quality,exposure,bloom]) => {
-                cmd.atmosphere=Some([as_f32(seconds),as_f32(fog).max(1.),as_i32(quality).clamp(0,2) as f32,as_f32(exposure),as_f32(bloom)]);
+            ("wgpu.gfx.atmosphere", [seconds, fog, quality, exposure, bloom]) => {
+                cmd.atmosphere = Some([
+                    as_f32(seconds),
+                    as_f32(fog).max(1.),
+                    as_i32(quality).clamp(0, 2) as f32,
+                    as_f32(exposure),
+                    as_f32(bloom),
+                ]);
             }
-            ("wgpu.gfx.point_light", [x,y,z,r,color]) if cmd.lamps.len()<4 => {
-                cmd.lamps.push([[x,y,z,r].map(as_f32),as_color(color)]);
+            ("wgpu.gfx.point_light", [x, y, z, r, color]) if cmd.lamps.len() < 4 => {
+                cmd.lamps.push([[x, y, z, r].map(as_f32), as_color(color)]);
             }
             ("wgpu.gfx.clear", [color]) => {
                 cmd.clear_color = as_color(color);
@@ -410,15 +420,27 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     dir[1] /= len;
                     dir[2] /= len;
                 }
-                cmd.light = LightCmd { dir, intensity: as_f32(intensity), ambient: as_f32(ambient) };
+                cmd.light = LightCmd {
+                    dir,
+                    intensity: as_f32(intensity),
+                    ambient: as_f32(ambient),
+                };
             }
             ("wgpu.gfx.load_texture", [slot, path]) => {
-                cmd.textures.push(TextureLoadCmd { slot: as_i32(slot), path: as_text(path) });
+                cmd.textures.push(TextureLoadCmd {
+                    slot: as_i32(slot),
+                    path: as_text(path),
+                });
             }
             ("wgpu.gfx.forget_mesh", [id]) => cmd.removed.push(as_i32(id)),
             ("wgpu.gfx.upload_chunk", [id, rev, x, y, z, Value::Array(_, words)]) => {
-                crate::chunk::collect(&mut cmd, as_i32(id), as_i32(rev), [x,y,z].map(as_i32),
-                    words.iter().map(|(_,v)| as_i32(v) as u32));
+                crate::chunk::collect(
+                    &mut cmd,
+                    as_i32(id),
+                    as_i32(rev),
+                    [x, y, z].map(as_i32),
+                    words.iter().map(|(_, v)| as_i32(v) as u32),
+                );
             }
             ("wgpu.gfx.begin_mesh", [id, rev]) => {
                 if let Some(prev) = recording_mesh.take() {

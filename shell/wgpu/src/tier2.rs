@@ -497,11 +497,18 @@ pub fn collect_frame_from_host_requests(
     };
     for req in requests {
         match (req.call.as_str(), req.args.as_slice()) {
-            ("wgpu.gfx::atmosphere", [seconds,fog,quality,exposure,bloom]) => {
-                cmd.atmosphere=Some([rt_as_f32(seconds),rt_as_f32(fog).max(1.),rt_as_i32(quality).clamp(0,2) as f32,rt_as_f32(exposure),rt_as_f32(bloom)]);
+            ("wgpu.gfx::atmosphere", [seconds, fog, quality, exposure, bloom]) => {
+                cmd.atmosphere = Some([
+                    rt_as_f32(seconds),
+                    rt_as_f32(fog).max(1.),
+                    rt_as_i32(quality).clamp(0, 2) as f32,
+                    rt_as_f32(exposure),
+                    rt_as_f32(bloom),
+                ]);
             }
-            ("wgpu.gfx::point_light", [x,y,z,r,color]) if cmd.lamps.len()<4 => {
-                cmd.lamps.push([[x,y,z,r].map(rt_as_f32),rt_as_color(color, lanes)]);
+            ("wgpu.gfx::point_light", [x, y, z, r, color]) if cmd.lamps.len() < 4 => {
+                cmd.lamps
+                    .push([[x, y, z, r].map(rt_as_f32), rt_as_color(color, lanes)]);
             }
             ("wgpu.gfx::clear", [color]) => {
                 cmd.clear_color = rt_as_color(color, lanes);
@@ -536,8 +543,13 @@ pub fn collect_frame_from_host_requests(
             }
             ("wgpu.gfx::forget_mesh", [id]) => cmd.removed.push(rt_as_i32(id)),
             ("wgpu.gfx::upload_chunk", [id, rev, x, y, z, RtValue::Array(words)]) => {
-                crate::chunk::collect(&mut cmd, rt_as_i32(id), rt_as_i32(rev), [x,y,z].map(rt_as_i32),
-                    words.iter().map(|v| rt_as_i32(v) as u32));
+                crate::chunk::collect(
+                    &mut cmd,
+                    rt_as_i32(id),
+                    rt_as_i32(rev),
+                    [x, y, z].map(rt_as_i32),
+                    words.iter().map(|v| rt_as_i32(v) as u32),
+                );
             }
             ("wgpu.gfx::begin_mesh", [id, rev]) => {
                 if let Some(prev) = recording_mesh.take() {
@@ -1663,13 +1675,19 @@ mod tests {
             right.post_shader.as_ref().map(|p| (&p.name, &p.wgsl)),
             "{tag}.post_shader"
         );
-        assert_eq!(left.cursor_locked, right.cursor_locked, "{tag}.cursor_locked");
+        assert_eq!(
+            left.cursor_locked, right.cursor_locked,
+            "{tag}.cursor_locked"
+        );
     }
 
     #[test]
     fn chunk_array_crosses_all_backends_and_skips_resident_revisions() {
-        let mut files=base_api_entries();
-        files.push(SourceEntry{path:"tiles.fx".into(),is_mod:false,text:r#"
+        let mut files = base_api_entries();
+        files.push(SourceEntry {
+            path: "tiles.fx".into(),
+            is_mod: false,
+            text: r#"
 module tiles : view
 use wgpu.gfx.*
 system draw in render {
@@ -1682,19 +1700,79 @@ system draw in render {
     }
     draw_mesh(11)
 }
-"#.into()});
-        let mut first=None;
-        for engine in [EngineBackend::Interp,EngineBackend::Vm,EngineBackend::Native] {
-            let mut host=SessionHost::start_with_backend(files.clone(),None,engine,None).unwrap();
+"#
+            .into(),
+        });
+        let mut first = None;
+        for engine in [
+            EngineBackend::Interp,
+            EngineBackend::Vm,
+            EngineBackend::Native,
+        ] {
+            let mut host =
+                SessionHost::start_with_backend(files.clone(), None, engine, None).unwrap();
             for i in 0..2 {
-                let outcome=host.step_host_inputs(&[]);
-                assert!(matches!(outcome, StepOutcome::Advanced{..}),"{outcome:?}");
-                let frame=host.collect_frame();
-                assert_eq!(frame.draw_meshes,[11]);
-                assert_eq!(frame.chunks.len(),1-i);
-                if i==0 {assert_eq!(first.get_or_insert_with(||frame.chunks.clone()),&frame.chunks);}
+                let outcome = host.step_host_inputs(&[]);
+                assert!(
+                    matches!(outcome, StepOutcome::Advanced { .. }),
+                    "{outcome:?}"
+                );
+                let frame = host.collect_frame();
+                assert_eq!(frame.draw_meshes, [11]);
+                assert_eq!(frame.chunks.len(), 1 - i);
+                if i == 0 {
+                    assert_eq!(
+                        first.get_or_insert_with(|| frame.chunks.clone()),
+                        &frame.chunks
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn landscape_emits_only_new_rings_and_revised_tiles() {
+        let mut files = base_api_entries();
+        for (path, text) in [
+            ("world.fx", include_str!("../examples/voxel/world.fx")),
+            ("view.fx", include_str!("../examples/voxel/view.fx")),
+        ] {
+            files.push(SourceEntry {
+                path: path.into(),
+                text: text.into(),
+                is_mod: false,
+            });
+        }
+        let mut host = SessionHost::start_with_backend(
+            files,
+            Some("voxel.world.setup".into()),
+            EngineBackend::Vm,
+            None,
+        )
+        .unwrap();
+        let mut draw = |inputs: &[HostInput]| {
+            assert!(matches!(
+                host.step_host_inputs(inputs),
+                StepOutcome::Advanced { .. }
+            ));
+            host.collect_frame()
+        };
+        let first = draw(&[]);
+        assert_eq!(first.chunks.len(), 25);
+        assert_eq!(first.mesh_uploads.len(), 1);
+        let idle = draw(&[]);
+        assert!(idle.chunks.is_empty() && idle.mesh_uploads.is_empty());
+        assert_eq!(idle.draw_meshes, first.draw_meshes);
+        let edit = draw(&[HostInput::Key("KeyR".into(), true)]);
+        assert_eq!(edit.chunks.len(), 1);
+        assert_eq!((edit.chunks[0].id, edit.chunks[0].rev), (312, 1));
+        let ring = draw(&[HostInput::Tick(0.15)]);
+        assert_eq!(ring.chunks.len(), 49 - 25);
+        assert!(
+            ring.chunks
+                .iter()
+                .all(|tile| !first.draw_meshes.contains(&tile.id))
+        );
     }
 
     #[test]
