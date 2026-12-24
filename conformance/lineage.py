@@ -44,29 +44,35 @@ class Lineage(unittest.TestCase):
 
     def test_migration_and_isolation(self):
         old = self.source('old.fx', '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 enum Mood { Idle, Score(i32) }
 fn make() -> Mood { Mood.Score(1) }
 fn score(x: i32) -> i32 { x }
 fn gone() -> i32 { 1 }
 ''')
         good = self.source('good.fx', '''module good : sim
+use std.game.*
 use t.*
 patch wrap on score {
     around(x) -> i32 { next(x: x + 1) }
 }
 system run in p {
-    world.out.n = score(3) + match make() { Mood.Idle => 0, Mood.Score(value) => value }
+    out.n = score(3) + match make() { Mood.Idle => 0, Mood.Score(value) => value }
 }
 ''')
         bad = self.source('bad.fx', '''module bad : sim
+use std.game.*
 use t.*
-system dead in p { world.out.n = gone() }
+system dead in p { out.n = gone() }
 ''')
         new = self.source('new.fx', '''module t : sim
+use std.game.*
 phase p
-resource out { value was n: i32 }
+struct OutState { value was n: i32 }
+var out: OutState = default
 enum Mood { Idle, Score(i32), New(n: i32) else Mood.Score(n + 1) }
 fn make() -> Mood { Mood.New(7) }
 was score fn points(x: i32, y: i32 = x) -> i32 { x + y }
@@ -122,10 +128,12 @@ was score fn points(x: i32, y: i32 = x) -> i32 { x + y }
     def test_emit_uses_published_default_anchor(self):
         old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1) -> i32 { x }\n')
         new = self.source('new.fx', '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 fn score(x: i32 = 3) -> i32 { x }
-system run in p { world.out.n = score() }
+system run in p { out.n = score() }
 ''')
         mod = self.source('patch.fx', '''module addon : sim
 use t.*
@@ -138,6 +146,16 @@ patch edit on score at default > lit 3 { add 10 }
         proc = self.command(self.pipeline, new_art, self.source('script.json', '{"frames":1}'), 't', 'addon')
         self.assertNotIn('未装载', proc.stderr)
         self.assertEqual(json.loads(proc.stdout.splitlines()[-1])['resources']['out']['n'], 13)
+
+    def test_new_module_starts_its_own_history(self):
+        first = self.source('first.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        second = self.source('second.fx', 'module extra : sim\nfn more() -> i32 { 1 }\n')
+        old_art = self.emit('old', '1', [first])
+        new_art = self.emit('new', '2', [first, second], '--prior', old_art)
+        self.assertEqual(len(json.loads((new_art / 't.json').read_text())['revisions']), 1)
+        self.assertEqual(json.loads((new_art / 'extra.json').read_text()).get('revisions', []), [])
+        (self.directory / 'empty').mkdir()
+        self.emit('bad', '2', [first], '--prior', self.directory / 'empty', error='没有旧本体的制品')
 
     def test_default_roots_are_independent(self):
         old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 2) -> i32 { x }\n')
@@ -152,11 +170,13 @@ patch edit on score at default > lit 3 { add 10 }
 
     def test_unchanged_anchor_survives_other_edits(self):
         prefix = '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 fn g(x: i32) -> i32 { x }
 '''
-        suffix = '\nsystem run in p { world.out.n = score() }\n'
+        suffix = '\nsystem run in p { out.n = score() }\n'
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at call g { map(x) { x + 10 } }\n')
         cases = [
             ('g(3) + 1', 'g(3) + 2', 15),
@@ -397,8 +417,8 @@ fn f() -> i32 { #site g(true) }
                     self.assertIn('新增 own 参数 `y`', report['shape'][0]['message'])
 
     def test_captured_local_relocated_and_checked(self):
-        header = 'module t : sim\nphase p\nresource out { n: i32 }\n'
-        driver = '\nsystem run in p { world.out.n = score() }\n'
+        header = 'module t : sim\nuse std.game.*\nphase p\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
+        driver = '\nsystem run in p { out.n = score() }\n'
         old = self.source('old.fx', header + 'fn score() -> i32 { var rate = 4; #site (1 + 2) }' + driver)
         addon = self.source('addon.fx', '''module addon : sim
 use t.*
@@ -453,12 +473,14 @@ patch edit on score at expr #site {
 
     def test_capture_use_is_read_or_write(self):
         header = '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 struct Rate { n: i32 }
 fn bump(x: inout i32) { x += 1 }
 '''
-        driver = '\nsystem run in p { world.out.n = score() }\n'
+        driver = '\nsystem run in p { out.n = score() }\n'
         old = self.source('old.fx', header + 'fn score() -> i32 { var rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
         new = self.source('new.fx', header + 'fn score() -> i32 { let rate = Rate { n: 4 }; #site (1 + 2) }' + driver)
         read = self.source('read.fx', 'module read : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate.n } }\n')
@@ -483,12 +505,14 @@ fn bump(x: inout i32) { x += 1 }
 
     def test_match_binding_capture(self):
         header = '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 enum Mood { Idle, Active(i32) }
 fn make() -> Mood { Mood.Active(4) }
 '''
-        driver = '\nsystem run in p { world.out.n = score() }\n'
+        driver = '\nsystem run in p { out.n = score() }\n'
         old = self.source('old.fx', header + 'fn score() -> i32 { #matched (match make() { Mood.Idle => 0, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
         new = self.source('new.fx', header + 'fn score() -> i32 { let extra = 9; #matched (match make() { Mood.Idle => extra, Mood.Active(rate) => #site (1 + 2) }) }' + driver)
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at expr #site { map(value) { value + host.rate } }\n')
@@ -496,11 +520,13 @@ fn make() -> Mood { Mood.Active(4) }
 
     def test_conditional_binding_capture(self):
         header = '''module t : sim
+use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }
+var out: OutState = default
 fn rate() -> i32? { 4 }
 '''
-        driver = '\nsystem run in p { world.out.n = score() }\n'
+        driver = '\nsystem run in p { out.n = score() }\n'
         before = 'fn score() -> i32 { #guarded (if let rate = rate(), rate > 0 { #site (1 + 2) } else { 0 }) }'
         old = self.source('old.fx', header + before + driver)
         new = self.source('new.fx', header + before.replace('#guarded', 'let extra = 9; #guarded') + driver)
@@ -508,9 +534,9 @@ fn rate() -> i32? { 4 }
         self.check_capture_migration(old, new, addon, 7)
 
     def test_function_value_keeps_effect_limit(self):
-        header = 'module t : sim\nresource out { n: i32 }\n'
+        header = 'module t : sim\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
         old = self.source('old.fx', header + 'fn work() -> i32 { 1 }\n')
-        new = self.source('new.fx', header + 'fn work() -> i32 { world.out.n }\n')
+        new = self.source('new.fx', header + 'fn work() -> i32 { out.n }\n')
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn use_value() -> i32 { let value = work; value() }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
@@ -524,8 +550,8 @@ fn rate() -> i32? { 4 }
         self.assertIn('未装载', run.stderr)
 
     def test_closure_capture_reordered_or_deleted(self):
-        header = 'module t : sim\nphase p\nresource out { n: i32 }\n'
-        driver = '\nsystem run in p { world.out.n = score(4, 8) }\n'
+        header = 'module t : sim\nuse std.game.*\nphase p\nstruct OutState { n: i32 }\nvar out: OutState = default\n'
+        driver = '\nsystem run in p { out.n = score(4, 8) }\n'
         before = 'fn score(a: i32, b: i32) -> i32 { let cb = fn() { let unused = a + b; #site (1 + 2) }; cb() }'
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\npatch edit on score at .. > fn > body > .. > lit 1 { map(value) { value + host.a } }\n')
         old = self.source('old.fx', header + before + driver)
@@ -552,8 +578,8 @@ fn rate() -> i32? { 4 }
             self.assertEqual(json.loads(run.stdout.splitlines()[-1])['resources']['out']['n'], expected)
 
     def test_pure_lambda_import(self):
-        old = self.source('old.fx', 'module t : sim\nresource data { n: i32 }\nfn work() -> i32 { 1 }\n')
-        new = self.source('new.fx', 'module t : sim\nresource data { n: i32 }\nfn work() -> i32 { world.data.n }\n')
+        old = self.source('old.fx', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { 1 }\n')
+        new = self.source('new.fx', 'module t : sim\nstruct DataState { n: i32 }\nvar data: DataState = default\nfn work() -> i32 { data.n }\n')
         addon = self.source('addon.fx', 'module addon : sim\nuse t.*\nfn run() -> i32 { let callback = fn() -> i32 { work() }; callback() }\n')
         first = self.emit('first', '1', [old], '--mod', addon)
         second = self.emit('second', '2', [new], '--prior', first)
@@ -582,7 +608,7 @@ fn rate() -> i32? { 4 }
         prior = sorted((ROOT / 'demo/src/game').glob('*.fx'))
         later = []
         for source in prior:
-            text = source.read_text().replace('.economy.nutrients', '.economy.reserves')
+            text = source.read_text().replace('economy.nutrients', 'economy.reserves')
             if source.stem == 'model':
                 text = text.replace('Flee, Home }', 'Flee, Home, Rest else Mood.Idle }')
                 text = text.replace('nutrients: i32', 'reserves was nutrients: i32')
@@ -595,7 +621,7 @@ fn rate() -> i32? { 4 }
                 start = text.index('fn write_save(')
                 stop = text.index('fn request_save(', start)
                 text = text[:start] + text[stop:]
-                text = text.replace('        write_save(move ticket, slot)', '        shell.write_save(move ticket, slot, world.snapshot())')
+                text = text.replace('        write_save(move ticket, slot)', '        shell.write_save(move ticket, slot, snapshot())')
             later.append(self.source(source.name, text))
         old_art = self.emit('demo-old', '1', standard + prior)
         new_art = self.emit('demo-new', '2', standard + later, '--prior', old_art)

@@ -107,8 +107,14 @@ impl RenderCacheState {
     }
 
     pub fn record_frame(&mut self, frame: &FrameCommands) {
+        for id in &frame.removed {
+            self.meshes.remove(id);
+        }
+        for chunk in &frame.chunks {
+            self.meshes.insert(chunk.id, chunk.rev);
+        }
         for tex in &frame.textures {
-            if tex.slot != -1 && tex.slot != i32::MIN {
+            if tex.slot != -1 && tex.slot > i32::MIN + 1 {
                 self.textures.insert(tex.slot);
             }
         }
@@ -278,6 +284,10 @@ pub struct MeshUploadCmd {
 
 #[derive(Clone, Debug)]
 pub struct FrameCommands {
+    pub atmosphere: Option<[f32; 5]>,
+    pub lamps: Vec<[[f32; 4]; 2]>,
+    pub(crate) chunks: Vec<crate::chunk::Upload>,
+    pub(crate) removed: Vec<i32>,
     pub clear_color: [f32; 4],
     pub camera: CameraCmd,
     pub light: LightCmd,
@@ -296,6 +306,10 @@ pub struct FrameCommands {
 impl Default for FrameCommands {
     fn default() -> Self {
         Self {
+            chunks: Vec::new(),
+            atmosphere: None,
+            lamps: Vec::new(),
+            removed: Vec::new(),
             clear_color: [0.46, 0.74, 0.98, 1.0],
             camera: CameraCmd::default(),
             light: LightCmd::default(),
@@ -375,6 +389,18 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     };
     for req in requests {
         match (req.name.as_str(), req.args.as_slice()) {
+            ("wgpu.gfx.atmosphere", [seconds, fog, quality, exposure, bloom]) => {
+                cmd.atmosphere = Some([
+                    as_f32(seconds),
+                    as_f32(fog).max(1.),
+                    as_i32(quality).clamp(0, 2) as f32,
+                    as_f32(exposure),
+                    as_f32(bloom),
+                ]);
+            }
+            ("wgpu.gfx.point_light", [x, y, z, r, color]) if cmd.lamps.len() < 4 => {
+                cmd.lamps.push([[x, y, z, r].map(as_f32), as_color(color)]);
+            }
             ("wgpu.gfx.clear", [color]) => {
                 cmd.clear_color = as_color(color);
             }
@@ -394,10 +420,27 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     dir[1] /= len;
                     dir[2] /= len;
                 }
-                cmd.light = LightCmd { dir, intensity: as_f32(intensity), ambient: as_f32(ambient) };
+                cmd.light = LightCmd {
+                    dir,
+                    intensity: as_f32(intensity),
+                    ambient: as_f32(ambient),
+                };
             }
             ("wgpu.gfx.load_texture", [slot, path]) => {
-                cmd.textures.push(TextureLoadCmd { slot: as_i32(slot), path: as_text(path) });
+                cmd.textures.push(TextureLoadCmd {
+                    slot: as_i32(slot),
+                    path: as_text(path),
+                });
+            }
+            ("wgpu.gfx.forget_mesh", [id]) => cmd.removed.push(as_i32(id)),
+            ("wgpu.gfx.upload_chunk", [id, rev, x, y, z, Value::Array(_, words)]) => {
+                crate::chunk::collect(
+                    &mut cmd,
+                    as_i32(id),
+                    as_i32(rev),
+                    [x, y, z].map(as_i32),
+                    words.iter().map(|(_, v)| as_i32(v) as u32),
+                );
             }
             ("wgpu.gfx.begin_mesh", [id, rev]) => {
                 if let Some(prev) = recording_mesh.take() {
@@ -557,22 +600,22 @@ mod tests {
     fn api_and_view_mod_patch_run_through_session() {
         let file = |path: &str, text: &str, is_mod| SourceFile { path: path.into(), text: text.into(), is_mod };
         let host_sim = r#"
-module demo.world : sim
+module demo.world : sim; use std.game.*
 use wgpu.input.*
 
-resource state { x: fix, jumps: i32, vw: i32, vh: i32 }
+struct StateState { x: fix, jumps: i32, vw: i32, vh: i32 }; var state: StateState = default
 phase input
 
 system handle in input {
-    for ev in inputs(InputEvent) {
+    for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
-                if k == "Space" and down { world.state.jumps += 1 }
+                if k == "Space" and down { state.jumps += 1 }
             }
-            InputEvent.Tick(dt) => { world.state.x += dt }
+            InputEvent.Tick(dt) => { state.x += dt }
             InputEvent.Resize(w, h) => {
-                world.state.vw = w
-                world.state.vh = h
+                state.vw = w
+                state.vh = h
             }
             _ => {}
         }
@@ -580,7 +623,7 @@ system handle in input {
 }
 "#;
         let host_view = r#"
-module demo.view : view
+module demo.view : view; use std.game.*
 use demo.world.*
 use wgpu.gfx.*
 
@@ -592,7 +635,7 @@ system draw_scene in render {
     clear(sky_color())
     camera(0.0, 2.0, 5.0, 0.0, 0.0)
     light(0.5, 1.0, 0.3)
-    draw_box(f32(world.state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
+    draw_box(f32(state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
     draw_box(1.0, 2.0, 3.0, 1.0, 1.0, 1.0, Color.rgba(0.2, 0.5, 0.9, 0.7), face_mask: 1)
 }
 
@@ -603,7 +646,7 @@ system draw_hud in hud {
 }
 "#;
         let view_mod = r#"
-module mod_sunset : view
+module mod_sunset : view; use std.game.*
 use wgpu.gfx.*
 use demo.view.sky_color
 
@@ -811,10 +854,10 @@ system post_fx in hud {
             is_mod,
         };
         let host_sim = r#"
-module demo.input_test : sim
+module demo.input_test : sim; use std.game.*
 use wgpu.input.*
 
-resource state {
+struct StateState {
     px: fix,
     py: fix,
     text: Text,
@@ -830,45 +873,45 @@ resource state {
     dt: fix,
     vw: i32,
     vh: i32,
-}
+}; var state: StateState = default
 
 phase input
 
 system handle in input {
-    for ev in inputs(InputEvent) {
+    for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
-                if k == "KeyA" and down { world.state.keys += 1 }
+                if k == "KeyA" and down { state.keys += 1 }
             }
             InputEvent.PointerDelta(dx, dy) => {
-                world.state.dx = dx
-                world.state.dy = dy
+                state.dx = dx
+                state.dy = dy
             }
             InputEvent.PointerPos(x, y) => {
-                world.state.px = x
-                world.state.py = y
+                state.px = x
+                state.py = y
             }
             InputEvent.MouseButton(btn, down) => {
-                if btn == 0 and down { world.state.buttons += 1 }
+                if btn == 0 and down { state.buttons += 1 }
             }
             InputEvent.Wheel(step) => {
-                world.state.wheel += step
+                state.wheel += step
             }
             InputEvent.Text(s) => {
-                world.state.text = s
+                state.text = s
             }
             InputEvent.Touch(id, phase, x, y) => {
-                world.state.touch_id = id
-                world.state.touch_phase = phase
-                world.state.tx = x
-                world.state.ty = y
+                state.touch_id = id
+                state.touch_phase = phase
+                state.tx = x
+                state.ty = y
             }
             InputEvent.Tick(dt) => {
-                world.state.dt = dt
+                state.dt = dt
             }
             InputEvent.Resize(w, h) => {
-                world.state.vw = w
-                world.state.vh = h
+                state.vw = w
+                state.vh = h
             }
         }
     }
@@ -937,15 +980,15 @@ system handle in input {
             is_mod,
         };
         let host_sim = r#"
-module demo.prim_sim : sim
+module demo.prim_sim : sim; use std.game.*
 use wgpu.input.*
 phase input
 system noop in input {
-    for _ev in inputs(InputEvent) {}
+    for _ev in inputs::<InputEvent>() {}
 }
 "#;
         let host_view = r#"
-module demo.prim_view : view
+module demo.prim_view : view; use std.game.*
 use wgpu.gfx.*
 
 system draw_scene in render {

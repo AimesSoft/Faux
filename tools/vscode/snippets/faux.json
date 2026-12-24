@@ -4,14 +4,14 @@
     "body": ["patch ${1:change} when ${2:true} on ${3:target} at #${4:anchor} {", "\torder after optional ${5:other}", "\tbefore { $0 }", "}"],
     "description": "按锚点选择，指定条件和执行顺序"
   },
-  "声明阶段系统": {
+  "声明系统": {
     "prefix": "system",
     "body": [
       "system ${1:update} in ${2:logic} {",
       "\t$0",
       "}"
     ],
-    "description": "声明阶段系统"
+    "description": "用 std.game 的声明形式登记一个系统"
   },
   "声明可挂起任务": {
     "prefix": "task",
@@ -186,29 +186,45 @@
   "声明组件": {
     "prefix": "component",
     "body": [
-      "component ${1:Name} {",
+      "struct ${1:Name} {",
       "\t${2:field}: ${3:i32}",
-      "}"
+      "}",
+      "impl Component for ${1:Name} {}"
     ],
-    "description": "声明实体组件"
+    "description": "声明组件：实现 std.game 的 Component 的结构体"
   },
-  "声明资源": {
-    "prefix": "resource",
+  "声明模块状态": {
+    "prefix": "var",
     "body": [
-      "resource ${1:Name} {",
-      "\t${2:field}: ${3:i32}",
-      "}"
+      "var ${1:name}: ${2:Type} = ${3:default}"
     ],
-    "description": "声明世界资源"
+    "description": "声明模块状态"
   },
   "声明事件": {
     "prefix": "event",
     "body": [
-      "event ${1:Name} {",
+      "struct ${1:Name} {",
       "\t${2:reason}: ${3:Text}",
+      "}",
+      "impl Event for ${1:Name} {}"
+    ],
+    "description": "声明事件：实现 std.game 的 Event 的结构体"
+  },
+  "声明阶段": {
+    "prefix": "phase",
+    "body": [
+      "phase ${1:late} after ${2:early}"
+    ],
+    "description": "用 std.game 的声明形式登记一个阶段"
+  },
+  "定义声明形式": {
+    "prefix": "form",
+    "body": [
+      "form ${1:name} for ${2:Registry} {",
+      "\t${3:clause}: ${4:field}",
       "}"
     ],
-    "description": "声明事件"
+    "description": "为注册表定义一种声明形式"
   },
   "声明枚举": {
     "prefix": "enum",

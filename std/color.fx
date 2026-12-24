@@ -2,7 +2,6 @@
 module std.color : any
 use std.math.*
 use std.text.*
-use std.bits.*
 
 struct Rgb { r: fix, g: fix, b: fix }
 

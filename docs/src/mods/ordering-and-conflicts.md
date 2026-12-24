@@ -16,9 +16,12 @@
 
 ```fx
 module game.combat : sim
+use std.game.*
 
-component Health { hp: i32, invincible: bool }
-component Partner { other: Entity }
+struct Health { hp: i32, invincible: bool }
+impl Component for Health {}
+struct Partner { other: Entity }
+impl Component for Partner {}
 
 fn damage(target: Entity, amount: i32) {
     guard alias health = target[Health]? else { return }

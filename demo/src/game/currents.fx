@@ -1,4 +1,5 @@
 module tidegarden.currents : sim
+use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 
@@ -11,27 +12,27 @@ fn swell(phase: fix) -> fix {
 }
 
 system advance_tide in environment {
-    alias tide = world.tide
+    alias tide = tidegarden.model.tide
     tide.phase += tide_speed
     if tide.phase >= 1.0 {
         tide.phase -= 1.0
         tide.cycle += 1
     }
 
-    let speed = #speed (swell(tide.phase) + fix(world.storm.level) * 0.05)
+    let speed = #speed (swell(tide.phase) + fix(storm.level) * 0.05)
     let flow = #flow Flow { dx: cos_turns(tide.phase) * speed, dy: sin_turns(tide.phase) * speed }
     for i in 0..cell_count {
-        world.flow_field.flows[i] = flow
+        flow_field.flows[i] = flow
     }
 
-    for (_, reef, deflector) in query(Reef, Deflector) {
-        world.flow_field.flows[index_of(reef.cell)] = deflector.flow
+    for (_, reef, deflector) in query2::<Reef, Deflector>() {
+        flow_field.flows[index_of(reef.cell)] = deflector.flow
     }
 }
 
 system drift in environment after advance_tide {
-    for (id, mote) in query(&Mote) {
-        let flow = world.flow_field.flows[index_of(cell_of(mote.at))]
+    for (id, mote) in query1::<&Mote>() {
+        let flow = flow_field.flows[index_of(cell_of(mote.at))]
         mote.at.x += flow.dx
         mote.at.y += flow.dy
         if not in_bounds(cell_of(mote.at)) {
@@ -46,7 +47,7 @@ system drift in environment after advance_tide {
 
 /// 新的微粒从上游的那条边漂进来。
 fn inlet() -> Position {
-    let flow = world.flow_field.flows[0]
+    let flow = flow_field.flows[0]
     let along = fix(roll(u32(side))) + 0.5
     let far = fix(side) - 0.5
     if abs(flow.dx) >= abs(flow.dy) {

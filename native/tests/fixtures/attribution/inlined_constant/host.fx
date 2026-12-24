@@ -1,8 +1,8 @@
-module base : sim
+module base : sim; use std.game.*
 phase p
 const step: i32 = 2
-resource out { n: i32, m: i32 }
+struct OutState { n: i32, m: i32 }; var out: OutState = default
 fn leaf() -> i32 { step }
 fn middle() -> i32 { leaf() + 1 }
-system top in p { world.out.n += middle() }
-system other in p { world.out.m += 5 }
+system top in p { out.n += middle() }
+system other in p { out.m += 5 }

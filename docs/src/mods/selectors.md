@@ -20,8 +20,10 @@
 
 ```fx
 module game.combat : sim
+use std.game.*
 
-component Hero { hp: i32, power: i32 }
+struct Hero { hp: i32, power: i32 }
+impl Component for Hero {}
 
 fn hit_bonus(level: i32) -> i32 {
     level * 2
@@ -106,17 +108,18 @@ patch boost_second on twice at call step[2] {
 // pipeline.fx（本体）
 module game.pipeline : sim
 
-resource trace { items: [Text] }
+struct TraceState { items: [Text] }
+var trace: TraceState = default
 
 fn execute(x: i32) -> i32 {
     #calc: let doubled = x * 2
-    #record: world.trace.items.push("值=" + format(doubled))
+    #record: trace.items.push("值=" + format(doubled))
     doubled
 }
 
 fn demo() -> i32 {
     let v = execute(6)
-    for line in world.trace.items {
+    for line in trace.items {
         print(line)
     }
     v
@@ -130,22 +133,22 @@ use game.pipeline.{trace, execute}
 
 patch around_calc on execute at #calc {
     around() {
-        world.trace.items.push("准备计算")
+        trace.items.push("准备计算")
         next()
     }
 }
 
 patch around_record on execute at #record {
     before {
-        world.trace.items.push("记录前")
+        trace.items.push("记录前")
     }
     after {
-        world.trace.items.push("记录后")
+        trace.items.push("记录后")
     }
 }
 ```
 
-运行 `fauxc run std/core.fx pipeline.fx --mod trace_mod.fx --call game.pipeline.demo --frames 0`，输出为：
+运行 `fauxc run pipeline.fx --mod trace_mod.fx --call game.pipeline.demo --frames 0`，输出为：
 
 ```text
 准备计算

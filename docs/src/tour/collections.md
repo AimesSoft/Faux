@@ -14,25 +14,26 @@ fn collect_even(limit: i32) -> [i32] {
     for i in 0..limit {
         if i % 2 == 0 { result.push(i) }
     }
-    result
+    move result
 }
 ```
 
-长度固定的数组写作 `[T; N]`，适合棋盘、背包格子这类定长连续数据：
+长度固定的数组写作 `[T; N]`，适合棋盘、固定槽位这类定长连续数据：
 
 ```fx
-resource board { cells: [i32; 16] }
+struct Board { cells: [i32; 16] }
+var board: Board = default
 
 fn clear_board() {
     for i in 0..16 {
-        world.board.cells[i] = 0
+        board.cells[i] = 0
     }
 }
 ```
 
-数组使用方括号下标访问，例如 `world.board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
+数组使用方括号下标访问，例如 `board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
 
-动态数组提供以下基础操作（完整签名见 [标准库](../reference/std.md)）：
+动态数组在 `std.core` 中提供以下基础操作（引入 `std.list.*` 还可获得 `map`、`filter`、`fold`、`sort`、`slice`、`find`、`unique`、`lower_bound` 等常用方法，优先队列、环形缓冲与并查集见 `std.collections`，完整说明见 [标准库](../reference/std.md)）：
 
 - `len()`：返回元素个数（`i32`）。
 - `first()`：返回第一个元素，空数组返回 `none`。
@@ -54,7 +55,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
+运行 `fauxc run array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
 
 ## `Map<K, V>` 与 `OrderedMap<K, V>`
 
@@ -98,7 +99,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
+运行 `fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
 
 ## 集合：`Set<T>`
 
@@ -131,11 +132,13 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
+运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
 
 ## 值语义与传递方式
 
-集合遵循值语义：把一个集合按值赋给另一个变量后，两者在逻辑上互相独立。只想读取或就地修改原容器时，应通过 `ref` / `inout` 传递位置，或用 `alias` 绑定位置，避免不必要的拷贝。
+集合遵循值语义，同时避免大的集合被悄悄复制：动态数组 `[T]`、`Map`、`OrderedMap`、`Set` 从已有位置读出时只做共享，可以读、遍历、比较、传给按值参数或绑定给 `let`；要把已有集合保存到可独立修改或返回的地方（绑定给 `var`、写进字段或容器、作为函数返回值），需要显式写 `.clone()` 复制一份，或者用 `move` 把来源移交出去（如上面 `collect_even` 末尾的 `move result`）。定长数组 `[T; N]` 照常按值复制。
+
+只想读取或就地修改原容器时，应通过 `ref` / `inout` 传递位置，或用 `alias` 绑定位置。
 
 关于对数组和 Map 执行插删、覆盖、重排与整体替换时已有位置如何变化，见 [位置与别名](places.md)。
 

@@ -1,2 +1,2 @@
 module t : sim
-resource out { n: i32 = 7 }
+struct OutState { n: i32 = 7 }; var out: OutState = default

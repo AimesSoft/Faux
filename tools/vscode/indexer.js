@@ -52,7 +52,7 @@ const SELECTOR_STEPS = [
   { label: 'block', detail: '代码块选择器', doc: '匹配花括号代码块。' },
   { label: 'array', detail: '数组字面量选择器', doc: '匹配 `[...]` 数组表达式。' },
   { label: 'tuple', detail: '元组表达式选择器', doc: '匹配 `(...)` 元组表达式。' },
-  { label: 'record', detail: '结构字面量选择器', doc: '匹配结构体/组件构造字面量。' },
+  { label: 'record', detail: '结构字面量选择器', doc: '匹配结构字面量。' },
   { label: 'update', detail: '结构更新选择器', doc: '匹配 `expr with { ... }` 更新表达式。' },
   { label: 'index', detail: '下标访问选择器', doc: '匹配 `base[index]` 下标表达式。' },
   { label: 'unary', detail: '一元运算选择器', doc: '匹配一元运算表达式。' },
@@ -66,7 +66,6 @@ const SELECTOR_STEPS = [
   { label: 'continue', detail: '继续循环选择器', doc: '匹配 `continue` 语句。' },
   { label: 'yield', detail: '任务挂起选择器', doc: '匹配 `yield` 语句。' },
   { label: 'defer', detail: '延迟块选择器', doc: '匹配 `defer` 语句。' },
-  { label: 'emit', detail: '事件发送选择器', doc: '匹配 `emit` 语句。' },
   { label: 'start', detail: '任务启动选择器', doc: '匹配 `start` 语句。' },
   { label: 'define', detail: '注册表定义选择器', doc: '匹配 `define` 表达式。' },
   { label: 'default', detail: '默认分支选择器', doc: '匹配默认分支或默认值节点。' },
@@ -87,7 +86,7 @@ const BUILTIN_TYPES = new Map([
   ['fix', { sig: 'builtin type fix', doc: '确定性定点数，在模拟域（`sim`）中跨平台逐位一致，适合游戏物理与坐标。' }],
   ['bool', { sig: 'builtin type bool', doc: '布尔类型，取值为 `true`（别名 `vrai`）或 `false`（别名 `faux`）。' }],
   ['Text', { sig: 'builtin type Text', doc: 'UTF-8 不可变文本字符串类型。' }],
-  ['Entity', { sig: 'builtin type Entity', doc: 'ECS 实体句柄，可通过 `id[Component]?` 查询组件，通过 `id.add(...)` 附加组件。' }],
+  ['Entity', { sig: 'builtin type Entity', doc: '实体句柄，由标准库 `std.game` 提供。`id[C]?` 读取组件，`id[C] = ...` 安装或覆盖组件，`id.has::<C>()` 与 `id.remove::<C>()` 检查和移除组件。' }],
   ['Array', { sig: 'builtin type Array<T> // 写作 [T]', doc: '动态数组类型，写作 `[T]`；提供 `len`、`first`、`push`、`pop`、`clear`、`contains` 等方法。' }],
   ['Map', { sig: 'builtin type Map<K, V>', doc: '键值映射表类型，支持下标访问 `m[k]?` 与 `has`、`remove`、`len` 方法。' }],
   ['OrderedMap', { sig: 'builtin type OrderedMap<K, V>', doc: '按确定性顺序迭代的键值映射表类型。' }],
@@ -99,13 +98,19 @@ const BUILTIN_TYPES = new Map([
 ]);
 
 const BUILTIN_VALUES = new Map([
-  ['world', { sig: 'builtin world', doc: '全局模拟世界句柄：通过 `world.<resource>` 访问资源字段，通过 `world.snapshot()` 获取状态快照。' }],
-  ['spawn', { sig: 'builtin fn spawn(components...) -> Entity', doc: '在世界中创建新实体并挂载给定组件，返回新实体句柄 `Entity`。' }],
-  ['destroy', { sig: 'builtin fn destroy(entity: Entity)', doc: '销毁指定实体及其全部组件。' }],
-  ['query', { sig: 'builtin fn query(Components...) -> Iterator', doc: '按组件组合查询实体；组件前加 `&` 表示可变借用，例如 `for (id, reef, store) in query(Reef, &Store)`。' }],
-  ['pairs', { sig: 'builtin fn pairs(ComponentA, ComponentB) -> Iterator', doc: '遍历满足条件的实体对，常用于碰撞检测或相邻交互。' }],
-  ['inputs', { sig: 'builtin fn inputs(CommandType) -> Iterator', doc: '读取当前帧送入模拟域的指定类型外部输入命令序列。' }],
-  ['events', { sig: 'builtin fn events(EventType) -> Iterator', doc: '读取当前帧发出的指定类型事件（由 `emit` 发送）。' }],
+  ['spawn', { sig: 'extern fn spawn(components...) -> Entity', doc: '标准库 `std.game`：创建新实体并挂载给定组件，返回实体句柄 `Entity`。' }],
+  ['destroy', { sig: 'extern fn destroy(entity: Entity)', doc: '标准库 `std.game`：销毁指定实体及其全部组件。' }],
+  ['emit', { sig: 'extern fn emit<T: Event>(value: T)', doc: '标准库 `std.game`：发出一个事件，本段结束时公开。' }],
+  ...[1, 2, 3, 4].map(n => [
+    `query${n}`,
+    {
+      sig: `extern fn query${n}<${['A', 'B', 'C', 'D'].slice(0, n).map(t => `${t}: Component`).join(', ')}>()`,
+      doc: `标准库 \`std.game\`：按 ${n} 列组件查询实体。\`C\` 只读，\`&C\` 可写，\`C?\` 可选，\`not C\` 排除，例如 \`for (id, reef, store) in query2::<Reef, &Store>()\`。`,
+    },
+  ]),
+  ['pairs', { sig: 'extern fn pairs(query)', doc: '标准库 `std.game`：遍历一个查询里互异的实体对，例如 `pairs(query1::<Position>())`。' }],
+  ['inputs', { sig: 'extern fn inputs<T>() -> [T]', doc: '标准库 `std.game`：读取当前帧送入模拟域的指定类型外部输入，写作 `inputs::<Command>()`。' }],
+  ['events', { sig: 'extern fn events<T: Event>() -> [T]', doc: '标准库 `std.game`：读取当前可见的指定类型事件（由 `emit` 发出），写作 `events::<Hit>()`。' }],
   ['schedule', { sig: 'builtin fn schedule(action_call, frames: i32)', doc: '安排一个 `action` 在指定帧数后自动执行，例如 `schedule(refund(10), frames: 500)`。' }],
   ['host', { sig: 'builtin host', doc: '在 `extend` 或宿主上下文中引用被扩展宿主实例。' }],
   ['next', { sig: 'builtin fn next(args...)', doc: '在补丁 `around` / `linear around` 中调用被拦截的原实现或下一个补丁层。' }],
@@ -114,16 +119,16 @@ const BUILTIN_VALUES = new Map([
 ]);
 
 const KEYWORDS = [
-  'module', 'use', 'struct', 'unique', 'component', 'resource', 'event', 'enum',
-  'interface', 'impl', 'type', 'registry', 'stage', 'phase', 'define', 'generate',
-  'const', 'fn', 'task', 'action', 'system', 'extend', 'patch', 'extern',
+  'module', 'use', 'struct', 'unique', 'enum',
+  'interface', 'impl', 'type', 'registry', 'form', 'stage', 'define', 'generate',
+  'const', 'fn', 'task', 'action', 'extend', 'patch', 'extern',
   'let', 'var', 'alias', 'if', 'else', 'guard', 'match', 'for', 'in', 'while',
-  'loop', 'break', 'continue', 'return', 'defer', 'emit', 'start', 'yield',
+  'loop', 'break', 'continue', 'return', 'defer', 'start', 'yield',
   'with', 'and', 'or', 'not', 'move', 'as', 'was', 'linear', 'escaping',
   'when', 'on', 'at', 'before', 'after', 'optional', 'around', 'replace',
   'case', 'map', 'add', 'scale', 'at_least', 'at_most', 'order',
   'own', 'ref', 'inout', 'pure', 'nosuspend', 'touches',
-  'sim', 'view', 'gpu', 'any', 'true', 'false', 'none', 'self', 'Self',
+  'sim', 'view', 'gpu', 'any', 'true', 'false', 'none', 'default', 'self', 'Self',
 ];
 
 const IGNORED_DIRS = new Set(['.git', 'target', 'node_modules', 'out', 'dist', '.vscode']);
@@ -465,10 +470,22 @@ function compactSlice(text, startOffset, endOffset) {
 }
 
 const TOP_LEVEL_STARTERS = new Set([
-  'was', 'extern', 'struct', 'unique', 'component', 'resource', 'event',
-  'enum', 'interface', 'impl', 'registry', 'stage', 'phase', 'define',
-  'generate', 'const', 'fn', 'task', 'action', 'system', 'extend', 'patch',
+  'was', 'extern', 'struct', 'unique', 'enum', 'interface', 'impl', 'registry',
+  'form', 'stage', 'define', 'generate', 'var', 'const', 'fn', 'task', 'action',
+  'extend', 'patch',
 ]);
+
+/** 标准库里标明组件和事件的接口。 */
+const GAME_ROLES = new Map([['Component', 'component'], ['Event', 'event']]);
+
+/** `name` 是否由 `use` 从 `module` 引入。 */
+function importsName(uses, module, name) {
+  return uses.some(u =>
+    (u.kind === 'all' && u.path === module) ||
+    (u.kind === 'some' && u.path === module && u.names.includes(name)) ||
+    (u.kind === 'itself' && u.path === `${module}.${name}`)
+  );
+}
 
 /**
  * 容错解析单个 .fx 文档，提取模块、导入、全部顶层声明、子符号与 #anchor 锚点。
@@ -907,6 +924,26 @@ function parseDocument(filePath, text) {
         skipNewlines();
         continue;
       }
+      if (eat('alias')) {
+        const nameTok = tok().kind === 'ident' ? bump() : null;
+        const endTok = skipToStatementEnd();
+        if (nameTok) {
+          children.push({
+            name: nameTok.value,
+            kind: 'assoc_place',
+            signature: compactSlice(text, startTok.offset, endTok.endOffset),
+            doc,
+            parentName,
+            moduleName,
+            domain,
+            range: makeRange(startTok, endTok),
+            selectionRange: makeRange(nameTok, nameTok),
+            children: [],
+          });
+        }
+        skipNewlines();
+        continue;
+      }
       if (eat('fn')) {
         const nameTok = tok().kind === 'ident' ? bump() : null;
         let headerEnd = nameTok || startTok;
@@ -1049,7 +1086,11 @@ function parseDocument(filePath, text) {
     if (kw === 'impl') {
       if (is('<')) skipBalanced('<', '>');
       const ifacePath = parsePath();
-      const ifaceName = ifacePath ? ifacePath.text : '';
+      let ifaceName = ifacePath ? ifacePath.text : '';
+      if (ifacePath && is('<')) {
+        const args = skipBalanced('<', '>');
+        ifaceName += compactSlice(text, args.startTok.offset, args.endTok.endOffset);
+      }
       eat('for');
       const forStart = tok();
       let forEnd = forStart;
@@ -1097,8 +1138,8 @@ function parseDocument(filePath, text) {
       continue;
     }
 
-    // 2. unique struct / struct / component / resource / event
-    if (kw === 'unique' || kw === 'struct' || kw === 'component' || kw === 'resource' || kw === 'event') {
+    // 2. unique struct / struct
+    if (kw === 'unique' || kw === 'struct') {
       let flavor = kw;
       if (kw === 'unique') {
         eat('struct');
@@ -1174,7 +1215,8 @@ function parseDocument(filePath, text) {
     if (kw === 'interface') {
       const nameTok = tok().kind === 'ident' ? bump() : null;
       const name = nameTok ? nameTok.value : '<anonymous>';
-      const headerEnd = nameTok || kwTok;
+      let headerEnd = nameTok || kwTok;
+      if (is('<')) headerEnd = skipBalanced('<', '>').endTok;
       const signature = compactSlice(text, declStart.offset, headerEnd.endOffset);
       const { children, endTok } = parseInterfaceOrImplBody(name, false, anchors);
       decls.push({
@@ -1196,10 +1238,19 @@ function parseDocument(filePath, text) {
       continue;
     }
 
-    // 5. registry / stage / phase / const
-    if (kw === 'registry' || kw === 'stage' || kw === 'phase' || kw === 'const') {
+    // 5. registry / stage / const / 模块级 var
+    if (kw === 'registry' || kw === 'stage' || kw === 'const' || kw === 'var') {
       const nameTok = tok().kind === 'ident' ? bump() : null;
       const name = nameTok ? nameTok.value : '<anonymous>';
+      let type = null;
+      if (kw === 'const' || kw === 'var') {
+        if (is('<')) skipBalanced('<', '>');
+        if (eat(':')) {
+          const typeStart = tok();
+          while (!['eof', 'newline'].includes(tok().kind) && !is('=') && !is(';')) bump();
+          if (tok() !== typeStart) type = compactSlice(text, typeStart.offset, prevTok().endOffset);
+        }
+      }
       const endTok = skipToStatementEnd();
       const signature = compactSlice(text, declStart.offset, endTok.endOffset);
       let entryType = null;
@@ -1213,6 +1264,7 @@ function parseDocument(filePath, text) {
         ownerType: null,
         kind: kw,
         entryType,
+        type,
         signature,
         moduleName,
         domain,
@@ -1286,8 +1338,8 @@ function parseDocument(filePath, text) {
       continue;
     }
 
-    // 8. fn / task / action / system
-    if (kw === 'fn' || kw === 'task' || kw === 'action' || kw === 'system') {
+    // 8. fn / task / action
+    if (kw === 'fn' || kw === 'task' || kw === 'action') {
       const namePath = parsePath();
       const name = namePath ? namePath.text : '<anonymous>';
       let headerEnd = namePath ? namePath.endTok : kwTok;
@@ -1298,7 +1350,7 @@ function parseDocument(filePath, text) {
           // Look ahead: if next non-newline is top-level starter or eof, stop (incomplete decl)
           let la = 1;
           while (tok(la).kind === 'newline') la += 1;
-          if (tok(la).kind === 'eof' || (tok(la).kind === 'ident' && TOP_LEVEL_STARTERS.has(tok(la).value))) {
+          if (tok(la).kind === 'eof' || (tok(la).kind === 'ident' && (TOP_LEVEL_STARTERS.has(tok(la).value) || tok(la + 1).kind === 'ident'))) {
             break;
           }
           bump();
@@ -1422,8 +1474,99 @@ function parseDocument(filePath, text) {
       continue;
     }
 
+    // 11. form name for Registry { clause: field }
+    if (kw === 'form') {
+      const nameTok = tok().kind === 'ident' ? bump() : null;
+      const name = nameTok ? nameTok.value : '<form>';
+      eat('for');
+      const registry = parsePath();
+      const children = [];
+      if (eat('{')) {
+        while (tok().kind !== 'eof' && !is('}')) {
+          const clauseTok = bump();
+          if (clauseTok.kind !== 'ident' || !eat(':') || tok().kind !== 'ident') continue;
+          const fieldTok = bump();
+          children.push({
+            name: clauseTok.value,
+            kind: 'clause',
+            type: fieldTok.value,
+            signature: `${clauseTok.value}: ${fieldTok.value}`,
+            doc: extractDoc(docComments, clauseTok.line),
+            parentName: name,
+            moduleName,
+            domain,
+            range: makeRange(clauseTok, fieldTok),
+            selectionRange: makeRange(clauseTok, clauseTok),
+            children: [],
+          });
+        }
+        eat('}');
+      }
+      const endTok = prevTok();
+      decls.push({
+        name,
+        shortName: name,
+        ownerType: null,
+        kind: 'form',
+        signature: compactSlice(text, declStart.offset, endTok.endOffset),
+        moduleName,
+        domain,
+        doc,
+        was: wasPath,
+        external,
+        target: registry ? registry.text : null,
+        range: makeRange(declStart, endTok),
+        selectionRange: nameTok ? makeRange(nameTok, nameTok) : makeRange(kwTok, kwTok),
+        children,
+      });
+      continue;
+    }
+
+    // 12. 用库的声明形式写的条目：`形式名 名字 ...`，可以带函数体
+    if (tok().kind === 'ident') {
+      const nameTok = bump();
+      let headerEnd = nameTok;
+      while (!['eof', 'newline'].includes(tok().kind) && !is('{') && !is('}') && !is(';')) {
+        headerEnd = bump();
+      }
+      const bodyAnchors = [];
+      const block = parseBlockAndCollectAnchors(nameTok.value, bodyAnchors, anchors);
+      decls.push({
+        name: nameTok.value,
+        shortName: nameTok.value,
+        ownerType: null,
+        kind: 'entry',
+        form: kw,
+        hasBody: block !== null,
+        signature: compactSlice(text, declStart.offset, headerEnd.endOffset),
+        moduleName,
+        domain,
+        doc,
+        was: wasPath,
+        external,
+        target: null,
+        range: makeRange(declStart, block ? block.endTok : headerEnd),
+        selectionRange: makeRange(nameTok, nameTok),
+        children: bodyAnchors,
+      });
+      continue;
+    }
+
     // Unknown top-level token: recover to next line
     skipToStatementEnd();
+  }
+
+  // 组件和事件是实现了标准库标记接口的普通结构
+  for (const impl of decls) {
+    if (impl.kind !== 'impl') continue;
+    const parts = impl.iface.split('.');
+    const role = GAME_ROLES.get(parts[parts.length - 1]);
+    const prefix = parts.slice(0, -1).join('.');
+    const fromGame = prefix
+      ? prefix === 'std.game' || (prefix === 'game' && importsName(uses, 'std', 'game'))
+      : importsName(uses, 'std.game', parts[0]) && !decls.some(d => d.kind === 'interface' && d.name === parts[0]);
+    const record = role && fromGame && decls.find(d => d.kind === 'struct' && d.name === impl.forType);
+    if (record) record.role = role;
   }
 
   return {
@@ -1639,8 +1782,11 @@ class WorkspaceIndex {
     if (!doc) return [];
     const mapNode = sym => ({
       name: sym.name,
-      detail: sym.kind === 'field' ? (sym.type || '') : (sym.was ? `was ${sym.was}` : sym.kind),
+      detail: sym.kind === 'field' || sym.kind === 'clause' ? (sym.type || '') : (sym.was ? `was ${sym.was}` : sym.form || sym.role || sym.kind),
       kind: sym.kind,
+      form: sym.form,
+      hasBody: sym.hasBody,
+      role: sym.role,
       signature: sym.signature,
       doc: sym.doc,
       range: sym.range,
@@ -1735,15 +1881,26 @@ class WorkspaceIndex {
       // `alias x = id[Comp]?` or `let x = id[Comp]?`
       m = /\b(?:let|var|alias)\s+([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s*=\s*[\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*\s*\[\s*([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s*\]/u.exec(text);
       if (m) {
-        const comp = this._findDeclByName(doc, m[2]).find(r => ['component', 'struct', 'unique struct'].includes(r.symbol.kind));
+        const comp = this._findDeclByName(doc, m[2]).find(r => ['struct', 'unique struct'].includes(r.symbol.kind));
         if (comp) env.set(m[1], comp.symbol.name);
       }
 
-      // `for (a, b, c) in query(CompA, &CompB)`
-      m = /\bfor\s*\(([^)]+)\)\s+in\s+query\s*\(([^)]+)\)/u.exec(text);
+      // `alias x = 模块状态` 或其字段
+      m = /\balias\s+([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s*=\s*([\p{Alphabetic}_][\p{Alphabetic}\p{N}_.]*)\s*(?:\/\/.*)?$/u.exec(text);
+      if (m) {
+        const t = this._typeOfChain(doc, env, m[2].split('.'));
+        if (t) env.set(m[1], t);
+      }
+
+      // `for (a, b, c) in query2::<CompA, &CompB>()`；`not C` 只筛选，不产生元组项
+      m = /\bfor\s*\(([^()]+)\)\s+in\s+query[1-4]\s*::\s*<([^>]+)>/u.exec(text);
       if (m) {
         const vars = m[1].split(',').map(s => s.trim());
-        const comps = m[2].split(',').map(s => s.trim().replace(/^&/, ''));
+        const comps = m[2]
+          .split(',')
+          .map(s => s.trim())
+          .filter(s => s && !/^not\s/.test(s))
+          .map(s => stripTypeName(s.replace(/^&\s*/, '')));
         if (vars[0] && vars[0] !== '_') env.set(vars[0], 'Entity');
         for (let k = 0; k < comps.length; k++) {
           const v = vars[k + 1];
@@ -1751,14 +1908,37 @@ class WorkspaceIndex {
         }
       }
 
-      // `for cmd in inputs(Command)` / `for ev in events(MyEvent)`
-      m = /\bfor\s+([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s+in\s+(?:inputs|events)\s*\(\s*([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s*\)/u.exec(text);
+      // `for cmd in inputs::<Command>()` / `for ev in events::<MyEvent>()`
+      m = /\bfor\s+([\p{Alphabetic}_][\p{Alphabetic}\p{N}_]*)\s+in\s+(?:inputs|events)\s*::\s*<\s*([\p{Alphabetic}_][\p{Alphabetic}\p{N}_.]*)\s*>/u.exec(text);
       if (m) {
-        env.set(m[1], m[2]);
+        env.set(m[1], stripTypeName(m[2]));
       }
     }
 
     return env;
+  }
+
+  /** 点分路径开头的局部变量或模块状态：它的类型，以及用掉了几段路径。 */
+  _chainHead(doc, localTypes, parts) {
+    if (localTypes.has(parts[0])) return { type: localTypes.get(parts[0]), used: 1 };
+    const state = this._findDeclByName(doc, parts[0]).find(r => r.symbol.kind === 'var');
+    if (state) return { type: stripTypeName(state.symbol.type), used: 1 };
+    for (let split = parts.length - 1; split >= 1; split--) {
+      const docs = this._docsInModule(parts.slice(0, split).join('.'));
+      const hit = this._findDeclInDocs(docs, parts[split]).find(r => r.symbol.kind === 'var');
+      if (hit) return { type: stripTypeName(hit.symbol.type), used: split + 1 };
+    }
+    return { type: null, used: 0 };
+  }
+
+  /** 沿字段走完整条路径后的类型。 */
+  _typeOfChain(doc, localTypes, parts) {
+    let { type, used } = this._chainHead(doc, localTypes, parts);
+    for (let idx = used; type && idx < parts.length; idx++) {
+      const mems = this._findMembersOfType(doc, type, parts[idx]);
+      type = mems[0]?.symbol?.type ? stripTypeName(mems[0].symbol.type) : null;
+    }
+    return type;
   }
 
   _findDeclInDocs(docs, name) {
@@ -1845,7 +2025,7 @@ class WorkspaceIndex {
     for (const d of orderedDocs) {
       for (const decl of d.decls) {
         // Record fields / Enum variants / Interface methods & assoc types
-        if (decl.name === typeName && ['struct', 'unique struct', 'component', 'resource', 'event', 'enum', 'interface', 'extend'].includes(decl.kind)) {
+        if (decl.name === typeName && ['struct', 'unique struct', 'enum', 'interface', 'extend'].includes(decl.kind)) {
           for (const child of decl.children || []) {
             if (!memberName || child.name === memberName) {
               push({ filePath: d.filePath, range: child.range, selectionRange: child.selectionRange, symbol: child });
@@ -1923,18 +2103,7 @@ class WorkspaceIndex {
       }
     }
 
-    // 4. `world.<resource>` or `world.<resource>.<field>`
-    if (parts[0] === 'world' && parts.length >= 2) {
-      if (parts.length === 2) {
-        const resHits = this._findDeclByName(doc, parts[1]).filter(r => r.symbol.kind === 'resource');
-        if (resHits.length) return resHits;
-      } else if (parts.length >= 3) {
-        const fieldHits = this._findMembersOfType(doc, parts[1], parts[2]);
-        if (fieldHits.length) return fieldHits;
-      }
-    }
-
-    // 5. `Type.member` (Enum.Variant, Struct.field, Interface.method, impl method)
+    // 4. `Type.member` (Enum.Variant, Struct.field, Interface.method, impl method)
     if (parts.length === 2) {
       const memberHits = this._findMembersOfType(doc, parts[0], parts[1]);
       if (memberHits.length) return memberHits;
@@ -1998,29 +2167,17 @@ class WorkspaceIndex {
       if (targetHits.length) return targetHits;
     }
 
-    // If chain has multiple parts (e.g. `a.b.Sym`, `Type.method`, `Enum.Variant`, `var.field`, `world.economy.nutrients`)
+    // If chain has multiple parts (e.g. `a.b.Sym`, `Type.method`, `Enum.Variant`, `var.field`, `economy.nutrients`)
     if (prefixChain.length >= 2) {
       const qualified = this._resolveQualifiedPath(doc, prefixChain);
       if (qualified.length) return qualified;
 
       // Try local variable type inference for receiver `prefixChain[0]` or chained fields
       const localTypes = this._collectLocalTypes(doc, line);
-      let currentType = localTypes.get(prefixChain[0]) || null;
-      if (!currentType && prefixChain[0] === 'world' && prefixChain.length >= 2) {
-        currentType = prefixChain[1];
-        for (let idx = 2; idx < prefixChain.length; idx++) {
-          const mems = this._findMembersOfType(doc, currentType, prefixChain[idx]);
-          if (idx === prefixChain.length - 1 && mems.length) return mems;
-          currentType = mems[0]?.symbol?.type ? stripTypeName(mems[0].symbol.type) : null;
-          if (!currentType) break;
-        }
-      } else if (currentType) {
-        for (let idx = 1; idx < prefixChain.length; idx++) {
-          const mems = this._findMembersOfType(doc, currentType, prefixChain[idx]);
-          if (idx === prefixChain.length - 1 && mems.length) return mems;
-          currentType = mems[0]?.symbol?.type ? stripTypeName(mems[0].symbol.type) : null;
-          if (!currentType) break;
-        }
+      const owner = this._typeOfChain(doc, localTypes, prefixChain.slice(0, -1));
+      if (owner) {
+        const mems = this._findMembersOfType(doc, owner, prefixChain[prefixChain.length - 1]);
+        if (mems.length) return mems;
       }
 
       // Fallback: find any field or method named `ctx.word` in visible modules
@@ -2201,52 +2358,7 @@ class WorkspaceIndex {
 
       const matchesPrefix = name => !prefix || name.startsWith(prefix);
 
-      // 3a. `world.` -> all visible resources + `snapshot`
-      if (qualifierStr === 'world') {
-        const visibleMods = new Set(this._visibleModuleNames(doc));
-        for (const d of this.documents.values()) {
-          if (!visibleMods.has(d.moduleName) && d.filePath !== doc.filePath) continue;
-          for (const decl of d.decls) {
-            if (decl.kind === 'resource' && matchesPrefix(decl.name)) {
-              push({
-                label: decl.name,
-                kind: 'field',
-                detail: decl.signature,
-                documentation: decl.doc || `模块 ${decl.moduleName} 的资源`,
-                insertText: decl.name,
-              });
-            }
-          }
-        }
-        if (matchesPrefix('snapshot')) {
-          push({
-            label: 'snapshot',
-            kind: 'method',
-            detail: 'world.snapshot()',
-            documentation: '获取当前模拟世界的状态快照。',
-            insertText: 'snapshot()',
-          });
-        }
-        return items;
-      }
-
-      // 3b. `world.<resource>.` -> fields of that resource
-      if (qualifierParts[0] === 'world' && qualifierParts.length === 2) {
-        for (const mem of this._findMembersOfType(doc, qualifierParts[1])) {
-          if (matchesPrefix(mem.symbol.name)) {
-            push({
-              label: mem.symbol.name,
-              kind: 'field',
-              detail: mem.symbol.signature,
-              documentation: mem.symbol.doc,
-              insertText: mem.symbol.name,
-            });
-          }
-        }
-        return items;
-      }
-
-      // 3c. Module prefix or imported module alias (e.g. `shell.` or `tidegarden.data.`)
+      // 3a. Module prefix or imported module alias (e.g. `shell.` or `tidegarden.data.`)
       let targetModName = null;
       if (this._docsInModule(qualifierStr).length > 0) {
         targetModName = qualifierStr;
@@ -2265,7 +2377,7 @@ class WorkspaceIndex {
             if (matchesPrefix(decl.name)) {
               push({
                 label: decl.name,
-                kind: declKindToCompletionKind(decl.kind),
+                kind: declKindToCompletionKind(decl),
                 detail: decl.signature,
                 documentation: decl.doc,
                 insertText: decl.name,
@@ -2291,14 +2403,14 @@ class WorkspaceIndex {
         }
       }
 
-      // 3d. Type name directly (e.g. `Command.`, `Color.`, `Array.`, `Reef.`)
+      // 3b. Type name directly (e.g. `Command.`, `Color.`, `Array.`, `Reef.`)
       const lastQual = qualifierParts[qualifierParts.length - 1];
       for (const mem of this._findMembersOfType(doc, lastQual)) {
         const label = mem.symbol.shortName || mem.symbol.name;
         if (matchesPrefix(label)) {
           push({
             label,
-            kind: declKindToCompletionKind(mem.symbol.kind),
+            kind: declKindToCompletionKind(mem.symbol),
             detail: mem.symbol.signature,
             documentation: mem.symbol.doc,
             insertText: label,
@@ -2306,20 +2418,16 @@ class WorkspaceIndex {
         }
       }
 
-      // 3e. Local variable receiver (e.g. `reef.`, `store.`)
+      // 3c. Local variable or module state receiver (e.g. `reef.`, `economy.`)
       const localTypes = this._collectLocalTypes(doc, line);
-      let curType = localTypes.get(qualifierParts[0]) || null;
-      for (let idx = 1; curType && idx < qualifierParts.length; idx++) {
-        const nextMems = this._findMembersOfType(doc, curType, qualifierParts[idx]);
-        curType = nextMems[0]?.symbol?.type ? stripTypeName(nextMems[0].symbol.type) : null;
-      }
+      const curType = this._typeOfChain(doc, localTypes, qualifierParts);
       if (curType) {
         for (const mem of this._findMembersOfType(doc, curType)) {
           const label = mem.symbol.shortName || mem.symbol.name;
           if (matchesPrefix(label)) {
             push({
               label,
-              kind: declKindToCompletionKind(mem.symbol.kind),
+              kind: declKindToCompletionKind(mem.symbol),
               detail: mem.symbol.signature,
               documentation: mem.symbol.doc,
               insertText: label,
@@ -2345,7 +2453,7 @@ class WorkspaceIndex {
           if (matchesPrefix(decl.name)) {
             push({
               label: decl.name,
-              kind: declKindToCompletionKind(decl.kind),
+              kind: declKindToCompletionKind(decl),
               detail: decl.signature,
               documentation: decl.doc || (decl.moduleName ? `模块 ${decl.moduleName}` : ''),
               insertText: decl.name,
@@ -2362,7 +2470,7 @@ class WorkspaceIndex {
         if (matchesPrefix(decl.name)) {
           push({
             label: decl.name,
-            kind: declKindToCompletionKind(decl.kind),
+            kind: declKindToCompletionKind(decl),
             detail: decl.signature,
             documentation: decl.doc,
             insertText: decl.name,
@@ -2418,7 +2526,7 @@ class WorkspaceIndex {
       if (matchesPrefix(name)) {
         push({
           label: name,
-          kind: name === 'world' || name === 'host' || name === 'self' ? 'variable' : 'function',
+          kind: name === 'host' || name === 'self' ? 'variable' : 'function',
           detail: info.sig,
           documentation: info.doc,
           insertText: name,
@@ -2443,15 +2551,11 @@ class WorkspaceIndex {
   }
 }
 
-function declKindToCompletionKind(kind) {
-  switch (kind) {
+function declKindToCompletionKind(symbol) {
+  switch (symbol.kind) {
     case 'struct':
     case 'unique struct':
-    case 'component':
-    case 'resource':
-      return 'struct';
-    case 'event':
-      return 'event';
+      return symbol.role === 'event' ? 'event' : 'struct';
     case 'enum':
       return 'enum';
     case 'interface':
@@ -2459,12 +2563,17 @@ function declKindToCompletionKind(kind) {
     case 'fn':
     case 'task':
     case 'action':
-    case 'system':
     case 'generate':
       return 'function';
+    case 'entry':
+      return symbol.hasBody ? 'function' : 'constant';
+    case 'form':
+      return 'keyword';
     case 'method':
       return 'method';
     case 'field':
+    case 'clause':
+    case 'assoc_place':
       return 'field';
     case 'variant':
       return 'enumMember';
@@ -2474,7 +2583,6 @@ function declKindToCompletionKind(kind) {
     case 'define':
     case 'registry':
     case 'stage':
-    case 'phase':
       return 'constant';
     case 'anchor':
       return 'anchor';

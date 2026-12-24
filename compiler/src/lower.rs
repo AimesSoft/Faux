@@ -229,16 +229,37 @@ impl<'a> Lower<'a> {
         for (id, symbol) in res.symbols.iter().enumerate() {
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
+                DeclKind::State { param: Some((param, _)), .. } => {
+                    for (template, argument) in &self.checked.instances {
+                        if *template != id { continue; }
+                        let name = crate::core::Id::named(symbol.module.clone(), symbol.name.clone()).specialized(argument);
+                        let root = SymId(res.symbols.len() + self.out.state_instances.len());
+                        let terms: Vec<_> = self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
+                            .filter_map(|ty| crate::check::source_terms(res, ty)).flatten().collect();
+                        let actual = state_argument(argument, &terms);
+                        let Some(actual) = actual else {
+                            self.error(format!("不能还原状态实参 `{}`", name.name));
+                            continue;
+                        };
+                        let ty = crate::check::instantiate(&self.sigs.states[&id], &[(param.clone(), actual)]);
+                        self.out.qualified_names.insert(root, format!("{}.{}", symbol.module, name.name));
+                        self.out.resources.push((root, name.name, self.zero(&ty)));
+                        self.out.state_types.insert(root, ty);
+                        self.out.state_instances.push((id, argument.clone(), root));
+                    }
+                }
+                DeclKind::State { param: None, .. } => {
+                    let ty = &self.sigs.states[&id];
+                    self.out.qualified_names.insert(id, self.qualified(id));
+                    self.out.state_types.insert(id, ty.clone());
+                    self.out.resources.push((id, symbol.name.clone(), self.zero(ty)));
+                }
                 DeclKind::Record { flavor, .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
                     let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
                     let info = RecordInfo { name: symbol.name.clone(), fields, component: *flavor == Record::Component };
                     self.out.records.insert(id, info);
                     self.out.field_types.insert(id, self.sigs.fields[&id].iter().map(|f| f.ty.clone()).collect());
-                    if *flavor == Record::Resource {
-                        let zero = self.zero(&Ty::Record(id));
-                        self.out.resources.push((id, symbol.name.clone(), zero));
-                    }
                 }
                 DeclKind::Enum { .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
@@ -249,7 +270,7 @@ impl<'a> Lower<'a> {
                 }
                 DeclKind::Registry { .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
-                    self.out.registries.push((id, symbol.name.clone()));
+                    if symbol.module != "std.game" { self.out.registries.push((id, symbol.name.clone())); }
                 }
                 _ => {}
             }
@@ -422,15 +443,24 @@ impl<'a> Lower<'a> {
                             self.routine(file, sym.unwrap(), routine, body);
                         }
                     }
-                    DeclKind::Const { value, .. } => {
+                    DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => {
                         let sym = sym.unwrap();
-                        let ty = self.sigs.consts[&sym].clone();
+                        let state = self.sigs.states.get(&sym);
+                        let ty = state.unwrap_or_else(|| &self.sigs.consts[&sym]).clone();
                         let func = self.reserve(self.qualified(sym), file);
                         let outer = self.begin(file, 0, ty.clone());
                         let result = self.node(sym, None, false, vec![], None, &mut |l, _| l.coerced(value, &ty));
                         self.emit(Instr::Ret(result));
                         self.end(func, outer, file);
-                        self.out.consts.push((sym, func));
+                        if matches!(decl.kind, DeclKind::State { param: Some(_), .. }) {
+                            for (template, _, root) in &self.out.state_instances {
+                                if *template == sym { self.out.resource_initializers.push((*root, func)); }
+                            }
+                        } else if state.is_some() {
+                            self.out.resource_initializers.push((sym, func));
+                        } else {
+                            self.out.consts.push((sym, func));
+                        }
                     }
                     DeclKind::Define(define) => defines.push((file, define)),
                     DeclKind::Generate { order, body, .. } => generates.push((file, sym.unwrap(), order, body)),
@@ -442,6 +472,14 @@ impl<'a> Lower<'a> {
         // 直接写出来的内容先登记，然后是各个生成器。
         let func = self.reserve("define".into(), 0);
         let outer = self.begin(0, 0, Ty::Unit);
+        // 先给全部静态条目编号；编号可前向引用，条目内容仍按登记顺序求值。
+        for (file, define) in &defines {
+            if let ExprKind::Field { base, name } = &define.target.kind
+                && let Some(Target::Sym(registry)) = self.res.refs.get(&(*file, base.id))
+            {
+                self.out.entry_keys.entry(*registry).or_default().push(name.clone());
+            }
+        }
         for (file, define) in defines {
             self.within(file, |l| l.define(define));
         }
@@ -500,7 +538,15 @@ impl<'a> Lower<'a> {
 
     fn resource_initializers(&mut self) {
         for (id, _, _) in self.out.resources.clone() {
-            let file = self.res.symbols[id.0].file;
+            let root = id;
+            let template = self.out.state_instances.iter().find(|(_, _, r)| *r == root).map_or(root, |(s, _, _)| *s);
+            let (file, decl) = self.symbol_decl(template);
+            if matches!(decl.kind, DeclKind::State { value: Some(_), .. }) { continue; }
+            let id = match self.out.state_types.get(&root) {
+                Some(Ty::Record(record)) => *record,
+                Some(_) => continue,
+                None => unreachable!(),
+            };
             let fields = &self.sigs.fields[&id];
             if !fields.iter().any(|field| field.has_default) {
                 continue;
@@ -517,7 +563,7 @@ impl<'a> Lower<'a> {
             self.emit(Instr::Record(result, id, slots));
             self.emit(Instr::Ret(result));
             self.end(func, outer, outer_file);
-            self.out.resource_initializers.push((id, func));
+            self.out.resource_initializers.push((root, func));
         }
     }
 
@@ -945,11 +991,31 @@ impl<'a> Lower<'a> {
                 let place = self.place(place);
                 self.declare(binder, place);
             }
+            // 列也是映射：覆盖保留见证，第一次安装才分配序号。
+            StmtKind::Assign { place, op: None, value }
+                if self.checked.column(self.file, peel(place)).is_some() =>
+            {
+                let (key, component) = self.checked.column(self.file, peel(place)).unwrap();
+                let entity = self.expr(key);
+                let value = self.expr(value);
+                let (present, dst) = (self.slot(), self.slot());
+                let (insert, end) = (self.label(), self.label());
+                self.pos = stmt.pos;
+                self.emit(Instr::Has(present, entity, component));
+                self.emit(Instr::JumpUnless(present, insert));
+                self.emit(Instr::Component(dst, entity, component));
+                self.emit(Instr::Store(dst, value));
+                self.emit(Instr::Jump(end));
+                self.mark(insert);
+                self.emit(Instr::Attach(entity, value));
+                self.mark(end);
+            }
             // `表[键] = 值`：键不在就插入。
             StmtKind::Assign { place, op: None, value }
-                if matches!(&peel(place).kind, ExprKind::Index { base, .. } if matches!(self.ty(base), Ty::Map(..) | Ty::OrderedMap(..))) =>
+                if matches!(&peel(place).kind, ExprKind::Index { base, index } if matches!(self.ty(self.checked.index(self.file, base, index).0), Ty::Map(..) | Ty::OrderedMap(..))) =>
             {
                 let ExprKind::Index { base, index } = &peel(place).kind else { unreachable!() };
+                let (base, index) = self.checked.index(self.file, base, index);
                 let want = self.ty(place);
                 let table = self.place(base);
                 let key = self.expr(index);
@@ -1042,10 +1108,6 @@ impl<'a> Lower<'a> {
             }
             StmtKind::Defer(body) => self.defer(body, None),
             StmtKind::Yield { .. } => self.emit(Instr::Yield),
-            StmtKind::Emit(event) => {
-                let event = self.expr(event);
-                self.emit(Instr::Emit(event));
-            }
             StmtKind::Start(call) => {
                 if let Some((func, args)) = self.deferred_call(call) {
                     self.emit(Instr::Start(func, args));
@@ -1219,21 +1281,21 @@ impl<'a> Lower<'a> {
     /// `for … in e` 的 e。
     fn source(&mut self, iter: &'a Expr) -> (Source, Shape) {
         let row = |count: usize| Shape::Row((0..count).map(|_| Shape::Leaf).collect());
-        if let ExprKind::Call { callee, args, .. } = &iter.kind
+        if let ExprKind::Call { callee, .. } = &iter.kind
             && let ExprKind::Name(name) = &callee.kind
             && self.target(callee) == Some(&Target::Intrinsic)
         {
-            match (name.as_str(), args.as_slice()) {
-                ("query", terms) => {
+            match (name.as_str(), crate::framework::arguments(iter)) {
+                (name, terms) if crate::framework::query(name).is_some() => {
                     let terms = self.terms(terms);
                     let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
                     return (Source::Query(terms), row(count));
                 }
                 ("pairs", [Arg { value, .. }]) => {
-                    if let ExprKind::Call { callee, args, .. } = &value.kind
-                        && matches!(&callee.kind, ExprKind::Name(name) if name == "query")
+                    if let ExprKind::Call { callee, .. } = &value.kind
+                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some())
                     {
-                        let terms = self.terms(args);
+                        let terms = self.terms(crate::framework::arguments(value));
                         let count = 1 + terms.iter().filter(|(_, term)| *term != Term::Without).count();
                         return (Source::Pairs(terms), Shape::Row(vec![row(count), row(count)]));
                     }
@@ -1394,6 +1456,14 @@ impl<'a> Lower<'a> {
                 let value = self.expr(inner);
                 let dst = self.slot();
                 self.emit(Instr::Unwrap(dst, value));
+                dst
+            }
+            ExprKind::Try(inner) if matches!(self.target(inner), Some(Target::MissingEntry(_))) =>
+                self.constant(Value::Optional(Tag::default(), None)),
+            ExprKind::Try(inner) if matches!(self.target(inner), Some(Target::Entry(..))) => {
+                let id = self.expr(inner);
+                let dst = self.slot();
+                self.emit(Instr::Some(dst, id));
                 dst
             }
             ExprKind::Try(inner) => {
@@ -1590,12 +1660,19 @@ impl<'a> Lower<'a> {
     fn project(&mut self, expr: &'a Expr) -> Slot {
         self.pos = expr.pos;
         let dst = self.slot();
+        if let Some(arg) = self.checked.state_args.get(&(self.file, expr.id))
+            && let Some(Target::Sym(id)) = self.target(expr)
+        {
+            self.emit(Instr::StateInstance(dst, *id, crate::emit::core_type(self.res, arg)));
+            return dst;
+        }
         match &expr.kind {
             ExprKind::Name(name) => match self.target(expr) {
                 Some(Target::Local(id)) => match self.f.locals.get(id) {
                     Some(slot) => self.emit(Instr::Local(dst, *slot)),
                     None => self.error(format!("`{name}` 在这里没有槽")),
                 },
+                Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.emit(Instr::Resource(dst, *id)),
                 Some(Target::Sym(id)) => self.global(dst, *id),
                 _ => self.error(format!("`{name}` 不是位置")),
             },
@@ -1624,20 +1701,18 @@ impl<'a> Lower<'a> {
                     }
                 }
             },
-            ExprKind::Index { base, index } => match self.ty(base) {
-                Ty::Entity => {
-                    let entity = self.expr(base);
-                    if let Some(Target::Sym(component)) = self.target(index) {
-                        self.emit(Instr::Component(dst, entity, *component));
-                    }
-                }
-                _ => {
+            ExprKind::Index { base, index } => {
+                if let Some((key, component)) = self.checked.column(self.file, expr) {
+                    let entity = self.expr(key);
+                    self.emit(Instr::Component(dst, entity, component));
+                } else {
+                    let (base, index) = self.checked.index(self.file, base, index);
                     let whole = self.place(base);
                     let index = self.expr(index);
                     self.pos = expr.pos;
                     self.emit(Instr::Index(dst, whole, index));
                 }
-            },
+            }
             ExprKind::Force(inner) => {
                 let whole = self.place(inner);
                 self.emit(Instr::Inner(dst, whole));
@@ -1893,14 +1968,11 @@ impl<'a> Lower<'a> {
             self.emit(Instr::InsertKey(dst, table, key, item));
             return dst;
         }
-        if matches!(&base.kind, ExprKind::Name(world) if world == "world") && name == "snapshot" {
-            self.emit(Instr::Snapshot(dst));
-            return dst;
-        }
         if self.ty(base) != Ty::Entity {
             return self.apply(call, Some(base), args);
         }
         let entity = self.expr(base);
+        let args = crate::framework::arguments(call);
         let component = |l: &Self| match l.target(&args[0].value) {
             Some(Target::Sym(id)) => *id,
             _ => SymId(0),
@@ -2096,6 +2168,12 @@ impl<'a> Lower<'a> {
         match name {
             "Map" | "OrderedMap" => self.emit(Instr::Const(dst, Value::Map(Tag::default(), Default::default()))),
             "Set" => self.emit(Instr::Const(dst, Value::Set(Default::default()))),
+            "snapshot" => self.emit(Instr::Snapshot(dst)),
+            "emit" => {
+                let event = self.expr(&args[0].value);
+                self.emit(Instr::Emit(event));
+                self.emit(Instr::Const(dst, Value::Unit));
+            }
             "spawn" => {
                 let components = args.iter().map(|arg| self.expr(&arg.value)).collect();
                 self.pos = call.pos;
@@ -2154,6 +2232,32 @@ impl<'a> Lower<'a> {
 }
 
 /// 去掉 `#名`。
+// 泛型函数里写出的表<[T]>，实例化后可能没有任何一处源码直接写过 [i32]。
+fn state_argument(ty: &crate::core::Ty, terms: &[(crate::core::Ty, Ty)]) -> Option<Ty> {
+    use crate::core::Ty as Wire;
+    if let Some((_, source)) = terms.iter().find(|(term, _)| term == ty) { return Some(source.clone()); }
+    let mut head = ty;
+    let mut args = vec![];
+    while let Wire::App { head: left, arg } = head {
+        args.push(state_argument(arg, terms)?);
+        head = left;
+    }
+    let Wire::Prim { name } = head else { return None; };
+    let mut next = || args.pop().map(Box::new);
+    Some(match name.as_str() {
+        "array" => Ty::Array(next()?),
+        "optional" => Ty::Optional(next()?),
+        "set" => Ty::Set(next()?),
+        "Wrap" => Ty::Wrap(next()?),
+        "Sat" => Ty::Sat(next()?),
+        "map" => Ty::Map(next()?, next()?),
+        "orderedMap" => Ty::OrderedMap(next()?, next()?),
+        "fixedArray" => Ty::FixedArray(next()?, next()?),
+        "tuple" => Ty::Tuple(args.into_iter().rev().collect()),
+        _ => return None,
+    })
+}
+
 fn peel(expr: &Expr) -> &Expr {
     match &expr.kind {
         ExprKind::Labeled { inner, .. } => peel(inner),

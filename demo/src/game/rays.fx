@@ -1,4 +1,5 @@
 module tidegarden.rays : sim
+use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 
@@ -7,7 +8,7 @@ const hungry: i32 = 30
 fn nearest_mote(from: Position, range: i32) -> Entity? {
     var nearest: Entity? = none
     var best = range + 1
-    for (id, mote) in query(Mote) {
+    for (id, mote) in query1::<Mote>() {
         let dist = distance(cell_of(mote.at), cell_of(from))
         if dist < best {
             best = dist
@@ -19,7 +20,7 @@ fn nearest_mote(from: Position, range: i32) -> Entity? {
 
 fn choose_mood(id: Entity) -> Mood {
     guard let ray = id[Ray]? else { return Mood.Idle }
-    if world.storm.level > 0 { return Mood.Flee }
+    if storm.level > 0 { return Mood.Flee }
     if ray.fed < hungry, let target = nearest_mote(ray.at, 6) { return Mood.Feed(target) }
     if distance(cell_of(ray.at), ray.nest) > 12 { return Mood.Home }
     Mood.Idle

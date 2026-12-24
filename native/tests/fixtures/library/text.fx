@@ -1,5 +1,6 @@
 // 文本。
 module text_test : any
+use std.bits.*
 use std.text.*
 
 fn check(name: Text, ok: bool, failed: inout i32) {
@@ -28,6 +29,7 @@ fn main() {
     for bad in ["", "-", "+", "1a", " 1", "2147483648", "-2147483649", "99999999999999999999", "1.0"] { check("不是整数 " + bad, bad.to_int() == none, &failed) }
     check("读小数", ("3.25".to_fix() ?? 0.0) == 3.25 and ("-0.5".to_fix() ?? 0.0) == -0.5 and ("+7".to_fix() ?? 0.0) == 7.0, &failed)
     check("取最近的一格", ("0.1".to_fix() ?? 0.0) == 0.1 and ("0.99999999999".to_fix() ?? 0.0) == 1.0 and ("0.123456789012345678901234".to_fix() ?? 0.0) == 0.123456789012, &failed)
+    check("两头的边界", ("-2147483648".to_fix() ?? 0.0) == fix_from_bits(-9223372036854775807 - 1) and ("2147483647.5".to_fix() ?? 0.0) == 2147483647.5 and "-2147483648.5".to_fix() == none, &failed)
     for bad in ["", ".", "1.", ".5", "1.2.3", "1e3", "2147483648", "2147483647.99999999999", "-"] { check("不是小数 " + bad, bad.to_fix() == none, &failed) }
     if failed == 0 { print("全部通过") }
 }

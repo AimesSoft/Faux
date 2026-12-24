@@ -15,6 +15,8 @@ extern unique struct SaveTicket
 extern struct WorldSnapshot
 
 extern fn SaveSlot.custom(path: Text) -> SaveSlot
+/// 取下当前的全部状态，供存档使用。
+extern fn snapshot() -> WorldSnapshot
 extern fn save_ticket(slot: SaveSlot) -> SaveTicket
 /// 发出存档请求。请求在帧提交之后由外壳履行；槽与票对不上则不履行。
 extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapshot)
@@ -24,7 +26,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 
 ## 标准库与外壳接口的划分
 
-标准库（`std/`）只包含两个模块：`std.core` 与 `std.shell`。
+标准库（`std/`）除声明运行时与框架边界的 `std.core`、`std.game`、`std.shell` 外，还包含二十个用 Faux 写的常用模块（其中 `std.bits` 和 `std.text` 各声明了少量由运行时提供的底层原语），详见 [标准库](../reference/std.md)。`fauxc` 等工具会按 `use` 自动补齐用到的标准库模块，命令行不必手列。
 
 绘制与输入接口不在标准库里，而是由各自外壳按自己的平台能力声明并提供。例如基于 `wgpu` 的跨平台原生 GPU 外壳把接口放在 `shell/wgpu/api/` 下，分别声明为 `wgpu.gfx`（表现域绘制与后处理着色器）与 `wgpu.input`（模拟域输入事件）。换用其他外壳（如浏览器或 Apple 原生外壳）时，使用对应外壳声明的渲染与输入模块。
 
@@ -42,6 +44,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 
 ```fx
 module demo.extern_dispatch : sim
+use std.game.*
 
 extern fn emit_metric(name: Text, value: i32)
 extern fn missing_host_fn() -> i32
@@ -66,11 +69,11 @@ Faux 不在函数签名上另写权限标注，也没有“当前环境有什么
 ```fx
 module game.save_ex : sim
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 /// 存档要用外壳发的票。票只能往下传，不能留着。
 fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
-    shell.write_save(move ticket, slot, world.snapshot())
+    shell.write_save(move ticket, slot, snapshot())
 }
 
 fn request_save(slot: SaveSlot) {

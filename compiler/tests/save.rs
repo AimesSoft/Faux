@@ -86,7 +86,7 @@ fn strip_log(snapshot_json: &str) -> serde_json::Value {
 #[test]
 fn lossless_value_encoding_roundtrip_and_transient_rejection() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
 struct ItemDef { weight: i32 }
 registry Items: ItemDef
@@ -95,7 +95,7 @@ define Items.apple = ItemDef { weight: 3 }
 define Items.stone = ItemDef { weight: 9 }
 struct Pair { a: i32, b: Text }
 enum Kind { Empty, Tagged(i32, Text) }
-resource R { x: i32 = 0 }
+struct RState { x: i32 = 0 }; var R: RState = default
 "#;
     let session = compile_session(host, &[]);
     let code = session.code();
@@ -177,9 +177,9 @@ resource R { x: i32 = 0 }
 #[test]
 fn end_to_end_disk_save_load_matches_uninterrupted_session() {
     let host = r#"
-module game : sim
+module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 phase input
 phase tick after input
@@ -204,29 +204,29 @@ enum Mood {
     Alert(i32, Text)
 }
 
-component Body {
+struct Body {
     pos: fix
     kind: Id<Items>
     mood: Mood
     note: Text?
     bag: [i32]
     counts: Map<Id<Items>, i32>
-}
+}; impl Component for Body {}
 
-resource Ledger {
+struct LedgerState {
     ticks: i32 = 0
     bonus: i32 = 0
     stat: Stat = Stat { big_u: 18446744073709551610, big_i: -9223372036854775800, precise: 1.25, ratio: 0.125 }
     leader: Entity? = none
     history: [i32] = []
-}
+}; var Ledger: LedgerState = default
 
 enum Cmd {
     Save(SaveSlot)
 }
 
 action delayed_bonus(amount: i32, tag: Id<Items>) {
-    world.Ledger.bonus += amount + Items[tag].power
+    Ledger.bonus += amount + Items[tag].power
 }
 
 fn setup() {
@@ -250,18 +250,18 @@ fn setup() {
         body.counts[Items.kelp] = 4
         body.counts[Items.pearl] = 9
     }
-    world.Ledger.leader = kept
+    Ledger.leader = kept
     // 销毁第 1 号实体，验证读档后新建实体的 BirthKey 绝不复用 1。
     destroy(doomed)
     schedule(delayed_bonus(100, Items.pearl), frames: 5)
 }
 
 system handle_input in input {
-    for cmd in inputs(Cmd) {
+    for cmd in inputs::<Cmd>() {
         match cmd {
             Cmd.Save(slot) => {
                 with ticket = shell.save_ticket(slot) {
-                    shell.write_save(move ticket, slot, world.snapshot())
+                    shell.write_save(move ticket, slot, snapshot())
                 }
             }
         }
@@ -269,11 +269,11 @@ system handle_input in input {
 }
 
 system advance in tick {
-    world.Ledger.ticks += 1
-    world.Ledger.stat.precise += 0.25
-    world.Ledger.stat.ratio = world.Ledger.stat.ratio + 0.5
-    world.Ledger.history.push(world.Ledger.ticks)
-    if world.Ledger.ticks == 4 {
+    Ledger.ticks += 1
+    Ledger.stat.precise += 0.25
+    Ledger.stat.ratio = Ledger.stat.ratio + 0.5
+    Ledger.history.push(Ledger.ticks)
+    if Ledger.ticks == 4 {
         let _ = spawn(Body {
             pos: 9.5,
             kind: Items.kelp,
@@ -283,21 +283,21 @@ system advance in tick {
             counts: Map(),
         })
     }
-    for (_, body) in query(&Body) {
+    for (_, body) in query1::<&Body>() {
         body.pos += 0.125
-        body.bag.push(world.Ledger.ticks)
+        body.bag.push(Ledger.ticks)
     }
 }
 "#;
 
     let view_mod = r#"
-module hud : view
+module hud : view; use std.game.*
 use game.*
 
 extern fn draw_ticks(ticks: i32, bonus: i32)
 
 system show_hud in render {
-    draw_ticks(world.Ledger.ticks, world.Ledger.bonus)
+    draw_ticks(Ledger.ticks, Ledger.bonus)
 }
 "#;
 
@@ -357,18 +357,18 @@ system show_hud in render {
 #[test]
 fn early_snapshot_captures_state_at_snapshot_call_not_frame_end() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
-resource Counter { value: i32 = 10 }
+struct CounterState { value: i32 = 10 }; var Counter: CounterState = default
 
 system snap_then_mutate in p {
-    if world.Counter.value == 10 {
-        let early = world.snapshot()
-        world.Counter.value = 999
+    if Counter.value == 10 {
+        let early = snapshot()
+        Counter.value = 999
         let slot = SaveSlot.custom("early")
         with ticket = shell.save_ticket(slot) {
             shell.write_save(move ticket, slot, early)
@@ -397,18 +397,18 @@ system snap_then_mutate in p {
 #[test]
 fn fault_rollback_never_writes_save_file_to_disk() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
-resource Counter { value: i32 = 1 }
+struct CounterState { value: i32 = 1 }; var Counter: CounterState = default
 
 system save_then_fault in p {
     let slot = SaveSlot.custom("never_written")
     with ticket = shell.save_ticket(slot) {
-        shell.write_save(move ticket, slot, world.snapshot())
+        shell.write_save(move ticket, slot, snapshot())
     }
     let zero = 0
     let _ = 10 / zero
@@ -428,19 +428,19 @@ system save_then_fault in p {
 #[test]
 fn wrong_ticket_slot_refuses_disk_write() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
-resource Counter { value: i32 = 1 }
+struct CounterState { value: i32 = 1 }; var Counter: CounterState = default
 
 system wrong_slot in p {
     let a = SaveSlot.custom("a")
     let b = SaveSlot.custom("b")
     with ticket = shell.save_ticket(a) {
-        shell.write_save(move ticket, b, world.snapshot())
+        shell.write_save(move ticket, b, snapshot())
     }
 }
 "#;
@@ -458,25 +458,25 @@ system wrong_slot in p {
 #[test]
 fn sandbox_blocks_path_escape_and_symlinks_without_rolling_back_frame() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
-resource Counter { value: i32 = 0 }
+struct CounterState { value: i32 = 0 }; var Counter: CounterState = default
 
 enum Cmd {
     Save(SaveSlot)
 }
 
 system run in p {
-    world.Counter.value += 1
-    for cmd in inputs(Cmd) {
+    Counter.value += 1
+    for cmd in inputs::<Cmd>() {
         match cmd {
             Cmd.Save(slot) => {
                 with ticket = shell.save_ticket(slot) {
-                    shell.write_save(move ticket, slot, world.snapshot())
+                    shell.write_save(move ticket, slot, snapshot())
                 }
             }
         }
@@ -570,10 +570,10 @@ system run in p {
 #[test]
 fn atomic_overwrite_and_corrupt_load_keeps_session_intact() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource Score { points: i32 = 0 }
-system add in p { world.Score.points += 10 }
+struct ScoreState { points: i32 = 0 }; var Score: ScoreState = default
+system add in p { Score.points += 10 }
 "#;
 
     let dir = TempDir::new("atomic_and_corrupt");
@@ -638,47 +638,47 @@ system add in p { world.Score.points += 10 }
 #[test]
 fn unloaded_mod_extension_fields_load_with_warnings() {
     let host = r#"
-module game : sim
+module game : sim; use std.game.*
 phase p
 
-component Unit {
+struct Unit {
     hp: i32
-}
+}; impl Component for Unit {}
 
-resource State {
+struct StateState {
     turn: i32 = 0
-}
+}; var State: StateState = default
 
 fn setup() {
     let _ = spawn(Unit { hp: 50 })
 }
 
 system tick in p {
-    world.State.turn += 1
+    State.turn += 1
 }
 "#;
 
     let mod_src = r#"
-module extra : sim
+module extra : sim; use std.game.*
 use game.*
 
 extend Unit {
     shield: i32 = 15
 }
 
-extend State {
+extend StateState {
     streak: i32 = 7
 }
 
-component ModTag {
+struct ModTag {
     rank: i32
-}
+}; impl Component for ModTag {}
 
 system boost in p {
-    world.State.streak += 1
-    for (id, unit) in query(&Unit) {
+    State.streak += 1
+    for (id, unit) in query1::<&Unit>() {
         unit.shield += 2
-        if not id.has(ModTag) {
+        if not id.has::<ModTag>() {
             id.add(ModTag { rank: 3 })
         }
     }
@@ -730,25 +730,25 @@ fn cli_save_dir_and_load_save_roundtrip() {
     let dir = TempDir::new("cli_roundtrip");
     let host_path = dir.path().join("host.fx");
     let host_src = r#"
-module game : sim
+module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase input
 phase tick after input
 
-resource Counter { value: i32 = 0 }
+struct CounterState { value: i32 = 0 }; var Counter: CounterState = default
 
 enum Cmd {
     Save(SaveSlot)
 }
 
 system on_input in input {
-    for cmd in inputs(Cmd) {
+    for cmd in inputs::<Cmd>() {
         match cmd {
             Cmd.Save(slot) => {
                 with ticket = shell.save_ticket(slot) {
-                    shell.write_save(move ticket, slot, world.snapshot())
+                    shell.write_save(move ticket, slot, snapshot())
                 }
             }
         }
@@ -756,7 +756,7 @@ system on_input in input {
 }
 
 system step_counter in tick {
-    world.Counter.value += 5
+    Counter.value += 5
 }
 "#;
     std::fs::write(&host_path, host_src).unwrap();
@@ -852,22 +852,22 @@ system step_counter in tick {
 #[test]
 fn function_value_with_captures_roundtrips_through_disk() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
 
-resource Hook {
+struct HookState {
     cbs: [escaping fn(i32) -> i32] = []
     result: i32 = 0
-}
+}; var Hook: HookState = default
 
 fn install(bias: i32) {
     let f: escaping fn(i32) -> i32 = fn(x: i32) { x * 2 + bias }
-    world.Hook.cbs.push(f)
+    Hook.cbs.push(f)
 }
 
 system run in p {
-    for f in world.Hook.cbs {
-        world.Hook.result = f(10)
+    for f in Hook.cbs {
+        Hook.result = f(10)
     }
 }
 "#;
@@ -888,24 +888,24 @@ system run in p {
 #[test]
 fn load_recovers_faulted_session_and_missing_save_dir_not_created() {
     let host = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
 
-resource Flag {
+struct FlagState {
     bad: bool = false
     count: i32 = 0
-}
+}; var Flag: FlagState = default
 
 system tick in p {
-    if world.Flag.bad {
+    if Flag.bad {
         let z = 0
         let _ = 1 / z
     }
-    world.Flag.count += 1
+    Flag.count += 1
 }
 
 fn arm_fault() {
-    world.Flag.bad = true
+    Flag.bad = true
 }
 "#;
 
@@ -935,4 +935,3 @@ fn arm_fault() {
     assert_eq!(s.frame(), 2);
     assert!(s.snapshot().contains("\"count\":2"));
 }
-

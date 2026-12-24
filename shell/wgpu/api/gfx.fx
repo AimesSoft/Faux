@@ -1,6 +1,7 @@
 // shell/wgpu 外壳的绘制接口（表现域）。
 // 仅含声明，由这个外壳基于 Metal / Vulkan / DX12 / WebGPU 履行。
 module wgpu.gfx : view
+use std.game.phase
 
 /// 场景主体绘制阶段（3D/2D 世界）。
 phase render
@@ -20,6 +21,12 @@ extern fn camera(eye_x: f32, eye_y: f32, eye_z: f32, yaw: f32, pitch: f32, fov: 
 
 /// 设置主方向光方向与强度，以及环境光强度。
 extern fn light(dx: f32, dy: f32, dz: f32, intensity: f32 = 1.0, ambient: f32 = 0.45)
+
+/// 启用天空、雾和动态水面；light 的方向指向太阳，负仰角进入夜间。质量 0 省电、1 均衡、2 精细。
+extern fn atmosphere(seconds: f32, fog_distance: f32 = 180.0, quality: i32 = 1, exposure: f32 = 1.0, bloom: f32 = 0.3)
+
+/// 最多四盏局部灯。发光表面用亮度大于 1 的盒体颜色或分块材质 2。
+extern fn point_light(x: f32, y: f32, z: f32, radius: f32, color: Color)
 
 /// 按整数槽位加载贴图（PNG，采用 Nearest 像素采样）。
 /// path 是资源根目录下的相对路径；绝对路径、含 `..` 的或落在资源根目录之外的路径（包括经符号链接）一律被外壳拒绝。
@@ -90,7 +97,7 @@ extern fn draw_rect_2d(
 )
 
 /// 使用外壳内置 8×8 等宽像素字体在逻辑像素 (x, y) 起绘制 2D 文本。
-/// 支持 `\n` 换行（单字宽 8 * scale、行距 10 * scale）；可见 ASCII 0x20..=0x7E 渲染清晰字形，其他字符绘制安全方框占位符。
+/// 支持换行，Apple 平台用系统字体图集绘制中文；纯 ASCII 保留等宽像素字体。
 extern fn draw_text_2d(
     x: f32,
     y: f32,
@@ -118,3 +125,13 @@ extern fn end_mesh()
 
 /// 绘制已缓存的常驻 GPU 静态 3D 网格 mesh_id（零逐盒循环、零 CPU 顶点重建与 Buffer 重建）。
 extern fn draw_mesh(mesh_id: i32)
+
+/// 一次交付一个分块的四边形数组，每面依次三个 i32，面原点为切平面内坐标最小的角。
+/// ① 局部 x + 256*z + 65536*y + 16777216*方向（各坐标 0..255，方向顺序同 face_mask）。
+/// ② 宽 + 256*高 + 65536*四角遮蔽；宽高 1..255，沿 XZ、XY 或 ZY，遮蔽按 00、10、01、11 各占两位。
+/// ③ 蓝 + 256*绿 + 65536*红 + 16777216*材质（0 实色、1 水、2 发光）。
+/// 版本查询和绘制复用 mesh_cached 和 draw_mesh。未改变的分块不必再次提交。
+extern fn upload_chunk(mesh_id: i32, rev: i32, x: i32, y: i32, z: i32, faces: [i32])
+
+/// 从常驻网格和版本表同时移除。
+extern fn forget_mesh(mesh_id: i32)

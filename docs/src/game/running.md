@@ -27,7 +27,7 @@ flowchart TD
 
 持久动作、系统或任务的一次连续执行（从启动或恢复，到正常返回或 `yield` 挂起）称作一个执行段，按帧内实际执行的先后编号。段内两类改动有不同的可见时机：
 
-- 世界写入立即可见：对实体、组件和资源的修改，以及 `spawn`、`destroy` 和组件增删，在当前执行段内立刻生效。
+- 状态写入立即可见：对模块状态、实体和组件的修改，以及 `spawn`、`destroy` 和组件增删，在当前执行段内立刻生效。
 - 事件与新任务段末公开：`emit` 发出的事件和 `start` 启动的新任务先留在当前执行段内部，直到这一段正常返回或 `yield` 之后才公开。公开的事件对本帧排在发布者之后的段、以及下一帧排在发布者位置及之前的段可见，随后消失（详细规则与示例见 [事件与持久动作](events.md)）。
 
 如果一个执行段中途触发故障，它发出的事件和新启动的任务不会对外公开。
@@ -39,7 +39,7 @@ flowchart TD
 模拟部分（到期动作、模拟系统、就绪任务）中只要有任意一段触发运行时故障（例如整数除零、整数溢出、读写失效位置、对 `none` 使用 `!`、实参重叠、调用无实现的有返回值外部函数，或燃料耗尽）：
 
 1. 整帧立即中止，不提交，帧号不推进，也不执行已登记的 `defer`。
-2. 本帧此前已经运行完的各段对世界做出的全部写入、位置见证历史、随机数推进、公开事件、新启动任务与待履行外部请求全部丢弃，状态回到帧首检查点。
+2. 本帧此前已经运行完的各段对状态做出的全部写入、位置见证历史、公开事件、新启动任务与待履行外部请求全部丢弃，状态回到帧首检查点。
 3. 会话停在故障状态，记录故障原因、帧号（即这一帧开始时的帧号）、出错文件与行列、函数名、模块名以及是否属于模组。
 
 运行器不会自动重试，也不会自动停用任何模组。决定权留在外壳：外壳可以用同一批帧输入原样重试（对于确定性模拟故障，原样重试仍会停在同一处），或者让用户调整模组列表后重新编译开局。
@@ -64,10 +64,12 @@ flowchart TD
 
 ```fx
 module game.counter : sim
+use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
-resource counter { ticks: i32 }
+struct CounterState { ticks: i32 }
+var counter: CounterState = default
 
 enum Command { Save(SaveSlot) }
 
@@ -76,12 +78,12 @@ phase logic after input
 
 fn request_save(slot: SaveSlot) {
     with ticket = shell.save_ticket(slot) {
-        shell.write_save(move ticket, slot, world.snapshot())
+        shell.write_save(move ticket, slot, snapshot())
     }
 }
 
 system run_commands in input {
-    for cmd in inputs(Command) {
+    for cmd in inputs::<Command>() {
         match cmd {
             Command.Save(slot) => request_save(slot)
         }
@@ -89,14 +91,14 @@ system run_commands in input {
 }
 
 system tick in logic {
-    world.counter.ticks += 1
+    counter.ticks += 1
 }
 ```
 
 用 `fauxc run` 推进 5 帧，并在第 2 帧送入一条存档指令：
 
 ```text
-fauxc run std/core.fx std/shell.fx counter_save.fx \
+fauxc run counter_save.fx \
     --frames 5 \
     --input '2:Command:{"Save":["slot1"]}' \
     --dump

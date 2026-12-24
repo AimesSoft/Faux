@@ -2,7 +2,7 @@
 
 use crate::{
     MODS,
-    content::SETUP,
+    engine::SETUP,
     engine::{Game, Module, Paths, meter},
 };
 use faux_exec::{

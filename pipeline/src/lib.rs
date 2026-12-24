@@ -684,7 +684,7 @@ impl Loaded {
             }
             let mut resources = serde_json::Map::new();
             for (id, d) in &self.linked.decls {
-                if d.kind == Kind::Resource {
+                if d.kind == Kind::Resource && d.generics.is_empty() {
                     resources.insert(
                         d.id.name.clone(),
                         lower::transform(

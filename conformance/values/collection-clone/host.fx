@@ -1,9 +1,9 @@
-module sample : sim
+module sample : sim; use std.game.*
 phase p
-resource out { a: [i32], b: [i32] }
+struct OutState { a: [i32], b: [i32] }; var out: OutState = default
 system tick in p {
-    world.out.a = [1, 2]
-    var copied = world.out.a.clone()
+    out.a = [1, 2]
+    var copied = out.a.clone()
     copied.push(3)
-    world.out.b = move copied
+    out.b = move copied
 }

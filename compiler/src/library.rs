@@ -10,7 +10,7 @@ macro_rules! modules {
     };
 }
 modules! {
-    "core" "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
+    "core" "game" "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
     "voxel" "worldgen" "names" "motion" "color" "canvas" "machine" "toys" "shell" "tide"
 }
 
@@ -36,7 +36,7 @@ pub fn complete(sources: Vec<SourceFile>) -> Vec<SourceFile> {
     complete
 }
 
-fn source(name: &str) -> &'static str {
+pub(crate) fn source(name: &str) -> &'static str {
     MODULES.iter().find(|(module, _)| *module == name).unwrap().1
 }
 
@@ -46,7 +46,10 @@ fn declared(text: &str) -> Option<&'static str> {
 }
 
 fn used(text: &str) -> impl Iterator<Item = &'static str> + '_ {
-    text.lines().filter_map(|line| line.trim_start().strip_prefix("use std.")).filter_map(known)
+    // 同一行可以用分号隔开几条声明。
+    text.split(['\n', ';']).filter_map(|line| {
+        line.trim_start().strip_prefix("use")?.trim_start().strip_prefix("std.")
+    }).filter_map(known)
 }
 
 fn known(rest: &str) -> Option<&'static str> {

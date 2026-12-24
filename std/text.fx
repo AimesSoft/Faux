@@ -192,7 +192,7 @@ fn Text.to_fix(self: Text) -> fix? {
     let codes = parts[0].codes()
     let first = if negative or self.starts_with("+") { 1 } else { 0 }
     guard let whole = read_digits(&codes, first, codes.len()) else { return none }
-    if whole > 2147483647 { return none }
+    if whole > 2147483648 { return none }
     var bits: i64 = 0
     if parts.len() == 2 {
         let digits = parts[1].codes()
@@ -206,9 +206,13 @@ fn Text.to_fix(self: Text) -> fix? {
         }
         bits = share_bits(above, below)
     }
-    if whole == 2147483647 and bits == 4294967296 { return none }
-    let size = fix_from_bits(whole * 4294967296 + bits)
-    if negative { -size } else { size }
+    // 负数那一侧多一个能放下的整数，所以两边分开判断。
+    if negative {
+        if whole == 2147483648 and bits > 0 { return none }
+        return fix_from_bits(-whole * 4294967296 - bits)
+    }
+    if whole == 2147483648 or (whole == 2147483647 and bits == 4294967296) { return none }
+    fix_from_bits(whole * 4294967296 + bits)
 }
 
 /// `above / below`（不超过 1）乘以 2 的 32 次方，取最近的整数。

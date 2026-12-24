@@ -66,19 +66,19 @@ fn generate(seed: u64) -> Vec<SourceFile> {
     let mut modules = Vec::new();
     let mut decl = String::new();
     let body = match family {
-        0..=3 => format!("if {guard} {{ world.out.n += {expr} }} else {{ world.out.n -= {expr} }}"),
+        0..=3 => format!("if {guard} {{ out.n += {expr} }} else {{ out.n -= {expr} }}"),
         4 => {
-            format!("var seq = [{expr}, 1]; alias item = seq[0]; item += 1; world.out.n += seq[0]")
+            format!("var seq = [{expr}, 1]; alias item = seq[0]; item += 1; out.n += seq[0]")
         }
-        5 => format!("var seq = [{expr}]; alias item = seq[0]; seq = [2]; world.out.n = item"),
+        5 => format!("var seq = [{expr}]; alias item = seq[0]; seq = [2]; out.n = item"),
         6 => {
             decl =
-                "task later(value:i32) { defer { world.out.n += value }; yield; world.out.n += 1 }"
+                "task later(value:i32) { defer { out.n += value }; yield; out.n += 1 }"
                     .into();
             format!("start later({expr})")
         }
         7 => {
-            decl = "event Pulse { value:i32 }\nsystem recv in p after step { for msg in events(Pulse) { world.out.n += msg.value } }".into();
+            decl = "struct Pulse { value:i32 }; impl Event for Pulse {}\nsystem recv in p after step { for msg in events::<Pulse>() { out.n += msg.value } }".into();
             format!("emit Pulse {{ value:{expr} }}")
         }
         8 => {
@@ -98,23 +98,23 @@ fn generate(seed: u64) -> Vec<SourceFile> {
             if random.pick(2) == 0 {
                 modules.reverse();
             }
-            format!("world.out.n = adjust({expr})")
+            format!("out.n = adjust({expr})")
         }
         9 => {
             decl = "fn fail<T>(item:T) -> i32 { let zero = 0; 1 / zero }".into();
-            format!("world.out.n += {expr}; world.out.n = fail(world.out.n)")
+            format!("out.n += {expr}; out.n = fail(out.n)")
         }
         10 => format!(
-            "var table:Map<i32,i32> = Map(); table[1] = {expr}; alias item = table[1]; item += 2; world.out.n += table[1]"
+            "var table:Map<i32,i32> = Map(); table[1] = {expr}; alias item = table[1]; item += 2; out.n += table[1]"
         ),
         11 => {
             decl = "enum Mood { Awake }\nfn mood() -> Mood { Mood.Awake }\nfn score(m:Mood) -> i32 { match m { Mood.Awake => 1 } }\nfn adjust(value:i32) -> i32 { let raw = score(mood()); raw + value }".into();
             modules.push(file("addon", "module addon : sim\nuse sample.*\nextend Mood { Busy else Mood.Awake }\npatch active on mood { replace() { Mood.Busy } }\npatch busy on score at match Mood { case Mood.Busy { 3 } }\npatch inside on adjust at init raw { map(result) { result + host.value } }".into(), true));
-            format!("world.out.n += adjust({expr})")
+            format!("out.n += adjust({expr})")
         }
         _ => unreachable!(),
     };
-    modules.insert(0, file("sample", format!("module sample : sim\nphase p\nresource out {{ n:{ty}, stamp:i32 }}\n{decl}\nsystem step in p {{\nworld.out.stamp = {seed}\n{body}\n}}"), false));
+    modules.insert(0, file("sample", format!("module sample : sim; use std.game.*\nphase p\nstruct OutState {{ n:{ty}, stamp:i32 }}; var out: OutState = default\n{decl}\nsystem step in p {{\nout.stamp = {seed}\n{body}\n}}"), false));
     modules
 }
 
@@ -131,9 +131,9 @@ fn extended(seed: u64) -> Vec<SourceFile> {
             }
             let delta = random.pick(17);
             body += &format!(
-                "var total = 0\nfor (_,cell) in query(&Cell) {{ cell.n += {delta}; total += cell.n }}\nworld.out.n = total"
+                "var total = 0\nfor (_,cell) in query1::<&Cell>() {{ cell.n += {delta}; total += cell.n }}\nout.n = total"
             );
-            ("i32", "component Cell { n:i32 }", body)
+            ("i32", "struct Cell { n:i32 }; impl Component for Cell {}", body)
         }
         1 => {
             let unit = "0.00000000023283064365386962890625";
@@ -156,7 +156,7 @@ fn extended(seed: u64) -> Vec<SourceFile> {
             (
                 "fix",
                 "",
-                format!("let value:fix = {edge}; world.out.n = {expr}"),
+                format!("let value:fix = {edge}; out.n = {expr}"),
             )
         }
         _ => {
@@ -181,12 +181,12 @@ fn extended(seed: u64) -> Vec<SourceFile> {
             (
                 "i32",
                 "fn score(x:i32) -> i32 { #amount (x + 1) }",
-                format!("world.out.n = score({})", group % 997),
+                format!("out.n = score({})", group % 997),
             )
         }
     };
     let stamp = if seed % 3 == 2 { variant / 6 } else { seed };
-    mods.insert(0, file("sample", format!("module sample : sim\nphase p\nresource out {{ n:{ty}, stamp:i32 }}\n{decl}\nsystem step in p {{ world.out.stamp = {stamp}\n{body}\n}}"), false));
+    mods.insert(0, file("sample", format!("module sample : sim; use std.game.*\nphase p\nstruct OutState {{ n:{ty}, stamp:i32 }}; var out: OutState = default\n{decl}\nsystem step in p {{ out.stamp = {stamp}\n{body}\n}}"), false));
     mods
 }
 

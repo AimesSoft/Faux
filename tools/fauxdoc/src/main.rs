@@ -37,7 +37,7 @@ pub fn render_sources(sources: &[(&str, &str)]) -> Result<RenderedDocs, String> 
         let page = render_module(parsed, &symbol_index);
         pages.insert(parsed.module_name.clone(), page);
     }
-    let index = render_index(&parsed_modules);
+    let index = render_index(&parsed_modules, &symbol_index);
 
     Ok(RenderedDocs { pages, index })
 }
@@ -130,6 +130,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CORE: &str = include_str!("../../../std/core.fx");
+    const GAME: &str = include_str!("../../../std/game.fx");
 
     #[test]
     fn source_positions_and_crlf_unicode() {
@@ -243,20 +246,24 @@ fn after_impl(c: Cell) -> Text {
     }
 
     #[test]
-    fn all_13_decl_kinds_and_surface_syntax() {
+    fn all_decl_kinds_and_surface_syntax() {
         let src = r#"
-/// 覆盖全部 13 种声明与新表层语法的测试模块。
+/// 覆盖全部声明种类与表层语法的测试模块。
 ///
 /// 第二段不应出现在索引摘要中。
 module full.demo : sim
+use std.game.*
 
 extern struct Handle
 extern unique struct Ticket
 struct Vec2 { x: f32, y: f32 }
 unique struct Token { id: u64 }
-component Pos { at: Vec2 }
-resource clock { tick: i64 = 0 }
-event TickEvent { step: i64 }
+struct Pos { at: Vec2 }
+impl Component for Pos {}
+struct Clock { tick: i64 = 0 }
+var clock: Clock = default
+struct TickEvent { step: i64 }
+impl Event for TickEvent {}
 
 /// 状态机枚举。
 enum Mode {
@@ -306,11 +313,13 @@ task runner(id: i32) {
 }
 
 action bump(delta: i32) {
-    world.clock.tick += delta
+    clock.tick += delta
 }
 
-system tick_sys in update before optional input {
-    world.clock.tick += 1
+system setup in input { }
+
+system tick_sys in update before optional setup {
+    clock.tick += 1
 }
 
 extend Pos {
@@ -323,7 +332,7 @@ extend Mode {
     Boost(power: i32) else Mode.Idle
 }
 
-patch tune_helper when world.clock.tick > 0 on helper at if > then > call abs#2 {
+patch tune_helper when clock.tick > 0 on helper at if > then > call abs#2 {
     order after optional tune_pos
     linear around(x) -> i32 { next(x) }
     before { }
@@ -341,27 +350,25 @@ patch tune_pos on helper at @12:5 {
     around { next() }
 }
 "#;
-        let (_, page) = render_single(src).unwrap();
+        let docs = render_sources(&[("game.fx", GAME), ("demo.fx", src)]).unwrap();
+        let page = &docs.pages["full.demo"];
 
         // 全部细分分组标题
         for section in [
             "## 接口",
             "## 结构",
             "## 唯一结构",
-            "## 组件",
-            "## 资源",
-            "## 事件",
             "## 枚举",
             "## 接口实现",
             "## 注册表",
             "## 常量",
+            "## 模块状态",
             "## 数据阶段",
-            "## 系统阶段",
             "## 函数",
             "## 任务",
             "## 动作",
-            "## 系统",
             "## 生成器",
+            "## 用声明形式登记的条目",
             "## 条目定义",
             "## 类型扩展",
             "## 补丁",
@@ -373,9 +380,21 @@ patch tune_pos on helper at @12:5 {
         assert!(page.contains("`T`: [`Hashable`](#interface-hashable)"), "{page}");
         assert!(page.contains("`const N`: `u64`"), "{page}");
         assert!(page.contains("`escaping fn(ref T, inout i32) -> bool`"), "{page}");
-        assert!(page.contains("`pure`、`nosuspend`、`touches` [`Pos`](#component-pos)、[`clock`](#resource-clock)"), "{page}");
-        assert!(page.contains("阶段：[`update`](#phase-update)"), "{page}");
-        assert!(page.contains("`before optional` [`input`](#phase-input)"), "{page}");
+        assert!(page.contains("`pure`、`nosuspend`、`touches` [`Pos`](#struct-pos)、[`clock`](#var-clock)"), "{page}");
+
+        // 用库的声明形式写的条目：标题用形式名，子句里的条目名可以点到
+        assert!(page.contains("### `system` `tick_sys`"), "{page}");
+        assert!(page.contains("- 声明形式：[`system`](std.game.md#form-system)"), "{page}");
+        assert!(page.contains("- 登记到：[`Systems`](std.game.md#registry-systems)"), "{page}");
+        assert!(page.contains("- `in`：[`update`](#phase-update)"), "{page}");
+        assert!(page.contains("- `before`：`optional` [`setup`](#system-setup)"), "{page}");
+        assert!(page.contains("- `after`：[`input`](#phase-input)"), "{page}");
+
+        // 组件和事件由接口实现得出
+        assert!(page.contains("- [`Pos`](#struct-pos)（组件）"), "{page}");
+        assert!(page.contains("- 实现接口：[`Component`](#impl-component-for-pos)（组件）"), "{page}");
+        assert!(page.contains("- [`TickEvent`](#struct-tickevent)（事件）"), "{page}");
+        assert!(page.contains("- [`Clock`](#struct-clock)\n"), "{page}");
 
         // Enum 变体注释、具名负载、else 回退
         assert!(page.contains("#### 变体 `Idle`"), "{page}");
@@ -384,7 +403,7 @@ patch tune_pos on helper at @12:5 {
         assert!(page.contains("默认回退（`else`）：`Mode.Idle`"), "{page}");
 
         // Patch：when / on / at (完整选择器 & @line:col) / 全部 Advice 摘要
-        assert!(page.contains("- 条件（`when`）：`world.clock.tick > 0`"), "{page}");
+        assert!(page.contains("- 条件（`when`）：`clock.tick > 0`"), "{page}");
         assert!(page.contains("- 目标（`on`）：[`helper`](#fn-helper)"), "{page}");
         assert!(page.contains("- 落点（`at`）：`if > then > call abs#2`"), "{page}");
         assert!(page.contains("- 落点（`at`）：`@12:5`"), "{page}");
@@ -405,9 +424,111 @@ patch tune_pos on helper at @12:5 {
 
         // Define 注册表链接 & Extend 目标链接
         assert!(page.contains("- 注册表：[`Items`](#registry-items)"), "{page}");
-        assert!(page.contains("- 扩展目标：[`Pos`](#component-pos)"), "{page}");
+        assert!(page.contains("- 扩展目标：[`Pos`](#struct-pos)"), "{page}");
         assert!(page.contains("- 扩展目标：[`Mode`](#enum-mode)"), "{page}");
         assert!(!page.contains("$impl."), "{page}");
+    }
+
+    #[test]
+    fn module_state_type_index_and_forms() {
+        let api = r#"
+module ops.api : sim
+
+interface Attr {}
+struct Weight { grams: i32 }
+impl Attr for Weight {}
+
+/// 每种属性一张表。
+var table<T: Attr>: Map<i32, T> = Map()
+var total: i32 = 1 + 2
+var main: Weight = default
+
+impl<T: Attr> TypeIndex<T> for i32 {
+    type Store = Map<i32, T>
+    /// 存放位置。
+    alias store = table<T>
+}
+
+struct Group { priority: i32 }
+registry Groups: Group
+form group for Groups { rank: priority }
+
+struct Command {
+    run: escaping sim fn(i32) -> i32
+    group: Id<Groups>
+    deps: [Id<Commands>]
+}
+registry Commands: Command
+/// 登记一条命令。
+form command for Commands {
+    body: run
+    in: group
+    needs: deps
+}
+"#;
+        let app = r#"
+module ops.app : sim
+use ops.api.{Groups, Commands, group, command}
+
+group edit rank 10
+define Groups.view = ops.api.Group { priority: 20 }
+
+/// 加一。
+command inc(x: i32) -> i32 in edit pure { x + 1 }
+command twice(x: i32) -> i32 in Groups.view needs optional missing, inc { x * 2 }
+patch more on inc { map(v) { v } }
+"#;
+        let docs =
+            render_sources(&[("core.fx", CORE), ("api.fx", api), ("app.fx", app)]).unwrap();
+        let core_md = &docs.pages["std.core"];
+        let api_md = &docs.pages["ops.api"];
+        let app_md = &docs.pages["ops.app"];
+
+        for text in [
+            "- `type Store: Index<Self>`",
+            "#### 关联位置\n\n- `alias store: Store`",
+            "[`impl<T: Attr> TypeIndex<T> for i32`](ops.api.md#impl-typeindex-for-i32)（目标类型：`i32`",
+        ] {
+            assert!(core_md.contains(text), "缺少 {text}\n{core_md}");
+        }
+        for text in [
+            "### `var` `table`\n\n每种属性一张表。",
+            "泛型：`T`: [`Attr`](#interface-attr)（每个类型各有一份） · 初值：`Map()`",
+            "初值：`1 + 2`",
+            "初值：`default`",
+            "- 类型下标：`T`",
+            "- `alias store = table<T>`：存放位置。",
+            "### `form` `command`\n\n登记一条命令。\n\n- 登记到：[`Commands`](#registry-commands)",
+            "| 函数体（`body`） | `run` | `escaping sim fn(i32) -> i32` |",
+            "| `needs` | `deps` | `[Id<`[`Commands`](#registry-commands)`>]` |",
+            "| `rank` | `priority` | `i32` |",
+        ] {
+            assert!(api_md.contains(text), "缺少 {text}\n{api_md}");
+        }
+        // 普通接口的实现不会被当成组件或事件
+        assert!(api_md.contains("- [`Weight`](#struct-weight)\n"), "{api_md}");
+        for text in [
+            "### `group` `edit`",
+            "- `rank`：`10`",
+            "### `command` `inc`\n\n加一。\n\n```fx\ncommand inc(x: i32) -> i32 in edit pure\n```",
+            "- `in`：[`edit`](#group-edit)",
+            "- `in`：[`Groups.view`](#define-groups-view)",
+            "- `needs`：`optional` `missing`、[`inc`](#command-inc)",
+            "- 断言：`pure`",
+            "- 目标（`on`）：[`inc`](#command-inc)",
+        ] {
+            assert!(app_md.contains(text), "缺少 {text}\n{app_md}");
+        }
+    }
+
+    #[test]
+    fn component_role_needs_only_the_import() {
+        // 输入里没有 std/game.fx 时，仍按引入关系认出组件；同名的本地接口不算。
+        let game = "module a : sim\nuse std.game.*\nstruct Hp { n: i32 }\nimpl Component for Hp {}\n";
+        let local = "module b : sim\ninterface Component {}\nstruct Part { n: i32 }\nimpl Component for Part {}\n";
+        let docs = render_sources(&[("a.fx", game), ("b.fx", local)]).unwrap();
+        assert!(docs.pages["a"].contains("[`Hp`](#struct-hp)（组件）"), "{}", docs.pages["a"]);
+        assert!(!docs.pages["b"].contains("（组件）"), "{}", docs.pages["b"]);
     }
 
     #[test]

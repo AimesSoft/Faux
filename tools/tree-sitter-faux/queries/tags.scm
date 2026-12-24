@@ -2,7 +2,7 @@
 (module_header
   name: (path) @name) @definition.module
 
-; 结构体、组件、资源、事件、枚举、外部结构体、注册表
+; 结构体、枚举、外部结构体、注册表
 (record
   name: (identifier) @name) @definition.class
 
@@ -25,6 +25,9 @@
 (interface_method
   name: (identifier) @name) @definition.method
 
+(assoc_place_decl
+  name: (identifier) @name) @definition.field
+
 ; 实现块与实现方法
 (impl_decl
   interface: (path) @name) @definition.implementation
@@ -37,23 +40,38 @@
     (signature
       name: (path) @name)) @definition.method)
 
-; 阶段与常量
+; 数据阶段、常量与模块状态
 (stage
   name: (identifier) @name) @definition.constant
 
 (constant
   name: (identifier) @name) @definition.constant
 
-; 函数、任务、动作、系统、生成器、外部函数与补丁
+(state
+  name: (identifier) @name) @definition.variable
+
+; 声明形式，以及用形式写的声明（带块的同时是函数）
+(form
+  name: (identifier) @name) @definition.macro
+
+(form_declaration
+  name: (identifier) @name .) @definition.constant
+
+(form_declaration
+  name: (identifier) @name
+  (form_clause) .) @definition.constant
+
+(form_declaration
+  name: (identifier) @name
+  (block)) @definition.function
+
+; 函数、任务、动作、生成器、外部函数与补丁
 (source_file
   (routine
     (signature
       name: (path) @name)) @definition.function)
 
 (external
-  name: (path) @name) @definition.function
-
-(system
   name: (path) @name) @definition.function
 
 (generate

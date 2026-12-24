@@ -4,13 +4,16 @@
 
 ## 本体：一个极小的战斗模块
 
-下面的本体模块定义了血量组件、记录资源、扣血函数以及两个基础数值函数：
+下面的本体模块定义了血量组件、记录状态、扣血函数以及两个基础数值函数：
 
 ```fx
 module game.combat : sim
+use std.game.*
 
-component Health { hp: i32 }
-resource log { hits: i32, last_speed: i32 }
+struct Health { hp: i32 }
+impl Component for Health {}
+struct LogState { hits: i32, last_speed: i32 }
+var log: LogState = default
 
 fn base_speed() -> i32 { 10 }
 fn armor_cap() -> i32 { 5 }
@@ -65,7 +68,7 @@ const double_speed: bool = true
 
 patch count_hit on damage {
     before {
-        world.log.hits += 1
+        log.hits += 1
     }
 }
 
@@ -75,7 +78,7 @@ patch fast_move when double_speed on base_speed {
 
 patch record_speed on base_speed {
     after(r) {
-        world.log.last_speed = r
+        log.last_speed = r
     }
 }
 
@@ -94,6 +97,6 @@ patch higher_cap on armor_cap {
 
 ## 条件补丁：`when`
 
-如果某个补丁只希望在特定条件成立时生效，可以在 `on` 之前加 `when` 子句（如上面的 `patch fast_move when double_speed on base_speed`）。`when` 后的条件表达式必须是 `bool` 类型且不能改写世界；条件为 `false` 时，该补丁跳过自身逻辑直接进入下游。
+如果某个补丁只希望在特定条件成立时生效，可以在 `on` 之前加 `when` 子句（如上面的 `patch fast_move when double_speed on base_speed`）。`when` 后的条件表达式必须是 `bool` 类型且不能修改状态；条件为 `false` 时，该补丁跳过自身逻辑直接进入下游。
 
 接下来读什么：[选择器与宿主变量](selectors.md)。

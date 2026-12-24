@@ -1,4 +1,5 @@
 module kernel : sim
+use std.game.*
 use bench.*
 system tick in update {
     var state = seed()

@@ -1,12 +1,12 @@
-module t : sim
+module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 phase p
-resource out { n:i32 }
+struct OutState { n:i32 }; var out: OutState = default
 system s in p {
 let slot = SaveSlot.custom("bag")
 with ticket = shell.save_ticket(slot) {
-shell.write_save(move ticket, slot, world.snapshot())
+shell.write_save(move ticket, slot, snapshot())
 }
-world.out.n = 1 / world.out.n
+out.n = 1 / out.n
 }

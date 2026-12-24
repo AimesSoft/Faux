@@ -22,10 +22,12 @@ mod number;
 #[path = "../../exec/src/exact.rs"]
 mod exact;
 mod effects;
+mod forms;
+mod framework;
 mod linear;
 mod downstream;
 mod monomorph;
-pub use monomorph::{closure_instances, validate_instances};
+pub use monomorph::{closure_instances, instances as program_instances, validate_instances};
 
 /// 一个源文件：路径，内容，是不是模组的。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,11 +49,14 @@ pub struct Built {
 /// 从源码一路做到可以执行的程序。出错时返回各条错误信息。
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let (program, resolution, signatures, checked) = frontend(sources)?;
-    if !signatures.implementations.is_empty() || checked.calls.values().any(|call| {
+    let needs_instances = signatures.implementations.values().any(|item| {
+        resolution.symbols[item.iface.0].module != "std.game" && item.store.is_none()
+    });
+    if checked.state_args.is_empty() && (needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
-    }) {
+    })) {
         let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|error| vec![error])?;
         validate_instances(&artifacts).map_err(|error| vec![error])?;
     }
@@ -97,18 +102,30 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     if !errors.is_empty() {
         return Err(errors);
     }
-    let program = resolve::Program { files };
-    let resolution = resolve::resolve(&program);
+    framework::imports(&mut files)?;
+    forms::expand(&mut files)?;
+    framework::registrations(&mut files)?;
+    let mut program = resolve::Program { files };
+    let mut resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
     }
+    framework::columns(&mut program, &resolution)?;
     let (signatures, diagnostics) = types::signatures(&program, &resolution);
     if !diagnostics.is_empty() {
         return Err(report(&program, &diagnostics));
     }
-    let checked = check::check(&program, &resolution, &signatures);
+    let mut checked = check::check(&program, &resolution, &signatures);
     if !checked.diagnostics.is_empty() {
         return Err(report(&program, &checked.diagnostics));
+    }
+    resolution.refs.extend(checked.store_roots.drain());
+    if !checked.state_args.is_empty() {
+        let artifacts = emit::artifacts(&program, &resolution, &signatures, &checked, true).map_err(|e| vec![e])?;
+        for (id, arg) in program_instances(&artifacts).map_err(|e| vec![e])?.roots {
+            let index = resolution.symbols.iter().position(|sym| sym.module == id.pkg && sym.name == id.name).unwrap();
+            checked.instances.push((resolve::SymId(index), arg));
+        }
     }
     Ok((program, resolution, signatures, checked))
 }

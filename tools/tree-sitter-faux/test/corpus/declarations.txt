@@ -6,7 +6,7 @@ module std.shell : sim
 extern unique struct SaveTicket
 registry Tickets: SaveTicket
 ---
-(source_file (module_header (path (identifier))) (doc_comment) (external (identifier)) (registry (identifier) (type (path (identifier)))))
+(source_file (module_header (path (identifier) (identifier))) (doc_comment) (external (identifier)) (registry (identifier) (type (path (identifier)))))
 
 ==================
 选择器与创可贴别名
@@ -24,16 +24,16 @@ module tide : sim
 module game : sim
 task wait() {
   zzz #pause
-  emit "///"
+  emit("///")
 }
 ---
-(source_file (module_header (path (identifier))) (routine (signature (path (identifier)) (parameters)) (block (yield_statement (anchor (identifier))) (effect_statement (expression (string))))))
+(source_file (module_header (path (identifier))) (routine (signature (path (identifier)) (parameters)) (block (yield_statement (anchor (identifier))) (expression (call_expression (expression (identifier)) (parentheses (string)))))))
 
 ==================
 泛型闭合与字段默认值
 ==================
 module 庭园 : sim
-resource 库存 {
+struct 库存 {
   items: Map<Text, Id<Item>>
   enabled: bool = vrai
 }
@@ -41,3 +41,98 @@ resource 库存 {
 (source_file (module_header (path (identifier))) (record (identifier)
   (record_field (identifier) (type (path (identifier)) (type (path (identifier))) (type (path (identifier)) (type (path (identifier))))))
   (record_field (identifier) (type (path (identifier))) (expression (literal)))))
+
+==================
+模块状态与泛型状态
+==================
+module store : sim
+var step: i32 = 1
+var primary: Counter = default
+var values<T: Item>: Map<i32, T> = Map()
+fn record() {
+  values<Score>[1] = item
+  store.uses<Flag> += 1
+  let less = step<limit
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (state (identifier) (type (path (identifier))) (expression (number)))
+  (state (identifier) (type (path (identifier))))
+  (state (identifier)
+    (generics (generic_param (identifier) (type_bounds (path (identifier)))))
+    (type (path (identifier)) (type (path (identifier))) (type (path (identifier))))
+    (expression (call_expression (expression (identifier)) (parentheses))))
+  (routine
+    (signature (path (identifier)) (parameters))
+    (block
+      (assignment
+        (expression
+          (expression (state_instance (identifier) (type (path (identifier)))))
+          (brackets (number)))
+        (expression (identifier)))
+      (assignment
+        (expression
+          (field_expression
+            (expression (identifier))
+            (state_instance (identifier) (type (path (identifier))))))
+        (expression (number)))
+      (binding
+        (pattern (path (identifier)))
+        (expression (expression (identifier)) (expression (identifier)))))))
+
+==================
+声明形式及其用法
+==================
+module ops : sim
+form command for Commands {
+  body: run
+  in: group
+  needs: deps
+}
+phase edit
+phase late after edit
+command inc(x: i32) -> i32 in edit needs optional missing, first pure {
+  x
+}
+key double times 2 plus 0
+---
+(source_file
+  (module_header (path (identifier)))
+  (form (identifier) (path (identifier))
+    (form_field (identifier) (identifier))
+    (form_field (identifier) (identifier))
+    (form_field (identifier) (identifier)))
+  (form_declaration (identifier) (identifier))
+  (form_declaration (identifier) (identifier)
+    (form_clause (identifier) (form_value (identifier))))
+  (form_declaration (identifier) (identifier)
+    (parameters (parameter (identifier) (type (path (identifier)))))
+    (type (path (identifier)))
+    (form_clause (identifier) (form_value (identifier)))
+    (form_clause (identifier) (form_value (identifier)) (form_value (identifier)))
+    (claim)
+    (block (expression (identifier))))
+  (form_declaration (identifier) (identifier)
+    (form_clause (identifier) (form_value (number)))
+    (form_clause (identifier) (form_value (number)))))
+
+==================
+被解除保留的词仍可作名字
+==================
+module names : sim
+fn run(world: i32, event: i32) {
+  let component = resource
+  emit(event)
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (routine
+    (signature (path (identifier))
+      (parameters
+        (parameter (identifier) (type (path (identifier))))
+        (parameter (identifier) (type (path (identifier))))))
+    (block
+      (binding (pattern (path (identifier))) (expression (identifier)))
+      (expression (call_expression (expression (identifier)) (parentheses (identifier)))))))

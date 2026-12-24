@@ -35,7 +35,7 @@ fn stmt_in<'t>(stmt: &'t Stmt, on_stmt: &mut dyn FnMut(&'t Stmt), on_expr: &mut 
                 e(source);
                 block_in(body, on_stmt, on_expr, lambdas);
             }
-            StmtKind::Emit(inner) | StmtKind::Start(inner) | StmtKind::Expr(inner) => e(inner),
+            StmtKind::Start(inner) | StmtKind::Expr(inner) => e(inner),
             StmtKind::Break | StmtKind::Continue | StmtKind::Yield { .. } => {}
         }
 }

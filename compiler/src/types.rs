@@ -87,11 +87,13 @@ pub struct Signatures {
     pub implementations: HashMap<SymId, Implementation>,
     pub instance_rules: Vec<(SymId, crate::instances::Rule)>,
     pub consts: HashMap<SymId, Ty>,
+    pub states: HashMap<SymId, Ty>,
     /// 注册表里每一项的类型。
     pub registries: HashMap<SymId, Ty>,
 }
 
 pub struct Implementation {
+    pub store: Option<StorePath>,
     pub generics: Vec<Name>,
     pub const_generics: HashMap<Name, Ty>,
     pub bounds: Vec<(Name, SymId)>,
@@ -99,6 +101,12 @@ pub struct Implementation {
     pub for_type: Ty,
     pub assoc: Vec<(Name, Ty)>,
     pub methods: Vec<(Name, SymId)>,
+}
+
+pub struct StorePath {
+    pub root: SymId,
+    pub argument: Option<Ty>,
+    pub steps: Vec<(Name, Ty)>,
 }
 
 pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Vec<Diagnostic>) {
@@ -123,6 +131,18 @@ pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Ve
             Some((id, crate::emit::core_rule(resolution, c.out.implementations.get(&id)?)))
         }).collect();
     }
+    if c.diagnostics.is_empty() {
+        for (index, symbol) in resolution.symbols.iter().enumerate() {
+            let decl = &program.files[symbol.file].1.decls[symbol.decl];
+            if let DeclKind::Impl { store: Some(expr), .. } = &decl.kind {
+                let id = SymId(index);
+                match c.store_path(id, symbol.file, expr) {
+                    Ok(store) => c.out.implementations.get_mut(&id).unwrap().store = Some(store),
+                    Err(msg) => c.error(symbol.file, expr.pos, msg),
+                }
+            }
+        }
+    }
     (c.out, c.diagnostics)
 }
 
@@ -142,6 +162,57 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
+    fn store_path(&mut self, id: SymId, file: usize, mut expr: &ast::Expr) -> Result<StorePath, String> {
+        let mut fields = vec![];
+        let root = loop {
+            if let Some(Target::Sym(root)) = self.resolution.refs.get(&(file, expr.id))
+                && self.out.states.contains_key(root) { break *root; }
+            let ast::ExprKind::Field { base, name } = &expr.kind else { return Err("关联位置必须从状态根出发".into()); };
+            fields.push(name.clone());
+            expr = base;
+        };
+        let argument = self.program.files[file].1.state_args.get(&expr.id).map(|ty| self.lower(file, ty, expr.pos));
+        let symbol = &self.resolution.symbols[root.0];
+        let decl = &self.program.files[symbol.file].1.decls[symbol.decl];
+        let DeclKind::State { param, .. } = &decl.kind else { unreachable!() };
+        let implementation = &self.out.implementations[&id];
+        let mut ty = self.out.states[&root].clone();
+        match (param, &argument) {
+            (None, None) => (),
+            (Some((param, _)), Some(arg)) => {
+                let rules = self.out.instance_rules.iter().map(|(_, rule)| rule.clone()).collect::<Vec<_>>();
+                let identity = |id: SymId| {
+                    let sym = &self.resolution.symbols[id.0];
+                    crate::core::Id::named(sym.module.clone(), sym.name.clone())
+                };
+                let assumptions = implementation.bounds.iter().map(|(name, id)| (identity(*id), crate::core::Ty::Var { name: name.clone() })).collect::<Vec<_>>();
+                let actual = crate::emit::core_type(self.resolution, arg);
+                for (_, bound) in self.resolution.bounds.get(&(symbol.file, decl.pos)).into_iter().flatten() {
+                    if !crate::instances::satisfies(&identity(*bound), &actual, &assumptions, &rules) {
+                        return Err("关联位置不满足接口约束".into());
+                    }
+                }
+                ty = crate::check::instantiate(&ty, &[(param.clone(), arg.clone())]);
+            }
+            _ => return Err("关联位置的状态根类型实参数量不符".into()),
+        }
+        let mut steps = vec![(symbol.name.clone(), ty.clone())];
+        for field in fields.into_iter().rev() {
+            let Ty::Record(record) = ty else { return Err("只有记录可投影字段".into()); };
+            ty = self.out.fields[&record].iter().find(|f| f.name == field)
+                .ok_or_else(|| format!("没有字段 `{field}`"))?.ty.clone();
+            steps.push((field, ty.clone()));
+        }
+        let Ty::Tuple(pair) = &implementation.for_type else { unreachable!() };
+        let valid = match &ty {
+            Ty::Map(key, _) | Ty::OrderedMap(key, _) => **key == pair[0],
+            Ty::Array(_) | Ty::FixedArray(..) => matches!(pair[0], Ty::Int { .. }),
+            _ => false,
+        };
+        if !valid || implementation.assoc[0].1 != ty { return Err("关联位置与 Store 或 Index<Self> 不符".into()); }
+        Ok(StorePath { root, argument, steps })
+    }
+
     fn check_implementations(&mut self) {
         for (index, symbol) in self.resolution.symbols.iter().enumerate() {
             let Some(implementation) = self.out.implementations.get(&SymId(index)) else { continue; };
@@ -190,6 +261,10 @@ impl Collector<'_> {
             DeclKind::Registry { entry, .. } => {
                 let ty = self.lower(file, entry, pos);
                 self.out.registries.insert(id, ty);
+            }
+            DeclKind::State { ty, .. } => {
+                let ty = self.lower(file, ty, pos);
+                self.out.states.insert(id, ty);
             }
             DeclKind::Const { ty, .. } => {
                 let ty = self.lower(file, ty, pos);
@@ -240,7 +315,7 @@ impl Collector<'_> {
                 }).collect();
                 let generics = generics.iter().map(|(name, _, _)| name.clone()).collect();
                 let bounds = self.resolution.bounds.get(&(file, pos)).cloned().unwrap_or_default();
-                self.out.implementations.insert(id, Implementation { generics, const_generics, bounds, iface, for_type, assoc, methods });
+                self.out.implementations.insert(id, Implementation { store: None, generics, const_generics, bounds, iface, for_type, assoc, methods });
             }
             _ => {}
         }
@@ -315,6 +390,7 @@ impl Collector<'_> {
         match ty {
             ast::Type::Array(element) => Ty::Array(Box::new(self.lower(file, element, pos))),
             ast::Type::Optional(inner) => Ty::Optional(Box::new(self.lower(file, inner, pos))),
+            ast::Type::Tuple(items) if items.is_empty() => Ty::Unit,
             ast::Type::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.lower(file, item, pos)).collect()),
             ast::Type::Function { params, result, sim, escaping } => Ty::Function {
                 params: params.iter().map(|(mode, ty)| (*mode, self.lower(file, ty, pos))).collect(),

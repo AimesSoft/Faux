@@ -1,5 +1,6 @@
 // 表现层向模组开放的接口。实现在游戏的渲染代码里，这里只有声明。
 module tidegarden.render : view
+use std.game.*
 
 /// 场景画完之后、界面画出之前。模组的叠加层画在这里。
 phase overlay

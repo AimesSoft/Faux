@@ -9,7 +9,6 @@
 //
 // 状态和事件用你自己的枚举。模组往表里加一行就多一条规则。
 module std.machine : any
-use std.list.*
 
 /// 遇到 `event` 之后的状态。表里没有这一条就保持原样；有几条都合适时，排在前面的算数。
 fn Array.after<S, E>(self: ref [(S, E, S)], state: S, event: E) -> S {

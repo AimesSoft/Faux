@@ -15,10 +15,11 @@
 ```fx
 module demo.control : sim
 
-component Door { locked: bool, key_id: i32? }
+struct Door { locked: bool, key_id: i32? }
+var doors: Map<i32, Door> = Map()
 
-fn try_unlock(door_id: Entity, key: i32) -> bool {
-    guard alias door = door_id[Door]? else { return false }
+fn try_unlock(door_id: i32, key: i32) -> bool {
+    guard alias door = doors[door_id]? else { return false }
     // 先判断门是否上锁，成立再拆开可选的钥匙编号
     if door.locked, let need = door.key_id {
         if need != key { return false }
@@ -33,18 +34,18 @@ fn try_unlock(door_id: Entity, key: i32) -> bool {
 `guard` 同样接受逗号分隔的条件列表，用来把前置检查放在函数或循环体开头，减少嵌套。任意条件不成立时进入 `else` 块，并必须离开当前流程（例如 `return`、`continue` 或 `break`）；条件全部成立时，其中由 `let` 或 `alias` 绑定的名字在 `guard` 之后的整段代码里直接可用：
 
 ```fx
-component Bag { coins: i32 }
+struct Account { balance: i32 }
 
-fn spend(id: Entity, cost: i32) -> bool {
-    guard alias bag = id[Bag]?, bag.coins >= cost else { return false }
-    bag.coins -= cost
+fn spend(accounts: inout Map<Text, Account>, owner: Text, cost: i32) -> bool {
+    guard alias acc = accounts[owner]?, acc.balance >= cost else { return false }
+    acc.balance -= cost
     true
 }
 ```
 
 ## 循环：`for`、`while`、`loop`
 
-- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、`OrderedMap`、`Set`、注册表、查询结果、输入队列（`inputs(T)`）与事件队列（`events(T)`）：
+- `for 模式 in 序列` 用于遍历整数区间（`0..n`，左闭右开）、数组、`OrderedMap`、`Set` 与注册表（引入 `std.game` 后也用于遍历查询、输入与事件队列）：
 
 ```fx
 fn sum_to(n: i32) -> i32 {
@@ -76,32 +77,32 @@ fn sum_to(n: i32) -> i32 {
 ```fx
 module demo.defer_ex : sim
 
-resource trace { steps: [Text] }
+var steps: [Text] = []
 
 fn run_step(early: bool) -> i32 {
-    world.trace.steps.push("进入")
-    defer { world.trace.steps.push("清理 A") }
-    defer { world.trace.steps.push("清理 B") }
+    steps.push("进入")
+    defer { steps.push("清理 A") }
+    defer { steps.push("清理 B") }
     if early {
-        world.trace.steps.push("提前返回")
+        steps.push("提前返回")
         return 1
     }
-    defer { world.trace.steps.push("清理 C") }
-    world.trace.steps.push("正常结束")
+    defer { steps.push("清理 C") }
+    steps.push("正常结束")
     2
 }
 
 fn demo() -> i32 {
     let a = run_step(true)
     let b = run_step(false)
-    for s in world.trace.steps {
+    for s in steps {
         print(s)
     }
     a + b
 }
 ```
 
-运行 `fauxc run std/core.fx defer_ex.fx --call demo.defer_ex.demo --frames 0` 会依次打印：
+运行 `fauxc run defer_ex.fx --call demo.defer_ex.demo --frames 0` 会依次打印：
 
 ```text
 进入
@@ -121,7 +122,7 @@ fn demo() -> i32 {
 - **按执行顺序登记、逆序执行**：`run_step(true)` 在 `defer { ... "清理 C" }` 之前返回，所以只执行已登记的 `清理 B` 和 `清理 A`。
 - **离开块的触发条件**：正常走出块、`return`、`break` 和 `continue` 都算离开所在块，都会触发已登记的 `defer`。
 - **`yield` 不算离开**：任务在块内执行 `yield` 挂起时不会运行 `defer`，待后续帧恢复并真正离开该块时才执行。
-- **故障时不执行**：触发运行时故障时，整帧直接回滚到帧首检查点，不执行已登记的 `defer`。
+- **故障时不执行**：触发运行时故障时，当前步直接回滚到检查点，不执行已登记的 `defer`。
 - **禁止非局部跳转**：`defer` 块里不能写 `return`、`break`、`continue` 或 `yield`，编译器会直接拒绝。
 
 ## `with` 块
@@ -130,11 +131,11 @@ fn demo() -> i32 {
 
 ```fx
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 fn save_to(slot: SaveSlot) {
     with ticket = shell.save_ticket(slot) {
-        shell.write_save(move ticket, slot, world.snapshot())
+        shell.write_save(move ticket, slot, snapshot())
     }
 }
 ```

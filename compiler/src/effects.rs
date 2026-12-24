@@ -161,7 +161,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         parts.push((Key::Decl(sym()), file, Part::Block(body), None));
                     }
                 }
-                DeclKind::Const { value, .. } => {
+                DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => {
                     synchronous.push((Key::Decl(sym()), file, value.pos, "常量的初值"));
                     consts.push((sym(), file, value.pos));
                     parts.push((Key::Decl(sym()), file, Part::Expr(value), None));
@@ -269,7 +269,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
             StmtKind::Assign { place, .. } => {
                 if let Some(location) = analysis.place(file, place) { fragment.direct.write(location); }
             }
-            StmtKind::Start(_) | StmtKind::Emit(_) => fragment.direct.world.writes_world = true,
+            StmtKind::Start(_) => fragment.direct.world.writes_world = true,
             StmtKind::Yield { .. } => {
                 fragment.direct.world.suspends = true;
                 fragment.yield_at = Some((file, stmt.pos));
@@ -388,13 +388,14 @@ impl<'src> Analysis<'src> {
     }
 
     fn place(&self, file: usize, expr: &Expr) -> Option<Alias> {
+        if let ExprKind::Index { index, .. } = &expr.kind && self.checked.stores.contains_key(&(file, index.id)) { return Some(Alias::World); }
         match self.res.refs.get(&(file, expr.id)) {
             Some(Target::Local(local)) => return self.local(*local),
+            Some(Target::Sym(id)) if self.res.symbols[id.0].kind == SymKind::State => return Some(Alias::World),
             Some(Target::Host(_)) => return self.captures.get(&(file, expr.id)).and_then(|local| self.local(*local)),
             _ => {}
         }
         match &expr.kind {
-            ExprKind::Field { base, .. } if self.world(file, base) => Some(Alias::World),
             ExprKind::Index { base, .. } if self.entity(file, base) => Some(Alias::World),
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } | ExprKind::Force(base) | ExprKind::Try(base)
             | ExprKind::Labeled { inner: base, .. } | ExprKind::Unary { op: UnOp::Place, operand: base } => self.place(file, base),
@@ -406,9 +407,6 @@ impl<'src> Analysis<'src> {
         self.checked.types.get(&(file, expr.id)) == Some(&Ty::Entity)
     }
 
-    fn world(&self, file: usize, expr: &Expr) -> bool {
-        matches!(&expr.kind, ExprKind::Name(name) if name == "world") && self.res.refs.get(&(file, expr.id)) == Some(&Target::Intrinsic)
-    }
 
     fn call_expr(&self, binding: &Binding) -> Option<(usize, &'src Expr, &'src CallPlan)> {
         let file = self.res.symbols[binding.target.0].file;
@@ -511,8 +509,8 @@ impl<'src> Analysis<'src> {
                         }
                     }
                 } else if let ExprKind::Name(name) = &callee.kind && self.res.refs.get(&(file, callee.id)) == Some(&Target::Intrinsic) {
-                    part.direct.world.reads_world |= matches!(name.as_str(), "query" | "pairs" | "inputs" | "events");
-                    part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule");
+                    part.direct.world.reads_world |= crate::framework::query(name).is_some() || matches!(name.as_str(), "pairs" | "inputs" | "events" | "snapshot");
+                    part.direct.world.writes_world |= matches!(name.as_str(), "spawn" | "destroy" | "schedule" | "emit");
                 } else if let ExprKind::Field { base, name } = &callee.kind {
                     let entity = self.entity(file, base);
                     if name == "insert" && matches!(self.checked.types.get(&(file, base.id)), Some(Ty::Map(..) | Ty::OrderedMap(..)))
@@ -520,7 +518,7 @@ impl<'src> Analysis<'src> {
                     {
                         part.direct.write(location);
                     }
-                    part.direct.world.reads_world |= (entity && name == "has") || (self.world(file, base) && name == "snapshot");
+                    part.direct.world.reads_world |= entity && name == "has";
                     part.direct.world.writes_world |= entity && matches!(name.as_str(), "add" | "remove");
                 }
             }

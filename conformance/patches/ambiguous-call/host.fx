@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn g(x:i32) -> i32 { x }
 system s in p {
-world.out.n = g(1) + g(2)
+out.n = g(1) + g(2)
 }

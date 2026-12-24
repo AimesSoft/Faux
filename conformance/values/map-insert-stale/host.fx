@@ -1,6 +1,6 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
     var tables: Map<i32,Map<i32,i32>> = Map()
     let key = 1
@@ -8,6 +8,6 @@ system s in p {
     alias old = tables[key]
     tables.remove(key)
     tables[key] = Map()
-    world.out.n = 7
+    out.n = 7
     old.insert(3, 2)
 }

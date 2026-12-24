@@ -1,3 +1,3 @@
-module other : view
+module other : view; use std.game.*
 use t.*
-system check in p { world.out.n = 4 }
+system check in p { out.n = 4 }

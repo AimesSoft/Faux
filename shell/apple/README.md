@@ -35,6 +35,8 @@ open TideGarden.xcodeproj
 ./verify.sh
 ```
 
+只允许未签名构建时运行 `FAUX_UNSIGNED=1 ./verify.sh`。该模式明确跳过 Mac 临时签名和相应的签名检查，仍执行两端的运行验证、逐帧对照和采样。
+
 脚本按顺序完成以下检查：
 
 - 以 Release 配置构建 `TideMac`（macOS）、`TidePhone`（iOS 模拟器）和未签名的 `TidePhone`（iOS 真机），日志分别写入 `out/{macosx,iphonesimulator,iphoneos}.log`。

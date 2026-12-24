@@ -1,10 +1,10 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n:i32, copy:i32 }
+struct OutState { n:i32, copy:i32 }; var out: OutState = default
 system s in p {
-world.out.n = 2
-let snap = world.out.n
-alias live = world.out.n
+out.n = 2
+let snap = out.n
+alias live = out.n
 live = 7
-world.out.copy = snap
+out.copy = snap
 }

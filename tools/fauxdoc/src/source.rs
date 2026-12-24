@@ -405,19 +405,22 @@ pub struct MemberSlice<'a> {
 
 pub struct BlockMembers<'a> {
     pub assoc: Vec<MemberSlice<'a>>,
+    /// `alias store` 关联位置。
+    pub places: Vec<MemberSlice<'a>>,
     pub methods: Vec<MemberSlice<'a>>,
 }
 
-/// 提取 `interface { ... }` 内的关联类型与方法签名。
+/// 提取 `interface { ... }` 内的关联类型、关联位置与方法签名。
 pub fn extract_interface_items<'a>(
     source: &Source<'a>,
     tokens: &[Token],
     open: usize,
 ) -> BlockMembers<'a> {
     let mut assoc = vec![];
+    let mut places = vec![];
     let mut methods = vec![];
     if open + 1 >= tokens.len() {
-        return BlockMembers { assoc, methods };
+        return BlockMembers { assoc, places, methods };
     }
     let close = tokens.len() - 1;
     let mut i = open + 1;
@@ -430,6 +433,7 @@ pub fn extract_interface_items<'a>(
         }
         let start = i;
         let is_type = matches!(&tokens[i].tok, Tok::Ident(w) if w == "type");
+        let is_place = matches!(&tokens[i].tok, Tok::Ident(w) if w == "alias");
         let is_fn = matches!(&tokens[i].tok, Tok::Ident(w) if w == "fn");
         let mut depth = 0usize;
         while i < close {
@@ -450,23 +454,26 @@ pub fn extract_interface_items<'a>(
         };
         if is_type {
             assoc.push(item);
+        } else if is_place {
+            places.push(item);
         } else if is_fn {
             methods.push(item);
         }
     }
-    BlockMembers { assoc, methods }
+    BlockMembers { assoc, places, methods }
 }
 
-/// 提取 `impl { ... }` 内的关联类型绑定与实现方法（仅取方法签名，不含方法体）。
+/// 提取 `impl { ... }` 内的关联类型绑定、关联位置与实现方法（仅取方法签名，不含方法体）。
 pub fn extract_impl_items<'a>(
     source: &Source<'a>,
     tokens: &[Token],
     open: usize,
 ) -> BlockMembers<'a> {
     let mut assoc = vec![];
+    let mut places = vec![];
     let mut methods = vec![];
     if open + 1 >= tokens.len() {
-        return BlockMembers { assoc, methods };
+        return BlockMembers { assoc, places, methods };
     }
     let close = tokens.len() - 1;
     let mut i = open + 1;
@@ -478,7 +485,8 @@ pub fn extract_impl_items<'a>(
             break;
         }
         let start = i;
-        if matches!(&tokens[i].tok, Tok::Ident(w) if w == "type") {
+        let is_type = matches!(&tokens[i].tok, Tok::Ident(w) if w == "type");
+        if is_type || matches!(&tokens[i].tok, Tok::Ident(w) if w == "alias") {
             let mut depth = 0usize;
             while i < close {
                 if depth == 0 && matches!(tokens[i].tok, Tok::Newline | Tok::Sym(";")) {
@@ -492,10 +500,15 @@ pub fn extract_impl_items<'a>(
                 i += 1;
             }
             let slice = trim_edges(&tokens[start..i]);
-            assoc.push(MemberSlice {
+            let item = MemberSlice {
                 pos: tokens[start].pos,
                 snippet: source.snippet(slice),
-            });
+            };
+            if is_type {
+                assoc.push(item);
+            } else {
+                places.push(item);
+            }
         } else if matches!(&tokens[i].tok, Tok::Ident(w) if w == "fn") {
             let mut paren = 0usize;
             let mut bracket = 0usize;
@@ -527,7 +540,7 @@ pub fn extract_impl_items<'a>(
             i += 1;
         }
     }
-    BlockMembers { assoc, methods }
+    BlockMembers { assoc, places, methods }
 }
 
 /// 从函数/方法头部的参数列表 `(...)` 中提取每个参数的默认值源码片段。
@@ -621,6 +634,14 @@ pub fn extract_param_defaults<'a>(
         .collect()
 }
 
+/// 取声明里第一个 `=` 之后的源码，例如 `var x: T = 初值` 的初值。
+pub fn extract_initializer<'a>(source: &Source<'a>, tokens: &[Token]) -> &'a str {
+    tokens
+        .iter()
+        .position(|token| token.tok == Tok::Sym("="))
+        .map_or("", |at| source.snippet(&tokens[at + 1..]))
+}
+
 /// 从 `patch name when <expr> on <target> ...` 头部提取 `when` 条件源码。
 pub fn extract_patch_when<'a>(source: &Source<'a>, header_tokens: &[Token]) -> Option<&'a str> {
     let mut depth = 0usize;
@@ -673,6 +694,11 @@ pub fn format_mode(mode: Mode) -> &'static str {
     }
 }
 
+/// 没有返回值的函数类型可以不写箭头。
+pub fn is_unit(ty: &Type) -> bool {
+    matches!(ty, Type::Tuple(items) if items.is_empty())
+}
+
 pub fn format_type_plain(ty: &Type) -> String {
     match ty {
         Type::Named { path, args, .. } => {
@@ -721,8 +747,11 @@ pub fn format_type_plain(ty: &Type) -> String {
                 }
                 out.push_str(&format_type_plain(pty));
             }
-            out.push_str(") -> ");
-            out.push_str(&format_type_plain(result));
+            out.push(')');
+            if !is_unit(result) {
+                out.push_str(" -> ");
+                out.push_str(&format_type_plain(result));
+            }
             out
         }
     }
@@ -766,7 +795,7 @@ pub fn format_expr(expr: &Expr) -> String {
         } => {
             let mut out = format_expr(callee);
             if let Some(cargs) = const_args {
-                let cp: Vec<_> = cargs.iter().map(format_expr).collect();
+                let cp: Vec<_> = cargs.iter().map(|a| format_expr(&a.value)).collect();
                 out.push_str(&format!("::<{}>", cp.join(", ")));
             }
             let ap: Vec<_> = args
@@ -849,17 +878,18 @@ pub fn format_pattern(pat: &Pattern) -> String {
 /// 从 `define` 目标表达式提取最左侧路径（如 `Nutrients.glowweed` -> `["Nutrients"]`，`Stock["seed"]` -> `["Stock"]`）。
 pub fn extract_define_registry_path(expr: &Expr) -> Option<Vec<String>> {
     match &expr.kind {
-        ExprKind::Field { base, .. } => collect_expr_path(base),
-        ExprKind::Index { base, .. } => collect_expr_path(base),
+        ExprKind::Field { base, .. } => as_path(base),
+        ExprKind::Index { base, .. } => as_path(base),
         _ => None,
     }
 }
 
-fn collect_expr_path(expr: &Expr) -> Option<Vec<String>> {
+/// 只由名字和点组成的表达式。
+pub fn as_path(expr: &Expr) -> Option<Vec<String>> {
     match &expr.kind {
         ExprKind::Name(n) => Some(vec![n.clone()]),
         ExprKind::Field { base, name } => {
-            let mut p = collect_expr_path(base)?;
+            let mut p = as_path(base)?;
             p.push(name.clone());
             Some(p)
         }

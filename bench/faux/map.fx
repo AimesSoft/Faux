@@ -1,8 +1,10 @@
 module kernel : sim
+use std.game.*
 use bench.*
-resource store { blank:Map<i32,i32> }
+struct StoreState { blank:Map<i32,i32> }
+var store: StoreState = default
 system tick in update {
-    var entries = world.store.blank
+    var entries = store.blank
     let start_value = seed()
     for index in 0..128 { entries[index * 37 + 1000] = index + start_value }
     var total = 0

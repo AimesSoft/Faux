@@ -64,13 +64,13 @@ fn while_and_while_let_loops_run_in_pipeline() {
         path: "game.fx".into(),
         is_mod: false,
         text: r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
-resource out {
+struct OutState {
     sum: i32 = 0
     drained: i32 = 0
     bounded: i32 = 0
-}
+}; var out: OutState = default
 system run in tick {
     var n = 5
     var s = 0
@@ -78,14 +78,14 @@ system run in tick {
         s += n
         n -= 1
     }
-    world.out.sum = s
+    out.sum = s
 
     var a = [10, 20, 30]
     var d = 0
     while let x = a.pop() {
         d += x
     }
-    world.out.drained = d
+    out.drained = d
 
     var b = [1, 2, 3, 4]
     var limit = 2
@@ -94,7 +94,7 @@ system run in tick {
         acc += x
         limit -= 1
     }
-    world.out.bounded = acc
+    out.bounded = acc
 }
 "#
         .into(),
@@ -113,24 +113,24 @@ fn record_update_preserves_mod_extension_fields() {
             path: "game.fx".into(),
             is_mod: false,
             text: r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
 struct Point {
     x: i32 = 1
     y: i32 = 2
     note: i32? = none
 }
-resource state {
+struct StateState {
     p: Point
     same: Point
-}
+}; var state: StateState = default
 fn bump(p: Point) -> Point {
     p with { x: 10, note: 7 }
 }
 system run in tick {
-    world.state.p.y = 2
-    world.state.p = bump(world.state.p)
-    world.state.same = world.state.p with {}
+    state.p.y = 2
+    state.p = bump(state.p)
+    state.same = state.p with {}
 }
 "#
             .into(),
@@ -160,7 +160,7 @@ fn set_and_map_and_ordered_map_methods_work_end_to_end() {
         path: "game.fx".into(),
         is_mod: false,
         text: r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
 struct Item {
     name: Text = ""
@@ -168,7 +168,7 @@ struct Item {
 registry Stock: Item
 define Stock.apple = Item { name: "Apple" }
 define Stock.pear = Item { name: "Pear" }
-resource bag {
+struct BagState {
     nums: Set<i32>
     items: Set<Id<Stock>>
     scores: Map<i32, i32>
@@ -189,41 +189,41 @@ resource bag {
     omap_removed: i32 = 0
     omap_has_after: bool = false
     omap_len: i32 = 0
-}
+}; var bag: BagState = default
 system run in tick {
-    world.bag.ok_insert_first = world.bag.nums.insert(10)
-    world.bag.ok_insert_dup = world.bag.nums.insert(10)
-    let _ = world.bag.nums.insert(20)
-    world.bag.ok_has_num = world.bag.nums.has(20)
-    world.bag.ok_remove_num = world.bag.nums.remove(10)
-    world.bag.ok_remove_missing = world.bag.nums.remove(999)
-    world.bag.num_len = world.bag.nums.len()
+    bag.ok_insert_first = bag.nums.insert(10)
+    bag.ok_insert_dup = bag.nums.insert(10)
+    let _ = bag.nums.insert(20)
+    bag.ok_has_num = bag.nums.has(20)
+    bag.ok_remove_num = bag.nums.remove(10)
+    bag.ok_remove_missing = bag.nums.remove(999)
+    bag.num_len = bag.nums.len()
 
     var local_set: Set<i32> = Set()
     let _ = local_set.insert(1)
     let _ = local_set.insert(2)
-    world.bag.local_set_len = local_set.len()
+    bag.local_set_len = local_set.len()
 
-    let _ = world.bag.items.insert(Stock.apple)
-    let _ = world.bag.items.insert(Stock.pear)
-    let _ = world.bag.items.remove(Stock.apple)
-    world.bag.item_has = world.bag.items.has(Stock.pear)
-    world.bag.item_len = world.bag.items.len()
+    let _ = bag.items.insert(Stock.apple)
+    let _ = bag.items.insert(Stock.pear)
+    let _ = bag.items.remove(Stock.apple)
+    bag.item_has = bag.items.has(Stock.pear)
+    bag.item_len = bag.items.len()
 
-    world.bag.scores[1] = 100
-    world.bag.scores[2] = 200
-    world.bag.map_has_yes = world.bag.scores.has(1)
-    world.bag.map_has_no = world.bag.scores.has(3)
-    world.bag.map_len = world.bag.scores.len()
+    bag.scores[1] = 100
+    bag.scores[2] = 200
+    bag.map_has_yes = bag.scores.has(1)
+    bag.map_has_no = bag.scores.has(3)
+    bag.map_len = bag.scores.len()
 
-    world.bag.ordered[Stock.apple] = 42
-    world.bag.ordered[Stock.pear] = 84
-    world.bag.omap_has_before = world.bag.ordered.has(Stock.apple)
-    if let v = world.bag.ordered.remove(Stock.apple) {
-        world.bag.omap_removed = v
+    bag.ordered[Stock.apple] = 42
+    bag.ordered[Stock.pear] = 84
+    bag.omap_has_before = bag.ordered.has(Stock.apple)
+    if let v = bag.ordered.remove(Stock.apple) {
+        bag.omap_removed = v
     }
-    world.bag.omap_has_after = world.bag.ordered.has(Stock.apple)
-    world.bag.omap_len = world.bag.ordered.len()
+    bag.omap_has_after = bag.ordered.has(Stock.apple)
+    bag.omap_len = bag.ordered.len()
 }
 "#
         .into(),
@@ -260,19 +260,19 @@ fn scalar_match_and_early_return_in_match_arms() {
         path: "game.fx".into(),
         is_mod: false,
         text: r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
 enum Mode {
     Idle
     Busy
 }
-resource out {
+struct OutState {
     num_res: i32 = 0
     txt_res: i32 = 0
     bool_res: i32 = 0
     opt_res: i32 = 0
     early_res: i32 = 0
-}
+}; var out: OutState = default
 fn classify_num(x: i32) -> i32 {
     match x {
         0 => 100
@@ -306,11 +306,11 @@ fn early_enum(m: Mode) -> i32 {
     }
 }
 system run in tick {
-    world.out.num_res = classify_num(1) + classify_num(5)
-    world.out.txt_res = classify_text("hit") + classify_text("other")
-    world.out.bool_res = classify_bool(true) + classify_bool(false)
-    world.out.opt_res = classify_opt(none) + classify_opt(5)
-    world.out.early_res = early_enum(Mode.Idle) + early_enum(Mode.Busy)
+    out.num_res = classify_num(1) + classify_num(5)
+    out.txt_res = classify_text("hit") + classify_text("other")
+    out.bool_res = classify_bool(true) + classify_bool(false)
+    out.opt_res = classify_opt(none) + classify_opt(5)
+    out.early_res = early_enum(Mode.Idle) + early_enum(Mode.Busy)
 }
 "#
         .into(),
@@ -335,7 +335,7 @@ fn fault_map_and_unit_enums_metadata_round_trip() {
             path: "game.fx".into(),
             is_mod: false,
             text: r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
 enum Season {
     Spring
@@ -347,15 +347,15 @@ enum EventPayload {
     Empty
     Damage(amount: i32)
 }
-resource state {
+struct StateState {
     season: Season?
     val: i32 = 0
-}
+}; var state: StateState = default
 fn explode(d: i32) -> i32 {
     10 / d
 }
 system run in tick {
-    world.state.val = explode(0)
+    state.val = explode(0)
 }
 "#
             .into(),

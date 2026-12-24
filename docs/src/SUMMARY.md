@@ -17,12 +17,15 @@
 - [位置与别名](tour/places.md)
 - [集合](tour/collections.md)
 - [模块与域](tour/modules.md)
-- [泛型](tour/generics.md)
+- [泛型与接口](tour/generics.md)
+- [模块状态](tour/module-state.md)
+- [类型下标与声明形式](tour/type-index-and-forms.md)
 - [故障与可选值](tour/faults.md)
+- [用标准库写小程序](tour/using-std.md)
 
 # 写游戏
 
-- [世界、实体与组件](game/world-and-entities.md)
+- [游戏框架、实体与组件](game/world-and-entities.md)
 - [查询](game/queries.md)
 - [系统与阶段](game/systems-and-phases.md)
 - [事件与持久动作](game/events.md)

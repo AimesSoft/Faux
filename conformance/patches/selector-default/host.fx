@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { omitted: i32, explicit: i32 }
+struct OutState { omitted: i32, explicit: i32 }; var out: OutState = default
 fn score(value: i32 = 3) -> i32 { value }
 system s in p {
-    world.out.omitted = score()
-    world.out.explicit = score(3)
+    out.omitted = score()
+    out.explicit = score(3)
 }

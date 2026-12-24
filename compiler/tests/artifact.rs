@@ -115,7 +115,7 @@ fn emit_artifacts_matches_disk_emission_in_memory() {
         faux::SourceFile {
             path: "host.fx".into(),
             is_mod: false,
-            text: "module host : sim\nphase p\nresource counter { n: i32 }\nfn step_val(a: i32, b: i32 = 2) -> i32 { a + b }\nsystem tick in p { world.counter.n = step_val(world.counter.n) }".into(),
+            text: "module host : sim; use std.game.*\nphase p\nstruct CounterState { n: i32 }; var counter: CounterState = default\nfn step_val(a: i32, b: i32 = 2) -> i32 { a + b }\nsystem tick in p { counter.n = step_val(counter.n) }".into(),
         },
         faux::SourceFile {
             path: "addon.fx".into(),

@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
 interface Step { type Item; fn step(self: ref Self) -> Item }
 impl Step for i32 { type Item = i32; fn step(self: ref Self) -> Item { self } }

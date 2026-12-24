@@ -17,16 +17,12 @@ function encloseRange(vscode, outer, inner) {
   return new vscode.Range(start, end);
 }
 
-function toSymbolKind(vscode, kind) {
+function toSymbolKind(vscode, node) {
   const SK = vscode.SymbolKind;
-  switch (kind) {
+  switch (node.kind) {
     case 'struct':
     case 'unique struct':
-    case 'component':
-    case 'resource':
-      return SK.Struct;
-    case 'event':
-      return SK.Event;
+      return node.role === 'event' ? SK.Event : SK.Struct;
     case 'enum':
       return SK.Enum;
     case 'interface':
@@ -37,12 +33,15 @@ function toSymbolKind(vscode, kind) {
     case 'fn':
     case 'task':
     case 'action':
-    case 'system':
     case 'generate':
       return SK.Function;
+    case 'entry':
+      return node.hasBody ? SK.Function : SK.Module;
     case 'method':
       return SK.Method;
     case 'field':
+    case 'clause':
+    case 'assoc_place':
       return SK.Field;
     case 'variant':
       return SK.EnumMember;
@@ -52,8 +51,8 @@ function toSymbolKind(vscode, kind) {
     case 'define':
       return SK.Constant;
     case 'registry':
+    case 'form':
     case 'stage':
-    case 'phase':
       return SK.Module;
     case 'patch':
       return SK.Operator;
@@ -124,7 +123,7 @@ function createProviders(index, vscodeLib) {
         const sym = new vscode.DocumentSymbol(
           node.name || '<anonymous>',
           node.detail || '',
-          toSymbolKind(vscode, node.kind),
+          toSymbolKind(vscode, node),
           full,
           sel
         );

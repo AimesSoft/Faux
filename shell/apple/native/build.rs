@@ -10,7 +10,15 @@ fn main() {
         other => panic!("没有配置目标 {other}"),
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let source = PathBuf::from("../out/Static");
+    println!("cargo:rerun-if-env-changed=FAUX_STATIC_DIR");
+    let source = if env::var_os("CARGO_FEATURE_GPU").is_some() {
+        PathBuf::from(env::var_os("FAUX_STATIC_DIR").expect("请先运行图形打包器"))
+    } else {
+        PathBuf::from("../out/Static")
+    }
+    .canonicalize()
+    .expect("请先运行打包器");
+    println!("cargo:rustc-env=FAUX_STATIC={}", source.display());
     for file in ["base.ll", "hosted.c", "n3.h"] {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
