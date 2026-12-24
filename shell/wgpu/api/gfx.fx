@@ -135,3 +135,66 @@ extern fn upload_chunk(mesh_id: i32, rev: i32, x: i32, y: i32, z: i32, faces: [i
 
 /// 从常驻网格和版本表同时移除。
 extern fn forget_mesh(mesh_id: i32)
+
+/// 平滑三角网格。顶点每个四个 i32：
+/// ① x + 65536*y（各 0..65535）② z + 65536*材质（材质 0..127）③ (nx+128) + 256*(ny+128) + 65536*(nz+128)，法线分量 -127..127
+/// ④ 蓝 + 256*绿 + 65536*红 + 16777216*附加值（0..127）。位置 = (x,y,z)原点 + 坐标 * scale / 256。
+/// 材质 64 及以上是半透明。indices 每三个一面，逆时针为正面，双面可见。版本与缓存沿用 mesh_cached、draw_mesh、forget_mesh。
+extern fn upload_surface(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: f32, vertices: [i32], indices: [i32])
+
+/// 同 upload_surface，每个顶点末尾多一个 i32：u + 65536*v（u 0..65535、v 0..32767 都对应 0..1）。texture 是贴图槽位。
+extern fn upload_surface_uv(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: f32, vertices: [i32], indices: [i32], texture: i32)
+
+/// 把一个已上传的曲面网格摆到某处再画一份。同一网格的多次摆放要合成一次实例绘制。
+extern fn draw_surface(mesh_id: i32, x: f32, y: f32, z: f32, yaw: f32, pitch: f32, roll: f32, scale: f32, tint: Color, extra: f32 = 0.0)
+
+/// 成片常驻摆放（草、花、碎石）。每份四个 i32：x、y、z（1/256 单位，可为负）、yaw(0..255) + 256*大小(1/64 单位, 1..255) + 65536*附加值(0..127)。
+/// set_id 与网格共用编号空间，用 mesh_cached 查版本，用 draw_mesh(set_id) 画。
+extern fn upload_scatter(set_id: i32, rev: i32, mesh_id: i32, places: [i32])
+
+/// 带骨骼的曲面。顶点每个六个 i32：前四个同 upload_surface；⑤ 骨头 a + 256*b + 65536*c + 16777216*d（d 0..127）；⑥ 权重 a + 256*b + 65536*c，d 的权重是 255 减去其余。
+extern fn upload_skinned(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: f32, vertices: [i32], indices: [i32])
+
+/// 同 upload_skinned，每个顶点末尾多一个 i32 的贴图坐标，编码同 upload_surface_uv。
+extern fn upload_skinned_uv(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: f32, vertices: [i32], indices: [i32], texture: i32)
+
+/// pose 每块骨头十二个 f32：行主序的 3×4 矩阵，把绑定姿势下的顶点送到角色自身坐标；最多 128 块。然后整体按 yaw、scale 摆到 (x,y,z)。同一帧可以画很多个角色。
+extern fn draw_skinned(mesh_id: i32, x: f32, y: f32, z: f32, yaw: f32, scale: f32, pose: [f32], tint: Color, extra: f32 = 0.0)
+
+/// 之后画的曲面和带骨骼的曲面加描边（反向外壳法），width 是屏幕逻辑像素，随距离适当变细；0 关闭。每帧开始是 0。
+/// 画风可以定义 `fn look_outline(s: Surface) -> vec4<f32>` 决定颜色与哪里不描（alpha 0），没定义就用 color。
+extern fn outline(width: f32, color: Color)
+
+/// 每帧现给的三角带：刀光、拖尾、法阵。每个顶点九个 f32：x y z r g b a u v；以画风里的材质画（材质 64 及以上半透明，uv 与 a 放进 Surface）。
+extern fn draw_strip(points: [f32], material: i32)
+
+/// 每帧现给的朝向相机的光点。每个八个 f32：x y z 大小 r g b 形状与透明度（整数部分是形状 0..31，小数部分是透明度）。材质 127，uv 是 -1..1，上千个也要快。
+extern fn draw_sparks(points: [f32])
+
+/// 相机横滚（弧度），绕视线转，做震动用。每帧开始是 0。
+extern fn camera_roll(roll: f32)
+
+/// 之后的绘制进哪个世界：1 只在真实世界，2 只在倒影里，3 两边都有（每帧开始是 3）。
+extern fn layer(mask: i32)
+
+/// 本帧打开水平镜面。倒影以半分辨率单独画一遍，供着色器取用。
+extern fn mirror(y: f32)
+
+/// 换上程序自己的画风。wgsl 为空恢复内置画风。编译不过就报错并退回内置画风，不能崩。
+/// 设一次就一直有效，每帧重复给同一份不会重新编译。
+extern fn set_look(name: Text, wgsl: Text)
+
+/// 画风着色器可读的十六组参数。
+extern fn look_param(slot: i32, x: f32, y: f32, z: f32 = 0.0, w: f32 = 0.0)
+
+/// 同 load_texture，但线性采样并带多级缩小图，适合曲面贴图。
+extern fn load_texture_smooth(slot: i32, path: Text)
+
+/// 平滑的 2D 图元：圆角矩形（radius 取半边长就是圆），soft 是边缘羽化的逻辑像素数，大值可作光晕。
+extern fn draw_round_2d(x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color, soft: f32 = 1.0)
+
+/// 用系统字体画清晰文字（中英文都行，抗锯齿，按物理分辨率栅格化）。font 0 无衬线、1 衬线（苹果上用宋体一类）；align 0 左 1 中 2 右；size 是逻辑像素字号。没有系统字体的平台退回内置位图。
+extern fn draw_label_2d(x: f32, y: f32, text: Text, size: f32, color: Color, font: i32 = 0, align: i32 = 0)
+
+/// 在世界某点的投影处画居中的清晰文字，不受遮挡；按这一帧最后一次 camera 计算，在相机后面就不画。
+extern fn draw_label_3d(x: f32, y: f32, z: f32, text: Text, size: f32, color: Color, font: i32 = 0)

@@ -474,6 +474,35 @@ fn rt_as_color(v: &RtValue, lanes: [Option<u32>; 4]) -> [f32; 4] {
     out
 }
 
+/// 带上颜色字段编号的参数。
+struct Lane<'a> {
+    value: &'a RtValue,
+    lanes: [Option<u32>; 4],
+}
+
+impl crate::commands::Arg for Lane<'_> {
+    fn float(&self) -> f32 {
+        rt_as_f32(self.value)
+    }
+    fn int(&self) -> i32 {
+        rt_as_i32(self.value)
+    }
+    fn text(&self) -> &str {
+        if let RtValue::Text(s) = self.value { s } else { "" }
+    }
+    fn color(&self) -> [f32; 4] {
+        rt_as_color(self.value, self.lanes)
+    }
+    fn floats(&self) -> Vec<f32> {
+        let RtValue::Array(items) = self.value else { return Vec::new() };
+        items.iter().map(rt_as_f32).collect()
+    }
+    fn words(&self) -> Vec<u32> {
+        let RtValue::Array(items) = self.value else { return Vec::new() };
+        items.iter().map(|v| rt_as_i32(v) as u32).collect()
+    }
+}
+
 /// 零 JSON 编解码：直接把第二档强类型 `faux_vm::HostRequest` 流转译为本帧 `FrameCommands`。
 /// 完整支持全部 `wgpu.gfx::*` 请求（含静态网格录制/绘制），并统一经 `push_rect_2d` / `push_text_2d` 保留严格 2D Z-order。
 pub fn collect_frame_from_host_requests(
@@ -488,7 +517,8 @@ pub fn collect_frame_from_host_requests(
     ];
     let mut cmd = FrameCommands::default();
     let mut recording_mesh: Option<MeshUploadCmd> = None;
-    let push_box = |cmd: &mut FrameCommands, recording: &mut Option<MeshUploadCmd>, b: BoxCmd| {
+    let push_box = |cmd: &mut FrameCommands, recording: &mut Option<MeshUploadCmd>, mut b: BoxCmd| {
+        b.layer = cmd.layer;
         if let Some(mesh) = recording.as_mut() {
             mesh.boxes.push(b);
         } else {
@@ -539,6 +569,7 @@ pub fn collect_frame_from_host_requests(
                 cmd.textures.push(TextureLoadCmd {
                     slot: rt_as_i32(slot),
                     path: rt_as_text(path),
+                    smooth: false,
                 });
             }
             ("wgpu.gfx::forget_mesh", [id]) => cmd.removed.push(rt_as_i32(id)),
@@ -567,7 +598,7 @@ pub fn collect_frame_from_host_requests(
                 }
             }
             ("wgpu.gfx::draw_mesh", [id]) => {
-                cmd.draw_meshes.push(rt_as_i32(id));
+                cmd.push_mesh(rt_as_i32(id));
             }
             ("wgpu.gfx::draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
                 push_box(
@@ -582,6 +613,7 @@ pub fn collect_frame_from_host_requests(
                         tex_side: rt_as_i32(ts),
                         tex_bottom: rt_as_i32(tb),
                         face_mask: 0x3F,
+                        layer: 3,
                     },
                 );
             }
@@ -598,6 +630,7 @@ pub fn collect_frame_from_host_requests(
                         tex_side: rt_as_i32(ts),
                         tex_bottom: rt_as_i32(tb),
                         face_mask: (rt_as_i32(mask) & 0x3F) as u8,
+                        layer: 3,
                     },
                 );
             }
@@ -617,6 +650,7 @@ pub fn collect_frame_from_host_requests(
                         tex_side: rt_as_i32(ts),
                         tex_bottom: rt_as_i32(tb),
                         face_mask: 0x3F,
+                        layer: 3,
                     },
                 );
             }
@@ -636,6 +670,7 @@ pub fn collect_frame_from_host_requests(
                         tex_side: rt_as_i32(ts),
                         tex_bottom: rt_as_i32(tb),
                         face_mask: (rt_as_i32(mask) & 0x3F) as u8,
+                        layer: 3,
                     },
                 );
             }
@@ -644,6 +679,7 @@ pub fn collect_frame_from_host_requests(
                     pos: [rt_as_f32(x), rt_as_f32(y), rt_as_f32(z)],
                     size: [rt_as_f32(sx), rt_as_f32(sy), rt_as_f32(sz)],
                     color: rt_as_color(color, lanes),
+                    layer: cmd.layer,
                 });
             }
             ("wgpu.gfx::set_cursor_locked", [locked]) => {
@@ -700,7 +736,12 @@ pub fn collect_frame_from_host_requests(
                     });
                 }
             }
-            _ => {}
+            (name, args) => {
+                if let Some(name) = name.strip_prefix("wgpu.gfx::") {
+                    let args: Vec<_> = args.iter().map(|value| Lane { value, lanes }).collect();
+                    crate::commands::collect(&mut cmd, name, &args);
+                }
+            }
         }
     }
     if let Some(mesh) = recording_mesh.take() {

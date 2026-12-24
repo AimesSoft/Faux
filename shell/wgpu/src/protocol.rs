@@ -121,6 +121,12 @@ impl RenderCacheState {
         for upload in &frame.mesh_uploads {
             self.meshes.insert(upload.id, upload.rev);
         }
+        for surface in &frame.surfaces {
+            self.meshes.insert(surface.id, surface.rev);
+        }
+        for set in &frame.scatters {
+            self.meshes.insert(set.id, set.rev);
+        }
     }
 }
 
@@ -228,6 +234,8 @@ pub struct BoxCmd {
     pub tex_side: i32,
     pub tex_bottom: i32,
     pub face_mask: u8,
+    /// 进哪个世界，见 `FrameCommands::layer`。
+    pub layer: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -235,6 +243,7 @@ pub struct WireframeBoxCmd {
     pub pos: [f32; 3],
     pub size: [f32; 3],
     pub color: [f32; 4],
+    pub layer: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -261,12 +270,69 @@ pub struct Text2DCmd {
 pub enum Draw2DCmd {
     Rect(Rect2DCmd),
     Text(Text2DCmd),
+    Round(RoundCmd),
+    Label(LabelCmd),
+}
+
+/// 圆角矩形；`soft` 是跨在边缘上的羽化宽度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundCmd {
+    pub rect: [f32; 4],
+    pub radius: f32,
+    pub soft: f32,
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LabelAt {
+    /// 逻辑像素坐标，以及文字宽度的几分之几落在它左边。
+    Screen([f32; 2], f32),
+    World([f32; 3]),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabelCmd {
+    pub at: LabelAt,
+    pub text: String,
+    pub size: f32,
+    pub color: [f32; 4],
+    pub serif: bool,
+}
+
+/// 摆放一份曲面。`pose` 是在 `FrameCommands::poses` 里的范围，没有骨骼时为空。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceCmd {
+    pub mesh: i32,
+    pub pos: [f32; 3],
+    pub turn: [f32; 4],
+    pub scale: f32,
+    pub tint: [f32; 4],
+    pub extra: f32,
+    pub layer: u8,
+    /// 描边是 `FrameCommands::outlines` 里的第几个，从 1 数起；0 是不描。
+    pub outline: u32,
+    pub pose: std::ops::Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripCmd {
+    pub layer: u8,
+    pub material: f32,
+    pub points: Vec<f32>,
+}
+
+/// 换画风；`wgsl` 为空恢复内置画风。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookCmd {
+    pub name: String,
+    pub wgsl: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct TextureLoadCmd {
     pub slot: i32,
     pub path: String,
+    pub smooth: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +367,24 @@ pub struct FrameCommands {
     pub draw_2d: Vec<Draw2DCmd>,
     pub post_shader: Option<PostShaderCmd>,
     pub cursor_locked: Option<bool>,
+    pub(crate) surfaces: Vec<crate::surface::Upload>,
+    pub(crate) scatters: Vec<crate::surface::Scatter>,
+    pub surface_draws: Vec<SurfaceCmd>,
+    pub poses: Vec<f32>,
+    /// 与 `draw_meshes` 一一对应：进哪个世界、用哪个描边。
+    pub mesh_states: Vec<(u8, u32)>,
+    pub outlines: Vec<[f32; 5]>,
+    /// 当前描边，编号同 `SurfaceCmd::outline`。
+    pub outline: u32,
+    /// 当前绘制进哪个世界：第 0 位是真实世界，第 1 位是倒影。
+    pub layer: u8,
+    pub strips: Vec<StripCmd>,
+    pub sparks: Vec<(u8, Vec<f32>)>,
+    pub roll: f32,
+    pub mirror: Option<f32>,
+    /// 这一帧提交的画风；没有提交就沿用上一次的。
+    pub look: Option<LookCmd>,
+    pub look_params: Vec<(usize, [f32; 4])>,
 }
 
 impl Default for FrameCommands {
@@ -323,11 +407,30 @@ impl Default for FrameCommands {
             draw_2d: Vec::new(),
             post_shader: None,
             cursor_locked: None,
+            surfaces: Vec::new(),
+            scatters: Vec::new(),
+            surface_draws: Vec::new(),
+            poses: Vec::new(),
+            mesh_states: Vec::new(),
+            outlines: Vec::new(),
+            outline: 0,
+            layer: 3,
+            strips: Vec::new(),
+            sparks: Vec::new(),
+            roll: 0.0,
+            mirror: None,
+            look: None,
+            look_params: Vec::new(),
         }
     }
 }
 
 impl FrameCommands {
+    pub fn push_mesh(&mut self, id: i32) {
+        self.draw_meshes.push(id);
+        self.mesh_states.push((self.layer, self.outline));
+    }
+
     pub fn push_rect_2d(&mut self, cmd: Rect2DCmd) {
         self.rects_2d.push(cmd);
         self.draw_2d.push(Draw2DCmd::Rect(cmd));
@@ -336,6 +439,29 @@ impl FrameCommands {
     pub fn push_text_2d(&mut self, cmd: Text2DCmd) {
         self.texts_2d.push(cmd.clone());
         self.draw_2d.push(Draw2DCmd::Text(cmd));
+    }
+}
+
+impl crate::commands::Arg for Value {
+    fn float(&self) -> f32 {
+        as_f32(self)
+    }
+    fn int(&self) -> i32 {
+        as_i32(self)
+    }
+    fn text(&self) -> &str {
+        if let Value::Text(s) = self { s } else { "" }
+    }
+    fn color(&self) -> [f32; 4] {
+        as_color(self)
+    }
+    fn floats(&self) -> Vec<f32> {
+        let Value::Array(_, items) = self else { return Vec::new() };
+        items.iter().map(|(_, v)| as_f32(v)).collect()
+    }
+    fn words(&self) -> Vec<u32> {
+        let Value::Array(_, items) = self else { return Vec::new() };
+        items.iter().map(|(_, v)| as_i32(v) as u32).collect()
     }
 }
 
@@ -380,7 +506,8 @@ fn as_color(v: &Value) -> [f32; 4] {
 pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     let mut cmd = FrameCommands::default();
     let mut recording_mesh: Option<MeshUploadCmd> = None;
-    let push_box = |cmd: &mut FrameCommands, recording: &mut Option<MeshUploadCmd>, b: BoxCmd| {
+    let push_box = |cmd: &mut FrameCommands, recording: &mut Option<MeshUploadCmd>, mut b: BoxCmd| {
+        b.layer = cmd.layer;
         if let Some(mesh) = recording.as_mut() {
             mesh.boxes.push(b);
         } else {
@@ -430,6 +557,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 cmd.textures.push(TextureLoadCmd {
                     slot: as_i32(slot),
                     path: as_text(path),
+                    smooth: false,
                 });
             }
             ("wgpu.gfx.forget_mesh", [id]) => cmd.removed.push(as_i32(id)),
@@ -458,7 +586,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                 }
             }
             ("wgpu.gfx.draw_mesh", [id]) => {
-                cmd.draw_meshes.push(as_i32(id));
+                cmd.push_mesh(as_i32(id));
             }
             ("wgpu.gfx.draw_box", [x, y, z, sx, sy, sz, color, tt, ts, tb]) => {
                 push_box(
@@ -473,6 +601,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                         tex_side: as_i32(ts),
                         tex_bottom: as_i32(tb),
                         face_mask: 0x3F,
+                        layer: 3,
                     },
                 );
             }
@@ -489,6 +618,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                         tex_side: as_i32(ts),
                         tex_bottom: as_i32(tb),
                         face_mask: (as_i32(mask) & 0x3F) as u8,
+                        layer: 3,
                     },
                 );
             }
@@ -505,6 +635,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                         tex_side: as_i32(ts),
                         tex_bottom: as_i32(tb),
                         face_mask: 0x3F,
+                        layer: 3,
                     },
                 );
             }
@@ -521,6 +652,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                         tex_side: as_i32(ts),
                         tex_bottom: as_i32(tb),
                         face_mask: (as_i32(mask) & 0x3F) as u8,
+                        layer: 3,
                     },
                 );
             }
@@ -529,6 +661,7 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     pos: [as_f32(x), as_f32(y), as_f32(z)],
                     size: [as_f32(sx), as_f32(sy), as_f32(sz)],
                     color: as_color(color),
+                    layer: cmd.layer,
                 });
             }
             ("wgpu.gfx.set_cursor_locked", [Value::Bool(locked)]) => {
@@ -582,7 +715,11 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
                     cmd.post_shader = Some(PostShaderCmd { name: as_text(name), wgsl: src });
                 }
             }
-            _ => {}
+            (name, args) => {
+                if let Some(name) = name.strip_prefix("wgpu.gfx.") {
+                    crate::commands::collect(&mut cmd, name, args);
+                }
+            }
         }
     }
     if let Some(mesh) = recording_mesh.take() {

@@ -122,7 +122,7 @@ impl Atlas {
         GpuRenderer::upload_rgba_texture(
             &renderer.device,
             &renderer.queue,
-            &renderer.tex_bgl,
+            &renderer.layouts.image,
             &renderer.sampler_linear,
             SIDE as u32,
             SIDE as u32,

@@ -32,6 +32,16 @@ pub(crate) struct Bounds {
     hi: [f32; 3],
 }
 impl Bounds {
+    pub fn around(points: impl Iterator<Item = [f32; 3]>) -> Self {
+        let mut out = Self { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3] };
+        for p in points {
+            for i in 0..3 {
+                out.lo[i] = out.lo[i].min(p[i] - 1.);
+                out.hi[i] = out.hi[i].max(p[i] + 1.);
+            }
+        }
+        out
+    }
     pub fn visible(&self, m: &[[f32; 4]; 4]) -> bool {
         // 列主序矩阵；裁剪空间深度是 0..w，近面不加 w。
         for (axis, sign, w) in [

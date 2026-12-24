@@ -1,21 +1,4 @@
-struct Lamp { pos: vec4<f32>, color: vec4<f32> };
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    light_dir: vec4<f32>,
-    ambient: vec4<f32>,
-    sun_vp: mat4x4<f32>,
-    eye: vec4<f32>,
-    settings: vec4<f32>,
-    forward: vec4<f32>,
-    right: vec4<f32>,
-    up: vec4<f32>,
-    lamps: array<Lamp,4>,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var base_tex: texture_2d<f32>;
-@group(1) @binding(1) var base_sampler: sampler;
-
+// 内置画风。画面参数、贴图与曲面的顶点入口在 geometry.wgsl。
 struct VertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -35,7 +18,7 @@ struct VertexOut {
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var out: VertexOut;
-    out.clip_pos = u.view_proj * vec4<f32>(v.pos, 1.0);
+    out.clip_pos = faux.view_proj * vec4<f32>(v.pos, 1.0);
     out.normal = v.normal;
     out.uv = v.uv;
     out.color = v.color;
@@ -61,19 +44,16 @@ fn vs_chunk(@location(0) origin: vec4<i32>, @location(1) span:vec4<u32>,
     var out: VertexOut;
     out.material = round(tint.a*255.);
     out.world = vec3<f32>(origin.xyz) + delta;
-    if out.material==1. && u.settings.y>=0. {
-        out.world.y += 0.045 * sin(out.world.x*0.73+u.eye.w) + 0.034 * sin(out.world.z*0.67+u.eye.w*1.7);
+    if out.material==1. && faux.settings.y>=0. {
+        out.world.y += 0.045 * sin(out.world.x*0.73+faux.eye.w) + 0.034 * sin(out.world.z*0.67+faux.eye.w*1.7);
     }
-    out.clip_pos = u.view_proj * vec4<f32>(out.world,1);
+    out.clip_pos = faux.view_proj * vec4<f32>(out.world,1);
     out.normal = select(n,-n,(origin.w & 1)==1);
     out.uv = uv;
     out.color = vec4<f32>(tint.rgb*(1.0-ao*0.14),select(1.,0.67,out.material==1.));
     return out;
 }
 
-
-@group(2) @binding(0) var shadow_tex:texture_depth_2d;
-@group(2) @binding(1) var shadow_sampler:sampler_comparison;
 
 fn hash(p:vec2<f32>)->f32 {
     var q=fract(vec3<f32>(p.xyx)*vec3<f32>(0.1031,0.1030,0.0973));
@@ -89,9 +69,9 @@ fn noise(p:vec2<f32>)->f32 {
                mix(hash(i+vec2<f32>(0,1)),hash(i+1.),t.x),t.y);
 }
 
-fn daylight()->f32 {return smoothstep(-0.19,0.26,u.light_dir.y);}
+fn daylight()->f32 {return smoothstep(-0.19,0.26,faux.light_dir.y);}
 fn dusk()->f32 {
-    return (1.-smoothstep(0.,0.39,abs(u.light_dir.y-0.045)))*smoothstep(-0.21,0.02,u.light_dir.y);
+    return (1.-smoothstep(0.,0.39,abs(faux.light_dir.y-0.045)))*smoothstep(-0.21,0.02,faux.light_dir.y);
 }
 fn horizon()->vec3<f32> {
     return mix(mix(vec3<f32>(0.025,0.052,0.128),vec3<f32>(0.72,1.05,1.32),daylight()),
@@ -99,11 +79,11 @@ fn horizon()->vec3<f32> {
 }
 
 fn sky(ray:vec3<f32>)->vec3<f32> {
-    let l=u.light_dir.xyz;
+    let l=faux.light_dir.xyz;
     let day=daylight();
     let warm=dusk();
     let y=max(0.,ray.y);
-    let top=mix(vec3<f32>(0.002,0.006,0.029),u.ambient.yzw*u.ambient.yzw*0.59,day);
+    let top=mix(vec3<f32>(0.002,0.006,0.029),faux.ambient.yzw*faux.ambient.yzw*0.59,day);
     var col=mix(horizon(),top,1.-exp(-6.6*y));
     let sun=max(dot(ray,l),0.);
     let moon=max(dot(ray,-l),0.);
@@ -121,15 +101,15 @@ fn vs_sky(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
 
 @fragment
 fn fs_sky(@builtin(position) pos:vec4<f32>)->@location(0) vec4<f32>{
-    let xy=pos.xy*vec2<f32>(u.right.w,-u.up.w)+vec2<f32>(-1,1);
-    let ray=normalize(u.forward.xyz+xy.x*u.right.xyz+xy.y*u.up.xyz);
+    let xy=pos.xy*vec2<f32>(faux.right.w,-faux.up.w)+vec2<f32>(-1,1);
+    let ray=normalize(faux.forward.xyz+xy.x*faux.right.xyz+xy.y*faux.up.xyz);
     var c=sky(ray);
     if ray.y>0.012 {
         let p=ray.xz/(ray.y+0.09);
         let star=p*68.;
         let glint=max(0.,1.-4.*length(fract(star)-0.5));
         c+=glint*step(0.978,hash(floor(star)))*(1.-daylight())*smoothstep(0.07,0.4,ray.y)*2.6;
-        let cloud=floor((p+vec2<f32>(u.eye.w*0.009,0.))*28.)/28.;
+        let cloud=floor((p+vec2<f32>(faux.eye.w*0.009,0.))*28.)/28.;
         let density=noise(cloud*1.13)+noise(cloud*4.)*0.28;
         let tint=mix(vec3<f32>(0.04,0.08,0.17),vec3<f32>(1.4,1.5,1.7),daylight());
         let cloudColor=mix(tint,vec3<f32>(1.9,0.63,0.33),dusk())*(0.62+0.55*smoothstep(0.82,1.,density));
@@ -139,21 +119,23 @@ fn fs_sky(@builtin(position) pos:vec4<f32>)->@location(0) vec4<f32>{
 }
 
 fn visibility(p:vec3<f32>,n:vec3<f32>)->f32 {
-    if u.settings.y<0.5 || u.light_dir.y<=0. {return 1.;}
-    let proj=u.sun_vp*vec4<f32>(p+n*0.072,1.);
+    if faux.settings.y<0.5 || faux.light_dir.y<=0. {return 1.;}
+    let proj=faux.sun_vp*vec4<f32>(p+n*0.072,1.);
     let edge=max(abs(proj.x),abs(proj.y));
     let uv=proj.xy*vec2<f32>(0.5,-0.5)+0.5;
-    let lit=textureSampleCompareLevel(shadow_tex,shadow_sampler,uv,proj.z-0.00045);
+    let lit=textureSampleCompareLevel(faux_shadow_tex,faux_shadow_sampler,uv,proj.z-0.00045);
     return mix(lit,1.,smoothstep(0.88,1.,edge));
 }
 
 @fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(base_tex, base_sampler, in.uv);
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> { return shade(in); }
+
+fn shade(in: VertexOut) -> vec4<f32> {
+    let texel = textureSample(faux_tex, faux_sampler, in.uv);
     if texel.a < 0.1 {discard;}
     let n=normalize(in.normal);
-    let l=u.light_dir.xyz;
-    if u.settings.y<0. {
+    let l=faux.light_dir.xyz;
+    if faux.settings.y<0. {
         let axis_shade = select(
             select(0.82, 0.68, abs(n.x) > 0.5),
             select(0.54, 1.00, n.y > 0.0),
@@ -161,23 +143,23 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         );
         let half_lambert = dot(n, l) * 0.5 + 0.5;
         let dir_factor = mix(0.78, 1.08, half_lambert);
-        let light_gain = clamp(u.ambient.x * 0.50 + u.light_dir.w * 0.68, 0.35, 1.12);
+        let light_gain = clamp(faux.ambient.x * 0.50 + faux.light_dir.w * 0.68, 0.35, 1.12);
         let shade = clamp(axis_shade * dir_factor * light_gain, 0.28, 1.04);
         let rgb = texel.rgb * in.color.rgb * shade;
         return vec4<f32>(rgb, texel.a * in.color.a);
     }
     let p=in.world;
-    let ray=p-u.eye.xyz;
+    let ray=p-faux.eye.xyz;
     let v=normalize(ray);
     let day=daylight();
     let shadow=visibility(p,n);
     let tint=mix(vec3<f32>(1.12,1.02,0.86),vec3<f32>(2.15,0.75,0.27),dusk());
-    let sun=tint*u.light_dir.w*max(dot(n,l),0.)*smoothstep(-0.02,0.09,l.y)*shadow;
+    let sun=tint*faux.light_dir.w*max(dot(n,l),0.)*smoothstep(-0.02,0.09,l.y)*shadow;
     let moon=vec3<f32>(0.11,0.21,0.45)*max(dot(n,-l),0.)*(1.-day);
     let fill=mix(vec3<f32>(0.064,0.12,0.32),vec3<f32>(0.70,0.91,1.23),day);
-    var light=sun+moon+fill*u.ambient.x*(0.77+0.34*n.y);
+    var light=sun+moon+fill*faux.ambient.x*(0.77+0.34*n.y);
     for(var i=0;i<4;i++){
-        let lamp=u.lamps[i];
+        let lamp=faux.lamps[i];
         if lamp.pos.w>0. {
             let delta=lamp.pos.xyz-p;
             let d=length(delta);
@@ -191,7 +173,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if in.material>1.5 || max(max(rgb.x,rgb.y),rgb.z)>1.05 { c=rgb*rgb*4.; }
     if in.material>0.5 && in.material<1.5 {
         let q=p.xz;
-        let t=u.eye.w;
+        let t=faux.eye.w;
         let cell=floor(q*vec2<f32>(4.,8.));
         let ripple=hash(cell);
         let gust=noise(q*0.61+vec2<f32>(0.,t*0.46));
@@ -203,7 +185,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let sparkle=pow(max(dot(r,l),0.),160.)*day*4.5;
         c=mix(c,sky(r),0.21+0.55*fresnel)+sparkle*shadow;
         for(var j=0;j<4;j++){
-            let lamp=u.lamps[j];
+            let lamp=faux.lamps[j];
             if lamp.pos.w>0. {
                 let delta=lamp.pos.xyz-p;
                 let s=dot(normalize(delta),r);
@@ -213,7 +195,32 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
         c+=vec3<f32>(0.19,0.36,0.39)*step(0.967,ripple)*smoothstep(0.4,0.74,gust)*day;
     }
-    let fog=length(ray)/u.settings.x;
+    let fog=length(ray)/faux.settings.x;
     c=mix(c,horizon(),1.-exp(-2.6*fog*fog));
     return vec4<f32>(c,texel.a*in.color.a);
 }
+
+// 曲面用内置画风时只取颜色和法线，材质编号留给程序自己的画风解释。
+fn faux_move(p: vec3<f32>, material: f32, extra: f32) -> vec3<f32> { return p; }
+
+@fragment
+fn faux_solid(p: FauxPoint) -> @location(0) vec4<f32> {
+    let alpha = select(1., 0.67, p.material > 63.5);
+    return shade(VertexOut(p.pos, p.normal, p.uv, p.color * vec4<f32>(1., 1., 1., alpha), p.world, 0.));
+}
+
+fn faux_plain(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(select(c.rgb * c.rgb, c.rgb, faux.settings.y < 0.), c.a);
+}
+
+@fragment
+fn faux_strip(p: FauxPoint) -> @location(0) vec4<f32> { return faux_plain(p.color); }
+
+@fragment
+fn faux_spark(p: FauxPoint) -> @location(0) vec4<f32> {
+    let edge = max(0., 1. - dot(p.uv, p.uv));
+    return faux_plain(vec4<f32>(p.color.rgb, p.color.a * edge * edge));
+}
+
+@fragment
+fn faux_line(p: FauxPoint) -> @location(0) vec4<f32> { return faux_plain(p.color); }

@@ -1,15 +1,10 @@
-use super::Uniforms3D;
+use super::pipes::Layouts;
 use wgpu::*;
 
 pub(super) const HDR: TextureFormat = TextureFormat::Rgba16Float;
-const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+pub(super) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
 pub(super) struct Effects {
-    pub shadow_box: RenderPipeline,
-    pub shadow_chunk: RenderPipeline,
-    pub sky: RenderPipeline,
-    pub sun_buffer: Buffer,
-    pub sun_bg: BindGroup,
     extract: RenderPipeline,
     grade: RenderPipeline,
     params: Buffer,
@@ -26,10 +21,12 @@ pub(super) struct Targets {
     bloom: TextureView,
     extract: BindGroup,
     grade: BindGroup,
+    /// 程序调色用的画面与泛光。
+    look: BindGroup,
     pub key: (u32, u32, i32),
 }
 
-fn texture(device: &Device, width: u32, height: u32, format: TextureFormat) -> TextureView {
+pub(super) fn texture(device: &Device, width: u32, height: u32, format: TextureFormat) -> TextureView {
     device
         .create_texture(&TextureDescriptor {
             label: Some("scene_target"),
@@ -72,7 +69,7 @@ pub(super) fn shadow_layout(device: &Device) -> BindGroupLayout {
     })
 }
 
-fn bind(device: &Device, layout: &BindGroupLayout, resources: &[BindingResource]) -> BindGroup {
+pub(super) fn bind(device: &Device, layout: &BindGroupLayout, resources: &[BindingResource]) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
         label: None,
         layout,
@@ -90,7 +87,7 @@ fn bind(device: &Device, layout: &BindGroupLayout, resources: &[BindingResource]
 impl Targets {
     fn new(
         device: &Device,
-        shadow_layout: &BindGroupLayout,
+        layouts: &Layouts,
         extract: &RenderPipeline,
         grade: &RenderPipeline,
         params: &Buffer,
@@ -124,7 +121,7 @@ impl Targets {
             compare: Some(CompareFunction::LessEqual),
             ..linear
         });
-        let sample = bind(device, shadow_layout, &[Tex(&shadow), Sampler(&compare)]);
+        let sample = bind(device, &layouts.shadow, &[Tex(&shadow), Sampler(&compare)]);
         let extract = bind(
             device,
             &extract.get_bind_group_layout(0),
@@ -141,8 +138,10 @@ impl Targets {
                 params.as_entire_binding(),
             ],
         );
+        let look = bind(device, &layouts.grade, &[Tex(&hdr), Sampler(&sampler), Tex(&bloom)]);
         Self {
             key,
+            look,
             width,
             height,
             hdr,
@@ -156,7 +155,7 @@ impl Targets {
     }
 }
 
-fn fullscreen(
+pub(super) fn fullscreen(
     d: &Device,
     module: &ShaderModule,
     vs: &str,
@@ -181,73 +180,20 @@ fn fullscreen(
         }),
         primitive: Default::default(),
         multisample: Default::default(),
-        depth_stencil: layout.map(|_| DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: false,
-            depth_compare: CompareFunction::LessEqual,
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
+        depth_stencil: None,
         multiview: None,
         cache: None,
     })
 }
 
 impl Effects {
-    pub fn new(
-        device: &Device,
-        scene: &ShaderModule,
-        uniform: &BindGroupLayout,
-        shadow: &BindGroupLayout,
-        key: (u32, u32, i32),
-    ) -> Self {
-        let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+    pub fn new(device: &Device, layouts: &Layouts, key: (u32, u32, i32)) -> Self {
+        let params = device.create_buffer(&BufferDescriptor {
             label: None,
-            bind_group_layouts: &[uniform],
-            push_constant_ranges: &[],
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let buffer = |size| {
-            device.create_buffer(&BufferDescriptor {
-                label: None,
-                size,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let sun_buffer = buffer(std::mem::size_of::<Uniforms3D>() as u64);
-        let sun_bg = bind(device, uniform, &[sun_buffer.as_entire_binding()]);
-        let params = buffer(16);
-        let pipeline = |vertex: &str, input: VertexBufferLayout| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("sun_depth"),
-                layout: Some(&layout),
-                vertex: VertexState {
-                    module: scene,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &[input],
-                },
-                fragment: None,
-                primitive: Default::default(),
-                multisample: Default::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: true,
-                    depth_compare: CompareFunction::Less,
-                    stencil: Default::default(),
-                    bias: DepthBiasState {
-                        constant: 2,
-                        slope_scale: 1.5,
-                        clamp: 0.,
-                    },
-                }),
-                multiview: None,
-                cache: None,
-            })
-        };
-        let shadow_box = pipeline("vs_main", super::BOX_LAYOUT);
-        let shadow_chunk = pipeline("vs_chunk", crate::chunk::LAYOUT);
-        let sky = fullscreen(device, scene, "vs_sky", "fs_sky", HDR, Some(&layout));
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("grade"),
             source: ShaderSource::Wgsl(include_str!("../grade.wgsl").into()),
@@ -261,22 +207,17 @@ impl Effects {
             TextureFormat::Rgba8Unorm,
             None,
         );
-        let targets = Targets::new(device, shadow, &extract, &grade, &params, key);
+        let targets = Targets::new(device, layouts, &extract, &grade, &params, key);
         Self {
-            shadow_box,
-            shadow_chunk,
-            sky,
-            sun_buffer,
-            sun_bg,
             extract,
             grade,
             params,
             targets,
         }
     }
-    pub fn prepare(&mut self, d: &Device, shadow: &BindGroupLayout, key: (u32, u32, i32)) {
+    pub fn prepare(&mut self, d: &Device, layouts: &Layouts, key: (u32, u32, i32)) {
         if self.targets.key != key {
-            self.targets = Targets::new(d, shadow, &self.extract, &self.grade, &self.params, key);
+            self.targets = Targets::new(d, layouts, &self.extract, &self.grade, &self.params, key);
         }
     }
     pub fn finish(
@@ -285,9 +226,10 @@ impl Effects {
         q: &Queue,
         dest: &TextureView,
         settings: [f32; 4],
+        look: Option<(&RenderPipeline, [&BindGroup; 2])>,
     ) {
         q.write_buffer(&self.params, 0, bytemuck::bytes_of(&settings));
-        let mut draw = |view: &TextureView, pipeline: &RenderPipeline, group: &BindGroup| {
+        let mut draw = |view: &TextureView, pipeline: &RenderPipeline, groups: &[&BindGroup]| {
             let mut pass = enc.begin_render_pass(&RenderPassDescriptor {
                 label: Some("grade"),
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -303,13 +245,21 @@ impl Effects {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+            for (i, group) in groups.iter().enumerate() {
+                pass.set_bind_group(i as u32, *group, &[]);
+            }
             pass.draw(0..3, 0..1);
         };
-        if settings[1] > 0.5 {
-            draw(&self.targets.bloom, &self.extract, &self.targets.extract);
+        let targets = &self.targets;
+        if settings[1] > 0.5 && (look.is_none() || settings[3] > 0.) {
+            draw(&targets.bloom, &self.extract, &[&targets.extract]);
         }
-        draw(dest, &self.grade, &self.targets.grade);
+        match look {
+            None => draw(dest, &self.grade, &[&targets.grade]),
+            Some((pipeline, [frame, mirror])) => {
+                draw(dest, pipeline, &[frame, &targets.look, &targets.sample, mirror])
+            }
+        }
     }
 }
 
