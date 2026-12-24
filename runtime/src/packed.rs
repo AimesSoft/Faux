@@ -1133,16 +1133,26 @@ impl Packed {
         if !Rc::ptr_eq(layout, &self.shape) {return Err(InvalidLocation)}
         Ok(&self.grid.words[offset..offset+width])
     }
-    /// 固定偏移上字元素数组的一个元素；下标越界时没有值。
+    /// 固定偏移上平铺元素数组里一个元素的 `width` 个字；下标越界时没有值。
     #[inline]
-    pub(crate) fn array_element(&self, layout: &Rc<AbiShape>, offset: usize, index: i64) -> Result<Option<u64>> {
+    pub(crate) fn array_element(&self, layout: &Rc<AbiShape>, offset: usize, index: i64,
+        stride: usize, inside: usize, width: usize) -> Result<Option<&[u64]>>
+    {
         if !Rc::ptr_eq(layout, &self.shape) { return Err(InvalidLocation) }
         let Ok(index) = usize::try_from(index) else { return Ok(None) };
         Ok(match &*self.grid.heaps[&offset] {
-            Heap::Records(items) => items.word(index),
-            Heap::Words(grid, stamps) => (index < stamps.len()).then(|| grid.words[index]),
+            Heap::Records(items) => items.span(index, stride, inside, width),
+            Heap::Words(grid, stamps) => (index < stamps.len()).then(|| &grid.words[index * stride + inside..][..width]),
             _ => return Err(InvalidLocation),
         })
+    }
+    /// 同 [`Self::array_element`]，可写；调用方已核对过布局和下标。
+    pub(crate) fn array_element_mut(&mut self, offset: usize, index: usize, stride: usize, inside: usize, width: usize) -> &mut [u64] {
+        match self.grid.unique(offset) {
+            Heap::Records(items) => items.span_mut(index, stride, inside, width),
+            Heap::Words(grid, _) => &mut grid.words[index * stride + inside..][..width],
+            _ => unreachable!(),
+        }
     }
     #[inline]
     pub(crate) fn span_mut(&mut self, offset: usize, width: usize) -> &mut [u64] {

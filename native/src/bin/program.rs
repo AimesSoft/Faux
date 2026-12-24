@@ -137,7 +137,7 @@ fn bench_shared(code: &faux_vm::Code, table: &MixedTable<'_>, plan: &faux_exec::
 struct Effects {
     output: Vec<String>,
     log: Vec<String>,
-    overlay: Vec<Value>,
+    overlay: Vec<faux_vm::Overlay>,
 }
 
 impl Effects {

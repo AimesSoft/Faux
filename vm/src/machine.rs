@@ -39,6 +39,37 @@ pub type ExternHandler = Arc<
         + Sync,
 >;
 
+/// 表现域交给外壳的一项输出。最密的涂色保留原值，要规范形式时才由 [`Overlay::value`] 拼 JSON。
+#[derive(Clone, Debug)]
+pub enum Overlay {
+    /// 层名（文本）、格下标、颜色三个分量。
+    FillCell { layer: Rc<Value>, index: u32, color: [f64; 3] },
+    /// 已是规范形式的其他输出。
+    Call(Value),
+}
+
+impl Overlay {
+    /// 规范形式，与参考执行器的出箱逐字段相同；不是有限数的分量写 0。
+    pub fn value(&self) -> Value {
+        match self {
+            Self::FillCell { layer, index, color } => {
+                let color = color.map(|value| Value::from(if value.is_finite() { value } else { 0.0 }));
+                json!({"call": "tidegarden.render.fill_cell", "args": [layer, index, color]})
+            }
+            Self::Call(value) => value.clone(),
+        }
+    }
+}
+
+impl PartialEq<Value> for Overlay {
+    fn eq(&self, other: &Value) -> bool {
+        match self {
+            Self::Call(value) => value == other,
+            fill => fill.value() == *other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub kind: Fault,
@@ -632,6 +663,8 @@ struct Banks {
     words: Vec<u64>,
     live: Vec<u64>,
     side: Vec<Slot>,
+    /// 紧凑映像绑定的组件；只在帧内有效，每次用之前都先绑定，不进续体。
+    bounds: Vec<faux_runtime::BoundComponent>,
 }
 impl WordLayout {
     fn decode(self, bits: u64) -> Slot {
@@ -937,7 +970,7 @@ struct Driver<'a> {
 enum Effect {
     Print(String),
     Save(String, String, Option<Box<crate::save::SaveData>>),
-    Overlay(Value),
+    Overlay(Overlay),
     HostRequest(HostRequest),
 }
 enum SegmentExit {
@@ -1774,11 +1807,11 @@ impl Driver<'_> {
                                 let color = val!(color);
                                 let fields =
                                     ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                self.effects.push(Effect::Overlay(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]})));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]}))));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.effects.push(Effect::Overlay(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]})));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]}))));
                                 json!({})
                             }
                             (ArrayLength, [array]) => {

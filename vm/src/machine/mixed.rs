@@ -612,7 +612,7 @@ pub struct MixedLaunch {
 pub enum MixedEffect {
     Print(String),
     Save(String, String, Option<Box<crate::save::SaveData>>),
-    Overlay(Value),
+    Overlay(Overlay),
     HostRequest(HostRequest),
 }
 

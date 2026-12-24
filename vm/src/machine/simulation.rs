@@ -16,7 +16,7 @@ pub struct Simulation<'a> {
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
-    pub overlay: Vec<Value>,
+    pub overlay: Vec<Overlay>,
     pub host_requests: Vec<HostRequest>,
 }
 

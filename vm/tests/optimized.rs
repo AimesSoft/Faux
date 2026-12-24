@@ -584,3 +584,129 @@ system talk in update {
         }
     }
 }
+
+/// 编译一段程序，优化版与参考执行器逐帧对照；`budgets` 里每个预算各跑一遍。
+fn compare_source(text: &str, system: &str, frames: usize, budgets: impl Iterator<Item = u64>) {
+    let source = SourceFile { path: "probe.fx".into(), text: text.into(), is_mod: false };
+    let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../std/core.fx");
+    let core = SourceFile { path: "core.fx".into(), text: fs::read_to_string(core).unwrap(), is_mod: false };
+    let artifacts = faux::emit_artifacts(&[core, source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
+    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
+    let loaded = load_modules(artifacts, 2, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let program = &loaded.program;
+    let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
+    assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);
+    let systems = [system.to_owned()];
+    for budget in budgets {
+        let meter = || FrameMeter { budget, fuel: 1_000_000 };
+        let mut simulation = code.simulation();
+        let mut reference = Session::new(program).unwrap();
+        for frame in 0..frames {
+            let (actual, expected) = step_both(&systems, vec![], meter, &mut simulation, &mut reference);
+            assert_eq!(actual, expected, "预算 {budget} 第 {frame} 帧");
+            assert!(budget < 1_000_000 || actual.is_ok(), "预算充足却失败：{actual:?}");
+            same("对照", frame, &simulation, &reference);
+        }
+    }
+}
+
+/// 查询行上的组件直接访问：遍历途中销毁别的实体、卸下再装回组件、经别名写字段和整记录。
+#[test]
+fn components_through_query_rows_match_exec() {
+    compare_source(r#"
+module probe : sim
+
+struct Spot { x: fix, y: fix }
+component Body { at: Spot, kind: i16, weight: i32 }
+component Mark { hits: i32, last: Entity? }
+
+resource log { seen: i32, sum: fix, turn: i32 }
+
+phase update
+
+system crowd in update {
+    alias l = world.log
+    l.turn += 1
+    if l.turn == 1 {
+        for index in 0..6 {
+            let id = spawn(Body { at: Spot { x: fix(index), y: 0.5 }, kind: i16(index % 3), weight: index * 7 })
+            if index % 2 == 0 { id.add(Mark { hits: index, last: none }) }
+        }
+    }
+    for (id, body, mark) in query(&Body, &Mark) {
+        l.seen += 1
+        for (other, seen) in query(Body) {
+            guard seen.kind == body.kind else { continue }
+            l.sum += abs(seen.at.x - body.at.x) + seen.at.y
+            mark.hits += i32(seen.kind) + seen.weight
+            if other != id and l.turn == 3 { destroy(other) }
+        }
+        body.at = Spot { x: body.at.y, y: body.at.x * 0.5 }
+        body.weight -= 3
+        mark.last = id
+    }
+    if l.turn == 2 {
+        for (id, body) in query(&Body) {
+            if body.kind == 1 {
+                id.add(Mark { hits: 100, last: id })
+            }
+            if let old = id[Mark]?, old.hits > 100 {
+                id.remove(Mark)
+                id.add(Mark { hits: 1, last: none })
+            }
+        }
+    }
+}
+"#, "probe::crowd", 6, (0..400).step_by(7).chain([1_000_000]));
+}
+
+/// 资源数组元素的字和记录直接访问，越界的下标在投影处报错。
+#[test]
+fn array_elements_match_exec() {
+    compare_source(r#"
+module probe : sim
+
+struct Flow { dy: fix, dx: fix }
+
+resource grid { flows: [Flow], cells: [i32], turn: i32, total: fix }
+
+phase update
+
+system flow in update {
+    alias g = world.grid
+    g.turn += 1
+    if g.turn == 1 {
+        for index in 0..70 {
+            g.flows.push(Flow { dy: fix(index), dx: 0.25 })
+            g.cells.push(index * index)
+        }
+    }
+    for index in 0..70 {
+        let flow = g.flows[index]
+        g.total += flow.dx - flow.dy * 0.5
+        g.flows[index].dx += 1.0
+        g.flows[69 - index] = Flow { dy: flow.dx, dx: g.flows[index].dx }
+        g.cells[index] = g.cells[(index * 3) % 70] / 2 + index
+    }
+}
+"#, "probe::flow", 4, (0..900).step_by(53).chain([1_000_000]));
+}
+
+/// 与 `i32::MAX` 比较大小时，更宽的数可以超过它。
+#[test]
+fn wide_numbers_compare_with_the_largest_small_constant() {
+    compare_source(r#"
+module probe : sim
+
+resource log { value: i64, over: i32, under: i32 }
+
+phase update
+
+system grow in update {
+    alias l = world.log
+    l.value += 1500000000
+    if l.value > 2147483647 { l.over += 1 }
+    if l.value <= 2147483647 { l.under += 1 }
+}
+"#, "probe::grow", 4, [1_000_000].into_iter());
+}

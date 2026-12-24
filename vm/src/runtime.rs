@@ -1170,11 +1170,66 @@ impl World {
     }
     pub(crate) fn entity_place(&self, entity: u64, component: u32) -> Outcome<rt::Place> {
         let column = &self.component_access.get(component as usize).ok_or(Fault::InvalidLocation)?.column;
-        let root = self
-            .data
-            .bind_component(self.entity_id(entity)?, column)
-            .map_err(fault)?.root();
+        let root = self.bind_component(entity, column)?.root();
         Ok(rt::Place { root, path: vec![] })
+    }
+    /// 组件根列；装载映像时取一次。
+    pub(crate) fn component_column(&self, component: u32) -> Option<rt::ComponentColumn> {
+        self.component_access.get(component as usize).map(|access| access.column.clone())
+    }
+    /// 实体上当前安装的组件。实体号与运行时出生号相同的世界不必查映射。
+    #[inline]
+    pub(crate) fn bind_component(&self, entity: u64, column: &rt::ComponentColumn) -> Outcome<rt::BoundComponent> {
+        let id = if self.direct_entities { entity } else { self.entity_id(entity)? };
+        self.data.bind_component(id, column).map_err(fault)
+    }
+    /// 同 [`Self::bind_component`]，实体正是游标刚取出的那一行时直接用查询已经找到的组件。
+    /// 打开查询之后结构变过的，核对安装号，不符就重新找。
+    #[inline]
+    pub(crate) fn bind_row(&self, rows: &Entities, field: usize, entity: u64, column: &rt::ComponentColumn, component: u32)
+        -> Outcome<rt::BoundComponent>
+    {
+        if let Some(&(current, _, offset)) = rows.first.checked_sub(1).and_then(|index| rows.candidates.rows.get(index))
+            && current == entity && field < rows.candidates.width
+        {
+            let bound = rows.candidates.roots[offset + field];
+            if bound.component() == component
+                && (rows.revision == self.topology || self.data.check_bound_component(bound, column).is_ok())
+            {
+                return Ok(bound);
+            }
+        }
+        self.bind_component(entity, column)
+    }
+    /// 推进单实体游标。
+    #[inline]
+    pub(crate) fn next_entity(&mut self, rows: &mut Entities) -> Option<u64> {
+        if rows.revision == self.topology {
+            let &(entity, ..) = rows.candidates.rows.get(rows.first)?;
+            rows.first += 1;
+            return Some(entity);
+        }
+        self.advance_entities(rows, false).and_then(|row| row[0])
+    }
+    #[inline]
+    pub(crate) fn write_bound_word_span(&mut self, bound: rt::BoundComponent, span: &rt::FieldSpan, word: u64) -> Outcome<()> {
+        self.serial += 1;
+        self.data.bound_row_words_mut(bound, span).map_err(fault)?[0] = word;
+        Ok(())
+    }
+    /// 整写绑定组件上两个字的记录。
+    #[inline]
+    pub(crate) fn write_bound_pair(&mut self, bound: rt::BoundComponent, span: &rt::FieldSpan, words: [u64; 2]) -> Outcome<()> {
+        self.serial += 3;
+        self.data.bound_row_words_mut(bound, span).map_err(fault)?.copy_from_slice(&words);
+        Ok(())
+    }
+    /// 写资源数组元素里的字。
+    #[inline]
+    pub(crate) fn write_element(&mut self, plan: &rt::ResourceArrayPlan, index: i64, words: &[u64]) -> Outcome<()> {
+        // 规范时钟：一个字一格，两个字段的记录连同记录自己三格。
+        self.serial += if words.len() == 1 { 1 } else { 3 };
+        if self.data.store_resource_element(plan, index, words).map_err(fault)? { Ok(()) } else { Err(Fault::OutOfBounds) }
     }
     pub(crate) fn attach(
         &mut self,
