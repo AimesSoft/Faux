@@ -43,12 +43,20 @@ struct FauxPlace {
 struct FauxPoint {
     @builtin(position) pos: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) uv: vec2<f32>,
-    @location(4) extra: f32,
+    // 多重采样下边缘像素的中心可能落在三角形外，取覆盖部分的重心，免得插值越界。
+    @location(1) @interpolate(perspective, centroid) normal: vec3<f32>,
+    @location(2) @interpolate(perspective, centroid) color: vec4<f32>,
+    @location(3) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(4) @interpolate(perspective, centroid) extra: f32,
     @location(5) @interpolate(flat) material: f32,
 };
+
+struct FauxWire { @builtin(position) pos: vec4<f32>, @location(0) color: vec4<f32> };
+
+@vertex
+fn faux_vs_wire(@location(0) at: vec3<f32>, @location(1) color: vec4<f32>) -> FauxWire {
+    return FauxWire(faux.view_proj * vec4<f32>(at, 1.), color);
+}
 
 fn faux_turn(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2. * cross(q.xyz, v);

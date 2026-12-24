@@ -185,7 +185,7 @@ impl GpuRenderer {
         // 程序画风总有天空；没调 atmosphere 时用它的默认值。
         let fallback = if look { [0., 180., 1., 1., 0.3] } else { [0., 1., -1., 1., 0.] };
         let [seconds, fog, quality, exposure, bloom] = frame.atmosphere.unwrap_or(fallback);
-        self.fx.prepare(&self.device, &self.layouts, (self.width, self.height, quality as i32));
+        self.fx.prepare(&self.device, &self.layouts, (self.width, self.height, quality as i32, look));
         let size = [self.fx.targets.width, self.fx.targets.height];
         let mut lamps = [[[0.; 4]; 2]; 4];
         for (out, lamp) in lamps.iter_mut().zip(&frame.lamps) {
@@ -242,7 +242,7 @@ impl GpuRenderer {
             && self.mirror.as_ref().is_none_or(|m| m.size != *size)
         {
             let color = effects::texture(&self.device, size[0], size[1], effects::HDR);
-            let depth = effects::texture(&self.device, size[0], size[1], effects::DEPTH);
+            let depth = effects::scratch(&self.device, size[0], size[1], effects::DEPTH, 1);
             use wgpu::BindingResource::{Sampler, TextureView};
             let image = [TextureView(&color), Sampler(&self.sampler_linear)];
             let group = effects::bind(&self.device, &self.layouts.image, &image);
@@ -364,14 +364,18 @@ impl GpuRenderer {
         }
         if let Some((shot, to)) = mirror {
             let clear = wgpu::Color::TRANSPARENT;
-            self.draw_view(encoder, frame, scene, shot, [&to.color, &to.depth], MIRROR, clear, begin.take());
+            self.draw_view(encoder, frame, scene, shot, [&to.color, &to.depth], None, MIRROR, clear, begin.take());
         }
         if split && let Some((sun, _)) = scene.suns.get(1) {
             self.draw_shadow(encoder, frame, scene, sun, None);
         }
         let [r, g, b, _] = frame.clear_color.map(f64::from);
         let clear = wgpu::Color { r, g, b, a: 1. };
-        self.draw_view(encoder, frame, scene, &scene.main, [&targets.hdr, &targets.depth], MAIN, clear, begin.take());
+        let (views, resolve) = match &targets.samples {
+            Some([color, depth]) => ([color, depth], Some(&targets.hdr)),
+            None => ([&targets.hdr, &targets.depth], None),
+        };
+        self.draw_view(encoder, frame, scene, &scene.main, views, resolve, MAIN, clear, begin.take());
         let look = self.look.pipes.as_ref().and_then(|p| p.grade.as_ref());
         let reflection = mirror.map_or(&self.no_mirror, |(_, to)| &to.group);
         self.fx.finish(
@@ -401,14 +405,14 @@ impl GpuRenderer {
         let pipes = self.pipes();
         pass.set_bind_group(0, &self.frames.groups[SUN], &[]);
         if !sun.chunks.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::ShadowChunk));
+            pass.set_pipeline(pipes.get(Pipe::ShadowChunk, false));
             for id in &sun.chunks {
                 self.chunks[id].draw(&mut pass, false);
             }
         }
         let mut boxes = self.solid_boxes(frame, scene, sun).peekable();
         if boxes.peek().is_some() {
-            pass.set_pipeline(pipes.get(Pipe::ShadowBox));
+            pass.set_pipeline(pipes.get(Pipe::ShadowBox, false));
             for (_, buf, count) in boxes {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
@@ -439,6 +443,7 @@ impl GpuRenderer {
         scene: &Scene,
         shot: &Shot,
         [color, depth]: [&wgpu::TextureView; 2],
+        resolve_target: Option<&wgpu::TextureView>,
         which: usize,
         clear: wgpu::Color,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
@@ -447,8 +452,11 @@ impl GpuRenderer {
             label: Some("faux_pass_3d"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                },
             })],
             // 只有内置调色还要读深度。
             depth_stencil_attachment: Some(depth_target(depth, self.look.pipes.is_none())),
@@ -456,6 +464,7 @@ impl GpuRenderer {
             occlusion_query_set: None,
         });
         let pipes = self.pipes();
+        let mirrored = which == MIRROR;
         let white = &self.textures[&-1];
         pass.set_bind_group(0, &self.frames.groups[which], &[]);
         pass.set_bind_group(2, &self.fx.targets.sample, &[]);
@@ -467,7 +476,7 @@ impl GpuRenderer {
             pass.set_bind_group(3, group, &[]);
         }
         if !shot.chunks.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::Chunk));
+            pass.set_pipeline(pipes.get(Pipe::Chunk, mirrored));
             pass.set_bind_group(1, white, &[]);
             for id in &shot.chunks {
                 self.chunks[id].draw(&mut pass, false);
@@ -477,7 +486,7 @@ impl GpuRenderer {
             let mut last = None;
             for (slot, buf, count) in boxes {
                 if last.is_none() {
-                    pass.set_pipeline(pipes.get(pipe));
+                    pass.set_pipeline(pipes.get(pipe, mirrored));
                 }
                 if last != Some(*slot) {
                     pass.set_bind_group(1, self.textures.get(slot).unwrap_or(white), &[]);
@@ -488,25 +497,25 @@ impl GpuRenderer {
             }
         };
         draw_boxes(&mut pass, Pipe::Box, &mut self.solid_boxes(frame, scene, shot));
-        self.world.draw_solid(&mut pass, pipes, &self.textures, &shot.seen, which == MIRROR);
+        self.world.draw_solid(&mut pass, pipes, &self.textures, &shot.seen, mirrored);
         if scene.sky {
-            pass.set_pipeline(pipes.get(Pipe::Sky));
+            pass.set_pipeline(pipes.get(Pipe::Sky, mirrored));
             pass.set_bind_group(1, white, &[]);
             pass.draw(0..3, 0..1);
             // 内置天空的管线布局只有组 0，之后要重新绑上其余的组。
             pass.set_bind_group(2, &self.fx.targets.sample, &[]);
         }
         if !shot.chunks.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::ChunkClear));
+            pass.set_pipeline(pipes.get(Pipe::ChunkClear, mirrored));
             pass.set_bind_group(1, white, &[]);
             for id in shot.chunks.iter().rev() {
                 self.chunks[id].draw(&mut pass, true);
             }
         }
-        self.world.draw_clear(&mut pass, pipes, &self.textures, &shot.seen);
+        self.world.draw_clear(&mut pass, pipes, &self.textures, &shot.seen, mirrored);
         draw_boxes(&mut pass, Pipe::BoxClear, &mut shot.clear_boxes.iter());
         if let Some((buf, count)) = &shot.lines {
-            pass.set_pipeline(&self.pipeline_3d_lines);
+            pass.set_pipeline(pipes.get(Pipe::Wire, mirrored));
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..*count, 0..1);
         }

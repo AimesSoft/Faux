@@ -6,6 +6,8 @@ pub(super) const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
 pub(super) struct Effects {
     extract: RenderPipeline,
+    /// 从带权重的画面里取亮部。
+    extract_look: RenderPipeline,
     grade: RenderPipeline,
     params: Buffer,
     pub targets: Targets,
@@ -14,6 +16,8 @@ pub(super) struct Effects {
 pub(super) struct Targets {
     pub hdr: TextureView,
     pub depth: TextureView,
+    /// 程序画风的多重采样颜色与深度，画完就地解析进 `hdr`。
+    pub samples: Option<[TextureView; 2]>,
     pub shadow: TextureView,
     pub sample: BindGroup,
     pub width: u32,
@@ -23,7 +27,68 @@ pub(super) struct Targets {
     grade: BindGroup,
     /// 程序调色用的画面与泛光。
     look: BindGroup,
-    pub key: (u32, u32, i32),
+    pub key: Key,
+}
+
+/// 宽、高、质量档，以及是不是程序画风。
+pub(super) type Key = (u32, u32, i32, bool);
+
+/// 程序画风的主画面每个像素几个采样点。
+pub(super) const SAMPLES: u32 = 4;
+
+/// 只在一遍绘制内部使用的附件。苹果 GPU 上它只活在片上内存里，不占显存也不走带宽。
+pub(super) fn scratch(device: &Device, width: u32, height: u32, format: TextureFormat, samples: u32) -> TextureView {
+    let desc = TextureDescriptor {
+        label: Some("scratch"),
+        format,
+        size: Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: TextureDimension::D2,
+        usage: TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    };
+    #[cfg(target_vendor = "apple")]
+    if let Some(texture) = memoryless(device, &desc) {
+        return texture.create_view(&Default::default());
+    }
+    device.create_texture(&desc).create_view(&Default::default())
+}
+
+#[cfg(target_vendor = "apple")]
+fn memoryless(device: &Device, desc: &TextureDescriptor) -> Option<Texture> {
+    use hal::api::Metal;
+    use metal::{MTLGPUFamily, MTLPixelFormat, MTLStorageMode, MTLTextureType, MTLTextureUsage};
+    let format = match desc.format {
+        HDR => MTLPixelFormat::RGBA16Float,
+        DEPTH => MTLPixelFormat::Depth32Float,
+        _ => return None,
+    };
+    let kind = if desc.sample_count > 1 { MTLTextureType::D2Multisample } else { MTLTextureType::D2 };
+    let Extent3d { width, height, .. } = desc.size;
+    let make = |device: Option<&hal::metal::Device>| {
+        let raw = device?.raw_device().lock();
+        // 英特尔 Mac 与模拟器没有片上内存。
+        if cfg!(target_abi = "sim") || !raw.supports_family(MTLGPUFamily::Apple1) {
+            return None;
+        }
+        let info = metal::TextureDescriptor::new();
+        info.set_texture_type(kind);
+        info.set_pixel_format(format);
+        info.set_width(width as u64);
+        info.set_height(height as u64);
+        info.set_sample_count(desc.sample_count as u64);
+        info.set_storage_mode(MTLStorageMode::Memoryless);
+        info.set_usage(MTLTextureUsage::RenderTarget);
+        Some(raw.new_texture(&info))
+    };
+    // 安全性：贴图由同一个设备按 `desc` 建成；每一遍都先清除再绘制，不会读到旧内容。
+    unsafe {
+        let raw = device.as_hal::<Metal, _, _>(make)?;
+        let size = hal::CopyExtent { width, height, depth: 1 };
+        let texture = hal::metal::Device::texture_from_raw(raw, desc.format, kind, 1, 1, size);
+        Some(device.create_texture_from_hal::<Metal>(texture, desc))
+    }
 }
 
 pub(super) fn texture(device: &Device, width: u32, height: u32, format: TextureFormat) -> TextureView {
@@ -91,10 +156,10 @@ impl Targets {
         extract: &RenderPipeline,
         grade: &RenderPipeline,
         params: &Buffer,
-        key: (u32, u32, i32),
+        key: Key,
     ) -> Self {
         use BindingResource::{Sampler, TextureView as Tex};
-        let (w, h, q) = key;
+        let (w, h, q, look) = key;
         let scale = match q {
             0 => 0.60,
             1 => 0.78,
@@ -103,7 +168,9 @@ impl Targets {
         let width = ((w as f32 * scale) as u32).max(1);
         let height = ((h as f32 * scale) as u32).max(1);
         let hdr = texture(device, width, height, HDR);
-        let depth = texture(device, width, height, DEPTH);
+        // 程序画风不读深度，只留一个占位。
+        let depth = if look { texture(device, 1, 1, DEPTH) } else { texture(device, width, height, DEPTH) };
+        let samples = look.then(|| [HDR, DEPTH].map(|format| scratch(device, width, height, format, SAMPLES)));
         let bloom = texture(device, (width / 6).max(1), (height / 6).max(1), HDR);
         let side = match q {
             1 => 1024,
@@ -146,6 +213,7 @@ impl Targets {
             height,
             hdr,
             depth,
+            samples,
             shadow,
             sample,
             bloom,
@@ -187,7 +255,7 @@ pub(super) fn fullscreen(
 }
 
 impl Effects {
-    pub fn new(device: &Device, layouts: &Layouts, key: (u32, u32, i32)) -> Self {
+    pub fn new(device: &Device, layouts: &Layouts, key: Key) -> Self {
         let params = device.create_buffer(&BufferDescriptor {
             label: None,
             size: 16,
@@ -199,6 +267,12 @@ impl Effects {
             source: ShaderSource::Wgsl(include_str!("../grade.wgsl").into()),
         });
         let extract = fullscreen(device, &module, "vs_main", "fs_bright", HDR, None);
+        let same = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("bright"),
+            bind_group_layouts: &[&extract.get_bind_group_layout(0)],
+            push_constant_ranges: &[],
+        });
+        let extract_look = fullscreen(device, &module, "vs_main", "fs_bright_look", HDR, Some(&same));
         let grade = fullscreen(
             device,
             &module,
@@ -210,12 +284,13 @@ impl Effects {
         let targets = Targets::new(device, layouts, &extract, &grade, &params, key);
         Self {
             extract,
+            extract_look,
             grade,
             params,
             targets,
         }
     }
-    pub fn prepare(&mut self, d: &Device, layouts: &Layouts, key: (u32, u32, i32)) {
+    pub fn prepare(&mut self, d: &Device, layouts: &Layouts, key: Key) {
         if self.targets.key != key {
             self.targets = Targets::new(d, layouts, &self.extract, &self.grade, &self.params, key);
         }
@@ -252,7 +327,8 @@ impl Effects {
         };
         let targets = &self.targets;
         if settings[1] > 0.5 && (look.is_none() || settings[3] > 0.) {
-            draw(&targets.bloom, &self.extract, &[&targets.extract]);
+            let extract = if look.is_some() { &self.extract_look } else { &self.extract };
+            draw(&targets.bloom, extract, &[&targets.extract]);
         }
         match look {
             None => draw(dest, &self.grade, &[&targets.grade]),

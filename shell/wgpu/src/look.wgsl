@@ -97,6 +97,14 @@ fn faux_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     return mix(lit * 0.25, 1., smoothstep(0.88, 1., edge));
 }
 
+// 主画面每个采样点存“颜色乘权重、权重”，亮的采样点权重小：硬件解析时照样按权重平均，
+// 高亮物体的边缘才不会被最亮的一个采样点占满。取用时再除回来。
+fn faux_keep(c: vec3<f32>, mirror_alpha: f32) -> vec4<f32> {
+    if faux.world.x > 0. { return vec4<f32>(c, mirror_alpha); }
+    let w = 1. / (1. + max(c.r, max(c.g, c.b)));
+    return vec4<f32>(c * w, w);
+}
+
 fn faux_describe(p: FauxPoint, texel: vec4<f32>, shadow: f32, n: vec3<f32>) -> Surface {
     let ray = p.world - faux.eye.xyz;
     let distance = length(ray);
@@ -117,14 +125,14 @@ fn faux_shade(p: FauxPoint, texel: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn faux_solid(p: FauxPoint) -> @location(0) vec4<f32> {
-    return vec4<f32>(faux_shade(p, textureSample(faux_tex, faux_sampler, p.uv)).rgb, 1.);
+    return faux_keep(faux_shade(p, textureSample(faux_tex, faux_sampler, p.uv)).rgb, 1.);
 }
 
 @fragment
 fn faux_solid_box(p: FauxPoint) -> @location(0) vec4<f32> {
     let texel = textureSample(faux_tex, faux_sampler, p.uv);
     if texel.a < 0.1 { discard; }
-    return vec4<f32>(faux_shade(p, texel).rgb, 1.);
+    return faux_keep(faux_shade(p, texel).rgb, 1.);
 }
 
 @fragment
@@ -136,8 +144,11 @@ fn faux_clear(p: FauxPoint) -> @location(0) vec4<f32> {
 fn faux_line(p: FauxPoint) -> @location(0) vec4<f32> {
     let c = look_outline(faux_describe(p, vec4<f32>(1.), 1., normalize(p.normal)));
     if c.a <= 0. { discard; }
-    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)), 1.);
+    return faux_keep(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)), 1.);
 }
+
+@fragment
+fn faux_wire(p: FauxWire) -> @location(0) vec4<f32> { return vec4<f32>(p.color.rgb * p.color.a, p.color.a); }
 
 struct FauxBox {
     @location(0) pos: vec3<f32>,
@@ -181,7 +192,7 @@ fn faux_vs_sky(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn faux_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let xy = pos.xy * vec2<f32>(faux.right.w, -faux.up.w) + vec2<f32>(-1., 1.);
     let c = look_sky(normalize(faux.forward.xyz + xy.x * faux.right.xyz + xy.y * faux.up.xyz));
-    return vec4<f32>(clamp(c, vec3<f32>(0.), vec3<f32>(6e4)), 1. - faux.world.x);
+    return faux_keep(clamp(c, vec3<f32>(0.), vec3<f32>(6e4)), 0.);
 }
 
 struct FauxScreen { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
@@ -192,21 +203,15 @@ fn faux_vs_screen(@builtin(vertex_index) i: u32) -> FauxScreen {
     return FauxScreen(vec4<f32>(xy * 2. - 1., 0., 1.), vec2<f32>(xy.x, 1. - xy.y));
 }
 
-fn faux_read(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(faux_image, faux_linear, uv, 0.).rgb; }
-fn faux_luma(c: vec3<f32>) -> f32 { return dot(c / (1. + c), vec3<f32>(0.21, 0.72, 0.07)); }
+fn faux_read(uv: vec2<f32>) -> vec3<f32> {
+    let c = textureSampleLevel(faux_image, faux_linear, uv, 0.);
+    return c.rgb / max(c.a, 1e-6);
+}
 
 @fragment
 fn faux_grade(p: FauxScreen) -> @location(0) vec4<f32> {
     let d = 1. / vec2<f32>(textureDimensions(faux_image));
     var c = faux_read(p.uv);
-    // 对比度高的边缘沿切向取样抗锯齿。
-    let grad = vec2<f32>(
-        faux_luma(faux_read(p.uv - vec2<f32>(d.x, 0.))) - faux_luma(faux_read(p.uv + vec2<f32>(d.x, 0.))),
-        faux_luma(faux_read(p.uv - vec2<f32>(0., d.y))) - faux_luma(faux_read(p.uv + vec2<f32>(0., d.y))));
-    if length(grad) > 0.03 {
-        let along = normalize(vec2<f32>(-grad.y, grad.x)) * d;
-        c = mix(c, (faux_read(p.uv - along * 0.68) + faux_read(p.uv + along * 0.68)) * 0.5, 0.6);
-    }
     if faux.settings.w > 0. {
         var bloom = vec3<f32>(0.);
         for (var j = 0; j < 12; j++) {

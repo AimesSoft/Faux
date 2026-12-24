@@ -328,6 +328,7 @@ dependencies = [
  "faux-runtime",
  "faux-vm",
  "image",
+ "metal",
  "pollster",
  "serde_json",
  "wgpu",
