@@ -3,7 +3,7 @@ import WebKit
 
 final class Bridge: NSObject, WKUIDelegate, WKNavigationDelegate {
     let web = Bundle.main.resourceURL!.appendingPathComponent("Web")
-    let engine = Engine(sources: Bundle.main.resourceURL!.appendingPathComponent("FauxSources"))
+    let engine = Engine()
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -16,7 +16,7 @@ final class Bridge: NSObject, WKUIDelegate, WKNavigationDelegate {
         guard frame.isMainFrame, prompt == "faux", let message = defaultText else { completionHandler(nil); return }
         do { completionHandler(try engine.request(message)) }
         catch {
-            let errors = ["errors": ["无法读取游戏请求或源码：\(error.localizedDescription)"]]
+            let errors = ["errors": ["无法读取游戏请求或制品：\(error.localizedDescription)"]]
             completionHandler(String(decoding: try! JSONEncoder().encode(errors), as: UTF8.self))
         }
     }

@@ -22,7 +22,7 @@ targetTemplates:
       - path: out/Web
         type: folder
         buildPhase: resources
-      - path: out/FauxSources
+      - path: out/Mods
         type: folder
         buildPhase: resources
     scheme: {}
@@ -36,5 +36,6 @@ targets:
     templates: [Game]
     platform: iOS
     settings:
+      INFOPLIST_KEY_UIFileSharingEnabled: YES
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES

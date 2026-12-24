@@ -20,7 +20,7 @@ async function build() {
   fs.copyFileSync(`${__dirname}/view/mobile.css`, `${output}/mobile.css`);
   fs.writeFileSync(`${output}/index.html`, fs.readFileSync(`${view}/index.html`, 'utf8')
     .replace('</head>', '<link rel="stylesheet" href="mobile.css"></head>')
-    .replace('源码在这个页面里编译、解释执行', '源码由原生解释器编译、执行')
+    .replace('源码在这个页面里编译、解释执行', '本体预编译，模组在装载时选版')
     .replace('<aside class="hud modlist"', '<input type="checkbox" id="show-mods"><label class="hud mod-switch" for="show-mods">模组</label><aside class="hud modlist"'));
 }
 build().catch(error => { console.error(error); process.exitCode = 1; });

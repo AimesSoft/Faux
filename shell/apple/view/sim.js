@@ -18,12 +18,18 @@ function request(message) {
   return JSON.parse(window.prompt('faux', JSON.stringify(message)));
 }
 
+// 额外模组是运行时放入应用文稿目录的核心形制品。
+const extra = request({ op: 'mods' });
+for (const id of Array.isArray(extra) ? extra : []) {
+  MODS.push({ id, name: id, about: '本地模组' });
+}
+
 export function createSim(enabled) {
   const started = performance.now();
   const first = request({ op: 'load', enabled });
   const sim = {
     errors: first.errors ?? null,
-    buildMs: performance.now() - started,
+    buildMs: first.loadMs ?? (performance.now() - started),
     snapshot: first.errors ? null : arrange(first, null),
     step(inputs = []) {
       if (!sim.errors && !sim.snapshot.fault) advance({ op: 'step', frames: 1, inputs });
@@ -37,7 +43,7 @@ export function createSim(enabled) {
   return sim;
 }
 
-/** 把解释器给的状态整理成画面要用的形状。 */
+/** 把混合会话的快照整理成画面要用的形状。 */
 function arrange(raw, previous) {
   const { tide, storm, economy, flow_field: field } = raw.resources;
   const nutrients = Object.keys(raw.registries.Nutrients);

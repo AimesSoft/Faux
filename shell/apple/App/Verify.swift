@@ -2,7 +2,7 @@
 import Foundation
 
 func verify() throws {
-    let engine = Engine(sources: Bundle.main.resourceURL!.appendingPathComponent("FauxSources"))
+    let engine = Engine()
     func send(_ message: String) throws -> [String: Any] {
         let reply = try engine.request(message)
         let state = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as! [String: Any]

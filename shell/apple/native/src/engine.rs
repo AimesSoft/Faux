@@ -1,0 +1,274 @@
+use crate::content::{self, BUDGET, FUEL, SETUP};
+use faux::core::Artifact;
+use faux_exec::{
+    abi::{Binding, Layout},
+    model::Fault,
+    reference::{Event, ExecutionFault, FrameMeter},
+};
+use faux_native::{
+    aot::AotSession,
+    bundle::StaticBundle,
+    program::{
+        Image,
+        run::{Library, MixedTable},
+    },
+};
+use faux_pipeline::Loaded;
+use faux_vm::{Budget, Code, Failure, Passes, save::SaveMeta};
+use serde_json::{Map, Value, json};
+use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
+
+include!("../../out/Static/symbols.rs");
+const BASE: &[u8] = include_bytes!("../../out/Static/base.json");
+const BUNDLE: &[u8] = include_bytes!("../../out/Static/bundle.json");
+
+pub struct Paths {
+    pub mods: PathBuf,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl Paths {
+    pub fn extra_mods(&self) -> Result<Vec<String>, String> {
+        let dir = self.data.join("Mods");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut names = vec![];
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+                && !self.mods.join(format!("{name}.json")).exists()
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn artifact(&self, name: &str) -> Result<Artifact, String> {
+        if name.is_empty() || name.contains(['/', '\\', '\0']) {
+            return Err("模组名不合法".into());
+        }
+        let file = format!("{name}.json");
+        let path = self.mods.join(&file);
+        let path = if path.exists() {
+            path
+        } else {
+            self.data.join("Mods").join(file)
+        };
+        if path.is_symlink() {
+            return Err("模组不是普通文件".into());
+        }
+        let bytes = fs::read(path).map_err(|e| format!("读取模组 {name}：{e}"))?;
+        let module: Artifact =
+            serde_json::from_slice(&bytes).map_err(|e| format!("解析模组 {name}：{e}"))?;
+        if module.pkg != name {
+            return Err(format!("模组文件名与包名不符：{name}"));
+        }
+        Ok(module)
+    }
+}
+
+pub fn meter() -> FrameMeter {
+    FrameMeter {
+        budget: BUDGET,
+        fuel: FUEL,
+    }
+}
+
+pub struct Module {
+    pub loaded: Loaded,
+    image: Image,
+    code: Code,
+    pub metrics: Value,
+}
+
+impl Module {
+    pub fn load(paths: &Paths, enabled: &[String]) -> Result<Self, String> {
+        let start = Instant::now();
+        let mut artifacts: Vec<Artifact> =
+            serde_json::from_slice(BASE).map_err(|e| e.to_string())?;
+        let hosts = artifacts.len();
+        for name in enabled {
+            artifacts.push(paths.artifact(name)?);
+        }
+        let bundle: StaticBundle = serde_json::from_slice(BUNDLE).map_err(|e| e.to_string())?;
+        let (mut loaded, domains) = content::load(artifacts, hosts)?;
+        let select = Instant::now();
+        let image = bundle.publish(&mut loaded, &domains)?;
+        let plan = loaded.backend_plan().unwrap();
+        let mut native = BTreeSet::new();
+        let mut interpreted = BTreeSet::new();
+        for (key, binding) in &plan.entries {
+            match binding {
+                Binding::CheckedCode(name) => {
+                    interpreted.extend([key.region.clone(), name.clone()])
+                }
+                _ => {
+                    native.insert(key.region.clone());
+                }
+            }
+        }
+        native.retain(|name| !interpreted.contains(name));
+        let optimize = Instant::now();
+        let (mut code, report, hit) = faux_vm::compile_cached_beside(
+            &loaded.program,
+            Passes::ALL,
+            Budget::default(),
+            &native,
+            &paths.cache,
+        )?;
+        code.set_base_ids(image.base_ids().ok_or("缺少本体编号")?.clone());
+        let metrics = json!({
+            "decode_link_ms": (select - start).as_secs_f64() * 1000.0,
+            "select_ms": (optimize - select).as_secs_f64() * 1000.0,
+            "bytecode_ms": optimize.elapsed().as_secs_f64() * 1000.0,
+            "cache_hit": hit, "optimized": report.optimized, "kept": report.kept,
+            "native": native, "hosted": image.hosted_entries(), "interpreted": interpreted,
+        });
+        Ok(Self {
+            loaded,
+            image,
+            code,
+            metrics,
+        })
+    }
+
+    pub fn start(&self) -> Result<Game<'_>, String> {
+        // 安全性：地址表、清单和位点来自同一次打包，模组只参与前提核对，不提供地址。
+        let table = MixedTable {
+            program: &self.loaded.program,
+            image: &self.image,
+            library: Rc::new(unsafe { Library::linked(resolve) }),
+            sites: self.image.sites.clone().into(),
+        };
+        let mixed = unsafe { table.session(&self.code, self.loaded.backend_plan().unwrap()) }?;
+        let mut session = AotSession::from_mixed(mixed);
+        session.set_save_meta(SaveMeta {
+            mods: self.loaded.mods(),
+            unit_enums: self.loaded.unit_enums(),
+        });
+        session
+            .root(SETUP, meter())?
+            .map_err(|e| format!("开局故障：{e:?}"))?;
+        Ok(Game {
+            module: self,
+            session,
+            fault: None,
+            retry_inputs: vec![],
+            view_errors: vec![],
+        })
+    }
+}
+
+pub struct Game<'a> {
+    pub module: &'a Module,
+    pub session: AotSession<'a>,
+    pub fault: Option<Failure>,
+    retry_inputs: Vec<Event>,
+    pub view_errors: Vec<Failure>,
+}
+
+impl Game<'_> {
+    pub fn advance(&mut self, inputs: Vec<Event>) -> Result<Option<u64>, String> {
+        let loaded = &self.module.loaded;
+        match self
+            .session
+            .step(loaded.systems(), inputs.clone(), meter())?
+        {
+            Ok(segments) => {
+                self.fault = None;
+                self.view_errors = self.session.present(loaded.views(), &inputs, meter)?;
+                Ok(Some(segments))
+            }
+            Err(failure) => {
+                self.fault = Some(failure);
+                self.retry_inputs = inputs;
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn retry(&mut self) -> Result<(), String> {
+        if self.fault.is_some() {
+            let inputs = std::mem::take(&mut self.retry_inputs);
+            self.advance(inputs)?;
+        }
+        Ok(())
+    }
+
+    pub fn command(&self, input: &Value) -> Result<Event, String> {
+        let layout = "tidegarden.commands::Command";
+        let layouts = &self.module.loaded.program.config.layouts;
+        let Layout::Sum(cases) = &layouts[layout] else {
+            return Err("命令布局不符".into());
+        };
+        let object = input["value"].as_object().ok_or("命令缺少值")?;
+        if input["type"] != "Command" || object.len() != 1 {
+            return Err("输入不是一条命令".into());
+        }
+        let (tag, args) = object.iter().next().unwrap();
+        let args = args.as_array().ok_or("命令参数不是数组")?;
+        let ty = cases.get(tag).ok_or("未知命令")?;
+        let payload = match &layouts[ty] {
+            Layout::Record(fields) if fields.len() == args.len() => {
+                Value::Object(fields.keys().cloned().zip(args.iter().cloned()).collect())
+            }
+            _ if args.len() == 1 => args[0].clone(),
+            _ => return Err("命令参数个数不符".into()),
+        };
+        if !faux_exec::check::fits(&payload, ty, layouts) {
+            return Err("命令参数类型不符".into());
+        }
+        Ok(Event {
+            layout: layout.into(),
+            value: json!({tag:payload}),
+        })
+    }
+
+    fn describe(&self, failure: &Failure) -> Value {
+        let info = self.module.loaded.resolve_fault_info(&ExecutionFault {
+            kind: failure.kind,
+            frame: failure.frame,
+            segment: failure.segment,
+            site: failure.site.clone(),
+        });
+        let message = match failure.kind {
+            Fault::DivideZero => "整数除以零",
+            Fault::FuelExhausted => "模组燃料耗尽",
+            Fault::Abandoned => "帧预算耗尽",
+            _ => &info.kind,
+        };
+        json!({"frame":info.frame, "module":info.module, "function":info.function, "kind":info.kind,
+            "message":message, "file":info.file, "line":info.line, "col":info.col})
+    }
+
+    pub fn snapshot(&self) -> Result<Value, String> {
+        let loaded = &self.module.loaded;
+        let snapshot = self.session.snapshot();
+        let short = |name: &str| name.rsplit("::").next().unwrap().to_owned();
+        let fields = |values: &std::collections::BTreeMap<String, Value>| {
+            values
+                .iter()
+                .map(|(name, value)| Ok((short(name), loaded.dump_value(name, value)?)))
+                .collect::<Result<Map<_, _>, String>>()
+        };
+        let mut entities = vec![];
+        for (id, components) in &snapshot.entities {
+            let mut entity = fields(components)?;
+            entity.insert("id".into(), json!(id));
+            entities.push(entity);
+        }
+        let mut events = vec![];
+        for event in snapshot.events {
+            events.push(json!({"type":short(&event.layout), "data":loaded.dump_value(&event.layout, &event.value)?}));
+        }
+        Ok(json!({
+            "frame":self.session.frame(), "fault":self.fault.as_ref().map(|f| self.describe(f)),
+            "viewErrors":self.view_errors.iter().map(|f| self.describe(f)).collect::<Vec<_>>(),
+            "resources":fields(&snapshot.resources)?, "registries":loaded.dump_registries()?,
+            "entities":entities, "events":events, "log":self.session.log, "overlay":self.session.overlay,
+        }))
+    }
+}

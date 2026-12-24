@@ -1,19 +1,17 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/faux-apple-shell-target}"
-mkdir -p out/FauxSources/{std,game,mods} out/lib
+export CARGO_TARGET_DIR="$(cd ../.. && pwd)/target"
+export PATH="$PATH:/opt/homebrew/opt/llvm/bin"
+nice -n 10 cargo run --manifest-path native/Cargo.toml -p faux-apple-pack --locked --release -j 5
 for target in aarch64-apple-{darwin,ios,ios-sim}; do
-  cargo build --manifest-path native/Cargo.toml --locked --release --target "$target"
+  nice -n 10 cargo build --manifest-path native/Cargo.toml --locked --release -j 5 --target "$target"
   mkdir -p "out/lib/$target"
   cp "$CARGO_TARGET_DIR/$target/release/libfaux_apple.a" "out/lib/$target/"
 done
-cp ../../std/{core,shell}.fx out/FauxSources/std/
-cp ../../demo/src/game/*.fx out/FauxSources/game/
-cp ../../demo/src/mods/*.fx out/FauxSources/mods/
 if [[ ! -d ../../demo/view/node_modules/esbuild && ! -d out/deps/node_modules/esbuild ]]; then
   mkdir -p out/deps; cp ../../demo/view/package{,-lock}.json out/deps/
-  npm ci --prefix out/deps
+  nice -n 10 npm ci --prefix out/deps
 fi
-node build-view.cjs view/sim.js
-xcodegen generate
+nice -n 10 node build-view.cjs view/sim.js
+nice -n 10 xcodegen generate
