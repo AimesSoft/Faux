@@ -7,11 +7,13 @@ OUT="$DIR/out"
 mkdir -p "$OUT"
 
 echo "==> [1/5] 运行 shell/wgpu 单元测试"
-(cd "$DIR" && cargo test)
+nice -n 10 cargo test --manifest-path "$DIR/Cargo.toml" -j 5
 
 echo "==> [2/5] 编译 faux-wgpu (release)"
-(cd "$DIR" && cargo build --release)
+nice -n 10 cargo build --manifest-path "$DIR/Cargo.toml" -j 5 --release
 BIN="${CARGO_TARGET_DIR:-$DIR/target}/release/faux-wgpu"
+while ! mkdir /tmp/faux-bench.d 2>/dev/null; do sleep 2; done
+trap 'rmdir /tmp/faux-bench.d' EXIT
 
 COMMON_SRCS=(
   "$ROOT/std/core.fx"
@@ -75,3 +77,9 @@ for path in /etc/hosts ../../x.png ../base.png link.png; do
 done
 if grep -qF "path=ok.png" <<<"$ERR"; then echo "资源根目录里的贴图没有加载：$ERR"; exit 1; fi
 echo "$ERR"
+
+echo "==> 后处理编译失败时只隔离该着色器"
+ERR="$("$BIN" "${COMMON_SRCS[@]}" --mod "$DIR/tests/broken_filter.fx" --call voxel.world.setup \
+  --width 960 --height 600 --frames 12 --headless-png "$OUT/recovered.png" 2>&1 >/dev/null)"
+grep -q 'broken.*编译失败' <<<"$ERR"
+cmp "$OUT/base.png" "$OUT/recovered.png"
