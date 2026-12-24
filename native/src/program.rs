@@ -351,6 +351,24 @@ pub struct Image {
     #[serde(default)]
     hosted_data: hosted::StaticData,
     shared: Option<SharedRegions>,
+    /// 没有用上优化形、退回执行形发射器的区域版本。
+    #[serde(default)]
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// 区域入口的一个版本没能从优化形发射，改用执行形发射器：结果相同，代码慢得多，所以要报出来。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Fallback {
+    pub function: String,
+    /// `full` 全速版，`table` 读表版。
+    pub version: String,
+    pub reason: String,
+}
+
+impl Fallback {
+    fn new(function: &str, tabled: bool, reason: String) -> Self {
+        Self { function: function.into(), version: if tabled { "table" } else { "full" }.into(), reason }
+    }
 }
 
 /// 共享世界镜像的区域入口。区域代码全部在构建时从本体程序编出，本体编号烘成常量，
@@ -731,6 +749,23 @@ pub fn without_physicalization<T>(f: impl FnOnce() -> T) -> T {
 /// 超线性增长，整份展开会让装载期的中端各遍跑到分钟级。
 const INLINE_CALLER_LIMIT: usize = 4000;
 
+/// 所有入口都绑到原生版的区域：解释器从不执行它们。
+pub fn native_regions(plan: &faux_exec::abi::SessionPlan) -> BTreeSet<String> {
+    use faux_exec::abi::Binding;
+    let mut native = BTreeSet::new();
+    let mut code = BTreeSet::new();
+    for (key, binding) in &plan.entries {
+        match binding {
+            Binding::Signed(_) | Binding::Bridge(_) => {
+                native.insert(key.region.clone());
+            }
+            Binding::CheckedCode(name) => code.extend([key.region.clone(), name.clone()]),
+        }
+    }
+    native.retain(|name| !code.contains(name));
+    native
+}
+
 /// 区域代码的优化形：全速版按体量上限展开非递归调用，读表版只展开小叶函数；再把局部提升成
 /// SSA 值，全速版折叠常量（读表版的常量与表内容可被补丁改，从字表读，不折叠）；之后合并重复读、
 /// 转发存后读，凭结构性恒真、值域与仍然成立的事实把检查改成断言，把两本账放进观察者之间的
@@ -738,7 +773,8 @@ const INLINE_CALLER_LIMIT: usize = 4000;
 /// 输入输出，最后整体再过一次校验器。
 pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir::Module, String> {
     let options = if tabled { faux_mid::inline::Options::open() } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
-    let module = faux_mid::build::module(program).map_err(|error| format!("无法构建优化形：{error}"))?;
+    let build = if tabled { faux_mid::build::open_module } else { faux_mid::build::module };
+    let module = build(program).map_err(|error| format!("无法构建优化形：{error}"))?;
     let module = if INLINING.with(std::cell::Cell::get) {
         faux_mid::inline::step(&module, options).map_err(|error| format!("内联失败：{error}"))?.module
     } else {
@@ -751,6 +787,7 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
         faux_mid::fold::step(&module, &faux_exec::abi::Names::new(), faux_mid::fold::Options::closed())
             .map_err(|error| format!("折叠失败：{error}"))?
     };
+    faux_mid::narrow::run(&mut module);
     faux_mid::memory::eliminate(&mut module);
     faux_mid::checks::eliminate(&mut module);
     faux_mid::meter::localize(&mut module);
@@ -799,6 +836,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
         let mut lowered = Vec::new();
         let mut hosted_data = hosted::StaticData::default();
         let mut dropped = None;
+        let mut fallbacks = Vec::new();
         for (index, target) in entries.iter().enumerate() {
             if sleeping.contains(target) {
                 return Err(format!("区域入口不能让出：{target}"));
@@ -807,10 +845,11 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             let strings = hosted_data.strings.len();
             let sites = hosted_data.sites.len();
             let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, target, index, root, false, Some(&callable), &mut hosted_data)
-                .or_else(|_| {
+                .or_else(|reason| {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
                     hosted::Lowering::compile(program, &ids, target, index, root, false, false, &mut hosted_data)
+                        .inspect(|_| fallbacks.push(Fallback::new(target, false, reason)))
                 });
             let entry = match compiled {
                 Ok(entry) => entry,
@@ -839,6 +878,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
         let mut image = lower_plan(program, roots, "region", false, false, None, None, BTreeSet::new(), true, &calls)?;
         image.hosted = lowered;
         image.hosted_data = hosted_data;
+        image.fallbacks = fallbacks;
         return Ok(image);
     }
 }
@@ -915,6 +955,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
     let mut hosted_data = hosted::StaticData::default();
     let mut versions = BTreeMap::new();
     let mut unlowered = BTreeMap::new();
+    let mut fallbacks = Vec::new();
     for name in program.regions.keys() {
         if sleeping.contains(name) {
             unlowered.insert(name.clone(), "可让出".to_owned());
@@ -927,10 +968,11 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             let module = &modules[usize::from(tabled)];
             let compiled = match hosted::Lowering::compile_optimized(program, module, &ids, name, hosted.len(), false, tabled, None, &mut hosted_data) {
                 Ok(entry) => Ok(entry),
-                Err(_) => {
+                Err(reason) => {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
                     hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, true, &mut hosted_data)
+                        .inspect(|_| fallbacks.push(Fallback::new(name, tabled, reason)))
                 }
             };
             match compiled {
@@ -955,6 +997,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &calls)?;
     image.hosted = hosted;
     image.hosted_data = hosted_data;
+    image.fallbacks = fallbacks;
     image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new() });
     Ok(image)
 }
@@ -2058,6 +2101,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
         hosted: Vec::new(),
         hosted_data: Default::default(),
         shared: None,
+        fallbacks: vec![],
     })
 }
 

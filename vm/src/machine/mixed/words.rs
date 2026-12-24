@@ -21,7 +21,7 @@ impl MixedRegionContext<'_, '_> {
         MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
     }
     pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
-        self.driver.inputs.iter().filter(move |event| event.layout == layout).map(|event| &event.value)
+        self.driver.inputs.iter().filter(move |(name, _)| name == layout).flat_map(|(_, values)| values.iter())
     }
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }

@@ -6,7 +6,7 @@ use faux_exec::{
     reference::{Event, ExecutionFault, FrameMeter, Session as Oracle},
 };
 use faux_native::program::{
-    lower, lower_all_native, lower_alternate, lower_shared, lower_static,
+    lower, lower_all_native, lower_alternate, lower_shared, lower_static, native_regions,
     publication::{audit_session_tables_with_regions, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable, Session},
 };
@@ -398,23 +398,6 @@ fn input_value(
             .from_literal(value),
     })
 }
-/// 所有入口都绑到原生版的区域：解释器从不执行它们。
-fn native_regions(plan: &faux_exec::abi::SessionPlan) -> std::collections::BTreeSet<String> {
-    use faux_exec::abi::Binding;
-    let mut native = std::collections::BTreeSet::new();
-    let mut code = std::collections::BTreeSet::new();
-    for (key, binding) in &plan.entries {
-        match binding {
-            Binding::Signed(_) | Binding::Bridge(_) => {
-                native.insert(key.region.clone());
-            }
-            Binding::CheckedCode(name) => code.extend([key.region.clone(), name.clone()]),
-        }
-    }
-    native.retain(|name| !code.contains(name));
-    native
-}
-
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {

@@ -481,6 +481,17 @@ extend Point {
         expected_mod,
         "带 extend 模组：AOT 与 Oracle 结果不一致"
     );
+
+    // 解释器执行的部分用优化过的字节码，经制品包装载回来仍是。
+    let interpreted = aot_mod.interpreted_entries();
+    assert!(interpreted["game::bump"], "模组改过的函数没有优化：{interpreted:?}");
+    let bundle = TempDir::new("lang-mod-bundle");
+    aot_mod.export_bundle(bundle.path(), &BundleMeta::default()).unwrap();
+    let (reloaded, _) = AotModule::load_bundle(bundle.path()).unwrap();
+    assert_eq!(reloaded.interpreted_entries(), interpreted);
+    let mut session = reloaded.session(None).unwrap();
+    session.step(&systems_mod, vec![], default_meter()).unwrap().unwrap();
+    assert_eq!(aot_resources(&session), expected_mod, "装载回来的制品包与 Oracle 结果不一致");
 }
 
 // ============================================================================

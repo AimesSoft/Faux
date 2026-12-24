@@ -60,8 +60,9 @@ pub struct MixedVmContinuation {
 }
 
 #[derive(Clone)]
-enum VmStack {
+pub(super) enum VmStack {
     Canonical(Saved),
+    Parked(Rc<[Parked]>),
     Runtime(Stack),
 }
 
@@ -384,7 +385,7 @@ impl<'code> MixedNativeContext<'_, 'code> {
     }
 
     pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
-        self.driver.inputs.iter().filter(move |event| event.layout == layout).map(|event| &event.value)
+        self.driver.inputs.iter().filter(move |(name, _)| name == layout).flat_map(|(_, values)| values.iter())
     }
     /// 位置属于当前激活。普通返回时由 VM 清理，`next` 返回时保留给上层。
     pub fn local_place(&mut self, layout: &str, value: &Value) -> Result<Place, String> {
@@ -506,6 +507,7 @@ impl MixedNativeContext<'_, '_> {
             VmStack::Canonical(saved) => {
                 self.driver.code.resume(saved.clone(), &mut self.driver.world)?
             }
+            VmStack::Parked(parked) => self.driver.unpark(parked),
             VmStack::Runtime(stack) => stack.clone(),
         };
         self.driver.serial = self.driver.serial.max(stack.max_activation());
@@ -946,12 +948,12 @@ impl<'code> MixedSession<'code> {
         meter: &'session mut FrameMeter, visible: Option<Vec<Event>>)
         -> Result<MixedFrame<'session, 'code>, String>
     {
-        if !inputs.iter().all(|event| crate::verify::fits(&event.value, &event.layout, &self.driver.code.cfg.layouts)) {
+        if !self.driver.fits.events(&inputs) {
             return Err("外壳输入不合布局".into());
         }
         self.driver.frame = frame.checked_add(1).ok_or("帧号超出范围")?;
         self.driver.segment = segment;
-        self.driver.inputs = inputs;
+        self.driver.inputs = group_inputs(inputs);
         self.driver.visible_events = visible;
         self.driver.world.begin();
         if self.driver.visible_events.is_none() { self.driver.world.expire_events(); }
@@ -982,8 +984,11 @@ impl MixedFrame<'_, '_> {
             || self.session.driver.resolve_call(entry.target, None),
             |route| resolve_route(Some(route), entry.target),
         );
-        let stack = self.session.driver.launch(Launch { target, owner: None, args: vec![] });
-        Ok(self.execute_boundary(stack, native))
+        let stack = match native {
+            Some(native) => self.session.driver.launch_native(target, native),
+            None => self.session.driver.launch(Launch { target, owner: None, args: vec![] }),
+        };
+        Ok(self.execute(stack))
     }
 
     fn execute_boundary(&mut self, mut stack: Stack, native: Option<NativeState>) -> Result<MixedOutcome, Failure> {
@@ -1099,6 +1104,7 @@ impl MixedFrame<'_, '_> {
         }
         let stack = match &continuation.saved {
             VmStack::Canonical(saved) => driver.code.resume(saved.clone(), &mut driver.world)?,
+            VmStack::Parked(parked) => driver.unpark(parked),
             VmStack::Runtime(stack) => stack.clone(),
         };
         driver.serial = driver.serial.max(stack.max_activation());
@@ -1244,7 +1250,7 @@ impl MixedFrame<'_, '_> {
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
-                saved: save_stack(driver.code, stack, &driver.world),
+                saved: driver.sleep(stack),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
         }

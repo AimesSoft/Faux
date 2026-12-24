@@ -46,8 +46,17 @@ pub enum Keep {
     CaseWrite,
     /// 局部存活期间可能走到挂起点。挂起时参考执行器的世界里仍有这个局部，世界按值比较时
     /// （局部按激活分组对上）看得到它；哪怕帧状态里已经没有它，提升后挂起的世界也少了一个
-    /// 局部。含挂起点的函数在续体改成规范帧之前本来不优化，所以这里只求保守。
+    /// 局部。内联进来的激活在挂起前已经离场，它的局部不受此限；宿主声明 [`Suspended::Released`] 时也不受。
     Suspends,
+}
+
+/// 挂起时，续体里已经取不到的局部还在不在世界里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suspended {
+    /// 留到激活返回，与参考执行器相同；求值器逐帧比较整个世界时须如此。
+    Kept,
+    /// 宿主在挂起时收回它们。取不到就观察不到，提升与否没有差别。
+    Released,
 }
 
 /// 一个局部的结论。
@@ -342,6 +351,20 @@ impl<'a> Info<'a> {
         Ok(family)
     }
 
+    /// 局部属于内联进来的激活：它在 `LeaveInline` 处离场，而可能挂起的被调者不内联，所以挂起时
+    /// 它一定不在世界里。层帧不是新激活，局部归它所在的激活。
+    fn inlined(&self, root: ValueId) -> bool {
+        let Some(at) = &self.inst(self.defs[&root]).at else { return false };
+        let mut frame = at.frame;
+        while let Some(caller) = &self.function.frames[frame.0 as usize].caller {
+            if !self.function.frames[frame.0 as usize].layer {
+                return true;
+            }
+            frame = caller.frame;
+        }
+        false
+    }
+
     fn derive(
         &self,
         family: &mut Family,
@@ -357,7 +380,7 @@ impl<'a> Info<'a> {
         pending.push(result);
     }
 
-    fn verdict(&self, root: ValueId) -> Option<Keep> {
+    fn verdict(&self, root: ValueId, suspended: Suspended) -> Option<Keep> {
         let family = match self.family(root) {
             Ok(family) => family,
             Err(keep) => return Some(keep),
@@ -366,9 +389,9 @@ impl<'a> Info<'a> {
         let start = family.root_pos.0;
         let mut blocks = self.graph.reach(start, None);
         blocks.insert(start);
-        if blocks
-            .iter()
-            .any(|block| suspends(&self.function.blocks[*block].end.term))
+        if suspended == Suspended::Kept
+            && !self.inlined(root)
+            && blocks.iter().any(|block| suspends(&self.function.blocks[*block].end.term))
         {
             return Some(Keep::Suspends);
         }
@@ -450,6 +473,10 @@ fn suspends(term: &Term) -> bool {
 
 /// 各局部的结论，不改动模块。
 pub fn analyze(module: &Module) -> Vec<Verdict> {
+    analyze_with(module, Suspended::Kept)
+}
+
+fn analyze_with(module: &Module, suspended: Suspended) -> Vec<Verdict> {
     let mut verdicts = vec![];
     for (name, function) in &module.functions {
         let info = Info::new(&module.config.layouts, function);
@@ -462,7 +489,7 @@ pub fn analyze(module: &Module) -> Vec<Verdict> {
                         local,
                         at: inst.at.clone(),
                         layout: info.place_layout(local).clone(),
-                        keep: info.verdict(local),
+                        keep: info.verdict(local, suspended),
                     });
                 }
             }
@@ -482,7 +509,12 @@ pub fn run(module: &Module) -> Result<Output, String> {
 
 /// 管线里的一步：输出只查结构，事实留给管线末尾的整体校验重新证明。
 pub fn step(module: &Module) -> Result<Output, String> {
-    let output = apply(module);
+    step_with(module, Suspended::Kept)
+}
+
+/// 同 [`step`]，由宿主说明挂起时怎样处置取不到的局部。
+pub fn step_with(module: &Module, suspended: Suspended) -> Result<Output, String> {
+    let output = apply_with(module, suspended);
     crate::verify::verify_structure(&output.module)
         .map_err(|errors| format!("提升后结构不成立：{errors:#?}"))?;
     Ok(output)
@@ -490,7 +522,11 @@ pub fn step(module: &Module) -> Result<Output, String> {
 
 /// 提升但不校验。
 pub fn apply(module: &Module) -> Output {
-    let verdicts = analyze(module);
+    apply_with(module, Suspended::Kept)
+}
+
+fn apply_with(module: &Module, suspended: Suspended) -> Output {
+    let verdicts = analyze_with(module, suspended);
     let mut chosen: BTreeMap<&Id, Vec<ValueId>> = BTreeMap::new();
     for verdict in verdicts.iter().filter(|verdict| verdict.keep.is_none()) {
         chosen.entry(&verdict.function).or_default().push(verdict.local);

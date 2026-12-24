@@ -44,6 +44,60 @@ pub fn module(program: &Program) -> Result<Module, String> {
     module_with(program, &NoFacts).map(|(module, _)| module)
 }
 
+/// 构形整个会话的读表版：每一步的字面量都写成装载时才定值的 [`Op::Literal`]，之后的遍无从
+/// 依赖它的值，所以结果适用于任何只改了字面量的会话。构形自己补的常量照常写成 [`Op::Const`]。
+pub fn open_module(program: &Program) -> Result<Module, String> {
+    program.check()?;
+    let suspending = suspending(program);
+    let functions = program
+        .regions
+        .keys()
+        .map(|id| {
+            let mut shape = Shape::new(program, &suspending, id);
+            shape.open = true;
+            (id.clone(), shape.function_with(&NoFacts).0)
+        })
+        .collect();
+    Ok(Module { config: program.config.clone(), functions })
+}
+
+/// 区域某一步的字面量平铺后的第 `leaf` 个叶，按 `program` 的执行形取值。
+pub fn literal(program: &Program, region: &str, step: u32, leaf: u32) -> Value {
+    let body = &program.regions[region];
+    match &body.steps[step as usize].op {
+        ExecOp::Int(_, number) => json!(number),
+        ExecOp::Const(dst, value) => {
+            let types = body.header.slots.iter().map(|(slot, ty)| (slot, ty));
+            let params = body.header.signature.params.iter().map(|(name, ty)| (name, ty));
+            let (_, ty) = types.chain(params).find(|(name, _)| *name == dst).expect("字面量写到已声明的槽");
+            let Ty::Value(layout) = ty else { unreachable!("字面量写到值槽") };
+            let mut leaves = vec![];
+            assert!(literal_leaves(program, layout, value, &mut leaves), "拆成叶的字面量是平铺的");
+            leaves.swap_remove(leaf as usize)
+        }
+        _ => unreachable!("装载时定值的字面量来自常量步"),
+    }
+}
+
+/// 字面量按布局平铺成各叶的值；含和型或不能平铺时不拆。
+fn literal_leaves(program: &Program, layout: &str, value: &Value, out: &mut Vec<Value>) -> bool {
+    match &program.config.layouts[layout] {
+        Layout::Record(fields) => fields
+            .iter()
+            .all(|(field, ty)| literal_leaves(program, ty, &value[field], out)),
+        Layout::Sum(_)
+        | Layout::Array(_)
+        | Layout::Map(_)
+        | Layout::FixedArray(..)
+        | Layout::RegistryMap(..)
+        | Layout::SaveTicket => false,
+        _ => {
+            out.push(value.clone());
+            true
+        }
+    }
+}
+
 /// 构形整个会话，并记录每个区域取用的事实。
 pub fn module_with(
     program: &Program,
@@ -203,6 +257,8 @@ fn float_op(op: NumericOp) -> FloatOp {
 struct Shape<'a> {
     program: &'a Program,
     id: &'a str,
+    /// 读表版：字面量不写进优化形。
+    open: bool,
     region: &'a Region,
     /// 槽和参数的类型。
     types: Names<Ty>,
@@ -252,6 +308,7 @@ impl<'a> Shape<'a> {
         let mut shape = Self {
             program,
             id,
+            open: false,
             region,
             types,
             window,
@@ -647,22 +704,10 @@ impl<'a> Shape<'a> {
     }
 
     /// 常量拆成各叶的字常量；叶不全是字（含和型或不能平铺）时不拆。
-    fn constant(&self, layout: &str, value: &Value, out: &mut Vec<(Type, Value)>) -> bool {
-        match &self.program.config.layouts[layout] {
-            Layout::Record(fields) => fields
-                .iter()
-                .all(|(field, ty)| self.constant(ty, &value[field], out)),
-            Layout::Sum(_)
-            | Layout::Array(_)
-            | Layout::Map(_)
-            | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
-            | Layout::SaveTicket => false,
-            _ => {
-                out.push((Type::Word(self.scalar(layout)), value.clone()));
-                true
-            }
-        }
+    fn constant(&self, layout: &str, value: &Value) -> Option<Vec<(Type, Value)>> {
+        let mut leaves = vec![];
+        literal_leaves(self.program, layout, value, &mut leaves)
+            .then(|| self.words(layout).unwrap().into_iter().zip(leaves).collect())
     }
 
     /// 本区域的计费类别：区域头有归属时计燃料，否则沿袭入口。
@@ -825,6 +870,7 @@ fn uses(block: &mut Block) -> Vec<&mut ValueId> {
     for inst in &mut block.body {
         match &mut inst.op {
             Op::Const(_)
+            | Op::Literal(..)
             | Op::Charge(_)
             | Op::Resource(_)
             | Op::Spawn
@@ -1379,6 +1425,15 @@ impl<'a> Writer<'_, 'a> {
         self.pure(open, ty, Op::Select(results[1], results[0], fallback))
     }
 
+    /// 第 `pc` 步字面量的第 `leaf` 个叶。
+    fn literal(&self, pc: usize, leaf: usize, value: Value) -> Op {
+        if self.shape.open {
+            Op::Literal(self.shape.id.into(), pc as u32, leaf as u32)
+        } else {
+            Op::Const(value)
+        }
+    }
+
     /// 只有一个出口的操作。
     fn step(&mut self, open: &mut Open, pc: usize) {
         use ExecOp::*;
@@ -1412,21 +1467,23 @@ impl<'a> Writer<'_, 'a> {
                 let text = site.to_string();
                 let backed = self.record.sites().iter().any(|(known, _)| *known == text);
                 let at = backed.then(|| at(site.clone())).flatten();
-                (dst, self.emit(open, vec![word(i32)], Op::Const(json!(number)), at)[0])
+                let op = self.literal(pc, 0, json!(number));
+                (dst, self.emit(open, vec![word(i32)], op, at)[0])
             }
             Const(dst, constant) => {
-                let mut leaves = vec![];
-                if !shape.constant(shape.layout(dst), constant, &mut leaves) {
+                let Some(leaves) = shape.constant(shape.layout(dst), constant) else {
                     return self.raw(open, pc);
-                }
+                };
                 // 来自常量或注册表事实的字面量带上位点，折叠遍据此区分开口版里不能折叠的值。
                 let text = site.to_string();
                 let backed = self.record.sites().iter().any(|(known, _)| *known == text);
                 let values = leaves
                     .into_iter()
-                    .map(|(ty, leaf)| {
+                    .enumerate()
+                    .map(|(index, (ty, leaf))| {
                         let at = backed.then(|| at(site.clone())).flatten();
-                        self.emit(open, vec![ty], Op::Const(leaf), at)[0]
+                        let op = self.literal(pc, index, leaf);
+                        self.emit(open, vec![ty], op, at)[0]
                     })
                     .collect();
                 Self::set(open, dst, values);

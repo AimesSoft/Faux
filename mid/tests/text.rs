@@ -45,6 +45,7 @@ fn samples_round_trip() {
 fn op_name(op: &Op) -> &'static str {
     match op {
         Op::Const(..) => "Const",
+        Op::Literal(..) => "Literal",
         Op::Icmp(..) => "Icmp",
         Op::Arith(..) => "Arith",
         Op::OvArith(..) => "OvArith",

@@ -11,7 +11,7 @@ use crate::program::{
     Image, interpreted_tasks, lower_shared_hosted,
     publication::{Audit, audit_session_tables_with_regions, lower_session_tables},
     run::{Library, MixedScheduler, MixedTable},
-    sleepers,
+    native_regions, sleepers,
 };
 use faux_exec::{
     abi::{Binding, Domain, EntryKey, EntryKind, Meter, Names, SessionPlan},
@@ -281,6 +281,16 @@ pub struct AotModule {
     mode: BundleMode,
 }
 
+/// 会话里由解释器执行的部分：装载时优化过的字节码。原生执行的区域只供内联。
+fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
+    let native = native_regions(&image.interpret_bridged(plan));
+    let (mut code, _) = faux_vm::compile_beside(program, faux_vm::Passes::ALL, faux_vm::Budget::default(), &native)?;
+    if let Some(base) = image.base_ids() {
+        code.set_base_ids(base.clone());
+    }
+    Ok(code)
+}
+
 impl AotModule {
     /// 将单个 `Program` 编译（或命中缓存）为共享世界 AOT 模块。
     ///
@@ -357,10 +367,7 @@ impl AotModule {
         }
         let exports: Vec<usize> = sealed_symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let mut code = faux_vm::compile(program)?;
-        if let Some(base) = image.base_ids() {
-            code.set_base_ids(base.clone());
-        }
+        let code = interpreter_code(program, &image, &plan)?;
         Ok(Self {
             program: program.clone(),
             image,
@@ -427,10 +434,7 @@ impl AotModule {
             &table_symbols,
         );
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
-        let mut code = faux_vm::compile(&current.program)?;
-        if let Some(base) = image.base_ids() {
-            code.set_base_ids(base.clone());
-        }
+        let code = interpreter_code(&current.program, &image, &audit.plan)?;
         Ok((
             Self {
                 program: current.program.clone(),
@@ -490,6 +494,14 @@ impl AotModule {
         &self.program
     }
 
+    /// 由解释器执行的区域，及它的字节码是否经过装载时优化。
+    pub fn interpreted_entries(&self) -> BTreeMap<&str, bool> {
+        let optimized: BTreeSet<&str> = self.code.optimized().collect();
+        let native = native_regions(&self.image.interpret_bridged(&self.plan));
+        self.program.regions.keys().filter(|name| !native.contains(*name))
+            .map(|name| (name.as_str(), optimized.contains(name.as_str()))).collect()
+    }
+
     /// 创建绑定了可选 `ExternHandler` 的共享世界原生混合会话。
     pub fn session(&self, extern_handler: Option<ExternHandler>) -> Result<AotSession<'_>, String> {
         let table = MixedTable {
@@ -498,7 +510,7 @@ impl AotModule {
             library: self.artifact.library.clone(),
             sites: self.image.sites.clone().into(),
         };
-        let mut session = unsafe { table.session(&self.code, &self.plan) }?;
+        let mut session = unsafe { table.session(&self.code, &self.image.interpret_bridged(&self.plan)) }?;
         session.set_extern_handler(extern_handler);
         Ok(AotSession::from_mixed(session))
     }

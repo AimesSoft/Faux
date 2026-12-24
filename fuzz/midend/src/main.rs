@@ -1,6 +1,8 @@
 //! 中端的随机差分：同一份随机执行形程序分别走优化形求值器（随机挑一组遍）、优化后的解释器
 //! 字节码、优化后的原生代码，在充裕、恰好够用和差一点的预算与燃料下与参考执行器对照。
 //!
+//! 读表版另用一份只改了字面量的程序对照：优化形和原生代码从原程序构建，执行时换成改过的程序。
+//!
 //! 用法：faux-midend-fuzz <起始种子> <数量> [线程数] [--native] [--out 目录]
 //!       faux-midend-fuzz show <种子>
 //! 发现分叉时缩小用例，写到输出目录并以非零状态结束。
@@ -8,14 +10,15 @@
 mod program;
 
 use faux_exec::{
-    ir::Program,
+    abi::{Layout, Ty},
+    ir::{Op as ExecOp, Program},
     reference::{ExecutionFault, FrameMeter, Session},
 };
-use faux_mid::{build, checks, eval::Differ, fold, inline, ir::Module, memory, meter, promote, verify, version};
+use faux_mid::{build, checks, eval::Differ, fold, inline, ir::Module, memory, meter, narrow, promote, verify, version};
 use faux_vm::{Budget, Passes, compile, compile_optimized};
 use program::{Random, Source, generate, smaller};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -37,6 +40,75 @@ struct Totals {
     versioned: AtomicU64,
     /// 原生后端尚不支持的程序。
     unsupported: AtomicU64,
+    /// 没有用上优化形的区域版本。
+    fallbacks: AtomicU64,
+}
+
+/// 只改字面量、不改形状的程序：整数换成附近的值，其余常量换成同布局的另一个字面量，布尔随机翻转。
+fn relabel(program: &Program, seed: u64) -> Program {
+    let mut random = Random::new(seed ^ 0x9696);
+    let layout = |region: &faux_exec::ir::Region, slot: &String| match region.header.slots.get(slot) {
+        Some(Ty::Value(layout)) => Some(layout.clone()),
+        _ => None,
+    };
+    let mut pool = BTreeMap::<String, Vec<serde_json::Value>>::new();
+    for region in program.regions.values() {
+        for step in &region.steps {
+            if let ExecOp::Const(dst, value) = &step.op
+                && let Some(layout) = layout(region, dst)
+            {
+                pool.entry(layout).or_default().push(value.clone());
+            }
+        }
+    }
+    let mut changed = program.clone();
+    for (name, region) in &mut changed.regions {
+        let original = &program.regions[name];
+        for step in &mut region.steps {
+            match &mut step.op {
+                ExecOp::Int(_, value) => {
+                    if random.chance(40) {
+                        *value = value.wrapping_add(random.below(5) as i32 - 2);
+                    }
+                }
+                ExecOp::Const(dst, value) => {
+                    let Some(layout) = layout(original, dst) else { continue };
+                    match &program.config.layouts[&layout] {
+                        Layout::Bool => *value = random.chance(50).into(),
+                        // 和型的分支、数组的长度属于形状，这里只换标量和标量组成的记录。
+                        Layout::Sum(_) | Layout::Array(_) | Layout::Map(_) => {}
+                        _ => *value = random.pick(&pool[&layout]).clone(),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    changed
+}
+
+/// 读表版的管线，与原生的读表版同序。
+fn open_pipeline(program: &Program, mask: u64) -> Result<Module, String> {
+    let on = |bit: u64| mask & (1 << bit) != 0;
+    let mut module = build::open_module(program)?;
+    if on(0) {
+        module = inline::run(&module, inline::Options::open())?.module;
+    }
+    if on(1) {
+        module = promote::run(&module)?.module;
+    }
+    if on(3) {
+        narrow::run(&mut module);
+        memory::eliminate(&mut module);
+    }
+    if on(4) {
+        checks::eliminate(&mut module);
+    }
+    if on(5) {
+        meter::localize(&mut module);
+    }
+    verify::verify(&module).map_err(|errors| format!("校验失败：{errors:?}"))?;
+    Ok(module)
 }
 
 /// 按遍掩码跑一条管线；全开时与原生的全速版管线同序。
@@ -53,6 +125,7 @@ fn pipeline(program: &Program, mask: u64) -> Result<(Module, bool), String> {
         module = fold::run(&module, &Default::default(), fold::Options::closed())?;
     }
     if on(3) {
+        narrow::run(&mut module);
         memory::eliminate(&mut module);
     }
     if on(4) {
@@ -87,20 +160,28 @@ fn points(random: &mut Random, budget: u64, fuel: u64) -> Vec<(u64, u64)> {
     points.into_iter().collect()
 }
 
-fn check_mid(program: &Program, seed: u64, totals: &Totals) -> Result<(), String> {
+fn check_mid(program: &Program, changed: &Program, seed: u64, totals: &Totals) -> Result<(), String> {
     let mut random = Random::new(seed ^ 0xa5a5);
     for mask in [0x7f, random.below(0x80)] {
         let (module, versioned) = pipeline(program, mask).map_err(|error| format!("遍 {mask:#x}：{error}"))?;
         totals.versioned.fetch_add(versioned.into(), Ordering::Relaxed);
-        for owner in [None, Some("entry".to_owned())] {
-            let start = Differ::new_with_owner(program, &module, owner.clone())?;
-            let at = |budget, fuel| format!("求值器，遍 {mask:#x}，归属 {owner:?}，预算 {budget} 燃料 {fuel}");
-            let ample = start.clone().advance(AMPLE, AMPLE).map_err(|error| format!("{}：{error}", at(AMPLE, AMPLE)))?;
-            totals.faults.fetch_add(ample.outcome.is_err().into(), Ordering::Relaxed);
-            for (budget, fuel) in points(&mut random, AMPLE - ample.budget, AMPLE - ample.fuel) {
-                start.clone().advance(budget, fuel).map_err(|error| format!("{}：{error}", at(budget, fuel)))?;
-                totals.comparisons.fetch_add(1, Ordering::Relaxed);
-            }
+        check_module(program, &module, &format!("求值器，遍 {mask:#x}"), &mut random, totals)?;
+        let open = open_pipeline(program, mask).map_err(|error| format!("读表遍 {mask:#x}：{error}"))?;
+        check_module(changed, &open, &format!("读表求值器，遍 {mask:#x}"), &mut random, totals)?;
+    }
+    Ok(())
+}
+
+/// 用 `program` 执行 `module`，在几个计量点上与参考执行器对照。
+fn check_module(program: &Program, module: &Module, name: &str, random: &mut Random, totals: &Totals) -> Result<(), String> {
+    for owner in [None, Some("entry".to_owned())] {
+        let start = Differ::new_with_owner(program, module, owner.clone())?;
+        let at = |budget, fuel| format!("{name}，归属 {owner:?}，预算 {budget} 燃料 {fuel}");
+        let ample = start.clone().advance(AMPLE, AMPLE).map_err(|error| format!("{}：{error}", at(AMPLE, AMPLE)))?;
+        totals.faults.fetch_add(ample.outcome.is_err().into(), Ordering::Relaxed);
+        for (budget, fuel) in points(random, AMPLE - ample.budget, AMPLE - ample.fuel) {
+            start.clone().advance(budget, fuel).map_err(|error| format!("{}：{error}", at(budget, fuel)))?;
+            totals.comparisons.fetch_add(1, Ordering::Relaxed);
         }
     }
     Ok(())
@@ -245,7 +326,7 @@ fn check_interpreter(program: &Program, seed: u64, schedule: &[Vec<(u64, u64)>],
 }
 
 fn check_native(program: &Program, schedule: &[Vec<(u64, u64)>], totals: &Totals) -> Result<(), String> {
-    use faux_native::program::{lower_all_native_hosted, run::{Library, Session}};
+    use faux_native::program::{lower_all_native_hosted, run::Session};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let roots = [program.config.entry.clone()];
     let image = match lower_all_native_hosted(program, &roots, &roots) {
@@ -261,25 +342,111 @@ fn check_native(program: &Program, schedule: &[Vec<(u64, u64)>], totals: &Totals
     };
     let dir = std::env::temp_dir().join(format!("midend-fuzz-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let result = (|| {
-        let write = |name: &str, text: &str| fs::write(dir.join(name), text).map_err(|error| error.to_string());
-        let library = dir.join(format!("region.{}", std::env::consts::DLL_EXTENSION));
-        write("program.ll", &image.ll)?;
-        let mut clang = Command::new(faux_native::aot::find_clang().map_err(|error| format!("{error:?}"))?);
-        clang.current_dir(&dir).args(["-O2", "-w", "program.ll"]);
-        if let Some((header, source)) = image.hosted_source() {
-            write("n3.h", &header)?;
-            write("hosted.c", &source)?;
-            clang.arg("hosted.c");
-        }
-        clang.arg(if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" }).arg("-fPIC").arg("-o").arg(&library);
-        if !clang.status().map_err(|error| error.to_string())?.success() {
-            return Err("clang 编译失败".to_owned());
-        }
-        let library = unsafe { Library::open(&library) }.map_err(|error| error.to_string())?;
+    let result = build_library(&image, &dir).and_then(|library| {
         let session = unsafe { Session::new(program, &image, &library) }.map_err(|error| error.to_string())?;
         against_reference(program, schedule, totals, "原生", Native { session, systems: roots.clone() })
-    })();
+    });
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+fn build_library(image: &faux_native::program::Image, dir: &std::path::Path) -> Result<faux_native::program::run::Library, String> {
+    let write = |name: &str, text: &str| fs::write(dir.join(name), text).map_err(|error| error.to_string());
+    let library = dir.join(format!("region.{}", std::env::consts::DLL_EXTENSION));
+    write("program.ll", &image.ll)?;
+    let mut clang = Command::new(faux_native::aot::find_clang().map_err(|error| format!("{error:?}"))?);
+    clang.current_dir(dir).args(["-O2", "-w", "program.ll"]);
+    if let Some((header, source)) = image.hosted_source() {
+        write("n3.h", &header)?;
+        write("hosted.c", &source)?;
+        clang.arg("hosted.c");
+    }
+    clang.arg(if cfg!(target_vendor = "apple") { "-dynamiclib" } else { "-shared" }).arg("-fPIC").arg("-o").arg(&library);
+    if !clang.status().map_err(|error| error.to_string())?.success() {
+        return Err("clang 编译失败".to_owned());
+    }
+    unsafe { faux_native::program::run::Library::open(&library) }.map_err(|error| error.to_string())
+}
+
+struct Table<'a> {
+    scheduler: faux_native::program::run::MixedScheduler<'a>,
+    entry: faux_vm::MixedEntry,
+}
+
+impl Engine for Table<'_> {
+    fn step(&mut self, budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
+        let entry = &self.entry;
+        self.scheduler
+            .step(vec![], &mut FrameMeter { budget, fuel }, 1, |frame, _| frame.enter_root(entry))
+            .unwrap()
+            .map(|_| ())
+            .map_err(|failure| ExecutionFault {
+                kind: failure.kind,
+                frame: failure.frame,
+                segment: failure.segment,
+                site: failure.site.clone(),
+            })
+    }
+
+    fn grid(&self) -> serde_json::Value {
+        self.scheduler.session().snapshot().resources["grid"].clone()
+    }
+}
+
+/// 共享世界的读表版：代码只从 `program` 构建，会话程序是只改了字面量的 `changed`。
+fn check_table(program: &Program, changed: &Program, seed: u64, totals: &Totals) -> Result<(), String> {
+    use faux_exec::abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan};
+    use faux_native::program::{lower_shared_hosted, lower_table, run::MixedTable};
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let entry = &program.config.entry;
+    let roots = [entry.clone()];
+    let mut image = lower_shared_hosted(program, &roots, true)?;
+    let sealed = image.symbols.clone();
+    let table = lower_table(program, &roots, &image)?;
+    let symbols = table.symbols.clone();
+    let plan = SessionPlan {
+        session: changed.config.session.clone(),
+        entries: symbols
+            .iter()
+            .map(|(name, index)| {
+                let key = EntryKey {
+                    region: name.clone(),
+                    instance: vec![],
+                    domain: Domain::Sim,
+                    meter: Meter::Base,
+                    kind: EntryKind::Call,
+                };
+                (key, Binding::Signed(format!("region{index}")))
+            })
+            .collect(),
+    };
+    image.symbols = symbols.clone();
+    image.append_table(table);
+    let rejected = image.select_shared_hosted(changed, &plan, &sealed, &symbols);
+    if !rejected.is_empty() {
+        if std::env::var_os("SHOW_UNSUPPORTED").is_some() {
+            eprintln!("读表版：{rejected:?}");
+        }
+        totals.unsupported.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+    totals.fallbacks.fetch_add(image.fallbacks.len() as u64, Ordering::Relaxed);
+    if std::env::var_os("SHOW_UNSUPPORTED").is_some() {
+        for item in &image.fallbacks {
+            eprintln!("{item:?}");
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("midend-table-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let result = build_library(&image, &dir).and_then(|library| {
+        let mut code = compile(changed)?;
+        code.set_base_ids(image.base_ids().ok_or("共享镜像缺本体编号")?.clone());
+        let table = MixedTable { program: changed, library: std::rc::Rc::new(library), sites: image.sites.clone().into(), image: &image };
+        let session = unsafe { table.session(&code, &plan) }?;
+        let entry = session.link(entry)?;
+        let engine = Table { scheduler: faux_native::program::run::MixedScheduler::new(session), entry };
+        against_reference(changed, &schedule(changed, seed)?, totals, "原生读表", engine)
+    });
     let _ = fs::remove_dir_all(&dir);
     result
 }
@@ -288,11 +455,14 @@ fn check(source: &Source, seed: u64, native: bool, totals: &Totals) -> Result<()
     catch_unwind(AssertUnwindSafe(|| {
         let program: Program = source.text().parse()?;
         program.check().map_err(|error| format!("生成器出错：{error}"))?;
-        check_mid(&program, seed, totals)?;
+        let changed = relabel(&program, seed);
+        changed.check().map_err(|error| format!("改字面量后不合法：{error}"))?;
+        check_mid(&program, &changed, seed, totals)?;
         let schedule = schedule(&program, seed)?;
         check_interpreter(&program, seed, &schedule, totals)?;
         if native {
             check_native(&program, &schedule, totals)?;
+            check_table(&program, &changed, seed, totals)?;
         }
         Ok(())
     }))
@@ -412,8 +582,8 @@ fn main() {
     });
     let load = |value: &AtomicU64| value.load(Ordering::Relaxed);
     println!(
-        "程序 {}，对照 {} 次，充裕计量下仍出故障的运行 {} 次，做了循环快版的管线 {} 条，原生不支持 {} 个",
-        load(&totals.programs), load(&totals.comparisons), load(&totals.faults), load(&totals.versioned), load(&totals.unsupported)
+        "程序 {}，对照 {} 次，充裕计量下仍出故障的运行 {} 次，做了循环快版的管线 {} 条，原生不支持 {} 个，退回执行形发射器 {} 个版本",
+        load(&totals.programs), load(&totals.comparisons), load(&totals.faults), load(&totals.versioned), load(&totals.unsupported), load(&totals.fallbacks)
     );
     let found = found.into_inner().unwrap();
     for (seed, text, error) in &found {

@@ -326,6 +326,7 @@ pub unsafe fn play_linked(
         hosted: Vec::new(),
         hosted_data: Default::default(),
         shared: None,
+        fallbacks: vec![],
     };
     let setup_start = std::env::var_os("N6_SETUP_TIME").map(|_| std::time::Instant::now());
     let mut session = unsafe { Session::linked_with_ids(&program, &image, dispatch, &ids)? };

@@ -605,7 +605,7 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nstruct OutState { pair: Pair, n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nfn keep() {\n    let p = out.pair\n    out.pair = p\n}".into(),
+        text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nstruct OutState { pair: Pair, n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nfn keep() {\n    let p = out.pair\n    out.pair = p\n}\nfn pick() -> i32 {\n    let items = [1, 2]\n    return items[out.n % 2]\n}".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(), is_mod: true,
@@ -627,6 +627,11 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
         let audit = audit_session_tables_with_regions(
             &baseline, &mut current, &image, &table, &Names::new(), true,
         ).unwrap();
+        // 帧内数组还不能从优化形发射：退回的版本连同原因出现在审计里，用上优化形的不在其中。
+        assert_eq!(audit.report.fallbacks, image.fallbacks);
+        assert!(audit.report.fallbacks.iter().any(|item| item.function == "base::pick" && item.version == "table" && !item.reason.is_empty()));
+        assert!(!audit.report.fallbacks.iter().any(|item| item.function == "base::bump"));
+        assert!(audit.summary().contains("base::pick：读表版没有用上优化形"));
         let sealed = image.symbols.clone();
         let rejected = image.select_shared_hosted(&current.program, &audit.plan, &sealed, &table.image.symbols);
         // 会话只挑入口，不改代码。

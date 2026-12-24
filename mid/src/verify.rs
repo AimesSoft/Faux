@@ -251,7 +251,7 @@ fn assignable(actual: &Type, expected: &Type) -> bool {
 pub fn op_uses(op: &Op) -> Vec<ValueId> {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
+        Const(_) | Literal(..) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
         | LeaveInline(_) => vec![],
         FitI32(a)
         | NarrowI32(a)
@@ -1186,6 +1186,10 @@ impl<'a> Func<'a> {
             Const(value) => {
                 require(results.len() == 1, || "常量恰有一个结果".into())?;
                 self.constant(&results[0], value)
+            }
+            Literal(region, ..) => {
+                require(matches!(results, [Type::Word(_)]), || "字面量恰有一个字结果".into())?;
+                self.signature(region).map(|_| ())
             }
             Icmp(_, a, b) | Min(a, b) | Max(a, b) => {
                 let ty = same(*a, *b)?;

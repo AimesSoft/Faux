@@ -333,6 +333,7 @@ impl<'a> Simulation<'a> {
     fn segment<const FAST: bool>(&mut self, mut stack: Stack) -> Result<Option<Saved>, Failure> {
         let status = self.driver.execute::<false, FAST>(&mut stack)?;
         if matches!(status, SegmentExit::Suspended) {
+            self.driver.code.park(&stack, &mut self.driver.world);
             Ok(Some(self.driver.code.suspend(stack, &self.driver.world)))
         } else {
             if FAST && stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
@@ -442,11 +443,7 @@ impl<'a> Simulation<'a> {
                 }
             }
         }
-        let layouts = &self.driver.code.cfg.layouts;
-        if !inputs
-            .iter()
-            .all(|input| crate::verify::fits(&input.value, &input.layout, layouts))
-        {
+        if !self.driver.fits.events(&inputs) {
             roots.clear();
             self.roots = roots;
             return Err("外壳输入不合布局".into());
@@ -454,7 +451,7 @@ impl<'a> Simulation<'a> {
         let serial = self.driver.serial;
         self.begin(&meter);
         self.driver.world.expire_events();
-        self.driver.inputs = inputs;
+        self.driver.inputs = group_inputs(inputs);
         let mut queue = std::mem::take(&mut self.driver.ready);
         let code = &self.driver.code;
         let world = &mut self.driver.world;
@@ -629,5 +626,39 @@ mod tests {
             .max()
             .unwrap();
         assert!(newest_activation > restored_activation);
+    }
+
+    #[test]
+    fn a_looping_task_keeps_only_the_locals_it_can_still_reach() {
+        // 每轮新建两个局部，只有 `kept` 越过让出还在用。
+        let source = r#"{"session":"loop","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":64,"fuel":64}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"out":{"Inout":"i32"},"one":{"Value":"i32"},"kept":{"Inout":"i32"},"spent":{"Inout":"i32"},"a":{"Value":"i32"},"b":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Resource ["out","total"]
+main:1 - Int ["one",1]
+main:2 - Local ["kept","one"]
+main:3 - Local ["spent","one"]
+main:4 ! Read ["a","spent"]
+main:5 ! Write ["kept","a"]
+main:6 - Yield
+main:7 ! Read ["a","kept"]
+main:8 ! Read ["b","out"]
+main:9 ! Add ["a","a","b"]
+main:10 ! Write ["out","a"]
+main:11 ! Back "main:2"
+"#;
+        let program: faux_exec::ir::Program = source.parse().unwrap();
+        let code = crate::compile_text(source).unwrap();
+        let meter = || FrameMeter { budget: 64, fuel: 64 };
+        let mut reference = Session::new(&program).unwrap();
+        reference.root("main", 0, false, meter()).unwrap().unwrap();
+        let mut simulation = code.simulation();
+        simulation.root::<true>("main", meter()).unwrap().unwrap();
+        for _ in 0..20 {
+            assert_eq!(simulation.driver.world.local_count(), 1);
+            reference.step(&[], vec![], meter()).unwrap().unwrap();
+            simulation.step::<true>(&[], vec![], meter()).unwrap().unwrap();
+            assert_eq!(simulation.resources(), reference.world.resource_snapshot());
+        }
+        assert_eq!(simulation.resources()["total"], 20);
     }
 }

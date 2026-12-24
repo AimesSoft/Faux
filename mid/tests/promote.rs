@@ -187,6 +187,37 @@ main:4 - Return "v"
     );
 }
 
+#[test]
+fn a_host_that_releases_locals_at_suspension_gets_them_promoted() {
+    // `spent` 不越过让出，`kept` 越过；宿主挂起时收回取不到的局部，只有后者还要留在世界里。
+    let program = program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"one":{"Value":"i32"},"kept":{"Inout":"i32"},"spent":{"Inout":"i32"},"v":{"Value":"i32"},"w":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["one",1]
+main:1 - Local ["kept","one"]
+main:2 - Local ["spent","one"]
+main:3 ! Read ["v","spent"]
+main:4 ! Add ["v","v","one"]
+main:5 ! Write ["spent","v"]
+main:6 ! Read ["v","spent"]
+main:7 - Yield
+main:8 ! Read ["w","kept"]
+main:9 ! Add ["v","v","w"]
+main:10 - Return "v"
+"#,
+    );
+    let module = shape("宿主收回", &program);
+    assert_eq!(locals(&promote::step(&module).unwrap().module), 2);
+    let output = promote::step_with(&module, promote::Suspended::Released).unwrap().module;
+    verify::verify(&output).unwrap();
+    assert_eq!(locals(&output), 1);
+    let mut session = faux_mid::eval::Session::new(&output, &program).unwrap();
+    let meter = || faux_exec::reference::FrameMeter { budget: 64, fuel: 64 };
+    session.root("main", 0, false, meter()).unwrap().unwrap();
+    assert_eq!(session.tasks().unwrap().len(), 1);
+    session.step(&[], vec![], meter()).unwrap().unwrap();
+    assert_eq!(session.tasks().unwrap().len(), 0);
+}
+
 /// 手写的优化形：一个函数 `main`，会话头沿用 `HEAD`。
 fn ir(body: &str) -> Module {
     format!(
@@ -662,4 +693,30 @@ fn the_demo_matches_exec_after_promotion() {
     let output = promote::run(&inlined).unwrap();
     run_demo(&loaded, &output.module, 12)
         .unwrap_or_else(|err| panic!("内联并提升后的演示程序：{err}"));
+}
+
+#[test]
+fn locals_of_an_inlined_activation_are_promoted_in_a_function_that_suspends() {
+    // 被调者的激活在挂起前已经离场，它的局部不在挂起的世界里；函数自己的局部还在，照旧保留。
+    let program = program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"av":{"Value":"i32"},"a":{"Inout":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["av",7]
+main:1 - Local ["a","av"]
+main:2 ! Call ["x","callee",{"p":"av"}]
+main:5 - Yield
+main:6 - Return "x"
+region callee {"signature":{"params":[["p",{"Value":"i32"}]],"result":"i32"},"slots":{"a":{"Inout":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+callee:0 - Local ["a","p"]
+callee:1 ! Read ["x","a"]
+callee:2 - Return "x"
+"#,
+    );
+    let module = inlined("挂起函数里的被调者局部", &program);
+    assert_eq!(main_locals(&module), 2);
+    let output = promote::run(&module).unwrap();
+    assert_eq!(main_locals(&output.module), 1);
+    assert_eq!(
+        matches("挂起函数里的被调者局部", &program, &output.module),
+        vec![Ok(Status::Suspended), done(json!(7))]
+    );
 }

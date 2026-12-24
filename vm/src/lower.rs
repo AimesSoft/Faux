@@ -1668,6 +1668,7 @@ impl<'a> Lower<'a> {
                     other => return Err(format!("常量类型 {other:?}")),
                 }
             }
+            Op::Literal(..) => unreachable!("解释器在装载后降级，字面量的值已知"),
             Op::Icmp(cmp, left, right) => {
                 let signed = self.signed(*left);
                 let (left, right) = (self.reg(*left), self.reg(*right));

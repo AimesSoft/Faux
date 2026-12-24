@@ -570,7 +570,7 @@ pub(crate) fn flat_leaves(
 pub(crate) fn rewrite_op(op: &mut Op, resolve: &impl Fn(ValueId) -> ValueId) {
     use Op::*;
     match op {
-        Const(_) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
+        Const(_) | Literal(..) | Charge(_) | ReadLedger | Resource(_) | Spawn | Snapshot | EnterInline(_)
         | LeaveInline(_) => {}
         Icmp(_, a, b)
         | OvArith(_, a, b)

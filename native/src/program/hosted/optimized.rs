@@ -3,7 +3,7 @@
 use super::{Emitter, Lowering, Slot, StaticData, WorldPlace, intern, int_type, float_double, order_key, wide};
 use faux_exec::{
     abi::{Id, Layout, Ty},
-    ir::{Program, Step},
+    ir::{Op as ExecOp, Program, Step},
     model::Fault,
     number::{Number, NumericOp, Overflow},
 };
@@ -370,9 +370,6 @@ impl OptimizedEmitter<'_> {
     fn emits(&self, inst: &Inst) -> bool {
         match &inst.op {
             Op::Assume(..) => self.traps,
-            // 读表版的常量可被补丁改值：含常量的函数照旧整体交给旧发射器（常量发射处报错退回），
-            // 这样走到这里的读表版里没有任何依赖字面值的证明。
-            Op::Const(_) if self.legacy.image.tabled => true,
             op if skippable(op) => inst.results.iter().any(|(value, _)| self.needed.contains(value)),
             _ => true,
         }
@@ -854,17 +851,22 @@ impl OptimizedEmitter<'_> {
         use Op::*;
         match &inst.op {
             Const(value) => {
-                if self.legacy.image.tabled {
-                    let at = at.ok_or("读表常量缺位点")?;
-                    let region = self.frame_region(at);
-                    let pc = self.legacy.program.regions[&region].steps.iter()
-                        .position(|step| step.site == at.site).ok_or("读表常量位点不属于本区域")?;
-                    let layout = self.value_layout(inst.results[0].0, env)?;
-                    let table = self.legacy.datum(super::Datum::Constant { function: region, pc, layout });
-                    return Ok(vec![self.scalar(&names[0], &format!("entry->tables[{table}][0]"))]);
-                }
                 let expr = self.const_word(&inst.results[0].1, value)?;
                 Ok(vec![self.scalar(&names[0], &expr)])
+            }
+            Literal(region, step, leaf) => {
+                // 整个字面量占一张表，各叶都是一字，按叶序取；布局随表登记，装载时按它平铺。
+                let pc = *step as usize;
+                let layout = match &self.legacy.program.regions[region].steps[pc].op {
+                    ExecOp::Const(dst, _) => match super::super::slot_type(&self.legacy.program.regions[region], dst) {
+                        Ty::Value(layout) => layout.clone(),
+                        _ => return Err("字面量的槽不是值".into()),
+                    },
+                    _ => "i32".into(),
+                };
+                self.legacy.width(&layout)?;
+                let table = self.legacy.datum(super::Datum::Constant { function: region.clone(), pc, layout });
+                Ok(vec![self.scalar(&names[0], &format!("entry->tables[{table}][{leaf}]"))])
             }
             Icmp(op, left, right) => {
                 let number = self.operand_number(*left, env)?;

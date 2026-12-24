@@ -1157,6 +1157,14 @@ impl<S: Storage> World<S> {
         self.drop_cell(place.root, None);
         Ok(())
     }
+    /// 提前结束激活名下的几个局部；其余照旧，到 `leave` 时离场。
+    pub fn release_locals(&mut self, owner: u64, released: &[(u64, Id)]) {
+        self.locals.barrier(&owner);
+        let cells = self.locals.now.get_mut(&owner).expect("激活名下有局部");
+        cells.retain(|cell| !released.contains(cell));
+        if cells.is_empty() { self.locals.now.remove(&owner); }
+        for &(identity, id) in released { self.drop_cell(Root::Local(identity, id), None); }
+    }
     pub fn leave(&mut self, activation: u64) {
         if self.locals.now.contains_key(&activation) {
             for (identity, id) in self.locals.remove(&activation).unwrap() {

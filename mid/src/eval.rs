@@ -1099,6 +1099,9 @@ impl State {
                 Type::Bits => Datum::Bits(value.as_u64().unwrap()),
                 _ => Datum::Word(value.clone()),
             }],
+            Literal(region, step, leaf) => {
+                vec![Datum::Word(crate::build::literal(machine.program, region, *step, *leaf))]
+            }
             Icmp(cmp, a, b) => {
                 let (left, right) = (word(self, *a)?, word(self, *b)?);
                 let test = number(ty(*a)).binary(comparison(*cmp), &left, &right);
