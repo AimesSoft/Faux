@@ -1200,6 +1200,9 @@ impl<'a> Lower<'a> {
         {
             return None;
         }
+        // 只有一个字的记录（如没有载荷的枚举）读出来也是一个字，但那个字在更里面一层，不能按字段直接取。
+        let Type::Place(_, layout) = &self.types[&field] else { return None };
+        if !matches!(self.shape(layout), Ok(Shape::Leaf(_))) { return None }
         // 别处（含后面的块）不能再用这个位置：总用到次数减去本块里被并掉或不生成的指令里的用到。
         let dropped = body
             .iter()

@@ -983,6 +983,14 @@ impl Engine {
                     };
                     return if first == Some(&fields[0].0) { 0 } else { 32 };
                 }
+                // 按位置读写整对时运行时按字段编号排，编号序与成员顺序相反时也要对调。
+                if let Ins::Read(value, _) | Ins::Write(_, value) = op
+                    && let Ty::Value(id) = &func.types[*value]
+                    && let Some(Layout::Record(fields)) = code.cfg.layouts.get(id)
+                    && fields.len() == 2 {
+                    let mut ids = fields.keys().map(|key| world.field_id(key));
+                    return if ids.next() > ids.next() { 32 } else { 0 };
+                }
                 if let Ins::Field(_, parent, key) = op
                     && let Ty::Inout(id) | Ty::ReadOnly(id) = &func.types[*parent]
                     && let Some(Layout::Record(fields)) = code.cfg.layouts.get(id)

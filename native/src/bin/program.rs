@@ -492,15 +492,18 @@ fn run() -> Result<(), String> {
     // 共享世界镜像导出全速版和读表版的全部入口，动态库与会话选了哪些无关。
     let mut exports = BTreeSet::new();
     let mixed_image = if let Some(baseline_dir) = baseline_dir {
+        // 只有模组用到的标准库模块，编本体原生版时还没有；它们在会话里解释执行。
         let base = modules[..hosts]
             .iter()
+            .filter(|pkg| !pkg.starts_with("std.") || Path::new(baseline_dir).join(format!("{pkg}.json")).exists())
             .map(|pkg| {
                 serde_json::from_str(&read(&Path::new(baseline_dir).join(format!("{pkg}.json")))?)
                     .map_err(|error| format!("本体制品格式不符：{error}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let base_link = link_modules(base.clone(), hosts, None)?;
-        let baseline = load_modules(base, hosts, &script)?;
+        let base_hosts = base.len();
+        let base_link = link_modules(base.clone(), base_hosts, None)?;
+        let baseline = load_modules(base, base_hosts, &script)?;
         let mut roots: Vec<_> = base_link
             .decls
             .iter()

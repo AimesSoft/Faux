@@ -767,7 +767,10 @@ impl Linked {
         }
         for art in artifacts {
             for import in &art.imports {
-                if !permits(&import.allowed, &effects[&key(&import.target)]) {
+                let target = key(&import.target);
+                let mut actual = effects[&target].clone();
+                actual.write &= world_writes[&target];
+                if !permits(&import.allowed, &actual) {
                     return Err("织入后超出引入效果".into());
                 }
             }

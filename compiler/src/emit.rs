@@ -604,8 +604,14 @@ impl Tree<'_> {
             let sequence = self.expr(iter, true)?;
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
-        let ExprKind::Name(name) = &callee.kind else {
-            return Err("这种游标尚未发射".into());
+        // 其余的调用得到一个数组，照样逐项走。
+        let cursor = match &callee.kind {
+            ExprKind::Name(name) if self.ctx.res.refs.get(&(self.file, callee.id)) == Some(&Target::Intrinsic) => Some(name),
+            _ => None,
+        };
+        let Some(name) = cursor else {
+            let sequence = self.expr(iter, true)?;
+            return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
         if name == "pairs" || (name == "query" && (!matches!(pat, ast::Pattern::Tuple(items) if items.iter().all(|item| matches!(item, ast::Pattern::Bind(_) | ast::Pattern::Wildcard))) || args.iter().any(|arg| matches!(arg.value.kind, ExprKind::Try(_) | ExprKind::Unary { op: ast::UnOp::Not, .. })))) {
             let args = if name == "pairs" { let ExprKind::Call { args, .. } = &args[0].value.kind else { unreachable!() }; args } else { args };
@@ -825,6 +831,15 @@ impl Tree<'_> {
     fn val(&mut self, op: Op, ty: Ty, pos: Pos, children: &[usize]) -> usize {
         self.node(op, ty, Access::Value, pos, children)
     }
+    /// 从刚算出来的值里取一部分：先给整个值一个只活在这里的名字，再从那里读。
+    fn part_of(&mut self, base: usize, owner: crate::ast::NodeId, op: Op, ty: Ty, pos: Pos, rest: &[usize]) -> usize {
+        let slot = Slot { key: format!("record${}", owner.0), ty: self.nodes[base].ty.clone(), mode: Mode::Val, default_root: None };
+        let root = self.node(Op::LocalPos { slot: slot.key.clone() }, slot.ty.clone(), Access::Read, pos, &[]);
+        let kids: Vec<_> = [root].into_iter().chain(rest.iter().copied()).collect();
+        let part = self.node(op, ty.clone(), Access::Read, pos, &kids);
+        let value = self.val(Op::Load, ty.clone(), pos, &[part]);
+        self.val(Op::Bind { slot }, ty, pos, &[base, value])
+    }
     fn empty(&mut self, pos: Pos) -> usize {
         self.val(Op::Block, unit(), pos, &[])
     }
@@ -931,17 +946,7 @@ impl Tree<'_> {
             Field { base, name } => {
                 let base = self.expr(base, true)?;
                 if self.nodes[base].access == Access::Value {
-                    let slot = Slot {
-                        key: format!("record${}", expr.id.0),
-                        ty: self.nodes[base].ty.clone(),
-                        mode: Mode::Val,
-                        default_root: Option::None,
-                    };
-                    let root = self.node(Op::LocalPos { slot: slot.key.clone() }, slot.ty.clone(), Access::Read, pos, &[]);
-                    let ty = ty.unwrap();
-                    let field = self.node(Op::Field { name: name.clone() }, ty.clone(), Access::Read, pos, &[root]);
-                    let value = self.val(Op::Load, ty.clone(), pos, &[field]);
-                    self.val(Op::Bind { slot }, ty, pos, &[base, value])
+                    self.part_of(base, expr.id, Op::Field { name: name.clone() }, ty.unwrap(), pos, &[])
                 } else {
                     self.node(Op::Field { name: name.clone() }, ty.unwrap(), access, pos, &[base])
                 }
@@ -964,7 +969,11 @@ impl Tree<'_> {
                 } else {
                     let base = self.expr(base, true)?;
                     let index = self.expr(index, false)?;
-                    self.node(Op::Index, ty.unwrap(), access, pos, &[base, index])
+                    if self.nodes[base].access == Access::Value {
+                        self.part_of(base, expr.id, Op::Index, ty.unwrap(), pos, &[index])
+                    } else {
+                        self.node(Op::Index, ty.unwrap(), access, pos, &[base, index])
+                    }
                 }
             }
             Array(items) | Tuple(items) => {
@@ -1354,7 +1363,8 @@ impl Tree<'_> {
                 let mut patterns = vec![];
                 for arm in arms {
                     patterns.push(self.pattern(&arm.pattern)?);
-                    kids.push(self.expr(&arm.body, false)?);
+                    let value = self.expr(&arm.body, false)?;
+                    kids.push(self.lift(value, &ty, arm.body.pos));
                 }
                 kids.push(self.val(Op::Miss, ty.clone(), pos, &[]));
                 self.val(Op::MatchOn { patterns }, ty, pos, &kids)
@@ -1372,18 +1382,20 @@ impl Tree<'_> {
                     let pass = self.empty(pos);
                     let guard = self.val(Op::Branch, unit(), pos, &[test, exit, pass]);
                     let value = self.expr(other, false)?;
+                    let value = self.lift(value, &ty, other.pos);
                     self.val(Op::Block, ty, pos, &[guard, value])
                 } else {
                 let yes = self.source_block(then, &ty)?;
                 let no = if let Some(other) = otherwise {
-                    self.expr(other, false)?
+                    let value = self.expr(other, false)?;
+                    self.lift(value, &ty, other.pos)
                 } else {
                     self.empty(pos)
                 };
                 self.val(Op::Branch, ty, pos, &[test, yes, no])
                 }
             }
-            If { conds, then, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { .. }]) => {
+            If { conds, then, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { pattern: ast::Pattern::Bind(_) | ast::Pattern::Wildcard, .. }]) => {
                 let [ast::Cond::Let { pattern, value }] = conds.as_slice() else {
                     unreachable!()
                 };
@@ -1405,7 +1417,8 @@ impl Tree<'_> {
                     yes
                 };
                 let no = if let Some(other) = otherwise {
-                    self.expr(other, false)?
+                    let value = self.expr(other, false)?;
+                    self.lift(value, &ty, other.pos)
                 } else {
                     self.empty(pos)
                 };
@@ -1417,7 +1430,10 @@ impl Tree<'_> {
                 let ty = ty.unwrap();
                 let (checks, mut children) = self.checks(conds)?;
                 children.push(self.source_block(then, &ty)?);
-                children.push(if let Some(expr) = otherwise { self.expr(expr, false)? } else { self.empty(pos) });
+                children.push(if let Some(expr) = otherwise {
+                    let value = self.expr(expr, false)?;
+                    self.lift(value, &ty, expr.pos)
+                } else { self.empty(pos) });
                 self.val(Op::Conditions { checks }, ty, pos, &children)
             }
             _ => return Err(format!("{}:{} 的表达式尚未实现核心形发射", pos.line, pos.col)),
@@ -1649,15 +1665,13 @@ impl Tree<'_> {
                     let no = self.source_block(otherwise, &unit())?;
                     self.val(Op::Branch, unit(), pos, &[test, yes, no])
                 }
-                StmtKind::Guard { conds, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { .. }]) => {
+                StmtKind::Guard { conds, otherwise } if matches!(conds.as_slice(), [ast::Cond::Let { pattern: ast::Pattern::Bind(_), .. }]) => {
                     let [ast::Cond::Let { pattern, value }] = conds.as_slice() else {
                         unreachable!()
                     };
                     let init = self.expr(value, false)?;
                     let subject = self.slot("guard", self.nodes[init].ty.clone(), Mode::Val);
-                    let Some(slot) = self.variable(pattern)? else {
-                        return Err("guard 模式尚未发射".into());
-                    };
+                    let slot = self.variable(pattern)?.unwrap();
                     let yes = self.block(&stmts[offset + 1..], pos, result)?;
                     let value = self.inside(&subject, slot.ty.clone(), pos);
                     let yes = self.scope(slot, value, yes, pos, false);

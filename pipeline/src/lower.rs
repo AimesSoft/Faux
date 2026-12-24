@@ -1860,10 +1860,17 @@ impl Builder<'_> {
             C::OpenCursor {
                 source: c::CursorSource::Sequence,
             } => {
-                let base = self.expr(nodes, get(0)?, env)?;
+                let mut base = self.expr(nodes, get(0)?, env)?;
                 let (ty, writable) = match self.slot(&base)? {
                     Ty::Inout(ty) => (ty, true),
                     Ty::ReadOnly(ty) => (ty, false),
+                    // 刚算出来的数组还没有位置，给它一个只读的。
+                    Ty::Value(ty) => {
+                        let place = self.temp(Ty::ReadOnly(ty.clone()));
+                        self.emit(id, Op::ReadOnlyLocal(place.clone(), base));
+                        base = place;
+                        (ty, false)
+                    }
                     _ => return Err("序列游标需要位置".into()),
                 };
                 let element = match &self.pool.layouts[&ty] {
