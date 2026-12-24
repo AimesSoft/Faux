@@ -452,6 +452,12 @@ impl Machine {
                     self.set(*dst, Value::Place(Place { root, path: vec![] }));
                 }
                 Instr::Resource(dst, id) => self.set(*dst, Value::Place(Place { root: Root::Resource(*id), path: vec![] })),
+                Instr::StateInstance(dst, id, arg) => {
+                    let arg = arg.instance(&self.top().types);
+                    let (_, _, root) = code.state_instances.iter().find(|(s, ty, _)| s == id && ty == &arg)
+                        .ok_or_else(|| Trouble::Internal("找不到状态根实例".into()))?;
+                    self.set(*dst, Value::Place(Place { root: Root::Resource(*root), path: vec![] }));
+                }
                 Instr::Inner(dst, base) => {
                     let mut place = self.place(*base)?.clone();
                     let tag = self.tag(&place)?;

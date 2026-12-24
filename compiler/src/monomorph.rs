@@ -30,6 +30,7 @@ struct Loader<'a> {
     proofs: Vec<Proof>,
     active: Vec<Frame<'a>>,
     closures: BTreeMap<(Key, String), (Id, Vec<Ty>)>,
+    roots: BTreeMap<Key, (Id, Ty)>,
 }
 
 pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
@@ -37,6 +38,15 @@ pub fn validate_instances(artifacts: &[Artifact]) -> Result<(), String> {
 }
 
 pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, String> {
+    Ok(instances(artifacts)?.closures)
+}
+
+pub struct Instances {
+    pub closures: Vec<(Id, Vec<Ty>)>,
+    pub roots: Vec<(Id, Ty)>,
+}
+
+pub fn instances(artifacts: &[Artifact]) -> Result<Instances, String> {
     let declarations: BTreeMap<_, _> = artifacts.iter().flat_map(|artifact| &artifact.decls)
         .map(|decl| (key(&decl.id), decl)).collect();
     let (identities, rules): (Vec<_>, Vec<_>) = declarations.values().filter_map(|decl| {
@@ -63,6 +73,7 @@ pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, S
     }).collect();
     let mut loader = Loader {
         patches, calls, reaches: BTreeMap::new(),
+        roots: BTreeMap::new(),
         declarations: declarations.clone(), rules, identities,
         seen: HashSet::new(), proofs: vec![], active: vec![], closures: BTreeMap::new(),
     };
@@ -78,7 +89,7 @@ pub fn closure_instances(artifacts: &[Artifact]) -> Result<Vec<(Id, Vec<Ty>)>, S
         .filter_map(|member| member.fallback_tree.as_ref()) {
         loader.nodes(&tree.body.nodes, &Bindings::new(), None)?;
     }
-    Ok(loader.closures.into_values().collect())
+    Ok(Instances { closures: loader.closures.into_values().collect(), roots: loader.roots.into_values().collect() })
 }
 
 fn failure(site: Option<&Source>, message: String) -> String {
@@ -213,6 +224,13 @@ impl<'a> Loader<'a> {
         for node in nodes {
             let site = Some(&node.site);
             self.project(substitute(&node.ty, bindings), site, &mut vec![])?;
+            if let Op::Resource { id, argument: Some(arg) } = &node.op {
+                let actual = self.project(substitute(arg, bindings), site, &mut vec![])?;
+                let template = self.declarations.get(&key(id)).ok_or_else(|| failure(site, "找不到状态根".into()))?;
+                let [param] = template.generics.as_slice() else { return Err(failure(site, "状态根形参数量不符".into())); };
+                for iface in bounds(param) { self.select(iface, &actual, site)?; }
+                self.roots.insert(key(&id.specialized(&actual)), (id.clone(), actual));
+            }
             if let Op::MakeFn { target } = &node.op {
                 let callee = self.declarations.get(&key(target)).copied()
                     .ok_or_else(|| failure(site, format!("函数值目标 `{}` 不存在", name(target))))?;

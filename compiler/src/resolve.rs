@@ -540,7 +540,11 @@ impl<'a> Resolver<'a> {
                         self.stage_orders(ctx, order, pos);
                         self.block(ctx, body);
                     }
-                    DeclKind::State { ty, value, .. } => {
+                    DeclKind::State { ty, param, value, .. } => {
+                        if let Some((name, bounds)) = param {
+                            let bounds = bounds.iter().map(|b| (name.clone(), b.clone())).collect::<Vec<_>>();
+                            self.generic_params(ctx, std::slice::from_ref(name), &[], &bounds, pos);
+                        }
                         self.type_(ctx, ty);
                         if let Some(value) = value { self.expr(ctx, value); }
                     }
@@ -909,6 +913,12 @@ impl<'a> Resolver<'a> {
 
     fn expr(&mut self, ctx: &mut Ctx, expr: &Expr) {
         let key = (ctx.file, expr.id);
+        if let Some(ty) = self.program.files[ctx.file].1.state_args.get(&expr.id) {
+            self.type_(ctx, ty);
+            if !as_path(expr).and_then(|p| self.lookup_path(ctx, &p)).is_some_and(|t| matches!(t, Target::Sym(id) if self.kind(id) == SymKind::State)) {
+                self.error(ctx.file, expr.pos, "类型实参需要泛型状态根");
+            }
+        }
         if let Some(lambda) = ctx.lambda { self.out.lambda_sites.insert(key, lambda); }
         if self.structural_sites {
             self.out.visible.insert(key, ctx.visible());
@@ -1079,6 +1089,7 @@ impl<'a> Resolver<'a> {
         // 整段写出的模块名开头的链，如 `lib.sub.f`。
         if let Some(path) = as_path(expr)
             && self.lookup(ctx, &path[0]).is_none()
+            && !self.program.files[ctx.file].1.state_args.contains_key(&base.id)
             && let Some(target) = self.lookup_path(ctx, &path)
         {
             self.out.refs.insert(key, target);

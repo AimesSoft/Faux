@@ -31,6 +31,31 @@ patch twice on step { scale 2 }", true),
 }
 
 #[test]
+fn generic_state_is_per_concrete_type() {
+    let files = [source("cache", "var uses<T>: i32 = 0
+var values<T>: Map<i32, T> = Map()
+fn record<T>(value: T) {
+    uses<T> += 1
+    values<T>[0] = value
+}
+fn apply() {
+    record(7)
+    record(true)
+    record(9)
+    uses<bool> += 3
+}", false)];
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    session.call("cache.apply", vec![]).unwrap();
+    let save = session.export_save().unwrap();
+    session.import_save(&save).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"]["uses<i32>"], 2);
+    assert_eq!(snapshot["resources"]["uses<bool>"], 4);
+    assert_eq!(snapshot["resources"].as_object().unwrap().len(), 4);
+    faux::emit_artifacts(&files).unwrap();
+}
+
+#[test]
 fn state_initializers_cannot_read_state() {
     assert!(build(&[source("bad", "var a: i32 = 1\nfn read() -> i32 { a }\nvar b: i32 = read()", false)]).is_err());
 }

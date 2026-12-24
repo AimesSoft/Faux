@@ -15,13 +15,14 @@ pub struct Error {
 type Parse<T> = Result<T, Error>;
 
 pub fn parse(tokens: Vec<Token>) -> Parse<File> {
-    Parser { tokens, at: 0, nodes: 0, record_ok: true }.file()
+    Parser { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }.file()
 }
 
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
     nodes: u32,
+    state_args: std::collections::HashMap<NodeId, Type>,
     /// 名字后面跟 `{` 是否读作结构字面量。在 `if x {` 这类位置上不是。
     record_ok: bool,
 }
@@ -242,7 +243,7 @@ impl Parser {
             }
             self.end_of_statement()?;
         }
-        Ok(File { module, domain, uses, decls, forms, applications, nodes: self.nodes })
+        Ok(File { module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args: self.state_args })
     }
 
     fn application(&mut self) -> Parse<Application> {
@@ -386,11 +387,17 @@ impl Parser {
             }
             "var" => {
                 let name = self.name()?;
+                let mut params = self.generic_params()?;
+                let param = match params.pop() {
+                    Some((n, None, bounds)) if params.is_empty() => Some((n, bounds)),
+                    Some(_) => return self.fail("泛型状态根接受一个类型参数"),
+                    None => None,
+                };
                 self.expect(":")?;
                 let ty = self.type_()?;
                 self.expect("=")?;
                 let value = if self.eat("default") { None } else { Some(self.expr()?) };
-                DeclKind::State { name, ty, value }
+                DeclKind::State { name, param, ty, value }
             }
             "const" => {
                 let name = self.name()?;
@@ -987,6 +994,19 @@ impl Parser {
             let pos = self.pos();
             if self.next_line_starts_with(".") {
                 self.skip_newlines();
+            }
+            // 只有紧贴名字且有配对右尖括号的类型才是状态实参；其余交还比较表达式。
+            if self.is("<") && let Tok::Ident(name) = &self.tokens[self.at-1].tok
+                && self.tokens[self.at-1].pos.col + name.chars().count() as u32 == pos.col
+                && !self.state_args.contains_key(&expr.id)
+            {
+                let saved = (self.at, self.nodes);
+                self.bump();
+                if let Ok(ty) = self.type_() && self.eat(">") {
+                    self.state_args.insert(expr.id, ty);
+                    continue;
+                }
+                (self.at, self.nodes) = saved;
             }
             let kind = if self.eat(".") {
                 ExprKind::Field { base: Box::new(expr), name: self.name()? }

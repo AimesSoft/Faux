@@ -292,7 +292,7 @@ pub fn config(
         }
         if matches!(
             d.kind,
-            c::Kind::Record | c::Kind::Component | c::Kind::Resource | c::Kind::UniqueRecord
+            c::Kind::Record | c::Kind::Component | c::Kind::UniqueRecord
         ) {
             let fields = d
                 .members
@@ -301,7 +301,7 @@ pub fn config(
                 .collect::<Check<_>>()?;
             layouts.insert(id.clone(), Layout::Record(fields));
         }
-        if d.kind == c::Kind::Resource {
+        if d.kind == c::Kind::Resource && d.generics.is_empty() {
             let mut initial = d.initial.as_ref().ok_or("资源缺初值")?.value.clone();
             for member in &d.members {
                 let object = initial.as_object_mut().ok_or("记录初值需要字段表")?;
@@ -424,6 +424,12 @@ fn instantiate_nodes(linked: &Linked, nodes: &mut [c::Node], types: &Names<c::Ty
     for node in nodes {
         subst(&mut node.ty)?;
         match &mut node.op {
+            c::Op::Resource { id, argument } => {
+                if let Some(mut ty) = argument.take() {
+                    subst(&mut ty)?;
+                    *id = id.specialized(&ty);
+                }
+            }
             c::Op::MakeFn { target } => {
                 let decl = linked.decls.get(&key(target)).ok_or("函数值目标不存在")?;
                 let actuals = decl.generics.iter().map(|param| {
@@ -1734,7 +1740,7 @@ impl Builder<'_> {
                 self.cleanups.pop();
                 Ok(value)
             }
-            C::Resource { id: res } => {
+            C::Resource { id: res, .. } => {
                 let dst = self.temp(Ty::Inout(ty?));
                 self.emit(id, Op::Resource(dst.clone(), key(res)));
                 Ok(dst)

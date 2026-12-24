@@ -354,7 +354,11 @@ impl Context<'_> {
                 decl.kind = Kind::Registry;
                 decl.api.result = self.ty(&self.sigs.registries[&sym]);
             }
-            DeclKind::State { value, .. } => {
+            DeclKind::State { value, param, .. } => {
+                if let Some((name, _)) = param {
+                    let bounds = self.res.bounds.get(&(file, source.pos)).cloned().unwrap_or_default();
+                    decl.generics = core_generics(self.res, std::slice::from_ref(name), &HashMap::new(), &bounds);
+                }
                 let ty = &self.sigs.states[&sym];
                 decl.kind = Kind::Resource;
                 decl.api.result = self.ty(ty);
@@ -910,7 +914,8 @@ impl Tree<'_> {
                 if ctx.sigs.consts.contains_key(sym) {
                     self.val(Op::Constant { id: ctx.id(*sym) }, ty.unwrap(), pos, &[])
                 } else {
-                    self.node(Op::Resource { id: ctx.id(*sym) }, ty.unwrap(), access, pos, &[])
+                    let argument = ctx.checked.state_args.get(&(self.file, expr.id)).map(|ty| ctx.ty(ty));
+                    self.node(Op::Resource { id: ctx.id(*sym), argument }, ty.unwrap(), access, pos, &[])
                 }
             }
             Name(_) | Field { .. } if matches!(target, Some(Target::Variant(..))) => {
@@ -1970,7 +1975,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                         refs.push((id.clone(), Some(Usage::Fields), vec![name.clone()]));
                     }
                 }
-                Op::Resource { id }
+                Op::Resource { id, .. }
                 | Op::Component { id }
                 | Op::Install { id }
                 | Op::Remove { id }

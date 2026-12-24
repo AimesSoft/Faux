@@ -72,6 +72,8 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub state_args: HashMap<(usize, NodeId), Ty>,
+    pub instances: Vec<(SymId, crate::core::Ty)>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
@@ -117,6 +119,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         literals: HashMap::new(),
         skippable: HashSet::new(),
         routine_owner: None,
+        state_args: HashMap::new(),
         bounds: vec![],
     };
     let mut c = checker();
@@ -189,7 +192,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let mut checked = Checked { state_args: c.state_args, instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -248,6 +251,7 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    state_args: HashMap<(usize, NodeId), Ty>,
     skippable: HashSet<(usize, NodeId)>,
     routine_owner: Option<SymId>,
     bounds: Vec<(usize, Pos, Option<SymId>, SymId, Ty)>,
@@ -1435,6 +1439,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn state(&mut self, expr: &Expr, id: SymId) -> (Ty, Access) {
+        let owner = &self.res.symbols[id.0];
+        let decl = &self.program.files[owner.file].1.decls[owner.decl];
+        let DeclKind::State { param, .. } = &decl.kind else { unreachable!() };
+        let ty = &self.sigs.states[&id];
+        let argument = self.program.files[self.file].1.state_args.get(&expr.id);
+        let ty = match (param, argument) {
+            (None, None) => ty.clone(),
+            (Some((name, _)), Some(arg)) => {
+                let arg = crate::types::lower(self.program, self.res, self.file, arg, expr.pos, &mut self.diagnostics);
+                for (_, iface) in self.res.bounds.get(&(owner.file, decl.pos)).into_iter().flatten() {
+                    self.bounds.push((self.file, expr.pos, self.routine_owner, *iface, arg.clone()));
+                }
+                self.state_args.insert((self.file, expr.id), arg.clone());
+                instantiate(ty, &[(name.clone(), arg)])
+            }
+            _ => return self.bad(expr.pos, "状态根的类型实参数量不符"),
+        };
+        (ty, self.world(expr.pos))
+    }
+
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
@@ -1447,7 +1472,7 @@ impl<'a> Checker<'a> {
                 None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
             },
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
-            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => (self.sigs.states[id].clone(), self.world(expr.pos)),
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.state(expr, *id),
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
                 (self.routine_value(*id, expr.pos, false, true), Access::Value),
             Some(Target::Intrinsic) if name == "todo" => (Ty::Never, Access::Value),
@@ -1476,7 +1501,7 @@ impl<'a> Checker<'a> {
                 return (Ty::Enum(*owner), Access::Value);
             }
             Some(Target::Entry(registry, _) | Target::MissingEntry(registry)) => return (Ty::Id(*registry), Access::Value),
-            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => return (self.sigs.states[id].clone(), self.world(pos)),
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => return self.state(expr, *id),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => {
                 return (self.sigs.consts[id].clone(), Access::Read);
             }
@@ -2718,7 +2743,7 @@ fn place_path(arg: &Expr) -> Option<Vec<String>> {
 }
 
 /// 把签名里的类型参数换成这次调用的待定类型。
-fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>> {
+pub(crate) fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>> {
     fn add(res: &Resolution, ty: &Ty, out: &mut Vec<(crate::core::Ty, Ty)>) -> Option<()> {
         match ty {
             Ty::Error | Ty::Var(_) => return None,
@@ -2739,7 +2764,7 @@ fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>>
     Some(terms)
 }
 
-fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
+pub(crate) fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
     let re = |inner: &Ty| Box::new(instantiate(inner, generics));
     match ty {
         Ty::Param(name) => generics.iter().find(|(g, _)| g == name).map_or(ty.clone(), |(_, var)| var.clone()),

@@ -229,7 +229,26 @@ impl<'a> Lower<'a> {
         for (id, symbol) in res.symbols.iter().enumerate() {
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
-                DeclKind::State { .. } => {
+                DeclKind::State { param: Some((param, _)), .. } => {
+                    for (template, argument) in &self.checked.instances {
+                        if *template != id { continue; }
+                        let name = crate::core::Id::named(symbol.module.clone(), symbol.name.clone()).specialized(argument);
+                        let root = SymId(res.symbols.len() + self.out.state_instances.len());
+                        let actual = self.checked.state_args.values().chain(self.checked.calls.values().flat_map(|c| &c.types))
+                            .filter_map(|ty| crate::check::source_terms(res, ty)).flatten()
+                            .find(|(ty, _)| ty == argument).map(|(_, ty)| ty);
+                        let Some(actual) = actual else {
+                            self.error(format!("不能还原状态实参 `{}`", name.name));
+                            continue;
+                        };
+                        let ty = crate::check::instantiate(&self.sigs.states[&id], &[(param.clone(), actual)]);
+                        self.out.qualified_names.insert(root, format!("{}.{}", symbol.module, name.name));
+                        self.out.resources.push((root, name.name, self.zero(&ty)));
+                        self.out.state_types.insert(root, ty);
+                        self.out.state_instances.push((id, argument.clone(), root));
+                    }
+                }
+                DeclKind::State { param: None, .. } => {
                     let ty = &self.sigs.states[&id];
                     self.out.qualified_names.insert(id, self.qualified(id));
                     self.out.state_types.insert(id, ty.clone());
@@ -437,7 +456,11 @@ impl<'a> Lower<'a> {
                         let result = self.node(sym, None, false, vec![], None, &mut |l, _| l.coerced(value, &ty));
                         self.emit(Instr::Ret(result));
                         self.end(func, outer, file);
-                        if state.is_some() {
+                        if matches!(decl.kind, DeclKind::State { param: Some(_), .. }) {
+                            for (template, _, root) in &self.out.state_instances {
+                                if *template == sym { self.out.resource_initializers.push((*root, func)); }
+                            }
+                        } else if state.is_some() {
                             self.out.resource_initializers.push((sym, func));
                         } else {
                             self.out.consts.push((sym, func));
@@ -520,9 +543,10 @@ impl<'a> Lower<'a> {
     fn resource_initializers(&mut self) {
         for (id, _, _) in self.out.resources.clone() {
             let root = id;
-            let (file, decl) = self.symbol_decl(root);
+            let template = self.out.state_instances.iter().find(|(_, _, r)| *r == root).map_or(root, |(s, _, _)| *s);
+            let (file, decl) = self.symbol_decl(template);
             if matches!(decl.kind, DeclKind::State { value: Some(_), .. }) { continue; }
-            let id = match self.sigs.states.get(&root) {
+            let id = match self.out.state_types.get(&root) {
                 Some(Ty::Record(record)) => *record,
                 Some(_) => continue,
                 None => root,
@@ -1624,6 +1648,12 @@ impl<'a> Lower<'a> {
     fn project(&mut self, expr: &'a Expr) -> Slot {
         self.pos = expr.pos;
         let dst = self.slot();
+        if let Some(arg) = self.checked.state_args.get(&(self.file, expr.id))
+            && let Some(Target::Sym(id)) = self.target(expr)
+        {
+            self.emit(Instr::StateInstance(dst, *id, crate::emit::core_type(self.res, arg)));
+            return dst;
+        }
         match &expr.kind {
             ExprKind::Name(name) => match self.target(expr) {
                 Some(Target::Local(id)) => match self.f.locals.get(id) {

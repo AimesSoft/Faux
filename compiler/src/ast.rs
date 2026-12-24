@@ -27,6 +27,7 @@ pub struct File {
     pub forms: Vec<Form>,
     pub applications: Vec<(usize, Application)>,
     pub nodes: u32,
+    pub state_args: std::collections::HashMap<NodeId, Type>,
 }
 
 #[derive(Debug)]
@@ -84,7 +85,7 @@ pub enum DeclKind {
     Define(Define),
     Generate { name: Name, stage: Path, order: Vec<Order>, body: Block },
     Const { name: Name, ty: Type, value: Expr },
-    State { name: Name, ty: Type, value: Option<Expr> },
+    State { name: Name, param: Option<(Name, Vec<Path>)>, ty: Type, value: Option<Expr> },
     Routine(Routine),
     Extend { target: Path, fields: Vec<Field>, variants: Vec<Variant> },
     Patch(Patch),
