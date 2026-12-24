@@ -747,6 +747,23 @@ pub fn without_physicalization<T>(f: impl FnOnce() -> T) -> T {
 /// 超线性增长，整份展开会让装载期的中端各遍跑到分钟级。
 const INLINE_CALLER_LIMIT: usize = 4000;
 
+/// 所有入口都绑到原生版的区域：解释器从不执行它们。
+pub fn native_regions(plan: &faux_exec::abi::SessionPlan) -> BTreeSet<String> {
+    use faux_exec::abi::Binding;
+    let mut native = BTreeSet::new();
+    let mut code = BTreeSet::new();
+    for (key, binding) in &plan.entries {
+        match binding {
+            Binding::Signed(_) | Binding::Bridge(_) => {
+                native.insert(key.region.clone());
+            }
+            Binding::CheckedCode(name) => code.extend([key.region.clone(), name.clone()]),
+        }
+    }
+    native.retain(|name| !code.contains(name));
+    native
+}
+
 /// 区域代码的优化形：全速版按体量上限展开非递归调用，读表版只展开小叶函数；再把局部提升成
 /// SSA 值，全速版折叠常量（读表版的常量与表内容可被补丁改，从字表读，不折叠）；之后合并重复读、
 /// 转发存后读，凭结构性恒真、值域与仍然成立的事实把检查改成断言，把两本账放进观察者之间的

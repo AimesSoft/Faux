@@ -262,6 +262,10 @@ impl Code {
     pub fn set_leaf_cache(&mut self, enabled: bool) {
         self.leaf_cache = enabled;
     }
+    /// 装载时优化过的区域。
+    pub fn optimized(&self) -> impl Iterator<Item = &str> {
+        self.funcs.iter().filter(|func| func.optimized).map(|func| func.name.as_str())
+    }
     pub fn bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap()
     }
