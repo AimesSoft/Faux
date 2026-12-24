@@ -54,6 +54,7 @@ pub enum Target {
     Intrinsic,
     Variant(SymId, Name),
     Entry(SymId, Name),
+    MissingEntry(SymId),
     /// 类型上的函数，如 `Color.mix`。
     Method(SymId),
     /// 所在函数的类型参数。
@@ -335,11 +336,11 @@ impl<'a> Resolver<'a> {
                     },
                     DeclKind::Define(define) => {
                         if let ExprKind::Field { base, name } = &define.target.kind
-                            && let ExprKind::Name(registry) = &base.kind
-                            && let Some(Target::Sym(id)) = self.lookup(&ctx, registry)
+                            && let Some(registry) = as_path(base)
+                            && let Some(Target::Sym(id)) = self.lookup_path(&ctx, &registry)
                             && !self.entries.entry(id).or_default().insert(name.clone())
                         {
-                            self.error(file, decl.pos, format!("`{registry}.{name}` 已经定义过"));
+                            self.error(file, decl.pos, format!("`{}.{name}` 已经定义过", registry.join(".")));
                         }
                     }
                     _ => {}
@@ -962,6 +963,16 @@ impl<'a> Resolver<'a> {
                 self.expr(ctx, left);
                 self.expr(ctx, right);
             }
+            ExprKind::Try(inner) if matches!(inner.kind, ExprKind::Field { .. }) => {
+                if let ExprKind::Field { base, name } = &inner.kind
+                    && let Some(path) = as_path(base)
+                    && let Some(Target::Sym(id)) = self.lookup_path(ctx, &path)
+                    && self.kind(id) == SymKind::Registry
+                    && !self.entries.get(&id).is_some_and(|items| items.contains(name))
+                {
+                    self.out.refs.insert((ctx.file, inner.id), Target::MissingEntry(id));
+                } else { self.expr(ctx, inner); }
+            }
             ExprKind::Try(inner) | ExprKind::Force(inner) => self.expr(ctx, inner),
             ExprKind::Labeled { label, inner } => {
                 if !ctx.anchors.insert(label.clone()) {
@@ -1199,7 +1210,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// `a.b.c` 这样只由名字组成的表达式。
-fn as_path(expr: &Expr) -> Option<Path> {
+pub(crate) fn as_path(expr: &Expr) -> Option<Path> {
     match &expr.kind {
         ExprKind::Name(name) => Some(vec![name.clone()]),
         ExprKind::Field { base, name } => {

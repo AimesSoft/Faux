@@ -21,6 +21,7 @@ mod number;
 #[path = "../../exec/src/exact.rs"]
 mod exact;
 mod effects;
+mod forms;
 mod linear;
 mod downstream;
 mod monomorph;
@@ -96,6 +97,7 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     if !errors.is_empty() {
         return Err(errors);
     }
+    forms::expand(&mut files)?;
     let program = resolve::Program { files };
     let resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {

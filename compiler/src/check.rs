@@ -1311,8 +1311,8 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { op, left, right } => value(self.binary(*op, left, right, pos)),
             // `e?`：e 不存在时得到 `none`。得到的是一个值；要拿位置，用 `if alias` 或 `guard alias`。
             ExprKind::Try(inner) => {
-                if !matches!(peel(inner).kind, ExprKind::Index { .. }) {
-                    self.error(pos, "`?` 只能跟在下标或组件访问后面");
+                if !matches!(peel(inner).kind, ExprKind::Index { .. }) && !matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
+                    self.error(pos, "`?` 只能跟在下标或注册表条目后面");
                 }
                 self.mark(inner);
                 let ty = self.infer(inner).0;
@@ -1475,7 +1475,7 @@ impl<'a> Checker<'a> {
                 }
                 return (Ty::Enum(*owner), Access::Value);
             }
-            Some(Target::Entry(registry, _)) => return (Ty::Id(*registry), Access::Value),
+            Some(Target::Entry(registry, _) | Target::MissingEntry(registry)) => return (Ty::Id(*registry), Access::Value),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => return (self.sigs.states[id].clone(), self.world(pos)),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => {
                 return (self.sigs.consts[id].clone(), Access::Read);

@@ -320,6 +320,7 @@ impl Collector<'_> {
         match ty {
             ast::Type::Array(element) => Ty::Array(Box::new(self.lower(file, element, pos))),
             ast::Type::Optional(inner) => Ty::Optional(Box::new(self.lower(file, inner, pos))),
+            ast::Type::Tuple(items) if items.is_empty() => Ty::Unit,
             ast::Type::Tuple(items) => Ty::Tuple(items.iter().map(|item| self.lower(file, item, pos)).collect()),
             ast::Type::Function { params, result, sim, escaping } => Ty::Function {
                 params: params.iter().map(|(mode, ty)| (*mode, self.lower(file, ty, pos))).collect(),

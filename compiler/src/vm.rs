@@ -139,9 +139,11 @@ impl Machine {
     pub fn new(code: Rc<Program>, natives: &[(&str, Native)]) -> Machine {
         let mod_files = code.files.iter().map(|(_, module)| code.mods.contains(module)).collect();
         Machine {
+            registries: code.entry_keys.iter().map(|(id, keys)| {
+                (*id, keys.iter().map(|key| (key.clone(), Value::Unit)).collect())
+            }).collect(),
             code,
             state: State::default(),
-            registries: HashMap::new(),
             registry_versions: HashMap::new(),
             generator: None,
             consts: HashMap::new(),
@@ -838,6 +840,7 @@ impl Machine {
                     let Value::Id(_, index) = self.value(*id)? else {
                         return Err(Trouble::Internal("这里应当是编号".into()));
                     };
+                    if !self.registry_versions.contains_key(&(*registry, index as usize)) { return Err(Trouble::Missing); }
                     let value = self.registry_value(*registry, index as usize).ok_or(Trouble::Missing)?.clone();
                     self.set(*dst, value);
                 }

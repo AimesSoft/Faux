@@ -24,6 +24,25 @@ pub struct File {
     pub domain: Name,
     pub uses: Vec<Use>,
     pub decls: Vec<Decl>,
+    pub forms: Vec<Form>,
+    pub applications: Vec<(usize, Application)>,
+    pub nodes: u32,
+}
+
+#[derive(Debug)]
+pub struct Form {
+    pub pos: Pos,
+    pub name: Name,
+    pub registry: Path,
+    pub fields: Vec<(Name, Name)>,
+}
+
+#[derive(Debug)]
+pub struct Application {
+    pub pos: Pos,
+    pub form: Name,
+    pub routine: Routine,
+    pub clauses: Vec<(Name, Vec<(bool, Expr)>)>,
 }
 
 #[derive(Debug)]

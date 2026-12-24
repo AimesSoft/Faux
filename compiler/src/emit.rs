@@ -1210,6 +1210,12 @@ impl Tree<'_> {
                 let src = self.expr(inner, true)?;
                 self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
             }
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
+                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
+                let entry = self.expr(inner, false)?;
+                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
+            }
             Try(inner) => {
                 let src = self.expr(inner, true)?;
                 let load = self.val(Op::Load, ty.unwrap(), pos, &[src]);

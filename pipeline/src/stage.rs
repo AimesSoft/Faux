@@ -311,6 +311,7 @@ fn evaluate_node(
     match (&n.op, values.as_slice()) {
         (Op::Lit { v }, []) => Ok(v.clone()),
         (Op::EntryId { key, .. }, []) => Ok(json!(key)),
+        (Op::MakeFn { target }, []) => Ok(json!({"target":target.function_target(&[]),"captures":{}})),
         (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
         (Op::Binary { name }, [Value::String(left), Value::String(right)]) if name == "add" => {
             Ok(json!(format!("{left}{right}")))

@@ -199,6 +199,7 @@ pub struct Program {
     /// 枚举的名字和各变体的名字。
     pub enums: HashMap<SymId, (String, Vec<String>)>,
     pub registries: Vec<(SymId, String)>,
+    pub entry_keys: HashMap<SymId, Vec<String>>,
     /// 资源：名字，初始值。
     pub resources: Vec<(SymId, String, Value)>,
     pub state_types: HashMap<SymId, crate::types::Ty>,

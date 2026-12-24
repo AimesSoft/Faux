@@ -453,6 +453,14 @@ impl<'a> Lower<'a> {
         // 直接写出来的内容先登记，然后是各个生成器。
         let func = self.reserve("define".into(), 0);
         let outer = self.begin(0, 0, Ty::Unit);
+        // 先给全部静态条目编号；编号可前向引用，条目内容仍按登记顺序求值。
+        for (file, define) in &defines {
+            if let ExprKind::Field { base, name } = &define.target.kind
+                && let Some(Target::Sym(registry)) = self.res.refs.get(&(*file, base.id))
+            {
+                self.out.entry_keys.entry(*registry).or_default().push(name.clone());
+            }
+        }
         for (file, define) in defines {
             self.within(file, |l| l.define(define));
         }
@@ -1412,6 +1420,14 @@ impl<'a> Lower<'a> {
                 let value = self.expr(inner);
                 let dst = self.slot();
                 self.emit(Instr::Unwrap(dst, value));
+                dst
+            }
+            ExprKind::Try(inner) if matches!(self.target(inner), Some(Target::MissingEntry(_))) =>
+                self.constant(Value::Optional(Tag::default(), None)),
+            ExprKind::Try(inner) if matches!(self.target(inner), Some(Target::Entry(..))) => {
+                let id = self.expr(inner);
+                let dst = self.slot();
+                self.emit(Instr::Some(dst, id));
                 dst
             }
             ExprKind::Try(inner) => {

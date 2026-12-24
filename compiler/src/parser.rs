@@ -215,15 +215,59 @@ impl Parser {
         }
 
         let mut decls = vec![];
+        let mut forms = vec![];
+        let mut applications = vec![];
         while *self.tok() != Tok::Eof {
-            if self.is("impl") {
+            if self.is("form") {
+                let pos = self.pos();
+                self.bump();
+                let name = self.name()?;
+                self.expect("for")?;
+                let registry = self.path()?;
+                let fields = self.list("{", "}", |p| {
+                    let clause = p.name()?;
+                    p.expect(":")?;
+                    Ok((clause, p.name()?))
+                })?;
+                forms.push(Form { pos, name, registry, fields });
+            } else if self.is("impl") {
                 self.implementation(&mut decls)?;
+            } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
+                "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
+                "stage" | "define" | "generate" | "var" | "const" | "task" | "action" | "extend" | "patch" |
+                "system" | "phase" | "resource" | "event" | "component")) {
+                applications.push((decls.len(), self.application()?));
             } else {
                 decls.push(self.decl()?);
             }
             self.end_of_statement()?;
         }
-        Ok(File { module, domain, uses, decls })
+        Ok(File { module, domain, uses, decls, forms, applications, nodes: self.nodes })
+    }
+
+    fn application(&mut self) -> Parse<Application> {
+        let pos = self.pos();
+        let form = self.name()?;
+        let name_pos = self.pos();
+        let name = vec![self.name()?];
+        let params = if self.is("(") { self.list("(", ")", Self::param)? } else { vec![] };
+        let result = if self.eat("->") { Some(self.type_()?) } else { None };
+        let mut clauses = vec![];
+        while matches!(self.tok(), Tok::Ident(word) if !matches!(word.as_str(), "pure" | "nosuspend" | "touches")) {
+            let keyword = self.name()?;
+            let mut values = vec![];
+            loop {
+                let optional = self.eat("optional");
+                values.push((optional, self.with_records(false, Self::expr)?));
+                if !self.eat(",") { break; }
+            }
+            clauses.push((keyword, values));
+        }
+        let claims = self.claims()?;
+        let body = if self.is("{") { Some(self.block()?) } else { None };
+        let routine = Routine { implementation: None, name_pos, flavor: RoutineKind::Fn, name,
+            generics: vec![], const_generics: vec![], bounds: vec![], params, result, phase: None, order: vec![], claims, body };
+        Ok(Application { pos, form, routine, clauses })
     }
 
     fn use_(&mut self) -> Parse<Use> {
@@ -677,8 +721,7 @@ impl Parser {
             let sim = self.eat("sim");
             self.expect("fn")?;
             let params = self.list("(", ")", |parser| Ok((parser.parameter_mode(), parser.type_()?)))?;
-            self.expect("->")?;
-            let result = Box::new(self.type_()?);
+            let result = Box::new(if self.eat("->") { self.type_()? } else { Type::Tuple(vec![]) });
             Type::Function { params, result, sim, escaping }
         } else if self.eat("[") {
             let element = Box::new(self.type_()?);
