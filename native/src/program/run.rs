@@ -169,8 +169,22 @@ impl Drop for World {
     }
 }
 
-pub struct Library(*mut c_void);
+pub struct Library(Symbols);
+
+enum Symbols {
+    Dynamic(*mut c_void),
+    Linked(fn(&str) -> Option<*mut c_void>),
+}
+
 impl Library {
+    /// 静态链接的镜像只从构建时生成的地址表取入口，不查进程的动态符号。
+    ///
+    /// # Safety
+    /// 地址表须与镜像同源，所有入口的 ABI 必须匹配，且在整个进程内有效。
+    pub unsafe fn linked(resolve: fn(&str) -> Option<*mut c_void>) -> Self {
+        Self(Symbols::Linked(resolve))
+    }
+
     /// # Safety
     /// 路径必须指向当前进程信任的动态库；装载会执行其初始化代码。
     pub unsafe fn open(path: &Path) -> Result<Self, String> {
@@ -193,18 +207,24 @@ impl Library {
         if handle.is_null() {
             return Err(dl_error());
         }
-        Ok(Self(handle))
+        Ok(Self(Symbols::Dynamic(handle)))
     }
     fn entry(&self, index: usize) -> Result<Entry, String> {
         let target = self.symbol(&format!("region{index}"))?;
         Ok(unsafe { std::mem::transmute::<*mut c_void, Entry>(target) })
     }
     pub fn symbol(&self, name: &str) -> Result<*mut c_void, String> {
+        let handle = match self.0 {
+            Symbols::Linked(resolve) => {
+                return resolve(name).ok_or_else(|| format!("静态镜像缺少入口 {name}"));
+            }
+            Symbols::Dynamic(handle) => handle,
+        };
         let name = CString::new(name).map_err(|_| "符号含空字节")?;
         #[cfg(unix)]
-        let target = unsafe { dlsym(self.0, name.as_ptr()) };
+        let target = unsafe { dlsym(handle, name.as_ptr()) };
         #[cfg(windows)]
-        let target = unsafe { GetProcAddress(self.0, name.as_ptr()) };
+        let target = unsafe { GetProcAddress(handle, name.as_ptr()) };
         if target.is_null() {
             return Err(dl_error());
         }
@@ -225,11 +245,12 @@ fn dl_error() -> String {
 }
 impl Drop for Library {
     fn drop(&mut self) {
+        let Symbols::Dynamic(handle) = self.0 else { return };
         unsafe {
             #[cfg(unix)]
-            dlclose(self.0);
+            dlclose(handle);
             #[cfg(windows)]
-            FreeLibrary(self.0);
+            FreeLibrary(handle);
         }
     }
 }

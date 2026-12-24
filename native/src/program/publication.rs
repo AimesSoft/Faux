@@ -267,15 +267,16 @@ pub fn audit_versions(
 /// 候选版本的 `requires` 取自构建这份代码时优化器记下的前提：全速版是内联后的记录
 /// （含被内联者的身份与折叠的常量），读表版是开口版的记录（只有形状与布局）。
 /// 期望值是本体会话的事实；语义事实的本体值一并登记，发布时与本会话的值比较。
-fn audit_candidates(
-    baseline: &Loaded,
-    current: &mut Loaded,
-    image: &Image,
-    table_image: Option<&Image>,
-    domains: &Names<Domain>,
-    shared_regions: bool,
-) -> Result<Audit, String> {
-    let entry = |name: &str| EntryKey {
+pub(crate) struct Candidates {
+    pub entries: BTreeMap<EntryKey, Vec<String>>,
+    pub versions: Names<Version>,
+    pub facts: BTreeMap<Fact, String>,
+    sources: Names<Vec<Option<String>>>,
+    tables: BTreeSet<String>,
+}
+
+pub(crate) fn call_entry(name: &str, domains: &Names<Domain>) -> EntryKey {
+    EntryKey {
         region: name.into(),
         instance: vec![],
         domain: name
@@ -285,7 +286,18 @@ fn audit_candidates(
             .unwrap_or(Domain::Sim),
         kind: EntryKind::Call,
         meter: Meter::Base,
-    };
+    }
+}
+
+pub(crate) fn collect_candidates(
+    baseline: &Loaded,
+    current: &Loaded,
+    image: &Image,
+    table_image: Option<&Image>,
+    domains: &Names<Domain>,
+    shared_regions: bool,
+) -> Result<Candidates, String> {
+    let entry = |name: &str| call_entry(name, domains);
     let mut candidates: BTreeMap<_, Vec<_>> = current
         .program
         .regions
@@ -363,6 +375,19 @@ fn audit_candidates(
             add(symbol, key, &open[name], vec![], &mut facts);
         }
     }
+    Ok(Candidates { entries: candidates, versions, facts, sources, tables })
+}
+
+fn audit_candidates(
+    baseline: &Loaded,
+    current: &mut Loaded,
+    image: &Image,
+    table_image: Option<&Image>,
+    domains: &Names<Domain>,
+    shared_regions: bool,
+) -> Result<Audit, String> {
+    let Candidates { entries: candidates, versions, facts, sources, tables } =
+        collect_candidates(baseline, current, image, table_image, domains, shared_regions)?;
     let rejections = publish(
         current,
         &candidates,

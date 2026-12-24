@@ -491,16 +491,7 @@ impl AotModule {
         };
         let mut session = unsafe { table.session(&self.code, &self.plan) }?;
         session.set_extern_handler(extern_handler);
-        Ok(AotSession {
-            scheduler: MixedScheduler::new(session),
-            entries: BTreeMap::new(),
-            save_dir: None,
-            output: Vec::new(),
-            log: Vec::new(),
-            overlay: Vec::new(),
-            host_requests: Vec::new(),
-            last_segments: 0,
-        })
+        Ok(AotSession::from_mixed(session))
     }
 }
 
@@ -517,6 +508,20 @@ pub struct AotSession<'a> {
 }
 
 impl<'a> AotSession<'a> {
+    /// 静态镜像与动态库共用同一套帧提交、表现和存档逻辑。
+    pub fn from_mixed(session: faux_vm::MixedSession<'a>) -> Self {
+        Self {
+            scheduler: MixedScheduler::new(session),
+            entries: BTreeMap::new(),
+            save_dir: None,
+            output: Vec::new(),
+            log: Vec::new(),
+            overlay: Vec::new(),
+            host_requests: Vec::new(),
+            last_segments: 0,
+        }
+    }
+
     pub fn set_extern_handler(&mut self, handler: Option<ExternHandler>) {
         self.scheduler.session_mut().set_extern_handler(handler);
     }

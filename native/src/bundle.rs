@@ -5,6 +5,8 @@
 //! 全过程绝不调用 `find_clang()`、`program.check()`、`lower_shared_hosted()` 或 `faux_vm::compile()`。
 
 use crate::aot::{AotArtifact, AotModule};
+mod linked;
+pub use linked::StaticBundle;
 use crate::program::Image;
 use crate::program::run::Library;
 use faux_exec::{abi::SessionPlan, ir::Program};
