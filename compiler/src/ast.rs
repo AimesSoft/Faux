@@ -65,6 +65,7 @@ pub enum DeclKind {
     Define(Define),
     Generate { name: Name, stage: Path, order: Vec<Order>, body: Block },
     Const { name: Name, ty: Type, value: Expr },
+    State { name: Name, ty: Type, value: Option<Expr> },
     Routine(Routine),
     Extend { target: Path, fields: Vec<Field>, variants: Vec<Variant> },
     Patch(Patch),

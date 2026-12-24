@@ -408,7 +408,7 @@ fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: 
     })
 }
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
-    for decl in linked.decls.values_mut().filter(|decl| decl.kind == Kind::Constant) {
+    for decl in linked.decls.values_mut().filter(|decl| matches!(decl.kind, Kind::Constant | Kind::Resource)) {
         let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
         if patches.is_empty() { continue; }
         let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;

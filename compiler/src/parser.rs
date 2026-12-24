@@ -340,6 +340,14 @@ impl Parser {
                 self.expect("in")?;
                 DeclKind::Generate { name, stage: self.path()?, order: self.orders()?, body: self.block()? }
             }
+            "var" => {
+                let name = self.name()?;
+                self.expect(":")?;
+                let ty = self.type_()?;
+                self.expect("=")?;
+                let value = if self.eat("default") { None } else { Some(self.expr()?) };
+                DeclKind::State { name, ty, value }
+            }
             "const" => {
                 let name = self.name()?;
                 self.expect(":")?;

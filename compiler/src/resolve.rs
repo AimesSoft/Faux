@@ -38,6 +38,7 @@ pub enum SymKind {
     Stage,
     Phase,
     Const,
+    State,
     Routine,
     Patch,
     Generate,
@@ -255,6 +256,7 @@ impl<'a> Resolver<'a> {
                     DeclKind::Stage { name, .. } => (name.clone(), SymKind::Stage),
                     DeclKind::Phase { name, .. } => (name.clone(), SymKind::Phase),
                     DeclKind::Const { name, .. } => (name.clone(), SymKind::Const),
+                    DeclKind::State { name, .. } => (name.clone(), SymKind::State),
                     DeclKind::Generate { name, .. } => (name.clone(), SymKind::Generate),
                     DeclKind::Patch(patch) => (patch.name.clone(), SymKind::Patch),
                     DeclKind::Routine(routine) => (routine.name.join("."), SymKind::Routine),
@@ -536,6 +538,10 @@ impl<'a> Resolver<'a> {
                         }
                         self.stage_orders(ctx, order, pos);
                         self.block(ctx, body);
+                    }
+                    DeclKind::State { ty, value, .. } => {
+                        self.type_(ctx, ty);
+                        if let Some(value) = value { self.expr(ctx, value); }
                     }
                     DeclKind::Const { ty, value, .. } => {
                         self.type_(ctx, ty);
@@ -1107,7 +1113,7 @@ impl<'a> Resolver<'a> {
 
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
-        let patchable = [SymKind::Routine, SymKind::Const, SymKind::Patch, SymKind::Generate];
+        let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
         match self.lookup_path(ctx, &patch.target) {
             Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。

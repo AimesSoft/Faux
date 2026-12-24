@@ -201,6 +201,7 @@ pub struct Program {
     pub registries: Vec<(SymId, String)>,
     /// 资源：名字，初始值。
     pub resources: Vec<(SymId, String, Value)>,
+    pub state_types: HashMap<SymId, crate::types::Ty>,
     pub resource_initializers: Vec<(SymId, usize)>,
     /// 常量和算它的函数。
     pub consts: Vec<(SymId, usize)>,

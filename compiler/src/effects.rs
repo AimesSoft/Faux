@@ -161,7 +161,7 @@ pub(crate) fn infer<'src>(program: &'src Program, res: &Resolution, checked: &mu
                         parts.push((Key::Decl(sym()), file, Part::Block(body), None));
                     }
                 }
-                DeclKind::Const { value, .. } => {
+                DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => {
                     synchronous.push((Key::Decl(sym()), file, value.pos, "常量的初值"));
                     consts.push((sym(), file, value.pos));
                     parts.push((Key::Decl(sym()), file, Part::Expr(value), None));
@@ -390,6 +390,7 @@ impl<'src> Analysis<'src> {
     fn place(&self, file: usize, expr: &Expr) -> Option<Alias> {
         match self.res.refs.get(&(file, expr.id)) {
             Some(Target::Local(local)) => return self.local(*local),
+            Some(Target::Sym(id)) if self.res.symbols[id.0].kind == SymKind::State => return Some(Alias::World),
             Some(Target::Host(_)) => return self.captures.get(&(file, expr.id)).and_then(|local| self.local(*local)),
             _ => {}
         }

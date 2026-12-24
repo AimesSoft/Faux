@@ -303,8 +303,8 @@ pub fn config(
         }
         if d.kind == c::Kind::Resource {
             let mut initial = d.initial.as_ref().ok_or("资源缺初值")?.value.clone();
-            let object = initial.as_object_mut().ok_or("资源初值不是记录")?;
             for member in &d.members {
+                let object = initial.as_object_mut().ok_or("记录初值需要字段表")?;
                 if !object.contains_key(&member.name) {
                     object.insert(
                         member.name.clone(),
@@ -315,7 +315,7 @@ pub fn config(
             resources.insert(
                 id.clone(),
                 (
-                    id.clone(),
+                    add(&d.api.result, &mut layouts)?,
                     transform(linked, tables, &d.api.result, &initial, false)?,
                 ),
             );

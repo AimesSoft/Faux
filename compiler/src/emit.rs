@@ -205,11 +205,15 @@ impl Context<'_> {
                     } else if !signature.has_default {
                         return Err(format!("常量缺少字段 `{}`", signature.name));
                     } else {
-                        return Err(format!("常量字段 `{}` 的缺省初值尚未发射", signature.name));
+                        // 有默认值的字段由装载器在合并扩展后补齐。
                     }
                 }
                 Ok(Value::Object(values))
             }
+            ExprKind::Array(items) | ExprKind::Tuple(items) =>
+                items.iter().map(|item| self.literal(file, item)).collect::<Result<Vec<_>, _>>().map(Value::Array),
+            ExprKind::Call { callee, args, .. } if args.is_empty() &&
+                matches!(&callee.kind, ExprKind::Name(name) if matches!(name.as_str(), "Map" | "OrderedMap" | "Set")) => Ok(json!([])),
             _ => Err("初值不是已检查的字面量；格式 1 没有初值表达式根".into()),
         }
     }
@@ -349,6 +353,25 @@ impl Context<'_> {
             DeclKind::Registry { .. } => {
                 decl.kind = Kind::Registry;
                 decl.api.result = self.ty(&self.sigs.registries[&sym]);
+            }
+            DeclKind::State { value, .. } => {
+                let ty = &self.sigs.states[&sym];
+                decl.kind = Kind::Resource;
+                decl.api.result = self.ty(ty);
+                if self.instance_check {
+                    decl.body = self.initializers(file, value.iter())?;
+                } else {
+                    let mut initial = match value {
+                        Some(expr) => self.literal(file, expr)?,
+                        None => self.zero(ty)?,
+                    };
+                    if value.is_none() && let Type::Record(record) = ty {
+                        for field in &self.sigs.fields[record] {
+                            if field.has_default { initial.as_object_mut().unwrap().remove(&field.name); }
+                        }
+                    }
+                    decl.initial = Some(Initial { value: initial });
+                }
             }
             DeclKind::Const { value, .. } => {
                 decl.kind = Kind::Constant;

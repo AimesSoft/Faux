@@ -87,6 +87,7 @@ pub struct Signatures {
     pub implementations: HashMap<SymId, Implementation>,
     pub instance_rules: Vec<(SymId, crate::instances::Rule)>,
     pub consts: HashMap<SymId, Ty>,
+    pub states: HashMap<SymId, Ty>,
     /// 注册表里每一项的类型。
     pub registries: HashMap<SymId, Ty>,
 }
@@ -190,6 +191,10 @@ impl Collector<'_> {
             DeclKind::Registry { entry, .. } => {
                 let ty = self.lower(file, entry, pos);
                 self.out.registries.insert(id, ty);
+            }
+            DeclKind::State { ty, .. } => {
+                let ty = self.lower(file, ty, pos);
+                self.out.states.insert(id, ty);
             }
             DeclKind::Const { ty, .. } => {
                 let ty = self.lower(file, ty, pos);

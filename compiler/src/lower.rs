@@ -229,6 +229,12 @@ impl<'a> Lower<'a> {
         for (id, symbol) in res.symbols.iter().enumerate() {
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
+                DeclKind::State { .. } => {
+                    let ty = &self.sigs.states[&id];
+                    self.out.qualified_names.insert(id, self.qualified(id));
+                    self.out.state_types.insert(id, ty.clone());
+                    self.out.resources.push((id, symbol.name.clone(), self.zero(ty)));
+                }
                 DeclKind::Record { flavor, .. } => {
                     self.out.qualified_names.insert(id, self.qualified(id));
                     let fields = self.sigs.fields[&id].iter().map(|f| f.name.clone()).collect();
@@ -422,15 +428,20 @@ impl<'a> Lower<'a> {
                             self.routine(file, sym.unwrap(), routine, body);
                         }
                     }
-                    DeclKind::Const { value, .. } => {
+                    DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => {
                         let sym = sym.unwrap();
-                        let ty = self.sigs.consts[&sym].clone();
+                        let state = self.sigs.states.get(&sym);
+                        let ty = state.unwrap_or_else(|| &self.sigs.consts[&sym]).clone();
                         let func = self.reserve(self.qualified(sym), file);
                         let outer = self.begin(file, 0, ty.clone());
                         let result = self.node(sym, None, false, vec![], None, &mut |l, _| l.coerced(value, &ty));
                         self.emit(Instr::Ret(result));
                         self.end(func, outer, file);
-                        self.out.consts.push((sym, func));
+                        if state.is_some() {
+                            self.out.resource_initializers.push((sym, func));
+                        } else {
+                            self.out.consts.push((sym, func));
+                        }
                     }
                     DeclKind::Define(define) => defines.push((file, define)),
                     DeclKind::Generate { order, body, .. } => generates.push((file, sym.unwrap(), order, body)),
@@ -500,7 +511,14 @@ impl<'a> Lower<'a> {
 
     fn resource_initializers(&mut self) {
         for (id, _, _) in self.out.resources.clone() {
-            let file = self.res.symbols[id.0].file;
+            let root = id;
+            let (file, decl) = self.symbol_decl(root);
+            if matches!(decl.kind, DeclKind::State { value: Some(_), .. }) { continue; }
+            let id = match self.sigs.states.get(&root) {
+                Some(Ty::Record(record)) => *record,
+                Some(_) => continue,
+                None => root,
+            };
             let fields = &self.sigs.fields[&id];
             if !fields.iter().any(|field| field.has_default) {
                 continue;
@@ -517,7 +535,7 @@ impl<'a> Lower<'a> {
             self.emit(Instr::Record(result, id, slots));
             self.emit(Instr::Ret(result));
             self.end(func, outer, outer_file);
-            self.out.resource_initializers.push((id, func));
+            self.out.resource_initializers.push((root, func));
         }
     }
 
@@ -1596,6 +1614,7 @@ impl<'a> Lower<'a> {
                     Some(slot) => self.emit(Instr::Local(dst, *slot)),
                     None => self.error(format!("`{name}` 在这里没有槽")),
                 },
+                Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.emit(Instr::Resource(dst, *id)),
                 Some(Target::Sym(id)) => self.global(dst, *id),
                 _ => self.error(format!("`{name}` 不是位置")),
             },
