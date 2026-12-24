@@ -283,6 +283,68 @@ fn key(region: &str, meter: Meter) -> EntryKey {
 }
 
 #[test]
+fn word_entry_uses_the_callers_registers_and_original_ledger() {
+    let program = r#"
+{"session":"words","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"},"y":{"Value":"i32"}},"owner":"patch","lower":null}
+main:0 - Int ["x",-7]
+main:1 - Int ["y",3]
+main:2 ! Call ["x","child",{"a":"x","z":"y"}]
+main:5 - Return "x"
+region child {"signature":{"params":[["z",{"Value":"i32"}],["a",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":null,"lower":null}
+child:0 - Return "a"
+"#.parse().unwrap();
+    let plan = SessionPlan { session: "words".into(), entries: vec![
+        (key("child", Meter::Base), Binding::Signed("base".into())),
+        (key("child", Meter::Inherited), Binding::Signed("owned".into())),
+    ] };
+    let (optimized, report) = faux_vm::compile_optimized(&program, faux_vm::Passes::NONE, Default::default()).unwrap();
+    assert!(report.optimized.iter().any(|name| name == "main"));
+    for code in [faux_vm::compile(&program).unwrap(), optimized] {
+        let mut session = code.mixed_session_with_words(&plan, |binding, _| {
+            let inherited = matches!(binding, Binding::Signed(name) if name == "owned");
+            Some((Rc::new(|_, _| panic!("不应经过逻辑值入口")), Some(Rc::new(move |ctx, words| {
+                assert!(inherited && ctx.metered());
+                let mut args = [0; 2];
+                words.params(&mut args);
+                assert_eq!(args, [3, -7i64 as u64]);
+                let total = Place { root: Root::Resource(ctx.symbol("total")), path: vec![] };
+                ctx.world().store_place_word(&total, 3).unwrap();
+                if *ctx.meter().0 == 0 {
+                    return Err(ctx.failure(Fault::Abandoned, site("child:0")));
+                }
+                words.finish(&args[1..]);
+                Ok(())
+            }))))
+        }).unwrap();
+        let main = session.link("main").unwrap();
+        for (budget, fuel, expected) in [
+            (0, 0, Some((Fault::Abandoned, "main:3"))),
+            (1, 0, Some((Fault::FuelExhausted, "main:3"))),
+            (1, 1, Some((Fault::Abandoned, "child:0"))),
+            (2, 1, None),
+        ] {
+            let mut meter = FrameMeter { budget, fuel };
+            let mut frame = session.begin(7, vec![], &mut meter).unwrap();
+            match (frame.enter_root(&main).unwrap(), expected) {
+                (Err(err), Some((kind, at))) => {
+                    assert_eq!((err.kind, err.frame, err.site), (kind, 7, site(at)));
+                    assert!(frame.commit().is_err());
+                    assert_eq!(session.snapshot().resources["total"], 0);
+                }
+                (Ok(MixedOutcome::Returned(value)), None) => {
+                    assert_eq!(value, -7);
+                    frame.commit().unwrap();
+                    assert_eq!(session.snapshot().resources["total"], 3);
+                }
+                _ => panic!("调用结果与账本边界不符"),
+            }
+            assert_eq!((meter.budget, meter.fuel), (budget.saturating_sub(1), 0));
+        }
+    }
+}
+
+#[test]
 fn checked_redirect_and_native_fault_keep_the_original_segment() {
     let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
     let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![

@@ -18,6 +18,8 @@
 use super::*;
 use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}, reference::{Event, FrameMeter}};
 use std::{cell::Cell, collections::BTreeMap};
+mod words;
+pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
 
 /// 链接后的入口及其参数布局，只能用于签发它的会话。
 pub struct MixedEntry {
@@ -84,22 +86,30 @@ pub(super) enum NativeState {
 
 enum Route {
     Code(usize),
-    Native(MixedNative),
+    Native(MixedNative, Option<MixedNativeWords>),
 }
 
-pub(super) struct Routes(Vec<[Option<Route>; 2]>);
+pub(super) struct Routes {
+    entries: Vec<[Option<Route>; 2]>,
+    words: words::Calls,
+}
 
 fn resolve_route(route: Option<&Route>, target: usize) -> (usize, Option<NativeState>) {
     match route {
         Some(Route::Code(region)) => (*region, None),
-        Some(Route::Native(handler)) => (target, Some(NativeState::Enter(handler.clone()))),
+        Some(Route::Native(handler, _)) => (target, Some(NativeState::Enter(handler.clone()))),
         None => (target, None),
     }
 }
 
 impl Routes {
+    fn link(code: &Code, entries: Vec<[Option<Route>; 2]>) -> Self {
+        let words = words::Calls::link(code, &entries);
+        Self { entries, words }
+    }
+
     pub(super) fn resolve(&self, target: usize, inherited: bool) -> (usize, Option<NativeState>) {
-        let routes = &self.0[target];
+        let routes = &self.entries[target];
         resolve_route(routes[usize::from(inherited)].as_ref().or(routes[0].as_ref()), target)
     }
 }
@@ -295,7 +305,10 @@ pub struct MixedNativeContext<'frame, 'code> {
     pub(super) target: usize,
 }
 
-impl MixedNativeContext<'_, '_> {
+impl<'code> MixedNativeContext<'_, 'code> {
+    pub fn region(&mut self) -> MixedRegionContext<'_, 'code> {
+        MixedRegionContext { driver: self.driver, metered: self.owner.is_some() }
+    }
     pub fn world(&mut self) -> MixedWorld<'_> {
         MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
     }
@@ -401,6 +414,22 @@ impl MixedNativeContext<'_, '_> {
             &mut u64,
         ) -> T,
     ) -> T {
+        self.region().with_native_region_extern(run)
+    }
+}
+
+impl MixedRegionContext<'_, '_> {
+    /// 借出世界、宿主和账本的范围仅限本次同步区域，不得建立局部位置或重入 VM。
+    pub fn with_native_region_extern<T>(
+        &mut self,
+        run: impl FnOnce(
+            &mut faux_runtime::Fast,
+            &mut MixedEntities<'_>,
+            &mut MixedRegionHost<'_>,
+            &mut u64,
+            &mut u64,
+        ) -> T,
+    ) -> T {
         let driver = &mut *self.driver;
         let (fast, directory) = driver.world.split_native();
         let mut entities = MixedEntities { directory, cfg: &driver.code.cfg };
@@ -410,6 +439,9 @@ impl MixedNativeContext<'_, '_> {
         };
         run(fast, &mut entities, &mut host, &mut driver.budget, &mut driver.fuel)
     }
+}
+
+impl MixedNativeContext<'_, '_> {
     pub fn failure(&self, kind: Fault, site: Site) -> Failure {
         Failure { kind, frame: self.driver.frame - 1, segment: self.driver.segment, site }
     }
@@ -635,6 +667,14 @@ impl Code {
         mut resolve: impl FnMut(&Binding, &faux_runtime::RuntimeIds) -> Option<MixedNative>)
         -> Result<MixedSession<'_>, String>
     {
+        self.mixed_session_with_words(plan, |binding, ids| resolve(binding, ids).map(|handler| (handler, None)))
+    }
+
+    /// 同步的值参数入口可同时提供字调用；其他调用仍经逻辑值入口。
+    pub fn mixed_session_with_words(&self, plan: &SessionPlan,
+        mut resolve: impl FnMut(&Binding, &faux_runtime::RuntimeIds) -> Option<(MixedNative, Option<MixedNativeWords>)>)
+        -> Result<MixedSession<'_>, String>
+    {
         if self.cfg.session != plan.session { return Err("入口表不属于此会话".into()); }
         let mut session = self.mixed_session();
         let mut routes: Vec<_> = self.funcs.iter().map(|_| [None, None]).collect();
@@ -658,7 +698,8 @@ impl Code {
                 }
                 Binding::Signed(name) | Binding::Bridge(name) => {
                     native = true;
-                    Route::Native(resolve(binding, session.runtime_ids()).ok_or_else(|| format!("未链接原生入口：{name}"))?)
+                    let (handler, words) = resolve(binding, session.runtime_ids()).ok_or_else(|| format!("未链接原生入口：{name}"))?;
+                    Route::Native(handler, words)
                 }
             };
             let route = match key.kind {
@@ -672,12 +713,12 @@ impl Code {
             };
             if route.replace(resolved).is_some() { return Err(format!("重复的混合入口：{}", key.region)); }
         }
-        let view_crosses = view_routes.iter().enumerate().any(|(target, entries)| entries.iter().any(|route| matches!(route, Some(Route::Native(_))) || matches!(route, Some(Route::Code(region)) if *region != target)));
-        if view_crosses { session.view_calls = Some(Routes(view_routes)); }
+        let view_crosses = view_routes.iter().enumerate().any(|(target, entries)| entries.iter().any(|route| matches!(route, Some(Route::Native(..))) || matches!(route, Some(Route::Code(region)) if *region != target)));
+        if view_crosses { session.view_calls = Some(Routes::link(self, view_routes)); }
         let crosses = native || view_crosses || routes.iter().enumerate().any(|(target, entries)|
             entries.iter().any(|route| matches!(route, Some(Route::Code(region)) if *region != target)));
         if crosses {
-            session.driver.routes = Some(Routes(routes));
+            session.driver.routes = Some(Routes::link(self, routes));
             for entry in session.driver.hot.entries.iter_mut().flatten() {
                 if *entry == hot::Entry::Words { *entry = hot::Entry::Ordinary; }
             }

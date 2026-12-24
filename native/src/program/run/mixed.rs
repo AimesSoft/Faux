@@ -2,7 +2,7 @@ use super::*;
 use faux_exec::abi::{Binding, Domain, EntryKind, Meter, SessionPlan};
 use faux_vm::{
     Code, Failure, MixedArgument, MixedEffect, MixedEntry, MixedNative, MixedNativeContext, MixedNativeOutcome,
-    MixedNativeResult, MixedQuery, MixedSession, MixedVmOutcome,
+    MixedNativeResult, MixedNativeWords, MixedQuery, MixedRegionContext, MixedSession, MixedVmOutcome, MixedWords,
 };
 use std::{cell::OnceCell, rc::Rc};
 
@@ -413,7 +413,7 @@ impl MixedTable<'_> {
         let mut hosted_indices = Vec::new();
         let mut link_error = None;
         let session = code
-            .mixed_session_with_ids(plan, |binding, ids| {
+            .mixed_session_with_words(plan, |binding, ids| {
                 let (Binding::Signed(symbol) | Binding::Bridge(symbol)) = binding else {
                     unreachable!("解释入口不需要解析原生符号")
                 };
@@ -452,14 +452,21 @@ impl MixedTable<'_> {
                         hosted.entry(symbol.clone()).or_insert_with(|| {
                             let index = hosted_indices.len();
                             hosted_indices.push(image_index);
-                            Rc::new(SharedHosted { index, layouts: layouts.clone(), session: hosted_session.clone() })
+                            let lowering = &self.image.hosted[image_index];
+                            let compact = lowering.param_words <= STACK_PARAMS && lowering.result_words <= 1
+                                && lowering.buffers.is_empty() && lowering.inputs.is_none();
+                            Rc::new(SharedHosted { index, compact, layouts: layouts.clone(), session: hosted_session.clone() })
                         }).clone()
                     });
+                let words = region.clone().map(|region| {
+                    let entry: MixedNativeWords = Rc::new(move |context, window| region.invoke_words(context, window));
+                    entry
+                });
                 let callback: MixedNative = match region {
                     Some(region) => Rc::new(move |context, args| region.invoke(context, args, &linked, &dispatch)),
                     None => Rc::new(move |context, args| linked.invoke(context, Window::Fresh(args), &dispatch)),
                 };
-                Some(callback)
+                Some((callback, words))
             })
             .map_err(|error| link_error.unwrap_or(error))?;
         // 区域内调用的被调者经入口槽进入，VM 不一定解析到它们；选版已保证它们都选上了区域版。
@@ -1012,15 +1019,44 @@ impl Call<'_, '_, '_> {
     }
 }
 
+// 短调用在栈上收集最多八个参数字，较宽的窗口复用会话缓冲组。
+const STACK_PARAMS: usize = 8;
+
 /// 共享世界里的区域入口：代码是构建时编好的，装载后链接到会话世界并按会话程序填字表，
 /// 参数与返回值按会话编号平铺。
 struct SharedHosted {
     index: usize,
+    compact: bool,
     layouts: Rc<Names<Layout>>,
     session: Rc<OnceCell<HostedSession>>,
 }
 
 impl SharedHosted {
+    /// 同步值调用：参数按链接好的寄存器编号收集，成功才把结果散回调用者。
+    fn invoke_words(&self, context: &mut MixedRegionContext<'_, '_>, window: MixedWords<'_>) -> Result<(), Failure> {
+        let session = self.session.get().unwrap();
+        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        if self.compact {
+            let entry = &session.entries[self.index];
+            let mut frame = HostedFrame { session, entry, inputs: None, scratch: None };
+            let mut params = [0; STACK_PARAMS];
+            let mut result = [0];
+            let params = &mut params[..entry.lowering.param_words];
+            let result = &mut result[..entry.lowering.result_words];
+            window.params(params);
+            self.execute(context, &codec, &mut frame, Some((params, result)))?;
+            window.finish(result);
+            return Ok(());
+        }
+        let mut frame = session.frame(self.index);
+        let params = &mut frame.scratch.as_deref_mut().unwrap().params;
+        params.resize(frame.entry.lowering.param_words, 0);
+        window.params(params);
+        self.execute(context, &codec, &mut frame, None)?;
+        window.finish(&frame.scratch.as_deref().unwrap().result);
+        Ok(())
+    }
+
     /// 冻结入口表进入：实参与返回值按执行形布局。实体号与世界出生号不一致的那次调用回退原生桥。
     fn invoke(&self, context: &mut MixedNativeContext<'_, '_>, args: Vec<MixedArgument>, linked: &Rc<Linked>,
         dispatch: &DispatchTable) -> MixedNativeResult
@@ -1051,20 +1087,21 @@ impl SharedHosted {
             let (words, mut texts) = frame.params();
             params(&codec, layouts, words, &mut texts);
         }
+        self.execute(&mut context.region(), &codec, &mut frame, None)?;
+        Ok(frame.result(&codec))
+    }
+
+    fn execute(&self, context: &mut MixedRegionContext<'_, '_>,
+        codec: &Codec<'_, &rt::RuntimeIds>, frame: &mut HostedFrame<'_>, window: Option<(&[u64], &mut [u64])>) -> Result<(), Failure>
+    {
         if let Some(layout) = frame.entry.lowering.inputs.as_deref() {
             frame.prepare_inputs(context.inputs(layout));
         }
         let metered = context.metered();
         let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
-            let mut meter = [*budget, *fuel];
-            let outcome = frame.invoke(world, &mut SharedStructure { entities, host, codec: &codec }, &mut meter, metered);
-            [*budget, *fuel] = meter;
-            outcome
+            frame.enter(world, &mut SharedStructure { entities, host, codec }, budget, fuel, metered, window)
         });
-        match outcome {
-            Ok(()) => Ok(frame.result(&codec)),
-            Err((kind, site)) => Err(context.failure(kind, site)),
-        }
+        outcome.map_err(|(kind, site)| context.failure(kind, site))
     }
 }
 

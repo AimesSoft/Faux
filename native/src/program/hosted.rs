@@ -89,6 +89,9 @@ pub(super) struct Lowering {
     pub fields: Vec<(Kind, Vec<u32>, Option<usize>)>,
     pub sums: Vec<(Kind, Vec<u32>)>,
     pub arrays: Vec<(u32, Vec<u32>, usize)>,
+    /// 本入口生成的代码只读数组视图；旧镜像没有这个保证。经入口槽的调用另行判定。
+    #[serde(default)]
+    pub reads_arrays_only: bool,
     pub components: Vec<u32>,
     pub queries: Vec<faux_runtime::Query>,
     pub paths: Vec<(Kind, Vec<u32>)>,
@@ -206,7 +209,7 @@ impl Lowering {
             peeked: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
-                sums: vec![], arrays: vec![], queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
+                sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
                 formats: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
@@ -850,6 +853,7 @@ impl<'a> Emitter<'a> {
                     match get(&slots, dst)? {
                         Slot::World(place) => self.write_world(body, &place, layout(dst), &src_value, site, ordinal)?,
                         Slot::Element(array, element) => {
+                            self.image.reads_arrays_only = false;
                             writeln!(body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                             copy(body, "address", &src_value, width);
                             writeln!(body, "}}").unwrap();
@@ -1229,6 +1233,7 @@ impl<'a> Emitter<'a> {
                                     if let Kind::Resource(resource) = place.kind
                                         && let Ok(arr) = self.array(resource, &place.path, layout(array))
                                     {
+                                        self.image.reads_arrays_only = false;
                                         writeln!(body, "N6_STATUS(n3_region_v2_array_push(ctx, entry->arrays[{arr}], {}), {site}, {ordinal});", val(&slots, src)?).unwrap();
                                     } else {
                                         let op = intern(&mut self.image.array_ops, (place.kind, place.path, elem));

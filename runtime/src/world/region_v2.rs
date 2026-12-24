@@ -268,6 +268,8 @@ pub struct RegionPlanV2 {
     arrays: Vec<ArrayLink>,
     array_views: Vec<ArrayView>,
     readonly_revision: Option<u64>,
+    /// 完整发布过的数组读地址。即使父页已脏，快照共享变化也只影响写权限。
+    read_revision: Option<u64>,
 }
 
 impl RegionPlanV2 {
@@ -322,7 +324,8 @@ impl Fast {
     pub fn region_plan_v2(&self) -> RegionPlanV2 {
         RegionPlanV2 { world: self.query_world.clone(), linked: BTreeMap::new(), linked_pending: false,
             cache_epoch: None, query: None, query_recheck: false, query_columns: 0, required: Vec::new(),
-            without: Vec::new(), optional: Vec::new(), arrays: Vec::new(), array_views: Vec::new(), readonly_revision: None }
+            without: Vec::new(), optional: Vec::new(), arrays: Vec::new(), array_views: Vec::new(),
+            readonly_revision: None, read_revision: None }
     }
 
     /// 链接组件根的安装号列；即使组件没有可内联的定长字段，也可在区域内探测。
@@ -390,6 +393,7 @@ impl Fast {
         // 重新链接（例如恢复快照后复用计划）必须重描述，旧页地址不再可信。
         plan.arrays[index].cached = None;
         plan.readonly_revision = None;
+        plan.read_revision = None;
         Ok(RegionArrayV2 { index, root_column, column, width: element.cells })
     }
 
@@ -430,17 +434,36 @@ impl Fast {
     /// 只可在桥的调用期间使用桥收到的借用；运行时不借用任何其他引擎状态。
     pub unsafe fn with_region_v2_host(&mut self, plan: &mut RegionPlanV2, cursor: &mut Option<Cursor>,
         budget: &mut u64, fuel: &mut u64, fault: &mut RegionFaultV2, entry: RegionEntryV2,
-        data: *mut c_void, mut host: impl FnMut(&mut Fast, &mut Option<Cursor>, &mut u64, &mut u64, &mut RegionFaultV2, u32, *mut c_void) -> u32,
+        data: *mut c_void, host: impl FnMut(&mut Fast, &mut Option<Cursor>, &mut u64, &mut u64, &mut RegionFaultV2, u32, *mut c_void) -> u32,
+    ) -> Result<u32> {
+        unsafe { self.with_region_v2_host_access(plan, cursor, budget, fuel, fault, entry, data, false, host) }
+    }
+
+    /// 同 `with_region_v2_host`，允许只读数组的入口复用已发布的读视图。
+    ///
+    /// # Safety
+    /// 除普通区域协议外，`reads_arrays_only` 为真时入口及其所有同步被调者不得使用数组页
+    /// 的写指针或尾页追加描述符。数组的宿主编辑仍须经世界接口，回调后照常刷新。
+    pub unsafe fn with_region_v2_host_access(&mut self, plan: &mut RegionPlanV2, cursor: &mut Option<Cursor>,
+        budget: &mut u64, fuel: &mut u64, fault: &mut RegionFaultV2, entry: RegionEntryV2,
+        data: *mut c_void, reads_arrays_only: bool,
+        mut host: impl FnMut(&mut Fast, &mut Option<Cursor>, &mut u64, &mut u64, &mut RegionFaultV2, u32, *mut c_void) -> u32,
     ) -> Result<u32> {
         let slot = ptr::from_mut(cursor);
         // 绑定保存同一帧槽的裸指针；发布只短借槽内当前游标。
         let cursor = unsafe { (&mut *slot).as_mut() };
-        self.run_region_v2(plan, cursor, Some(HostBinding { cursor: slot, handle: &mut host }),
+        self.enter_region_v2(plan, cursor, Some(HostBinding { cursor: slot, handle: &mut host }), reads_arrays_only,
             budget, fuel, fault, |context| entry(context, data))
     }
 
     fn run_region_v2(&mut self, plan: &mut RegionPlanV2, cursor: Option<&mut Cursor>, host: Option<HostBinding<'_>>,
         budget: &mut u64, fuel: &mut u64, fault: &mut RegionFaultV2,
+        entry: impl FnOnce(*mut RegionContextV2) -> u32) -> Result<u32> {
+        self.enter_region_v2(plan, cursor, host, false, budget, fuel, fault, entry)
+    }
+
+    fn enter_region_v2(&mut self, plan: &mut RegionPlanV2, cursor: Option<&mut Cursor>, host: Option<HostBinding<'_>>,
+        reads_arrays_only: bool, budget: &mut u64, fuel: &mut u64, fault: &mut RegionFaultV2,
         entry: impl FnOnce(*mut RegionContextV2) -> u32) -> Result<u32> {
         if !Rc::ptr_eq(&plan.world, &self.query_world) { return Err(InvalidLocation); }
         *fault = RegionFaultV2::default();
@@ -453,7 +476,12 @@ impl Fast {
             witness: ptr::null_mut() };
         let context = &raw mut context;
         // 同步调用期间只发布裸指针；入口返回前，原始世界、计划和帧槽不会被外部再借用。
-        unsafe { (&mut *(*context).callback_data.cast::<RegionState<'_>>()).refresh(context, cursor, true); }
+        unsafe {
+            let state = &mut *(*context).callback_data.cast::<RegionState<'_>>();
+            if !reads_arrays_only || cursor.is_some() || !state.publish_ready(context) {
+                state.refresh(context, cursor, true);
+            }
+        }
         Ok(entry(context))
     }
 }
@@ -570,6 +598,37 @@ impl RegionCache {
 }
 
 impl RegionState<'_> {
+    /// 无游标的新入口。目录无待发布页、计划和世界未换代时，直接借本次调用的目录基址。
+    /// 父列重借（含备份、回滚）推进数组代数。快照共享不会换读地址，但可能撤销写权限，
+    /// 所以脏父页的读视图只用于不使用写指针和尾页描述符的入口。
+    #[inline]
+    unsafe fn publish_ready(&mut self, context: *mut RegionContextV2) -> bool {
+        let (world, plan) = unsafe { (&*self.world, &*self.plan) };
+        let now = &world.pages.now;
+        let Some(cache) = &now.region else { return false };
+        if plan.linked_pending || plan.cache_epoch != Some(now.region_epoch) || plan.query.is_some()
+            || cache.columns.len() != now.components.len() || !cache.pending.is_empty()
+        {
+            return false;
+        }
+        let ctx = unsafe { &mut *context };
+        if !plan.arrays.is_empty() {
+            if plan.read_revision != Some(cache.array_revision) { return false; }
+            ctx.arrays = plan.array_views.as_ptr();
+        }
+        ctx.columns = cache.columns.as_ptr();
+        ctx.required = plan.required.as_ptr();
+        ctx.without = plan.without.as_ptr();
+        ctx.optional = plan.optional.as_ptr();
+        ctx.owners = world.slots.owners.as_ptr();
+        ctx.slots = world.slots.owners.len();
+        ctx.rows = world.slots.rows.as_ptr();
+        ctx.births = world.slots.rows.len();
+        self.slot_epoch = Some(cache.slot_epoch);
+        unsafe { self.publish_witness(context); }
+        true
+    }
+
     // 运行时独占世界。共享堆或共享记录页只发布见证；先备份并分离才能发布写指针。
     // 重借父行可能使内联字槽的旧裸指针失效，发布数组后同步重发这些父页。
     //
@@ -596,6 +655,7 @@ impl RegionState<'_> {
             return;
         }
         plan.readonly_revision = None;
+        plan.read_revision = None;
         plan.array_views.resize_with(plan.arrays.len(), ArrayView::empty);
         let mut any = false;
         for (link, view) in plan.arrays.iter_mut().zip(&mut plan.array_views) {
@@ -637,8 +697,9 @@ impl RegionState<'_> {
             let cache = now.region.as_mut().unwrap();
             cache.publish_pending(&mut now.components);
         }
-        if readonly {
-            plan.readonly_revision = Some(now.region.as_ref().unwrap().array_revision);
+        if column.is_none() {
+            plan.read_revision = Some(now.region.as_ref().unwrap().array_revision);
+            if readonly { plan.readonly_revision = plan.read_revision; }
         }
         context.arrays = plan.array_views.as_ptr();
     }
@@ -656,6 +717,7 @@ impl RegionState<'_> {
         let stride = |column: usize| now.flat[column].as_ref().map_or(0, |shape| shape.cells);
         if plan.cache_epoch != Some(now.region_epoch) {
             plan.readonly_revision = None;
+            plan.read_revision = None;
             plan.linked_pending = true;
             plan.query = None;
             plan.query_recheck = false;
@@ -1738,6 +1800,45 @@ mod tests {
         let link = world.link_region_array_v2(&mut fresh, resource, path).unwrap();
         let truth = observe_array_descriptor(world, &mut fresh, link.index);
         assert_eq!(cached, truth, "缓存的数组描述符（含尾页）与新计划不一致");
+    }
+
+    #[test]
+    fn repeated_read_entries_keep_snapshot_writes_and_rollback_isolated() {
+        let mut world = Fast::default();
+        world.declare(Kind::Resource(0), &Declaration { base: Layout::Array(Box::new(Layout::Word)), extensions: vec![] });
+        let place = world.resource(0, &Value::Array(vec![Value::Word(7)]));
+        let first = world.project(&place, Step::Index(0)).unwrap();
+        let mut plan = world.region_plan_v2();
+        let array = world.link_region_array_v2(&mut plan, 0, &[]).unwrap();
+        let read = |world: &mut Fast, plan: &mut RegionPlanV2| {
+            let mut word = 0;
+            world.enter_region_v2(plan, None, None, true, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| unsafe {
+                assert!(region_array_index(ctx, array, 0).is_some());
+                word = *(*(*(*ctx).arrays.add(array.index)).pages).values;
+                0
+            }).unwrap();
+            word
+        };
+        world.begin();
+        world.store_place_word(&first, 19).unwrap();
+        assert_eq!(read(&mut world, &mut plan), 19);
+        let describes = plan.array_describes(array);
+        let snapshot = world.snapshot(&place).unwrap();
+        // 堆从独占变成共享，读地址仍可用，但下一次可写入口必须先撤销写权限。
+        assert_eq!(read(&mut world, &mut plan), 19);
+        assert_eq!(plan.array_describes(array), describes);
+        assert_full_descriptor_matches_fresh(&mut world, &mut plan, array.index, 0, &[]);
+        world.run_region_v2(&mut plan, None, None, &mut 0, &mut 0, &mut RegionFaultV2::default(), |ctx| unsafe {
+            assert_eq!(region_push(ctx, array, &[31]), 0);
+            0
+        }).unwrap();
+        assert_eq!(snapshot.read(&[]).unwrap(), Value::Array(vec![Value::Word(19)]));
+        assert_eq!(world.collection_len(&place), Ok(2));
+        world.store_place_word(&first, 23).unwrap();
+        assert_eq!(read(&mut world, &mut plan), 23);
+        world.finish(true);
+        assert_eq!(read(&mut world, &mut plan), 7);
+        assert_eq!(world.collection_len(&place), Ok(1));
     }
 
     /// 帧内从空数组追加 200 个：慢路径恰好 4 次，见证逐个连续新发，读回准确；回滚归零。

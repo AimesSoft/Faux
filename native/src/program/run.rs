@@ -1301,7 +1301,7 @@ struct HostedFrame<'a> {
 
 impl Drop for HostedFrame<'_> {
     fn drop(&mut self) {
-        let mut scratch = self.scratch.take().unwrap();
+        let Some(mut scratch) = self.scratch.take() else { return };
         scratch.dynamic_texts.clear();
         scratch.next = self.session.pool.take();
         self.session.pool.set(Some(scratch));
@@ -1346,13 +1346,25 @@ impl HostedSession {
             }
         }
         let literals = data.strings.iter().enumerate().map(|(i, text)| (text.clone(), i as u64)).collect();
-        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(), pool: Cell::new(None) })
+        // 同步调用的窗口按会话最大宽度预留；只有重入才需要从池外取另一组。
+        let scratch = HostedScratch {
+            params: Vec::with_capacity(entries.iter().map(|e| e.lowering.param_words).max().unwrap_or(0)),
+            result: Vec::with_capacity(entries.iter().map(|e| e.lowering.result_words).max().unwrap_or(0)),
+            ..Default::default()
+        };
+        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(),
+            pool: Cell::new(Some(Box::new(scratch))) })
+    }
+
+    fn take_scratch(&self) -> Box<HostedScratch> {
+        let mut scratch = self.pool.take().unwrap_or_default();
+        self.pool.set(scratch.next.take());
+        scratch
     }
 
     fn frame(&self, index: usize) -> HostedFrame<'_> {
         let entry = &self.entries[index];
-        let mut scratch = self.pool.take().unwrap_or_default();
-        self.pool.set(scratch.next.take());
+        let mut scratch = self.take_scratch();
         scratch.params.clear();
         scratch.result.resize(entry.lowering.result_words, 0);
         scratch.input_words.clear();
@@ -1453,31 +1465,45 @@ impl HostedFrame<'_> {
     /// 本次调用的数据放进栈上的调用包，区域回调借用本次调用的世界和结构修改接口。
     fn invoke(&mut self, world: &mut rt::Fast, structure: &mut impl Structure, [budget, fuel]: &mut [u64; 2], metered: bool,
     ) -> Result<(), (Fault, Site)> {
+        self.enter(world, structure, budget, fuel, metered, None)
+    }
+
+    fn enter(&mut self, world: &mut rt::Fast, structure: &mut impl Structure, budget: &mut u64, fuel: &mut u64,
+        metered: bool, window: Option<(&[u64], &mut [u64])>,
+    ) -> Result<(), (Fault, Site)> {
         use super::hosted::{Call, Operands};
-        // 生成代码与扩容回调都只经这一个裸指针访问描述符。
-        let HostedScratch { params, result, buffers, storage, input_words, input_count, dynamic_texts, .. } =
-            self.scratch.as_deref_mut().unwrap();
-        let buffers = buffers.as_mut_ptr();
         let entry = self.entry;
         let session = self.session;
         let births = structure.births();
-        let (inputs, inputs_len) = if let Some(column) = self.inputs {
-            // 段根没有参数，动态句柄的起点相同。调用期间产生的新文本仍归这次调用。
-            dynamic_texts.extend_from_slice(&column.texts);
-            (column.words.as_ptr(), column.count)
+        let (params, result, buffers, inputs, inputs_len) = if let Some((params, result)) = window {
+            debug_assert!(entry.lowering.buffers.is_empty() && entry.lowering.inputs.is_none());
+            debug_assert_eq!(params.len(), entry.lowering.param_words);
+            debug_assert_eq!(result.len(), entry.lowering.result_words);
+            (params.as_ptr(), result.as_mut_ptr(), ptr::null_mut(), ptr::null(), 0)
         } else {
-            (input_words.as_ptr(), *input_count)
+            // 生成代码与扩容回调都只经这一个裸指针访问描述符。
+            let HostedScratch { params, result, buffers, input_words, input_count, dynamic_texts, .. } =
+                self.scratch.as_deref_mut().unwrap();
+            let (inputs, inputs_len) = if let Some(column) = self.inputs {
+                // 段根没有参数，动态句柄的起点相同。调用期间产生的新文本仍归这次调用。
+                dynamic_texts.extend_from_slice(&column.texts);
+                (column.words.as_ptr(), column.count)
+            } else {
+                (input_words.as_ptr(), *input_count)
+            };
+            (params.as_ptr(), result.as_mut_ptr(), buffers.as_mut_ptr(), inputs, inputs_len)
         };
-        let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(),
-            params: params.as_ptr(), result: result.as_mut_ptr(), buffers,
+        let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(), params, result, buffers,
             inputs, inputs_len, inputs_item: entry.input_item, metered: metered.into(), depth: 0 };
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
-        // 栈顶是当前开查询的激活：段根，或经入口槽进入的会开查询的被调者。
-        let mut root = HostedActivation::default();
-        let mut activations = Vec::<HostedActivation>::new();
+        // 短调用通常没有宿主操作。首个回调才借缓冲组、初始化查询状态。
+        let mut queries = None;
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             _fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            let HostedScratch { storage, dynamic_texts, .. } =
+                self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
+            let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
             let args = unsafe { &*data.cast::<Operands>() };
             let source = &session.entries[args.entry];
             let count = &source.host_ops[operation as usize];
@@ -1485,13 +1511,13 @@ impl HostedFrame<'_> {
             let lowering = &source.lowering;
             // 进出会开查询的被调者：换下、换回调用者的活动游标，被调者从空的查询状态开始。
             if operation == 21 {
-                activations.last_mut().unwrap_or(&mut root).suspended = cursor.take();
+                activations.last_mut().unwrap_or(root).suspended = cursor.take();
                 activations.push(HostedActivation::default());
                 return 0;
             }
             if operation == 22 {
                 activations.pop();
-                *cursor = activations.last_mut().unwrap_or(&mut root).suspended.take();
+                *cursor = activations.last_mut().unwrap_or(root).suspended.take();
                 return 0;
             }
             let mut texts = TextPool { session, dynamic: dynamic_texts };
@@ -1506,7 +1532,7 @@ impl HostedFrame<'_> {
                         unsafe { args.output.write(u64::from(exists)) };
                     }
                     1 | 2 => {
-                        let query = activations.last_mut().unwrap_or(&mut root);
+                        let query = activations.last_mut().unwrap_or(root);
                         query.saved.resize_with(lowering.queries.len(), || None);
                         if let Some(old) = query.active.replace(args.index) { query.saved[old] = cursor.take(); }
                         *cursor = Some(if operation == 1 { world.open(&lowering.queries[args.index]) }
@@ -1537,13 +1563,13 @@ impl HostedFrame<'_> {
                         buffer.cap = cap;
                     }
                     6 => {
-                        let query = activations.last_mut().unwrap_or(&mut root);
+                        let query = activations.last_mut().unwrap_or(root);
                         query.pairs.resize_with(lowering.queries.len(), || None);
                         query.pairs[args.index] = Some((world.open(&lowering.queries[args.index]), None));
                     }
                     7 => {
                         // 与旧路径的成对推进同序：左行在每一对到达时重验可见，右行由右游标复核。
-                        let query = activations.last_mut().unwrap_or(&mut root);
+                        let query = activations.last_mut().unwrap_or(root);
                         let (next, pair) = query.pairs[args.index].as_mut().expect("未打开成对查询");
                         let output = unsafe { std::slice::from_raw_parts_mut(args.output, 3) };
                         loop {
@@ -1722,8 +1748,10 @@ impl HostedFrame<'_> {
             };
             execute().err().unwrap_or(0)
         };
-        let status = unsafe { world.with_region_v2_host(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
-            entry.code, ptr::from_mut(&mut call).cast(), callback) }.expect("托管区域计划不属于当前世界");
+        // 生成器已计入内联的数组写入；经入口槽调用的下游不在此标记内。
+        let reads_arrays_only = entry.lowering.reads_arrays_only && entry.slots.is_empty();
+        let status = unsafe { world.with_region_v2_host_access(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
+            entry.code, ptr::from_mut(&mut call).cast(), reads_arrays_only, callback) }.expect("托管区域计划不属于当前世界");
         if status == 0 { return Ok(()); }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);

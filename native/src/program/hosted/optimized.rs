@@ -247,6 +247,7 @@ impl<'a> OptimizedEmitter<'a> {
                 components: vec![],
                 sums: vec![],
                 arrays: vec![],
+                reads_arrays_only: true,
                 queries: vec![],
                 paths: vec![],
                 array_ops: vec![],
@@ -820,8 +821,12 @@ impl OptimizedEmitter<'_> {
                 self.legacy.write_world(&mut self.body, world, layout, &temporary, site, ordinal)?;
                 self.clobber();
             }
-            Slot::Element(array, element) if self.phys.enabled => self.phys_write_element(*array, element, &temporary, values.len(), site, ordinal),
             Slot::Element(array, element) => {
+                self.legacy.image.reads_arrays_only = false;
+                if self.phys.enabled {
+                    self.phys_write_element(*array, element, &temporary, values.len(), site, ordinal);
+                    return Ok(());
+                }
                 writeln!(self.body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                 super::copy(&mut self.body, "address", &temporary, values.len());
                 writeln!(self.body, "}}").unwrap();
@@ -1167,6 +1172,7 @@ impl OptimizedEmitter<'_> {
                     Kind::Resource(resource) => self.legacy.array(resource, &world.path, &layout).ok(),
                     _ => None,
                 };
+                if array.is_some() { self.legacy.image.reads_arrays_only = false; }
                 match array {
                     Some(array) if self.phys.enabled => self.phys_push(array, &item, site, ordinal),
                     Some(array) => {
