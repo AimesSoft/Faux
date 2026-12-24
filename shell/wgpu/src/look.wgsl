@@ -38,22 +38,32 @@ fn hash31(p: vec3<f32>) -> f32 {
     q += dot(q, q.zyx + 31.32);
     return fract((q.x + q.y) * q.z);
 }
+// 与逐个角调用 hash21、hash31 结果相同，把各角共用的部分合在一起算。
 fn noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let t = f * f * (3. - 2. * f);
-    return mix(mix(hash21(i), hash21(i + vec2<f32>(1., 0.)), t.x),
-        mix(hash21(i + vec2<f32>(0., 1.)), hash21(i + 1.), t.x), t.y);
+    let a = fract(vec2<f32>(i.x, i.x + 1.) * 0.1031).xyxy;
+    let b = fract(vec2<f32>(i.y, i.y + 1.) * 0.1030).xxyy;
+    let c = fract(vec2<f32>(i.x, i.x + 1.) * 0.0973).xyxy;
+    let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+    let h = fract((a + b + 2. * d) * (c + d));
+    let e = mix(h.xy, h.zw, t.y);
+    return mix(e.x, e.y, t.x);
 }
 fn noise3(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let t = f * f * (3. - 2. * f);
-    let low = mix(mix(hash31(i), hash31(i + vec3<f32>(1., 0., 0.)), t.x),
-        mix(hash31(i + vec3<f32>(0., 1., 0.)), hash31(i + vec3<f32>(1., 1., 0.)), t.x), t.y);
-    let high = mix(mix(hash31(i + vec3<f32>(0., 0., 1.)), hash31(i + vec3<f32>(1., 0., 1.)), t.x),
-        mix(hash31(i + vec3<f32>(0., 1., 1.)), hash31(i + 1.), t.x), t.y);
-    return mix(low, high, t.z);
+    let a = fract(vec2<f32>(i.x, i.x + 1.) * 0.1031).xyxy;
+    let b = fract(vec2<f32>(i.y, i.y + 1.) * 0.1031).xxyy;
+    let c = fract(vec2<f32>(i.z, i.z + 1.) * 0.1031);
+    let base = b * (b + 31.32);
+    let d0 = a * (c.x + 31.32) + base + c.x * (a + 31.32);
+    let d1 = a * (c.y + 31.32) + base + c.y * (a + 31.32);
+    let h = mix(fract((a + b + 2. * d0) * (c.x + d0)), fract((a + b + 2. * d1) * (c.y + d1)), t.z);
+    let e = mix(h.xy, h.zw, t.y);
+    return mix(e.x, e.y, t.x);
 }
 
 fn lamp_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -243,15 +253,9 @@ fn faux_read(uv: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn faux_grade(p: FauxScreen) -> @location(0) vec4<f32> {
-    let d = 1. / vec2<f32>(textureDimensions(faux_image));
     var c = faux_read(p.uv);
     if faux.settings.w > 0. {
-        var bloom = vec3<f32>(0.);
-        for (var j = 0; j < 12; j++) {
-            let a = f32(j) * 2.4;
-            bloom += textureSampleLevel(faux_glow, faux_linear, p.uv + vec2<f32>(cos(a), sin(a)) * (1.8 + f32(j) * 1.7) * d, 0.).rgb;
-        }
-        c += bloom * (faux.settings.w / 12.);
+        c += textureSampleLevel(faux_glow, faux_linear, p.uv, 0.).rgb * faux.settings.w;
     }
     let shown = look_grade(c * faux.settings.z, p.uv);
     // 暗部的平滑渐变只有几级灰，抖动半级避免色带。

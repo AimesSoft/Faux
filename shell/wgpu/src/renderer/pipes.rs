@@ -97,10 +97,7 @@ impl Pipes {
     }
 
     fn new(device: &Device, layouts: &Layouts, text: String, look: Option<(bool, bool)>) -> Self {
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("scene"),
-            source: ShaderSource::Wgsl(text.into()),
-        });
+        let module = shader::compile(device, "scene", &text);
         let layout = |groups: &[&BindGroupLayout]| {
             device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("scene"),

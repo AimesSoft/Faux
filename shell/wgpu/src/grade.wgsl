@@ -35,6 +35,18 @@ fn fs_bright_look(p:Point)->@location(0) vec4<f32>{
     return vec4<f32>(min(max(b-1.05,vec3<f32>(0.)),vec3<f32>(6.)),1.);
 }
 
+// 程序画风在低分辨率上就把泛光摊开，全分辨率调色时只取一次。
+@fragment
+fn fs_spread(p:Point)->@location(0) vec4<f32>{
+    let d=1./(vec2<f32>(textureDimensions(image))*6.);
+    var bloom=vec3<f32>(0.);
+    for(var j=0;j<12;j++) {
+        let a=f32(j)*2.4;
+        bloom+=read_color(p.uv+vec2<f32>(cos(a),sin(a))*(1.8+f32(j)*1.7)*d);
+    }
+    return vec4<f32>(bloom/12.,1.);
+}
+
 fn z_at(p:vec2<i32>)->f32 {
     let z=textureLoad(depth,clamp(p,vec2<i32>(0),vec2<i32>(textureDimensions(depth))-1),0);
     return 0.1/(1.0-z*0.9998047);

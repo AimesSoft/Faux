@@ -8,6 +8,7 @@ pub(super) struct Effects {
     extract: RenderPipeline,
     /// 从带权重的画面里取亮部。
     extract_look: RenderPipeline,
+    spread: RenderPipeline,
     grade: RenderPipeline,
     params: Buffer,
     pub targets: Targets,
@@ -26,6 +27,9 @@ pub(super) struct Targets {
     pub height: u32,
     bloom: TextureView,
     extract: BindGroup,
+    /// 摊开后的泛光，以及取原始亮部的绑定。
+    glow: TextureView,
+    spread: BindGroup,
     grade: BindGroup,
     /// 程序调色用的画面与泛光。
     look: BindGroup,
@@ -183,7 +187,9 @@ impl Targets {
         // 程序画风不读深度，只留一个占位。
         let depth = if look { texture(device, 1, 1, DEPTH) } else { texture(device, width, height, DEPTH) };
         let samples = look.then(|| [HDR, DEPTH].map(|format| scratch(device, width, height, format, SAMPLES)));
+        let small = if look { [(width / 6).max(1), (height / 6).max(1)] } else { [1, 1] };
         let bloom = texture(device, (width / 6).max(1), (height / 6).max(1), HDR);
+        let glow = texture(device, small[0], small[1], HDR);
         let side = shadow_side(q);
         let shadow = texture(device, side, side, DEPTH);
         let near = if look { texture(device, side, side, DEPTH) } else { texture(device, 1, 1, DEPTH) };
@@ -198,6 +204,7 @@ impl Targets {
             ..linear
         });
         let sample = bind(device, &layouts.shadow, &[Tex(&shadow), Sampler(&compare), Tex(&near)]);
+        let spread = bind(device, &extract.get_bind_group_layout(0), &[Tex(&bloom), Sampler(&sampler)]);
         let extract = bind(
             device,
             &extract.get_bind_group_layout(0),
@@ -214,7 +221,7 @@ impl Targets {
                 params.as_entire_binding(),
             ],
         );
-        let look = bind(device, &layouts.grade, &[Tex(&hdr), Sampler(&sampler), Tex(&bloom)]);
+        let look = bind(device, &layouts.grade, &[Tex(&hdr), Sampler(&sampler), Tex(&glow)]);
         Self {
             key,
             look,
@@ -228,6 +235,8 @@ impl Targets {
             sample,
             bloom,
             extract,
+            glow,
+            spread,
             grade,
         }
     }
@@ -272,10 +281,7 @@ impl Effects {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("grade"),
-            source: ShaderSource::Wgsl(include_str!("../grade.wgsl").into()),
-        });
+        let module = super::shader::compile(device, "grade", include_str!("../grade.wgsl"));
         let extract = fullscreen(device, &module, "vs_main", "fs_bright", HDR, None);
         let same = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("bright"),
@@ -283,6 +289,7 @@ impl Effects {
             push_constant_ranges: &[],
         });
         let extract_look = fullscreen(device, &module, "vs_main", "fs_bright_look", HDR, Some(&same));
+        let spread = fullscreen(device, &module, "vs_main", "fs_spread", HDR, Some(&same));
         let grade = fullscreen(
             device,
             &module,
@@ -295,6 +302,7 @@ impl Effects {
         Self {
             extract,
             extract_look,
+            spread,
             grade,
             params,
             targets,
@@ -311,10 +319,11 @@ impl Effects {
         q: &Queue,
         dest: &TextureView,
         settings: [f32; 4],
+        clock: Option<&super::clock::Clock>,
         look: Option<(&RenderPipeline, [&BindGroup; 2])>,
     ) {
         q.write_buffer(&self.params, 0, bytemuck::bytes_of(&settings));
-        let mut draw = |view: &TextureView, pipeline: &RenderPipeline, groups: &[&BindGroup]| {
+        let mut draw = |name, view: &TextureView, pipeline: &RenderPipeline, groups: &[&BindGroup]| {
             let mut pass = enc.begin_render_pass(&RenderPassDescriptor {
                 label: Some("grade"),
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -326,7 +335,7 @@ impl Effects {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: clock.and_then(|clock| clock.stamp(name)),
                 occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
@@ -338,12 +347,15 @@ impl Effects {
         let targets = &self.targets;
         if settings[1] > 0.5 && (look.is_none() || settings[3] > 0.) {
             let extract = if look.is_some() { &self.extract_look } else { &self.extract };
-            draw(&targets.bloom, extract, &[&targets.extract]);
+            draw("bloom", &targets.bloom, extract, &[&targets.extract]);
+            if look.is_some() {
+                draw("glow", &targets.glow, &self.spread, &[&targets.spread]);
+            }
         }
         match look {
-            None => draw(dest, &self.grade, &[&targets.grade]),
+            None => draw("grade", dest, &self.grade, &[&targets.grade]),
             Some((pipeline, [frame, mirror])) => {
-                draw(dest, pipeline, &[frame, &targets.look, &targets.sample, mirror])
+                draw("grade", dest, pipeline, &[frame, &targets.look, &targets.sample, mirror])
             }
         }
     }
