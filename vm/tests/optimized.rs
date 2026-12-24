@@ -127,10 +127,10 @@ fn read_sorted_fx(dir: &std::path::Path, is_mod: bool) -> Vec<SourceFile> {
 /// 编译并装载演示程序，装上全部公开模组。
 fn demo_with_mods() -> Loaded {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let mut sources = read_sorted_fx(&root.join("std"), false);
-    sources.extend(read_sorted_fx(&root.join("demo/src/game"), false));
-    let hosts = sources.len();
+    let mut sources = read_sorted_fx(&root.join("demo/src/game"), false);
     sources.extend(read_sorted_fx(&root.join("demo/src/mods"), true));
+    let sources = faux::library::complete(sources);
+    let hosts = sources.iter().filter(|source| !source.is_mod).count();
     let artifacts = faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
     let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
     load_modules(artifacts, hosts, &script).unwrap_or_else(|err| panic!("装载失败：{err}"))
