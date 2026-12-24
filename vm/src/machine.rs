@@ -546,6 +546,18 @@ fn restore_slot(
         _ => Err("规范帧槽类型不符".into()),
     }
 }
+/// 进程内挂起的一个激活：只留继续执行还要用的寄存器，位置仍是运行时位置。
+#[derive(Clone)]
+struct Parked {
+    func: usize,
+    pc: usize,
+    activation: u64,
+    owner: Option<usize>,
+    result: Option<Reg>,
+    layer: bool,
+    window: Option<Rc<Vec<Slot>>>,
+    slots: Vec<(Reg, Slot)>,
+}
 #[derive(Clone)]
 struct Frozen {
     chunk: Rc<Chunk>,
@@ -607,6 +619,16 @@ impl Stack {
             .unwrap_or(0)
     }
 
+    /// 全部激活，根在前。
+    fn all(&self) -> Vec<&Frame> {
+        let mut frames = vec![self.frames.as_slice()];
+        let mut head = self.head.as_ref();
+        while let Some(frozen) = head {
+            frames.push(&frozen.chunk.frames[..frozen.len]);
+            head = frozen.chunk.parent.as_ref();
+        }
+        frames.into_iter().rev().flatten().collect()
+    }
     fn has_native(&self) -> bool {
         self.frames.iter().any(|frame| frame.native.is_some())
             || self.head.as_ref().is_some_and(|head| {
@@ -909,13 +931,7 @@ impl Code {
     }
     fn segments(&self, stack: &Stack, world: &World) -> Vec<Segment> {
         let mut segments = Vec::new();
-        let mut frames = vec![stack.frames.as_slice()];
-        let mut head = stack.head.as_ref();
-        while let Some(frozen) = head {
-            frames.push(&frozen.chunk.frames[..frozen.len]);
-            head = frozen.chunk.parent.as_ref();
-        }
-        let frames = frames.into_iter().rev().flatten().collect::<Vec<_>>();
+        let frames = stack.all();
         for (index, frame) in frames.iter().enumerate() {
             let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             segments.push(frame.to_segment(self, world, parent));
@@ -933,23 +949,38 @@ impl Code {
         )
         .expect("规范帧必须属于当前会话")
     }
+    /// 挂起的激活继续执行时还要用的寄存器。
+    fn kept(&self, frame: &Frame) -> Vec<Reg> {
+        let func = &self.funcs[frame.func];
+        if frame.pc == 0 {
+            (0..func.params).collect()
+        } else if func.optimized {
+            let resume = func.resume.iter().find(|resume| resume.pc == frame.pc).expect("挂起后继不在恢复表里");
+            resume.slots.iter().chain(&resume.window).flat_map(|carried| carried.regs.iter().copied()).collect()
+        } else {
+            func.resume_slots[frame.pc].iter().map(|name| register(func, name)).collect()
+        }
+    }
     /// 挂起并收回续体里已经取不到的局部。`stack` 须是任务的全部激活，没有原生帧。
-    fn park(&self, stack: Stack, world: &mut World) -> Saved {
-        let segments = self.segments(&stack, world);
-        let mut live = std::collections::BTreeMap::<u64, std::collections::BTreeSet<u64>>::new();
-        for segment in &segments {
-            live.entry(segment.activation).or_default();
-        }
-        let places = segments.iter().flat_map(|segment| segment.slots.values().chain(segment.window.values()));
-        for operand in places {
-            if let faux_exec::reference::Operand::Place(place) | faux_exec::reference::Operand::ArrayCursor { place, .. } = operand
-                && let faux_exec::model::Root::Local(activation, clock) = place.root
-            {
-                live.entry(activation).or_default().insert(clock);
-            }
-        }
-        for (activation, clocks) in &live { world.retain_locals(*activation, clocks); }
-        self.save(segments)
+    fn park(&self, stack: &Stack, world: &mut World) -> Vec<Parked> {
+        let parked: Vec<Parked> = stack.all().into_iter().map(|frame| {
+            let slots = self.kept(frame).into_iter().map(|reg| (reg, match frame.regs.get(reg).into_owned() {
+                slot @ Slot::FieldLocation(..) => Slot::Location(slot.materialized().into_owned()),
+                slot => slot,
+            })).collect();
+            Parked { func: frame.func, pc: frame.pc, activation: frame.activation, owner: frame.owner,
+                result: frame.result, layer: frame.layer, window: frame.window.clone(), slots }
+        }).collect();
+        let live: Vec<u64> = parked.iter().flat_map(|frame| {
+            frame.slots.iter().map(|(_, slot)| slot).chain(frame.window.iter().flat_map(|window| window.iter()))
+        }).filter_map(|slot| match slot {
+            Slot::Location(Place { root: Root::Local(identity, _), .. })
+            | Slot::FieldLocation(Root::Local(identity, _), _)
+            | Slot::ArrayCursor(Place { root: Root::Local(identity, _), .. }, _) => Some(*identity),
+            _ => None,
+        }).collect();
+        for frame in &parked { world.retain_locals(frame.activation, &live); }
+        parked
     }
     fn resume(&self, saved: Saved, world: &mut World) -> Result<Stack, String> {
         let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
@@ -1235,6 +1266,30 @@ impl Driver<'_> {
         }
         frame.regs.reset(func);
         frame
+    }
+    /// 任务在混合会话里挂起。游标的候选按世界当时的索引取，跨帧须换成规范形。
+    fn sleep(&mut self, mut stack: Stack) -> mixed::VmStack {
+        if stack.has_native() { return mixed::VmStack::Runtime(stack); }
+        let parked = self.code.park(&stack, &mut self.world);
+        let cursor = |slot: &Slot| matches!(slot, Slot::Cursor(_) | Slot::Entities(_));
+        if parked.iter().any(|frame| frame.slots.iter().any(|(_, slot)| cursor(slot))) {
+            return mixed::VmStack::Canonical(self.code.suspend(stack, &self.world));
+        }
+        self.task_frames.append(&mut stack.frames);
+        self.task_stacks.push(stack.frames);
+        mixed::VmStack::Parked(parked.into())
+    }
+    fn unpark(&mut self, parked: &[Parked]) -> Stack {
+        let mut frames = self.task_stacks.pop().unwrap_or_default();
+        for saved in parked {
+            let mut frame = self.reuse_frame(saved.func, saved.activation, saved.owner, saved.layer);
+            frame.pc = saved.pc;
+            frame.result = saved.result;
+            frame.window = saved.window.clone();
+            for (reg, slot) in &saved.slots { frame.regs.set(*reg, slot.clone()); }
+            frames.push(frame);
+        }
+        Stack { head: None, frames }
     }
     fn stack_with(&mut self, frame: Frame) -> Stack {
         let mut frames = self.task_stacks.pop().unwrap_or_default();

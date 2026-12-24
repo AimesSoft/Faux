@@ -1191,13 +1191,11 @@ impl World {
     }
     #[cfg(test)]
     pub(crate) fn local_count(&self) -> usize { self.local_roots.roots.len() }
-    /// 激活挂起时只留下 `live` 里的局部（以规范时钟记）：别的位置都已不在续体里，再也取不到。
+    /// 激活挂起时只留下 `live` 里的局部：别的都已不在续体里，再也取不到。
     /// 循环里每轮新建的局部要到激活返回才离场，常驻任务不收的话会一直攒着。
-    pub(crate) fn retain_locals(&mut self, activation: u64, live: &std::collections::BTreeSet<u64>) {
-        let dead: Vec<(u64, u32)> = self.local_roots.of(activation).filter_map(|identity| {
-            let (_, stamp, layout) = self.local_roots.roots[&identity];
-            (!live.contains(&stamp)).then_some((identity, layout))
-        }).collect();
+    pub(crate) fn retain_locals(&mut self, activation: u64, live: &[u64]) {
+        let dead: Vec<(u64, u32)> = self.local_roots.of(activation).filter(|identity| !live.contains(identity))
+            .map(|identity| (identity, self.local_roots.roots[&identity].2)).collect();
         if dead.is_empty() { return; }
         self.data.release_locals(activation, &dead);
         for (identity, _) in dead {

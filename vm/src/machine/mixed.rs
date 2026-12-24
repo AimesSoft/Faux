@@ -60,8 +60,9 @@ pub struct MixedVmContinuation {
 }
 
 #[derive(Clone)]
-enum VmStack {
+pub(super) enum VmStack {
     Canonical(Saved),
+    Parked(Rc<[Parked]>),
     Runtime(Stack),
 }
 
@@ -485,6 +486,7 @@ impl MixedNativeContext<'_, '_> {
             VmStack::Canonical(saved) => {
                 self.driver.code.resume(saved.clone(), &mut self.driver.world)?
             }
+            VmStack::Parked(parked) => self.driver.unpark(parked),
             VmStack::Runtime(stack) => stack.clone(),
         };
         self.driver.serial = self.driver.serial.max(stack.max_activation());
@@ -1078,6 +1080,7 @@ impl MixedFrame<'_, '_> {
         }
         let stack = match &continuation.saved {
             VmStack::Canonical(saved) => driver.code.resume(saved.clone(), &mut driver.world)?,
+            VmStack::Parked(parked) => driver.unpark(parked),
             VmStack::Runtime(stack) => stack.clone(),
         };
         driver.serial = driver.serial.max(stack.max_activation());
@@ -1223,7 +1226,7 @@ impl MixedFrame<'_, '_> {
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
-                saved: if stack.has_native() { VmStack::Runtime(stack) } else { VmStack::Canonical(driver.code.park(stack, &mut driver.world)) },
+                saved: driver.sleep(stack),
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
         }

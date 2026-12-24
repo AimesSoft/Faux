@@ -333,7 +333,8 @@ impl<'a> Simulation<'a> {
     fn segment<const FAST: bool>(&mut self, mut stack: Stack) -> Result<Option<Saved>, Failure> {
         let status = self.driver.execute::<false, FAST>(&mut stack)?;
         if matches!(status, SegmentExit::Suspended) {
-            Ok(Some(self.driver.code.park(stack, &mut self.driver.world)))
+            self.driver.code.park(&stack, &mut self.driver.world);
+            Ok(Some(self.driver.code.suspend(stack, &self.driver.world)))
         } else {
             if FAST && stack.frames.capacity() != 0 { self.driver.task_stacks.push(stack.frames); }
             Ok(None)
