@@ -77,3 +77,65 @@ fn sample(width: i32 = 80) -> i32 {
             (expression (identifier))
             (const_arguments (number) (path (identifier)))
             (parentheses (identifier))))))))
+
+==================
+类型下标接口与关联位置
+==================
+module index : sim
+interface TypeIndex<T> {
+  type Store: Index<Self>
+  alias store: Store
+}
+impl<T: Attr> TypeIndex<T> for i32 {
+  type Store = Map<i32, T>
+  alias store = table<T>
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (interface_decl (identifier)
+    (generics (generic_param (identifier)))
+    (assoc_type_decl (identifier) (type (path (identifier)) (type (path (identifier)))))
+    (assoc_place_decl (identifier) (type (path (identifier)))))
+  (impl_decl
+    (generics (generic_param (identifier) (type_bounds (path (identifier)))))
+    (path (identifier))
+    (type (path (identifier)))
+    (type (path (identifier)))
+    (assoc_type_binding (identifier)
+      (type (path (identifier)) (type (path (identifier))) (type (path (identifier)))))
+    (assoc_place_binding (identifier)
+      (expression (state_instance (identifier) (type (path (identifier))))))))
+
+==================
+调用的类型实参与类型下标
+==================
+module calls : sim
+fn run() {
+  for row in query4::<A, &B, C?, not D>() {
+    id[Health].hp = 1
+  }
+}
+---
+(source_file
+  (module_header (path (identifier)))
+  (routine
+    (signature (path (identifier)) (parameters))
+    (block
+      (loop_statement
+        (pattern (path (identifier)))
+        (call_expression
+          (identifier)
+          (const_arguments
+            (path (identifier))
+            (path (identifier))
+            (path (identifier))
+            (path (identifier)))
+          (parentheses))
+        (block
+          (assignment
+            (expression
+              (field_expression
+                (expression (expression (identifier)) (brackets (identifier)))
+                (identifier)))
+            (expression (number))))))))
