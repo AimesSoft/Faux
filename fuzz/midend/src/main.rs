@@ -14,7 +14,7 @@ use faux_exec::{
     ir::{Op as ExecOp, Program},
     reference::{ExecutionFault, FrameMeter, Session},
 };
-use faux_mid::{build, checks, eval::Differ, fold, inline, ir::Module, memory, meter, promote, verify, version};
+use faux_mid::{build, checks, eval::Differ, fold, inline, ir::Module, memory, meter, narrow, promote, verify, version};
 use faux_vm::{Budget, Passes, compile, compile_optimized};
 use program::{Random, Source, generate, smaller};
 use std::{
@@ -98,6 +98,7 @@ fn open_pipeline(program: &Program, mask: u64) -> Result<Module, String> {
         module = promote::run(&module)?.module;
     }
     if on(3) {
+        narrow::run(&mut module);
         memory::eliminate(&mut module);
     }
     if on(4) {
@@ -124,6 +125,7 @@ fn pipeline(program: &Program, mask: u64) -> Result<(Module, bool), String> {
         module = fold::run(&module, &Default::default(), fold::Options::closed())?;
     }
     if on(3) {
+        narrow::run(&mut module);
         memory::eliminate(&mut module);
     }
     if on(4) {

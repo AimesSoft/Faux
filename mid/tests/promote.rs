@@ -663,3 +663,29 @@ fn the_demo_matches_exec_after_promotion() {
     run_demo(&loaded, &output.module, 12)
         .unwrap_or_else(|err| panic!("内联并提升后的演示程序：{err}"));
 }
+
+#[test]
+fn locals_of_an_inlined_activation_are_promoted_in_a_function_that_suspends() {
+    // 被调者的激活在挂起前已经离场，它的局部不在挂起的世界里；函数自己的局部还在，照旧保留。
+    let program = program(
+        r#"region main {"signature":{"params":[],"result":"i32"},"slots":{"av":{"Value":"i32"},"a":{"Inout":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["av",7]
+main:1 - Local ["a","av"]
+main:2 ! Call ["x","callee",{"p":"av"}]
+main:5 - Yield
+main:6 - Return "x"
+region callee {"signature":{"params":[["p",{"Value":"i32"}]],"result":"i32"},"slots":{"a":{"Inout":"i32"},"x":{"Value":"i32"}},"owner":null,"lower":null}
+callee:0 - Local ["a","p"]
+callee:1 ! Read ["x","a"]
+callee:2 - Return "x"
+"#,
+    );
+    let module = inlined("挂起函数里的被调者局部", &program);
+    assert_eq!(main_locals(&module), 2);
+    let output = promote::run(&module).unwrap();
+    assert_eq!(main_locals(&output.module), 1);
+    assert_eq!(
+        matches("挂起函数里的被调者局部", &program, &output.module),
+        vec![Ok(Status::Suspended), done(json!(7))]
+    );
+}

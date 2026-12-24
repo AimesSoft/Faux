@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 mod code;
 pub mod count;
+mod fits;
 pub mod load;
 mod lower;
 mod machine;

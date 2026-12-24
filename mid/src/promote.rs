@@ -46,7 +46,7 @@ pub enum Keep {
     CaseWrite,
     /// 局部存活期间可能走到挂起点。挂起时参考执行器的世界里仍有这个局部，世界按值比较时
     /// （局部按激活分组对上）看得到它；哪怕帧状态里已经没有它，提升后挂起的世界也少了一个
-    /// 局部。含挂起点的函数在续体改成规范帧之前本来不优化，所以这里只求保守。
+    /// 局部。内联进来的激活在挂起前已经离场，它的局部不受此限。
     Suspends,
 }
 
@@ -342,6 +342,20 @@ impl<'a> Info<'a> {
         Ok(family)
     }
 
+    /// 局部属于内联进来的激活：它在 `LeaveInline` 处离场，而可能挂起的被调者不内联，所以挂起时
+    /// 它一定不在世界里。层帧不是新激活，局部归它所在的激活。
+    fn inlined(&self, root: ValueId) -> bool {
+        let Some(at) = &self.inst(self.defs[&root]).at else { return false };
+        let mut frame = at.frame;
+        while let Some(caller) = &self.function.frames[frame.0 as usize].caller {
+            if !self.function.frames[frame.0 as usize].layer {
+                return true;
+            }
+            frame = caller.frame;
+        }
+        false
+    }
+
     fn derive(
         &self,
         family: &mut Family,
@@ -366,9 +380,8 @@ impl<'a> Info<'a> {
         let start = family.root_pos.0;
         let mut blocks = self.graph.reach(start, None);
         blocks.insert(start);
-        if blocks
-            .iter()
-            .any(|block| suspends(&self.function.blocks[*block].end.term))
+        if !self.inlined(root)
+            && blocks.iter().any(|block| suspends(&self.function.blocks[*block].end.term))
         {
             return Some(Keep::Suspends);
         }

@@ -1,5 +1,5 @@
 //! 逐遍跑全速版管线，指出哪一遍之后第一次校验不过，并打印那时的优化形。
-use faux_mid::{build, checks, fold, inline, memory, meter, promote, verify, version};
+use faux_mid::{build, checks, fold, inline, memory, meter, narrow, promote, verify, version};
 
 fn main() {
     let text = std::fs::read_to_string(std::env::args().nth(1).unwrap()).unwrap();
@@ -31,6 +31,7 @@ fn main() {
             look("检查消除", &module);
         }
         if on(4) {
+            narrow::run(&mut module);
             memory::eliminate(&mut module);
             look("读合并", &module);
         }
@@ -45,6 +46,7 @@ fn main() {
     look("局部提升", &module);
     module = fold::step(&module, &Default::default(), fold::Options::closed()).unwrap();
     look("折叠", &module);
+    narrow::run(&mut module);
     memory::eliminate(&mut module);
     look("读合并", &module);
     checks::eliminate(&mut module);

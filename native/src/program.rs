@@ -768,6 +768,7 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
         faux_mid::fold::step(&module, &faux_exec::abi::Names::new(), faux_mid::fold::Options::closed())
             .map_err(|error| format!("折叠失败：{error}"))?
     };
+    faux_mid::narrow::run(&mut module);
     faux_mid::memory::eliminate(&mut module);
     faux_mid::checks::eliminate(&mut module);
     faux_mid::meter::localize(&mut module);

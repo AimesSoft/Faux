@@ -905,6 +905,9 @@ impl Registers {
 }
 impl Code {
     fn suspend(&self, stack: Stack, world: &World) -> Saved {
+        self.save(self.segments(&stack, world))
+    }
+    fn segments(&self, stack: &Stack, world: &World) -> Vec<Segment> {
         let mut segments = Vec::new();
         let mut frames = vec![stack.frames.as_slice()];
         let mut head = stack.head.as_ref();
@@ -917,6 +920,9 @@ impl Code {
             let parent = index.checked_sub(1).map(|parent| (&self.funcs[frames[parent].func], frames[parent].pc));
             segments.push(frame.to_segment(self, world, parent));
         }
+        segments
+    }
+    fn save(&self, segments: Vec<Segment>) -> Saved {
         Saved::from_task(
             Task {
                 session: self.cfg.session.clone(),
@@ -926,6 +932,24 @@ impl Code {
             &self.schemas,
         )
         .expect("规范帧必须属于当前会话")
+    }
+    /// 挂起并收回续体里已经取不到的局部。`stack` 须是任务的全部激活，没有原生帧。
+    fn park(&self, stack: Stack, world: &mut World) -> Saved {
+        let segments = self.segments(&stack, world);
+        let mut live = std::collections::BTreeMap::<u64, std::collections::BTreeSet<u64>>::new();
+        for segment in &segments {
+            live.entry(segment.activation).or_default();
+        }
+        let places = segments.iter().flat_map(|segment| segment.slots.values().chain(segment.window.values()));
+        for operand in places {
+            if let faux_exec::reference::Operand::Place(place) | faux_exec::reference::Operand::ArrayCursor { place, .. } = operand
+                && let faux_exec::model::Root::Local(activation, clock) = place.root
+            {
+                live.entry(activation).or_default().insert(clock);
+            }
+        }
+        for (activation, clocks) in &live { world.retain_locals(*activation, clocks); }
+        self.save(segments)
     }
     fn resume(&self, saved: Saved, world: &mut World) -> Result<Stack, String> {
         let task = saved.restore_with(&self.cfg.session, &self.schemas)?;
@@ -950,6 +974,7 @@ struct Driver<'a> {
     portable_steps: u64,
     hot: hot::Engine,
     code: &'a Code,
+    fits: crate::fits::Fits,
     world: World,
     trace: Vec<String>,
     frame: u64,
@@ -1415,7 +1440,7 @@ impl Driver<'_> {
                         return Ok(SegmentExit::Suspended);
                     }
                     MixedNativeOutcome::Returned(value) => {
-                        assert!(crate::verify::fits(&value, &func.result, &self.code.cfg.layouts), "原生入口返回值不合布局");
+                        assert!(self.fits.value(&value, &func.result), "原生入口返回值不合布局");
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {
@@ -3225,6 +3250,7 @@ impl Code {
             portable_steps: 0,
             hot,
             code: self,
+            fits: crate::fits::Fits::new(&self.cfg.layouts),
             world,
             trace: vec![],
             frame: 0,

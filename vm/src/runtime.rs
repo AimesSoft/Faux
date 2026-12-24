@@ -603,9 +603,13 @@ impl LocalRoots {
         previous
     }
 
-    /// 某个激活名下身份最小的局部。
+    /// 某个激活名下的局部，身份从小到大。
+    fn of(&self, activation: u64) -> impl Iterator<Item = u64> + '_ {
+        self.owned.range((activation, 0)..=(activation, u64::MAX)).map(|&(_, identity)| identity)
+    }
+
     fn first_of(&self, activation: u64) -> Option<u64> {
-        self.owned.range((activation, 0)..=(activation, u64::MAX)).next().map(|&(_, identity)| identity)
+        self.of(activation).next()
     }
 
     fn clear(&mut self) {
@@ -889,8 +893,9 @@ impl World {
     pub(crate) fn runtime_root(&self, root: &CanonicalRoot) -> rt::Root {
         match root {
             CanonicalRoot::Local(activation, clock) => {
-                let (identity, _, layout) = self.local_roots.roots.iter().find_map(|(&identity, &(owner, stamp, layout))| {
-                    (owner == *activation && stamp == *clock).then_some((identity, owner, layout))
+                let (identity, layout) = self.local_roots.of(*activation).find_map(|identity| {
+                    let (_, stamp, layout) = self.local_roots.roots[&identity];
+                    (stamp == *clock).then_some((identity, layout))
                 }).expect("规范局部根不存在");
                 rt::Root::Local(identity, layout)
             }
@@ -1180,6 +1185,22 @@ impl World {
     pub fn leave(&mut self, activation: u64) {
         self.data.leave(activation);
         while let Some(identity) = self.local_roots.first_of(activation) {
+            let previous = self.local_roots.remove(identity);
+            self.local_root_undo.push((identity, previous));
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn local_count(&self) -> usize { self.local_roots.roots.len() }
+    /// 激活挂起时只留下 `live` 里的局部（以规范时钟记）：别的位置都已不在续体里，再也取不到。
+    /// 循环里每轮新建的局部要到激活返回才离场，常驻任务不收的话会一直攒着。
+    pub(crate) fn retain_locals(&mut self, activation: u64, live: &std::collections::BTreeSet<u64>) {
+        let dead: Vec<(u64, u32)> = self.local_roots.of(activation).filter_map(|identity| {
+            let (_, stamp, layout) = self.local_roots.roots[&identity];
+            (!live.contains(&stamp)).then_some((identity, layout))
+        }).collect();
+        if dead.is_empty() { return; }
+        self.data.release_locals(activation, &dead);
+        for (identity, _) in dead {
             let previous = self.local_roots.remove(identity);
             self.local_root_undo.push((identity, previous));
         }

@@ -180,6 +180,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
     if passes.fold {
         module = faux_mid::fold::step(&module, &Default::default(), faux_mid::fold::Options::closed())?;
     }
+    if passes.memory {
+        faux_mid::narrow::run(&mut module);
+    }
     if passes.checks {
         faux_mid::checks::eliminate(&mut module);
     }

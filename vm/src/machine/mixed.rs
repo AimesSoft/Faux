@@ -925,7 +925,7 @@ impl<'code> MixedSession<'code> {
         meter: &'session mut FrameMeter, visible: Option<Vec<Event>>)
         -> Result<MixedFrame<'session, 'code>, String>
     {
-        if !inputs.iter().all(|event| crate::verify::fits(&event.value, &event.layout, &self.driver.code.cfg.layouts)) {
+        if !self.driver.fits.events(&inputs) {
             return Err("外壳输入不合布局".into());
         }
         self.driver.frame = frame.checked_add(1).ok_or("帧号超出范围")?;
@@ -1223,7 +1223,7 @@ impl MixedFrame<'_, '_> {
             }
             Ok(SegmentExit::Suspended) => Ok(MixedOutcome::Suspended(MixedContinuation {
                 frame: if driver.visible_events.is_some() { driver.frame - 1 } else { driver.frame }, session: self.session.identity.clone(), committed: self.committed.clone(),
-                saved: save_stack(driver.code, stack, &driver.world),
+                saved: if stack.has_native() { VmStack::Runtime(stack) } else { VmStack::Canonical(driver.code.park(stack, &mut driver.world)) },
             })),
             Err(fault) => { self.faulted = true; Err(fault) }
         }

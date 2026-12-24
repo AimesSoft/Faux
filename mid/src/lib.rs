@@ -6,7 +6,7 @@
 //! 常量是 `serde_json::Value`，布局、槽类型、会话头都按名字指向执行形的定义。
 
 /// 中端的版本：优化形或各遍的语义变了就改它；进装载时优化的缓存键，不进恢复格式。
-pub const MID_VERSION: &str = "faux-mid.1";
+pub const MID_VERSION: &str = "faux-mid.2";
 
 pub mod build;
 pub mod checks;
@@ -19,6 +19,7 @@ pub mod ir;
 pub mod kill;
 pub mod memory;
 pub mod meter;
+pub mod narrow;
 mod parallel;
 pub mod promote;
 pub mod sweep;
