@@ -141,10 +141,11 @@ fn faux_clear(p: FauxPoint) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn faux_line(p: FauxPoint) -> @location(0) vec4<f32> {
-    let c = look_outline(faux_describe(p, vec4<f32>(1.), 1., normalize(p.normal)));
-    if c.a <= 0. { discard; }
-    return faux_keep(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)), 1.);
+fn faux_line(e: FauxEdge) -> @location(0) vec4<f32> {
+    let c = look_outline(faux_describe(faux_edge(e), vec4<f32>(1.), 1., normalize(e.normal)));
+    let a = clamp(c.a, 0., 1.) * e.fade;
+    if a <= 0.004 { discard; }
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)) * a, a);
 }
 
 @fragment

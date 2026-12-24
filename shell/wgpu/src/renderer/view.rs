@@ -505,6 +505,7 @@ impl GpuRenderer {
             // 内置天空的管线布局只有组 0，之后要重新绑上其余的组。
             pass.set_bind_group(2, &self.fx.targets.sample, &[]);
         }
+        self.world.draw_lines(&mut pass, pipes, &self.textures, &shot.seen, mirrored);
         if !shot.chunks.is_empty() {
             pass.set_pipeline(pipes.get(Pipe::ChunkClear, mirrored));
             pass.set_bind_group(1, white, &[]);

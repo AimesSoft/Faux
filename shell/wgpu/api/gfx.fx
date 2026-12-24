@@ -167,6 +167,7 @@ extern fn upload_skinned_uv(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scal
 extern fn draw_skinned(mesh_id: i32, x: f32, y: f32, z: f32, yaw: f32, scale: f32, pose: [f32], tint: Color, extra: f32 = 0.0)
 
 /// 之后画的曲面和带骨骼的曲面加描边（反向外壳法），width 是屏幕逻辑像素，随距离适当变细；0 关闭。每帧开始是 0。
+/// 实际宽度还要乘顶点附加值（0..127 对应 0..1），发梢一类可以逐渐变细；附加值为 0 的地方不描。细到不足一个物理像素时改为变淡。
 /// 画风可以定义 `fn look_outline(s: Surface) -> vec4<f32>` 决定颜色与哪里不描（alpha 0），没定义就用 color。
 extern fn outline(width: f32, color: Color)
 

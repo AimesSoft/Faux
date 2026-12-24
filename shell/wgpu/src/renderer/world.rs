@@ -112,6 +112,7 @@ pub(super) struct Mesh {
     skin: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     format: wgpu::IndexFormat,
+    lined: u32,
     opaque: u32,
     count: u32,
 }
@@ -164,6 +165,8 @@ struct Item {
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Solid,
+    /// 要描边的面。
+    Lined,
     Clear,
     All,
 }
@@ -303,6 +306,7 @@ impl World {
                 skin: (!upload.skin.is_empty()).then(|| buffer(bytemuck::cast_slice(&upload.skin), vertex)),
                 indices,
                 format,
+                lined: upload.lined,
                 opaque: upload.opaque,
                 count: upload.indices.len() as u32,
             },
@@ -483,8 +487,8 @@ impl World {
             if mesh.opaque > 0 && !item.clear {
                 self.places.push(item.place);
                 extend(&mut seen.solid, item.mesh, Part::Solid, at);
-                if item.place.width > 0. && !eye.shadow {
-                    extend(&mut seen.lines, item.mesh, Part::Solid, at);
+                if item.place.width > 0. && mesh.lined > 0 && !eye.shadow {
+                    extend(&mut seen.lines, item.mesh, Part::Lined, at);
                 }
             }
             if !eye.shadow && (item.clear || mesh.opaque < mesh.count) {
@@ -591,6 +595,7 @@ impl World {
         pass.set_index_buffer(mesh.indices.slice(..), mesh.format);
         let indices = match draw.part {
             Part::Solid => 0..mesh.opaque,
+            Part::Lined => 0..mesh.lined,
             Part::Clear => mesh.opaque..mesh.count,
             Part::All => 0..mesh.count,
         };
@@ -634,7 +639,6 @@ impl World {
         mirrored: bool,
     ) {
         self.batch(pass, pipes, Some(textures), [Pipe::Surface, Pipe::Skinned], mirrored, &seen.solid);
-        self.batch(pass, pipes, Some(textures), [Pipe::Line, Pipe::SkinnedLine], mirrored, &seen.lines);
         if !seen.strips.is_empty() {
             pass.set_pipeline(pipes.get(Pipe::Strip, mirrored));
             pass.set_bind_group(1, &textures[&-1], &[]);
@@ -643,6 +647,18 @@ impl World {
                 pass.draw(range.clone(), 0..1);
             }
         }
+    }
+
+    /// 描边会淡出，要等天空画好再叠上去。
+    pub fn draw_lines(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        pipes: &Pipes,
+        textures: &HashMap<i32, wgpu::BindGroup>,
+        seen: &Seen,
+        mirrored: bool,
+    ) {
+        self.batch(pass, pipes, Some(textures), [Pipe::Line, Pipe::SkinnedLine], mirrored, &seen.lines);
     }
 
     pub fn draw_clear(
