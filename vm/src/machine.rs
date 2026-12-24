@@ -61,6 +61,12 @@ impl Overlay {
     }
 }
 
+impl serde::Serialize for Overlay {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value().serialize(serializer)
+    }
+}
+
 impl PartialEq<Value> for Overlay {
     fn eq(&self, other: &Value) -> bool {
         match self {
