@@ -2,6 +2,7 @@
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
 use crate::{chunk,font8x8};
+mod effects;
 use crate::protocol::{
     BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
 };
@@ -12,88 +13,7 @@ use wgpu::util::DeviceExt;
 
 const BUILTIN_FONT_SLOT: i32 = i32::MIN;
 
-const SHADER_3D: &str = r#"
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    light_dir: vec4<f32>,   // xyz = dir, w = intensity
-    ambient: vec4<f32>,     // x = ambient, yzw = sky tint
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var base_tex: texture_2d<f32>;
-@group(1) @binding(1) var base_sampler: sampler;
-
-struct VertexIn {
-    @location(0) pos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) color: vec4<f32>,
-};
-
-struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) world: vec3<f32>,
-    @location(4) material: f32,
-};
-
-@vertex
-fn vs_main(v: VertexIn) -> VertexOut {
-    var out: VertexOut;
-    out.clip_pos = u.view_proj * vec4<f32>(v.pos, 1.0);
-    out.normal = v.normal;
-    out.uv = v.uv;
-    out.color = v.color;
-    out.world = v.pos;
-    out.material = 0.;
-    return out;
-}
-
-@vertex
-fn vs_chunk(@location(0) origin: vec4<i32>, @location(1) span:vec4<u32>,
-            @location(2) tint:vec4<f32>, @builtin(vertex_index) vertex:u32) -> VertexOut {
-    let axis = origin.w / 2;
-    var order = array<u32,6>(0u,1u,2u,2u,1u,3u);
-    let corner = order[vertex];
-    let uv = vec2<f32>(f32(corner & 1u),f32(corner >> 1u));
-    let a = uv.x * f32(span.x);
-    let b = uv.y * f32(span.y);
-    var n = vec3<f32>(0,1,0);
-    var delta = vec3<f32>(a,0,b);
-    if axis == 1 { n=vec3<f32>(0,0,1); delta=vec3<f32>(a,b,0); }
-    if axis == 2 { n=vec3<f32>(1,0,0); delta=vec3<f32>(0,b,a); }
-    let ao = f32((span.z >> (corner*2u)) & 3u);
-    var out: VertexOut;
-    out.material = round(tint.a*255.);
-    out.world = vec3<f32>(origin.xyz) + delta;
-    out.clip_pos = u.view_proj * vec4<f32>(out.world,1);
-    out.normal = select(n,-n,(origin.w & 1)==1);
-    out.uv = uv;
-    out.color = vec4<f32>(tint.rgb*(1.0-ao*0.14),select(1.,0.67,out.material==1.));
-    return out;
-}
-
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(base_tex, base_sampler, in.uv);
-    if texel.a < 0.1 { discard; }
-    let n = normalize(in.normal);
-    let l = normalize(u.light_dir.xyz);
-    let axis_shade = select(
-        select(0.82, 0.68, abs(n.x) > 0.5),
-        select(0.54, 1.00, n.y > 0.0),
-        abs(n.y) > 0.5,
-    );
-    let half_lambert = dot(n, l) * 0.5 + 0.5;
-    let dir_factor = mix(0.78, 1.08, half_lambert);
-    let light_gain = clamp(u.ambient.x * 0.50 + u.light_dir.w * 0.68, 0.35, 1.12);
-    let shade = clamp(axis_shade * dir_factor * light_gain, 0.28, 1.04);
-    let rgb = texel.rgb * in.color.rgb * shade;
-    return vec4<f32>(rgb, texel.a * in.color.a);
-}
-"#;
+const SHADER_3D: &str = include_str!("scene.wgsl");
 
 const SHADER_LINE_3D: &str = r#"
 struct Uniforms {
@@ -195,6 +115,13 @@ struct Uniforms3D {
     view_proj: [[f32; 4]; 4],
     light_dir: [f32; 4],
     ambient: [f32; 4],
+    sun_vp:[[f32;4];4],
+    eye:[f32;4],
+    settings:[f32;4],
+    forward:[f32;4],
+    right:[f32;4],
+    up:[f32;4],
+    lamps:[[[f32;4];2];4],
 }
 
 #[repr(C)]
@@ -297,7 +224,8 @@ pub struct GpuRenderer {
     scene_tex: wgpu::Texture,
     scene_view: wgpu::TextureView,
     scene_bg: wgpu::BindGroup,
-    depth_view: wgpu::TextureView,
+    fx:effects::Effects,
+    shadow_layout:wgpu::BindGroupLayout,
 
     textures: HashMap<i32, wgpu::BindGroup>,
     loaded_paths: HashMap<i32, String>,
@@ -331,6 +259,7 @@ impl GpuRenderer {
                 view_proj: mat4_identity(),
                 light_dir: [0.4, 0.85, 0.35, 1.0],
                 ambient: [0.45, 0.5, 0.7, 1.0],
+                ..Uniforms3D::zeroed()
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -395,9 +324,11 @@ impl GpuRenderer {
             label: Some("faux_shader_3d"),
             source: wgpu::ShaderSource::Wgsl(SHADER_3D.into()),
         });
+        let shadow_layout=effects::shadow_layout(&device);
+        let fx=effects::Effects::new(&device,&mod_3d,&uniform_bgl,&shadow_layout,(width,height,-1));
         let layout_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_layout_3d"),
-            bind_group_layouts: &[&uniform_bgl, &tex_bgl],
+            bind_group_layouts: &[&uniform_bgl, &tex_bgl,&shadow_layout],
             push_constant_ranges: &[],
         });
         let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>, chunk:bool| {
@@ -415,7 +346,7 @@ impl GpuRenderer {
                     entry_point: Some("fs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: scene_format,
+                        format: effects::HDR,
                         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -473,7 +404,7 @@ impl GpuRenderer {
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: scene_format,
+                    format: effects::HDR,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -568,7 +499,7 @@ impl GpuRenderer {
         )
         .expect("built-in passthrough shader must compile");
 
-        let (scene_tex, scene_view, scene_bg, depth_view) =
+        let (scene_tex, scene_view, scene_bg) =
             Self::create_targets(&device, &post_bgl, &sampler_linear, scene_format, width, height);
 
         let mut textures = HashMap::new();
@@ -603,7 +534,7 @@ impl GpuRenderer {
             scene_tex,
             scene_view,
             scene_bg,
-            depth_view,
+            fx,shadow_layout,
             textures,
             loaded_paths: HashMap::new(),
             cached_meshes: HashMap::new(),
@@ -627,7 +558,7 @@ impl GpuRenderer {
         }
         self.width = width;
         self.height = height;
-        let (st, sv, sbg, dv) = Self::create_targets(
+        let (st, sv, sbg) = Self::create_targets(
             &self.device,
             &self.post_bgl,
             &self.sampler_linear,
@@ -638,7 +569,6 @@ impl GpuRenderer {
         self.scene_tex = st;
         self.scene_view = sv;
         self.scene_bg = sbg;
-        self.depth_view = dv;
     }
 
     fn create_targets(
@@ -648,7 +578,7 @@ impl GpuRenderer {
         scene_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, wgpu::TextureView) {
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
         let scene_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("faux_scene_color"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -668,18 +598,7 @@ impl GpuRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         });
-        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("faux_depth"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        (scene_tex, scene_view, scene_bg, depth_view)
+        (scene_tex, scene_view, scene_bg)
     }
 
     fn upload_rgba_texture(
@@ -879,7 +798,19 @@ impl GpuRenderer {
         let aspect = self.width as f32 / self.height as f32;
         let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
         let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 512.0);
+        let [seconds,fog,quality,exposure,bloom]=frame.atmosphere.unwrap_or([0.,1.,-1.,1.,0.]);
+        self.fx.prepare(&self.device,&self.shadow_layout,(self.width,self.height,quality as i32));
+        let targets=&self.fx.targets;
+        let [x,y,z]=frame.camera.eye;
+        let forward=[-view[0][2],-view[1][2],-view[2][2]];
+        let basis=|i:usize,s:f32|[view[0][i]/proj[i][i],view[1][i]/proj[i][i],view[2][i]/proj[i][i],2./s];
+        let mut lamps=[[[0.;4];2];4];
+        for (out,lamp) in lamps.iter_mut().zip(&frame.lamps) {*out=*lamp;}
         let uniforms = Uniforms3D {
+            eye:[x,y,z,seconds],settings:[fog,quality,exposure,bloom],lamps,
+            forward:[forward[0],forward[1],forward[2],0.],
+            right:basis(0,targets.width as f32),up:basis(1,targets.height as f32),
+            sun_vp:effects::sun_matrix(frame.camera.eye,forward,frame.light.dir,quality as i32),
             view_proj: mat4_mul(proj, view),
             light_dir: [frame.light.dir[0], frame.light.dir[1], frame.light.dir[2], frame.light.intensity],
             ambient: [frame.light.ambient, frame.clear_color[0], frame.clear_color[1], frame.clear_color[2]],
@@ -974,12 +905,33 @@ impl GpuRenderer {
             label: Some("faux_frame_encoder"),
         });
 
-        // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先常驻静态不透明、再动态不透明、后半透明、再 3D 线框）
+        if quality>=1. && frame.light.dir[1]>0. {
+            let sun=Uniforms3D{view_proj:uniforms.sun_vp,..uniforms};
+            self.queue.write_buffer(&self.fx.sun_buffer,0,bytemuck::bytes_of(&sun));
+            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{
+                label:Some("sun"),color_attachments:&[],
+                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
+                    view:&targets.shadow,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None
+                }),timestamp_writes:None,occlusion_query_set:None
+            });
+            pass.set_pipeline(&self.fx.shadow_chunk);
+            pass.set_bind_group(0,&self.fx.sun_bg,&[]);
+            for id in &frame.draw_meshes {
+                if let Some(m)=self.chunks.get(id) && m.bounds.visible(&sun.view_proj) {m.draw(&mut pass,false);}
+            }
+            pass.set_pipeline(&self.fx.shadow_box);
+            let cached=frame.draw_meshes.iter().filter_map(|id|self.cached_meshes.get(id)).flat_map(|m|&m.opaque_batches);
+            for (_,buf,count) in cached.chain(&gpu_3d_opaque){
+                pass.set_vertex_buffer(0,buf.slice(..));
+                pass.draw(0..*count,0..1);
+            }
+        }
+        // 主视图：先不透明、再天空和透明面。
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_3d"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.scene_view,
+                    view: &targets.hdr,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -992,7 +944,7 @@ impl GpuRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: &targets.depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -1001,6 +953,7 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline_3d);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
+            pass.set_bind_group(2,&targets.sample,&[]);
             if !visible.is_empty() {
                 pass.set_pipeline(&self.chunk_solid);
                 pass.set_bind_group(1,&self.textures[&-1],&[]);
@@ -1030,6 +983,12 @@ impl GpuRenderer {
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
             }
+            if frame.atmosphere.is_some(){
+                pass.set_pipeline(&self.fx.sky);
+                pass.draw(0..3,0..1);
+                pass.set_pipeline(&self.pipeline_3d);
+                pass.set_bind_group(2,&targets.sample,&[]);
+            }
             if !visible.is_empty() {
                 pass.set_pipeline(&self.chunk_water);
                 pass.set_bind_group(1,&self.textures[&-1],&[]);
@@ -1057,7 +1016,8 @@ impl GpuRenderer {
             }
         }
 
-        // Pass 2: 2D HUD 叠加到 scene_view
+        self.fx.finish(&mut encoder,&self.queue,&self.scene_view,uniforms.settings);
+        // 界面以原生分辨率绘制，避开曝光和泛光。
         if !gpu_2d.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_2d"),

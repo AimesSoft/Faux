@@ -21,6 +21,12 @@ extern fn camera(eye_x: f32, eye_y: f32, eye_z: f32, yaw: f32, pitch: f32, fov: 
 /// 设置主方向光方向与强度，以及环境光强度。
 extern fn light(dx: f32, dy: f32, dz: f32, intensity: f32 = 1.0, ambient: f32 = 0.45)
 
+/// 启用天空、雾和动态水面；light 的方向指向太阳，负仰角进入夜间。质量 0 省电、1 均衡、2 精细。
+extern fn atmosphere(seconds: f32, fog_distance: f32 = 180.0, quality: i32 = 1, exposure: f32 = 1.0, bloom: f32 = 0.3)
+
+/// 最多四盏局部灯。发光表面用亮度大于 1 的盒体颜色或分块材质 2。
+extern fn point_light(x: f32, y: f32, z: f32, radius: f32, color: Color)
+
 /// 按整数槽位加载贴图（PNG，采用 Nearest 像素采样）。
 /// path 是资源根目录下的相对路径；绝对路径、含 `..` 的或落在资源根目录之外的路径（包括经符号链接）一律被外壳拒绝。
 extern fn load_texture(slot: i32, path: Text)

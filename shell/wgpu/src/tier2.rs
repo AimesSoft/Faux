@@ -497,6 +497,12 @@ pub fn collect_frame_from_host_requests(
     };
     for req in requests {
         match (req.call.as_str(), req.args.as_slice()) {
+            ("wgpu.gfx::atmosphere", [seconds,fog,quality,exposure,bloom]) => {
+                cmd.atmosphere=Some([rt_as_f32(seconds),rt_as_f32(fog).max(1.),rt_as_i32(quality).clamp(0,2) as f32,rt_as_f32(exposure),rt_as_f32(bloom)]);
+            }
+            ("wgpu.gfx::point_light", [x,y,z,r,color]) if cmd.lamps.len()<4 => {
+                cmd.lamps.push([[x,y,z,r].map(rt_as_f32),rt_as_color(color, lanes)]);
+            }
             ("wgpu.gfx::clear", [color]) => {
                 cmd.clear_color = rt_as_color(color, lanes);
             }

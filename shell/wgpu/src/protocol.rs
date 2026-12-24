@@ -280,6 +280,8 @@ pub struct MeshUploadCmd {
 
 #[derive(Clone, Debug)]
 pub struct FrameCommands {
+    pub atmosphere: Option<[f32;5]>,
+    pub lamps: Vec<[[f32;4];2]>,
     pub(crate) chunks: Vec<crate::chunk::Upload>,
     pub(crate) removed: Vec<i32>,
     pub clear_color: [f32; 4],
@@ -301,6 +303,8 @@ impl Default for FrameCommands {
     fn default() -> Self {
         Self {
             chunks: Vec::new(),
+            atmosphere:None,
+            lamps:Vec::new(),
             removed: Vec::new(),
             clear_color: [0.46, 0.74, 0.98, 1.0],
             camera: CameraCmd::default(),
@@ -381,6 +385,12 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
     };
     for req in requests {
         match (req.name.as_str(), req.args.as_slice()) {
+            ("wgpu.gfx.atmosphere", [seconds,fog,quality,exposure,bloom]) => {
+                cmd.atmosphere=Some([as_f32(seconds),as_f32(fog).max(1.),as_i32(quality).clamp(0,2) as f32,as_f32(exposure),as_f32(bloom)]);
+            }
+            ("wgpu.gfx.point_light", [x,y,z,r,color]) if cmd.lamps.len()<4 => {
+                cmd.lamps.push([[x,y,z,r].map(as_f32),as_color(color)]);
+            }
             ("wgpu.gfx.clear", [color]) => {
                 cmd.clear_color = as_color(color);
             }
