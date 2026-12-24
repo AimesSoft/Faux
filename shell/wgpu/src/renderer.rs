@@ -1093,7 +1093,7 @@ impl GpuRenderer {
     }
 }
 
-/// 逐级缩到 1×1。颜色按不透明度加权平均，透明处的底色不会渗进边缘。
+/// 逐级缩到 1×1。颜色按不透明度加权平均，透明处的底色不会渗进边缘；整块透明的地方保留原来的底色。
 fn shrink(image: image::RgbaImage) -> Vec<Vec<u8>> {
     let (mut w, mut h) = (image.width() as usize, image.height() as usize);
     let mut levels = vec![image.into_raw()];
@@ -1104,16 +1104,18 @@ fn shrink(image: image::RgbaImage) -> Vec<Vec<u8>> {
         for y in 0..nh {
             for x in 0..nw {
                 let mut sum = [0u32; 4];
+                let mut weight = 0;
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                     let at = ((2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)) * 4;
                     let a = from[at + 3] as u32;
+                    let share = a * 256 + 1;
                     for c in 0..3 {
-                        sum[c] += from[at + c] as u32 * a;
+                        sum[c] += from[at + c] as u32 * share;
                     }
                     sum[3] += a;
+                    weight += share;
                 }
-                let a = sum[3].max(1);
-                next.extend([sum[0], sum[1], sum[2]].map(|c| ((c + a / 2) / a) as u8));
+                next.extend([sum[0], sum[1], sum[2]].map(|c| ((c + weight / 2) / weight) as u8));
                 next.push(((sum[3] + 2) / 4) as u8);
             }
         }
