@@ -896,6 +896,8 @@ impl Linked {
             7 => Fault::OverlappingInout,
             9 => Fault::Todo,
             super::super::HOST_ERROR => Fault::HostError,
+            super::super::STACK_INDEX_BOUNDS => Fault::OutOfBounds,
+            super::super::MISSING_KEY => Fault::MissingKey,
             10 => {
                 let saved = call.parked.unwrap();
                 let linked = self.clone();
@@ -954,6 +956,11 @@ impl Call<'_, '_, '_> {
         let (tag, value) = value.map_or_else(|| ("none", rt::Value::Record(Default::default())), |value| ("some", value));
         let tag = self.codec().variant(tag);
         self.value(rt::Value::Case(tag, Box::new(value)))
+    }
+
+    /// 投影失败的状态码：容器本身还在而子项缺失时是 `missing`，否则位置已失效。
+    fn missing(&mut self, handle: u64, missing: u32) -> u32 {
+        if self.context.world().collection_len(&self.places[handle as usize]).is_ok() { missing } else { 5 }
     }
 
     fn project(&mut self, handle: u64, step: rt::Step) -> rt::Result<u64> {
@@ -1040,7 +1047,7 @@ impl SharedHosted {
         let codec = Codec { layouts: &self.layouts, ids: &session.ids };
         if self.compact {
             let entry = &session.entries[self.index];
-            let mut frame = HostedFrame { session, entry, inputs: None, scratch: None };
+            let mut frame = HostedFrame { session, entry, inputs: None, scratch: None, _heap: HeapMark::new(session) };
             let mut params = [0; STACK_PARAMS];
             let mut result = [0];
             let params = &mut params[..entry.lowering.param_words];
@@ -1150,6 +1157,16 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host.effect(MixedEffect::HostRequest(request));
+    }
+    fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value> {
+        match self.host.visible_events(layout) {
+            Some(events) => events.map(|value| self.codec.to_value(layout, value)).collect(),
+            None => self.entities.events(world, self.host.segment(), layout),
+        }
+    }
+    fn emit(&mut self, world: &mut rt::Fast, layout: &str, value: rt::Value) {
+        self.entities.emit(world, self.host.segment(), layout, value);
+        self.host.announce();
     }
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
         let entity = self.entities.spawn(world).map_err(exec_status)?;
@@ -1735,16 +1752,16 @@ unsafe extern "C" fn bridge(
         },
         StepPlan::Index(layout) => {
             let Some(index) = index(layout, right) else {
-                return 5;
+                return super::super::STACK_INDEX_BOUNDS;
             };
             match call.project(left, rt::Step::Index(index)) {
                 Ok(handle) => handle,
-                Err(_) => return 5,
+                Err(_) => return call.missing(left, super::super::STACK_INDEX_BOUNDS),
             }
         }
         StepPlan::Key(key) => match call.project(left, rt::Step::Key(key.decode(right))) {
             Ok(handle) => handle,
-            Err(_) => return 5,
+            Err(_) => return call.missing(left, super::super::MISSING_KEY),
         },
         StepPlan::RegistryLookup { rows, result } => {
             let value = &rows[&(left as u32)];

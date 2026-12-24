@@ -145,6 +145,31 @@ fn text() {
 }
 
 #[test]
+fn arrays_are_values() {
+    let path = root().join("native/tests/fixtures/library/arrays.fx");
+    assert_eq!(agree(vec![file(&path, false)], &[37, 400, 5_000], ALL), (vec!["220800".to_owned()], None));
+}
+
+/// 越界和重叠在同一处报出，不论数组嵌在哪里。
+#[test]
+fn array_faults_are_reported_alike() {
+    let shared = "module broken : any\nstruct Row { cells: [i32], spare: [i32] }\nfn join(a: inout [i32], b: inout [i32]) { for i in 0..b.len() { a.push(b[i]) } }\nfn rows() -> [Row] { [Row { cells: [1], spare: [2] }, Row { cells: [3, 4], spare: [5] }] }\n";
+    for (name, body, fails) in [
+        ("fields", "join(&rows[0].cells, &rows[0].spare); join(&rows[0].cells, &rows[1].cells)", false),
+        ("write", "rows[1].cells[2] = 5", true),
+        ("read", "rows[0].cells.push(rows[1].spare[1])", true),
+        ("outer", "rows[at + 1].cells.push(5)", true),
+        ("negative", "rows[0 - at].cells.push(5)", true),
+        ("same", "join(&rows[at].cells, &rows[1].cells)", true),
+        ("inside", "take(&rows[at], &rows[1].cells)", true),
+    ] {
+        let text = format!("{shared}fn take(a: inout Row, b: inout [i32]) {{ a.spare.push(b.len()) }}\nfn work(at: i32) -> i32 {{\n    var rows = rows()\n    {}\n    var sum = 0\n    for row in rows {{ sum += row.cells.len() * 10 + row.spare.len() }}\n    sum\n}}\nfn main() {{ print(format(work(1))) }}\n", body.replace("; ", "\n    "));
+        let (output, fault) = agree(vec![inline(name, &text, false)], &[], ALL);
+        assert_eq!(fault.is_some(), fails, "{name}：{output:?} {fault:?}");
+    }
+}
+
+#[test]
 fn chance_and_noise() {
     passes("chance");
 }

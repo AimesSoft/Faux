@@ -493,7 +493,28 @@ struct TextPool<'a> {
     dynamic: &'a mut Vec<String>,
 }
 
+/// 帧内数组堆的一次进入：离开时归还其间分出的全部数组。
+struct HeapMark<'a> {
+    session: &'a HostedSession,
+    mark: (usize, *mut u64),
+}
+
+impl<'a> HeapMark<'a> {
+    fn new(session: &'a HostedSession) -> Self {
+        Self { session, mark: unsafe { (*session.heap).mark() } }
+    }
+}
+
+impl Drop for HeapMark<'_> {
+    fn drop(&mut self) { unsafe { (*self.session.heap).release(self.mark) } }
+}
+
 impl TextPool<'_> {
+    /// 在帧内堆里分一个数组，字由调用方填。
+    fn array(&mut self, len: usize, stride: usize) -> (u64, *mut u64) {
+        unsafe { (*self.session.heap).array(len, stride) }
+    }
+
     fn get(&self, handle: u64) -> &str {
         let index = handle as usize;
         let statics = &self.session.data.strings;
@@ -648,9 +669,21 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             }
             (Layout::Record(fields), rt::Value::Unit) if fields.is_empty() => {}
             (Layout::Text, rt::Value::Text(text)) => out.push(texts.intern(text.as_str())),
+            (Layout::Array(ty), rt::Value::Array(items)) => out.push(self.flatten_array(ty, items, texts)),
             (_, rt::Value::Word(word)) => out.push(*word),
             _ => unreachable!("区域入口值与布局不符"),
         }
+    }
+    fn flatten_array(&self, ty: &str, items: &[rt::Value], texts: &mut TextPool<'_>) -> u64 {
+        if items.is_empty() { return 0; }
+        let stride = self.words(ty);
+        let (handle, words) = texts.array(items.len(), stride);
+        for (index, item) in items.iter().enumerate() {
+            // 元素里的数组另占堆里更后面的字，不与这一段重叠。
+            let out = unsafe { std::slice::from_raw_parts_mut(words.add(index * stride), stride) };
+            if let rt::Value::Word(word) = item { out[0] = *word; } else { self.flatten_into(ty, item, out, texts); }
+        }
+        handle
     }
     fn flatten_into(&self, id: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>) {
         match (&self.layouts[id], value) {
@@ -671,6 +704,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 out[1 + payload..].fill(0);
             }
             (Layout::Text, rt::Value::Text(text)) => out[0] = texts.intern(text.as_str()),
+            (Layout::Array(ty), rt::Value::Array(items)) => out[0] = self.flatten_array(ty, items, texts),
             (_, rt::Value::Word(word)) => out[0] = *word,
             _ => unreachable!("区域入口值与布局不符"),
         }
@@ -690,6 +724,12 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 rt::Value::Case(tag, Box::new(item))
             }
             Layout::Text => rt::Value::Text(texts.get(words.next().unwrap()).to_owned()),
+            Layout::Array(ty) => {
+                let stride = self.words(ty);
+                let (len, items) = unsafe { super::hosted::array_words(words.next().unwrap(), stride) };
+                rt::Value::Array(if scalar(&self.layouts[ty]) { items.iter().map(|&word| rt::Value::Word(word)).collect() }
+                    else { (0..len).map(|index| self.unflatten(ty, &mut items[index * stride..][..stride].iter().copied(), texts)).collect() })
+            }
             _ => rt::Value::Word(words.next().unwrap()),
         }
     }
@@ -1177,6 +1217,9 @@ trait Structure {
     fn denormalize_for_native(&self, layout: &str, value: rt::Value) -> rt::Value;
     fn call_extern(&self, name: &str, args: &[rt::Value]) -> Option<Result<rt::Value, String>>;
     fn push_host_request(&mut self, request: faux_vm::HostRequest);
+    /// 当前段看得见的某种事件，按发出的先后。
+    fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value>;
+    fn emit(&mut self, world: &mut rt::Fast, layout: &str, value: rt::Value);
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32>;
     fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32>;
     /// `words` 是会话布局 `layout` 的字槽；已装同种组件时按 exec 语义整体替换。
@@ -1199,6 +1242,8 @@ struct SealedStructure<'a, 'b> {
     codec: &'a Codec<'b>,
     extern_handler: Option<&'a faux_vm::ExternHandler>,
     host_requests: &'a mut Vec<faux_vm::HostRequest>,
+    visible: &'a [Event],
+    emitted: &'a mut Vec<Event>,
 }
 
 impl Structure for SealedStructure<'_, '_> {
@@ -1228,6 +1273,12 @@ impl Structure for SealedStructure<'_, '_> {
     }
     fn push_host_request(&mut self, request: faux_vm::HostRequest) {
         self.host_requests.push(request);
+    }
+    fn events(&self, _: &rt::Fast, layout: &str) -> Vec<rt::Value> {
+        self.visible.iter().filter(|event| event.layout == layout).map(|event| self.codec.to_value(layout, &event.value)).collect()
+    }
+    fn emit(&mut self, _: &mut rt::Fast, layout: &str, value: rt::Value) {
+        self.emitted.push(Event { layout: layout.to_owned(), value: self.codec.decode(layout, &value) });
     }
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32> {
         let born = self.births.logical(world.spawn()).map_err(|_| 16u32)?;
@@ -1267,11 +1318,12 @@ struct HostedEntry {
     _components: Vec<usize>,
     _tables: Vec<Vec<u64>>,
     _table_words: Vec<*const u64>,
+    _constants: super::hosted::ArrayConstants,
     input_item: usize,
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; 24],
+    host_ops: [Cell<u64>; 32],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1292,8 +1344,16 @@ struct HostedSession {
     /// 每种输入布局选一个段根负责解码，其余段根共用同一列。
     input_sources: Vec<usize>,
     ids: rt::RuntimeIds,
+    /// 有入口收发事件：段与段之间须由调度器发布。
+    events: bool,
     /// 空闲缓冲组经 `next` 串起，借还时只转移该组的所有权。
     pool: Cell<Option<Box<HostedScratch>>>,
+    /// 帧内数组的堆，各次进入按先进后出共用；地址经裸指针交给区域代码。
+    heap: *mut super::hosted::Heap,
+}
+
+impl Drop for HostedSession {
+    fn drop(&mut self) { drop(unsafe { Box::from_raw(self.heap) }); }
 }
 
 /// 成对查询的外层游标，以及当前左行的出生号、左行前的检查点和右游标。
@@ -1341,6 +1401,7 @@ struct HostedFrame<'a> {
     entry: &'a HostedEntry,
     inputs: Option<&'a inputs::InputColumn>,
     scratch: Option<Box<HostedScratch>>,
+    _heap: HeapMark<'a>,
 }
 
 impl Drop for HostedFrame<'_> {
@@ -1396,8 +1457,9 @@ impl HostedSession {
             result: Vec::with_capacity(entries.iter().map(|e| e.lowering.result_words).max().unwrap_or(0)),
             ..Default::default()
         };
-        Ok(Self { plan: RefCell::new(plan), entries, data, literals, input_sources, ids: ids.clone(),
-            pool: Cell::new(Some(Box::new(scratch))) })
+        let events = entries.iter().any(|entry| !entry.lowering.events.is_empty());
+        Ok(Self { plan: RefCell::new(plan), events, entries, data, literals, input_sources, ids: ids.clone(),
+            pool: Cell::new(Some(Box::new(scratch))), heap: Box::into_raw(super::hosted::Heap::new()) })
     }
 
     fn take_scratch(&self) -> Box<HostedScratch> {
@@ -1421,7 +1483,7 @@ impl HostedSession {
         scratch.buffers.extend(roots.iter_mut().zip(widths).map(|(words, &width)| super::hosted::Buffer {
             words: words.as_mut_ptr(), len: 0, cap: words.len().checked_div(width).unwrap_or(0),
         }));
-        HostedFrame { session: self, entry, inputs: None, scratch: Some(scratch) }
+        HostedFrame { session: self, entry, inputs: None, scratch: Some(scratch), _heap: HeapMark::new(self) }
     }
 }
 
@@ -1432,7 +1494,8 @@ impl HostedEntry {
     {
         let target = &lowering.target;
         let widths = Codec { layouts: &program.config.layouts, ids };
-        let tables = lowering.fill(program, ids, strings).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
+        let mut constants = Default::default();
+        let tables = lowering.fill(program, ids, strings, &mut constants).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
         let table_words: Vec<_> = tables.iter().map(|table| table.as_ptr()).collect();
         let mut fields = Vec::new();
         for (kind, path, width) in &lowering.fields {
@@ -1475,7 +1538,7 @@ impl HostedEntry {
                 buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()), literal_count: 0 },
             slots: Vec::new(),
             _fields: fields, _sums: sums, _components: components, arrays,
-            _tables: tables, _table_words: table_words, host_ops: Default::default(),
+            _tables: tables, _table_words: table_words, _constants: constants, host_ops: Default::default(),
         })
     }
 }
@@ -1538,7 +1601,7 @@ impl HostedFrame<'_> {
             (params.as_ptr(), result.as_mut_ptr(), buffers.as_mut_ptr(), inputs, inputs_len)
         };
         let mut call = Call { entry: &entry.data, births: births.as_ptr(), births_len: births.len(), params, result, buffers,
-            inputs, inputs_len, inputs_item: entry.input_item, metered: metered.into(), depth: 0 };
+            inputs, inputs_len, inputs_item: entry.input_item, metered: metered.into(), depth: 0, heap: session.heap };
         let mut cursor = None;
         let mut fault = rt::RegionFaultV2::default();
         // 短调用通常没有宿主操作。首个回调才借缓冲组、初始化查询状态。
@@ -1632,6 +1695,65 @@ impl HostedFrame<'_> {
                             };
                             *pair = Some((born, checkpoint, next.clone()));
                         }
+                    }
+                    24 | 25 | 30 => {
+                        let (kind, path, layout) = &lowering.array_ops[args.index];
+                        let root = match *kind {
+                            rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
+                            rt::Kind::Resource(id) => rt::Root::Resource(id),
+                            rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
+                        };
+                        let place = path.iter()
+                            .try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
+                            .map_err(region_status)?;
+                        match operation {
+                            24 => {
+                                let value = world.read(&place).map_err(region_status)?;
+                                let output = unsafe { std::slice::from_raw_parts_mut(args.output, structure.words(layout)) };
+                                structure.flatten(layout, &value, output, &mut texts);
+                            }
+                            _ => {
+                                let value = structure.unflatten(layout, args.output, &texts);
+                                world.edit(&place, &rt::Edit::Write(value)).map_err(region_status)?;
+                            }
+                        }
+                    }
+                    26 => {
+                        let layout = &lowering.events[args.index];
+                        let items = structure.events(world, layout);
+                        let stride = structure.words(layout);
+                        let mut handle = 0;
+                        if !items.is_empty() {
+                            let words;
+                            (handle, words) = texts.array(items.len(), stride);
+                            for (index, item) in items.iter().enumerate() {
+                                let output = unsafe { std::slice::from_raw_parts_mut(words.add(index * stride), stride) };
+                                structure.flatten(layout, item, output, &mut texts);
+                            }
+                        }
+                        unsafe { args.output.write(handle) };
+                    }
+                    27 => {
+                        let layout = &lowering.events[args.index];
+                        let value = structure.unflatten(layout, args.output, &texts);
+                        structure.emit(world, layout, value);
+                    }
+                    28 => {
+                        let codes: Vec<u64> = texts.get(args.key).chars().map(u64::from).collect();
+                        let mut handle = 0;
+                        if !codes.is_empty() {
+                            let words;
+                            (handle, words) = texts.array(codes.len(), 1);
+                            unsafe { ptr::copy_nonoverlapping(codes.as_ptr(), words, codes.len()) };
+                        }
+                        unsafe { args.output.write(handle) };
+                    }
+                    29 => {
+                        let (_, codes) = unsafe { super::hosted::array_words(args.key, 1) };
+                        let text: String = codes.iter().map(|&code| u32::try_from(code).ok().and_then(char::from_u32)
+                            .unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+                        let handle = texts.intern(text);
+                        unsafe { args.output.write(handle) };
                     }
                     4 | 5 => {
                         let (kind, path) = &lowering.paths[args.index];
@@ -1845,7 +1967,7 @@ impl Context<'_> {
     /// 旧路径调用者经桩进入区域调用入口：参数按会话布局平铺成字槽，返回值按布局装回旧表示。
     /// 调用费已由调用者扣过；故障经 `table_fault` 原样交给外壳。
     fn hosted_call(&mut self, index: usize, metered: bool, meter: &mut [u64; 2], window: *const u64, out: *mut u64) -> u32 {
-        let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, extern_handler, host_requests, .. } = self;
+        let Self { hosted, world, births, entities, codec, values, frame, segment, table_fault, extern_handler, host_requests, visible, emitted, .. } = self;
         let hosted = hosted.as_ref().expect("缺托管区域会话");
         let mut call = hosted.frame(index);
         {
@@ -1866,6 +1988,8 @@ impl Context<'_> {
             codec,
             extern_handler: extern_handler.as_ref(),
             host_requests,
+            visible,
+            emitted,
         };
         match call.invoke(world.fast_mut(), &mut structure, meter, metered) {
             Ok(()) => {
@@ -2203,12 +2327,16 @@ impl Context<'_> {
                     Some(self.project(left, step)?)
                 }
                 Op::Index(_, _, key) | Op::Key(_, _, key) => {
-                    let step = if matches!(region.steps[pc as usize].op, Op::Index(..)) {
-                        rt::Step::Index(self.index(ty(key), right)?)
+                    let (step, missing) = if matches!(region.steps[pc as usize].op, Op::Index(..)) {
+                        let index = self.index(ty(key), right).map_err(|_| super::STACK_INDEX_BOUNDS)?;
+                        (rt::Step::Index(index), super::STACK_INDEX_BOUNDS)
                     } else {
-                        rt::Step::Key(self.key(ty(key), right))
+                        (rt::Step::Key(self.key(ty(key), right)), super::MISSING_KEY)
                     };
-                    Some(self.project(left, step)?)
+                    // 容器本身还在而子项缺失，报越界或键不存在。
+                    Some(self.project(left, step).map_err(|error| {
+                        if error == 5 && self.world.fast().collection_len(&self.places[left as usize]).is_ok() { missing } else { error }
+                    })?)
                 }
                 Op::ProbeIndex(dst, base, key) => {
                     let projection = match self.codec.layouts[ty(base)] {
@@ -3529,6 +3657,8 @@ impl<'a, E: Entries> Session<'a, E> {
             codec: &context.codec,
             extern_handler: context.extern_handler.as_ref(),
             host_requests: &mut context.host_requests,
+            visible: &context.visible,
+            emitted: &mut context.emitted,
         };
         call.invoke(context.world.fast_mut(), &mut structure, meter, metered)
             .map_err(|(kind, site)| ExecutionFault { kind, frame: self.frame, segment, site })
@@ -3710,6 +3840,7 @@ impl<'a, E: Entries> Session<'a, E> {
                 9 => Fault::Todo,
                 super::HOST_ERROR => Fault::HostError,
                 super::STACK_INDEX_BOUNDS => Fault::OutOfBounds,
+                super::MISSING_KEY => Fault::MissingKey,
                 _ => unreachable!("原生退出状态未知"),
             };
             return Err(ExecutionFault {
@@ -3739,13 +3870,13 @@ impl<'a, E: Entries> Session<'a, E> {
     ) -> Result<(), ExecutionFault> {
         self.step_inputs(systems, Cow::Borrowed(inputs), None, budget, fuel)
     }
-    /// 同步区域只能经结构接口改实体和发送宿主请求，不会读写事件出箱、排队或挂起。
+    /// 不收发事件的同步区域只经结构接口改实体和发送宿主请求，也不会排队或挂起。
     /// 先核对整帧入口，再开始事务；只要有一个普通段，就仍由调度器按原序推进整帧。
     fn advance(&mut self, systems: &[String], budget: u64, fuel: u64) -> Result<(), ExecutionFault> {
         let Some(hosted) = &self.context.hosted else {
             return self.attempt(systems, budget, fuel, true);
         };
-        if !self.queued.is_empty() || !self.context.schedules.is_empty() {
+        if hosted.events || !self.queued.is_empty() || !self.context.schedules.is_empty() {
             return self.attempt(systems, budget, fuel, true);
         }
         if self.sync_roots.len() != systems.len() || self.sync_roots.iter().zip(systems)

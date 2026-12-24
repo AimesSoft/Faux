@@ -202,7 +202,7 @@ impl Lowering {
         }
         emitter.legacy.image.layouts = super::shapes(program, consulted, emitter.legacy.peeked.take());
         if tabled {
-            emitter.legacy.image.fill(program, ids, emitter.legacy.strings)?;
+            emitter.legacy.image.fill(program, ids, emitter.legacy.strings, &mut super::ArrayConstants::default())?;
         }
         shared.sites.extend(emitter.legacy.sites);
         Ok(emitter.legacy.image)
@@ -226,13 +226,14 @@ impl<'a> OptimizedEmitter<'a> {
         let symbol = format!("n6_hosted_{index}");
         let traps = super::super::assume_traps();
         let mut legacy = Emitter {
+            handles: false,
+            calls: false,
+            facts: Default::default(),
             program,
             ids,
             serial: 0,
             stack: vec![],
             site: String::new(),
-            cased: BTreeSet::new(),
-            written: BTreeSet::new(),
             strings,
             site_base,
             sites: vec![],
@@ -253,6 +254,7 @@ impl<'a> OptimizedEmitter<'a> {
                 array_ops: vec![],
                 installs: vec![],
                 formats: vec![],
+                events: vec![],
                 externs: vec![],
                 calls: vec![],
                 callee_facts: vec![],
@@ -542,6 +544,7 @@ impl OptimizedEmitter<'_> {
             Slot::BufferElement(buffer, at, epoch) => {
                 writeln!(body, "{name}.kind = N6_PHI_BUFFER_ELEMENT; {name}.a = {buffer}; {name}.b = {at}; {name}.c = {epoch};").unwrap();
             }
+            Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) => unreachable!("优化形的数组值只有帧内缓冲"),
             Slot::TableRef { key, function, pc, path } => {
                 let function = function_id(function, &mut self.functions);
                 let path = intern(&mut self.paths.clone(), path.clone());
@@ -1566,7 +1569,7 @@ impl OptimizedEmitter<'_> {
                 let metered = if owned { "1" } else { "call->metered" };
                 writeln!(self.body, "{{ const N6Slot *slot = entry->slots + {call_index}; const N6Entry *target = slot->entry;").unwrap();
                 writeln!(self.body, "N6Buffer nested_buffers[target->buffer_count ? target->buffer_count : 1]; memset(nested_buffers, 0, sizeof(nested_buffers));").unwrap();
-                writeln!(self.body, "N6Call nested = {{target, call->births, call->births_len, {input}, {output}, nested_buffers, NULL, 0, 0, {metered}, call->depth + 1}};").unwrap();
+                writeln!(self.body, "N6Call nested = {{target, call->births, call->births_len, {input}, {output}, nested_buffers, NULL, 0, 0, {metered}, call->depth + 1, call->heap}};").unwrap();
                 writeln!(self.body, "if (target->queries) N6_HOST(21, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal});").unwrap();
                 writeln!(self.body, "uint32_t nested_status = slot->code(ctx, &nested); if (nested_status) return nested_status;").unwrap();
                 writeln!(self.body, "if (target->queries) N6_HOST(22, {call_index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); }}").unwrap();
@@ -1807,11 +1810,12 @@ fn phi_meta(slot: Slot, rows: &mut Vec<Vec<(u64, Value)>>, frozen: &mut Vec<Vec<
         Slot::Input(_) => PhiMeta::Input,
         Slot::Key(place, _) => PhiMeta::Key { kind: place.kind, path: place.path },
         Slot::ArrayCursor(array, _) => PhiMeta::ArrayCursor(array),
+        Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) => unreachable!("优化形的数组值只有帧内缓冲"),
     })
 }
 
 /// 静态调用图上 `from` 能否经普通调用或进入下层到达 `to`。
-fn reaches(program: &Program, from: &str, to: &str) -> bool {
+pub(super) fn reaches(program: &Program, from: &str, to: &str) -> bool {
     let mut seen = BTreeSet::new();
     let mut pending = vec![from.to_owned()];
     while let Some(name) = pending.pop() {

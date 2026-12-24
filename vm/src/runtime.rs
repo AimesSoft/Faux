@@ -354,6 +354,12 @@ pub(crate) struct EntityDirectory<'a> {
 }
 
 impl EntityDirectory<'_> {
+    pub(crate) fn events(&self, fast: &rt::Fast, segment: u64, layout: &str) -> Vec<rt::Value> {
+        fast.events(segment, self.symbols.id(layout)).cloned().collect()
+    }
+    pub(crate) fn emit(&self, fast: &mut rt::Fast, segment: u64, layout: &str, value: rt::Value) {
+        fast.enqueue(segment, rt::Packet::Event(self.symbols.id(layout), value));
+    }
     pub(crate) fn invalidate(&mut self) {
         *self.topology = self.topology.checked_add(1).expect("查询拓扑版本耗尽");
     }

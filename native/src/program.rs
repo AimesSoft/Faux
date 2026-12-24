@@ -87,6 +87,8 @@ const TABLE_READ_PAIR: i128 = -7;
 const HOSTED_CALL: i128 = -8;
 const TABLE_DISTANCE_DONE: i32 = 16;
 const STACK_INDEX_BOUNDS: u32 = 17;
+/// 容器位置有效，映射里没有这个键。
+const MISSING_KEY: u32 = 18;
 pub(crate) const HOST_ERROR: u32 = 12;
 
 fn sleeping(region: &Region) -> bool {
@@ -782,7 +784,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             if seen.contains(callee) { continue; }
             let mut probe = hosted::StaticData::default();
             let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, None, &mut probe)
-                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, &mut probe));
+                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, false, &mut probe));
             if compiled.is_ok() {
                 seen.insert(callee.clone());
                 entries.push(callee.clone());
@@ -808,7 +810,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
                 .or_else(|_| {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, target, index, root, false, false, &mut hosted_data)
                 });
             let entry = match compiled {
                 Ok(entry) => entry,
@@ -862,7 +864,7 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         } else {
             match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, None, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
-                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
+                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, false, &mut hosted::StaticData::default()) {
                     Ok(_) => return true,
                     Err(_) => error,
                 },
@@ -928,7 +930,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
                 Err(_) => {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, true, &mut hosted_data)
                 }
             };
             match compiled {
