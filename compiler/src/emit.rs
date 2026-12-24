@@ -180,6 +180,23 @@ pub(crate) fn core_rule(res: &Resolution, implementation: &crate::types::Impleme
 }
 
 impl Context<'_> {
+    /// 不运行就能知道的条件：字面值、本模块的 `bool` 常量，以及它们的与、或、非。
+    fn known(&self, file: usize, expr: &Expr) -> Option<bool> {
+        match &expr.kind {
+            ExprKind::Bool(value) => Some(*value),
+            ExprKind::Unary { op: ast::UnOp::Not, operand } => self.known(file, operand).map(|value| !value),
+            ExprKind::Binary { op: ast::BinOp::And, left, right } => Some(self.known(file, left)? && self.known(file, right)?),
+            ExprKind::Binary { op: ast::BinOp::Or, left, right } => Some(self.known(file, left)? || self.known(file, right)?),
+            _ => {
+                let Some(Target::Sym(id)) = self.res.refs.get(&(file, expr.id)) else { return None };
+                let symbol = &self.res.symbols[id.0];
+                match &self.program.files[symbol.file].1.decls[symbol.decl].kind {
+                    DeclKind::Const { value, .. } if symbol.file == file => self.known(file, value),
+                    _ => None,
+                }
+            }
+        }
+    }
     fn literal(&self, file: usize, expr: &Expr) -> Result<Value, String> {
         use crate::code::Value as Literal;
         match self.checked.literals.get(&(file, expr.id)) {
@@ -2267,16 +2284,15 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             if let DeclKind::Patch(patch) = &source.kind {
                 let sym = res.decl_syms[&(file, index)];
                 let binding = checked.bindings.iter().find(|binding| binding.patch == sym).unwrap();
-                if let Some(when) = &patch.when {
-                    match when.kind {
-                        ExprKind::Bool(false) => continue,
-                        ExprKind::Bool(true) => {}
-                        _ if instance_check => {
-                            let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
-                            artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
-                        }
-                        _ => return Err(format!("{path}:{}: 格式 1 没有补丁启用条件", source.pos.line)),
-                    }
+                // 编译时就定下来的条件不留痕迹；其余的写进补丁体，不成立时直接走下游。
+                let when = match patch.when.as_ref().map(|when| (when, ctx.known(file, when))) {
+                    Some((_, Some(false))) => continue,
+                    Some((when, None)) => Some(when),
+                    _ => None,
+                };
+                if let Some(when) = when && instance_check {
+                    let body = ctx.initializers(file, std::iter::once(when))?.unwrap();
+                    artifact.decls.push(instance_root(&artifact.pkg, format!("$patch-condition.{index}"), body));
                 }
                 let host = &res.symbols[binding.target.0];
                 let declaration = ctx.declaration(host.file, host.decl)?;
@@ -2318,6 +2334,9 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     if number > 0 {
                         id.name = format!("{}@{}", id.name, number + 1)
                     }
+                    if when.is_some() && !instance_check && matches!(advice, ast::Advice::Adjust { .. } | ast::Advice::Case { .. }) {
+                        return Err(format!("{path}:{}: 数值修改和 `case` 的 `when` 只能用本模块的 `bool` 常量", source.pos.line));
+                    }
                     let (advice, body) = if let ast::Advice::Adjust { op, amount } = advice {
                         let n = match checked.literals.get(&(file, amount.id)) {
                             Some(crate::code::Value::Int(value)) => json!(value),
@@ -2345,7 +2364,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                             params: api.params.clone(),
                             hosts: HashMap::new(),
                         };
-                        let (advice, block) = match advice {
+                        let (mut advice, block) = match advice {
                             ast::Advice::Around { params, body, .. } | ast::Advice::Replace { params, body } => {
                                 for (binder, slot) in params.iter().zip(&api.params) {
                                     tree.locals.insert(res.binders[&(file, binder.id)], slot.key.clone());
@@ -2381,7 +2400,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                             }
                             _ => return Err(format!("{path}:{}: 通知种类尚未发射", source.pos.line)),
                         };
-                        crate::walk::block(block, &mut |_| {}, &mut |expr| {
+                        let mut host = |expr: &Expr| {
                             if let Some(Target::Host(name)) = res.refs.get(&(file, expr.id))
                                 && !tree.hosts.contains_key(name)
                             {
@@ -2403,8 +2422,23 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                                 }
                                 api.captures.push(slot);
                             }
-                        });
-                        let root = tree.source_block(block, &tree.result.clone())?;
+                        };
+                        crate::walk::block(block, &mut |_| {}, &mut host);
+                        if let Some(when) = when { crate::walk::expr(when, &mut |_| {}, &mut host); }
+                        let mut root = tree.source_block(block, &tree.result.clone())?;
+                        if let Some(when) = when {
+                            let (ty, pos) = (tree.result.clone(), when.pos);
+                            let test = tree.expr(when, false)?;
+                            let skip = match advice {
+                                Advice::Around | Advice::Replace => {
+                                    advice = Advice::Around;
+                                    tree.val(Op::Next { replace: vec![] }, ty.clone(), pos, &[])
+                                }
+                                Advice::Map => tree.val(Op::Local { slot: "$result".into() }, ty.clone(), pos, &[]),
+                                _ => tree.empty(pos),
+                            };
+                            root = tree.val(Op::Branch, ty, pos, &[test, root, skip]);
+                        }
                         (
                             advice,
                             Some(Body {

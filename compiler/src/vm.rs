@@ -829,14 +829,8 @@ impl Machine {
                     let entries = self.registries.entry(*registry).or_default();
                     let owner = self.generator.as_ref().map(|(func, _)| *func);
                     let index = match entries.iter().position(|(existing, _)| *existing == name) {
-                        // 同一个生成器登记两次同名条目是错误，和别处重名一样不能悄悄覆盖。
-                        Some(index) if self.registry_versions.get(&(*registry, index)).is_some_and(|list| list.iter().any(|(by, _)| *by == owner)) => {
-                            return Err(Trouble::Internal(format!("重复登记：{name}")));
-                        }
-                        Some(index) => {
-                            entries[index].1 = value.clone();
-                            index
-                        }
+                        // 名字已经有人登记过就是错误，和装载时一样，不能悄悄覆盖。
+                        Some(_) => return Err(Trouble::Internal(format!("重复登记：{name}"))),
                         None => {
                             entries.push((name, value.clone()));
                             entries.len() - 1

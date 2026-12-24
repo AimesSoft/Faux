@@ -129,7 +129,7 @@ fn setup() { start publish(); start observe() }
 }
 
 #[test]
-fn generators_see_own_and_explicit_predecessor_versions() {
+fn generators_see_only_earlier_entries_and_explicit_predecessors() {
     let host = r#"
 stage seed
 struct Item { n: i32 }
@@ -138,7 +138,7 @@ define Stock.seed = Item { n: 1 }
 "#;
     let producer = r#"module producer : sim
 use t.*
-generate supply in seed { define Stock["seed"] = Item { n: 6 } }
+generate supply in seed { define Stock["supplied"] = Item { n: 6 } }
 "#;
     let counter = r#"module counter : sim
 use t.*
@@ -159,9 +159,15 @@ generate sample in seed after producer.seed {
 "#;
     for order in [[producer, counter, follower], [follower, counter, producer]] {
         let snap = load(host, &order).snapshot();
-        assert!(snap.contains(r#""isolated":{"n":3}"#), "{snap}");
-        assert!(snap.contains(r#""dependent":{"n":6}"#), "{snap}");
+        assert!(snap.contains(r#""isolated":{"n":1}"#), "{snap}");
+        assert!(snap.contains(r#""dependent":{"n":7}"#), "{snap}");
     }
+    let clash = r#"module clash : sim
+use t.*
+generate again in seed { define Stock["seed"] = Item { n: 6 } }
+"#;
+    let failed = std::panic::catch_unwind(|| load(host, &[clash]).snapshot());
+    assert!(failed.map_or(true, |snap| !snap.contains(r#""fault":null"#)), "重名登记应当失败");
 }
 
 #[test]

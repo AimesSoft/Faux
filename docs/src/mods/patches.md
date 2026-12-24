@@ -1,6 +1,6 @@
 # 补丁基础
 
-本页介绍如何用 `patch` 包裹已有函数，理解 `around` 与 `next` 的行为，以及 `before`、`after`、`map`、`replace` 四种简写和条件补丁 `when`。
+本页介绍如何用 `patch` 包裹已有函数，理解 `around` 与 `next` 的行为，使用 `before`、`after`、`map`、`replace` 四种简写与条件补丁 `when`，以及给已登记的条目打补丁。
 
 ## 本体：一个极小的战斗模块
 
@@ -98,5 +98,26 @@ patch higher_cap on armor_cap {
 ## 条件补丁：`when`
 
 如果某个补丁只希望在特定条件成立时生效，可以在 `on` 之前加 `when` 子句（如上面的 `patch fast_move when double_speed on base_speed`）。`when` 后的条件表达式必须是 `bool` 类型且不能修改状态；条件为 `false` 时，该补丁跳过自身逻辑直接进入下游。
+
+## 给已登记的条目打补丁
+
+除了函数，模组也可以给本体已登记的条目打补丁，目标写成 `注册表.名字`，写法与给函数打补丁相同。承接 [数据阶段](../game/data-stages.md) 中的 `game.items`，给面包加价可以写成：
+
+```fx
+module sturdy_bread : sim
+use game.items.*
+
+patch pricier on Items.bread {
+    map(item) { item with { price: item.price + 2 } }
+}
+```
+
+`map` 拿到的是条目现在的内容，交回新的内容；`item with { 字段: 新值 }` 会复制一份并替换写出的字段，没写的字段保持不变。
+
+条目补丁遵循以下规则：
+
+- 条目相当于一个没有参数的函数，内容就是它的返回值，因此 `around() { ... next() ... }`、`replace() { ... }`、`when` 与 `order`（见 [顺序与冲突](ordering-and-conflicts.md)）都照常适用。
+- 多个模组修改同一个条目时会一层层套上去，后一层看到的是前一层改过的内容；修改的是不同字段时，两边的改动都会留下。可交换的 `add`、`scale` 等（见 [可交换的数值修改](adjustments.md)）只能用在数值上，不能直接用在整个条目上。
+- 目标不存在时，加载前就会报错。在生成器里用 `define 注册表[文本]` 算出名字的条目没有固定名字，不能直接作为目标；要改这类条目，需要给那个生成器或它调用的函数打补丁。
 
 接下来读什么：[选择器与宿主变量](selectors.md)。
