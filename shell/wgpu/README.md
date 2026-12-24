@@ -35,6 +35,37 @@ fn draw_sample_chunk() {
 - **合成顺序**：三维场景先执行内置调色与泛光合成，再绘制 2D HUD，最后执行可选的模组全屏后处理着色器。
 - **文字绘制**：纯 ASCII 字符使用内置 8×8 等宽位图字体；在 Apple 平台上通过系统字形图集绘制中文，单帧最多缓存 256 个不同的非 ASCII 字符。
 
+## 平滑曲面与程序画风
+
+除了方块，程序还可以交付带法线的平滑网格，并用自己的 WGSL 决定一切表面、天空和调色的样子。`examples/look/` 是一个完整的例子：曲面的岛、成片的草、会挥动的触手、水面，以及一座只在倒影里出现的塔。
+
+- **网格**：`upload_surface` 上传静态曲面，`upload_skinned` 上传带骨骼的曲面，名字带 `_uv` 的版本多一份贴图坐标；`load_mesh` 从资源目录读入同样内容的文件。版本查询、卸载与分块网格共用一套编号。
+- **摆放**：`draw_mesh` 按原位画一份；`draw_surface` 可以移动、旋转、缩放和染色，同一网格的多次摆放合成一次实例绘制；`draw_skinned` 每次带一组骨骼矩阵。草和碎石这类不动的东西用 `upload_scatter` 常驻显存，绘制时按平面格子剔除。
+- **每帧现给的图元**：`draw_strip` 画三角带，`draw_sparks` 画朝向相机的光点。它们不投影子，光点总是最后画。
+- **描边**：`outline` 对之后画的曲面生效，沿法线把背面外推固定的像素数，所以硬棱处的法线要连续。
+- **镜面与两个世界**：`mirror(y)` 打开水平镜面，倒影以半分辨率单独画一遍，只留相机所在的一侧。`layer` 决定之后的绘制进真实世界、倒影还是两边都进；水面本身应当只放进真实世界。
+- **半透明**：材质 64 及以上的面，以及染色透明度小于 0.99 的摆放，按包围球最远处从远到近绘制。同一网格内部的面不排序。
+
+`set_look(name, wgsl)` 换上程序的画风，设一次就一直有效，传空文本恢复内置画风。着色器要定义下面四个函数：
+
+```wgsl
+fn look_sky(ray: vec3<f32>) -> vec3<f32>                             // 线性 HDR
+fn look_move(p: vec3<f32>, material: f32, extra: f32) -> vec3<f32>   // 顶点位移后的世界坐标，影子与倒影也用它
+fn look_surface(s: Surface) -> vec4<f32>                             // 预乘透明度的线性 HDR，透明度 0 是纯叠加
+fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光之后，返回显示颜色
+```
+
+还可以定义 `fn look_outline(s: Surface) -> vec4<f32>` 决定描边的颜色，返回透明度 0 的地方不描。`Surface` 的字段如下：
+
+- `world`、`normal`、`view`、`distance`：世界坐标、法线、从眼睛指向表面的方向和距离。法线按上传的样子给出，看到背面时不翻转。
+- `color`、`alpha`、`uv`：顶点颜色乘染色再乘贴图，原样给出，不做平方。描边时 `color` 是 `outline` 给的颜色。
+- `material`、`extra`：材质编号与附加值。顶点和常驻摆放的附加值 0..127 换算成 0..1，再加上绘制命令给的 `extra`；光点的 `extra` 是形状编号。
+- `shadow`、`screen`、`mirrored`：受光程度、0..1 的屏幕坐标，以及是否正在画倒影。
+
+着色器里可以直接调用 `time()`、`eye()`、`light_dir()`、`light_power()`、`ambient()`、`fog_distance()`、`param(i)`（由 `look_param` 设置）、`lamp_light(p, n)`、`reflection(screen)`、`hash21`、`hash31`、`noise2` 和 `noise3`。`reflection` 的透明度表示那里有没有东西挡住天空，没开镜面时返回零。外壳自己的名字都以 `faux_` 开头，程序应避开。
+
+没有用到的部分不产生开销：着色器文本里不出现 `reflection` 就不画倒影，不出现 `shadow` 就不画阴影图。着色器编译不过时，外壳在标准错误里说明原因并退回内置画风，行号按程序自己的文本计算。
+
 ## 主要特点
 
 - 图形后端：macOS / iOS 走 Metal，Windows 走 DirectX 12，Linux / Android 走 Vulkan，不嵌入 `WKWebView`、JavaScript 或 WebAssembly。
@@ -51,11 +82,13 @@ fn draw_sample_chunk() {
 - `src/layout.rs`：外壳与第二档执行引擎共用的外部类型布局定义。
 - `src/tier2.rs`：第二档执行引擎（`faux-vm` 字节码虚拟机与 `faux-native` LLVM AOT 动态库）的外壳适配层，包含零 JSON `Color` 外部函数、`HostInput` 编码与 `HostRequest` 绘制指令转译。
 - `src/protocol.rs`：一档 `Color` 等有返回值函数的实现（创建会话时登记）、`HostInput` 编码与 `Session.overlay` 请求解析。
+- `src/commands.rs`、`src/surface.rs`：曲面与画风一类命令的解读（各档引擎共用），以及网格数据的校验与整理。
 - `src/chunk.rs`：分块面编码校验、包围盒视锥剔除与常驻实例缓冲。
 - `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
-- `src/renderer.rs`、`src/renderer/`（`clock.rs`、`effects.rs`、`glyphs.rs`）、`src/scene.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
+- `src/renderer.rs`、`src/renderer/`、`src/scene.wgsl`、`src/geometry.wgsl`、`src/look.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
 - `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
-- `tests/`：后处理错误隔离等测试用模组（如 `broken_filter.fx`）。
+- `examples/look/`：自定义画风示例，包含平滑曲面、镜面、常驻草地与带骨骼的物体。
+- `tests/`：着色器错误隔离等测试用模组（如 `broken_filter.fx`、`broken_look.fx`）。
 - `verify.sh`：编译、单测与无头 GPU 离屏渲染对比验证脚本。
 
 ## 输入与绘制接口补充
@@ -70,6 +103,9 @@ fn draw_sample_chunk() {
   - `draw_box_wireframe(...)`：12 条边的 3D 轴对齐线框盒，用于选框、碰撞箱与调试边界。
   - `draw_text_2d(x, y, text, color, scale = 2.0)`：2D 文本绘制，支持 `\n` 换行；纯 ASCII 使用内置 8×8 等宽位图字体，Apple 平台对中文使用系统字形图集。
   - `draw_rect_2d` 与 `draw_text_2d` 严格按提交顺序混合绘制（相邻同贴图槽位自动合批），先提交的底层文字会被后提交的弹窗或遮罩正确覆盖。
+  - `load_texture_smooth(slot, path)`：与 `load_texture` 相同，但线性采样并带逐级缩小图，适合曲面贴图。
+  - `draw_round_2d(...)`：圆角矩形与圆，`soft` 指定边缘羽化的宽度，取大值可作光晕。
+  - `draw_label_2d(...)`、`draw_label_3d(...)`：用系统字体按物理分辨率画清晰文字，后者画在世界某点的投影处；目前只有 Apple 平台接了系统字体，其他平台退回内置位图。
   - `texture_cached(slot)`：查询当前会话是否已加载过指定贴图槽位，便于无状态表现域跳过重复 `load_texture` 提交。
   - `mesh_cached(mesh_id, rev)` / `begin_mesh(mesh_id, rev)` / `end_mesh()` / `upload_chunk(...)` / `draw_mesh(mesh_id)` / `forget_mesh(mesh_id)`：按版本号常驻 GPU 显存的静态盒网格与分块面网格管理。
 
@@ -174,7 +210,7 @@ cd shell/wgpu
 ./verify.sh
 ```
 
-脚本运行单元测试，并用真实 GPU 离屏渲染 `out/base.png`（无模组）与 `out/modded.png`（挂入 `sunset_retro.fx`），检查两张 PNG 有效且画面存在差异；随后验证越界贴图路径会被拒绝，以及损坏的后处理着色器（`tests/broken_filter.fx`）只会被隔离并回退到默认直通画面。
+脚本运行单元测试，并用真实 GPU 离屏渲染 `out/base.png`（无模组）与 `out/modded.png`（挂入 `sunset_retro.fx`），检查两张 PNG 有效且画面存在差异；随后验证越界贴图路径会被拒绝，以及损坏的后处理着色器（`tests/broken_filter.fx`）只会被隔离并回退到默认直通画面。最后在三档引擎里渲染 `examples/look/`，要求画面一致，并检查写错的画风会退回内置画风。
 
 ## 贴图路径限制
 

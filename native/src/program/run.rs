@@ -806,13 +806,27 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                 let inner = self.normalize_extern_value(&cases[name], *inner);
                 rt::Value::Case(tag, Box::new(inner))
             }
-            (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(items)) => {
-                rt::Value::Array(
-                    items
-                        .into_iter()
-                        .map(|item| self.normalize_extern_value(ty, item))
-                        .collect(),
-                )
+            (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(mut items)) => {
+                // 数值数组可能很长：布局只查一次，不需要符号扩展的原样交出。
+                let item = &self.layouts[ty];
+                match numeric(item) {
+                    Some(Num::Int(bits, true, _)) if bits < 64 => {
+                        let shift = 64 - bits;
+                        for item in &mut items {
+                            if let rt::Value::Word(word) = item {
+                                *word = (((*word << shift) as i64) >> shift) as u64;
+                            }
+                        }
+                        rt::Value::Array(items)
+                    }
+                    Some(_) => rt::Value::Array(items),
+                    None => rt::Value::Array(
+                        items
+                            .into_iter()
+                            .map(|item| self.normalize_extern_value(ty, item))
+                            .collect(),
+                    ),
+                }
             }
             (Layout::Map(ty) | Layout::RegistryMap(_, ty), rt::Value::Map(items)) => {
                 rt::Value::Map(

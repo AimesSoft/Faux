@@ -159,14 +159,19 @@ impl Symbols {
             Layout::RegistryId(_) => R::Word(self.1.entries.resolve(value.as_str().unwrap()).unwrap().into()),
             Layout::SaveTicket => R::Text(value.to_string()),
             Layout::Bool => R::Word(value.as_bool().unwrap() as u64),
-            Layout::Array(item) | Layout::FixedArray(item, _) => R::Array(
-                value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| self.pack(value, cfg, item))
-                    .collect(),
-            ),
+            Layout::Array(item) | Layout::FixedArray(item, _) => {
+                let items = value.as_array().unwrap().iter();
+                // 数值数组可能很长：布局只查一次。
+                R::Array(match &cfg.layouts[item] {
+                    Layout::I32
+                    | Layout::I64
+                    | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => {
+                        items.map(|value| R::Word(value.as_i64().unwrap() as u64)).collect()
+                    }
+                    Layout::Number(_) => items.map(|value| R::Word(value.as_u64().unwrap())).collect(),
+                    _ => items.map(|value| self.pack(value, cfg, item)).collect(),
+                })
+            }
             Layout::Map(item) | Layout::RegistryMap(_, item) => R::Map(
                 value
                     .as_object()
