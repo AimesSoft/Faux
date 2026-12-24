@@ -9,7 +9,10 @@ macro_rules! modules {
         pub const MODULES: &[(&str, &str)] = &[$(($name, include_str!(concat!("../../std/", $name, ".fx")))),*];
     };
 }
-modules! { "core" "bits" "text" "shell" "tide" }
+modules! {
+    "core" "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
+    "voxel" "worldgen" "names" "motion" "color" "canvas" "machine" "toys" "shell" "tide"
+}
 
 /// 补上源文件里用到而没有给出的标准库模块，连同它们自己用到的。补上的模块排在最前面，算作本体；
 /// 已经给出的模块（哪怕内容不同）不再补，所以宿主可以带上自己改过的版本。

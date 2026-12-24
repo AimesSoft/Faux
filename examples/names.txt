@@ -1,0 +1,8 @@
+精灵       │ 矮人     │ 地名   │ 学来的石头
+───────────┼──────────┼────────┼───────────
+Aellilimir │ Durnar   │ 落洲   │ coralt
+Fineidor   │ Borobek  │ 青浦   │ cobasal
+Vaewen     │ Urrum    │ 松洲   │ cobsidian
+Finnalawyn │ Morgrim  │ 望溪渡 │ cobal
+Lornaros   │ Thraurik │ 石月坞 │ topal
+Elalin     │ Khelbek  │ 石星泊 │ gralt

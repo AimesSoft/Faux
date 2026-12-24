@@ -40,7 +40,7 @@ use std.shell                       // 引入模块本身，后续通过 shell.s
 use game.combat.take_damage         // 引入单个声明，后续直接使用 take_damage
 ```
 
-标准库只有 `std.core` 与 `std.shell`（见 [标准库](../reference/std.md)），绘制和输入接口由各自外壳提供。其中 `std.core` 会自动引入到所有模块，因此 `abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format`、`print` 以及 `Array`、`Map`、`OrderedMap`、`Set` 的基础方法不需要手动 `use`。
+标准库里的模块见[标准库](../reference/std.md)，绘制和输入接口由各自外壳提供。其中 `std.core` 会自动引入到所有模块，因此 `abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format`、`print` 以及 `Array`、`Map`、`OrderedMap`、`Set` 的基础方法不需要手动 `use`。
 
 ## 模块所在的域
 

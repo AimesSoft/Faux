@@ -299,9 +299,10 @@ fn compile_demo() -> Loaded {
         .parent()
         .unwrap()
         .to_path_buf();
-    let mut sources = read_sorted_fx(&root.join("std"), false);
-    let hosts = sources.len();
-    sources.extend(read_sorted_fx(&root.join("demo/src/game"), false));
+    let game = read_sorted_fx(&root.join("demo/src/game"), false);
+    let count = game.len();
+    let sources = faux::library::complete(game);
+    let hosts = sources.len() - count;
     let artifacts =
         faux::emit_artifacts(&sources).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
     let script: Script =

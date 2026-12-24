@@ -15,7 +15,7 @@ cargo build --release --manifest-path compiler/Cargo.toml
 传入标准库与游戏本体源文件，指定开局函数 `tidegarden.setup.new_game` 和要推进的帧数：
 
 ```text
-./compiler/target/release/fauxc run std/*.fx demo/src/game/*.fx \
+./compiler/target/release/fauxc run demo/src/game/*.fx \
     --call tidegarden.setup.new_game \
     --frames 60
 ```
@@ -25,7 +25,7 @@ cargo build --release --manifest-path compiler/Cargo.toml
 用 `--mod` 挂入一个或多个模组，加上 `--dump` 可以在结束时把完整世界状态（含注册表、资源、实体、日志、任务数和已装模组）以 JSON 打印出来：
 
 ```text
-./compiler/target/release/fauxc run std/*.fx demo/src/game/*.fx \
+./compiler/target/release/fauxc run demo/src/game/*.fx \
     --mod demo/src/mods/deepcurrent.fx \
     --mod demo/src/mods/concentrate.fx \
     --mod demo/src/mods/symbiosis.fx \
@@ -79,7 +79,7 @@ npm run build
 在命令行中搭配 `stormage.fx` 让风暴在第 1000 帧到来：
 
 ```text
-./compiler/target/release/fauxc run std/*.fx demo/src/game/*.fx \
+./compiler/target/release/fauxc run demo/src/game/*.fx \
     --mod demo/src/mods/stormage.fx \
     --mod demo/src/mods/buggy.fx \
     --call tidegarden.setup.new_game \
@@ -107,7 +107,7 @@ npm run build
 在命令行里挂上 `overreach.fx` 并在第 2 帧发出存档指令：
 
 ```text
-./compiler/target/release/fauxc run std/*.fx demo/src/game/*.fx \
+./compiler/target/release/fauxc run demo/src/game/*.fx \
     --mod demo/src/mods/overreach.fx \
     --call tidegarden.setup.new_game \
     --frames 5 \

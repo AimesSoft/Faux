@@ -1,6 +1,8 @@
 # 标准库
 
-本页列出 Faux 标准库（`std/`）中的全部两个模块：`std.core` 与 `std.shell`。其中 `std.core` 自动引入到所有模块，`std.shell` 在使用前需要显式 `use`。
+标准库放在 `std/` 里，每个文件是一个模块。`std.core` 自动引入到所有模块，其余的写一行 `use` 就能用，例如 `use std.random.*`。命令行工具会自己找到用到的那几个模块，不必把文件列出来；没有 `use` 的模块不会装载，也不占地方。
+
+除了 `std.core`、`std.shell` 和几个底层函数，标准库都是用 Faux 写的普通代码，因此模组可以像修改别的代码那样修改它。`examples/mods/` 里有三个这样的模组。
 
 绘制和输入接口不在标准库里，而是由各自外壳声明并提供（例如 `shell/wgpu/api/` 下的 `wgpu.gfx` 与 `wgpu.input` 属于 `wgpu` 外壳）。
 
@@ -48,7 +50,7 @@ system greet in logic {
 }
 ```
 
-运行 `fauxc run std/core.fx print_ex.fx --frames 1` 会在帧提交后打印 `第 0 帧已提交：42`。
+运行 `fauxc run print_ex.fx --frames 1` 会在帧提交后打印 `第 0 帧已提交：42`。
 
 ### 数组操作
 
@@ -125,5 +127,54 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 - `SaveSlot.custom`：构造指向自定义路径的存档槽位值。
 - `save_ticket`：向外壳申请绑定到指定槽位的存档票据，需配合 `with` 语句使用。
 - `write_save`：发出存档请求。请求在当前帧成功提交后由外壳履行；若槽位与票据绑定的授权不符，外壳拒绝履行。
+
+## 用 Faux 写的模块
+
+下面每个模块都能在所有计算域里使用。涉及小数的函数都用定点数，结果在所有平台上逐位相同。函数的说明写在源文件里，和代码放在一起。
+
+| 模块 | 内容 |
+| :--- | :--- |
+| `std.math` | 向下取整的除法、平方根、整数次幂、指数与对数、插值、角度 |
+| `std.bits` | 整数的逐位运算，定点数与底层整数的互换 |
+| `std.list` | 数组的查找、映射、筛选、折叠、切片、稳定排序和二分查找 |
+| `std.text` | 按字符计数的切片、查找、分割与连接，大小写、对齐、读数字 |
+| `std.stats` | 平均、方差、分位数、直方图，以及边收边算的统计 |
+| `std.hash` | 整数、坐标和文本的散列 |
+| `std.random` | 由种子决定的随机数、骰子（`3d6+2`）、按份量挑选、洗牌、抽签袋 |
+| `std.noise` | 二维和三维的值噪声、梯度噪声、分形叠加、山脊、细胞噪声 |
+| `std.vec` | 二维和三维的向量，定点数的和整数的 |
+| `std.grid` | 平面格子的下标与坐标换算、邻格、直线 |
+| `std.path` | 灌水、连通区域、找路、视野 |
+| `std.voxel` | 方块世界的区块换算、坐标打包、盒子、视线穿过的方块、碰撞 |
+| `std.collections` | 优先队列、环形缓冲（也当双端队列用）、并查集 |
+| `std.worldgen` | 洞穴、迷宫、岛屿、匀称地撒点 |
+| `std.names` | 按音节拼名字，或者从一批名字里学着起新的 |
+| `std.motion` | 缓动、补间、弹簧、追随、冷却、节拍 |
+| `std.color` | RGB 与 HSV、十六进制写法、混合、渐变 |
+| `std.canvas` | 用文字画图、表格、小型折线图和进度条 |
+| `std.machine` | 用一张表描述的状态机 |
+| `std.toys` | 生命游戏、一维元胞自动机、按规则生长的文本和海龟作图 |
+
+随机数生成器是一个普通的值。把它放进 `resource`，它就跟着存档和回滚；同一个种子总是得到同一串数：
+
+```fx
+module tavern : any
+use std.random.*
+
+fn main() {
+    var r = rng(7)
+    if let kind = dice("3d6+2") { print("掷出 " + format(r.roll(kind))) }
+    print(["麦酒", "苹果汁", "谜之汤"].pick(&r) ?? "打烊了")
+}
+```
+
+`examples/` 里还有洞穴找路、噪声岛屿、起名字、骰子分布、按规则长出来的植物和体素瞭望，每个都能直接运行，例如：
+
+```sh
+fauxc run examples/cave.fx --call cave.main --frames 0
+fauxc run examples/cave.fx --mod examples/mods/wide_caves.fx --call cave.main --frames 0
+```
+
+第二条命令装上了一个模组。它只改了标准库里造洞穴的一个数字，示范程序本身没有变，画出来的洞穴却宽敞了许多。
 
 接下来读什么：[编译器 `fauxc`](compiler.md)。

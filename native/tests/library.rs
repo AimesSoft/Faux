@@ -2,7 +2,7 @@
 //! 整个封好的本机代码、可以装模组的本机代码。
 //!
 //! `fixtures/library/` 里每个程序自己检查性质，全都成立时只打印一行“全部通过”；
-//! `std/examples/` 里的示范程序也在这里跑，输出和旁边的 `.txt` 逐行相同。
+//! `examples/` 里的示范程序也在这里跑，输出和旁边的 `.txt` 逐行相同。
 
 use faux::{SourceFile, library::complete};
 use faux_exec::reference::{FrameMeter, Session};
@@ -32,8 +32,15 @@ fn meter(budget: u64) -> FrameMeter {
     FrameMeter { budget, fuel: budget }
 }
 
+/// 整个程序都是本机代码、封成不能装模组的一份、可以装模组的一份。
+const ALL: &[&str] = &["compare", "compare-sealed", "compare-shared"];
+/// 装了模组就只有这一种；它把本机代码和解释执行混着用，最容易出岔子。
+const SHARED: &[&str] = &["compare-shared"];
+
 /// 在各种执行方式下调用最后一个本体模块的 `main`，核对输出和故障，返回输出和故障说明。
-fn agree(sources: Vec<SourceFile>, budgets: &[u64]) -> (Vec<String>, Option<String>) {
+fn agree(sources: Vec<SourceFile>, budgets: &[u64], modes: &[&str]) -> (Vec<String>, Option<String>) {
+    // 本体的原生版是单独编出来的，那时还不知道会装什么模组，也就没有只有模组才用的库模块。
+    let alone = complete(sources.iter().filter(|source| !source.is_mod).cloned().collect());
     let sources = complete(sources);
     let (hosts, mods): (Vec<_>, Vec<_>) = sources.iter().cloned().partition(|source| !source.is_mod);
     let entry = format!("{}.main", module(hosts.last().unwrap()));
@@ -48,6 +55,7 @@ fn agree(sources: Vec<SourceFile>, budgets: &[u64]) -> (Vec<String>, Option<Stri
     let loaded = load_modules(artifacts, hosts.len(), &script).unwrap();
     let region = entry.replace(".main", "::main");
     let code = faux_vm::compile(&loaded.program).unwrap();
+    let (optimized, _) = faux_vm::compile_optimized(&loaded.program, faux_vm::Passes::ALL, Default::default()).unwrap();
     let mut fault = None;
     for budget in budgets.iter().copied().chain([BUDGET]) {
         let mut reference = Session::new(&loaded.program).unwrap();
@@ -55,6 +63,10 @@ fn agree(sources: Vec<SourceFile>, budgets: &[u64]) -> (Vec<String>, Option<Stri
         let mut fast = code.simulation();
         let actual = fast.root::<true>(&region, meter(budget)).unwrap();
         assert_eq!(actual.as_ref().err().map(|fault| (fault.kind, &fault.site)), expected.as_ref().err().map(|fault| (fault.kind, &fault.site)), "{entry}：快速解释器在预算 {budget} 下的故障不同");
+        let mut fast = optimized.simulation();
+        let actual = fast.root::<true>(&region, meter(budget)).unwrap();
+        assert_eq!(actual.as_ref().err().map(|fault| (fault.kind, &fault.site)), expected.as_ref().err().map(|fault| (fault.kind, &fault.site)), "{entry}：优化后的解释器在预算 {budget} 下的故障不同");
+        assert_eq!(fast.output, reference.output, "{entry}：优化后的解释器的输出不同");
         if budget == BUDGET {
             assert_eq!(reference.output, output, "{entry}：参考执行器的输出不同");
             assert_eq!(fast.output, output, "{entry}：快速解释器的输出不同");
@@ -65,8 +77,7 @@ fn agree(sources: Vec<SourceFile>, budgets: &[u64]) -> (Vec<String>, Option<Stri
 
     let directory = std::env::temp_dir().join(format!("faux-library-{}-{}", module(sources.last().unwrap()), std::process::id()));
     faux::emit::write(&sources, &directory.join("all")).unwrap();
-    faux::emit::write(&hosts, &directory.join("base")).unwrap();
-    let modes: &[&str] = if mods.is_empty() { &["compare", "compare-sealed", "compare-shared"] } else { &["compare-shared"] };
+    faux::emit::write(&alone, &directory.join("base")).unwrap();
     for budget in budgets.iter().copied().chain([BUDGET]) {
         let script = directory.join("script.json");
         fs::write(&script, json!({"frames": 0, "call": entry, "budget": budget, "fuel": budget}).to_string()).unwrap();
@@ -99,15 +110,8 @@ fn agree(sources: Vec<SourceFile>, budgets: &[u64]) -> (Vec<String>, Option<Stri
 /// 一个自查程序：所有执行方式都一致，而且全部通过。
 fn passes(name: &str) {
     let path = root().join("native/tests/fixtures/library").join(format!("{name}.fx"));
-    let (output, fault) = agree(vec![file(&path, false)], &[]);
+    let (output, fault) = agree(vec![file(&path, false)], &[], ALL);
     assert_eq!((output, fault), (vec!["全部通过".to_owned()], None));
-}
-
-/// 预期会报故障的一段代码。
-fn faults(uses: &str, body: &str) -> String {
-    let text = format!("module broken : any\n{uses}\nfn main() {{\n{body}\n}}\n");
-    let (_, fault) = agree(vec![inline("broken", &text, false)], &[]);
-    fault.expect("应当报故障")
 }
 
 #[test]
@@ -126,9 +130,83 @@ fn library_shaped_code() {
 }
 
 #[test]
+fn math() {
+    passes("math");
+}
+
+#[test]
+fn lists_and_statistics() {
+    passes("list");
+}
+
+#[test]
+fn text() {
+    passes("text");
+}
+
+#[test]
+fn chance_and_noise() {
+    passes("chance");
+}
+
+#[test]
+fn grids_paths_and_structures() {
+    passes("space");
+}
+
+#[test]
+fn vectors_and_voxels() {
+    passes("voxel");
+}
+
+#[test]
+fn motion_color_canvas_and_toys() {
+    passes("play");
+}
+
+/// 示范程序，有的带一个模组。输出要和旁边的 `.txt` 相同，只是不计行尾空格。
+fn shows(name: &str, addon: Option<&str>, budgets: &[u64]) -> String {
+    let directory = root().join("examples");
+    let mut sources = vec![file(&directory.join(format!("{name}.fx")), false)];
+    let mut expected = directory.join(format!("{name}.txt"));
+    if let Some(addon) = addon {
+        sources.push(file(&directory.join(format!("mods/{addon}.fx")), true));
+        expected = directory.join(format!("mods/{addon}.txt"));
+    }
+    let (output, fault) = agree(sources, budgets, SHARED);
+    assert_eq!(fault, None);
+    let output: String = output.join("\n").lines().map(|line| line.trim_end().to_owned() + "\n").collect();
+    assert_eq!(output, fs::read_to_string(expected).unwrap(), "{name} 的输出变了");
+    output
+}
+
+#[test]
+fn examples() {
+    for (name, budgets) in [("cave", &[3_000, 200_000][..]), ("dice", &[]), ("garden", &[]), ("island", &[100_000]), ("lookout", &[]), ("names", &[2_000])] {
+        shows(name, None, budgets);
+    }
+}
+
+/// 示范程序一个字没改，模组改的是它用到的标准库。
+#[test]
+fn patching_the_library_changes_the_examples() {
+    for (name, addon) in [("cave", "wide_caves"), ("names", "accent"), ("island", "high_tide")] {
+        let patched = shows(name, Some(addon), &[50_000]);
+        assert_ne!(patched, fs::read_to_string(root().join(format!("examples/{name}.txt"))).unwrap());
+    }
+}
+
+#[test]
+fn a_mod_brings_its_own_library_modules() {
+    let host = inline("shop", "module shop : any\nfn sign() -> Text { \"open\" }\nfn main() { print(sign()) }\n", false);
+    let addon = inline("loud", "module loud : any\nuse shop.*\nuse std.text.*\npatch shout on sign { map(words) { words.upper() } }\n", true);
+    assert_eq!(agree(vec![host, addon], &[5, 20], SHARED), (vec!["OPEN".to_owned()], None));
+}
+
+#[test]
 fn budgets_run_out_at_the_same_place() {
     let text = "module spend : any\nuse std.bits.*\nuse std.text.*\nfn main() {\n    var n = 1\n    for i in 0..20 {\n        n = bit_xor(n * 3, i) % 1000\n        print(text_from_codes(format(n).codes()))\n    }\n}\n";
-    let (output, fault) = agree(vec![inline("spend", text, false)], &[0, 1, 7, 40, 41, 42, 43, 44, 45, 46, 60]);
+    let (output, fault) = agree(vec![inline("spend", text, false)], &[0, 1, 7, 40, 41, 42, 43, 44, 45, 46, 60], ALL);
     assert_eq!((output.len(), fault), (20, None));
 }
 
@@ -143,7 +221,7 @@ fn only_used_modules_are_added() {
     let addon = inline("addon", "module addon : any\nuse std.text.*\n", true);
     let all = complete(vec![plain, addon]);
     assert_eq!(all.iter().map(|source| (module(source), source.is_mod)).collect::<Vec<_>>(), [
-        ("std.core".into(), false), ("std.text".into(), false), ("plain".into(), false), ("addon".into(), true),
+        ("std.core".into(), false), ("std.bits".into(), false), ("std.text".into(), false), ("plain".into(), false), ("addon".into(), true),
     ]);
 
     let mut listed = faux::library::MODULES.iter().map(|(name, _)| format!("{name}.fx")).collect::<Vec<_>>();
