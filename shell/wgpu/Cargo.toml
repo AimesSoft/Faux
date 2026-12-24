@@ -29,6 +29,10 @@ pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+# 与 wgpu 所用的同一版本，用来建只活在片上内存里的附件。
+[target.'cfg(target_vendor = "apple")'.dependencies]
+metal = "0.31"
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = { version = "0.18", optional = true }
 

@@ -603,6 +603,7 @@ impl World {
         pipes: &Pipes,
         textures: Option<&HashMap<i32, wgpu::BindGroup>>,
         [plain, skinned]: [Pipe; 2],
+        mirrored: bool,
         draws: &[Draw],
     ) {
         let mut last = None;
@@ -610,7 +611,7 @@ impl World {
             let mesh = &self.meshes[&draw.mesh];
             let pipe = if mesh.skin.is_some() { skinned } else { plain };
             if last != Some(pipe) {
-                pass.set_pipeline(pipes.get(pipe));
+                pass.set_pipeline(pipes.get(pipe, mirrored));
                 last = Some(pipe);
             }
             if let Some(textures) = textures {
@@ -621,7 +622,7 @@ impl World {
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass, pipes: &Pipes, seen: &Seen) {
-        self.batch(pass, pipes, None, [Pipe::ShadowSurface, Pipe::ShadowSkinned], &seen.solid);
+        self.batch(pass, pipes, None, [Pipe::ShadowSurface, Pipe::ShadowSkinned], false, &seen.solid);
     }
 
     pub fn draw_solid(
@@ -632,11 +633,10 @@ impl World {
         seen: &Seen,
         mirrored: bool,
     ) {
-        self.batch(pass, pipes, Some(textures), [Pipe::Surface, Pipe::Skinned], &seen.solid);
-        let lines = if mirrored { [Pipe::MirrorLine, Pipe::MirrorSkinnedLine] } else { [Pipe::Line, Pipe::SkinnedLine] };
-        self.batch(pass, pipes, Some(textures), lines, &seen.lines);
+        self.batch(pass, pipes, Some(textures), [Pipe::Surface, Pipe::Skinned], mirrored, &seen.solid);
+        self.batch(pass, pipes, Some(textures), [Pipe::Line, Pipe::SkinnedLine], mirrored, &seen.lines);
         if !seen.strips.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::Strip));
+            pass.set_pipeline(pipes.get(Pipe::Strip, mirrored));
             pass.set_bind_group(1, &textures[&-1], &[]);
             pass.set_vertex_buffer(0, self.strip_stream.buffer.slice(..));
             for range in &seen.strips {
@@ -651,15 +651,16 @@ impl World {
         pipes: &Pipes,
         textures: &HashMap<i32, wgpu::BindGroup>,
         seen: &Seen,
+        mirrored: bool,
     ) {
         for item in &seen.clear {
             match item {
                 Clear::Mesh(draw) => {
                     let pair = [Pipe::SurfaceClear, Pipe::SkinnedClear];
-                    self.batch(pass, pipes, Some(textures), pair, std::slice::from_ref(draw));
+                    self.batch(pass, pipes, Some(textures), pair, mirrored, std::slice::from_ref(draw));
                 }
                 Clear::Strip(range) => {
-                    pass.set_pipeline(pipes.get(Pipe::StripClear));
+                    pass.set_pipeline(pipes.get(Pipe::StripClear, mirrored));
                     pass.set_bind_group(1, &textures[&-1], &[]);
                     pass.set_vertex_buffer(0, self.strip_stream.buffer.slice(..));
                     pass.draw(range.clone(), 0..1);
@@ -667,7 +668,7 @@ impl World {
             }
         }
         if !seen.sparks.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::Spark));
+            pass.set_pipeline(pipes.get(Pipe::Spark, mirrored));
             pass.set_bind_group(1, &textures[&-1], &[]);
             pass.set_vertex_buffer(0, self.spark_stream.buffer.slice(..));
             pass.draw(0..4, seen.sparks.clone());

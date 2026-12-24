@@ -22,6 +22,19 @@ fn fs_bright(p:Point)->@location(0) vec4<f32>{
     return vec4<f32>(min(max(b-1.05,vec3<f32>(0.)),vec3<f32>(6.)),1.);
 }
 
+// 程序画风的画面带着权重，见 look.wgsl 的 faux_keep。
+fn read_look(uv:vec2<f32>)->vec3<f32>{
+    let c=textureSampleLevel(image,linear_sampler,uv,0.);
+    return c.rgb/max(c.a,1e-6);
+}
+
+@fragment
+fn fs_bright_look(p:Point)->@location(0) vec4<f32>{
+    let d=vec2<f32>(1.5)/vec2<f32>(textureDimensions(image));
+    let b=(read_look(p.uv+d)+read_look(p.uv-d)+read_look(p.uv+vec2<f32>(d.x,-d.y))+read_look(p.uv+vec2<f32>(-d.x,d.y)))*0.25;
+    return vec4<f32>(min(max(b-1.05,vec3<f32>(0.)),vec3<f32>(6.)),1.);
+}
+
 fn z_at(p:vec2<i32>)->f32 {
     let z=textureLoad(depth,clamp(p,vec2<i32>(0),vec2<i32>(textureDimensions(depth))-1),0);
     return 0.1/(1.0-z*0.9998047);
