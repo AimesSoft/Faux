@@ -47,4 +47,3 @@ extern fn query2<A: Component, B: Component>()
 extern fn query3<A: Component, B: Component, C: Component>()
 extern fn query4<A: Component, B: Component, C: Component, D: Component>()
 extern fn pairs()
-

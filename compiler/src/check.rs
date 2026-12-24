@@ -1787,6 +1787,7 @@ impl<'a> Checker<'a> {
         let pos = call.pos;
         let target = self.target(callee).cloned();
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && !(target == Some(Target::Intrinsic) && crate::framework::column_args(callee))
             && matches!(&target, Some(Target::Variant(..) | Target::Intrinsic | Target::Next))
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
