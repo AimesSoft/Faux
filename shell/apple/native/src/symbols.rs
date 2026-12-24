@@ -29,7 +29,7 @@ macro_rules! address {
     }};
 }
 
-include!("../../out/Static/symbols.rs");
+include!(concat!(env!("FAUX_STATIC"), "/symbols.rs"));
 
 pub fn resolve(name: &str) -> Option<*mut c_void> {
     symbol(name, false)

@@ -1,9 +1,11 @@
-use crate::content::{self, BUDGET, FUEL, SETUP};
+use crate::content::{self, BUDGET, FUEL};
 use faux::core::Artifact;
+use faux_exec::{abi::Binding, reference::FrameMeter};
+#[cfg(not(feature = "gpu"))]
 use faux_exec::{
-    abi::{Binding, Layout},
+    abi::Layout,
     model::Fault,
-    reference::{Event, ExecutionFault, FrameMeter},
+    reference::{Event, ExecutionFault},
 };
 use faux_native::{
     aot::AotSession,
@@ -14,12 +16,17 @@ use faux_native::{
     },
 };
 use faux_pipeline::Loaded;
-use faux_vm::{Budget, Code, Failure, Passes, save::SaveMeta};
-use serde_json::{Map, Value, json};
+#[cfg(not(feature = "gpu"))]
+use faux_vm::Failure;
+use faux_vm::{Budget, Code, Passes, save::SaveMeta};
+#[cfg(not(feature = "gpu"))]
+use serde_json::Map;
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
 
-const BASE: &[u8] = include_bytes!("../../out/Static/base.json");
-const BUNDLE: &[u8] = include_bytes!("../../out/Static/bundle.json");
+const BASE: &[u8] = include_bytes!(concat!(env!("FAUX_STATIC"), "/base.json"));
+const BUNDLE: &[u8] = include_bytes!(concat!(env!("FAUX_STATIC"), "/bundle.json"));
+pub const SETUP: &str = include_str!(concat!(env!("FAUX_STATIC"), "/setup"));
 
 pub struct Paths {
     pub mods: PathBuf,
@@ -28,6 +35,7 @@ pub struct Paths {
 }
 
 impl Paths {
+    #[cfg(not(feature = "gpu"))]
     pub fn extra_mods(&self) -> Result<Vec<String>, String> {
         let dir = self.data.join("Mods");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -76,7 +84,7 @@ pub fn meter() -> FrameMeter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "gpu")))]
 #[test]
 fn only_internal_calls_can_pass_a_save_ticket() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../out");
@@ -124,7 +132,11 @@ impl Module {
             artifacts.push(paths.artifact(name)?);
         }
         let bundle: StaticBundle = serde_json::from_slice(BUNDLE).map_err(|e| e.to_string())?;
-        let (mut loaded, domains) = content::load(artifacts, hosts)?;
+        #[cfg(feature = "gpu")]
+        let options = faux_wgpu::tier2::wgpu_load_options();
+        #[cfg(not(feature = "gpu"))]
+        let options = Default::default();
+        let (mut loaded, domains) = content::load(artifacts, hosts, options)?;
         let select = Instant::now();
         let image = bundle.publish(&mut loaded, &domains)?;
         let plan = loaded.backend_plan().unwrap();
@@ -165,11 +177,7 @@ impl Module {
         })
     }
 
-    pub fn start(&self) -> Result<Game<'_>, String> {
-        self.session(false)
-    }
-
-    pub fn session(&self, trace: bool) -> Result<Game<'_>, String> {
+    pub fn linked(&self, trace: bool) -> Result<AotSession<'_>, String> {
         let resolve = if trace {
             crate::symbols::trace
         } else {
@@ -188,6 +196,18 @@ impl Module {
             mods: self.loaded.mods(),
             unit_enums: self.loaded.unit_enums(),
         });
+        Ok(session)
+    }
+}
+
+#[cfg(not(feature = "gpu"))]
+impl Module {
+    pub fn start(&self) -> Result<Game<'_>, String> {
+        self.session(false)
+    }
+
+    pub fn session(&self, trace: bool) -> Result<Game<'_>, String> {
+        let mut session = self.linked(trace)?;
         session
             .root(SETUP, meter())?
             .map_err(|e| format!("开局故障：{e:?}"))?;
@@ -201,6 +221,7 @@ impl Module {
     }
 }
 
+#[cfg(not(feature = "gpu"))]
 pub struct Game<'a> {
     pub module: &'a Module,
     pub session: AotSession<'a>,
@@ -209,6 +230,7 @@ pub struct Game<'a> {
     pub view_errors: Vec<Failure>,
 }
 
+#[cfg(not(feature = "gpu"))]
 impl Game<'_> {
     pub fn advance(&mut self, inputs: Vec<Event>) -> Result<Option<u64>, String> {
         let loaded = &self.module.loaded;

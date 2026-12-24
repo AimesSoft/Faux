@@ -67,6 +67,8 @@ impl StaticBundle {
                     "n6_region_read4",
                     "n6_region_distance",
                 ]
+                .into_iter()
+                .filter(|_| self.image.hosted_symbols().next().is_some())
                 .map(str::to_owned),
             )
             .collect()

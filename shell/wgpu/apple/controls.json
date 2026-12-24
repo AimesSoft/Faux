@@ -1,0 +1,14 @@
+{
+  "sensitivity": 0.004,
+  "stick": {"x": 88, "y": -84, "r": 59, "keys": ["KeyW","KeyS","KeyA","KeyD"]},
+  "buttons": [
+    {"x": -52, "y": -122, "r": 28, "key": "Space", "label": "↑"},
+    {"x": -52, "y": -54, "r": 28, "key": "ShiftLeft", "label": "↓"},
+    {"x": -116, "y": -54, "r": 24, "wheel": 1, "label": "›"}
+  ],
+  "verify": [
+    [{"Key":["KeyW",true]}],
+    [{"PointerDelta":[0.01,0.02]}],
+    [{"Key":["KeyW",false]},{"Wheel":[1]}]
+  ]
+}

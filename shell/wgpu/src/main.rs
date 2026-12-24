@@ -1,11 +1,7 @@
 //! Faux 跨平台原生 GPU 外壳（`faux-wgpu`）。
 //! 支持窗口交互运行（winit + wgpu）与无头 GPU 离屏渲染导出 PNG（`--headless-png`）。
 
-mod font8x8;
-mod host;
-mod protocol;
-mod renderer;
-mod tier2;
+use faux_wgpu::{host, protocol, renderer, tier2};
 
 use host::{
     RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr,

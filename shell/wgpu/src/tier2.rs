@@ -13,7 +13,7 @@ use crate::protocol::{
 };
 use faux::SourceFile;
 use faux_exec::{
-    abi::{Fields, Layout, Names},
+    abi::{Layout, Names},
     ir::Program,
     model::Fault,
     reference::{Event, ExecutionFault, FrameMeter},
@@ -22,7 +22,7 @@ use faux_native::{
     aot::{AotModule, AotSession, find_clang, infer_domains},
     bundle::{BundleMeta, BundleMode},
 };
-use faux_pipeline::{FaultInfo, FaultMap, LoadOptions, Loaded, Script, load_modules_with_options};
+use faux_pipeline::{FaultInfo, FaultMap, Loaded, Script, load_modules_with_options};
 use faux_runtime::{RuntimeIds, Value as RtValue};
 use faux_vm::{
     Code, ExternHandler, Failure, HostRequest, Simulation,
@@ -81,15 +81,7 @@ pub fn default_aot_cache_dir() -> PathBuf {
     std::env::temp_dir().join("faux-wgpu-aot-cache")
 }
 
-/// 为 `wgpu.gfx::Color` 注册 4 通道 `f64` 外部类型布局。
-pub fn wgpu_load_options() -> LoadOptions {
-    let color = Layout::Record(Fields::from_iter(
-        ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
-    ));
-    LoadOptions {
-        extern_layouts: BTreeMap::from([("wgpu.gfx::Color".into(), color)]),
-    }
-}
+pub use crate::layout::wgpu_load_options;
 
 /// 返回零 JSON 的 `wgpu.gfx::{Color.{rgb,rgba,mix}, texture_cached, mesh_cached}` 同步外部函数处理器（供 VM 与 Native AOT 共用）。
 pub fn wgpu_extern_handler(
