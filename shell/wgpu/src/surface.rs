@@ -33,6 +33,13 @@ pub(crate) struct Kind {
     pub texture: Option<i32>,
 }
 
+impl Kind {
+    /// 每个顶点几个整数。
+    fn stride(self) -> usize {
+        4 + if self.skinned { 2 } else { 0 } + self.texture.is_some() as usize
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ball {
     pub center: [f32; 3],
@@ -100,7 +107,7 @@ impl Extent {
 }
 
 fn parse(kind: Kind, origin: [f32; 3], scale: f32, words: &[u32], indices: &[u32]) -> Option<Upload> {
-    let stride = 4 + if kind.skinned { 2 } else { 0 } + kind.texture.is_some() as usize;
+    let stride = kind.stride();
     let step = scale / 256.;
     if words.len() % stride != 0
         || indices.len() % 3 != 0
@@ -206,6 +213,30 @@ pub(crate) fn collect(
     }
 }
 
+/// 读一个网格文件，布局见 `load_mesh` 的声明。
+pub(crate) fn read(id: i32, bytes: &[u8]) -> Result<Upload, &'static str> {
+    let Some(body) = bytes.strip_prefix(b"FXM1") else { return Err("不是 FXM1 网格文件") };
+    let (words, rest) = body.as_chunks::<4>();
+    let words: Vec<u32> = words.iter().map(|w| u32::from_le_bytes(*w)).collect();
+    if !rest.is_empty() || words.len() < 8 {
+        return Err("文件长度不对");
+    }
+    let (head, data) = words.split_at(8);
+    let [flags, texture, x, y, z, scale, vertices, indices] = *head else { unreachable!() };
+    if flags > 3 {
+        return Err("不认识的标志");
+    }
+    let kind = Kind { skinned: flags & 1 != 0, texture: (flags & 2 != 0).then_some(texture as i32) };
+    let split = vertices as u64 * kind.stride() as u64;
+    if split + indices as u64 != data.len() as u64 {
+        return Err("文件长度不对");
+    }
+    let (vertices, indices) = data.split_at(split as usize);
+    let origin = [x, y, z].map(f32::from_bits);
+    let mesh = parse(kind, origin, f32::from_bits(scale), vertices, indices).ok_or("网格数据无效")?;
+    Ok(Upload { id, ..mesh })
+}
+
 /// 一段摆放在平面上占多大的格子；剔除以段为单位。
 const TILE: f32 = 12.;
 
@@ -291,6 +322,25 @@ mod tests {
         assert_eq!(mesh.skin[0], Skin { bones: [0, 0, 0, 7], weights: [0, 0, 0, 255] });
         assert_eq!(mesh.bones.len(), 8);
         assert!(mesh.bones[0].radius < 0. && mesh.bones[7].radius >= 0.);
+    }
+
+    #[test]
+    fn mesh_files_match_uploads_and_reject_damage() {
+        let vertex = [&point(1, 2, 3, 5)[..], &[4, 255, 7 | 9 << 16]].concat();
+        let head = [3, 12, 1f32.to_bits(), 0, 0, 2f32.to_bits(), 1, 3];
+        let words = [&head[..], &vertex, &[0, 0, 0]].concat();
+        let file = |words: &[u32]| [b"FXM1", bytemuck::cast_slice::<u32, u8>(words)].concat();
+        let mesh = read(9, &file(&words)).unwrap();
+        let kind = Kind { skinned: true, texture: Some(12) };
+        assert_eq!(mesh, Upload { id: 9, ..parse(kind, [1., 0., 0.], 2., &vertex, &[0, 0, 0]).unwrap() });
+        assert_eq!((mesh.rev, mesh.texture, mesh.bones.len()), (0, 12, 5));
+        assert!(read(9, b"FXM2").is_err());
+        assert!(read(9, &file(&words)[..words.len() * 4 - 2]).is_err());
+        for (at, bad) in [(0, 4), (6, u32::MAX), (7, 4), (12, 500), (17, 1)] {
+            let mut broken = words.clone();
+            broken[at] = bad;
+            assert!(read(9, &file(&broken)).is_err(), "{at}");
+        }
     }
 
     #[test]

@@ -203,6 +203,8 @@ pub(super) struct Eye {
 pub(super) struct World {
     meshes: HashMap<i32, Mesh>,
     sets: HashMap<i32, Set>,
+    /// 从文件装载的网格来自哪里；装载失败的也记着。
+    pub files: HashMap<i32, String>,
     serial: u64,
     items: Vec<Item>,
     shown_sets: Vec<(i32, u8)>,
@@ -224,6 +226,7 @@ impl World {
         Self {
             meshes: HashMap::new(),
             sets: HashMap::new(),
+            files: HashMap::new(),
             serial: 0,
             items: vec![],
             shown_sets: vec![],
@@ -242,11 +245,17 @@ impl World {
     pub fn clear(&mut self) {
         self.meshes.clear();
         self.sets.clear();
+        self.files.clear();
+    }
+
+    pub fn loaded(&self, id: i32, path: &str) -> bool {
+        self.files.get(&id).is_some_and(|p| p == path)
     }
 
     pub fn remove(&mut self, id: i32) {
         self.meshes.remove(&id);
         self.sets.remove(&id);
+        self.files.remove(&id);
     }
 
     /// 两个世界的投影物是否不同。
@@ -262,6 +271,7 @@ impl World {
 
     pub fn upload(&mut self, device: &wgpu::Device, upload: &Upload) {
         self.sets.remove(&upload.id);
+        self.files.remove(&upload.id);
         if self.meshes.get(&upload.id).is_some_and(|m| m.rev == upload.rev) {
             return;
         }
@@ -301,6 +311,7 @@ impl World {
 
     pub fn upload_set(&mut self, scatter: &Scatter) {
         self.meshes.remove(&scatter.id);
+        self.files.remove(&scatter.id);
         if self.sets.get(&scatter.id).is_none_or(|s| s.scatter.rev != scatter.rev) {
             self.sets.insert(scatter.id, Set { scatter: scatter.clone(), built: None });
         }

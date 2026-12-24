@@ -43,6 +43,7 @@ pub(crate) fn collect<A: Arg>(cmd: &mut FrameCommands, name: &str, args: &[A]) {
             "upload_surface_uv" | "upload_skinned_uv",
             [id, rev, x, y, z, scale, vertices, indices, texture],
         ) => upload(cmd, name, [id, rev], [x, y, z], scale, [vertices, indices], Some(texture.int())),
+        ("load_mesh", [id, path]) => cmd.mesh_files.push((id.int(), path.text().into())),
         ("upload_scatter", [id, rev, mesh, places]) => {
             surface::collect_scatter(cmd, id.int(), rev.int(), mesh.int(), &places.words())
         }

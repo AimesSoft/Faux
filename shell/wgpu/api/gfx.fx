@@ -145,6 +145,11 @@ extern fn upload_surface(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: 
 /// 同 upload_surface，每个顶点末尾多一个 i32：u + 65536*v（u 0..65535、v 0..32767 都对应 0..1）。texture 是贴图槽位。
 extern fn upload_surface_uv(mesh_id: i32, rev: i32, x: f32, y: f32, z: f32, scale: f32, vertices: [i32], indices: [i32], texture: i32)
 
+/// 从资源目录装载一个曲面网格文件；路径规则同 load_texture。装好后 mesh_cached(mesh_id, 0) 为真。文件坏了就报错并忽略。
+/// 文件是小端：`FXM1` 四字节；u32 标志（1 带骨骼、2 带贴图坐标）；i32 贴图槽位；f32×3 原点；f32 scale；u32 顶点数；u32 索引数；
+/// 随后是顶点（与对应的 upload_* 相同的编码）和 u32 索引。装载后与 upload_* 的网格没有区别。
+extern fn load_mesh(mesh_id: i32, path: Text)
+
 /// 把一个已上传的曲面网格摆到某处再画一份。同一网格的多次摆放要合成一次实例绘制。
 extern fn draw_surface(mesh_id: i32, x: f32, y: f32, z: f32, yaw: f32, pitch: f32, roll: f32, scale: f32, tint: Color, extra: f32 = 0.0)
 

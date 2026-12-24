@@ -2,6 +2,7 @@
 use super::pipes::{Layouts, Pipe, Pipes};
 use super::world::{Eye, Frustum, Seen};
 use super::*;
+use std::sync::Arc;
 
 pub(super) fn layouts(
     device: &wgpu::Device,
@@ -68,7 +69,7 @@ impl Frames {
 #[derive(Default)]
 pub(super) struct Look {
     source: String,
-    pipes: Option<Pipes>,
+    pipes: Option<Arc<Pipes>>,
     params: [[f32; 4]; 16],
 }
 
@@ -175,7 +176,7 @@ impl GpuRenderer {
     }
 
     fn pipes(&self) -> &Pipes {
-        self.look.pipes.as_ref().unwrap_or(&self.builtin)
+        self.look.pipes.as_deref().unwrap_or(&self.builtin)
     }
 
     pub(super) fn prepare_scene(&mut self, frame: &FrameCommands) -> Scene {

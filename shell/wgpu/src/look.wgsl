@@ -70,10 +70,14 @@ fn lamp_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return sum;
 }
 
-// 倒影图：alpha 是有没有东西挡住天空。
+// 倒影图：alpha 是有没有东西挡住天空。四次取样抹平半分辨率的锯齿。
 fn reflection(screen: vec2<f32>) -> vec4<f32> {
     if faux.world.x > 0. { return vec4<f32>(0.); }
-    return textureSampleLevel(faux_mirror_tex, faux_mirror_sampler, screen, 0.);
+    let d = 0.6 / vec2<f32>(textureDimensions(faux_mirror_tex));
+    return 0.25 * (textureSampleLevel(faux_mirror_tex, faux_mirror_sampler, screen + d, 0.)
+        + textureSampleLevel(faux_mirror_tex, faux_mirror_sampler, screen - d, 0.)
+        + textureSampleLevel(faux_mirror_tex, faux_mirror_sampler, screen + vec2<f32>(d.x, -d.y), 0.)
+        + textureSampleLevel(faux_mirror_tex, faux_mirror_sampler, screen + vec2<f32>(-d.x, d.y), 0.));
 }
 
 fn faux_move(p: vec3<f32>, material: f32, extra: f32) -> vec3<f32> { return look_move(p, material, extra); }
@@ -103,7 +107,10 @@ fn faux_describe(p: FauxPoint, texel: vec4<f32>, shadow: f32, n: vec3<f32>) -> S
 
 fn faux_shade(p: FauxPoint, texel: vec4<f32>) -> vec4<f32> {
     let n = normalize(p.normal);
-    let c = look_surface(faux_describe(p, texel, faux_shadow(p.world, n), n));
+    // 光点不受影。
+    var shadow = 1.;
+    if p.material < 126.5 { shadow = faux_shadow(p.world, n); }
+    let c = look_surface(faux_describe(p, texel, shadow, n));
     // 一个坏像素会被泛光抹成一片，挡在写入之前。
     return clamp(c, vec4<f32>(0.), vec4<f32>(6e4, 6e4, 6e4, 1.));
 }
@@ -123,20 +130,6 @@ fn faux_solid_box(p: FauxPoint) -> @location(0) vec4<f32> {
 @fragment
 fn faux_clear(p: FauxPoint) -> @location(0) vec4<f32> {
     return faux_shade(p, textureSample(faux_tex, faux_sampler, p.uv));
-}
-
-@fragment
-fn faux_strip_solid(p: FauxPoint) -> @location(0) vec4<f32> {
-    return vec4<f32>(faux_shade(p, vec4<f32>(1.)).rgb, 1.);
-}
-
-@fragment
-fn faux_strip(p: FauxPoint) -> @location(0) vec4<f32> { return faux_shade(p, vec4<f32>(1.)); }
-
-@fragment
-fn faux_spark(p: FauxPoint) -> @location(0) vec4<f32> {
-    let c = look_surface(faux_describe(p, vec4<f32>(1.), 1., normalize(p.normal)));
-    return clamp(c, vec4<f32>(0.), vec4<f32>(6e4, 6e4, 6e4, 1.));
 }
 
 @fragment

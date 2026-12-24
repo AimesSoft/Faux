@@ -85,6 +85,9 @@ pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, Strin
     session.input_json("InputEvent", &json)
 }
 
+/// 到这个编号为止的贴图槽位归外壳自己用。
+pub(crate) const RESERVED_SLOTS: i32 = i32::MIN + (1 << 20);
+
 /// 每会话隔离的贴图与静态 3D 网格缓存状态，由 `SessionHost` 持有并在重建/读档时清空。
 #[derive(Default, Debug)]
 pub struct RenderCacheState {
@@ -114,7 +117,7 @@ impl RenderCacheState {
             self.meshes.insert(chunk.id, chunk.rev);
         }
         for tex in &frame.textures {
-            if tex.slot != -1 && tex.slot > i32::MIN + 1 {
+            if tex.slot != -1 && tex.slot > RESERVED_SLOTS {
                 self.textures.insert(tex.slot);
             }
         }
@@ -123,6 +126,10 @@ impl RenderCacheState {
         }
         for surface in &frame.surfaces {
             self.meshes.insert(surface.id, surface.rev);
+        }
+        // 和贴图一样提交过就算数：文件有问题也只报一次，不会每帧重读。
+        for (id, _) in &frame.mesh_files {
+            self.meshes.insert(*id, 0);
         }
         for set in &frame.scatters {
             self.meshes.insert(set.id, set.rev);
@@ -369,6 +376,8 @@ pub struct FrameCommands {
     pub cursor_locked: Option<bool>,
     pub(crate) surfaces: Vec<crate::surface::Upload>,
     pub(crate) scatters: Vec<crate::surface::Scatter>,
+    /// 要从资源目录装载的网格文件。
+    pub mesh_files: Vec<(i32, String)>,
     pub surface_draws: Vec<SurfaceCmd>,
     pub poses: Vec<f32>,
     /// 与 `draw_meshes` 一一对应：进哪个世界、用哪个描边。
@@ -409,6 +418,7 @@ impl Default for FrameCommands {
             cursor_locked: None,
             surfaces: Vec::new(),
             scatters: Vec::new(),
+            mesh_files: Vec::new(),
             surface_draws: Vec::new(),
             poses: Vec::new(),
             mesh_states: Vec::new(),

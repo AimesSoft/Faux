@@ -1,7 +1,7 @@
 //! 三维场景的管线。内置画风与程序画风各有一套，用到哪条才编译哪条。
 use super::effects::{DEPTH, HDR};
 use super::*;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use wgpu::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,7 +78,7 @@ impl Pipes {
     }
 
     /// 编译程序的画风。程序文本放最前，报错里的行号就是它自己的行号。
-    pub fn look(device: &Device, layouts: &Layouts, wgsl: &str) -> Result<Self, String> {
+    pub fn look(device: &Device, layouts: &Layouts, wgsl: &str) -> Result<Arc<Self>, String> {
         let uses = |word: &str| wgsl.contains(word);
         let shadow = uses("shadow");
         let mut text = format!("{wgsl}\n{LOOK}{GEOMETRY}\nconst FAUX_SHADOW: bool = {shadow};\n");
@@ -87,8 +87,13 @@ impl Pipes {
         }
         // 文本本身不通过时不必再拿它去建管线。
         let mut pipes = checked(device, || Self::new(device, layouts, text, Some((uses("reflection"), shadow))))?;
-        checked(device, || pipes.warm())?;
+        // 这几条合起来用到了程序的全部函数，它们建得成，其余的只是换个顶点来源。
+        checked(device, || [Surface, Line, Sky].map(|pipe| _ = pipes.get(pipe)))?;
         pipes.grade = Some(checked(device, || pipes.screen(layouts))?);
+        // 其余的在后台编好，免得第一道刀光出现时卡一下；画面先用到哪条就等哪条。
+        let pipes = Arc::new(pipes);
+        let rest = pipes.clone();
+        std::thread::spawn(move || rest.warm());
         Ok(pipes)
     }
 
@@ -119,25 +124,17 @@ impl Pipes {
         }
     }
 
-    /// 换画风时一次编好，免得第一道刀光出现时卡一下。
     fn warm(&self) {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    while let Some(&pipe) = ALL.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        let unused = match pipe {
-                            MirrorLine | MirrorSkinnedLine => !self.mirror,
-                            ShadowBox | ShadowChunk | ShadowSurface | ShadowSkinned => !self.shadow,
-                            _ => false,
-                        };
-                        if !unused {
-                            self.get(pipe);
-                        }
-                    }
-                });
+        for pipe in ALL {
+            let unused = match pipe {
+                MirrorLine | MirrorSkinnedLine => !self.mirror,
+                ShadowBox | ShadowChunk | ShadowSurface | ShadowSkinned => !self.shadow,
+                _ => false,
+            };
+            if !unused {
+                self.get(pipe);
             }
-        });
+        }
     }
 
     pub fn is_look(&self) -> bool {
@@ -170,9 +167,8 @@ impl Pipes {
             Sky if look => "faux_sky",
             Sky => "fs_sky",
             Line | SkinnedLine | MirrorLine | MirrorSkinnedLine => "faux_line",
-            Spark => "faux_spark",
-            Strip if look => "faux_strip_solid",
-            Strip | StripClear => "faux_strip",
+            Spark if !look => "faux_spark",
+            Strip | StripClear if !look => "faux_strip",
             Box if look => "faux_solid_box",
             Box | BoxClear | Chunk | ChunkClear if !look => "fs_main",
             _ if clear && look => "faux_clear",
