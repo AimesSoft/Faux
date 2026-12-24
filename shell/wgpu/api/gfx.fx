@@ -118,3 +118,13 @@ extern fn end_mesh()
 
 /// 绘制已缓存的常驻 GPU 静态 3D 网格 mesh_id（零逐盒循环、零 CPU 顶点重建与 Buffer 重建）。
 extern fn draw_mesh(mesh_id: i32)
+
+/// 一次交付一个分块的四边形数组，每面依次三个 i32，面原点为切平面内坐标最小的角。
+/// ① 局部 x + 256*z + 65536*y + 16777216*方向（各坐标 0..255，方向顺序同 face_mask）。
+/// ② 宽 + 256*高 + 65536*四角遮蔽；宽高 1..255，沿 XZ、XY 或 ZY，遮蔽按 00、10、01、11 各占两位。
+/// ③ 蓝 + 256*绿 + 65536*红 + 16777216*材质（0 实色、1 水、2 发光）。
+/// 版本查询和绘制复用 mesh_cached 和 draw_mesh。未改变的分块不必再次提交。
+extern fn upload_chunk(mesh_id: i32, rev: i32, x: i32, y: i32, z: i32, faces: [i32])
+
+/// 从常驻网格和版本表同时移除。
+extern fn forget_mesh(mesh_id: i32)

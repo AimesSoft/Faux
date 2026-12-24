@@ -528,6 +528,11 @@ pub fn collect_frame_from_host_requests(
                     path: rt_as_text(path),
                 });
             }
+            ("wgpu.gfx::forget_mesh", [id]) => cmd.removed.push(rt_as_i32(id)),
+            ("wgpu.gfx::upload_chunk", [id, rev, x, y, z, RtValue::Array(words)]) => {
+                crate::chunk::collect(&mut cmd, rt_as_i32(id), rt_as_i32(rev), [x,y,z].map(rt_as_i32),
+                    words.iter().map(|v| rt_as_i32(v) as u32));
+            }
             ("wgpu.gfx::begin_mesh", [id, rev]) => {
                 if let Some(prev) = recording_mesh.take() {
                     cmd.mesh_uploads.push(prev);
@@ -1653,6 +1658,37 @@ mod tests {
             "{tag}.post_shader"
         );
         assert_eq!(left.cursor_locked, right.cursor_locked, "{tag}.cursor_locked");
+    }
+
+    #[test]
+    fn chunk_array_crosses_all_backends_and_skips_resident_revisions() {
+        let mut files=base_api_entries();
+        files.push(SourceEntry{path:"tiles.fx".into(),is_mod:false,text:r#"
+module tiles : view
+use wgpu.gfx.*
+system draw in render {
+    if not mesh_cached(11, 4) {
+        var faces: [i32] = [0, 257, 100]
+        faces.push(1)
+        faces.push(257)
+        faces.push(255)
+        upload_chunk(11, 4, 0, 0, -2, faces)
+    }
+    draw_mesh(11)
+}
+"#.into()});
+        let mut first=None;
+        for engine in [EngineBackend::Interp,EngineBackend::Vm,EngineBackend::Native] {
+            let mut host=SessionHost::start_with_backend(files.clone(),None,engine,None).unwrap();
+            for i in 0..2 {
+                let outcome=host.step_host_inputs(&[]);
+                assert!(matches!(outcome, StepOutcome::Advanced{..}),"{outcome:?}");
+                let frame=host.collect_frame();
+                assert_eq!(frame.draw_meshes,[11]);
+                assert_eq!(frame.chunks.len(),1-i);
+                if i==0 {assert_eq!(first.get_or_insert_with(||frame.chunks.clone()),&frame.chunks);}
+            }
+        }
     }
 
     #[test]

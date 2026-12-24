@@ -134,7 +134,7 @@ impl SessionHost {
         Self::start_from_bundle_with_options(bundle_dir, setup_call, save_dir, false)
     }
 
-    pub(crate) fn start_from_bundle_with_options(
+    pub fn start_from_bundle_with_options(
         bundle_dir: PathBuf,
         setup_call: Option<String>,
         save_dir: Option<PathBuf>,
@@ -205,7 +205,8 @@ impl SessionHost {
             SessionBackend::Interp(session) => protocol::collect_frame(&session.overlay),
             SessionBackend::Tier2(tier2) => tier2.collect_frame(),
         };
-        if !frame.textures.is_empty() || !frame.mesh_uploads.is_empty() {
+        if !frame.textures.is_empty() || !frame.mesh_uploads.is_empty()
+            || !frame.chunks.is_empty() || !frame.removed.is_empty() {
             self.render_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

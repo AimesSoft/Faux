@@ -107,6 +107,8 @@ impl RenderCacheState {
     }
 
     pub fn record_frame(&mut self, frame: &FrameCommands) {
+        for id in &frame.removed { self.meshes.remove(id); }
+        for chunk in &frame.chunks { self.meshes.insert(chunk.id,chunk.rev); }
         for tex in &frame.textures {
             if tex.slot != -1 && tex.slot != i32::MIN {
                 self.textures.insert(tex.slot);
@@ -278,6 +280,8 @@ pub struct MeshUploadCmd {
 
 #[derive(Clone, Debug)]
 pub struct FrameCommands {
+    pub(crate) chunks: Vec<crate::chunk::Upload>,
+    pub(crate) removed: Vec<i32>,
     pub clear_color: [f32; 4],
     pub camera: CameraCmd,
     pub light: LightCmd,
@@ -296,6 +300,8 @@ pub struct FrameCommands {
 impl Default for FrameCommands {
     fn default() -> Self {
         Self {
+            chunks: Vec::new(),
+            removed: Vec::new(),
             clear_color: [0.46, 0.74, 0.98, 1.0],
             camera: CameraCmd::default(),
             light: LightCmd::default(),
@@ -398,6 +404,11 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
             }
             ("wgpu.gfx.load_texture", [slot, path]) => {
                 cmd.textures.push(TextureLoadCmd { slot: as_i32(slot), path: as_text(path) });
+            }
+            ("wgpu.gfx.forget_mesh", [id]) => cmd.removed.push(as_i32(id)),
+            ("wgpu.gfx.upload_chunk", [id, rev, x, y, z, Value::Array(_, words)]) => {
+                crate::chunk::collect(&mut cmd, as_i32(id), as_i32(rev), [x,y,z].map(as_i32),
+                    words.iter().map(|(_,v)| as_i32(v) as u32));
             }
             ("wgpu.gfx.begin_mesh", [id, rev]) => {
                 if let Some(prev) = recording_mesh.take() {

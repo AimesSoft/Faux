@@ -1,7 +1,7 @@
 //! 跨平台原生 GPU 渲染器（基于 wgpu + naga：macOS/iOS Metal、Windows DX12、Linux/Android Vulkan）。
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
-use crate::font8x8;
+use crate::{chunk,font8x8};
 use crate::protocol::{
     BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
 };
@@ -35,6 +35,8 @@ struct VertexOut {
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) world: vec3<f32>,
+    @location(4) material: f32,
 };
 
 @vertex
@@ -44,6 +46,32 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.normal = v.normal;
     out.uv = v.uv;
     out.color = v.color;
+    out.world = v.pos;
+    out.material = 0.;
+    return out;
+}
+
+@vertex
+fn vs_chunk(@location(0) origin: vec4<i32>, @location(1) span:vec4<u32>,
+            @location(2) tint:vec4<f32>, @builtin(vertex_index) vertex:u32) -> VertexOut {
+    let axis = origin.w / 2;
+    var order = array<u32,6>(0u,1u,2u,2u,1u,3u);
+    let corner = order[vertex];
+    let uv = vec2<f32>(f32(corner & 1u),f32(corner >> 1u));
+    let a = uv.x * f32(span.x);
+    let b = uv.y * f32(span.y);
+    var n = vec3<f32>(0,1,0);
+    var delta = vec3<f32>(a,0,b);
+    if axis == 1 { n=vec3<f32>(0,0,1); delta=vec3<f32>(a,b,0); }
+    if axis == 2 { n=vec3<f32>(1,0,0); delta=vec3<f32>(0,b,a); }
+    let ao = f32((span.z >> (corner*2u)) & 3u);
+    var out: VertexOut;
+    out.material = round(tint.a*255.);
+    out.world = vec3<f32>(origin.xyz) + delta;
+    out.clip_pos = u.view_proj * vec4<f32>(out.world,1);
+    out.normal = select(n,-n,(origin.w & 1)==1);
+    out.uv = uv;
+    out.color = vec4<f32>(tint.rgb*(1.0-ao*0.14),select(1.,0.67,out.material==1.));
     return out;
 }
 
@@ -178,6 +206,12 @@ struct Vertex3D {
     color: [f32; 4],
 }
 
+const BOX_LAYOUT:wgpu::VertexBufferLayout<'static>=wgpu::VertexBufferLayout{
+    array_stride: std::mem::size_of::<Vertex3D>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4],
+};
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct VertexLine3D {
@@ -268,6 +302,11 @@ pub struct GpuRenderer {
     textures: HashMap<i32, wgpu::BindGroup>,
     loaded_paths: HashMap<i32, String>,
     cached_meshes: HashMap<i32, GpuStaticMesh>,
+    chunks: HashMap<i32,chunk::Mesh>,
+    chunk_solid:wgpu::RenderPipeline,
+    chunk_water:wgpu::RenderPipeline,
+    pub visible_chunks:usize,
+    pub upload_ms:f64,
 }
 
 impl GpuRenderer {
@@ -361,24 +400,15 @@ impl GpuRenderer {
             bind_group_layouts: &[&uniform_bgl, &tex_bgl],
             push_constant_ranges: &[],
         });
-        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>| {
+        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>, chunk:bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout_3d),
                 vertex: wgpu::VertexState {
                     module: &mod_3d,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(if chunk {"vs_chunk"} else {"vs_main"}),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex3D>() as wgpu::BufferAddress,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3,
-                            1 => Float32x3,
-                            2 => Float32x2,
-                            3 => Float32x4
-                        ],
-                    }],
+                    buffers: &[if chunk {chunk::LAYOUT} else {BOX_LAYOUT}],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &mod_3d,
@@ -408,8 +438,10 @@ impl GpuRenderer {
                 cache: None,
             })
         };
-        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back));
-        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None);
+        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back),false);
+        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None,false);
+        let chunk_solid=make_pipeline_3d("chunk_solid",true,None,true);
+        let chunk_water=make_pipeline_3d("chunk_water",false,None,true);
 
         let mod_line_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_line_3d"),
@@ -575,11 +607,13 @@ impl GpuRenderer {
             textures,
             loaded_paths: HashMap::new(),
             cached_meshes: HashMap::new(),
+            chunks:HashMap::new(),chunk_solid,chunk_water,visible_chunks:0,upload_ms:0.,
         }
     }
 
     /// 清空已烘焙的常驻静态 3D 网格缓存（会话重开或读档时调用，避免同版本号命中旧世界网格）。
     pub fn clear_mesh_cache(&mut self) {
+        self.chunks.clear();
         self.cached_meshes.clear();
     }
 
@@ -827,11 +861,24 @@ impl GpuRenderer {
 
     pub fn render_to_view(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path) {
         self.sync_resources(frame, asset_root);
+        let start=std::time::Instant::now();
+        for id in &frame.removed {
+            self.chunks.remove(id);
+            self.cached_meshes.remove(id);
+        }
+        for upload in &frame.chunks {
+            self.cached_meshes.remove(&upload.id);
+            if !self.chunks.get(&upload.id).is_some_and(|mesh|mesh.rev==upload.rev) {
+                self.chunks.insert(upload.id,chunk::Mesh::new(&self.device,upload));
+            }
+        }
+        for mesh in &frame.mesh_uploads {self.chunks.remove(&mesh.id);}
         self.upload_static_meshes(&frame.mesh_uploads);
+        self.upload_ms=start.elapsed().as_secs_f64()*1000.;
 
         let aspect = self.width as f32 / self.height as f32;
         let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
-        let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 200.0);
+        let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 512.0);
         let uniforms = Uniforms3D {
             view_proj: mat4_mul(proj, view),
             light_dir: [frame.light.dir[0], frame.light.dir[1], frame.light.dir[2], frame.light.intensity],
@@ -854,6 +901,10 @@ impl GpuRenderer {
 
         // 半透明阶段：合并常驻静态网格的半透明面与动态半透明面，按距相机由远到近排序后合批上传。
         let eye = frame.camera.eye;
+        let mut visible=frame.draw_meshes.iter().filter_map(|id|self.chunks.get(id))
+            .filter(|m|m.bounds.visible(&uniforms.view_proj)).collect::<Vec<_>>();
+        visible.sort_unstable_by(|a,b|a.bounds.distance(eye).total_cmp(&b.bounds.distance(eye)));
+        self.visible_chunks=visible.len();
         let mut translucent_refs: Vec<(f32, &TranslucentFace)> = Vec::new();
         for mesh_id in &frame.draw_meshes {
             if let Some(mesh) = self.cached_meshes.get(mesh_id)
@@ -950,6 +1001,12 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline_3d);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
+            if !visible.is_empty() {
+                pass.set_pipeline(&self.chunk_solid);
+                pass.set_bind_group(1,&self.textures[&-1],&[]);
+                for m in &visible {m.draw(&mut pass,false);}
+                pass.set_pipeline(&self.pipeline_3d);
+            }
             let mut last_opaque_slot: Option<i32> = None;
             for mesh_id in &frame.draw_meshes {
                 if let Some(mesh) = self.cached_meshes.get(mesh_id) {
@@ -972,6 +1029,11 @@ impl GpuRenderer {
                 }
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
+            }
+            if !visible.is_empty() {
+                pass.set_pipeline(&self.chunk_water);
+                pass.set_bind_group(1,&self.textures[&-1],&[]);
+                for m in visible.iter().rev() {m.draw(&mut pass,true);}
             }
             if !gpu_3d_translucent.is_empty() {
                 pass.set_pipeline(&self.pipeline_3d_translucent);
