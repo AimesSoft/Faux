@@ -140,6 +140,11 @@ pub(crate) enum OptOp {
     IsTag(Reg, Reg, u64),
     /// 载荷裸字解释成叶。
     Payload(Reg, Reg, Reinterpret),
+    /// 载荷裸字换回文本：旁寄存器、字寄存器。和型载荷里的文本以本帧文本表的编号放在字里，
+    /// 编号不跨帧，所以只有不会挂起的函数这样平铺。
+    TextPayload(Reg, Reg),
+    /// 文本放进和型载荷：登记到本帧文本表，字寄存器里放编号。
+    TextWord(Reg, Reg),
     /// 条件为假时以该种类在本位点失败。
     Check(Fault, Reg),
     /// 按类别计一次费。
@@ -225,7 +230,7 @@ impl OptOp {
         match self {
             Word(..) | Entry(..) | Value(..) | Charge(_) | Activate(_) => vec![],
             Move(_, src) | Clone(_, src) | Convert(_, _, _, src) | Unary(_, _, _, src)
-            | IsTag(_, src, _) | Payload(_, src, _) | Check(_, src) | Release(src)
+            | IsTag(_, src, _) | Payload(_, src, _) | TextPayload(_, src) | TextWord(_, src) | Check(_, src) | Release(src)
             | Unpack(_, _, src) | EntryName(_, src) | Valid(_, src) | CheckPlace(src)
             | Len(_, src) | LoadWord(_, src) | Load(_, _, _, src) | Installed(_, src, _)
             | Component(_, src, _) | Tag(_, _, src) => vec![*src],
@@ -265,7 +270,7 @@ impl OptOp {
             | Compare(dst, ..) | Arith(dst, ..) | Checked(dst, ..) | Float(dst, ..)
             | FloatCompare(dst, ..) | TotalCompare(dst, ..) | Convert(dst, ..) | Unary(dst, ..)
             | Bound(dst, ..) | Clamp(dst, ..) | InBounds(dst, ..) | Select(dst, ..)
-            | SelectSide(dst, ..) | IsTag(dst, ..) | Payload(dst, ..) | Disjoint(dst, _)
+            | SelectSide(dst, ..) | IsTag(dst, ..) | Payload(dst, ..) | TextPayload(dst, _) | TextWord(dst, _) | Disjoint(dst, _)
             | Activate(dst) | Pack(dst, ..) | EntryName(dst, _) | Valid(dst, _) | Project(dst, ..)
             | Len(dst, _) | LoadWord(dst, _) | Installed(dst, ..) | Component(dst, ..)
             | Tag(dst, ..) | HasKey(dst, ..) | Local(dst, ..) | TakeLocal(dst, ..) | Alive(dst, _)

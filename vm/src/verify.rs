@@ -268,7 +268,8 @@ impl Code {
                 self.cfg.layouts.get(layout).ok_or(())?;
                 flat(shape, &[*left, *right])
             }
-            O::EntryName(dst, src) => { side(*dst)?; word(*src) }
+            O::TextWord(dst, src) => { word(*dst)?; side(*src) }
+            O::EntryName(dst, src) | O::TextPayload(dst, src) => { side(*dst)?; word(*src) }
             O::Valid(dst, src) | O::Len(dst, src) | O::LoadWord(dst, src) | O::Tag(dst, _, src) => { word(*dst)?; place(*src) }
             O::CheckPlace(src) => place(*src),
             O::Project(dst, src, projection) => { place(*dst)?; place(*src)?; step(projection) }

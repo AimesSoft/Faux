@@ -524,3 +524,63 @@ fn unoptimized_samples_match_exec_fault_kind_and_site() {
         }
     }
 }
+
+/// 和型载荷里带文本的值：构造、匹配、比较、跨循环传递、当实参和存进资源，
+/// 逐帧与参考执行器一致；再扫描预算，故障的种类与位点也一致。
+#[test]
+fn text_in_sum_payloads_matches_exec() {
+    const TEXT: &str = r#"
+module probe : sim
+
+enum Word { Empty, Say(Text), Pair(Text, i32) }
+
+resource log { last: Word, hits: i32, turn: i32 }
+
+fn weigh(word: Word, depth: i32) -> i32 {
+    var total = depth
+    for step in 0..3 {
+        total += match word {
+            Word.Empty => 1
+            Word.Say(text) => if text == "three" { 30 } else { 2 }
+            Word.Pair(text, count) => if text == "pair" { count + step } else { 5 }
+        }
+    }
+    total
+}
+
+phase update
+
+system talk in update {
+    alias l = world.log
+    l.turn += 1
+    var word = Word.Empty
+    for index in 0..6 {
+        if index == 3 { word = Word.Say("three") }
+        if index == 4 { word = Word.Pair("pair", l.turn) }
+        if index == 5 { word = Word.Say("other") }
+        l.hits += weigh(word, index)
+        if word == l.last { l.hits += 100 }
+        if index % 2 == l.turn % 2 { l.last = word }
+    }
+}
+"#;
+    let source = SourceFile { path: "probe.fx".into(), text: TEXT.into(), is_mod: false };
+    let artifacts = faux::emit_artifacts(&[source]).unwrap_or_else(|errs| panic!("编译失败：{errs:#?}"));
+    let script: Script = serde_json::from_value(json!({ "frames": 1 })).unwrap();
+    let loaded = load_modules(artifacts, 1, &script).unwrap_or_else(|err| panic!("装载失败：{err}"));
+    let program = &loaded.program;
+    let (code, report) = compile_optimized(program, Passes::ALL, Budget::default()).unwrap();
+    assert!(report.kept.is_empty(), "有函数没有优化：{:?}", report.kept);
+    let systems = ["probe::talk".to_owned()];
+    for budget in (0..160).chain([100_000]) {
+        let meter = || FrameMeter { budget, fuel: 100_000 };
+        let mut simulation = code.simulation();
+        let mut reference = Session::new(program).unwrap();
+        for frame in 0..5 {
+            let (actual, expected) = step_both(&systems, vec![], meter, &mut simulation, &mut reference);
+            assert_eq!(actual, expected, "预算 {budget} 第 {frame} 帧");
+            assert!(budget < 100_000 || actual.is_ok(), "预算充足却失败：{actual:?}");
+            same("文本载荷", frame, &simulation, &reference);
+        }
+    }
+}

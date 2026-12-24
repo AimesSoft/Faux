@@ -616,6 +616,8 @@ impl LocalRoots {
 
 pub struct World {
     data: rt::Fast,
+    /// 本帧里放进和型载荷字的文本，字里是下标；开帧时清空。
+    texts: Vec<Rc<Value>>,
     component_access: Vec<ComponentAccess>,
     resource_access: Vec<ScalarPaths<rt::ResourceWordPlan>>,
     resource_fields: Vec<Option<rt::RootFieldPlan>>,
@@ -823,6 +825,7 @@ impl World {
             rows: vec![],
             query_entities: vec![],
             data,
+            texts: vec![],
             component_access,
             resource_access,
             resource_fields,
@@ -987,7 +990,16 @@ impl World {
     pub(crate) fn registry_key(&self, key: &str) -> rt::Key {
         registry_key(self.runtime_ids().entries.resolve(key).unwrap())
     }
+    /// 登记一个文本，返回放进载荷字的编号；只在本帧内有效。
+    pub(crate) fn text_word(&mut self, text: Rc<Value>) -> u64 {
+        self.texts.push(text);
+        self.texts.len() as u64 - 1
+    }
+    pub(crate) fn text(&self, word: u64) -> &Rc<Value> {
+        &self.texts[word as usize]
+    }
     pub fn begin(&mut self) {
+        self.texts.clear();
         self.data.begin();
         self.checkpoint = Some((
             self.serial,

@@ -258,7 +258,7 @@ fn removable(op: &OptOp) -> bool {
     matches!(
         op,
         Entry(..) | Value(..) | Clone(..) | Float(..) | FloatCompare(..) | TotalCompare(..) | Bound(..)
-            | Clamp(..) | InBounds(..) | SelectSide(..) | EntryName(..)
+            | Clamp(..) | InBounds(..) | SelectSide(..) | EntryName(..) | TextPayload(..) | TextWord(..)
             | Unary(_, crate::opt::Unary::Floor | crate::opt::Unary::SinTurns | crate::opt::Unary::CosTurns
                 | crate::opt::Unary::FitI32, ..)
     )

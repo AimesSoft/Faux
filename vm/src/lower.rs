@@ -14,7 +14,7 @@
 //! 位点：可失败的指令带中端指令上的位点，原样指令带执行形操作的位点（相位照旧由执行循环加）；
 //! 不失败的指令沿用前一条带位点指令的位点。
 //!
-//! 尚未支持的构造（挂起点、内联帧里的局部、计费局部化、注册表或文本落在和型载荷里等）
+//! 尚未支持的构造（挂起点、内联帧里的局部、计费局部化、可挂起函数里文本落在和型载荷里等）
 //! 返回原因，调用者保留执行形降级的版本。
 
 use crate::{
@@ -338,7 +338,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// 平铺布局的形状。和型载荷里的叶只能是能放进一个字的：注册表条目和文本不行。
+    /// 平铺布局的形状。和型载荷里的叶都放进一个字：文本放本帧文本表的编号。
     fn shape(&self, layout: &str) -> Result<Shape, String> {
         Ok(match &self.cfg.layouts[layout] {
             Layout::Record(fields) => Shape::Record(
@@ -361,8 +361,9 @@ impl<'a> Lower<'a> {
                         }
                     }
                 }
-                if !arms.iter().all(|(_, shape)| plain(shape)) {
-                    return Err(format!("和型 {layout} 的载荷含文本"));
+                // 载荷里的文本是本帧文本表的编号，不能活过挂起点。
+                if !self.hoist && !arms.iter().all(|(_, shape)| plain(shape)) {
+                    return Err(format!("可挂起函数里和型 {layout} 的载荷含文本"));
                 }
                 let width = arms.iter().map(|(_, shape)| shape.width()).max().unwrap_or(0);
                 Shape::Sum(arms, width)
@@ -971,11 +972,29 @@ impl<'a> Lower<'a> {
                 let shape = &arms[index].1;
                 let mut payload_regs: Vec<Reg> = dsts.by_ref().take(*width).collect();
                 let rest = payload_regs.split_off(shape.width());
-                self.constant_leaves(shape, payload, &mut payload_regs.into_iter());
+                self.constant_payload(shape, payload, &mut payload_regs.into_iter());
                 for dst in rest {
                     self.opt(OptOp::Word(dst, 0));
                 }
             }
+        }
+    }
+
+    /// 和型载荷里的常量：文本先放旁寄存器再登记成编号。
+    fn constant_payload(&mut self, shape: &Shape, value: &Value, dsts: &mut impl Iterator<Item = Reg>) {
+        match shape {
+            Shape::Leaf(Leaf::Text) => {
+                let text = self.temp(&Type::Word(Scalar::Text));
+                self.opt(OptOp::Value(text, Rc::new(value.clone())));
+                let dst = dsts.next().unwrap();
+                self.opt(OptOp::TextWord(dst, text));
+            }
+            Shape::Record(fields) => {
+                for (field, shape) in fields {
+                    self.constant_payload(shape, &value[field], dsts);
+                }
+            }
+            other => self.constant_leaves(other, value, dsts),
         }
     }
 
@@ -1750,6 +1769,7 @@ impl<'a> Lower<'a> {
                 };
                 for (index, dst) in dsts[1..].iter().enumerate() {
                     match payload.get(index) {
+                        Some(src) if !self.is_word(*src) => self.opt(O::TextWord(*dst, *src)),
                         Some(src) => self.copy(*dst, *src),
                         None => self.opt(O::Word(*dst, 0)),
                     }
@@ -1777,7 +1797,11 @@ impl<'a> Lower<'a> {
                     Type::Word(Scalar::Number(Number::Integer {
                         bits, signed: true, ..
                     })) if *bits < 64 => Reinterpret::Signed(*bits),
-                    Type::Word(Scalar::Text) => return Err("载荷里的文本".into()),
+                    Type::Word(Scalar::Text) => {
+                        let (dst, bits) = (dst(self), self.reg(*bits));
+                        self.opt(O::TextPayload(dst, bits));
+                        return Ok(());
+                    }
                     _ => Reinterpret::Plain,
                 };
                 let bits = self.reg(*bits);
@@ -2371,6 +2395,10 @@ impl<'a> Lower<'a> {
                 self.opt(OptOp::Word(tag, index));
                 for (index, output) in outputs[1..].iter().enumerate() {
                     match leaves.get(index) {
+                        Some(src) if !self.is_word(*src) => {
+                            let dst = self.reg(*output);
+                            self.opt(OptOp::TextWord(dst, *src));
+                        }
                         Some(src) => self.alias(*output, *src),
                         None => {
                             let dst = self.reg(*output);

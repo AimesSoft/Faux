@@ -39,28 +39,42 @@ fn json_word(leaf: &Leaf, value: &Value, world: &World) -> u64 {
 
 /// 叶拼成执行形的值。
 pub(super) fn pack(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, world: &World) -> Value {
+    pack_leaves(shape, regs, srcs, world, false)
+}
+
+/// `payload`：在和型载荷里，文本叶是文本表的编号。
+fn pack_leaves(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, world: &World, payload: bool) -> Value {
     match shape {
+        Shape::Leaf(Leaf::Text) if payload => world.text(regs.word(*srcs.next().unwrap())).as_ref().clone(),
         Shape::Leaf(Leaf::Text) => {
             let reg = *srcs.next().unwrap();
             regs.borrowed(reg).cloned().expect("文本寄存器为空")
         }
         Shape::Leaf(leaf) => word_json(leaf, regs.word(*srcs.next().unwrap()), world),
         Shape::Record(fields) => Value::Object(
-            fields.iter().map(|(field, shape)| (field.clone(), pack(shape, regs, srcs, world))).collect(),
+            fields.iter().map(|(field, shape)| (field.clone(), pack_leaves(shape, regs, srcs, world, payload))).collect(),
         ),
         Shape::Sum(arms, width) => {
             let tag = regs.word(*srcs.next().unwrap()) as usize;
             let payload: Vec<Reg> = srcs.by_ref().take(*width).copied().collect();
             let (arm, shape) = &arms[tag];
-            let value = pack(shape, regs, &mut payload.iter(), world);
+            let value = pack_leaves(shape, regs, &mut payload.iter(), world, true);
             json!({ arm: value })
         }
     }
 }
 
 /// 执行形的值拆成叶。
-pub(super) fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &mut std::slice::Iter<'_, Reg>, world: &World) {
+pub(super) fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &mut std::slice::Iter<'_, Reg>, world: &mut World) {
+    unpack_leaves(shape, value, regs, dsts, world, false);
+}
+
+fn unpack_leaves(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &mut std::slice::Iter<'_, Reg>, world: &mut World, payload: bool) {
     match shape {
+        Shape::Leaf(Leaf::Text) if payload => {
+            let word = world.text_word(Rc::new(value.clone()));
+            regs.set_word(*dsts.next().unwrap(), word);
+        }
         Shape::Leaf(Leaf::Text) => {
             let reg = *dsts.next().unwrap();
             regs.set(reg, Slot::object(value.clone()));
@@ -71,16 +85,16 @@ pub(super) fn unpack(shape: &Shape, value: &Value, regs: &mut Registers, dsts: &
         }
         Shape::Record(fields) => {
             for (field, shape) in fields {
-                unpack(shape, &value[field], regs, dsts, world);
+                unpack_leaves(shape, &value[field], regs, dsts, world, payload);
             }
         }
         Shape::Sum(arms, width) => {
-            let (arm, payload) = value.as_object().unwrap().iter().next().unwrap();
+            let (arm, inner) = value.as_object().unwrap().iter().next().unwrap();
             let index = arms.iter().position(|(name, _)| name == arm).unwrap();
             regs.set_word(*dsts.next().unwrap(), index as u64);
             let mut slots: Vec<Reg> = dsts.by_ref().take(*width).copied().collect();
             let rest = slots.split_off(arms[index].1.width());
-            unpack(&arms[index].1, payload, regs, &mut slots.iter(), world);
+            unpack_leaves(&arms[index].1, inner, regs, &mut slots.iter(), world, true);
             for reg in rest {
                 regs.set_word(reg, 0);
             }
@@ -298,6 +312,18 @@ impl Driver<'_> {
                 };
                 regs.set_word(*dst, word);
             }
+            O::TextPayload(dst, src) => {
+                let text = self.world.text(regs.word(*src)).clone();
+                regs.set(*dst, Slot::Shared(text));
+            }
+            O::TextWord(dst, src) => {
+                let text = match &*regs.get(*src) {
+                    Slot::Shared(text) => text.clone(),
+                    other => Rc::new(other.borrowed().cloned().expect("文本寄存器为空")),
+                };
+                let word = self.world.text_word(text);
+                regs.set_word(*dst, word);
+            }
             O::Check(kind, test) => {
                 if regs.word(*test) == 0 {
                     return Err(*kind);
@@ -341,7 +367,7 @@ impl Driver<'_> {
             O::Unpack(dsts, shape, src) => {
                 let ty = &self.code.funcs[frame.func].types[*src];
                 let value = regs.value(*src, ty);
-                unpack(shape, &value, regs, &mut dsts.iter(), &self.world);
+                unpack(shape, &value, regs, &mut dsts.iter(), &mut self.world);
             }
             O::EntryName(dst, src) => {
                 let id = regs.word(*src) as u32;
@@ -400,7 +426,7 @@ impl Driver<'_> {
             }
             O::Load(dsts, shape, layout, src) => {
                 let value = self.world.read(&regs.side(*src).materialized(), cfg, layout)?;
-                unpack(shape, &value, regs, &mut dsts.iter(), &self.world);
+                unpack(shape, &value, regs, &mut dsts.iter(), &mut self.world);
             }
             O::StoreWord(dst, src) => {
                 let word = regs.word(*src);

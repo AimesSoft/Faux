@@ -895,7 +895,7 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             .iter()
             .map(|(id, region)| (id.clone(), faux_exec::resume::region_schema(region)))
             .collect(),
-        version: 7,
+        version: 8,
     };
     if _canonical {
         code.link_direct_calls();
