@@ -110,6 +110,8 @@ struct Uniforms3D {
     lamps: [[[f32; 4]; 2]; 4],
     params: [[f32; 4]; 16],
     world: [f32; 4],
+    near_vp: [[f32; 4]; 4],
+    near_step: [f32; 4],
 }
 
 #[repr(C)]

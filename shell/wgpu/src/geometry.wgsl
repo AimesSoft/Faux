@@ -14,6 +14,9 @@ struct FauxFrame {
     params: array<vec4<f32>, 16>,
     // 倒影标记、镜面高度、逻辑像素的倒数。
     world: vec4<f32>,
+    // 近处阴影的投影，以及它一格多大；零表示没有这一级。
+    near_vp: mat4x4<f32>,
+    near_step: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> faux: FauxFrame;
@@ -22,6 +25,7 @@ struct FauxFrame {
 @group(1) @binding(1) var faux_sampler: sampler;
 @group(2) @binding(0) var faux_shadow_tex: texture_depth_2d;
 @group(2) @binding(1) var faux_shadow_sampler: sampler_comparison;
+@group(2) @binding(2) var faux_near_tex: texture_depth_2d;
 
 struct FauxVertex {
     @location(0) at: vec4<u32>,

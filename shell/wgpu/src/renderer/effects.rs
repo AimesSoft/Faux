@@ -19,6 +19,8 @@ pub(super) struct Targets {
     /// 程序画风的多重采样颜色与深度，画完就地解析进 `hdr`。
     pub samples: Option<[TextureView; 2]>,
     pub shadow: TextureView,
+    /// 人物近处那一级阴影，只有程序画风用。
+    pub near: TextureView,
     pub sample: BindGroup,
     pub width: u32,
     pub height: u32,
@@ -130,6 +132,16 @@ pub(super) fn shadow_layout(device: &Device) -> BindGroupLayout {
                 ty: BindingType::Sampler(SamplerBindingType::Comparison),
                 count: None,
             },
+            BindGroupLayoutEntry {
+                binding: 2,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -172,12 +184,9 @@ impl Targets {
         let depth = if look { texture(device, 1, 1, DEPTH) } else { texture(device, width, height, DEPTH) };
         let samples = look.then(|| [HDR, DEPTH].map(|format| scratch(device, width, height, format, SAMPLES)));
         let bloom = texture(device, (width / 6).max(1), (height / 6).max(1), HDR);
-        let side = match q {
-            1 => 1024,
-            2 => 2048,
-            _ => 1,
-        };
+        let side = shadow_side(q);
         let shadow = texture(device, side, side, DEPTH);
+        let near = if look { texture(device, side, side, DEPTH) } else { texture(device, 1, 1, DEPTH) };
         let linear = SamplerDescriptor {
             min_filter: FilterMode::Linear,
             mag_filter: FilterMode::Linear,
@@ -188,7 +197,7 @@ impl Targets {
             compare: Some(CompareFunction::LessEqual),
             ..linear
         });
-        let sample = bind(device, &layouts.shadow, &[Tex(&shadow), Sampler(&compare)]);
+        let sample = bind(device, &layouts.shadow, &[Tex(&shadow), Sampler(&compare), Tex(&near)]);
         let extract = bind(
             device,
             &extract.get_bind_group_layout(0),
@@ -215,6 +224,7 @@ impl Targets {
             depth,
             samples,
             shadow,
+            near,
             sample,
             bloom,
             extract,
@@ -339,26 +349,25 @@ impl Effects {
     }
 }
 
-// 相机前方的近景使用稳定正交投影；远处由雾平滑接管。
-pub(super) fn sun_matrix(
-    eye: [f32; 3],
-    forward: [f32; 3],
-    l: [f32; 3],
-    quality: i32,
-) -> [[f32; 4]; 4] {
-    let r = if quality == 2 { 46. } else { 30. };
-    let size = if quality == 2 { 2048. } else { 1024. };
+/// 阴影图的边长。
+fn shadow_side(quality: i32) -> u32 {
+    match quality {
+        1 => 1024,
+        2 => 2048,
+        _ => 1,
+    }
+}
+
+/// 以 `center` 为中心、半径 `r` 的日光正交投影，按贴图格子对齐，移动时边缘不闪。
+pub(super) fn sun_matrix(center: [f32; 3], r: f32, l: [f32; 3], quality: i32) -> [[f32; 4]; 4] {
+    let size = shadow_side(quality).max(1024) as f32;
     let x = if l[2].abs() + l[0].abs() < 0.0001 {
         [1., 0., 0.]
     } else {
         super::normalize3([l[2], 0., -l[0]])
     };
     let y = [l[1] * x[2], l[2] * x[0] - l[0] * x[2], -l[1] * x[0]];
-    let dot = |v: [f32; 3]| {
-        (0..3)
-            .map(|i| v[i] * (eye[i] + forward[i] * r * 0.42))
-            .sum::<f32>()
-    };
+    let dot = |v: [f32; 3]| (0..3).map(|i| v[i] * center[i]).sum::<f32>();
     let snap = |t: f32| (t * size / (2. * r)).round() * 2. / size;
     let col = |i: usize| [x[i] / r, y[i] / r, -l[i] / 180., 0.];
     [
@@ -367,4 +376,15 @@ pub(super) fn sun_matrix(
         col(2),
         [-snap(dot(x)), -snap(dot(y)), 0.5 + dot(l) / 180., 1.],
     ]
+}
+
+/// 相机前方的大范围阴影，更远处由雾平滑接管。
+pub(super) fn wide_sun(eye: [f32; 3], forward: [f32; 3], l: [f32; 3], quality: i32) -> [[f32; 4]; 4] {
+    let r = if quality == 2 { 46. } else { 30. };
+    sun_matrix([0, 1, 2].map(|i| eye[i] + forward[i] * r * 0.42), r, l, quality)
+}
+
+/// 近处那一级一格贴图多大。
+pub(super) fn texel(r: f32, quality: i32) -> f32 {
+    2. * r / shadow_side(quality) as f32
 }

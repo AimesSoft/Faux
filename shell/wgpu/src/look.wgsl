@@ -84,6 +84,38 @@ fn faux_move(p: vec3<f32>, material: f32, extra: f32) -> vec3<f32> { return look
 
 fn faux_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     if !FAUX_SHADOW || faux.settings.y < 0.5 || faux.light_dir.y <= 0. { return 1.; }
+    if faux.near_step.x > 0. {
+        let q = faux.near_vp * vec4<f32>(p + n * faux.near_step.x * 2., 1.);
+        let rim = max(abs(q.x), abs(q.y));
+        // 0.9 与 world.rs 的 NEAR_EDGE 一致：完全在此以内的物体只画进这一级。
+        if rim < 0.9 { return faux_near(q.xyz); }
+        if rim < 0.97 { return mix(faux_near(q.xyz), faux_wide(p, n), smoothstep(0.9, 0.97, rim)); }
+    }
+    return faux_wide(p, n);
+}
+
+// 近处一级：5×5 格的加权平均，九次硬件比较取样正好凑成，边缘没有格子痕迹。
+fn faux_near(q: vec3<f32>) -> f32 {
+    let size = f32(textureDimensions(faux_near_tex).x);
+    let at = (q.xy * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    let base = floor(at + 0.5);
+    let s = at + 0.5 - base;
+    let origin = (base - 0.5) / size;
+    let z = q.z - faux.near_step.x / 180.;
+    let wx = vec3<f32>(4. - 3. * s.x, 7., 1. + 3. * s.x);
+    let wy = vec3<f32>(4. - 3. * s.y, 7., 1. + 3. * s.y);
+    let dx = (vec3<f32>(3. - 2. * s.x, 3. + s.x, s.x) / wx + vec3<f32>(-2., 0., 2.)) / size;
+    let dy = (vec3<f32>(3. - 2. * s.y, 3. + s.y, s.y) / wy + vec3<f32>(-2., 0., 2.)) / size;
+    var lit = 0.;
+    for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 3; j++) {
+            lit += wx[i] * wy[j] * textureSampleCompareLevel(faux_near_tex, faux_shadow_sampler, origin + vec2<f32>(dx[i], dy[j]), z);
+        }
+    }
+    return lit / 144.;
+}
+
+fn faux_wide(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let proj = faux.sun_vp * vec4<f32>(p + n * 0.072, 1.);
     let edge = max(abs(proj.x), abs(proj.y));
     if edge >= 1. { return 1.; }
