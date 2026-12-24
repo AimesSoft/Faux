@@ -436,6 +436,17 @@ impl Default for FrameCommands {
 }
 
 impl FrameCommands {
+    /// 这一帧有没有要记进 `RenderCacheState` 的内容。
+    pub fn changes_cache(&self) -> bool {
+        !(self.textures.is_empty()
+            && self.mesh_uploads.is_empty()
+            && self.chunks.is_empty()
+            && self.surfaces.is_empty()
+            && self.scatters.is_empty()
+            && self.mesh_files.is_empty()
+            && self.removed.is_empty())
+    }
+
     pub fn push_mesh(&mut self, id: i32) {
         self.draw_meshes.push(id);
         self.mesh_states.push((self.layer, self.outline));

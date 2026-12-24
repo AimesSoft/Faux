@@ -1775,6 +1775,93 @@ system draw in render {
     }
 
     #[test]
+    fn surface_commands_match_across_backends_and_stay_resident() {
+        let mut files = base_api_entries();
+        files.push(SourceEntry {
+            path: "surfaces.fx".into(),
+            is_mod: false,
+            text: r#"
+module surfaces : view
+use std.game.*
+use wgpu.gfx.*
+fn corner(x: i32, z: i32, tail: i32) -> [i32] {
+    var words: [i32] = [x, z + 65536 * 70, 128 + 256 * 255 + 65536 * 128, 255]
+    if tail > 0 {
+        words.push(1 + 256 * 2)
+        words.push(100 + 256 * 155)
+    }
+    if tail > 1 { words.push(65535 + 65536 * 32767) }
+    move words
+}
+fn triangle(tail: i32) -> [i32] {
+    var words: [i32] = []
+    for word in corner(0, 0, tail) { words.push(word) }
+    for word in corner(256, 0, tail) { words.push(word) }
+    for word in corner(0, 256, tail) { words.push(word) }
+    move words
+}
+system draw in render {
+    if not mesh_cached(1, 1) {
+        upload_surface(1, 1, 0.0, 1.0, 0.0, 2.0, triangle(0), [0, 1, 2])
+        upload_skinned_uv(2, 1, 0.0, 0.0, 0.0, 1.0, triangle(2), [0, 2, 1], 9)
+        upload_scatter(3, 1, 1, [-256, 0, 512, 64 + 256 * 64])
+        load_mesh(4, "a.fxm")
+        set_look("plain", "fn look_sky() {}")
+    }
+    if not mesh_cached(2, 1) or not mesh_cached(3, 1) or not mesh_cached(4, 0) { print("miss") }
+    look_param(3, 1.0, 2.0)
+    look_param(16, 1.0, 2.0)
+    mirror(-0.5)
+    camera_roll(0.25)
+    layer(2)
+    draw_mesh(3)
+    outline(1.5, Color.rgb(1.0, 0.5, 0.25))
+    draw_surface(1, 1.0, 2.0, 3.0, 0.5, 0.0, 0.0, 2.0, Color.rgba(1.0, 1.0, 1.0, 0.5), 0.75)
+    layer(1)
+    var pose: [f32] = []
+    for i in 0..36 { pose.push(f32(i)) }
+    draw_skinned(2, 0.0, 0.0, 0.0, 0.25, 1.0, pose, Color.rgb(1.0, 1.0, 1.0))
+    draw_skinned(2, 0.0, 0.0, 0.0, 0.25, 1.0, [1.0], Color.rgb(1.0, 1.0, 1.0))
+    draw_strip([0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], 64)
+    draw_sparks([0.0, 1.0, 2.0, 0.5, 1.0, 0.5, 0.25, 3.5])
+    draw_round_2d(0.0, 0.0, 10.0, 6.0, 20.0, Color.rgb(1.0, 1.0, 1.0))
+    draw_label_2d(1.0, 2.0, "月 1", 12.0, Color.rgb(1.0, 1.0, 1.0), font: 1, align: 2)
+    draw_label_3d(1.0, 2.0, 3.0, "7", 12.0, Color.rgb(1.0, 1.0, 1.0))
+}
+"#
+            .into(),
+        });
+        let shown = |f: &FrameCommands| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                f.surfaces, f.scatters, f.surface_draws, f.poses, f.mesh_states, f.outlines, f.strips, f.sparks,
+                (f.roll, f.mirror), f.look, f.look_params, f.draw_2d
+            )
+        };
+        let mut first: Option<String> = None;
+        for engine in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
+            let mut host = SessionHost::start_with_backend(files.clone(), None, engine, None).unwrap();
+            for i in 0..2 {
+                let StepOutcome::Advanced { new_output, view_errors, .. } = host.step_host_inputs(&[]) else {
+                    panic!("{engine} 没有推进")
+                };
+                assert!(view_errors.is_empty(), "{view_errors:?}");
+                assert_eq!(new_output.len(), 1 - i, "{engine} 第二帧应全部命中缓存：{new_output:?}");
+                let frame = host.collect_frame();
+                assert_eq!((frame.surfaces.len(), frame.scatters.len(), frame.mesh_files.len()), (2 - 2 * i, 1 - i, 1 - i));
+                assert_eq!((frame.surface_draws.len(), frame.poses.len()), (2, 36));
+                assert_eq!(frame.look_params, [(3, [1., 2., 0., 0.])]);
+                if i == 0 {
+                    assert_eq!(first.get_or_insert_with(|| shown(&frame)), &shown(&frame), "{engine}");
+                }
+            }
+            host.restart().unwrap();
+            assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Advanced { .. }));
+            assert_eq!(host.collect_frame().surfaces.len(), 2, "{engine} 重开后应重新上传");
+        }
+    }
+
+    #[test]
     fn landscape_emits_only_new_rings_and_revised_tiles() {
         let mut files = base_api_entries();
         for (path, text) in [
