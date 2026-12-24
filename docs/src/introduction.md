@@ -14,7 +14,7 @@ Faux（源文件扩展名 `.fx`）是一门支持在任意内部位置打补丁�
 
 - 了解整体工作原理：先读 [系统概览](overview.md)，再看 [设计背景](design-background.md)。
 - 学习语言语法与核心概念：从 [值与变量](tour/values-and-variables.md) 开始读完“语言导览”，重点留意 [位置与别名](tour/places.md)。
-- 了解怎样组织本体模拟与表现逻辑：从 [世界、实体与组件](game/world-and-entities.md) 开始读“写游戏”。
+- 了解怎样组织本体模拟与表现逻辑：从 [游戏框架、实体与组件](game/world-and-entities.md) 开始读“写游戏”。
 - 了解怎样扩展数据与改写本体代码：从 [第一个模组：纯内容包](mods/first-mod.md) 开始读“写模组”。
 - 运行带多个模组的示范游戏：见 [运行《潮庭》](game/playing-tidegarden.md)。
 - 查阅标准库、命令行工具或概念定义：见 [标准库](reference/std.md)、[编译器 `fauxc`](reference/compiler.md)、[术语表](glossary.md) 和 [常见问题](faq.md)。

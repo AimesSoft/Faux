@@ -1,6 +1,6 @@
 # Faux 一致性测试集
 
-本目录包含 138 个独立的一致性测试用例（104 个可运行、34 个应被拒绝），按主题分布在 `control`、`data`、`domains`、`frames`、`functions`、`game`、`numbers`、`patches`、`queries`、`shell`、`tasks`、`values` 目录下，用于检验不同编译器或执行引擎的可观察行为是否一致。
+本目录包含按主题分布的独立一致性测试用例，涵盖 `control`、`data`、`domains`、`frames`、`functions`、`game`、`general`、`numbers`、`patches`、`queries`、`shell`、`tasks`、`values` 目录，用于检验不同编译器或执行引擎的可观察行为是否一致。
 
 ## 运行方式
 

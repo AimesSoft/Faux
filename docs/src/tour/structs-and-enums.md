@@ -38,12 +38,7 @@ fn half_price(item: Item) -> Item {
 }
 ```
 
-除 `struct` 之外，Faux 还有四种同属记录形态的关键字：
-
-- `unique struct`：不可复制的结构体。不能写 `let u = t` 这类按值复制的绑定或赋值，只能通过 `move` 移交给 `own` 参数，或者用 `&` 按位置借给 `ref` / `inout` 参数（外壳的存档票据 `SaveTicket` 就是这种类型，见 [函数与传递方式](functions.md)）。
-- `component`：挂在实体上的数据（见 [世界、实体与组件](../game/world-and-entities.md)）。
-- `resource`：世界上全局唯一的一份数据。
-- `event`：通过 `emit` 发布的事件数据（见 [事件与持久动作](../game/events.md)）。
+需要声明不可复制的记录类型时，写作 `unique struct`。它的值不能按值复制、作为函数返回值返回，也不能存入结构体字段、数组、元组或可选值，只能通过 `move` 移交给 `own` 参数，或者用 `&` 按位置借给 `ref` / `inout` 参数（外壳的存档票据 `SaveTicket` 就是这种类型，见 [函数与传递方式](functions.md)）：
 
 ```fx
 unique struct Key { door_id: i32 }

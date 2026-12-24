@@ -8,8 +8,10 @@
 
 ```fx
 module game.actor : sim
+use std.game.*
 
-component Hero { hp: i32 }
+struct Hero { hp: i32 }
+impl Component for Hero {}
 enum State { Idle, Rest }
 
 fn act(hero: inout Hero, state: State) {
@@ -22,7 +24,7 @@ fn act(hero: inout Hero, state: State) {
 
 ## 给结构体或组件加字段
 
-用 `extend 类型名 { 字段: 类型 = 默认值 }` 可以向既有 `struct`、`component`、`resource` 或 `event` 添加新字段。扩展字段必须带默认值：
+用 `extend 类型名 { 字段: 类型 = 默认值 }` 可以向任意既有结构体（包括用作组件、事件或模块状态承载类型的结构体）添加新字段；扩展模块状态时，目标是承载该状态的结构体类型名，而不是 `var` 状态根的名字。扩展字段必须带默认值：
 
 ```fx
 module guard_mod : sim
@@ -84,7 +86,7 @@ extend MoveState { Dash(speed: i32) else MoveState.Move(speed * 2) }
 
 因为模组用 `case` 加上的分支排在原有分支之后，它只能接住原有分支没有接住的情况；如果某个 `case` 的模式已经被原有分支全部覆盖，编译器会报错。
 
-因为 `else` 回退在模组卸载时还会用来把存档里残留的新变体改写为旧变体（见 [故障与卸载迁移](failure-and-uninstall.md)），所以回退表达式必须是不依赖世界状态的纯转换。
+因为 `else` 回退在模组卸载时还会用来把存档里残留的新变体改写为旧变体（见 [故障与卸载迁移](failure-and-uninstall.md)），所以回退表达式必须是不依赖会话状态的纯转换。
 
 ## 内容种类优先用注册表
 

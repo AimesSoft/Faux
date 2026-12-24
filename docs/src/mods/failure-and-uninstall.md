@@ -8,17 +8,20 @@
 
 ```fx
 module game.arena : sim
+use std.game.*
 
-component Fighter { hp: i32, active: bool }
-resource clock { tick: i32 }
+struct Fighter { hp: i32, active: bool }
+impl Component for Fighter {}
+struct ClockState { tick: i32 }
+var clock: ClockState = default
 
 phase logic
 phase settle after logic
 
 system freeze_on_tick_3 in logic {
-    world.clock.tick += 1
-    if world.clock.tick == 3 {
-        for (_, f) in query(&Fighter) {
+    clock.tick += 1
+    if clock.tick == 3 {
+        for (_, f) in query1::<&Fighter>() {
             f.active = false
         }
     }
@@ -34,18 +37,20 @@ fn setup() {
 
 ```fx
 module bad_stats : sim
+use std.game.*
 use game.arena.{Fighter, settle}
 
-resource stats { avg_hp: i32 }
+struct StatsState { avg_hp: i32 }
+var stats: StatsState = default
 
 system calc_avg in settle {
     var active = 0
     var total = 0
-    for (_, f) in query(Fighter) {
+    for (_, f) in query1::<Fighter>() {
         total += f.hp
         if f.active { active += 1 }
     }
-    world.stats.avg_hp = total / active
+    stats.avg_hp = total / active
 }
 ```
 
@@ -53,7 +58,7 @@ system calc_avg in settle {
 
 ```text
 第 2 帧出了故障：整数除以零
-    在 bad_stats.fx:13:32（函数 bad_stats.calc_avg，模块 bad_stats，模组）
+    在 bad_stats.fx:15:26（函数 bad_stats.calc_avg，模块 bad_stats，模组）
     这一帧没有提交，状态停在帧首。
 运行到第 2 帧
 ```

@@ -10,8 +10,10 @@
 
 ```fx
 module game.tasks_ex : sim
+use std.game.*
 
-component Patrol { pos: i32, dir: i32, limit: i32 }
+struct Patrol { pos: i32, dir: i32, limit: i32 }
+impl Component for Patrol {}
 
 fn step_patrol(p: inout Patrol) {
     p.pos += p.dir

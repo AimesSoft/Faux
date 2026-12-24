@@ -4,20 +4,21 @@
 
 ## 两类不同的失败
 
-在模拟逻辑里，很多“找不到”是正常状态的一部分：地上掉落的金币刚被别的实体捡走、目标已经销毁、背包里还没有某件物品。这类可预期的缺失用可选类型 `T?` 通过普通返回值表达：
+在模拟逻辑里，很多“找不到”是正常状态的一部分：要找的键尚未写入、可选字段为空、目标记录刚被删除。这类可预期的缺失用可选类型 `T?` 通过普通返回值表达：
 
 ```fx
 module demo.faults : sim
 
-component Loot { coins: i32 }
-component Bag { coins: i32 }
+struct Account { balance: i32 }
+var accounts: Map<Text, Account> = Map()
 
-// 掉落物可能已经被别人捡走，缺失时直接返回
-fn pick_up(player: Entity, loot_id: Entity) {
-    guard let loot = loot_id[Loot]? else { return }
-    guard alias bag = player[Bag]? else { return }
-    bag.coins += loot.coins
-    destroy(loot_id)
+// 账户可能尚未创建或余额不足，缺失时直接返回
+fn transfer(from: Text, to: Text, amount: i32) -> bool {
+    guard alias src = accounts[from]?, src.balance >= amount else { return false }
+    guard alias dst = accounts[to]? else { return false }
+    src.balance -= amount
+    dst.balance += amount
+    true
 }
 ```
 
@@ -37,14 +38,14 @@ fn pick_up(player: Entity, loot_id: Entity) {
 
 Faux 没有 `try / catch` 异常机制。在模拟域（`sim`）中，普通代码不能捕获故障，也不能原地跳过出错语句继续执行。
 
-在多系统、多模组交错运行的模拟帧里，故障发生前可能已经有一半状态被改写；吞掉故障或跳过一步会让后续系统在半成品状态上继续推进并破坏存档。
+在多段逻辑、多模组交错运行的执行步里，故障发生前可能已经有一半状态被改写；吞掉故障或跳过一步会让后续代码在半成品状态上继续推进并破坏存档。
 
 ## 故障发生后会怎样
 
-- 模拟域（`sim`）故障：立即中止本帧，将本帧内此前全部执行段产生的世界写入、位置见证历史、随机数推进、出箱事件、新投递任务与待提交请求整体回滚到帧首检查点，且不执行已登记的 `defer`。会话进入停机状态并保存完整故障记录（包含帧号、出错文件与行列、函数名、模块名、是否属于模组及故障原因），交由外壳让用户决定原样重试、调整模组列表重开或按恢复流程处理。
-- 表现域（`view`）故障：只终止出错的表现系统或任务、丢弃它当帧尚未发布的绘制与界面输出并报告外壳，不会回滚也不会中断模拟。
+- 模拟域（`sim`）故障：立即中止当前步（在游戏框架中即当前帧），将本步内此前全部执行段产生的状态写入、位置见证历史、出箱事件、新投递任务与待提交请求整体回滚到步首检查点，且不执行已登记的 `defer`。会话进入停机状态并保存完整故障记录（包含帧号、出错文件与行列、函数名、模块名、是否属于模组及故障原因），交由外壳让用户决定原样重试、调整模组列表重开或按恢复流程处理。
+- 表现域（`view`）故障：只终止出错的表现单元、丢弃它当帧尚未发布的绘制与界面输出并报告外壳，不会回滚也不会中断模拟。
 - 加载期故障：数据阶段或织入过程中发生任何错误，均直接拒绝本次加载，不发布半成品，也不替换当前会话。
 
 模组出错时的完整案例见 [故障与卸载迁移](../mods/failure-and-uninstall.md)。
 
-接下来读什么：进入“写游戏”一章，从 [世界、实体与组件](../game/world-and-entities.md) 开始。
+接下来读什么：进入“写游戏”一章，从 [游戏框架、实体与组件](../game/world-and-entities.md) 开始。
