@@ -1030,6 +1030,17 @@ impl Machine {
             ("std.core.Array.len", [Value::Array(_, items)]) => Value::Int(items.len() as i128),
             ("std.core.Array.first", [Value::Array(_, items)]) => Value::Optional(Tag::default(), items.first().map(|(_, value)| Box::new(value.clone()))),
             ("std.core.Array.contains", [Value::Array(_, items), item]) => Value::Bool(items.iter().any(|(_, value)| value == item)),
+            ("std.bits.bit_and", [Value::Int(a), Value::Int(b)]) => Value::Int(a & b),
+            ("std.bits.bit_or", [Value::Int(a), Value::Int(b)]) => Value::Int(a | b),
+            ("std.bits.bit_xor", [Value::Int(a), Value::Int(b)]) => Value::Int(a ^ b),
+            ("std.bits.fix_to_bits", [Value::Fix(x)]) => Value::Int(i128::from(*x)),
+            ("std.bits.fix_from_bits", [Value::Int(x)]) => Value::Fix(*x as i64),
+            ("std.text.Text.codes", [Value::Text(text)]) => Value::Array(Tag::default(), text.chars()
+                .map(|code| (Tag::default(), Value::Int(code as i128))).collect()),
+            ("std.text.text_from_codes", [Value::Array(_, items)]) => Value::Text(items.iter().map(|(_, code)| match code {
+                Value::Int(code) => u32::try_from(*code).ok().and_then(char::from_u32).unwrap_or(char::REPLACEMENT_CHARACTER),
+                _ => unreachable!(),
+            }).collect()),
             ("std.core.Map.has" | "std.core.OrderedMap.has", [Value::Map(_, map), key]) => Value::Bool(map.contains_key(key)),
             ("std.core.Map.len" | "std.core.OrderedMap.len", [Value::Map(_, map)]) => Value::Int(map.len() as i128),
             ("std.core.Set.has", [Value::Set(set), item]) => Value::Bool(set.contains(item)),

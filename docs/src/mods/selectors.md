@@ -148,7 +148,7 @@ patch around_record on execute at #record {
 }
 ```
 
-运行 `fauxc run std/core.fx pipeline.fx --mod trace_mod.fx --call game.pipeline.demo --frames 0`，输出为：
+运行 `fauxc run pipeline.fx --mod trace_mod.fx --call game.pipeline.demo --frames 0`，输出为：
 
 ```text
 准备计算

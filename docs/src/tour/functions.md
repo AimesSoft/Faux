@@ -34,7 +34,7 @@ fn demo_defaults() -> i32 {
 
 ## 类型上的函数
 
-属于某个类型的函数写作 `fn 类型名.函数名(...)`。当第一个参数名为 `self` 时，可以用点号调用（例如 `p.move_by(3, 4)`、`items.push(1)`）；否则按类型名调用（例如 `SaveSlot.custom("slot1")`）：
+属于某个类型的函数写作 `fn 类型名.函数名(...)`。当第一个参数名为 `self` 时，可以用点号调用（例如 `p.move_by(3, 4)`、`items.push(1)`）；声明在整数、定点数、浮点数、布尔和 `Text` 上的方法同样支持点号调用（例如引入 `std.text.*` 后的 `"潮汐".len()`）。第一个参数不是 `self` 时按类型名调用（例如 `SaveSlot.custom("slot1")`）：
 
 ```fx
 fn Point.move_by(self: inout Point, dx: i32, dy: i32) {

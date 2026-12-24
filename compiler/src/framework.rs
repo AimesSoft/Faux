@@ -27,7 +27,7 @@ pub fn arguments(call: &Expr) -> &[Arg] {
 pub fn imports(files: &mut Vec<(String, File)>) -> Result<(), Vec<String>> {
     if !files.iter().any(|(_, f)| f.module == ["std", "game"] ||
         f.uses.iter().any(|u| u.path.starts_with(&["std".into(), "game".into()]))) { return Ok(()); }
-    for (module, text) in [("std.core", include_str!("../../std/core.fx")), ("std.game", include_str!("../../std/game.fx"))] {
+    for (module, text) in [("std.core", crate::library::source("core")), ("std.game", crate::library::source("game"))] {
         if files.iter().any(|(_, f)| f.module.join(".") == module) { continue; }
         let tokens = lexer::lex(text).map_err(|e| vec![format!("{module}: {}", e.message)])?;
         let mut file = parser::parse(tokens).map_err(|e| vec![format!("{module}:{}: {}", e.pos.line, e.message)])?;

@@ -6,7 +6,7 @@ Faux 是一门支持在任意内部位置打补丁的编程语言。主程序（
 
 Faux 处于早期开发阶段，语言设计和工具链仍在变动，目前适合试用与评估，不适合用于生产项目。现在可以用它编写、检查并运行完整的本体程序与模组（仓库附带示范游戏《潮庭》和配套模组）。游戏本体可以提前编译为原生代码，支持 macOS、Windows、Linux 和苹果移动平台；装上模组后，没有受影响的函数继续执行原生代码，模组带来的代码和被它改动的函数由解释器执行，不需要 JIT。
 
-原生代码目前慢于手写的同类原生代码，仍在优化；解释执行明显慢于原生代码。功能上还没有会话进行中热换模组、跨进程保存挂起的任务和着色器转译，标准库还很小。详细的功能范围与当前限制见 [docs/src/status.md](docs/src/status.md)。
+原生代码目前慢于手写的同类原生代码，仍在优化；解释执行明显慢于原生代码。功能上还没有会话进行中热换模组、跨进程保存挂起的任务和着色器转译。详细的功能范围与当前限制见 [docs/src/status.md](docs/src/status.md)。
 
 ## 代码示例
 
@@ -52,7 +52,7 @@ patch absorb on damage {
 分别在无模组和挂入 `shield.fx` 时运行 `combat.demo`（下面省略了前面的编译检查摘要，只保留输出末尾的返回值与帧号）：
 
 ```sh
-./compiler/target/release/fauxc run std/core.fx combat.fx --call combat.demo --frames 0
+./compiler/target/release/fauxc run combat.fx --call combat.demo --frames 0
 ```
 
 ```text
@@ -61,7 +61,7 @@ patch absorb on damage {
 ```
 
 ```sh
-./compiler/target/release/fauxc run std/core.fx combat.fx --mod shield.fx --call combat.demo --frames 0
+./compiler/target/release/fauxc run combat.fx --mod shield.fx --call combat.demo --frames 0
 ```
 
 ```text
@@ -104,7 +104,8 @@ mdbook build docs
 ## 目录说明
 
 - `compiler/`：用 Rust 实现的编译器 `fauxc`（前端检查、合并补丁、字节码与导出分发制品）、参考解释器、运行器与 WebAssembly 封装。
-- `std/`：标准库模块，含 `std.core`、`std.game` 与 `std.shell`。
+- `std/`：标准库，含 `std.core`、`std.game`、`std.shell` 以及二十个用 Faux 写的常用模块（数学、文本、随机、噪声、寻路、体素、地图生成、字符画布等），工具按 `use` 自动补齐。
+- `examples/`：使用标准库编写的六个示范程序、三个模组及对应的真实运行输出。
 - `pipeline/`：装载管线，把分发制品链接、冻结静态数据、合并补丁，并转换成各后端共用的内部表示。
 - `exec/`：各后端共用的内部执行表示，规定操作、顺序、故障和计费规则，附带一个安全解释器作对照。
 - `runtime/`：供快速解释器和原生后端共用的运行时，负责世界存储、带失效检查的位置与整帧回滚，提供 Rust 和 C 接口。
@@ -118,7 +119,7 @@ mdbook build docs
 - `conformance/`：跨引擎一致性测试用例与测试驱动。
 - `fuzz/`：随机性质测试、语法变异测试、空模组差分缩小与多模组语义回归驱动。
 - `bench/`：参考解释器与 Rust、LuaJIT、Node 的性能基线与热点剖面。
-- `shell/`：原生宿主外壳（`shell/apple/` 为 macOS / iOS 工程，`shell/wgpu/` 为基于 `wgpu` 的跨平台原生 GPU 外壳及其接口 `wgpu.gfx`、`wgpu.input`）。
+- `shell/`：原生宿主外壳（`shell/apple/` 为《潮庭》的 macOS / iOS 工程，`shell/wgpu/` 为基于 `wgpu` 的跨平台原生 GPU 外壳及其接口 `wgpu.gfx`、`wgpu.input`，`shell/wgpu/apple/` 提供面向 iOS / macOS 的原生 Metal 打包与触控配置）。
 - `tools/`：VS Code 扩展、tree-sitter 文法与参考文档生成器 `fauxdoc`。
 - `spec/`：按编号整理的语义与运行政策参考规范。
 - `lang/`：表层语法、分发制品格式与原生/解释器执行架构的设计稿。

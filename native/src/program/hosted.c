@@ -12,6 +12,27 @@
    len、cap 以元素计。扩容回调之后从本次调用的描述符重取。 */
 typedef struct { uint64_t *words; size_t len, cap; } N6Buffer;
 
+/* 数组值：一个字，指向帧内堆或会话常量里的数组头，0 是空数组。值语义靠写时复制：shared 置位
+   表示这个头可能有不止一个持有者，写入前先换成自己的一份。
+   元素位置记下标和投影时的 epoch；born 是本值写进当前位置时的代数，写时复制不改它们。
+   结构修改在下标 k 处发生时，k 及其后的旧位置失效：low 是历来最小的 k，since 是 base 之后最小的 k。 */
+typedef struct {
+    uint64_t *words;
+    size_t len, cap, low, since;
+    uint64_t epoch, born, base;
+    uint64_t shared;
+} N6Array;
+
+/* 帧内数组的堆：只增不减，由宿主在这次进入结束时整体归还，无数组结果的函数在返回时归还自己的部分。
+   grow 换到至少还有 need 个字的下一块；它不碰世界。 */
+typedef struct N6Heap N6Heap;
+struct N6Heap {
+    uint64_t *cur, *end;
+    uint64_t epoch;
+    size_t chunk;
+    void (*grow)(N6Heap *, size_t need);
+};
+
 typedef struct N6Entry N6Entry;
 
 /* 会话入口槽：区域内未内联的调用经它进入被调者，调用者的代码里没有被调者的符号。
@@ -52,6 +73,7 @@ typedef struct {
     /* 区域内调用的深度：段根为 0，每经一次入口槽加一。同一深度同时只有一个活动的调用，
        宿主按（深度，缓冲号）给帧内缓冲分配存储，兄弟调用复用，嵌套调用互不覆盖。 */
     size_t depth;
+    N6Heap *heap;
 } N6Call;
 
 /* 优化形的非标量块参数；标量仍直接使用 uint64_t。 */
@@ -259,6 +281,125 @@ static inline uint64_t n6_row(const N6Call *call, uint64_t born) {
         if (call->births[middle] < born) low = middle + 1; else high = middle;
     }
     return call->births[low] == born ? low + 1 : 0;
+}
+
+static const N6Array n6_no_items = {0};
+
+static inline const N6Array *n6_items(uint64_t handle) {
+    return handle ? (const N6Array *)(uintptr_t)handle : &n6_no_items;
+}
+
+static __attribute__((unused)) N6Array *n6_new_array(N6Heap *heap, size_t cap, size_t stride) {
+    const size_t head = sizeof(N6Array) / sizeof(uint64_t), need = head + cap * stride;
+    if ((size_t)(heap->end - heap->cur) < need) heap->grow(heap, need);
+    N6Array *array = (N6Array *)(void *)heap->cur;
+    array->words = heap->cur + head;
+    heap->cur += need;
+    array->len = 0;
+    array->cap = cap;
+    array->low = array->since = SIZE_MAX;
+    array->epoch = array->born = array->base = ++heap->epoch;
+    array->shared = 0;
+    return array;
+}
+
+static __attribute__((noinline, unused)) N6Array *n6_own_slow(N6Heap *heap, uint64_t *holder, size_t stride, size_t extra) {
+    N6Array *old = (N6Array *)(uintptr_t)*holder;
+    const size_t len = old ? old->len : 0, need = len + extra;
+    size_t cap = extra ? (len * 2 > need ? len * 2 : need) : need;
+    if (extra && cap < 4) cap = 4;
+    if (old && !old->shared) {
+        /* 正好在堆顶的数组就地加长。 */
+        const size_t more = (cap - old->cap) * stride;
+        if (old->words + old->cap * stride == heap->cur && (size_t)(heap->end - heap->cur) >= more) {
+            heap->cur += more;
+            old->cap = cap;
+            return old;
+        }
+    }
+    N6Array *array = n6_new_array(heap, cap, stride);
+    if (old) {
+        if (len) memcpy(array->words, old->words, len * stride * sizeof(uint64_t));
+        array->len = len;
+        array->low = old->low;
+        array->since = old->since;
+        array->epoch = old->epoch;
+        array->born = old->born;
+        array->base = old->base;
+    }
+    *holder = (uint64_t)(uintptr_t)array;
+    return array;
+}
+
+/* 取得可写的数组头，并保证还放得下 extra 个元素。 */
+static inline N6Array *n6_own(N6Heap *heap, uint64_t *holder, size_t stride, size_t extra) {
+    N6Array *array = (N6Array *)(uintptr_t)*holder;
+    if (!array || array->shared || array->cap < array->len + extra) return n6_own_slow(heap, holder, stride, extra);
+    return array;
+}
+
+static inline int n6_borrowed(uint64_t handle) {
+    return handle && ((const N6Array *)(uintptr_t)handle)->shared;
+}
+
+static inline void n6_share(uint64_t handle) {
+    N6Array *array = (N6Array *)(uintptr_t)handle;
+    if (array && !array->shared) array->shared = 1;
+}
+
+/* 整体写进一个位置的数组值得到新代数，位置里原有元素的旧投影全部失效。 */
+static __attribute__((unused)) uint64_t n6_renew(N6Heap *heap, uint64_t handle) {
+    N6Array *array = (N6Array *)(uintptr_t)handle;
+    if (!array) return 0;
+    if (array->shared) {
+        N6Array *head = n6_new_array(heap, 0, 0);
+        head->words = array->words;
+        head->len = array->len;
+        head->cap = array->cap;
+        head->shared = 1;
+        return (uint64_t)(uintptr_t)head;
+    }
+    array->epoch = array->born = array->base = ++heap->epoch;
+    array->low = array->since = SIZE_MAX;
+    return handle;
+}
+
+/* 投影一个元素：记下当前代数，此后的结构修改与更早的分开计。 */
+static inline uint64_t n6_project(const N6Array *items) {
+    N6Array *array = (N6Array *)(uintptr_t)items;
+    if (array->base != array->epoch) {
+        array->base = array->epoch;
+        array->since = SIZE_MAX;
+    }
+    return array->epoch;
+}
+
+static inline int n6_item_valid(const N6Array *array, uint64_t at, uint64_t epoch) {
+    if (at >= array->len) return 0;
+    if (array->epoch == epoch) return 1;
+    return epoch >= array->born && at < (epoch >= array->base ? array->since : array->low);
+}
+
+/* 下标 at 及其后的旧元素位置失效。 */
+static inline void n6_shift(N6Heap *heap, N6Array *array, size_t at) {
+    array->epoch = ++heap->epoch;
+    if (at < array->low) array->low = at;
+    if (at < array->since) array->since = at;
+}
+
+/* 把资源数组整份读成数组值；父位置失效时不写输出。 */
+static __attribute__((unused)) uint32_t n6_load_array(const N3RegionContextV2 *ctx, N6Heap *heap, N3RegionArrayV2 source, uint64_t *out) {
+    size_t len;
+    if (n3_region_v2_array_len(ctx, source, &len)) return N3_INVALID_LOCATION;
+    if (!len) { *out = 0; return N3_OK; }
+    N6Array *array = n6_new_array(heap, len, source.width);
+    const N3RegionArrayPageV2 *pages = ctx->arrays[source.index].pages;
+    const size_t stride = source.width;
+    for (size_t at = 0; stride && at < len; at += 64)
+        memcpy(array->words + at * stride, pages[at / 64].values, (len - at < 64 ? len - at : 64) * stride * sizeof(uint64_t));
+    array->len = len;
+    *out = (uint64_t)(uintptr_t)array;
+    return N3_OK;
 }
 
 /* 按参考实现逐项算绝对值，保留每次舍入：负项乘平方后算术右移向下取整，

@@ -511,6 +511,23 @@ fn builtin(id: &c::Id) -> Option<Builtin> {
             _ => return None,
         });
     }
+    if id.pkg == "std.bits" {
+        return Some(match id.name.as_str() {
+            "bit_and" => Builtin::BitAnd,
+            "bit_or" => Builtin::BitOr,
+            "bit_xor" => Builtin::BitXor,
+            "fix_to_bits" => Builtin::FixBits,
+            "fix_from_bits" => Builtin::FixFromBits,
+            _ => return None,
+        });
+    }
+    if id.pkg == "std.text" {
+        return Some(match id.name.as_str() {
+            "Text.codes" => Builtin::TextCodes,
+            "text_from_codes" => Builtin::TextFromCodes,
+            _ => return None,
+        });
+    }
     if id.pkg != "std.core" {
         return None;
     }
@@ -691,6 +708,11 @@ pub fn transform(
                 .map(|value| transform(linked, tables, item, value, dump))
                 .collect::<Check<_>>()?,
         ));
+    }
+    if let Some(registry) = registry_type(ty) && !dump && let Some(index) = value.as_u64() {
+        // 没写初值的编号指向第一项。
+        let rows = tables.get(&key(registry)).ok_or("编号的注册表不存在")?;
+        return rows.iter().nth(index as usize).map(|(name, _)| json!(name)).ok_or("注册表是空的，编号没有初值".into());
     }
     if let Some(number) = number(ty) {
         return if dump {
@@ -944,7 +966,13 @@ impl Builder<'_> {
             return Err("函数值调用签名不符".into());
         }
         let (fn_layout, cases) = self.closure_cases(&callee.ty)?;
-        if cases.is_empty() { return Err("函数类型没有可调用的目标".into()); }
+        if cases.is_empty() {
+            // 整个程序里没有这种签名的函数值，所以这次调用不会执行到。库里没被用上的高阶函数就是这样。
+            let layout = add_layout(&call.ty, &mut self.pool.layouts)?;
+            let result = self.temp(Ty::Value(layout));
+            self.emit(id, Op::Todo);
+            return Ok(result);
+        }
         let value = self.expr(nodes, &callee.key, env)?;
         let place = self.temp(Ty::ReadOnly(fn_layout));
         self.emit(id, Op::ReadOnlyLocal(place.clone(), value.clone()));
@@ -1843,10 +1871,17 @@ impl Builder<'_> {
             C::OpenCursor {
                 source: c::CursorSource::Sequence,
             } => {
-                let base = self.expr(nodes, get(0)?, env)?;
+                let mut base = self.expr(nodes, get(0)?, env)?;
                 let (ty, writable) = match self.slot(&base)? {
                     Ty::Inout(ty) => (ty, true),
                     Ty::ReadOnly(ty) => (ty, false),
+                    // 刚算出来的数组还没有位置，给它一个只读的。
+                    Ty::Value(ty) => {
+                        let place = self.temp(Ty::ReadOnly(ty.clone()));
+                        self.emit(id, Op::ReadOnlyLocal(place.clone(), base));
+                        base = place;
+                        (ty, false)
+                    }
                     _ => return Err("序列游标需要位置".into()),
                 };
                 let element = match &self.pool.layouts[&ty] {
@@ -2344,6 +2379,11 @@ impl Builder<'_> {
                     let value = self.expr(nodes, &edge.child, env)?;
                     if edge.r#use == c::Use::Consume {
                         let source = node(nodes, &edge.child)?;
+                        // 刚算出来的值没有别的持有者，直接交出去。
+                        if matches!(self.slot(&value)?, Ty::Value(_)) && !matches!(source.op, C::LocalPos { .. }) {
+                            values.push(value);
+                            continue;
+                        }
                         if !matches!(source.op, C::LocalPos { .. }) {
                             return Err("消耗不是整个局部槽".into());
                         }
@@ -2598,12 +2638,15 @@ impl Builder<'_> {
                         c::Condition::Test => (self.expr(nodes, child, &bound)?, None),
                         c::Condition::Present { pattern } => {
                             let ty = &node(nodes, child)?.ty;
-                            let c::Ty::App { head, arg } = ty else {
-                                return Err("模式条件需要可选值".into());
+                            let arg = match ty {
+                                c::Ty::App { head, arg } if matches!(&**head, c::Ty::Prim { name } if name == "optional") => arg,
+                                // 不是可选值时直接拿模式去对，对不上就走另一支。
+                                _ => {
+                                    let value = self.expr(nodes, child, &bound)?;
+                                    self.match_pattern(id, pattern, ty, &value, &mut bound, &mut branches)?;
+                                    continue;
+                                }
                             };
-                            if !matches!(&**head,c::Ty::Prim{name} if name=="optional") {
-                                return Err("模式条件需要可选值".into());
-                            }
                             let optional = add_layout(ty, &mut self.pool.layouts)?;
                             let payload = layout(arg)?;
                             let value = self.expr(nodes, child, &bound)?;

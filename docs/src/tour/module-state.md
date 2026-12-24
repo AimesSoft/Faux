@@ -106,7 +106,7 @@ fn demo() -> i32 {
 }
 ```
 
-单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：`uses<Score>` 与 `uses<Flag>`、`values<Score>` 与 `values<Flag>` 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 `fauxc run std/core.fx generic_state.fx --call demo.generic_state.demo --frames 0` 返回 `230`（`2 * 100 + 1 * 10 + 20`）。
+单态化时，程序实际到达的每一个具体类型实参都会得到一份独立的状态根：`uses<Score>` 与 `uses<Flag>`、`values<Score>` 与 `values<Flag>` 各自独立，互不影响，并按限定根名和具体类型分别存入存档。运行 `fauxc run generic_state.fx --call demo.generic_state.demo --frames 0` 返回 `230`（`2 * 100 + 1 * 10 + 20`）。
 
 库常用泛型状态为不同类型分别建表（例如按类型保存缓存或组件存储），再结合下一页的类型下标提供统一的访问写法。
 

@@ -1907,7 +1907,12 @@ impl Driver<'_> {
                                 val!(left).as_str().unwrap().to_owned()
                                     + val!(right).as_str().unwrap()
                             ),
-                            (EntryName | SaveSlot | IssueTicket, [src]) => val!(src),
+                            (EntryName | SaveSlot | IssueTicket | FixBits | FixFromBits, [src]) => val!(src),
+                            (BitAnd | BitOr | BitXor, [left, right]) => {
+                                faux_exec::builtin::bitwise(*builtin, &val!(left), &val!(right))
+                            }
+                            (TextCodes, [src]) => faux_exec::builtin::codes(&val!(src)),
+                            (TextFromCodes, [src]) => faux_exec::builtin::from_codes(&val!(src)),
                             (Print, [src]) => {
                                 self.effects
                                     .push(Effect::Print(val!(src).as_str().unwrap().to_owned()));
@@ -2867,7 +2872,8 @@ impl Driver<'_> {
                         store!(dst, Slot::Pair(bits, self.hot.pairs[frame.func][*dst].as_ref().unwrap().clone()));
                     }
                     Read(dst, src) if FAST && !TRACE && self.hot.wide_pairs[frame.func][*dst].is_some() => {
-                        let words = self.world.read_signed_pair(place!(src))?;
+                        let mut words = self.world.read_signed_pair(place!(src))?;
+                        if self.hot.pair_shifts[frame.func][pc] != 0 { words.swap(0, 1); }
                         store!(dst, Slot::WidePair(words, self.hot.wide_pairs[frame.func][*dst].as_ref().unwrap().clone()));
                     }
                     Read(dst, src) if FAST && !TRACE => {
@@ -2946,7 +2952,10 @@ impl Driver<'_> {
                                 Slot::WidePair(words, _) => Some(*words),
                                 _ => None,
                             };
-                            if let Some(words) = words && self.world.store_signed_pair(place!(dst), words)? { return Ok(()) }
+                            if let Some(mut words) = words {
+                                if self.hot.pair_shifts[frame.func][pc] != 0 { words.swap(0, 1); }
+                                if self.world.store_signed_pair(place!(dst), words)? { return Ok(()) }
+                            }
                         }
                         let value = val!(src);
                         self.world.write(place!(dst), layout(*src), &value, cfg)?;

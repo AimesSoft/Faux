@@ -98,7 +98,7 @@ system tick in logic {
 用 `fauxc run` 推进 5 帧，并在第 2 帧送入一条存档指令：
 
 ```text
-fauxc run std/core.fx std/game.fx std/shell.fx counter_save.fx \
+fauxc run counter_save.fx \
     --frames 5 \
     --input '2:Command:{"Save":["slot1"]}' \
     --dump

@@ -225,10 +225,11 @@ unsafe extern "C" fn backup_page(context: *const RegionContextV2, column: usize,
 }
 
 /// 只读操作号：这些宿主操作不碰世界、游标和两本账，回调返回后无需重新发布任何描述符。
-/// 17 = 文本相等比较，18 = 文本拼接，19 = 数值格式化（见 `native/src/program/run.rs`
+/// 17 = 文本相等比较，18 = 文本拼接，19 = 数值格式化，20 = 外部函数调用（只收到参数，不收到世界），
+/// 26 = 取本段可见的事件，28、29 = 文本与码点数组互换（见 `native/src/program/run.rs`
 /// 的 `callback` 分派与 `n3.h` 的宿主回调说明）。新增操作号时必须重新审一遍这里。
 /// 桥借过整个世界，所以即使不刷新，见证计数器的地址也要重新派生。
-fn reads_only(operation: u32) -> bool { matches!(operation, 17 | 18 | 19) }
+fn reads_only(operation: u32) -> bool { matches!(operation, 17..=20 | 26 | 28 | 29) }
 
 #[cold]
 unsafe extern "C" fn call_host(context: *const RegionContextV2, operation: u32, operands: *mut c_void) -> u32 {

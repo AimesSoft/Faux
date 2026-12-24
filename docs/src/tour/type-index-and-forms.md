@@ -52,7 +52,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx type_index.fx --call demo.type_index.demo --frames 0` 返回 `55`。删除表项后再插回同键时，既有 `alias` 会沿 `Map` 的安装序号规则失效。
+运行 `fauxc run type_index.fx --call demo.type_index.demo --frames 0` 返回 `55`。删除表项后再插回同键时，既有 `alias` 会沿 `Map` 的安装序号规则失效。
 
 关联位置也可以指向具名状态根内的某个字段，例如：
 
@@ -137,7 +137,7 @@ fn demo() -> i32 {
 }
 ```
 
-其中 `group edit rank 10` 等价于 `define ops.api.Groups.edit = ops.api.Group { priority: 10 }`；`command double_after(...) ...` 等价于声明函数 `fn double_after(x: i32) -> i32 { x * 2 }` 并登记 `ops.api.Commands.double_after`，由于 `missing` 未登记，其 `deps` 字段只保留 `[Commands.inc]`。运行 `fauxc run std/core.fx ops_api.fx ops_app.fx --call ops.app.demo --frames 0` 返回 `12`。
+其中 `group edit rank 10` 等价于 `define ops.api.Groups.edit = ops.api.Group { priority: 10 }`；`command double_after(...) ...` 等价于声明函数 `fn double_after(x: i32) -> i32 { x * 2 }` 并登记 `ops.api.Commands.double_after`，由于 `missing` 未登记，其 `deps` 字段只保留 `[Commands.inc]`。运行 `fauxc run ops_api.fx ops_app.fx --call ops.app.demo --frames 0` 返回 `12`。
 
 其他模块（包括模组）引入 `ops.api.command` 后，可以直接用 `command` 登记新条目，也可以用普通的 `patch ... on double_after` 改写既有命令的函数体。
 

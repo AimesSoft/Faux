@@ -22,7 +22,7 @@ fauxc run [选项] <源文件>…                               检查并运行
 fauxc --version                                          查看版本
 ```
 
-因为名字解析、类型检查和补丁绑定需要同时看到被引用的模块，调用时应把标准库（`std/core.fx`，用到游戏框架时加 `std/game.fx`——若源文件中写了 `use std.game.*` 编译器也会自动载入内置的 `std.game` 声明，用到存档等外壳接口时再加 `std/shell.fx`）、本体和参与运行或检查的模组源文件一并传入。不传参数时，`fauxc` 会向标准错误输出用法提示并返回非零退出码。
+因为名字解析、类型检查和补丁绑定需要同时看到被引用的模块，调用时应把本体和参与运行或检查的模组源文件一并传入。标准库模块会按 `use` 自动补上，不用写；写了也可以，以写出来的文件为准。不传参数时，`fauxc` 会向标准错误输出用法提示并返回非零退出码。
 
 ## 示例程序
 
@@ -86,7 +86,7 @@ patch double_gain on add_points at expr #gain {
 直接传入源文件时，`fauxc` 依次执行词法分析、语法分析、名字解析、类型检查、补丁绑定、织入与字节码生成。全部通过后打印统计摘要，并以退出码 `0` 结束：
 
 ```text
-fauxc std/core.fx std/game.fx std/shell.fx game.fx double_score.fx
+fauxc game.fx double_score.fx
 ```
 
 ```text
@@ -105,7 +105,7 @@ fauxc std/core.fx std/game.fx std/shell.fx game.fx double_score.fx
 `fauxc emit` 在通过前端检查后，为每个模块在 `-o` 指定的目录中写出 `<模块名>.json` 核心形制品（例如 `game.json`、`double_score.json`），供装载管线（`pipeline/`）和 Lean 4 核心形参考实现（`formal/`）消费：
 
 ```text
-fauxc emit std/core.fx std/game.fx std/shell.fx game.fx --mod double_score.fx -o out/core
+fauxc emit game.fx --mod double_score.fx -o out/core
 ```
 
 未提供 `-o` 目录或编译检查未通过时，向标准错误输出原因并返回非零退出码。
@@ -129,7 +129,7 @@ fauxc emit std/core.fx std/game.fx std/shell.fx game.fx --mod double_score.fx -o
 `fauxc run` 先打印与检查模式相同的编译摘要，随后按提交顺序打印 `std.core.print` 产生的已提交输出（装载期、`--call` 期间以及各已提交帧）与 `--call` 返回值，接着输出最终帧号，并逐行列出外壳处理记录（如存档结果）与表现域错误（如有）。例如运行 `game.fx` 并在第 2 帧送入存档指令：
 
 ```text
-fauxc run std/core.fx std/game.fx std/shell.fx game.fx \
+fauxc run game.fx \
     --frames 5 --input '2:Command:{"Save":["slot1"]}'
 ```
 

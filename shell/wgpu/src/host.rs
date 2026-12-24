@@ -5,6 +5,7 @@
 use crate::protocol::{
     self, FrameCommands, HostInput, Rect2DCmd, RenderCacheScope, RenderCacheState, Text2DCmd,
 };
+use crate::sound;
 use crate::tier2::{EngineBackend, StepTimingTotals, Tier2Session, parse_host_input_json};
 use faux::code::Value;
 use faux::run::{Record, Session};
@@ -134,7 +135,7 @@ impl SessionHost {
         Self::start_from_bundle_with_options(bundle_dir, setup_call, save_dir, false)
     }
 
-    pub(crate) fn start_from_bundle_with_options(
+    pub fn start_from_bundle_with_options(
         bundle_dir: PathBuf,
         setup_call: Option<String>,
         save_dir: Option<PathBuf>,
@@ -205,13 +206,21 @@ impl SessionHost {
             SessionBackend::Interp(session) => protocol::collect_frame(&session.overlay),
             SessionBackend::Tier2(tier2) => tier2.collect_frame(),
         };
-        if !frame.textures.is_empty() || !frame.mesh_uploads.is_empty() {
+        if frame.changes_cache() {
             self.render_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .record_frame(&frame);
         }
         frame
+    }
+
+    /// 刚提交的一帧里的声音命令。每帧只取一次：故障时世界停在原处，再取会重复上一帧的音符。
+    pub fn collect_sound(&self) -> Vec<sound::Command> {
+        match &self.inner {
+            SessionBackend::Interp(session) => sound::from_requests(&session.overlay),
+            SessionBackend::Tier2(tier2) => sound::from_host_requests(tier2.host_requests()),
+        }
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
@@ -556,7 +565,7 @@ impl SessionHost {
                         is_mod: entry.is_mod,
                     })
                     .collect();
-                let built = build(&files).map_err(|errs| errs.join("\n"))?;
+                let built = build(&faux::library::complete(files)).map_err(|errs| errs.join("\n"))?;
                 let _cache_guard = RenderCacheScope::enter(&render_cache);
                 let mut session = Session::new(built.code, protocol::NATIVES)
                     .map_err(|r| format!("装载故障：{} ({}:{})", r.message, r.file, r.line))?;

@@ -47,7 +47,7 @@ pub fn handle(request: &str) -> String {
                         _ => None,
                     })
                     .collect();
-                let built = match build(&sources) {
+                let built = match build(&faux::library::complete(sources)) {
                     Ok(built) => built,
                     Err(messages) => return errors(&messages),
                 };

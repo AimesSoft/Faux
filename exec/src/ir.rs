@@ -204,6 +204,16 @@ pub enum Builtin {
     FillCell,
     PanelText,
     EntryName,
+    /// 整数按二进制补码逐位求与、或、异或。
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// 定点数和它底下的 64 位整数互换，值的位不变。
+    FixBits,
+    FixFromBits,
+    /// 文本和 Unicode 码点数组互换。
+    TextCodes,
+    TextFromCodes,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

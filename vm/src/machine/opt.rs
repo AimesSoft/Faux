@@ -108,6 +108,7 @@ pub(super) fn evaluate(op: &OptOp, args: [u64; 3]) -> Outcome<u64> {
             (Unary::FitI32, _) => u64::from(i32::try_from(wide(*number, first)).is_ok()),
         },
         O::Bound(_, max, number, ..) => if order(*number, first, second).is_gt() == *max { first } else { second },
+        O::Bits(_, builtin, ..) => faux_exec::builtin::bitwise_words(*builtin, first, second),
         O::Clamp(_, number, ..) => {
             let lower = if order(*number, first, second).is_gt() { first } else { second };
             if order(*number, lower, third).is_gt() { third } else { lower }
@@ -294,7 +295,7 @@ impl Driver<'_> {
                 regs.set_word(*ok, fits);
             }
             O::Shift(dst, None, _, _, _, left, right) | O::Float(dst, _, _, left, right) | O::FloatCompare(dst, _, _, left, right)
-            | O::TotalCompare(dst, _, _, left, right) | O::Bound(dst, _, _, left, right) | O::InBounds(dst, left, right, ..) => {
+            | O::TotalCompare(dst, _, _, left, right) | O::Bound(dst, _, _, left, right) | O::Bits(dst, _, left, right) | O::InBounds(dst, left, right, ..) => {
                 let result = evaluate(op, [regs.word(*left), regs.word(*right), 0])?;
                 regs.set_word(*dst, result);
             }

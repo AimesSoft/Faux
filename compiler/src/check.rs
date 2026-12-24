@@ -1894,6 +1894,7 @@ impl<'a> Checker<'a> {
             Ty::OrderedMap(..) => Some(Owner::Intrinsic("OrderedMap".into())),
             Ty::Set(..) => Some(Owner::Intrinsic("Set".into())),
             Ty::Record(id) | Ty::Enum(id) => Some(Owner::Sym(*id)),
+            Ty::Int { .. } | Ty::Fix | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Text => Some(Owner::Intrinsic(self.show(&concrete))),
             Ty::Error => return Ty::Error,
             _ => None,
         };

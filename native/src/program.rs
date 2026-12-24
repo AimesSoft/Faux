@@ -87,6 +87,8 @@ const TABLE_READ_PAIR: i128 = -7;
 const HOSTED_CALL: i128 = -8;
 const TABLE_DISTANCE_DONE: i32 = 16;
 const STACK_INDEX_BOUNDS: u32 = 17;
+/// 容器位置有效，映射里没有这个键。
+const MISSING_KEY: u32 = 18;
 pub(crate) const HOST_ERROR: u32 = 12;
 
 fn sleeping(region: &Region) -> bool {
@@ -819,7 +821,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             if seen.contains(callee) { continue; }
             let mut probe = hosted::StaticData::default();
             let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, None, &mut probe)
-                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, &mut probe));
+                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, false, &mut probe));
             if compiled.is_ok() {
                 seen.insert(callee.clone());
                 entries.push(callee.clone());
@@ -846,7 +848,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
                 .or_else(|reason| {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, target, index, root, false, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, target, index, root, false, false, &mut hosted_data)
                         .inspect(|_| fallbacks.push(Fallback::new(target, false, reason)))
                 });
             let entry = match compiled {
@@ -902,7 +904,7 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         } else {
             match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, None, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
-                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, &mut hosted::StaticData::default()) {
+                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, false, &mut hosted::StaticData::default()) {
                     Ok(_) => return true,
                     Err(_) => error,
                 },
@@ -969,7 +971,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
                 Err(reason) => {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, true, &mut hosted_data)
                         .inspect(|_| fallbacks.push(Fallback::new(name, tabled, reason)))
                 }
             };
@@ -1163,7 +1165,10 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
             }
         }
         let stack = if sealed && !has_layers && !sleepers.contains(&name) {
-            stack::Plan::build(program, region, &predecessors)
+            // 从不露出位置的局部直接存值：从它们读出来的不是位置，不能当作栈布局的来源。
+            let (mut kept, fields) = private_slots(region);
+            kept.extend(fields);
+            stack::Plan::build(program, region, &predecessors, &kept)
         } else {
             stack::Plan::default()
         };
@@ -1621,6 +1626,11 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::Floor
                             | crate::program::Builtin::SinTurns
                             | crate::program::Builtin::CosTurns
+                            | crate::program::Builtin::BitAnd
+                            | crate::program::Builtin::BitOr
+                            | crate::program::Builtin::BitXor
+                            | crate::program::Builtin::FixBits
+                            | crate::program::Builtin::FixFromBits
                     ) =>
                 {
                     if *charge {
@@ -1633,6 +1643,13 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let result = match kind {
                         Floor => body.fun.bin("and", &first, &int(64, -(1i128 << 32))),
                         SinTurns | CosTurns => sine(&mut body.fun, first, *kind == CosTurns),
+                        FixBits | FixFromBits => first,
+                        // 槽里是规范字，按位运算的结果仍是规范字。
+                        BitAnd | BitOr | BitXor => {
+                            let second = body.get(&args[1]);
+                            let op = match kind { BitAnd => "and", BitOr => "or", _ => "xor" };
+                            body.fun.bin(op, &first, &second)
+                        }
                         Min | Max | Clamp => {
                             let num = body.num(&args[0])?;
                             let second = body.get(&args[1]);
@@ -1667,6 +1684,8 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::MapLength
                             | crate::program::Builtin::Abs
                             | crate::program::Builtin::EntryName
+                            | crate::program::Builtin::TextCodes
+                            | crate::program::Builtin::TextFromCodes
                             | crate::program::Builtin::SaveSlot
                             | crate::program::Builtin::IssueTicket
                             | crate::program::Builtin::WriteSave

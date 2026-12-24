@@ -360,7 +360,11 @@ impl AotModule {
             session: program.config.session.clone(),
             entries: entries.into_iter().collect(),
         };
-        let _ = image.select_shared_hosted(program, &plan, &sealed_symbols, &BTreeMap::new());
+        let rejected = image.select_shared_hosted(program, &plan, &sealed_symbols, &BTreeMap::new());
+        // 设 FAUX_AOT_REPORT 时列出没进区域入口的函数和原因；它们走较慢的宿主桥。
+        if std::env::var_os("FAUX_AOT_REPORT").is_some() {
+            for (name, reason) in &rejected { eprintln!("{name}：没有区域入口，{reason}"); }
+        }
         let exports: Vec<usize> = sealed_symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(program, &image, &plan)?;

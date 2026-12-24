@@ -21,6 +21,7 @@
 - [模块状态](tour/module-state.md)
 - [类型下标与声明形式](tour/type-index-and-forms.md)
 - [故障与可选值](tour/faults.md)
+- [用标准库写小程序](tour/using-std.md)
 
 # 写游戏
 

@@ -107,7 +107,7 @@ system show_alerts in overlay {
 }
 ```
 
-运行 `fauxc run std/core.fx std/game.fx events_vis.fx events_hud.fx --frames 2 --dump`：
+运行 `fauxc run events_vis.fx events_hud.fx --frames 2 --dump`：
 
 - 第 0 帧：`early` 什么也没看到；`sender` 发出 `Alert { round: 1 }`，本段内读不到它，段末公开；`late` 排在 `sender` 之后，看到 `round: 1`；帧提交后 `show_alerts` 读到第 0 帧公开的事件并打印 `收到警报，回合 1`。
 - 第 1 帧：`early` 和 `sender` 排在上一帧发布者位置及之前，都看到第 0 帧的 `round: 1`；`sender` 发出 `Alert { round: 2 }` 并在段末公开；`late` 只看到本帧的 `round: 2`（第 0 帧的 `round: 1` 已经过期消失）；帧提交后 `show_alerts` 打印 `收到警报，回合 2`。

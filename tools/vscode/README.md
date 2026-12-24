@@ -32,7 +32,7 @@ python3 package.py
 
 ```json
 {
-  "base": ["std/core.fx", "game/model.fx", "game/weather.fx"],
+  "base": ["game/model.fx", "game/weather.fx"],
   "mods": ["mods/stormage.fx"]
 }
 ```
@@ -40,7 +40,7 @@ python3 package.py
 清单规则：
 
 - `base` 和 `mods` 两个数组都必须填写，没有模组时写 `[]`。
-- 需逐个列出所有参与编译的 `.fx` 文件（包括用到的标准库 `std/core.fx`、`std/shell.fx` 以及外壳接口文件）；不展开通配符，路径相对清单所在目录解析，不能重复。
+- 需逐个列出项目自身的 `.fx` 文件以及外壳接口文件；`std/` 中的标准库模块会由 `fauxc` 按 `use` 自动补齐，不必手列（显式列出也可以，以列出的文件为准）。不展开通配符，路径相对清单所在目录解析，不能重复。
 - 编辑 `.fx` 或 `faux.json` 时，如开启 `faux.checkOnType`，扩展会在防抖延迟后将未保存的脏文件写入系统临时目录副本（未修改文件仍直接引用原路径）调用 `fauxc` 检查，并将报错位置映射回真实文件；保存时立即运行检查。
 - 工作区没有 `faux.json` 时，扩展静默跳过外部编译器检查（不产生报错诊断），文档大纲、跳转定义、悬停文档、补全、语法高亮与片段仍完整可用。
 

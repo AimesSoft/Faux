@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+pub mod builtin;
 pub mod check;
 #[cfg(feature = "count")]
 pub mod count;

@@ -33,7 +33,7 @@ fn clear_board() {
 
 数组使用方括号下标访问，例如 `board.cells[i]`。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。
 
-动态数组提供以下基础操作（完整签名见 [标准库](../reference/std.md)）：
+动态数组在 `std.core` 中提供以下基础操作（引入 `std.list.*` 还可获得 `map`、`filter`、`fold`、`sort`、`slice`、`find`、`unique`、`lower_bound` 等常用方法，优先队列、环形缓冲与并查集见 `std.collections`，完整说明见 [标准库](../reference/std.md)）：
 
 - `len()`：返回元素个数（`i32`）。
 - `first()`：返回第一个元素，空数组返回 `none`。
@@ -55,7 +55,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
+运行 `fauxc run array_ops.fx --call demo.array_ops.demo --frames 0` 返回 `32`（`30 + 2 + 0`）。
 
 ## `Map<K, V>` 与 `OrderedMap<K, V>`
 
@@ -99,7 +99,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
+运行 `fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0` 会按确定键序先打印 `alpha=10`，再打印 `beta=20`，返回 `55`（`3 + 1 + 30 + 20 + 1`）。
 
 ## 集合：`Set<T>`
 
@@ -132,7 +132,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
+运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
 
 ## 值语义与传递方式
 

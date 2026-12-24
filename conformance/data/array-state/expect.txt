@@ -1,0 +1,1 @@
+{"frame": 6, "fields": {"resources.out.sum": 66, "resources.out.seen": 42, "resources.out.last": 2.5, "resources.out.order": 41, "resources.out.deep": 874873, "resources.out.kept": 4, "resources.field.picks": [3, 61, 2], "resources.field.trails.0.steps": [9, 0, 1, 2]}}

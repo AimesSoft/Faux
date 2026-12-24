@@ -33,9 +33,13 @@ if find "$phone" \( -name '*.fx' -o -name '*.ll' -o -name '*.c' -o -name '*.dyli
   echo "真机包中出现非预期的源码或动态库" >&2
   exit 1
 fi
-codesign --force --sign - --options runtime --timestamp=none "$app"
-codesign --verify --strict "$app"
-codesign -dv --verbose=4 "$app" 2>&1 | grep 'flags=.*runtime'
+if [[ "${FAUX_UNSIGNED:-0}" == 1 ]]; then
+  echo "免签验证：不执行 Mac 临时签名与签名检查"
+else
+  codesign --force --sign - --options runtime --timestamp=none "$app"
+  codesign --verify --strict "$app"
+  codesign -dv --verbose=4 "$app" 2>&1 | grep 'flags=.*runtime'
+fi
 device="${FAUX_SIMULATOR:-$(xcrun simctl list devices available -j | node -e '
   const devices = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
   const ids = Object.entries(devices).filter(([rt]) => rt.includes(".iOS-")).flatMap(([, list]) => list);

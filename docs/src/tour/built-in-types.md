@@ -41,12 +41,12 @@ fn wave(turns: fix) -> fix {
 }
 ```
 
-不同数值类型之间通过显式转换函数互转，如 `i32(x)`、`u32(n)`、`fix(x)`、`f32(x)`。
+不同数值类型之间通过显式转换函数互转，如 `i32(x)`、`u32(n)`、`fix(x)`、`f32(x)`。整数的逐位运算（`bit_and`、`bit_or`、`bit_xor`）以及 `fix` 与其底层 `i64` 的互换（`fix_to_bits`、`fix_from_bits`）由 `std.bits` 提供；取整除法、平方根、指数对数、插值与角度计算见 `std.math`（详见 [标准库](../reference/std.md)）。
 
 ## 布尔、文本与元组
 
 - 布尔类型 `bool`，字面量 `true`、`false`，逻辑运算写作 `and`、`or`、`not`。比较运算符不能链式连写（不能写 `0 <= x < 32`）。
-- 文本类型 `Text`，字面量用双引号包裹，支持 `\n`、`\t`、`\\`、`\"` 转义，可用 `+` 拼接，如 `"物品：" + name`。
+- 文本类型 `Text`，字面量用双引号包裹，支持 `\n`、`\t`、`\\`、`\"` 转义，可用 `+` 拼接，如 `"物品：" + name`。引入 `std.text.*` 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 `codes()`、`len()`、`slice`、`find`、`split`、`replace`、`trim`、`upper`、`lower`、`width`、`pad_left`、`pad_right`、`to_int` 与 `to_fix`（以及数组上的 `join` 和 `text_from_codes`）。
 - 元组写作 `(A, B)`，适合打包少量相关值（如坐标对、物品名与数量 `(Text, i32)` 或一次返回多个结果的函数）。
 
 ## 可选类型

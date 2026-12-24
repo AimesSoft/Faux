@@ -420,6 +420,8 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                     let right = operands.get(1).map_or(0, |id| slots[id]);
                     let value = match kind {
                         Floor => left & !u64::from(u32::MAX),
+                        BitAnd | BitOr | BitXor => faux_exec::builtin::bitwise_words(*kind, left, right),
+                        FixBits | FixFromBits => left,
                         SinTurns | CosTurns => sine_word(left, *kind == CosTurns),
                         Min | Max | Clamp => {
                             let layout = layout_id(slot_type(region, &operands[0]));

@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 
@@ -15,10 +14,6 @@ OUTPUT = NATIVE / 'generated/program'
 
 def invoke(*args):
     return subprocess.run(args, capture_output=True, text=True, timeout=20)
-
-
-def modules(sources):
-    return [re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] for path in sources]
 
 
 def run_case(case, compiler, program, budget):
@@ -50,14 +45,18 @@ def compare_case(case, compiler, program, budget):
             inputs[int(frame)].append(dict(type=event, data=json.loads(value)))
     out = OUTPUT / 'cases' / name
     out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob('*.json'):
+        old.unlink()
     sources = full if invoke(compiler, source).returncode else [source]
     emitted = invoke(compiler, 'emit', *sources, '-o', out)
     if emitted.returncode:
         return str(name), ['发射失败', emitted.stderr.strip()]
+    # 编译器会自动带上用到的标准库模块，产出了哪些就交给原生端哪些。
+    names = sorted(path.stem for path in out.glob('*.json'))
     script = out / 'script.json'
     script.write_text(json.dumps(dict(frames=options.frames, inputs=inputs, call=options.call,
                                       budget=budget, fuel=5000000, depth=1024)))
-    args = [out, script, out, *modules(sources)]
+    args = [out, script, out, *names]
     audit = invoke(program, 'audit', *args)
     yielding = audit.returncode and audit.stderr.strip().startswith('不在封闭验收范围')
     if audit.returncode and not yielding:
@@ -81,7 +80,7 @@ def main():
     parser.add_argument('--report', type=Path, default=OUTPUT / 'conformance.json')
     args = parser.parse_args()
     cases = sorted(path.parent for path in (ROOT / 'conformance').glob('*/*/run.txt'))
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         rows = dict(pool.map(lambda case: run_case(case, args.compiler, args.program, args.budget), cases))
     counts = dict(Counter(row[0] for row in rows.values()))
     args.report.write_text(json.dumps(dict(budget=args.budget, counts=counts, cases=rows), ensure_ascii=False, indent=2) + '\n')

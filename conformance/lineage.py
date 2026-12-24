@@ -147,6 +147,16 @@ patch edit on score at default > lit 3 { add 10 }
         self.assertNotIn('未装载', proc.stderr)
         self.assertEqual(json.loads(proc.stdout.splitlines()[-1])['resources']['out']['n'], 13)
 
+    def test_new_module_starts_its_own_history(self):
+        first = self.source('first.fx', 'module t : sim\nfn score(x: i32) -> i32 { x }\n')
+        second = self.source('second.fx', 'module extra : sim\nfn more() -> i32 { 1 }\n')
+        old_art = self.emit('old', '1', [first])
+        new_art = self.emit('new', '2', [first, second], '--prior', old_art)
+        self.assertEqual(len(json.loads((new_art / 't.json').read_text())['revisions']), 1)
+        self.assertEqual(json.loads((new_art / 'extra.json').read_text()).get('revisions', []), [])
+        (self.directory / 'empty').mkdir()
+        self.emit('bad', '2', [first], '--prior', self.directory / 'empty', error='没有旧本体的制品')
+
     def test_default_roots_are_independent(self):
         old = self.source('old.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 2) -> i32 { x }\n')
         new = self.source('new.fx', 'module t : sim\nfn score(x: i32 = 1, y: i32 = 3) -> i32 { x + y }\n')

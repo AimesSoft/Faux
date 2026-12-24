@@ -9,7 +9,11 @@ crate-type = ["staticlib"]
 [workspace]
 members = ["pack"]
 
+[features]
+gpu = ["dep:faux-wgpu"]
+
 [dependencies]
+faux-wgpu = { path = "../../wgpu", default-features = false, optional = true }
 faux = { path = "../../../compiler" }
 faux-exec = { path = "../../../exec" }
 faux-native = { path = "../../../native" }

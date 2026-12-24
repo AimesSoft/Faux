@@ -102,7 +102,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx defer_ex.fx --call demo.defer_ex.demo --frames 0` 会依次打印：
+运行 `fauxc run defer_ex.fx --call demo.defer_ex.demo --frames 0` 会依次打印：
 
 ```text
 进入

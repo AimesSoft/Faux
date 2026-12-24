@@ -48,4 +48,4 @@ Faux 没有 `try / catch` 异常机制。在模拟域（`sim`）中，普通代�
 
 模组出错时的完整案例见 [故障与卸载迁移](../mods/failure-and-uninstall.md)。
 
-接下来读什么：进入“写游戏”一章，从 [游戏框架、实体与组件](../game/world-and-entities.md) 开始。
+接下来读什么：[用标准库写小程序](using-std.md)，或进入“写游戏”一章，从 [游戏框架、实体与组件](../game/world-and-entities.md) 开始。

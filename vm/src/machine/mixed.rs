@@ -269,15 +269,33 @@ impl MixedEntities<'_> {
         if !crate::verify::fits(value, layout, &self.cfg.layouts) { return Err(Fault::InvalidLocation); }
         self.directory.attach(fast, entity, component, value, self.cfg)
     }
+    /// `segment` 此刻看得见的某种事件，按发出的先后；值按区域 ABI。
+    pub fn events(&self, fast: &faux_runtime::Fast, segment: u64, layout: &str) -> Vec<faux_runtime::Value> {
+        self.directory.events(fast, segment, layout)
+    }
+    /// 发出一个事件；`value` 须符合布局。
+    pub fn emit(&mut self, fast: &mut faux_runtime::Fast, segment: u64, layout: &str, value: faux_runtime::Value) {
+        self.directory.emit(fast, segment, layout, value);
+    }
 }
 
 /// 同步区域内可用的宿主回调与副作用入口；只借用外部处理器与副作用列表，与世界和账本互不重叠。
 pub struct MixedRegionHost<'a> {
     extern_handler: Option<&'a ExternHandler>,
     effects: &'a mut Vec<Effect>,
+    segment: u64,
+    visible: Option<&'a [Event]>,
+    event_pending: &'a mut bool,
 }
 
 impl MixedRegionHost<'_> {
+    pub fn segment(&self) -> u64 { self.segment }
+    /// 表现根由调度器直接给出事件；其余的段从世界里取，得到 `None`。
+    pub fn visible_events(&self, layout: &str) -> Option<impl Iterator<Item = &Value>> {
+        self.visible.map(|events| events.iter().filter(move |event| event.layout == layout).map(|event| &event.value))
+    }
+    /// 段里发过事件，段末须发布。
+    pub fn announce(&mut self) { *self.event_pending = true; }
     pub fn call_extern(
         &self,
         name: &str,
@@ -437,6 +455,9 @@ impl MixedRegionContext<'_, '_> {
         let mut host = MixedRegionHost {
             extern_handler: driver.extern_handler.as_ref(),
             effects: &mut driver.effects,
+            segment: driver.segment,
+            visible: driver.visible_events.as_deref(),
+            event_pending: &mut driver.event_pending,
         };
         run(fast, &mut entities, &mut host, &mut driver.budget, &mut driver.fuel)
     }

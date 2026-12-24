@@ -72,7 +72,7 @@ fn demo() -> i32 {
 }
 ```
 
-运行 `fauxc run std/core.fx interfaces.fx --call demo.interfaces.demo --frames 0` 返回 `10`。
+运行 `fauxc run interfaces.fx --call demo.interfaces.demo --frames 0` 返回 `10`。
 
 空接口（如 `interface Tag {}`）常用来标记一类参与泛型约束的类型，实现时写 `impl Tag for MyType {}`。接口中也可以声明单层关联类型，例如：
 

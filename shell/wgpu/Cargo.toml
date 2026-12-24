@@ -4,6 +4,17 @@ version = "0.1.0"
 edition = "2024"
 description = "Cross-platform native GPU shell (Metal / DX12 / Vulkan / WebGPU) for Faux games"
 
+[features]
+default = ["window", "sound"]
+window = ["dep:winit"]
+# 桌面窗口的声卡输出。Linux 上编译需要 ALSA 开发包，单独用 alsa 打开，免得没装它的机器编译不过。
+sound = ["dep:cpal"]
+alsa = ["dep:cpal-alsa"]
+
+[[bin]]
+name = "faux-wgpu"
+required-features = ["window"]
+
 [dependencies]
 faux = { path = "../../compiler" }
 faux-exec = { path = "../../exec" }
@@ -13,10 +24,20 @@ faux-vm = { path = "../../vm" }
 faux-native = { path = "../../native" }
 serde_json = "1"
 wgpu = "24.0"
-winit = "0.30"
+winit = { version = "0.30", optional = true }
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# 与 wgpu 所用的同一版本，用来建只活在片上内存里的附件。
+[target.'cfg(target_vendor = "apple")'.dependencies]
+metal = "0.31"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = { version = "0.18", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal-alsa = { package = "cpal", version = "0.18", optional = true }
 
 [profile.release]
 lto = "thin"

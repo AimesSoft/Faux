@@ -26,7 +26,7 @@ append:5 - Return "u"
     let image = lower_shared_hosted(&program, &roots, true).unwrap();
     let ids = runtime_ids(&program);
     for name in &roots {
-        let legacy = hosted::Lowering::compile(&program, &ids, name, 0, false, false, &mut Default::default()).unwrap();
+        let legacy = hosted::Lowering::compile(&program, &ids, name, 0, false, false, false, &mut Default::default()).unwrap();
         let generated = image.hosted.iter().filter(|entry| entry.target == *name);
         assert!(generated.clone().next().is_some());
         for entry in generated.chain([&legacy]) {
@@ -92,7 +92,7 @@ right:12 - Return "text"
 
     let mut structure = SealedStructure {
         codec: &Codec { layouts: codec.layouts, ids: ids.clone() },
-        births: &Births(vec![]), entities: &mut BTreeMap::new(), extern_handler: None, host_requests: &mut vec![],
+        births: &Births(vec![]), entities: &mut BTreeMap::new(), extern_handler: None, host_requests: &mut vec![], visible: &[], emitted: &mut vec![],
     };
     let handles = [(0, "left"), (1, "right")].map(|(index, name)| {
         // 两个入口的首条操作和节点内序号相同，故障仍须保留各自的节点。
@@ -252,39 +252,34 @@ right:28 - Return "txt"
         entities: &mut entities,
         extern_handler: Some(&handler),
         host_requests: &mut vec![],
+        visible: &[],
+        emitted: &mut vec![],
     };
 
-    // 1) left 在分配缓冲、打开查询并写入动态文本后于私有位点下标 12（ordinal 12）故障；
-    //    归还的缓冲组须清空动态文本与游标，且保留存储容量给后续入口复用。
+    let heap = unsafe { (*hosted.heap).mark() };
+    // 1) left 在帧内堆分配数组、打开查询并写入动态文本后于私有位点下标 12（ordinal 12）故障；
+    //    归还后须清空动态文本与游标，帧内堆回到进入前的位置。
     let mut faulted = hosted.frame(0);
     faulted.params().0.push(1);
     assert_eq!(
         faulted.invoke(&mut world, &mut structure, &mut [0, 8], false),
         Err((Fault::Abandoned, Site { node: "left".into(), ordinal: 12 }))
     );
-    let pooled_ptr = faulted.scratch.as_deref().unwrap().storage[0][0].as_ptr();
-    assert!(faulted.scratch.as_deref().unwrap().storage[0][0].len() >= 5);
     assert_eq!(faulted.scratch.as_deref().unwrap().dynamic_texts, vec!["1".to_owned()]);
     drop(faulted);
+    assert_eq!(unsafe { (*hosted.heap).mark() }, heap);
 
-    // 2) right（入口 1）复用同一缓冲组：不同元素宽度（width=2）从 len=0 起步，且全部宿主表
+    // 2) right（入口 1）复用同一缓冲组和同一段堆，且全部宿主表
     //    （queries/installs/formats/externs/array_ops/paths）都按 entry->id=1 读到 right 自己的描述符。
     let mut right_ok = hosted.frame(1);
     {
         let scratch = right_ok.scratch.as_deref().unwrap();
-        assert_eq!(scratch.storage[0][0].as_ptr(), pooled_ptr);
-        assert_eq!(scratch.buffers[0].len, 0);
-        assert_eq!(scratch.buffers[1].len, 0);
-        assert!(scratch.buffers[1].cap >= 2);
         assert!(scratch.dynamic_texts.is_empty());
     }
     right_ok.params().0.extend_from_slice(&[0, 77]);
     right_ok.invoke(&mut world, &mut structure, &mut [8, 8], false).unwrap();
     {
         let scratch = right_ok.scratch.as_deref().unwrap();
-        assert_eq!(scratch.buffers[0].len, 0);
-        assert_eq!(scratch.buffers[1].len, 1);
-        assert_eq!(&scratch.storage[0][1][..2], &[7, 8]);
         assert_eq!(scratch.result[0] as usize, hosted.data.strings.len());
     }
     assert_eq!(right_ok.result(&codec), rt::Value::Text("25".into()));

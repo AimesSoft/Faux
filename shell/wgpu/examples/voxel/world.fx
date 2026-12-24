@@ -1,5 +1,6 @@
 // 100% 纯 Faux 编写的 3D 体素浮空岛模拟域示例（零外部素材、零 JS）。
-module voxel.world : sim; use std.game.*
+module voxel.world : sim
+use std.game.*
 use wgpu.input.*
 
 /// 体素方块类型：
@@ -9,7 +10,8 @@ struct Block {
     y: i32
     z: i32
     kind: i32
-}; impl Component for Block {}
+}
+impl Component for Block {}
 
 struct CamState {
     x: fix
@@ -23,15 +25,23 @@ struct CamState {
     move_d: bool
     move_up: bool
     move_dn: bool
-}; var cam: CamState = default
+}
+var cam: CamState = default
 
-struct StateState {
+struct SceneState {
+    hour: fix
+    quality: i32
+    radius: i32
+    previous_radius: i32
+    revision: i32
+    previous_revision: i32
     elapsed: fix
     crystal_x: fix
     crystal_y: fix
     crystal_z: fix
     selected_slot: i32
-}; var state: StateState = default
+}
+var state: SceneState = default
 
 phase input
 phase update after input
@@ -42,12 +52,15 @@ fn place(x: i32, y: i32, z: i32, kind: i32) {
 
 /// 开局构建 3D 浮空岛、石质瞭望塔、水池与体素树。
 fn setup() {
-    alias cam = cam
-    cam.x = 8.8
-    cam.y = 6.6
-    cam.z = 10.6
-    cam.yaw = 0.69
-    cam.pitch = -0.36
+    cam.x = 7.6
+    cam.y = 4.3
+    cam.z = 13.2
+    cam.yaw = 0.46
+    cam.pitch = -0.14
+    state.hour = 0.32
+    state.quality = 1
+    state.radius = -1
+    state.previous_radius = -1
 
     // 浮空岛底部锥形岩体（y = -2）
     for x in -1..2 {
@@ -110,11 +123,16 @@ fn setup() {
 }
 
 system handle_input in input {
-    alias cam = cam
     alias st = state
+    st.previous_radius = st.radius
+    st.previous_revision = st.revision
     for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
+                if down and k == "KeyT" { st.hour = 0.478 }
+                if down and k == "KeyN" { st.hour = 0.936 }
+                if down and k == "KeyQ" { st.quality = (st.quality + 1) % 3 }
+                if down and k == "KeyR" { st.revision += 1 }
                 if k == "KeyW" { cam.move_w = down }
                 if k == "KeyS" { cam.move_s = down }
                 if k == "KeyA" { cam.move_a = down }
@@ -132,6 +150,7 @@ system handle_input in input {
             }
             InputEvent.Tick(dt) => {
                 st.elapsed += dt
+                st.hour += dt / 100.0
                 let turns = cam.yaw * 0.15915
                 let sy = sin_turns(turns)
                 let cy = cos_turns(turns)
@@ -158,6 +177,7 @@ system handle_input in input {
             _ => {}
         }
     }
+    st.radius = min(12, 2 + i32(st.elapsed*9.0))
 }
 
 system orbit_crystal in update {

@@ -1,7 +1,7 @@
 //! 整条链路的验收：从源码到运行结果。
 
 use faux::run::Session;
-use faux::{SourceFile, build};
+use faux::{library::complete, SourceFile, build};
 
 #[path = "../web/src/tidegarden.rs"]
 mod tidegarden;
@@ -20,12 +20,11 @@ fn read(dir: &str, is_mod: bool, only: &[&str]) -> Vec<SourceFile> {
 
 /// 本体加上指定的模组，已经开局。
 fn game(mods: &[&str]) -> Session {
-    let mut sources = read("std", false, &[]);
-    sources.extend(read("demo/src/game", false, &[]));
+    let mut sources = read("demo/src/game", false, &[]);
     if !mods.is_empty() {
         sources.extend(read("demo/src/mods", true, mods));
     }
-    let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let built = build(&complete(sources)).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     let mut session = Session::new(built.code, tidegarden::NATIVES).unwrap();
     session.call("tidegarden.setup.new_game", vec![]).unwrap();
     session
@@ -88,10 +87,9 @@ fn generated_content_sees_other_mods_content() {
 
 #[test]
 fn a_faulting_mod_stops_the_session_at_the_frame_start() {
-    let mut sources = read("std", false, &[]);
-    sources.extend(read("demo/src/game", false, &[]));
+    let mut sources = read("demo/src/game", false, &[]);
     sources.extend(read("demo/src/mods", true, &["buggy"]));
-    let mut session = Session::new(build(&sources).unwrap().code, tidegarden::NATIVES).unwrap();
+    let mut session = Session::new(build(&complete(sources)).unwrap().code, tidegarden::NATIVES).unwrap();
     // 场上没有游鳐：除以零。
     assert!(!session.step(vec![]));
     let record = session.fault().cloned().unwrap();
