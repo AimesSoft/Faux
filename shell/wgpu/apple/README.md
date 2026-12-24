@@ -6,7 +6,7 @@
 
 在仓库根目录运行 `pack.cjs`，依赖 Apple Silicon、Rust 的三个 arm64 Apple 目标（`aarch64-apple-darwin`、`aarch64-apple-ios`、`aarch64-apple-ios-sim`）、Xcode、XcodeGen 和 Node.js。
 
-源码参数列出游戏本体以及外壳的输入与绘制声明（`shell/wgpu/api/input.fx`、`shell/wgpu/api/gfx.fx`）；本体用到的 `std/` 标准库模块会按 `use` 自动补上，不必手列。每个模组单独给一个 `--mod`。应用名称、标识、资源根、触控描述和输出位置都由调用方指定，路径可以在仓库之外：
+源码参数列出游戏本体以及外壳的输入与绘制声明（`shell/wgpu/api/input.fx`、`shell/wgpu/api/gfx.fx`，用到声音时再加上 `shell/wgpu/api/sound.fx`）；本体用到的 `std/` 标准库模块会按 `use` 自动补上，不必手列。每个模组单独给一个 `--mod`。应用名称、标识、资源根、触控描述和输出位置都由调用方指定，路径可以在仓库之外：
 
 ```sh
 node shell/wgpu/apple/pack.cjs --out shell/wgpu/out/apple --name 岛屿 \
@@ -36,6 +36,10 @@ node shell/wgpu/apple/pack.cjs --out shell/wgpu/out/apple --name 岛屿 \
 - `buttons`：按钮列表，位置规则与 `stick` 相同。每项可设 `label`，并任选 `key`、`mouse` 或 `wheel`；`always: true` 表示光标解锁时仍显示并响应。
 - `sensitivity`：拖拽视角时每逻辑点对应的弧度。未设置时，未命中按键与网格的触点按原始 `Touch` 发送；设置后，光标锁定时发送 `PointerDelta`，光标解锁时发送绝对 `PointerPos` 与鼠标左键事件。
 - `grids`：可点击网格列表，每项指定 `locked`（在光标锁定还是解锁态生效）、`anchor`（`center` 或 `bottom`）、`x`、`y`（从画面中心或底边中点到网格左上角的偏移）、`step`（格宽）、`columns`、`rows` 和起始编号 `first`。命中格子按行从 `first` 起编号；提供 `prefix` 时模拟该前缀加编号的按键按下与抬起，否则发送对应编号的 `Wheel` 事件。
+
+## 声音
+
+程序用到 `wgpu.sound` 并头一次发声时，应用才启动音频。声音跟随静音键，不打断其他应用正在播放的音乐；切到后台先淡出再停，回到前台、来电结束、插拔耳机或换了输出设备以后接着响。没有可用的输出设备时应用照常运行。
 
 ## 验证与基准
 

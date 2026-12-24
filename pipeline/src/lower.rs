@@ -709,6 +709,11 @@ pub fn transform(
                 .collect::<Check<_>>()?,
         ));
     }
+    if let Some(registry) = registry_type(ty) && !dump && let Some(index) = value.as_u64() {
+        // 没写初值的编号指向第一项。
+        let rows = tables.get(&key(registry)).ok_or("编号的注册表不存在")?;
+        return rows.iter().nth(index as usize).map(|(name, _)| json!(name)).ok_or("注册表是空的，编号没有初值".into());
+    }
     if let Some(number) = number(ty) {
         return if dump {
             Ok(number.to_dump(value))
@@ -2374,6 +2379,11 @@ impl Builder<'_> {
                     let value = self.expr(nodes, &edge.child, env)?;
                     if edge.r#use == c::Use::Consume {
                         let source = node(nodes, &edge.child)?;
+                        // 刚算出来的值没有别的持有者，直接交出去。
+                        if matches!(self.slot(&value)?, Ty::Value(_)) && !matches!(source.op, C::LocalPos { .. }) {
+                            values.push(value);
+                            continue;
+                        }
                         if !matches!(source.op, C::LocalPos { .. }) {
                             return Err("消耗不是整个局部槽".into());
                         }
@@ -2628,12 +2638,15 @@ impl Builder<'_> {
                         c::Condition::Test => (self.expr(nodes, child, &bound)?, None),
                         c::Condition::Present { pattern } => {
                             let ty = &node(nodes, child)?.ty;
-                            let c::Ty::App { head, arg } = ty else {
-                                return Err("模式条件需要可选值".into());
+                            let arg = match ty {
+                                c::Ty::App { head, arg } if matches!(&**head, c::Ty::Prim { name } if name == "optional") => arg,
+                                // 不是可选值时直接拿模式去对，对不上就走另一支。
+                                _ => {
+                                    let value = self.expr(nodes, child, &bound)?;
+                                    self.match_pattern(id, pattern, ty, &value, &mut bound, &mut branches)?;
+                                    continue;
+                                }
                             };
-                            if !matches!(&**head,c::Ty::Prim{name} if name=="optional") {
-                                return Err("模式条件需要可选值".into());
-                            }
                             let optional = add_layout(ty, &mut self.pool.layouts)?;
                             let payload = layout(arg)?;
                             let value = self.expr(nodes, child, &bound)?;

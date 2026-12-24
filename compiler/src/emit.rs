@@ -192,6 +192,12 @@ impl Context<'_> {
             Some(Literal::Fix(raw)) => return Ok(crate::number::fixed_json(*raw)),
             _ => {}
         }
+        if let Some(Target::Variant(_, tag)) = self.res.refs.get(&(file, expr.id)) && !matches!(expr.kind, ExprKind::Call { .. }) {
+            return Ok(json!({"tag": tag, "args": []}));
+        }
+        if let Some(Target::Entry(_, key)) = self.res.refs.get(&(file, expr.id)) {
+            return Ok(json!(key));
+        }
         match &expr.kind {
             ExprKind::Bool(value) => Ok(json!(value)),
             ExprKind::Str(value) => Ok(json!(value)),

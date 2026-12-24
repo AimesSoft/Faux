@@ -7,5 +7,6 @@ mod layout;
 pub mod protocol;
 pub mod renderer;
 mod surface;
+pub mod sound;
 pub mod tier2;
 pub use {pollster, wgpu};

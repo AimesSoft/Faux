@@ -1,7 +1,7 @@
 //! Faux 跨平台原生 GPU 外壳（`faux-wgpu`）。
 //! 支持窗口交互运行（winit + wgpu）与无头 GPU 离屏渲染导出 PNG（`--headless-png`）。
 
-use faux_wgpu::{host, protocol, renderer, tier2};
+use faux_wgpu::{host, protocol, renderer, sound, tier2};
 
 use host::{
     RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr,
@@ -75,6 +75,9 @@ struct CliArgs {
     height: u32,
     frames: u64,
     headless_png: Option<PathBuf>,
+    sound_wav: Option<PathBuf>,
+    step: f64,
+    shots: Option<(u64, u64)>,
     asset_root: PathBuf,
     save_dir: Option<PathBuf>,
     load_save: Option<String>,
@@ -99,7 +102,10 @@ const USAGE: &str = "用法：
         --load-save <槽名或文件>        开局从槽名或存档文件恢复状态（支持所有后端）
         --fps-cursor                    启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
         --headless-png <文件>           不弹窗，用真实 GPU 离屏推进并导出 PNG
+        --sound-wav <文件>              离屏模式下把这些帧的声音离线合成为 WAV
         --frames <帧数>                 离屏模式推进的帧数（默认 10）
+        --step <秒>                     离屏模式每帧推进的秒数（默认 0.05）
+        --shots <起始帧>:<间隔>         离屏模式沿途连拍，文件名在 --headless-png 后面加上帧号
         --send-input <JSON>             离屏模式第 0 帧注入的 InputEvent（可重复）";
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -121,6 +127,9 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
         height: 600,
         frames: 10,
         headless_png: None,
+        sound_wav: None,
+        step: HEADLESS_STEP,
+        shots: None,
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         save_dir: None,
         load_save: None,
@@ -162,14 +171,31 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
             "--width" => cli.width = args.next().ok_or("--width 缺少数值")?.parse().map_err(|_| "无效 width")?,
             "--height" => cli.height = args.next().ok_or("--height 缺少数值")?.parse().map_err(|_| "无效 height")?,
             "--frames" => cli.frames = args.next().ok_or("--frames 缺少数值")?.parse().map_err(|_| "无效 frames")?,
+            "--step" => {
+                cli.step = args.next().ok_or("--step 缺少秒数")?.parse().map_err(|_| "无效 step")?;
+                if !(cli.step > 0. && cli.step <= 1.) {
+                    return Err("--step 应当在 0 到 1 秒之间".into());
+                }
+            }
+            "--shots" => {
+                let text = args.next().ok_or("--shots 缺少 <起始帧>:<间隔>")?;
+                let (from, every) = text.split_once(':').ok_or("--shots 应写成 <起始帧>:<间隔>")?;
+                let from = from.parse().map_err(|_| "无效 shots")?;
+                let every = every.parse().ok().filter(|n| *n > 0).ok_or("无效 shots")?;
+                cli.shots = Some((from, every));
+            }
             "--asset-root" => cli.asset_root = PathBuf::from(args.next().ok_or("--asset-root 缺少路径")?),
             "--save-dir" => cli.save_dir = Some(PathBuf::from(args.next().ok_or("--save-dir 缺少目录路径")?)),
             "--load-save" => cli.load_save = Some(args.next().ok_or("--load-save 缺少槽名或文件路径")?),
             "--fps-cursor" => cli.fps_cursor = true,
             "--headless-png" => cli.headless_png = Some(PathBuf::from(args.next().ok_or("--headless-png 缺少路径")?)),
+            "--sound-wav" => cli.sound_wav = Some(PathBuf::from(args.next().ok_or("--sound-wav 缺少路径")?)),
             "--send-input" => cli.send_inputs.push(args.next().ok_or("--send-input 缺少 JSON 事件")?),
             other => cli.sources.push((other.into(), false)),
         }
+    }
+    if cli.sound_wav.is_some() && cli.headless_png.is_none() {
+        return Err("--sound-wav 要和 --headless-png 一起使用".into());
     }
     if cli.export_aot_bundle.is_some() && cli.aot_bundle.is_some() {
         return Err("不能同时指定 --export-aot-bundle 与 --aot-bundle".into());
@@ -265,6 +291,9 @@ fn request_adapter_with_fallback(
     })
 }
 
+/// 离屏模式每帧推进的秒数。
+const HEADLESS_STEP: f64 = 0.05;
+
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let total_start = Instant::now();
     let mut host = load_host(cli)?;
@@ -292,6 +321,7 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let mut gpu_total_ns: u128 = 0;
     let mut last_frame_cmds = protocol::FrameCommands::default();
 
+    let mut recorder = cli.sound_wav.as_ref().map(|_| sound::Recorder::default());
     let empty_raw: &[String] = &[];
     for frame_idx in 0..total_frames {
         let prefix = if frame_idx == 0 {
@@ -300,7 +330,7 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
             Vec::new()
         };
         let raw_inputs = if frame_idx == 0 { cli.send_inputs.as_slice() } else { empty_raw };
-        let suffix = [HostInput::Tick(0.05)];
+        let suffix = [HostInput::Tick(cli.step)];
 
         let t_step = Instant::now();
         let outcome = host.step_headless_inputs(&prefix, raw_inputs, &suffix)?;
@@ -322,6 +352,10 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
             }
         }
 
+        if let Some(recorder) = &mut recorder {
+            recorder.frame(&host.collect_sound(), cli.step);
+        }
+
         let t_collect = Instant::now();
         let frame_cmds = host.collect_frame();
         collect_total_ns += t_collect.elapsed().as_nanos();
@@ -331,10 +365,21 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
         gpu.device.poll(wgpu::Maintain::Poll);
         gpu_total_ns += t_gpu.elapsed().as_nanos();
 
+        if let Some((from, every)) = cli.shots
+            && frame_idx + 1 >= from
+            && (frame_idx + 1 - from) % every == 0
+        {
+            let name = out_path.file_stem().unwrap_or_default().to_string_lossy();
+            gpu.readback_texture_to_png(&offscreen_tex, &out_path.with_file_name(format!("{name}-{:04}.png", frame_idx + 1)))?;
+        }
+
         last_frame_cmds = frame_cmds;
     }
 
     gpu.readback_texture_to_png(&offscreen_tex, out_path)?;
+    if let (Some(recorder), Some(path)) = (&recorder, &cli.sound_wav) {
+        recorder.save(path).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    }
     let total_elapsed_ms = total_start.elapsed().as_secs_f64() * 1000.0;
     let frames_f = total_frames as f64;
     let step_avg_ms = (step_total_ns as f64 / 1e6) / frames_f;
@@ -388,6 +433,7 @@ struct WindowedApp {
     game_wants_lock: Option<bool>,
     minimized: bool,
     modifiers: ModifiersState,
+    speaker: sound::Speaker,
 }
 
 impl WindowedApp {
@@ -409,6 +455,7 @@ impl WindowedApp {
             game_wants_lock: None,
             minimized: false,
             modifiers: ModifiersState::empty(),
+            speaker: sound::Speaker::default(),
         })
     }
 
@@ -648,6 +695,7 @@ impl ApplicationHandler for WindowedApp {
                             KeyCode::KeyR => match self.host.retry() {
                                 RetryOutcome::Recovered { new_output, new_log, view_errors } => {
                                     flush_step_logs(&new_output, &new_log, &view_errors);
+                                    self.speaker.play(&self.host.collect_sound());
                                     eprintln!("faux-wgpu: 原样重试成功，会话已恢复推进。");
                                 }
                                 RetryOutcome::StillFaulted(banner) => {
@@ -822,6 +870,7 @@ impl ApplicationHandler for WindowedApp {
                     match self.host.step_host_inputs(&batch) {
                         StepOutcome::Advanced { new_output, new_log, view_errors } => {
                             flush_step_logs(&new_output, &new_log, &view_errors);
+                            self.speaker.play(&self.host.collect_sound());
                         }
                         StepOutcome::Faulted(banner) => {
                             self.unlock_cursor();
@@ -941,7 +990,9 @@ fn main() -> ExitCode {
         }
     };
     let event_loop = EventLoop::new().expect("create event loop");
-    if let Err(err) = event_loop.run_app(&mut app) {
+    let outcome = event_loop.run_app(&mut app);
+    app.speaker.close();
+    if let Err(err) = outcome {
         eprintln!("窗口事件循环异常: {err}");
         return ExitCode::FAILURE;
     }

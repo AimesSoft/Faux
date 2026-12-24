@@ -5,6 +5,7 @@
 use crate::protocol::{
     self, FrameCommands, HostInput, Rect2DCmd, RenderCacheScope, RenderCacheState, Text2DCmd,
 };
+use crate::sound;
 use crate::tier2::{EngineBackend, StepTimingTotals, Tier2Session, parse_host_input_json};
 use faux::code::Value;
 use faux::run::{Record, Session};
@@ -212,6 +213,14 @@ impl SessionHost {
                 .record_frame(&frame);
         }
         frame
+    }
+
+    /// 刚提交的一帧里的声音命令。每帧只取一次：故障时世界停在原处，再取会重复上一帧的音符。
+    pub fn collect_sound(&self) -> Vec<sound::Command> {
+        match &self.inner {
+            SessionBackend::Interp(session) => sound::from_requests(&session.overlay),
+            SessionBackend::Tier2(tier2) => sound::from_host_requests(tier2.host_requests()),
+        }
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {

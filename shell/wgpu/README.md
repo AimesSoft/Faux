@@ -1,6 +1,6 @@
 # Faux 原生 GPU 外壳（`shell/wgpu`）
 
-本目录提供一个不依赖浏览器的跨平台原生宿主外壳 `faux-wgpu`，基于 `wgpu`、`naga` 与 `winit` 构建。它向 Faux 程序提供自己的绘制接口 `wgpu.gfx`（表现域）与输入接口 `wgpu.input`（模拟域），声明位于 `api/` 下，不属于 `std/` 标准库。
+本目录提供一个不依赖浏览器的跨平台原生宿主外壳 `faux-wgpu`，基于 `wgpu`、`naga` 与 `winit` 构建。它向 Faux 程序提供自己的绘制接口 `wgpu.gfx` 与声音接口 `wgpu.sound`（表现域），以及输入接口 `wgpu.input`（模拟域），声明位于 `api/` 下，不属于 `std/` 标准库。
 
 在 iOS 和 macOS 上发静态链接的原生应用，见 [Apple 打包与触控配置](apple/README.md)。Apple 应用与桌面命令行共用本目录的渲染器。
 
@@ -66,6 +66,43 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 
 没有用到的部分不产生开销：着色器文本里不出现 `reflection` 就不画倒影，不出现 `shadow` 就不画阴影图。着色器编译不过时，外壳在标准错误里说明原因并退回内置画风，行号按程序自己的文本计算。
 
+## 声音
+
+`wgpu.sound` 的声音全部实时合成，不读取音频文件。源文件里列上 [sound.fx](api/sound.fx)，在表现域里调用即可：
+
+```fx
+module demo.chime : view
+use std.game.*
+use wgpu.gfx.*
+use wgpu.sound.*
+
+system ambience in render {
+    room(0.6, echo: 0.3)
+    drone(0, 400.0, 0.3, 7)
+    drone(1, 146.8, 0.3, 4, bright: 0.3)
+}
+```
+
+- **音符**：`note` 奏一个音，奏完自行衰减。帧长不必迁就节拍，落在两帧之间的音用 `delay` 补上差值。钟、八音盒和拨弦一敲就响，`seconds` 决定多久以后开始收住余音；其余音色按住多久响多久。奏得越响，音色也越亮。
+- **持续音**：`drone` 每帧给出目标值，音高、响度和明暗平滑地滑过去；某一帧没有给，或者程序暂停不再送帧，就自己淡出。同一槽位换音色时，旧的淡出、新的淡入。
+- **空间**：`room` 与 `master` 给一次就一直有效，不必每帧重复。`damp` 越大声音越发闷，像隔着水，适合潜到水下时用。
+- **复音与限幅**：最多同时响 48 个音符，另加 16 个持续音；再多时，最轻的音符先让位。总输出经过柔和的限幅，叠多少个音都不会破音。
+- **不合法的参数**：含非有限数、未知音色或槽位的调用不发声，也不影响其他声音。
+
+程序头一次发声时才打开音频设备，用不到声音的程序不碰它。没有设备或设备中途断开时照常运行，设备回来后接着响。桌面外壳用 `cpal` 输出，由默认打开的 `sound` 特性控制；在 Linux 上输出声音需要 ALSA 开发包，另用 `--features alsa` 编译。
+
+`--headless-png` 同时加上 `--sound-wav <文件>`，会把这些帧的声音离线合成为 48 kHz、24 位立体声 WAV，不经过声卡。同样的程序在三种执行引擎下得到同样的样本。[examples/sound/](examples/sound/) 是一段由种子写出来的小曲，换一个种子就是另一首：
+
+```sh
+./target/release/faux-wgpu \
+  api/input.fx api/gfx.fx api/sound.fx \
+  examples/sound/score.fx examples/sound/view.fx \
+  --call tune.score.setup \
+  --frames 1360 --headless-png out/tune.png --sound-wav out/tune.wav
+```
+
+去掉最后一行就在窗口里播放。
+
 ## 主要特点
 
 - 图形后端：macOS / iOS 走 Metal，Windows 走 DirectX 12，Linux / Android 走 Vulkan，不嵌入 `WKWebView`、JavaScript 或 WebAssembly。
@@ -75,7 +112,7 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 
 ## 目录结构
 
-- `api/`：外壳声明给 Faux 的接口（`gfx.fx` 为 `wgpu.gfx`，`input.fx` 为 `wgpu.input`）。
+- `api/`：外壳声明给 Faux 的接口（`gfx.fx` 为 `wgpu.gfx`，`sound.fx` 为 `wgpu.sound`，`input.fx` 为 `wgpu.input`）。
 - `apple/`：面向 iOS 与 macOS 的原生 Metal 打包脚本、Swift 界面与默认触控配置（见 [apple/README.md](apple/README.md)）。
 - `src/main.rs`：命令行入口、交互窗口事件循环与无头离屏驱动。
 - `src/host.rs`：与窗口解耦的 `SessionHost`，统一封装 `interp` / `vm` / `native` 三种后端，负责模拟域故障捕获、原样重试、停用故障模组重开、输出/日志增量转发与原生故障覆盖层。
@@ -86,6 +123,10 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 - `src/chunk.rs`：分块面编码校验、包围盒视锥剔除与常驻实例缓冲。
 - `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
 - `src/renderer.rs`、`src/renderer/`、`src/scene.wgsl`、`src/geometry.wgsl`、`src/look.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
+
+- `src/renderer.rs`、`src/renderer/`（`clock.rs`、`effects.rs`、`glyphs.rs`）、`src/scene.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
+- `src/sound.rs`、`src/sound/`：声音合成（`tone.rs` 音色、`space.rs` 混响与限幅、`synth.rs` 声部分配）、送命令的无锁队列、桌面声卡输出与离线录音。合成部分不依赖设备，运行时不分配内存、不加锁。
+- `examples/sound/`：用随机数种子写出的生成式小曲，乐谱在模拟域（`score.fx`），发声在表现域（`view.fx`）。
 - `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
 - `examples/look/`：自定义画风示例，包含平滑曲面、镜面、常驻草地与带骨骼的物体。
 - `tests/`：着色器错误隔离等测试用模组（如 `broken_filter.fx`、`broken_look.fx`）。
