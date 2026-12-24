@@ -28,9 +28,9 @@ pub fn filter_text_input(raw: &str) -> Option<String> {
 }
 
 fn encode_fix(v: f64) -> Result<Json, String> {
-    // 先取到与第二档相同的 Q32.32 值，再写成恰好等于它的十进制，三种后端收到同一个数。
+    // 先取到定点格子上再写成精确的十进制，各执行引擎收到的才是同一个数。
     let raw = crate::tier2::encode_fix_q32(v)?;
-    let mut text = format!("{:.32}", raw as f64 / (1u64 << 32) as f64);
+    let mut text = format!("{:.32}", raw as f64 / (1i64 << 32) as f64);
     if text.contains('.') {
         let trimmed = text.trim_end_matches('0').trim_end_matches('.');
         text.truncate(trimmed.len());
@@ -751,6 +751,15 @@ pub fn collect_frame(requests: &[Request]) -> FrameCommands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_inputs_keep_every_bit() {
+        for v in [1.0 / 60.0, 1.0 / 120.0, -0.1, 0.0, 1278.5, -3.0, 1e-9] {
+            let Ok(Json::Number(text)) = encode_fix(v) else { panic!("{v}") };
+            let back = (text.parse::<f64>().unwrap() * (1i64 << 32) as f64).round() as i64;
+            assert_eq!(back, crate::tier2::encode_fix_q32(v).unwrap(), "{v} -> {text}");
+        }
+    }
     use faux::{SourceFile, build, run::Session};
 
     #[test]

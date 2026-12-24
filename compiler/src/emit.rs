@@ -198,6 +198,12 @@ impl Context<'_> {
         if let Some(Target::Entry(_, key)) = self.res.refs.get(&(file, expr.id)) {
             return Ok(json!(key));
         }
+        if let ExprKind::Call { callee, args, .. } = &expr.kind
+            && let Some(Target::Variant(_, tag)) = self.res.refs.get(&(file, callee.id)).or_else(|| self.res.refs.get(&(file, expr.id)))
+        {
+            let args = args.iter().map(|arg| self.literal(file, &arg.value)).collect::<Result<Vec<_>, _>>()?;
+            return Ok(json!({"tag": tag, "args": args}));
+        }
         match &expr.kind {
             ExprKind::Bool(value) => Ok(json!(value)),
             ExprKind::Str(value) => Ok(json!(value)),

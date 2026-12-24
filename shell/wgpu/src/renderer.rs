@@ -8,6 +8,7 @@ mod effects;
 mod glyphs;
 mod labels;
 mod pipes;
+mod shader;
 mod view;
 mod world;
 use crate::protocol::{
@@ -21,39 +22,6 @@ use wgpu::util::DeviceExt;
 const BUILTIN_FONT_SLOT: i32 = i32::MIN;
 /// 到这个编号为止的贴图槽位留给外壳自己的字体与文字。
 const RESERVED: i32 = crate::protocol::RESERVED_SLOTS;
-
-const SHADER_LINE_3D: &str = r#"
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    light_dir: vec4<f32>,
-    ambient: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-
-struct VertexIn {
-    @location(0) pos: vec3<f32>,
-    @location(1) color: vec4<f32>,
-};
-
-struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) color: vec4<f32>,
-};
-
-@vertex
-fn vs_main(v: VertexIn) -> VertexOut {
-    var out: VertexOut;
-    out.clip_pos = u.view_proj * vec4<f32>(v.pos, 1.0);
-    out.color = v.color;
-    return out;
-}
-
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return in.color;
-}
-"#;
 
 const SHADER_2D: &str = r#"
 @group(0) @binding(0) var base_tex: texture_2d<f32>;
@@ -143,6 +111,8 @@ struct Uniforms3D {
     lamps: [[[f32; 4]; 2]; 4],
     params: [[f32; 4]; 16],
     world: [f32; 4],
+    near_vp: [[f32; 4]; 4],
+    near_step: [f32; 4],
 }
 
 #[repr(C)]
@@ -166,6 +136,12 @@ struct VertexLine3D {
     pos: [f32; 3],
     color: [f32; 4],
 }
+
+const WIRE_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<VertexLine3D>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -247,7 +223,6 @@ pub struct GpuRenderer {
     /// 没有倒影可取时顶替的透明像素。
     no_mirror: wgpu::BindGroup,
     world: world::World,
-    pipeline_3d_lines: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
     post_bgl: wgpu::BindGroupLayout,
     post_passthrough: wgpu::RenderPipeline,
@@ -323,7 +298,7 @@ impl GpuRenderer {
         let shadow = effects::shadow_layout(&device);
         let layouts = view::layouts(&device, tex_bgl, shadow);
         let frames = view::Frames::new(&device);
-        let fx = effects::Effects::new(&device, &layouts, (width, height, -1));
+        let fx = effects::Effects::new(&device, &layouts, (width, height, -1, false));
         let builtin = pipes::Pipes::builtin(&device, &layouts);
         let world = world::World::new(&device);
 
@@ -335,61 +310,7 @@ impl GpuRenderer {
             anisotropy_clamp: 4,
             ..Default::default()
         });
-        let mod_line_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("faux_shader_line_3d"),
-            source: wgpu::ShaderSource::Wgsl(SHADER_LINE_3D.into()),
-        });
-        let layout_line_3d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("faux_layout_line_3d"),
-            bind_group_layouts: &[&layouts.frame],
-            push_constant_ranges: &[],
-        });
-        let pipeline_3d_lines = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("faux_pipeline_3d_lines"),
-            layout: Some(&layout_line_3d),
-            vertex: wgpu::VertexState {
-                module: &mod_line_3d,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<VertexLine3D>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x4
-                    ],
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &mod_line_3d,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: effects::HDR,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
-
-        let mod_2d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("faux_shader_2d"),
-            source: wgpu::ShaderSource::Wgsl(SHADER_2D.into()),
-        });
+        let mod_2d = shader::compile(&device, "faux_shader_2d", SHADER_2D);
         let layout_2d = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_layout_2d"),
             bind_group_layouts: &[&layouts.image],
@@ -516,7 +437,6 @@ impl GpuRenderer {
             mirror: None,
             no_mirror,
             world,
-            pipeline_3d_lines,
             pipeline_2d,
             post_bgl,
             post_passthrough,
@@ -667,10 +587,7 @@ impl GpuRenderer {
         wgsl: &str,
     ) -> Result<wgpu::RenderPipeline, String> {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-        });
+        let module = shader::compile(device, label, wgsl);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_post_layout"),
             bind_group_layouts: &[post_bgl],
@@ -847,7 +764,16 @@ impl GpuRenderer {
     }
 
     pub fn gpu_ms(&self) -> Option<f64> {
+        self.gpu_passes().map(|(all, _)| all)
+    }
+
+    /// 基准模式下上一帧的 GPU 毫秒数：整帧，以及按先后排列的各个绘制通道。
+    pub fn gpu_passes(&self) -> Option<(f64, Vec<(&'static str, f64)>)> {
         self.clock.as_ref()?.milliseconds(&self.device, &self.queue)
+    }
+
+    fn stamp(&self, name: &'static str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.clock.as_ref()?.stamp(name)
     }
 
     pub fn resident_chunks(&self) -> usize {
@@ -964,7 +890,7 @@ impl GpuRenderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.stamp("hud"),
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline_2d);
@@ -989,7 +915,7 @@ impl GpuRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: self.clock.as_ref().map(|clock| clock.stamp(false)),
+                timestamp_writes: self.stamp("post"),
                 occlusion_query_set: None,
             });
             let pipe = self

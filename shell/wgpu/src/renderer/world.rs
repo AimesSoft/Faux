@@ -112,6 +112,7 @@ pub(super) struct Mesh {
     skin: Option<wgpu::Buffer>,
     indices: wgpu::Buffer,
     format: wgpu::IndexFormat,
+    lined: u32,
     opaque: u32,
     count: u32,
 }
@@ -161,9 +162,33 @@ struct Item {
     place: Place,
 }
 
+impl Item {
+    /// 影子用的包围球：画风只会让人物的衣发略微摆动，不必留足余量。
+    fn tight(&self) -> Ball {
+        Ball { radius: self.ball.radius - SWAY + 0.2, ..self.ball }
+    }
+}
+
+/// 包住两个球的球。
+fn join(a: Ball, b: Ball) -> Ball {
+    let to = [0, 1, 2].map(|i| b.center[i] - a.center[i]);
+    let gap = to.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if gap + b.radius <= a.radius {
+        return a;
+    }
+    if gap + a.radius <= b.radius {
+        return b;
+    }
+    let radius = (gap + a.radius + b.radius) * 0.5;
+    let t = (radius - a.radius) / gap;
+    Ball { center: [0, 1, 2].map(|i| a.center[i] + to[i] * t), radius }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Solid,
+    /// 要描边的面。
+    Lined,
     Clear,
     All,
 }
@@ -198,7 +223,22 @@ pub(super) struct Eye {
     pub bit: u8,
     /// 只收投影的不透明网格。
     pub shadow: bool,
+    /// 完全落在这个近处阴影范围里的曲面已经画过影子，不必再收。
+    pub near: Option<[[f32; 4]; 4]>,
 }
+
+/// 物体整个落在近处阴影的可用范围里。
+fn held(near: &[[f32; 4]; 4], ball: &Ball) -> bool {
+    [0, 1].iter().all(|&axis| {
+        let row = [0, 1, 2].map(|i| near[i][axis]);
+        let at = (0..3).map(|i| row[i] * ball.center[i]).sum::<f32>() + near[3][axis];
+        let reach = row.iter().map(|v| v * v).sum::<f32>().sqrt() * ball.radius;
+        at.abs() + reach < NEAR_EDGE
+    })
+}
+
+/// 近处阴影从这里开始向大范围阴影过渡，与 look.wgsl 一致。
+const NEAR_EDGE: f32 = 0.9;
 
 pub(super) struct World {
     meshes: HashMap<i32, Mesh>,
@@ -258,11 +298,40 @@ impl World {
         self.files.remove(&id);
     }
 
-    /// 两个世界的投影物是否不同。
+    /// 有没有只在倒影里的投影物；有就得为倒影另画一张阴影图。
     pub fn split(&self, frame: &FrameCommands) -> bool {
-        self.items.iter().any(|i| i.layer != 3 && !i.clear)
-            || frame.mesh_states.iter().any(|s| s.0 != 3)
-            || frame.boxes.iter().any(|b| b.layer != 3)
+        self.items.iter().any(|i| i.layer == 2 && !i.clear)
+            || frame.mesh_states.iter().any(|s| s.0 == 2)
+            || frame.boxes.iter().any(|b| b.layer == 2)
+    }
+
+    /// 近处阴影对准哪里：看得见的带骨骼物体从近到远收进一个球，装不下就停。
+    /// 半径取成档，免得随动作一直变。没有带骨骼的物体时取相机前方的一段。
+    pub fn focus(&self, view_proj: &[[f32; 4]; 4], eye: [f32; 3], forward: [f32; 3]) -> ([f32; 3], f32) {
+        const MOST: f32 = 5.;
+        const FAR: f32 = 16.;
+        let frustum = Frustum::new(view_proj);
+        let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+        let mut balls: Vec<(f32, Ball)> = self
+            .items
+            .iter()
+            .filter(|i| i.layer & 1 != 0 && !i.clear && self.meshes[&i.mesh].skin.is_some())
+            .filter(|i| frustum.sees(&i.ball))
+            .map(|i| (gap(i.ball.center, eye), i.tight()))
+            .filter(|(far, _)| *far < FAR)
+            .collect();
+        balls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut all: Option<Ball> = None;
+        for (_, ball) in balls {
+            let next = all.map_or(ball, |all| join(all, ball));
+            if next.radius <= MOST {
+                all = Some(next);
+            }
+        }
+        match all {
+            Some(ball) => (ball.center, 2f32.powf(((ball.radius / NEAR_EDGE).max(0.5).log2() * 4.).ceil() / 4.)),
+            None => ([0, 1, 2].map(|i| eye[i] + forward[i] * 4.5), 6.),
+        }
     }
 
     pub fn bone_buffer(&self) -> &wgpu::Buffer {
@@ -303,6 +372,7 @@ impl World {
                 skin: (!upload.skin.is_empty()).then(|| buffer(bytemuck::cast_slice(&upload.skin), vertex)),
                 indices,
                 format,
+                lined: upload.lined,
                 opaque: upload.opaque,
                 count: upload.indices.len() as u32,
             },
@@ -478,13 +548,16 @@ impl World {
             if item.layer & eye.bit == 0 || !eye.frustum.sees(&item.ball) {
                 continue;
             }
+            if eye.near.is_some_and(|near| held(&near, &item.tight())) {
+                continue;
+            }
             let mesh = &self.meshes[&item.mesh];
             let at = self.places.len() as u32;
             if mesh.opaque > 0 && !item.clear {
                 self.places.push(item.place);
                 extend(&mut seen.solid, item.mesh, Part::Solid, at);
-                if item.place.width > 0. && !eye.shadow {
-                    extend(&mut seen.lines, item.mesh, Part::Solid, at);
+                if item.place.width > 0. && mesh.lined > 0 && !eye.shadow {
+                    extend(&mut seen.lines, item.mesh, Part::Lined, at);
                 }
             }
             if !eye.shadow && (item.clear || mesh.opaque < mesh.count) {
@@ -591,6 +664,7 @@ impl World {
         pass.set_index_buffer(mesh.indices.slice(..), mesh.format);
         let indices = match draw.part {
             Part::Solid => 0..mesh.opaque,
+            Part::Lined => 0..mesh.lined,
             Part::Clear => mesh.opaque..mesh.count,
             Part::All => 0..mesh.count,
         };
@@ -603,6 +677,7 @@ impl World {
         pipes: &Pipes,
         textures: Option<&HashMap<i32, wgpu::BindGroup>>,
         [plain, skinned]: [Pipe; 2],
+        mirrored: bool,
         draws: &[Draw],
     ) {
         let mut last = None;
@@ -610,7 +685,7 @@ impl World {
             let mesh = &self.meshes[&draw.mesh];
             let pipe = if mesh.skin.is_some() { skinned } else { plain };
             if last != Some(pipe) {
-                pass.set_pipeline(pipes.get(pipe));
+                pass.set_pipeline(pipes.get(pipe, mirrored));
                 last = Some(pipe);
             }
             if let Some(textures) = textures {
@@ -621,7 +696,7 @@ impl World {
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass, pipes: &Pipes, seen: &Seen) {
-        self.batch(pass, pipes, None, [Pipe::ShadowSurface, Pipe::ShadowSkinned], &seen.solid);
+        self.batch(pass, pipes, None, [Pipe::ShadowSurface, Pipe::ShadowSkinned], false, &seen.solid);
     }
 
     pub fn draw_solid(
@@ -632,11 +707,9 @@ impl World {
         seen: &Seen,
         mirrored: bool,
     ) {
-        self.batch(pass, pipes, Some(textures), [Pipe::Surface, Pipe::Skinned], &seen.solid);
-        let lines = if mirrored { [Pipe::MirrorLine, Pipe::MirrorSkinnedLine] } else { [Pipe::Line, Pipe::SkinnedLine] };
-        self.batch(pass, pipes, Some(textures), lines, &seen.lines);
+        self.batch(pass, pipes, Some(textures), [Pipe::Surface, Pipe::Skinned], mirrored, &seen.solid);
         if !seen.strips.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::Strip));
+            pass.set_pipeline(pipes.get(Pipe::Strip, mirrored));
             pass.set_bind_group(1, &textures[&-1], &[]);
             pass.set_vertex_buffer(0, self.strip_stream.buffer.slice(..));
             for range in &seen.strips {
@@ -645,21 +718,34 @@ impl World {
         }
     }
 
+    /// 描边会淡出，要等天空画好再叠上去。
+    pub fn draw_lines(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        pipes: &Pipes,
+        textures: &HashMap<i32, wgpu::BindGroup>,
+        seen: &Seen,
+        mirrored: bool,
+    ) {
+        self.batch(pass, pipes, Some(textures), [Pipe::Line, Pipe::SkinnedLine], mirrored, &seen.lines);
+    }
+
     pub fn draw_clear(
         &self,
         pass: &mut wgpu::RenderPass,
         pipes: &Pipes,
         textures: &HashMap<i32, wgpu::BindGroup>,
         seen: &Seen,
+        mirrored: bool,
     ) {
         for item in &seen.clear {
             match item {
                 Clear::Mesh(draw) => {
                     let pair = [Pipe::SurfaceClear, Pipe::SkinnedClear];
-                    self.batch(pass, pipes, Some(textures), pair, std::slice::from_ref(draw));
+                    self.batch(pass, pipes, Some(textures), pair, mirrored, std::slice::from_ref(draw));
                 }
                 Clear::Strip(range) => {
-                    pass.set_pipeline(pipes.get(Pipe::StripClear));
+                    pass.set_pipeline(pipes.get(Pipe::StripClear, mirrored));
                     pass.set_bind_group(1, &textures[&-1], &[]);
                     pass.set_vertex_buffer(0, self.strip_stream.buffer.slice(..));
                     pass.draw(range.clone(), 0..1);
@@ -667,7 +753,7 @@ impl World {
             }
         }
         if !seen.sparks.is_empty() {
-            pass.set_pipeline(pipes.get(Pipe::Spark));
+            pass.set_pipeline(pipes.get(Pipe::Spark, mirrored));
             pass.set_bind_group(1, &textures[&-1], &[]);
             pass.set_vertex_buffer(0, self.spark_stream.buffer.slice(..));
             pass.draw(0..4, seen.sparks.clone());
@@ -720,6 +806,18 @@ mod tests {
     fn half_floats_keep_colors() {
         assert_eq!([0., 1., -2., 0.5, 65504., 1e9, 1e-9, f32::NAN].map(half), [0, 0x3c00, 0xc000, 0x3800, 0x7bff, 0x7bff, 0, 0]);
         assert_eq!(std::mem::size_of::<Place>(), 60);
+    }
+
+    #[test]
+    fn near_shadow_holds_only_what_fits() {
+        let ball = |x: f32, radius| Ball { center: [x, 1., 0.], radius };
+        assert_eq!(join(ball(0., 1.), ball(3., 1.)), ball(1.5, 2.5));
+        assert_eq!(join(ball(0., 3.), ball(1., 1.)), ball(0., 3.));
+        assert_eq!(join(ball(1., 1.), ball(0., 3.)), ball(0., 3.));
+        let near = effects::sun_matrix([0., 1., 0.], 4., normalize3([0.3, 0.8, -0.2]), 2);
+        assert!(held(&near, &ball(0., 3.5)));
+        assert!(!held(&near, &ball(0., 3.7)));
+        assert!(!held(&near, &ball(9., 1.)));
     }
 
     #[test]

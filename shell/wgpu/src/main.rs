@@ -77,6 +77,8 @@ struct CliArgs {
     headless_png: Option<PathBuf>,
     sound_wav: Option<PathBuf>,
     step: f64,
+    scale: f32,
+    gpu_times: bool,
     shots: Option<(u64, u64)>,
     asset_root: PathBuf,
     save_dir: Option<PathBuf>,
@@ -105,6 +107,8 @@ const USAGE: &str = "用法：
         --sound-wav <文件>              离屏模式下把这些帧的声音离线合成为 WAV
         --frames <帧数>                 离屏模式推进的帧数（默认 10）
         --step <秒>                     离屏模式每帧推进的秒数（默认 0.05）
+        --scale <倍数>                  离屏模式一个逻辑像素占几个物理像素（默认 1，手机一般是 3）
+        --gpu-times                     离屏模式最后把末帧连画许多遍，报告各绘制通道 GPU 毫秒数的中位数
         --shots <起始帧>:<间隔>         离屏模式沿途连拍，文件名在 --headless-png 后面加上帧号
         --send-input <JSON>             离屏模式第 0 帧注入的 InputEvent（可重复）";
 
@@ -129,6 +133,8 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
         headless_png: None,
         sound_wav: None,
         step: HEADLESS_STEP,
+        scale: 1.,
+        gpu_times: false,
         shots: None,
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         save_dir: None,
@@ -177,6 +183,13 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
                     return Err("--step 应当在 0 到 1 秒之间".into());
                 }
             }
+            "--scale" => {
+                cli.scale = args.next().ok_or("--scale 缺少倍数")?.parse().map_err(|_| "无效 scale")?;
+                if !(cli.scale >= 0.5 && cli.scale <= 8.) {
+                    return Err("--scale 应当在 0.5 到 8 之间".into());
+                }
+            }
+            "--gpu-times" => cli.gpu_times = true,
             "--shots" => {
                 let text = args.next().ok_or("--shots 缺少 <起始帧>:<间隔>")?;
                 let (from, every) = text.split_once(':').ok_or("--shots 应写成 <起始帧>:<间隔>")?;
@@ -294,6 +307,27 @@ fn request_adapter_with_fallback(
 /// 离屏模式每帧推进的秒数。
 const HEADLESS_STEP: f64 = 0.05;
 
+/// 逐帧的通道计时汇总成中位数；通道按名字对齐，缺席的帧不计。
+fn report_gpu_times(frames: &[(f64, Vec<(&'static str, f64)>)]) {
+    let median = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied().unwrap_or(0.)
+    };
+    let mut names: Vec<&str> = vec![];
+    for name in frames.iter().flat_map(|(_, passes)| passes).map(|(name, _)| *name) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let all = median(frames.iter().map(|(all, _)| *all).collect());
+    let mut line = format!("faux-wgpu: GPU 中位数 {all:.2}ms（末帧连画 {} 遍）", frames.len());
+    for name in names {
+        let one = |passes: &Vec<(&str, f64)>| passes.iter().filter(|p| p.0 == name).map(|p| p.1).sum::<f64>();
+        line += &format!("，{name} {:.2}", median(frames.iter().map(|(_, passes)| one(passes)).collect()));
+    }
+    println!("{line}");
+}
+
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let total_start = Instant::now();
     let mut host = load_host(cli)?;
@@ -302,7 +336,17 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = request_adapter_with_fallback(&instance, None)
         .ok_or("未找到可用的 GPU 适配器（Metal / Vulkan / DX12 及软件回退均不可用）")?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            required_features: if cli.gpu_times {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
+            ..Default::default()
+        },
+        None,
+    ))
         .map_err(|e| format!("创建 GPU 设备失败: {e}"))?;
 
     let mut gpu = GpuRenderer::new(
@@ -311,9 +355,10 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
         wgpu::TextureFormat::Rgba8Unorm,
         cli.width,
         cli.height,
-        cli.width as f32,
-        cli.height as f32,
+        cli.width as f32 / cli.scale,
+        cli.height as f32 / cli.scale,
     );
+    let logical = [cli.width, cli.height].map(|v| (v as f32 / cli.scale).round() as i32);
     let (offscreen_tex, offscreen_view) = gpu.create_offscreen_target();
 
     let mut step_total_ns: u128 = 0;
@@ -325,7 +370,7 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let empty_raw: &[String] = &[];
     for frame_idx in 0..total_frames {
         let prefix = if frame_idx == 0 {
-            vec![HostInput::Resize(cli.width as i32, cli.height as i32)]
+            vec![HostInput::Resize(logical[0], logical[1])]
         } else {
             Vec::new()
         };
@@ -379,6 +424,17 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     gpu.readback_texture_to_png(&offscreen_tex, out_path)?;
     if let (Some(recorder), Some(path)) = (&recorder, &cli.sound_wav) {
         recorder.save(path).map_err(|e| format!("写入 {} 失败：{e}", path.display()))?;
+    }
+    if cli.gpu_times {
+        // 连续画才能让 GPU 升到正常频率，逐帧穿插着 CPU 量会偏慢好几倍。
+        gpu.benchmark(true);
+        let mut gpu_times = vec![];
+        for _ in 0..300 {
+            gpu.render_to_view(&offscreen_view, &last_frame_cmds, &cli.asset_root);
+            gpu_times.extend(gpu.gpu_passes());
+        }
+        let gpu_times = &gpu_times[gpu_times.len() / 3..];
+        report_gpu_times(gpu_times);
     }
     let total_elapsed_ms = total_start.elapsed().as_secs_f64() * 1000.0;
     let frames_f = total_frames as f64;

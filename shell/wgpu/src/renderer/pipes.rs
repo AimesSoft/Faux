@@ -19,10 +19,8 @@ pub(super) enum Pipe {
     Spark,
     Line,
     SkinnedLine,
-    /// 倒影里正反面对调，外壳留另一侧。
-    MirrorLine,
-    MirrorSkinnedLine,
     Sky,
+    Wire,
     ShadowBox,
     ShadowChunk,
     ShadowSurface,
@@ -30,9 +28,9 @@ pub(super) enum Pipe {
 }
 use Pipe::*;
 
-const ALL: [Pipe; 20] = [
+const ALL: [Pipe; 19] = [
     Box, BoxClear, Chunk, ChunkClear, Surface, SurfaceClear, Skinned, SkinnedClear, Strip,
-    StripClear, Spark, Line, SkinnedLine, MirrorLine, MirrorSkinnedLine, Sky, ShadowBox,
+    StripClear, Spark, Line, SkinnedLine, Sky, Wire, ShadowBox,
     ShadowChunk, ShadowSurface, ShadowSkinned,
 ];
 
@@ -56,7 +54,8 @@ pub(super) struct Pipes {
     scene: PipelineLayout,
     depth: PipelineLayout,
     look: bool,
-    cells: [OnceLock<RenderPipeline>; ALL.len()],
+    /// 前一半给主画面与阴影，后一半给倒影。
+    cells: [OnceLock<RenderPipeline>; ALL.len() * 2],
     pub grade: Option<RenderPipeline>,
     /// 程序的着色器有没有取倒影、取阴影。
     pub mirror: bool,
@@ -88,7 +87,7 @@ impl Pipes {
         // 文本本身不通过时不必再拿它去建管线。
         let mut pipes = checked(device, || Self::new(device, layouts, text, Some((uses("reflection"), shadow))))?;
         // 这几条合起来用到了程序的全部函数，它们建得成，其余的只是换个顶点来源。
-        checked(device, || [Surface, Line, Sky].map(|pipe| _ = pipes.get(pipe)))?;
+        checked(device, || [Surface, Line, Sky].map(|pipe| _ = pipes.get(pipe, false)))?;
         pipes.grade = Some(checked(device, || pipes.screen(layouts))?);
         // 其余的在后台编好，免得第一道刀光出现时卡一下；画面先用到哪条就等哪条。
         let pipes = Arc::new(pipes);
@@ -98,10 +97,7 @@ impl Pipes {
     }
 
     fn new(device: &Device, layouts: &Layouts, text: String, look: Option<(bool, bool)>) -> Self {
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("scene"),
-            source: ShaderSource::Wgsl(text.into()),
-        });
+        let module = shader::compile(device, "scene", &text);
         let layout = |groups: &[&BindGroupLayout]| {
             device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("scene"),
@@ -117,7 +113,7 @@ impl Pipes {
             scene: layout(&groups[..if look.is_some() { 4 } else { 3 }]),
             depth: layout(&[frame]),
             look: look.is_some(),
-            cells: Default::default(),
+            cells: std::array::from_fn(|_| OnceLock::new()),
             grade: None,
             mirror: look.is_some_and(|(mirror, _)| mirror),
             shadow: look.is_none_or(|(_, shadow)| shadow),
@@ -126,13 +122,12 @@ impl Pipes {
 
     fn warm(&self) {
         for pipe in ALL {
-            let unused = match pipe {
-                MirrorLine | MirrorSkinnedLine => !self.mirror,
-                ShadowBox | ShadowChunk | ShadowSurface | ShadowSkinned => !self.shadow,
-                _ => false,
-            };
-            if !unused {
-                self.get(pipe);
+            let shadow = matches!(pipe, ShadowBox | ShadowChunk | ShadowSurface | ShadowSkinned);
+            if !shadow || self.shadow {
+                self.get(pipe, false);
+            }
+            if !shadow && self.mirror {
+                self.get(pipe, true);
             }
         }
     }
@@ -141,14 +136,17 @@ impl Pipes {
         self.look
     }
 
-    pub fn get(&self, pipe: Pipe) -> &RenderPipeline {
-        self.cells[pipe as usize].get_or_init(|| self.build(pipe))
+    /// 倒影那一遍不做多重采样，正反面也与主画面相反。
+    pub fn get(&self, pipe: Pipe, mirrored: bool) -> &RenderPipeline {
+        let i = pipe as usize + if mirrored { ALL.len() } else { 0 };
+        self.cells[i].get_or_init(|| self.build(pipe, mirrored))
     }
 
-    fn build(&self, pipe: Pipe) -> RenderPipeline {
+    fn build(&self, pipe: Pipe, mirrored: bool) -> RenderPipeline {
         let look = self.look;
         let shadow = matches!(pipe, ShadowBox | ShadowChunk | ShadowSurface | ShadowSkinned);
-        let clear = matches!(pipe, BoxClear | ChunkClear | SurfaceClear | SkinnedClear | StripClear | Spark);
+        let clear = matches!(pipe, BoxClear | ChunkClear | SurfaceClear | SkinnedClear | StripClear | Spark | Wire);
+        let weighted = look && !mirrored && !shadow;
         let vertex = match pipe {
             Box | BoxClear | ShadowBox if look => "faux_vs_box",
             Box | BoxClear | ShadowBox => "vs_main",
@@ -156,17 +154,19 @@ impl Pipes {
             Chunk | ChunkClear | ShadowChunk => "vs_chunk",
             Surface | SurfaceClear | ShadowSurface => "faux_vs_surface",
             Skinned | SkinnedClear | ShadowSkinned => "faux_vs_skinned",
-            Line | MirrorLine => "faux_vs_surface_line",
-            SkinnedLine | MirrorSkinnedLine => "faux_vs_skinned_line",
+            Line => "faux_vs_surface_line",
+            SkinnedLine => "faux_vs_skinned_line",
             Strip | StripClear => "faux_vs_strip",
             Spark => "faux_vs_spark",
+            Wire => "faux_vs_wire",
             Sky if look => "faux_vs_sky",
             Sky => "vs_sky",
         };
         let fragment = match pipe {
             Sky if look => "faux_sky",
             Sky => "fs_sky",
-            Line | SkinnedLine | MirrorLine | MirrorSkinnedLine => "faux_line",
+            Line | SkinnedLine => "faux_line",
+            Wire => "faux_wire",
             Spark if !look => "faux_spark",
             Strip | StripClear if !look => "faux_strip",
             Box if look => "faux_solid_box",
@@ -177,31 +177,44 @@ impl Pipes {
         let buffers: &[VertexBufferLayout] = match pipe {
             Box | BoxClear | ShadowBox => &[BOX_LAYOUT],
             Chunk | ChunkClear | ShadowChunk => &[chunk::LAYOUT],
-            Surface | SurfaceClear | ShadowSurface | Line | MirrorLine => {
-                &[world::VERTEX, world::PLACE]
-            }
-            Skinned | SkinnedClear | ShadowSkinned | SkinnedLine | MirrorSkinnedLine => {
+            Surface | SurfaceClear | ShadowSurface | Line => &[world::VERTEX, world::PLACE],
+            Skinned | SkinnedClear | ShadowSkinned | SkinnedLine => {
                 &[world::VERTEX, world::PLACE, world::SKIN]
             }
             Strip | StripClear => &[world::STRIP],
             Spark => &[world::SPARK],
+            Wire => &[WIRE_LAYOUT],
             Sky => &[],
         };
         let cull_mode = match pipe {
-            Line | SkinnedLine => Some(Face::Front),
-            MirrorLine | MirrorSkinnedLine => Some(Face::Back),
+            Line | SkinnedLine => Some(if mirrored { Face::Back } else { Face::Front }),
             Box if !look => Some(Face::Back),
             _ => None,
         };
         // 程序画风的不透明面不混合，移动端 GPU 可以整块剔除被挡住的像素。
         let blend = match (look, pipe) {
+            // 描边带着权重一起叠加：深色的线权重都接近一，直接当成一。
+            (_, Line | SkinnedLine) => Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            // 权重留用底下那一层的，叠上去的颜色按它折算，混合结果与不带权重时相同。
+            (true, _) if clear && weighted => Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::DstAlpha,
+                    dst_factor: BlendFactor::OneMinusSrcAlpha,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
             (true, _) if clear => Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             (true, _) | (false, Sky) => None,
             (false, _) => Some(BlendState::ALPHA_BLENDING),
         };
         self.device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some(vertex),
-            layout: Some(if shadow || (pipe == Sky && !look) { &self.depth } else { &self.scene }),
+            layout: Some(if shadow || pipe == Wire || (pipe == Sky && !look) { &self.depth } else { &self.scene }),
             vertex: VertexState {
                 module: &self.module,
                 entry_point: Some(vertex),
@@ -215,18 +228,22 @@ impl Pipes {
                 targets: &[Some(ColorTargetState { format: HDR, blend, write_mask: ColorWrites::ALL })],
             }),
             primitive: PrimitiveState {
-                topology: if pipe == Spark { PrimitiveTopology::TriangleStrip } else { PrimitiveTopology::TriangleList },
+                topology: match pipe {
+                    Spark => PrimitiveTopology::TriangleStrip,
+                    Wire => PrimitiveTopology::LineList,
+                    _ => PrimitiveTopology::TriangleList,
+                },
                 cull_mode,
                 ..Default::default()
             },
             depth_stencil: Some(DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: !clear && pipe != Sky,
-                depth_compare: if pipe == Sky { CompareFunction::LessEqual } else { CompareFunction::Less },
+                depth_compare: if matches!(pipe, Sky | Wire) { CompareFunction::LessEqual } else { CompareFunction::Less },
                 stencil: Default::default(),
                 bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } } else { Default::default() },
             }),
-            multisample: Default::default(),
+            multisample: MultisampleState { count: if weighted { effects::SAMPLES } else { 1 }, ..Default::default() },
             multiview: None,
             cache: None,
         })

@@ -1,0 +1,1 @@
+{"frame": 1, "fields": {"resources.out.seen": [100, 7, 50, 1, 1]}}

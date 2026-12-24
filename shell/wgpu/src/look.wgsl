@@ -38,22 +38,32 @@ fn hash31(p: vec3<f32>) -> f32 {
     q += dot(q, q.zyx + 31.32);
     return fract((q.x + q.y) * q.z);
 }
+// 与逐个角调用 hash21、hash31 结果相同，把各角共用的部分合在一起算。
 fn noise2(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let t = f * f * (3. - 2. * f);
-    return mix(mix(hash21(i), hash21(i + vec2<f32>(1., 0.)), t.x),
-        mix(hash21(i + vec2<f32>(0., 1.)), hash21(i + 1.), t.x), t.y);
+    let a = fract(vec2<f32>(i.x, i.x + 1.) * 0.1031).xyxy;
+    let b = fract(vec2<f32>(i.y, i.y + 1.) * 0.1030).xxyy;
+    let c = fract(vec2<f32>(i.x, i.x + 1.) * 0.0973).xyxy;
+    let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
+    let h = fract((a + b + 2. * d) * (c + d));
+    let e = mix(h.xy, h.zw, t.y);
+    return mix(e.x, e.y, t.x);
 }
 fn noise3(p: vec3<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let t = f * f * (3. - 2. * f);
-    let low = mix(mix(hash31(i), hash31(i + vec3<f32>(1., 0., 0.)), t.x),
-        mix(hash31(i + vec3<f32>(0., 1., 0.)), hash31(i + vec3<f32>(1., 1., 0.)), t.x), t.y);
-    let high = mix(mix(hash31(i + vec3<f32>(0., 0., 1.)), hash31(i + vec3<f32>(1., 0., 1.)), t.x),
-        mix(hash31(i + vec3<f32>(0., 1., 1.)), hash31(i + 1.), t.x), t.y);
-    return mix(low, high, t.z);
+    let a = fract(vec2<f32>(i.x, i.x + 1.) * 0.1031).xyxy;
+    let b = fract(vec2<f32>(i.y, i.y + 1.) * 0.1031).xxyy;
+    let c = fract(vec2<f32>(i.z, i.z + 1.) * 0.1031);
+    let base = b * (b + 31.32);
+    let d0 = a * (c.x + 31.32) + base + c.x * (a + 31.32);
+    let d1 = a * (c.y + 31.32) + base + c.y * (a + 31.32);
+    let h = mix(fract((a + b + 2. * d0) * (c.x + d0)), fract((a + b + 2. * d1) * (c.y + d1)), t.z);
+    let e = mix(h.xy, h.zw, t.y);
+    return mix(e.x, e.y, t.x);
 }
 
 fn lamp_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -84,6 +94,38 @@ fn faux_move(p: vec3<f32>, material: f32, extra: f32) -> vec3<f32> { return look
 
 fn faux_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     if !FAUX_SHADOW || faux.settings.y < 0.5 || faux.light_dir.y <= 0. { return 1.; }
+    if faux.near_step.x > 0. {
+        let q = faux.near_vp * vec4<f32>(p + n * faux.near_step.x * 2., 1.);
+        let rim = max(abs(q.x), abs(q.y));
+        // 0.9 与 world.rs 的 NEAR_EDGE 一致：完全在此以内的物体只画进这一级。
+        if rim < 0.9 { return faux_near(q.xyz); }
+        if rim < 0.97 { return mix(faux_near(q.xyz), faux_wide(p, n), smoothstep(0.9, 0.97, rim)); }
+    }
+    return faux_wide(p, n);
+}
+
+// 近处一级：5×5 格的加权平均，九次硬件比较取样正好凑成，边缘没有格子痕迹。
+fn faux_near(q: vec3<f32>) -> f32 {
+    let size = f32(textureDimensions(faux_near_tex).x);
+    let at = (q.xy * vec2<f32>(0.5, -0.5) + 0.5) * size;
+    let base = floor(at + 0.5);
+    let s = at + 0.5 - base;
+    let origin = (base - 0.5) / size;
+    let z = q.z - faux.near_step.x / 180.;
+    let wx = vec3<f32>(4. - 3. * s.x, 7., 1. + 3. * s.x);
+    let wy = vec3<f32>(4. - 3. * s.y, 7., 1. + 3. * s.y);
+    let dx = (vec3<f32>(3. - 2. * s.x, 3. + s.x, s.x) / wx + vec3<f32>(-2., 0., 2.)) / size;
+    let dy = (vec3<f32>(3. - 2. * s.y, 3. + s.y, s.y) / wy + vec3<f32>(-2., 0., 2.)) / size;
+    var lit = 0.;
+    for (var i = 0; i < 3; i++) {
+        for (var j = 0; j < 3; j++) {
+            lit += wx[i] * wy[j] * textureSampleCompareLevel(faux_near_tex, faux_shadow_sampler, origin + vec2<f32>(dx[i], dy[j]), z);
+        }
+    }
+    return lit / 144.;
+}
+
+fn faux_wide(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let proj = faux.sun_vp * vec4<f32>(p + n * 0.072, 1.);
     let edge = max(abs(proj.x), abs(proj.y));
     if edge >= 1. { return 1.; }
@@ -95,6 +137,14 @@ fn faux_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
         + textureSampleCompareLevel(faux_shadow_tex, faux_shadow_sampler, uv + vec2<f32>(-d, d), z)
         + textureSampleCompareLevel(faux_shadow_tex, faux_shadow_sampler, uv + vec2<f32>(d, d), z);
     return mix(lit * 0.25, 1., smoothstep(0.88, 1., edge));
+}
+
+// 主画面每个采样点存“颜色乘权重、权重”，亮的采样点权重小：硬件解析时照样按权重平均，
+// 高亮物体的边缘才不会被最亮的一个采样点占满。取用时再除回来。
+fn faux_keep(c: vec3<f32>, mirror_alpha: f32) -> vec4<f32> {
+    if faux.world.x > 0. { return vec4<f32>(c, mirror_alpha); }
+    let w = 1. / (1. + max(c.r, max(c.g, c.b)));
+    return vec4<f32>(c * w, w);
 }
 
 fn faux_describe(p: FauxPoint, texel: vec4<f32>, shadow: f32, n: vec3<f32>) -> Surface {
@@ -117,14 +167,14 @@ fn faux_shade(p: FauxPoint, texel: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn faux_solid(p: FauxPoint) -> @location(0) vec4<f32> {
-    return vec4<f32>(faux_shade(p, textureSample(faux_tex, faux_sampler, p.uv)).rgb, 1.);
+    return faux_keep(faux_shade(p, textureSample(faux_tex, faux_sampler, p.uv)).rgb, 1.);
 }
 
 @fragment
 fn faux_solid_box(p: FauxPoint) -> @location(0) vec4<f32> {
     let texel = textureSample(faux_tex, faux_sampler, p.uv);
     if texel.a < 0.1 { discard; }
-    return vec4<f32>(faux_shade(p, texel).rgb, 1.);
+    return faux_keep(faux_shade(p, texel).rgb, 1.);
 }
 
 @fragment
@@ -133,11 +183,15 @@ fn faux_clear(p: FauxPoint) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn faux_line(p: FauxPoint) -> @location(0) vec4<f32> {
-    let c = look_outline(faux_describe(p, vec4<f32>(1.), 1., normalize(p.normal)));
-    if c.a <= 0. { discard; }
-    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)), 1.);
+fn faux_line(e: FauxEdge) -> @location(0) vec4<f32> {
+    let c = look_outline(faux_describe(faux_edge(e), vec4<f32>(1.), 1., normalize(e.normal)));
+    let a = clamp(c.a, 0., 1.) * e.fade;
+    if a <= 0.004 { discard; }
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.), vec3<f32>(6e4)) * a, a);
 }
+
+@fragment
+fn faux_wire(p: FauxWire) -> @location(0) vec4<f32> { return vec4<f32>(p.color.rgb * p.color.a, p.color.a); }
 
 struct FauxBox {
     @location(0) pos: vec3<f32>,
@@ -181,7 +235,7 @@ fn faux_vs_sky(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn faux_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let xy = pos.xy * vec2<f32>(faux.right.w, -faux.up.w) + vec2<f32>(-1., 1.);
     let c = look_sky(normalize(faux.forward.xyz + xy.x * faux.right.xyz + xy.y * faux.up.xyz));
-    return vec4<f32>(clamp(c, vec3<f32>(0.), vec3<f32>(6e4)), 1. - faux.world.x);
+    return faux_keep(clamp(c, vec3<f32>(0.), vec3<f32>(6e4)), 0.);
 }
 
 struct FauxScreen { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
@@ -192,28 +246,16 @@ fn faux_vs_screen(@builtin(vertex_index) i: u32) -> FauxScreen {
     return FauxScreen(vec4<f32>(xy * 2. - 1., 0., 1.), vec2<f32>(xy.x, 1. - xy.y));
 }
 
-fn faux_read(uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(faux_image, faux_linear, uv, 0.).rgb; }
-fn faux_luma(c: vec3<f32>) -> f32 { return dot(c / (1. + c), vec3<f32>(0.21, 0.72, 0.07)); }
+fn faux_read(uv: vec2<f32>) -> vec3<f32> {
+    let c = textureSampleLevel(faux_image, faux_linear, uv, 0.);
+    return c.rgb / max(c.a, 1e-6);
+}
 
 @fragment
 fn faux_grade(p: FauxScreen) -> @location(0) vec4<f32> {
-    let d = 1. / vec2<f32>(textureDimensions(faux_image));
     var c = faux_read(p.uv);
-    // 对比度高的边缘沿切向取样抗锯齿。
-    let grad = vec2<f32>(
-        faux_luma(faux_read(p.uv - vec2<f32>(d.x, 0.))) - faux_luma(faux_read(p.uv + vec2<f32>(d.x, 0.))),
-        faux_luma(faux_read(p.uv - vec2<f32>(0., d.y))) - faux_luma(faux_read(p.uv + vec2<f32>(0., d.y))));
-    if length(grad) > 0.03 {
-        let along = normalize(vec2<f32>(-grad.y, grad.x)) * d;
-        c = mix(c, (faux_read(p.uv - along * 0.68) + faux_read(p.uv + along * 0.68)) * 0.5, 0.6);
-    }
     if faux.settings.w > 0. {
-        var bloom = vec3<f32>(0.);
-        for (var j = 0; j < 12; j++) {
-            let a = f32(j) * 2.4;
-            bloom += textureSampleLevel(faux_glow, faux_linear, p.uv + vec2<f32>(cos(a), sin(a)) * (1.8 + f32(j) * 1.7) * d, 0.).rgb;
-        }
-        c += bloom * (faux.settings.w / 12.);
+        c += textureSampleLevel(faux_glow, faux_linear, p.uv, 0.).rgb * faux.settings.w;
     }
     let shown = look_grade(c * faux.settings.z, p.uv);
     // 暗部的平滑渐变只有几级灰，抖动半级避免色带。

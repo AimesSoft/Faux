@@ -42,8 +42,10 @@ fn draw_sample_chunk() {
 - **网格**：`upload_surface` 上传静态曲面，`upload_skinned` 上传带骨骼的曲面，名字带 `_uv` 的版本多一份贴图坐标；`load_mesh` 从资源目录读入同样内容的文件。版本查询、卸载与分块网格共用一套编号。
 - **摆放**：`draw_mesh` 按原位画一份；`draw_surface` 可以移动、旋转、缩放和染色，同一网格的多次摆放合成一次实例绘制；`draw_skinned` 每次带一组骨骼矩阵。草和碎石这类不动的东西用 `upload_scatter` 常驻显存，绘制时按平面格子剔除。
 - **每帧现给的图元**：`draw_strip` 画三角带，`draw_sparks` 画朝向相机的光点。它们不投影子，光点总是最后画。
-- **描边**：`outline` 对之后画的曲面生效，沿法线把背面外推固定的像素数，所以硬棱处的法线要连续。
+- **描边**：`outline` 对之后画的曲面生效，沿法线把背面外推，所以硬棱处的法线要连续。宽度是设定的像素数乘以顶点附加值，附加值为 0 的面不描，也不产生开销；远处先变细，再变淡。外壳比表面略微靠后，浅褶皱里不会割出碎线。
 - **镜面与两个世界**：`mirror(y)` 打开水平镜面，倒影以半分辨率单独画一遍，只留相机所在的一侧。`layer` 决定之后的绘制进真实世界、倒影还是两边都进；水面本身应当只放进真实世界。
+- **抗锯齿**：换上程序画风后，主画面每个像素取四个采样点，画完在片上直接解析，高亮物体的边缘也保持平滑。倒影和内置画风仍是单个采样点。
+- **阴影**：程序画风在大范围阴影图之外多一级近处阴影，自动对准看得见的带骨骼物体，头发投到脸上、衣摆投到腿上的影子都清楚而平滑。没有带骨骼的物体时对准相机前方。倒影与真实世界共用这两级；有只在倒影里出现的投影物时，倒影改用自己的大范围阴影图。
 - **半透明**：材质 64 及以上的面，以及染色透明度小于 0.99 的摆放，按包围球最远处从远到近绘制。同一网格内部的面不排序。
 
 `set_look(name, wgsl)` 换上程序的画风，设一次就一直有效，传空文本恢复内置画风。着色器要定义下面四个函数：
@@ -55,7 +57,7 @@ fn look_surface(s: Surface) -> vec4<f32>                             // 预乘�
 fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光之后，返回显示颜色
 ```
 
-还可以定义 `fn look_outline(s: Surface) -> vec4<f32>` 决定描边的颜色，返回透明度 0 的地方不描。`Surface` 的字段如下：
+还可以定义 `fn look_outline(s: Surface) -> vec4<f32>` 决定描边的颜色，透明度会乘到线上，返回 0 的地方不描。`Surface` 的字段如下：
 
 - `world`、`normal`、`view`、`distance`：世界坐标、法线、从眼睛指向表面的方向和距离。法线按上传的样子给出，看到背面时不翻转。
 - `color`、`alpha`、`uv`：顶点颜色乘染色再乘贴图，原样给出，不做平方。描边时 `color` 是 `outline` 给的颜色。
@@ -65,6 +67,8 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 着色器里可以直接调用 `time()`、`eye()`、`light_dir()`、`light_power()`、`ambient()`、`fog_distance()`、`param(i)`（由 `look_param` 设置）、`lamp_light(p, n)`、`reflection(screen)`、`hash21`、`hash31`、`noise2` 和 `noise3`。`reflection` 的透明度表示那里有没有东西挡住天空，没开镜面时返回零。外壳自己的名字都以 `faux_` 开头，程序应避开。
 
 没有用到的部分不产生开销：着色器文本里不出现 `reflection` 就不画倒影，不出现 `shadow` 就不画阴影图。着色器编译不过时，外壳在标准错误里说明原因并退回内置画风，行号按程序自己的文本计算。
+
+着色器里的循环尽量写成 `for (var i = 0; i < 常量; i++)`，循环体里不要改 `i`。这样的循环能证明必定结束，外壳才会放心让驱动优化；只要有一个循环证明不了，整份着色器都会带上保护代码，在苹果 GPU 上可能慢上几倍。
 
 ## 声音
 
@@ -123,8 +127,6 @@ system ambience in render {
 - `src/chunk.rs`：分块面编码校验、包围盒视锥剔除与常驻实例缓冲。
 - `src/font8x8.rs`：零依赖内置 8×8 等宽 ASCII 位图字体图集（用于 `draw_text_2d` 与故障覆盖层）。
 - `src/renderer.rs`、`src/renderer/`、`src/scene.wgsl`、`src/geometry.wgsl`、`src/look.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
-
-- `src/renderer.rs`、`src/renderer/`（`clock.rs`、`effects.rs`、`glyphs.rs`）、`src/scene.wgsl`、`src/grade.wgsl`：基于 `wgpu` 的 3D 深度缓冲与分块渲染、天空与日夜大气、近景阴影、点光源、泛光与内置调色、2D 正交 HUD、Apple 系统字形图集以及动态 WGSL 后处理管线。
 - `src/sound.rs`、`src/sound/`：声音合成（`tone.rs` 音色、`space.rs` 混响与限幅、`synth.rs` 声部分配）、送命令的无锁队列、桌面声卡输出与离线录音。合成部分不依赖设备，运行时不分配内存、不加锁。
 - `examples/sound/`：用随机数种子写出的生成式小曲，乐谱在模拟域（`score.fx`），发声在表现域（`view.fx`）。
 - `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
@@ -154,6 +156,8 @@ system ambience in render {
 
 - `--present-mode <vsync|mailbox|immediate>`：设置窗口模式 GPU 交换链呈现模式（默认 `vsync` 即 `AutoVsync`；`mailbox` 优先选 `Mailbox`、不支持时回退 `AutoNoVsync`；`immediate` 优先选 `Immediate`、不支持时回退 `AutoNoVsync`）。
 - `--headless-png <文件> --frames <帧数>`：逐帧执行模拟、视图、命令采集与真实 GPU 渲染，并在结束时输出精确分项平均耗时（第二档打印 `sim` / `view` / `collect` / `gpu` 与总计 ms/帧；第一档打印 `step_sim+view` / `collect` / `gpu` 与总计 ms/帧）。
+- `--gpu-times`：离屏模式最后把末帧连画许多遍，报告整帧与各绘制通道 GPU 毫秒数的中位数。
+- `--scale <倍数>`：离屏模式一个逻辑像素占几个物理像素，用来按手机的密度检查描边和界面。
 
 ## 执行引擎后端（`--backend`、`--aot-cache` 与 AOT 预编译制品包）
 
