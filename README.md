@@ -16,8 +16,10 @@ Faux 处于早期开发阶段，语言设计和工具链仍在变动，目前适
 
 ```fx
 module combat : sim
+use std.game.*
 
-component Health { hp: i32 }
+struct Health { hp: i32 }
+impl Component for Health {}
 
 fn damage(target: Entity, amount: i32) {
     guard alias health = target[Health]? else { return }
