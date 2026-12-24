@@ -60,9 +60,9 @@ fn worker() -> Sender<Request> {
         let mut game: Option<Game<'_>> = None;
         for Request { paths, message, reply } in recv {
             let result = match message["op"].as_str() {
-                Some("benchmark") => bench::run(&paths),
+                Some("benchmark") => crate::bench::run(&paths),
                 #[cfg(any(target_os = "macos", target_abi = "sim"))]
-                Some("verify") => verify::run(&paths),
+                Some("verify") => crate::verify::run(&paths),
                 Some("mods") => paths.extra_mods().map(|mods| json!(mods)),
                 Some("load") => {
                     let start = Instant::now();
