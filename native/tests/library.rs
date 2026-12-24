@@ -170,6 +170,11 @@ fn array_faults_are_reported_alike() {
 }
 
 #[test]
+fn bodies_and_cloth() {
+    passes("body");
+}
+
+#[test]
 fn chance_and_noise() {
     passes("chance");
 }

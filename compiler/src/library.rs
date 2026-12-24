@@ -11,7 +11,7 @@ macro_rules! modules {
 }
 modules! {
     "core" "game" "bits" "math" "list" "text" "hash" "stats" "vec" "random" "noise" "grid" "collections" "path"
-    "voxel" "worldgen" "names" "motion" "color" "canvas" "machine" "toys" "shell" "tide"
+    "voxel" "worldgen" "names" "motion" "color" "canvas" "rig" "cloth" "machine" "toys" "shell" "tide"
 }
 
 /// 补上源文件里用到而没有给出的标准库模块，连同它们自己用到的。补上的模块排在最前面，算作本体；
