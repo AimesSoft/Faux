@@ -5,5 +5,6 @@ pub mod host;
 mod layout;
 pub mod protocol;
 pub mod renderer;
+pub mod sound;
 pub mod tier2;
 pub use {pollster, wgpu};

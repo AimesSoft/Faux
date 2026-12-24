@@ -5,6 +5,7 @@ use faux_wgpu::{
     pollster::block_on,
     protocol::{FrameCommands, HostInput, RenderCacheState},
     renderer::GpuRenderer,
+    sound::{Command, from_host_requests},
     tier2::{
         Tier2Meta, collect_frame_from_host_requests, encode_tier2_input, parse_host_input_json,
         wgpu_extern_handler,
@@ -30,6 +31,7 @@ struct Play<'a> {
 
 struct Frame {
     commands: FrameCommands,
+    sound: Vec<Command>,
     sim: f64,
     view: f64,
 }
@@ -116,6 +118,7 @@ impl<'a> Play<'a> {
         self.cache.lock().unwrap().record_frame(&commands);
         Ok(Frame {
             commands,
+            sound: from_host_requests(&self.session.host_requests),
             sim,
             view: ms(begin),
         })
@@ -281,6 +284,7 @@ impl Display {
         }
         self.worker.tx.send(inputs).map_err(|e| e.to_string())?;
         let frame = self.worker.rx.recv().map_err(|e| e.to_string())??;
+        let sound = crate::sound::frame(&frame.sound);
         let target = texture.texture.create_view(&Default::default());
         self.gpu.benchmark(bench);
         let start = Instant::now();
@@ -296,7 +300,7 @@ impl Display {
         Ok(
             json!({"sim":frame.sim,"view":frame.view,"draw":draw,"upload":self.gpu.upload_ms,"submit":submit,
                 "gpu":gpu,"wait":draw-submit,"resident":self.gpu.resident_chunks(),
-                "visible":self.gpu.visible_chunks,"locked":frame.commands.cursor_locked}),
+                "visible":self.gpu.visible_chunks,"locked":frame.commands.cursor_locked,"sound":sound}),
         )
     }
 }

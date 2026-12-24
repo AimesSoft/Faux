@@ -29,7 +29,9 @@ final class Driver: ObservableObject {
   @Published var status = ""
   @Published var hud = args.contains("--stats")
   @Published var menu = false
-  var active = true
+  var active = true {
+    didSet { sound?.active = active }
+  }
   var reload = true
   var last: Double = 0
   var count = 0
@@ -37,6 +39,7 @@ final class Driver: ObservableObject {
   var loadPeak = 0.0
   var second = false
   var taps = [CGPoint]()
+  private var sound: Sound?
 
   init() {
     let controls = try! Data(contentsOf: root.appendingPathComponent("Controls.json"))
@@ -133,6 +136,7 @@ final class Driver: ObservableObject {
       input.cancel()
       input.locked = locked
     }
+    if sound == nil, reply["sound"] as? Bool == true { sound = Sound() }
     count += 1
     if hud && count % 12 == 0 {
       status = String(

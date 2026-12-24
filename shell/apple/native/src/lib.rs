@@ -4,6 +4,8 @@ mod symbols;
 
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod sound;
 #[cfg(not(feature = "gpu"))]
 mod web;
 #[cfg(not(feature = "gpu"))]
