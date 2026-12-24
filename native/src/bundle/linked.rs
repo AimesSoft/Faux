@@ -59,7 +59,7 @@ impl StaticBundle {
             .values()
             .chain(self.table.values())
             .map(|index| format!("region{index}"))
-            .chain(self.image.hosted_symbols().map(str::to_owned))
+            .chain(self.image.hosted_symbols().map(|(symbol, _)| symbol.to_owned()))
             .chain(
                 [
                     "n6_region_load",

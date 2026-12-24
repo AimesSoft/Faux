@@ -20,6 +20,10 @@ app="$products/Release/TideMac.app"
 phone="$products/Release-iphoneos/TidePhone.app"
 sim="$products/Release-iphonesimulator/TidePhone.app/TidePhone"
 file "$phone/TidePhone" | grep arm64
+plutil -extract UIFileSharingEnabled raw "$phone/Info.plist" | grep -qx true
+nm "$phone/TidePhone" > out/iphoneos-linked.log
+grep -Eq ' [Tt] _region[0-9]+$' out/iphoneos-linked.log
+grep -Eq ' [Tt] _n6_hosted_[0-9]+$' out/iphoneos-linked.log
 nm -A -u out/lib/aarch64-apple-ios/libfaux_apple.a > out/iphoneos-symbols.log 2>/dev/null
 if grep -E ':faux_native-.* _(dlopen|dlsym|dlclose)$' out/iphoneos-symbols.log; then
   echo "真机 Faux 仍然引用动态装载接口" >&2
@@ -38,13 +42,24 @@ device="${FAUX_SIMULATOR:-$(xcrun simctl list devices available -j | node -e '
   if (!ids.length) throw Error("没有可用的 iOS 模拟器");
   console.log(ids[0].udid);
 ')}"
+work="$PWD/out"
 mac_run() {
-  FAUX_APP_DATA="$PWD/out/mac-data" nice -n 10 "$app/Contents/MacOS/TideMac" "$@"
+  FAUX_APP_DATA="$work/mac-data" nice -n 10 "$app/Contents/MacOS/TideMac" "$@"
 }
 sim_run() {
-  SIMCTL_CHILD_FAUX_APP_DATA="$PWD/out/sim-data" nice -n 10 xcrun simctl spawn --standalone "$device" "$sim" "$@"
+  SIMCTL_CHILD_FAUX_APP_DATA="$work/sim-data" nice -n 10 xcrun simctl spawn --standalone "$device" "$sim" "$@"
 }
 mac_run --verify 2>&1 | tee out/verify.log
 grep -q FAUX_VERIFY_OK out/verify.log
 sim_run --verify 2>&1 | tee out/verify-sim.log
 grep -q FAUX_VERIFY_OK out/verify-sim.log
+
+work=$(mktemp -d "$PWD/out/bench.XXXXXX")
+while ! mkdir /tmp/faux-bench.d 2>/dev/null; do sleep 2; done
+trap 'rmdir /tmp/faux-bench.d' EXIT
+mac_run --benchmark 2>&1 | tee out/frames.log
+grep -q FAUX_BENCH_OK out/frames.log
+sim_run --benchmark 2>&1 | tee out/frames-sim.log
+grep -q FAUX_BENCH_OK out/frames-sim.log
+cp "$work/mac-data/benchmark.json" out/frames.json
+cp "$work/sim-data/benchmark.json" out/frames-sim.json

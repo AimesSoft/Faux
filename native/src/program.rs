@@ -367,8 +367,8 @@ struct SharedRegions {
 
 impl Image {
     /// 静态链接须保留所有候选入口，包括本次会话未选中的版本。
-    pub fn hosted_symbols(&self) -> impl Iterator<Item = &str> {
-        self.hosted.iter().map(|entry| entry.symbol.as_str())
+    pub fn hosted_symbols(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.hosted.iter().map(|entry| (entry.symbol.as_str(), entry.target.as_str()))
     }
 
     pub fn hosted_source(&self) -> Option<(&'static str, String)> {

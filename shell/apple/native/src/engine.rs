@@ -18,7 +18,6 @@ use faux_vm::{Budget, Code, Failure, Passes, save::SaveMeta};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeSet, fs, path::PathBuf, rc::Rc, time::Instant};
 
-include!("../../out/Static/symbols.rs");
 const BASE: &[u8] = include_bytes!("../../out/Static/base.json");
 const BUNDLE: &[u8] = include_bytes!("../../out/Static/bundle.json");
 
@@ -110,7 +109,7 @@ fn only_internal_calls_can_pass_a_save_ticket() {
 
 pub struct Module {
     pub loaded: Loaded,
-    image: Image,
+    pub image: Image,
     code: Code,
     pub metrics: Value,
 }
@@ -167,6 +166,15 @@ impl Module {
     }
 
     pub fn start(&self) -> Result<Game<'_>, String> {
+        self.session(false)
+    }
+
+    pub fn session(&self, trace: bool) -> Result<Game<'_>, String> {
+        let resolve = if trace {
+            crate::symbols::trace
+        } else {
+            crate::symbols::resolve
+        };
         // 安全性：地址表、清单和位点来自同一次打包，模组只参与前提核对，不提供地址。
         let table = MixedTable {
             program: &self.loaded.program,

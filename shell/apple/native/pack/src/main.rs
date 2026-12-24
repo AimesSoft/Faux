@@ -46,12 +46,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(out.join("hosted.c"), source)?;
     fs::write(out.join("base.ll"), image.ll)?;
 
-    // 这里只取函数地址，调用时由混合入口按各自的 ABI 转型。强引用使链接器保留所有候选。
+    // 强引用使链接器保留所有候选；计时结束后的核对局可换用记录入口的静态包装。
     let mut bindings =
-        String::from("fn resolve(name: &str) -> Option<*mut std::ffi::c_void> {\nmatch name {\n");
+        String::from("fn symbol(name: &str, trace: bool) -> Option<*mut c_void> {\nmatch name {\n");
     for name in bundle.symbols() {
+        let kind = if name.starts_with("region") {
+            "bridge"
+        } else if name.starts_with("n6_hosted_") {
+            "hosted"
+        } else {
+            "helper"
+        };
         bindings.push_str(&format!(
-            "\"{name}\" => {{ unsafe extern \"C\" {{ fn {name}(); }} Some({name} as *mut _) }},\n"
+            "\"{name}\" => Some(address!({kind}, {name}, trace)),\n"
         ));
     }
     bindings.push_str("_ => None,\n}\n}\n");
