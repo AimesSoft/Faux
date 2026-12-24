@@ -1,0 +1,1 @@
+{"frame": 1, "fields": {"resources.out": {"jab": 30, "hook": 20, "chain": 20, "count": 3}}}

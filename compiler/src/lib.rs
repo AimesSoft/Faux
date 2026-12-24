@@ -105,6 +105,7 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     framework::imports(&mut files)?;
     forms::expand(&mut files)?;
     framework::registrations(&mut files)?;
+    forms::entries(&mut files);
     let mut program = resolve::Program { files };
     let mut resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {

@@ -199,6 +199,8 @@ pub enum Type {
     Tuple(Vec<Type>),
     Optional(Box<Type>),
     Function { params: Vec<(Mode, Type)>, result: Box<Type>, sim: bool, escaping: bool },
+    /// 某个注册表的条目类型。源码里写不出来，由登记展开时生成。
+    EntryOf { id: NodeId, registry: Path },
 }
 
 #[derive(Debug)]

@@ -127,9 +127,9 @@ type Step_<T> = Result<T, Trouble>;
 
 impl Machine {
     fn registry_value(&self, registry: SymId, index: usize) -> Option<&Value> {
-        if let Some((generator, after)) = &self.generator {
+        if let Some((_, after)) = &self.generator {
             self.registry_versions.get(&(registry, index))?.iter().rev().find_map(|(owner, value)| {
-                owner.is_none_or(|owner| owner == *generator || after.contains(&owner)).then_some(value)
+                owner.is_none_or(|owner| after.contains(&owner)).then_some(value)
             })
         } else {
             self.registries.get(&registry)?.get(index).map(|(_, value)| value)
@@ -827,7 +827,12 @@ impl Machine {
                         return Err(Trouble::Internal("条目的名字应当是文本".into()));
                     };
                     let entries = self.registries.entry(*registry).or_default();
+                    let owner = self.generator.as_ref().map(|(func, _)| *func);
                     let index = match entries.iter().position(|(existing, _)| *existing == name) {
+                        // 同一个生成器登记两次同名条目是错误，和别处重名一样不能悄悄覆盖。
+                        Some(index) if self.registry_versions.get(&(*registry, index)).is_some_and(|list| list.iter().any(|(by, _)| *by == owner)) => {
+                            return Err(Trouble::Internal(format!("重复登记：{name}")));
+                        }
                         Some(index) => {
                             entries[index].1 = value.clone();
                             index
@@ -837,7 +842,7 @@ impl Machine {
                             entries.len() - 1
                         }
                     };
-                    self.registry_versions.entry((*registry, index)).or_default().push((self.generator.as_ref().map(|(func, _)| *func), value));
+                    self.registry_versions.entry((*registry, index)).or_default().push((owner, value));
                     self.set(*dst, Value::Id(*registry, index as u32));
                 }
                 Instr::Entry(dst, registry, id) => {

@@ -493,7 +493,7 @@ fn closure_api(linked: &Linked, decl: &c::Decl, actuals: &[c::Ty]) -> Check<c::I
     }
     Ok(api)
 }
-fn builtin(id: &c::Id) -> Option<Builtin> {
+pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
     if id.pkg == "tidegarden.render" {
         return Some(match id.name.as_str() {
             "Color.rgb" => Builtin::ColorRgb,

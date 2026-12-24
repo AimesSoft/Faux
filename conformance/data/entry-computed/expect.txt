@@ -1,0 +1,1 @@
+{"frame": 1, "fields": {"resources.out": {"small": 7, "large": 19, "huge": 101, "tags": 708, "linked": 7, "weight": 1.25, "kind": -12, "count": 4, "bulk": 101}}}

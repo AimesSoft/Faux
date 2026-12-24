@@ -51,8 +51,7 @@ def uses_new_core(value):
 def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-pipeline', *, timeout=240):
     run_command = partial(invoke, timeout=timeout)
     sources = [case / 'host.fx', *sorted(case.glob('mod_*.fx'))]
-    local = [sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
-    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', *local]
+    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', sources[0], *(token for mod in sources[1:] for token in ('--mod', mod))]
     expectation = json.loads((case / 'expect.txt').read_text())
     rule = expectation.get('reject', [None, None, None])[-1]
     checked = run_command([compiler, *full])
@@ -75,11 +74,7 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
     args = [*(token for item in options.input for token in ('--input', item)), *(['--call', options.call] if options.call else [])]
     run = lambda frames: run_command([compiler, 'run', *full, '--frames', str(frames), '--dump', *args])
     reference = run(options.frames)
-    files = local
-    emitted = run_command([compiler, 'emit', *files, '-o', tmp])
-    if emitted.returncode:
-        files = full
-        emitted = run_command([compiler, 'emit', *files, '-o', tmp])
+    emitted = run_command([compiler, 'emit', *full, '-o', tmp])
     if emitted.returncode:
         return '未支持', '发射：' + emitted.stderr.strip()
     if engine == 'Lean' and rule in recursion_rules:
@@ -104,7 +99,7 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
         config['control'] = [dict(load=dict(artifacts=[str(invalid)])) if op == 'bad-load' else op for op in json.loads(controls.read_text())]
     script.write_text(json.dumps(config))
     modules = [re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] for path in sources]
-    hosts = ['std.core', 'std.shell'] if files == full else []
+    hosts = sorted((path.stem for path in tmp.glob('std.*.json')), key=lambda name: (name != 'std.core', name))
     control_args = ['--control', controls] if controls.exists() else []
     command = ([pipeline, tmp, script, *control_args, *hosts, modules[0], '--mods', *modules[1:]] if engine == '管线'
                else [lean, script, *(tmp / (mod + '.json') for mod in [modules[0], *hosts, *modules[1:]])])
@@ -150,6 +145,10 @@ def compare(case, tmp, lean, compiler, engine, pipeline=TARGET / 'release/faux-p
                 and expected['fault'] is not None and expected['fault'][0] == 'FuelExhausted'
                 and expected['fault'][4] == '$adjust' and snapshot['fault'] is None):
             return 'Lean 未支持', '尚未按通知扣合并调整的燃料'
+        # 参考解释器不列标准库自己的登记表。
+        for name in ('Phases', 'Systems'):
+            if name not in expected['registries']:
+                snapshot['registries'].pop(name, None)
         for field in expected:
             if not equal(expected[field], snapshot[field]):
                 return '不一致', f'第 {tick} 帧 {field}：{expected[field]} ≠ {snapshot[field]}'

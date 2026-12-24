@@ -411,6 +411,15 @@ impl Collector<'_> {
                     _ => self.bad(file, length.pos, "数组长度必须是整数字面值或常量形参"),
                 }
             }
+            ast::Type::EntryOf { id, .. } => {
+                let Some(Target::Sym(sym)) = self.resolution.refs.get(&(file, *id)) else { return Ty::Error };
+                let symbol = &self.resolution.symbols[sym.0];
+                let program = self.program;
+                match &program.files[symbol.file].1.decls[symbol.decl].kind {
+                    DeclKind::Registry { entry, .. } => self.lower(symbol.file, entry, pos),
+                    _ => Ty::Error,
+                }
+            }
             // `Id<R>`：R 是注册表而不是类型。
             ast::Type::Named { path, args, .. } if path.len() == 1 && path[0] == "Id" => match args.as_slice() {
                 [ast::Type::Named { id, .. }] => match self.resolution.refs.get(&(file, *id)) {

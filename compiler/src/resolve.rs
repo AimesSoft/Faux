@@ -135,6 +135,7 @@ pub fn resolve(program: &Program) -> Resolution {
         modules: HashMap::new(),
         variants: HashMap::new(),
         entries: HashMap::new(),
+        entry_values: HashMap::new(),
         imports: vec![],
         locals: 0,
         structural_sites: program.files.iter().any(|(_, file)| file.decls.iter().any(|decl| {
@@ -157,6 +158,8 @@ struct Resolver<'a> {
     modules: HashMap<String, HashMap<Name, SymId>>,
     variants: HashMap<SymId, Vec<Name>>,
     entries: HashMap<SymId, HashSet<Name>>,
+    /// 每个条目的内容由哪个函数算出。
+    entry_values: HashMap<(SymId, Name), SymId>,
     imports: Vec<Imports>,
     locals: u32,
     structural_sites: bool,
@@ -338,9 +341,16 @@ impl<'a> Resolver<'a> {
                         if let ExprKind::Field { base, name } = &define.target.kind
                             && let Some(registry) = as_path(base)
                             && let Some(Target::Sym(id)) = self.lookup_path(&ctx, &registry)
-                            && !self.entries.entry(id).or_default().insert(name.clone())
                         {
-                            self.error(file, decl.pos, format!("`{}.{name}` 已经定义过", registry.join(".")));
+                            if !self.entries.entry(id).or_default().insert(name.clone()) {
+                                self.error(file, decl.pos, format!("`{}.{name}` 已经定义过", registry.join(".")));
+                            } else if let ExprKind::Call { callee, .. } = &define.value.kind
+                                && let ExprKind::Name(value) = &callee.kind
+                                && value.starts_with('$')
+                                && let Some(symbol) = self.modules[&ast.module.join(".")].get(value)
+                            {
+                                self.entry_values.insert((id, name.clone()), *symbol);
+                            }
                         }
                     }
                     _ => {}
@@ -745,6 +755,9 @@ impl<'a> Resolver<'a> {
             Type::Function { params, result, .. } => {
                 params.iter().for_each(|(_, ty)| self.type_(ctx, ty));
                 self.type_(ctx, result);
+            }
+            Type::EntryOf { id, registry } => {
+                if let Some(target) = self.lookup_path(ctx, registry) { self.out.refs.insert((ctx.file, *id), target); }
             }
             Type::Named { id, pos, path, args } => {
                 let name = path.join(".");
@@ -1157,7 +1170,12 @@ impl<'a> Resolver<'a> {
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
-        match self.lookup_path(ctx, &patch.target) {
+        // 对注册表条目打补丁，就是对算出这一项内容的函数打补丁。
+        let target = match self.lookup_path(ctx, &patch.target) {
+            Some(Target::Entry(registry, key)) => self.entry_values.get(&(registry, key)).map(|id| Target::Sym(*id)),
+            target => target,
+        };
+        match target {
             Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);

@@ -35,7 +35,7 @@ RULES = {
     'binding-replace': '绑定整句不能使用 `replace`',
     'capture-write': '左边不是一个可写的位置',
     'domain': '域.*(不能|不可|不许|只读|没有)|只读.*世界|不能.*世界|只能在模拟域',
-    'argument-only': '实参|参数前', 'extension-default': '默认|初值', 'order-cycle': '成环|循环依赖|先后.*环', 'scope': '找不到名字',
+    'argument-only': '实参|参数前', 'extension-default': '默认|初值', 'order-cycle': '成环|循环依赖|先后.*环', 'scope': '找不到名字', 'missing-target': '找不到可以打补丁的',
     'decimal-context': '小数.*类型|写出.*类型', 'overflow': '整数越界|溢出',
     'divide-zero': '除以零|除零', 'missing-place': '位置不存在', 'unwrap-none': 'none.*!',
     'array-bounds': '数组下标越界', 'missing-key': '映射的键不存在',

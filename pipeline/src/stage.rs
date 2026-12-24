@@ -53,139 +53,314 @@ pub fn node<'a>(nodes: &'a [Node], id: &str) -> Check<&'a Node> {
         .find(|n| n.key == id)
         .ok_or_else(|| format!("节点不存在：{id}"))
 }
+/// 数据阶段的求值器。登记发生在装载时，这时程序还没有编译，也没有世界可以读写，
+/// 所以直接在源节点上算：值用初值的写法表示，局部量放在一个只增不减的数组里。
 #[derive(Clone)]
 enum Slot {
-    Data(usize),
+    /// 哪个值，以及从它往里走的路径。
+    Data(usize, Vec<String>),
     Cursor(Vec<(String, Value)>),
 }
+/// 离开当前节点的方式。普通的值不走这里。
+enum Stop {
+    Error(String),
+    Break(u64),
+    Continue(u64),
+    /// 由哪一次调用返回，返回什么。
+    Return(usize, Value),
+}
+impl From<String> for Stop {
+    fn from(error: String) -> Self { Stop::Error(error) }
+}
+impl From<&str> for Stop {
+    fn from(error: &str) -> Self { Stop::Error(error.into()) }
+}
+type Flow<T> = Result<T, Stop>;
+
+/// 装载时执行的步数和嵌套深度都有上限，坏模组只能让自己装不上。
+const STEPS: usize = 20_000_000;
+const DEPTH: usize = 96;
+
 #[derive(Default)]
 struct Locals {
     slots: Names<Slot>,
     values: Vec<Value>,
-    continuing: bool,
+    rows: Tables,
+    steps: usize,
+    depth: usize,
+    /// 当前这次调用的编号，和已经用掉的编号数。
+    call: usize,
+    calls: usize,
+}
+fn part<'a>(value: &'a Value, step: &str) -> Option<&'a Value> {
+    match value {
+        Value::Array(items) => items.get(step.parse::<usize>().ok()?),
+        value => value.get(step),
+    }
+}
+fn part_mut<'a>(value: &'a mut Value, step: &str) -> Option<&'a mut Value> {
+    match value {
+        Value::Array(items) => items.get_mut(step.parse::<usize>().ok()?),
+        value => value.get_mut(step),
+    }
 }
 impl Locals {
     fn data(&mut self, value: Value) -> Slot {
         let index = self.values.len();
         self.values.push(value);
-        Slot::Data(index)
+        Slot::Data(index, vec![])
     }
-    fn position(&self, nodes: &[Node], id: &str) -> Check<(usize, Vec<String>)> {
-        let node = node(nodes, id)?;
-        match &node.op {
-            Op::LocalPos { slot } => match self.slots.get(slot) {
-                Some(Slot::Data(index)) => Ok((*index, vec![])),
-                _ => Err("阶段局部位置不存在".into()),
-            },
-            Op::Field { name } => {
-                let (index, mut path) =
-                    self.position(nodes, &node.edges.first().ok_or("阶段字段缺位置")?.child)?;
-                path.push(name.clone());
-                Ok((index, path))
-            }
-            _ => Err("未支持阶段位置投影".into()),
+    fn read(&self, slot: &Slot) -> Check<Value> {
+        let Slot::Data(index, path) = slot else { return Err("阶段游标不是值".into()) };
+        let mut value = &self.values[*index];
+        for step in path { value = part(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
+        Ok(value.clone())
+    }
+    fn place(&mut self, slot: &Slot) -> Check<&mut Value> {
+        let Slot::Data(index, path) = slot else { return Err("阶段游标不是值".into()) };
+        let mut value = &mut self.values[*index];
+        for step in path { value = part_mut(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
+        Ok(value)
+    }
+    /// 换一批局部名字执行一段代码，结束后换回来。
+    fn within<T>(&mut self, slots: Names<Slot>, run: impl FnOnce(&mut Self) -> Flow<T>) -> Flow<T> {
+        let prior = std::mem::replace(&mut self.slots, slots);
+        let result = run(self);
+        self.slots = prior;
+        result
+    }
+    /// 一次调用：里面的 `return` 只到这里。
+    fn activation(&mut self, slots: Names<Slot>, run: impl FnOnce(&mut Self) -> Flow<Value>) -> Flow<Value> {
+        if self.depth == DEPTH { return Err("数据阶段里的调用嵌套太深".into()); }
+        self.calls += 1;
+        let call = self.calls;
+        let prior = std::mem::replace(&mut self.call, call);
+        self.depth += 1;
+        let result = self.within(slots, run);
+        self.depth -= 1;
+        self.call = prior;
+        match result {
+            Err(Stop::Return(from, value)) if from == call => Ok(value),
+            result => result,
         }
     }
 }
-type StageAction<'a> = dyn Fn(&mut Tables, &mut Locals) -> Check<Value> + 'a;
+/// 第二个参数是 `next(…)` 换掉的实参。
+type StageAction<'a> = dyn Fn(&mut Locals, Names<Slot>) -> Flow<Value> + 'a;
 
-fn layered(linked: &Linked, decl: &Decl, tables: &Tables, layers: &[&Patch],
-    rows: &mut Tables, locals: &mut Locals, original: &StageAction<'_>) -> Check<Value> {
-    if layers.is_empty() { return original(rows, locals); }
+/// 正在求值的是哪个声明的哪棵节点树，`next` 往下走到哪里。
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    linked: &'a Linked,
+    tables: &'a Tables,
+    decl: &'a Decl,
+    body: &'a Body,
+    next: Option<&'a StageAction<'a>>,
+}
+
+fn layered(scope: Scope<'_>, layers: &[&Patch], locals: &mut Locals, original: &StageAction<'_>) -> Flow<Value> {
+    if layers.is_empty() { return original(locals, Names::new()); }
     let Some(index) = layers.iter().position(|patch| patch.body.is_some()) else {
         let (delta, scale, floor, cap) = crate::lower::adjustments(layers)?;
         let number = crate::lower::number(&layers[0].api.result).ok_or("阶段调整需要数值")?;
-        return adjust_literal(number, &original(rows, locals)?, &delta, &scale, floor, cap)
-            .map_err(|fault| format!("阶段调整失败：{fault:?}"));
+        return adjust_literal(number, &original(locals, Names::new())?, &delta, &scale, floor, cap)
+            .map_err(|fault| format!("阶段调整失败：{fault:?}").into());
     };
     let patch = layers[index];
     let tail = layers[..index].iter().chain(&layers[index+1..]).copied().collect::<Vec<_>>();
     let body = patch.body.as_ref().unwrap();
-    let host = locals.slots.clone();
-    let downstream = |rows: &mut Tables, locals: &mut Locals| {
-        let scope = std::mem::replace(&mut locals.slots, host.clone());
-        let result = layered(linked, decl, tables, &tail, rows, locals, original);
-        locals.slots = scope;
+    let (host, call) = (locals.slots.clone(), locals.call);
+    let downstream = |locals: &mut Locals, window: Names<Slot>| {
+        // 下游属于被补丁的那次调用，里面的 `return` 要回到它那里。
+        let own = std::mem::replace(&mut locals.call, call);
+        let result = locals.within(host.clone().into_iter().chain(window).collect(), |locals| layered(scope, &tail, locals, original));
+        locals.call = own;
         result
     };
-    let advice = |rows: &mut Tables, locals: &mut Locals, result: Option<&Value>| {
-        let scope = host.iter().map(|(name, slot)| (format!("host.{name}"), slot.clone())).collect();
-        let prior = std::mem::replace(&mut locals.slots, scope);
+    let advice = |locals: &mut Locals, result: Option<&Value>| {
+        let mut slots: Names<Slot> = host.iter().map(|(name, slot)| (format!("host.{name}"), slot.clone())).collect();
+        // 接在整个函数上的补丁，参数直接按名字可见。
+        for param in &patch.api.params {
+            if let Some(slot) = host.get(&param.key) { slots.insert(param.key.clone(), slot.clone()); }
+        }
         if let Some(value) = result {
             let slot = locals.data(value.clone());
-            locals.slots.insert("$result".into(), slot);
+            slots.insert("$result".into(), slot);
         }
-        let value = evaluate(linked, decl, body, &body.root, tables, rows, &mut BTreeSet::new(), locals, Some(&downstream));
-        locals.slots = prior;
-        value
+        locals.activation(slots, |locals|
+            evaluate(Scope { body, next: Some(&downstream), ..scope }, &body.root, locals))
     };
     match patch.advice {
-        Advice::Around | Advice::Replace => advice(rows, locals, None),
-        Advice::Before => { advice(rows, locals, None)?; downstream(rows, locals) }
+        Advice::Around | Advice::Replace => advice(locals, None),
+        Advice::Before => { advice(locals, None)?; downstream(locals, Names::new()) }
         Advice::After | Advice::Map => {
-            let value = downstream(rows, locals)?;
-            let mapped = advice(rows, locals, Some(&value))?;
+            let value = downstream(locals, Names::new())?;
+            let mapped = advice(locals, Some(&value))?;
             Ok(if patch.advice == Advice::Map { mapped } else { value })
         }
         _ => Err("阶段节点通知种类不符".into()),
     }
 }
-fn evaluate(
-    linked: &Linked,
-    decl: &Decl,
-    body: &Body,
-    id: &str,
-    tables: &Tables,
-    rows: &mut Tables,
-    path: &mut BTreeSet<String>,
-    locals: &mut Locals,
-    next: Option<&StageAction<'_>>,
-) -> Check<Value> {
-    if !path.insert(id.into()) {
-        return Err("阶段节点树有环".into());
-    }
-    let layers: Vec<_> = linked.patches.iter().filter(|patch| patch.target.decl == decl.id
-        && patch.target.key == id && decl.body.as_ref().is_some_and(|source| std::ptr::eq(source, body))).collect();
-    let result = if layers.is_empty() {
-        evaluate_node(linked, decl, body, id, tables, rows, path, locals, next)
+fn evaluate(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
+    locals.steps += 1;
+    if locals.steps > STEPS { return Err("数据阶段执行的步数太多".into()); }
+    let layers: Vec<_> = scope.linked.patches.iter().filter(|patch| patch.target.key == id && patch.target.decl == scope.decl.id
+        && scope.decl.body.as_ref().is_some_and(|source| std::ptr::eq(source, scope.body))).collect();
+    if layers.is_empty() {
+        evaluate_node(scope, id, locals)
     } else {
-        layered(linked, decl, tables, &layers, rows, locals, &|rows, locals|
-            evaluate_node(linked, decl, body, id, tables, rows, &mut path.clone(), locals, next))
-    };
-    path.remove(id);
-    result
-}
-fn evaluate_node(
-    linked: &Linked,
-    decl: &Decl,
-    body: &Body,
-    id: &str,
-    tables: &Tables,
-    rows: &mut Tables,
-    path: &mut BTreeSet<String>,
-    locals: &mut Locals,
-    next: Option<&StageAction<'_>>,
-) -> Check<Value> {
-    let n = node(&body.nodes, id)?;
-    if let Op::Next { replace } = &n.op {
-        if !replace.is_empty() || !n.edges.is_empty() { return Err("阶段下层入口没有参数".into()); }
-        return next.ok_or("阶段下层入口不存在")?(rows, locals);
+        layered(scope, &layers, locals, &|locals, _| evaluate_node(scope, id, locals))
     }
+}
+/// 节点表示的位置。不是位置的节点先算出值，再给这个值一个临时位置。
+fn position(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Slot> {
+    let n = node(&scope.body.nodes, id)?;
+    let kid = |index: usize| n.edges.get(index).map(|edge| edge.child.as_str()).ok_or("阶段位置缺子项");
+    let step = match &n.op {
+        Op::LocalPos { slot } => return match locals.slots.get(slot) {
+            Some(slot @ Slot::Data(..)) => Ok(slot.clone()),
+            _ => Err(format!("阶段局部位置不存在：{slot}").into()),
+        },
+        Op::Field { name } => name.clone(),
+        Op::Inside => "some".into(),
+        Op::Index => {
+            let base = position(scope, kid(0)?, locals)?;
+            let index = evaluate(scope, kid(1)?, locals)?;
+            let Slot::Data(value, mut path) = base else { return Err("阶段游标不是位置".into()) };
+            path.push(index.as_u64().ok_or("数据阶段里的下标越界")?.to_string());
+            return Ok(Slot::Data(value, path));
+        }
+        _ => {
+            let value = evaluate(scope, id, locals)?;
+            return Ok(locals.data(value));
+        }
+    };
+    let Slot::Data(value, mut path) = position(scope, kid(0)?, locals)? else { return Err("阶段游标不是位置".into()) };
+    path.push(step);
+    Ok(Slot::Data(value, path))
+}
+/// 用模式对一个值。对上时把名字放进当前局部量。
+fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Flow<bool> {
+    match pattern {
+        Pattern::Any => (),
+        Pattern::Bind { slot } => {
+            let value = locals.data(value);
+            locals.slots.insert(slot.clone(), value);
+        }
+        Pattern::Tuple { items } => {
+            let values = value.as_array().filter(|values| values.len() == items.len()).ok_or("阶段行模式宽度不符")?;
+            for (pattern, value) in items.iter().zip(values) {
+                if !bind(pattern, value.clone(), locals)? { return Ok(false); }
+            }
+        }
+        Pattern::Literal { value: expected } => return Ok(expected == &value),
+        Pattern::Tag { name, payload } => {
+            if value.get("tag").and_then(Value::as_str) != Some(name) { return Ok(false); }
+            let args = value.get("args").and_then(Value::as_array).filter(|args| args.len() == payload.len()).ok_or("阶段变体负载宽度不符")?;
+            for (pattern, item) in payload.iter().zip(args) {
+                if !bind(pattern, item.clone(), locals)? { return Ok(false); }
+            }
+        }
+    }
+    Ok(true)
+}
+/// 调用一个函数，连同打在它上面的补丁。参数已经放好位置。
+fn call(scope: Scope<'_>, target: &Decl, args: Vec<Slot>, captures: Names<Slot>, result: &Ty, locals: &mut Locals) -> Flow<Value> {
+    let layers: Vec<_> = scope.linked.patches.iter()
+        .filter(|patch| patch.target.key == "$entry" && patch.target.decl == target.id).collect();
+    let Some(body) = &target.body else {
+        if !layers.is_empty() { return Err(format!("数据阶段里还不能给外部函数打补丁：{}", key(&target.id)).into()); }
+        let values = args.iter().map(|slot| locals.read(slot)).collect::<Check<Vec<_>>>()?;
+        return Ok(builtin(target, &args, &values, result, locals)?);
+    };
+    if !target.generics.is_empty() { return Err(format!("数据阶段里还不能调用泛型函数：{}", key(&target.id)).into()); }
+    if !matches!(target.kind, Kind::Function) { return Err(format!("数据阶段里只能调用函数：{}", key(&target.id)).into()); }
+    let mut slots = captures;
+    for (param, arg) in target.api.params.iter().zip(args) { slots.insert(param.key.clone(), arg); }
+    let inner = Scope { decl: target, body, next: None, ..scope };
+    locals.activation(slots, |locals| layered(inner, &layers, locals, &|locals, _| {
+        // 本体里提前的 `return` 只离开本体，外面的补丁还要接着走。
+        match evaluate(inner, &body.root, locals) {
+            Err(Stop::Return(from, value)) if from == locals.call => Ok(value),
+            result => result,
+        }
+    }))
+}
+fn builtin(target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals: &mut Locals) -> Check<Value> {
+    use faux_exec::ir::Builtin as B;
+    let unknown = || format!("数据阶段里还不能调用 {}", key(&target.id));
+    let kind = crate::lower::builtin(&target.id).ok_or_else(unknown)?;
+    let number = crate::lower::number(result);
+    let raw = |index: usize| values.get(index).and_then(|value| number?.from_literal(value)).ok_or_else(unknown);
+    let done = |value: Value| Ok(literal(number.unwrap(), value));
+    let smaller = |left: Value, right: Value| if number.unwrap().order(&right, &left).is_lt() { right } else { left };
+    let larger = |left: Value, right: Value| if number.unwrap().order(&right, &left).is_gt() { right } else { left };
+    match kind {
+        B::Min => done(smaller(raw(0)?, raw(1)?)),
+        B::Max => done(larger(raw(0)?, raw(1)?)),
+        B::Clamp => done(smaller(larger(raw(0)?, raw(1)?), raw(2)?)),
+        B::Abs => done(number.ok_or_else(unknown)?.abs(&raw(0)?).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?),
+        B::Floor if number == Some(Number::Fix) => done(json!(raw(0)?.as_i64().unwrap() & !0xffff_ffff)),
+        B::SinTurns if number == Some(Number::Fix) => done(json!(Number::sin_turns(raw(0)?.as_i64().unwrap()))),
+        B::ArrayLength => Ok(json!(values[0].as_array().ok_or_else(unknown)?.len())),
+        B::ArrayPush => {
+            let value = values.get(1).cloned().ok_or_else(unknown)?;
+            locals.place(&places[0])?.as_array_mut().ok_or_else(unknown)?.push(value);
+            Ok(Value::Null)
+        }
+        _ => Err(unknown()),
+    }
+}
+/// 两个值的二元运算。数值按各自类型的规则算，与运行时同一份实现。
+fn binary(name: &str, ty: &Ty, result: &Ty, left: &Value, right: &Value) -> Check<Value> {
+    use faux_exec::number::NumericOp::*;
+    let equal = matches!(name, "eq" | "ne");
+    let Some(number) = crate::lower::number(ty) else {
+        return match (name, left, right) {
+            ("add", Value::String(left), Value::String(right)) => Ok(json!(format!("{left}{right}"))),
+            _ if equal => Ok(json!((left == right) == (name == "eq"))),
+            _ => Err(format!("数据阶段里还不能做 `{name}` 运算")),
+        };
+    };
+    let op = match name {
+        "add" => Add, "sub" => Sub, "mul" => Mul, "div" => Div, "rem" => Rem, "shl" => Shl, "shr" => Shr,
+        "eq" => Eq, "ne" => Ne, "lt" => Lt, "le" => Le, "gt" => Gt, "ge" => Ge,
+        _ => return Err(format!("数据阶段里还不能做 `{name}` 运算")),
+    };
+    let raw = |value| number.from_literal(value).ok_or("数据阶段里的数值不合法");
+    // 移位的右侧总是整数，和左侧的类型无关。
+    let right = if op.shift() { right.clone() } else { raw(right)? };
+    let value = number.binary(op, &raw(left)?, &right).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?;
+    Ok(if op.comparison() { value } else { literal(crate::lower::number(result).unwrap_or(number), value) })
+}
+fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value> {
+    let Scope { linked, tables, body, next, .. } = scope;
+    let n = node(&body.nodes, id)?;
     let child = |index: usize| {
         n.edges
             .get(index)
             .map(|edge| edge.child.as_str())
             .ok_or("阶段节点缺子项")
     };
-    let mut eval =
-        |id, locals: &mut Locals| evaluate(linked, decl, body, id, tables, rows, path, locals, next);
     match &n.op {
+        Op::Next { replace } => {
+            let run = next.ok_or("阶段下层入口不存在")?;
+            let mut window = Names::new();
+            for (name, edge) in replace.iter().zip(&n.edges) {
+                let place = matches!(node(&body.nodes, &edge.child)?.access, Access::Read | Access::Write);
+                let slot = if place && !matches!(edge.r#use, Use::Consume) {
+                    position(scope, &edge.child, locals)?
+                } else {
+                    let value = evaluate(scope, &edge.child, locals)?;
+                    locals.data(value)
+                };
+                window.insert(name.clone(), slot);
+            }
+            return run(locals, window);
+        }
         Op::Bind { slot } | Op::Alias { slot } => {
             let init = node(&body.nodes, child(0)?)?;
-            let val = if let Op::OpenCursor {
-                source: CursorSource::Registry { id },
-            } = &init.op
-            {
+            let val = if let Op::OpenCursor { source: CursorSource::Registry { id } } = &init.op {
                 Slot::Cursor(
                     tables
                         .get(&key(id))
@@ -193,143 +368,195 @@ fn evaluate_node(
                         .flat_map(|rows| rows.iter().map(|(id, value)| (id.clone(), value.clone())))
                         .collect(),
                 )
+            } else if let Op::OpenCursor { source: CursorSource::Sequence } = &init.op {
+                let source = init.edges.first().ok_or("阶段遍历缺来源")?;
+                let items = evaluate(scope, &source.child, locals)?;
+                Slot::Cursor(items.as_array().ok_or("数据阶段里只能遍历数组和注册表")?.iter().map(|item| (String::new(), item.clone())).collect())
             } else if matches!(n.op, Op::Alias { .. }) {
-                let (index, fields) = locals.position(&body.nodes, &init.key)?;
-                if !fields.is_empty() {
-                    return Err("未支持阶段字段别名".into());
-                }
-                Slot::Data(index)
+                position(scope, &init.key, locals)?
             } else {
-                let value = eval(&init.key, locals)?;
+                let value = evaluate(scope, &init.key, locals)?;
                 locals.data(value)
             };
             let prior = locals.slots.insert(slot.key.clone(), val);
-            let result = eval(child(1)?, locals);
-            locals.slots.remove(&slot.key);
-            if let Some(prior) = prior {
-                locals.slots.insert(slot.key.clone(), prior);
-            }
+            let result = evaluate(scope, child(1)?, locals);
+            match prior {
+                Some(prior) => locals.slots.insert(slot.key.clone(), prior),
+                None => locals.slots.remove(&slot.key),
+            };
             return result;
         }
         Op::Loop => {
-            let advance = node(&body.nodes, child(0)?)?;
-            let Op::AdvanceRow { pattern, .. } = &advance.op else {
-                return Err("未支持阶段非注册表循环".into());
-            };
-            let [source, each, end] = advance.edges.as_slice() else {
-                return Err("阶段取行子项不符".into());
-            };
-            if !matches!(node(&body.nodes, &end.child)?.op, Op::Brk { depth: 0 }) {
-                return Err("未支持阶段取行结束分支".into());
+            let inner = child(0)?;
+            loop {
+                match evaluate(scope, inner, locals) {
+                    Ok(_) | Err(Stop::Continue(0)) => (),
+                    Err(Stop::Break(0)) => return Ok(Value::Null),
+                    Err(Stop::Break(depth)) => return Err(Stop::Break(depth - 1)),
+                    Err(Stop::Continue(depth)) => return Err(Stop::Continue(depth - 1)),
+                    Err(stop) => return Err(stop),
+                }
             }
-            let Op::Local { slot } = &node(&body.nodes, &source.child)?.op else {
-                return Err("阶段游标不是局部槽".into());
+        }
+        Op::AdvanceRow { pattern, .. } => {
+            let [source, each, end] = n.edges.as_slice() else { return Err("阶段取行子项不符".into()) };
+            let Op::Local { slot } = &node(&body.nodes, &source.child)?.op else { return Err("阶段游标不是局部槽".into()) };
+            let Some(Slot::Cursor(entries)) = locals.slots.get_mut(slot) else { return Err("阶段游标不存在".into()) };
+            if entries.is_empty() { return evaluate(scope, &end.child, locals); }
+            let (entry, value) = entries.remove(0);
+            let row = if entry.is_empty() { value } else { json!([entry, value]) };
+            // 每一行的名字只在这一行里有效，游标本身要留下来。
+            let names: Vec<String> = locals.slots.keys().cloned().collect();
+            let result = match bind(pattern, row, locals) {
+                Ok(true) => evaluate(scope, &each.child, locals),
+                Ok(false) => Ok(Value::Null),
+                Err(stop) => Err(stop),
             };
-            let Some(Slot::Cursor(entries)) = locals.slots.get(slot).cloned() else {
-                return Err("阶段游标不存在".into());
-            };
-            fn bind(pattern: &Pattern, value: Value, locals: &mut Locals) -> Check<bool> {
-                match pattern {
-                    Pattern::Any => (),
-                    Pattern::Bind { slot } => {
-                        let value = locals.data(value);
-                        locals.slots.insert(slot.clone(), value);
-                    }
-                    Pattern::Tuple { items } => {
-                        let values = value
-                            .as_array()
-                            .filter(|values| values.len() == items.len())
-                            .ok_or("阶段行模式宽度不符")?;
-                        for (pattern, value) in items.iter().zip(values) {
-                            if !bind(pattern, value.clone(), locals)? { return Ok(false); }
+            locals.slots.retain(|name, _| names.contains(name));
+            return result;
+        }
+        Op::Branch => {
+            let test = evaluate(scope, child(0)?, locals)?
+                .as_bool()
+                .ok_or("阶段条件不是布尔值")?;
+            return evaluate(scope, child(if test { 1 } else { 2 })?, locals);
+        }
+        Op::MatchOn { patterns } => {
+            let value = evaluate(scope, child(0)?, locals)?;
+            for (index, pattern) in patterns.iter().enumerate() {
+                let slots = locals.slots.clone();
+                let result = locals.within(slots, |locals| {
+                    if !bind(pattern, value.clone(), locals)? { return Ok(None); }
+                    evaluate(scope, child(index + 1)?, locals).map(Some)
+                })?;
+                if let Some(result) = result { return Ok(result); }
+            }
+            return Err("数据阶段里的 `match` 没有对上任何分支".into());
+        }
+        Op::Conditions { checks } => {
+            let slots = locals.slots.clone();
+            let taken = locals.within(slots, |locals| {
+                for (index, check) in checks.iter().enumerate() {
+                    match check {
+                        Condition::Test => {
+                            if evaluate(scope, child(index)?, locals)? != json!(true) { return Ok(None); }
                         }
-                    }
-                    Pattern::Literal { value: expected } => return Ok(expected == &value),
-                    Pattern::Tag { name, payload } => {
-                        if value.get("tag").and_then(Value::as_str) != Some(name) { return Ok(false); }
-                        let args = value.get("args").and_then(Value::as_array).filter(|args| args.len() == payload.len()).ok_or("阶段变体负载宽度不符")?;
-                        for (pattern, item) in payload.iter().zip(args) {
-                            if !bind(pattern, item.clone(), locals)? { return Ok(false); }
+                        Condition::Present { pattern } => {
+                            let source = child(index)?;
+                            let optional = matches!(&node(&body.nodes, source)?.ty, Ty::App { head, .. }
+                                if matches!(&**head, Ty::Prim { name } if name == "optional"));
+                            let mut value = evaluate(scope, source, locals)?;
+                            if optional {
+                                let Some(inner) = value.get_mut("some") else { return Ok(None) };
+                                value = inner.take();
+                            }
+                            if !bind(pattern, value, locals)? { return Ok(None); }
+                        }
+                        Condition::Probe { slot } => {
+                            let place = position(scope, child(index)?, locals)?;
+                            if locals.read(&place).is_err() { return Ok(None); }
+                            locals.slots.insert(slot.key.clone(), place);
                         }
                     }
                 }
-                Ok(true)
-            }
-            for (entry, value) in entries {
-                let saved = locals.slots.clone();
-                let size = locals.values.len();
-                if bind(pattern, json!([entry, value]), locals)? { eval(&each.child, locals)?; }
-                locals.slots = saved;
-                locals.values.truncate(size);
-                locals.continuing = false;
-            }
-            return Ok(Value::Null);
+                evaluate(scope, child(checks.len())?, locals).map(Some)
+            })?;
+            return match taken {
+                Some(value) => Ok(value),
+                None => evaluate(scope, child(checks.len() + 1)?, locals),
+            };
         }
-        Op::Branch => {
-            let test = eval(child(0)?, locals)?
-                .as_bool()
-                .ok_or("阶段条件不是布尔值")?;
-            return eval(child(if test { 1 } else { 2 })?, locals);
-        }
-        Op::Cont { depth: 0 } => {
-            locals.continuing = true;
-            return Ok(Value::Null);
+        Op::Brk { depth } => return Err(Stop::Break(*depth)),
+        Op::Cont { depth } => return Err(Stop::Continue(*depth)),
+        Op::Ret => {
+            let value = match n.edges.first() { Some(edge) => evaluate(scope, &edge.child, locals)?, None => Value::Null };
+            return Err(Stop::Return(locals.call, value));
         }
         Op::Store => {
-            let (index, fields) = locals.position(&body.nodes, child(0)?)?;
-            let value = eval(child(1)?, locals)?;
-            let mut target = &mut locals.values[index];
-            for key in fields {
-                target = target.get_mut(key).ok_or("阶段字段不存在")?;
-            }
-            *target = value;
+            let place = position(scope, child(0)?, locals)?;
+            let value = evaluate(scope, child(1)?, locals)?;
+            *locals.place(&place)? = value;
             return Ok(Value::Null);
         }
         Op::Load => {
-            let (index, fields) = locals.position(&body.nodes, child(0)?)?;
-            let mut value = &locals.values[index];
-            for key in fields {
-                value = value.get(key).ok_or("阶段字段不存在")?;
-            }
-            return Ok(value.clone());
+            let place = position(scope, child(0)?, locals)?;
+            return Ok(locals.read(&place)?);
         }
         Op::Local { slot } => {
-            let Some(Slot::Data(index)) = locals.slots.get(slot) else {
-                return Err("阶段值槽不存在".into());
-            };
-            return Ok(locals.values[*index].clone());
+            let slot = locals.slots.get(slot).ok_or_else(|| format!("阶段值槽不存在：{slot}"))?;
+            return Ok(locals.read(slot)?);
+        }
+        Op::Apply { plan } => {
+            let (target, types) = linked.call_target(plan)?;
+            if !types.is_empty() && target.body.is_some() { return Err(format!("数据阶段里还不能调用泛型函数：{}", key(&target.id)).into()); }
+            let actuals = node(&body.nodes, child(0)?)?;
+            let kids = &actuals.edges;
+            let mut args: Vec<Slot> = vec![];
+            // 先按书写顺序求出给了的实参，再补默认值。
+            let mut given = vec![];
+            for (index, edge) in kids.iter().enumerate() {
+                let mode = plan.slots.iter().position(|(_, origin)| match origin {
+                    Origin::Receiver => index == 0,
+                    Origin::Arg { index: at } => *at as usize + usize::from(plan.receiver) == index,
+                    Origin::DefaultValue => false,
+                }).and_then(|at| target.api.params.get(at)).map(|param| &param.mode);
+                given.push(if matches!(mode, Some(Mode::Ref | Mode::Inout)) {
+                    position(scope, &edge.child, locals)?
+                } else {
+                    let value = evaluate(scope, &edge.child, locals)?;
+                    locals.data(value)
+                });
+            }
+            for ((_, origin), param) in plan.slots.iter().zip(&target.api.params) {
+                args.push(match origin {
+                    Origin::Receiver => given.first().cloned().ok_or("调用缺接收者")?,
+                    Origin::Arg { index } => given.get(*index as usize + usize::from(plan.receiver)).cloned().ok_or("调用缺实参")?,
+                    Origin::DefaultValue => {
+                        let root = param.default_root.as_ref().ok_or("形参没有默认值")?;
+                        let tree = Body { nodes: target.default_nodes.clone(), root: root.clone() };
+                        let slots = target.api.params.iter().zip(&args).map(|(param, arg)| (param.key.clone(), arg.clone())).collect();
+                        let value = locals.activation(slots, |locals|
+                            evaluate(Scope { decl: target, body: &tree, next: None, ..scope }, root, locals))?;
+                        locals.data(value)
+                    }
+                });
+            }
+            return call(scope, target, args, Names::new(), &n.ty, locals);
         }
         _ => (),
     }
     let mut values = vec![];
     for edge in &n.edges {
-        values.push(eval(&edge.child, locals)?);
-        if locals.continuing {
-            return Ok(Value::Null);
-        }
+        values.push(evaluate(scope, &edge.child, locals)?);
     }
     match (&n.op, values.as_slice()) {
         (Op::Lit { v }, []) => Ok(v.clone()),
         (Op::EntryId { key, .. }, []) => Ok(json!(key)),
-        (Op::MakeFn { target }, []) => Ok(json!({"target":target.function_target(&[]),"captures":{}})),
-        (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
-        (Op::Binary { name }, [Value::String(left), Value::String(right)]) if name == "add" => {
-            Ok(json!(format!("{left}{right}")))
+        (Op::MakeFn { target }, captured) => {
+            let names = linked.decls.get(&key(target)).map(|decl| &decl.api.captures).ok_or("函数值的目标不存在")?;
+            let captures: serde_json::Map<_, _> = names.iter().map(|slot| slot.key.clone()).zip(captured.iter().cloned()).collect();
+            Ok(json!({"target":target.function_target(&[]),"captures":captures}))
         }
-        (Op::Binary { name }, [left, right]) if name == "eq" => Ok(json!(left == right)),
-        (Op::Binary { name }, [left, right]) if matches!(name.as_str(), "add" | "mul" | "le") => {
-            let int = |value: &Value| {
-                value
-                    .as_i64()
-                    .and_then(|val| i32::try_from(val).ok())
-                    .ok_or("阶段加法需要 i32")
+        (Op::CallFn, [function, args @ ..]) => {
+            let id: Id = serde_json::from_value(function["target"].clone()).map_err(|_| "数据阶段里的函数值不合法".to_owned())?;
+            let target = linked.decls.get(&key(&id)).ok_or("函数值的目标不存在")?;
+            let mut captures = Names::new();
+            for (name, value) in function["captures"].as_object().into_iter().flatten() {
+                let slot = locals.data(value.clone());
+                captures.insert(name.clone(), slot);
+            }
+            let args = args.iter().map(|value| locals.data(value.clone())).collect();
+            call(scope, target, args, captures, &n.ty, locals)
+        }
+        (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
+        (Op::Binary { name }, [left, right]) => Ok(binary(name, &node(&body.nodes, child(0)?)?.ty, &n.ty, left, right)?),
+        (Op::Convert, [value]) => {
+            let source = &node(&body.nodes, child(0)?)?.ty;
+            let (Some(from), Some(to)) = (crate::lower::number(source), crate::lower::number(&n.ty)) else {
+                return if *source == n.ty { Ok(value.clone()) } else { Err("数据阶段里只能在数值之间转换".into()) };
             };
-            let (left, right) = (int(left)?, int(right)?);
-            Ok(match name.as_str() {
-                "add" => json!(left.checked_add(right).ok_or("阶段加法溢出")?),
-                "mul" => json!(left.checked_mul(right).ok_or("阶段乘法溢出")?),
-                _ => json!(left <= right),
-            })
+            let value = from.from_literal(value).ok_or("数据阶段里的数值不合法")?;
+            Ok(literal(to, from.convert(&value, to).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?))
         }
         (Op::Constant { id }, []) => Ok(linked
             .decls
@@ -366,7 +593,7 @@ fn evaluate_node(
             .get(&key(id))
             .and_then(|t| t.get(k))
             .cloned()
-            .ok_or_else(|| format!("阶段不可见条目：{k}")),
+            .ok_or_else(|| format!("阶段不可见条目：{k}").into()),
         (Op::Register { registry, .. }, [_])
         | (Op::RegisterValue { registry }, [Value::String(_), _]) => {
             let (entry, value, result) = match (&n.op, values.as_slice()) {
@@ -383,30 +610,33 @@ fn evaluate_node(
                 return Err("登记目标不是注册表".into());
             }
             if tables.get(&reg).is_some_and(|t| t.get(entry).is_some())
-                || rows
+                || locals.rows
                     .entry(reg)
                     .or_default()
                     .insert(entry.clone(), value.clone())
                     .is_some()
             {
-                return Err(format!("重复登记：{entry}"));
+                return Err(format!("重复登记：{entry}").into());
             }
             Ok(result)
         }
         (Op::Block | Op::Mark { .. }, items) => Ok(items.last().cloned().unwrap_or(Value::Null)),
-        _ => Err(format!("未支持阶段操作：{} / {:?}", key(&decl.id), n.op)),
+        _ => Err(format!("未支持阶段操作：{} / {:?}", key(&scope.decl.id), n.op).into()),
     }
 }
 use faux_exec::number::{Number, Coefficient};
-fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: &Coefficient,
-    floor: Option<Coefficient>, cap: Option<Coefficient>) -> faux_exec::model::Outcome<Value> {
-    let input = number.from_literal(original).ok_or(faux_exec::model::Fault::Overflow)?;
-    let raw = number.adjust_integer(&input, delta, scale, floor, cap)?;
-    Ok(match number {
+/// 运行时的数写回初值的写法。
+fn literal(number: Number, raw: Value) -> Value {
+    match number {
         Number::Fix => faux_exec::exact::Exact::fixed_literal(raw.as_i64().unwrap()).parse().unwrap(),
         Number::F32 | Number::F64 => json!({"bits":raw}),
         Number::Integer { .. } => raw,
-    })
+    }
+}
+fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: &Coefficient,
+    floor: Option<Coefficient>, cap: Option<Coefficient>) -> faux_exec::model::Outcome<Value> {
+    let input = number.from_literal(original).ok_or(faux_exec::model::Fault::Overflow)?;
+    Ok(literal(number, number.adjust_integer(&input, delta, scale, floor, cap)?))
 }
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
     for decl in linked.decls.values_mut().filter(|decl| matches!(decl.kind, Kind::Constant | Kind::Resource)) {
@@ -485,11 +715,18 @@ pub fn freeze(linked: &mut Linked) -> Check<Tables> {
             }
             let d = &linked.decls[&id];
             let body = d.body.as_ref().ok_or("生成器没有函数体")?;
-            let mut rows = Tables::new();
             let layers: Vec<_> = linked.patches.iter().filter(|patch|
                 patch.target.decl == d.id && patch.target.key == "$entry").collect();
-            layered(linked, d, &visible, &layers, &mut rows, &mut Locals::default(), &|rows, locals|
-                evaluate(linked, d, body, &body.root, &visible, rows, &mut BTreeSet::new(), locals, None))?;
+            let scope = Scope { linked, tables: &visible, decl: d, body, next: None };
+            let mut locals = Locals::default();
+            match locals.activation(Names::new(), |locals|
+                layered(scope, &layers, locals, &|locals, _| evaluate(scope, &body.root, locals)))
+            {
+                Ok(_) => (),
+                Err(Stop::Error(error)) => return Err(error),
+                Err(_) => return Err("数据阶段里的跳转没有落点".into()),
+            }
+            let rows = locals.rows;
             batch.push((id, rows));
         }
         let mut next = frozen.clone();

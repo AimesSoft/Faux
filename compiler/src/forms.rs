@@ -177,3 +177,45 @@ pub fn expand(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
     }
     Ok(())
 }
+
+/// 每个有名字的条目，内容由一个没有参数的函数算出，登记时只调用它。
+/// 于是条目和函数一样可以打补丁，补丁不必等到登记以后再改数据。
+pub fn entries(files: &mut [(String, File)]) {
+    for (_, file) in files {
+        let mut names = HashSet::new();
+        let mut added = vec![];
+        for decl in &mut file.decls {
+            let DeclKind::Define(define) = &mut decl.kind else { continue };
+            let ExprKind::Field { base, name: key } = &define.target.kind else { continue };
+            let Some(registry) = as_path(base) else { continue };
+            // 函数名是编译后的身份，不随登记处写短名还是全名而变；只有撞名时才写全。
+            let mut name = format!("${}.{key}", registry.last().unwrap());
+            if !names.insert(name.clone()) {
+                name = format!("${}.{key}", registry.join("."));
+                if !names.insert(name.clone()) { continue; }
+            }
+            let (pos, nodes) = (decl.pos, &mut file.nodes);
+            let callee = node(nodes, pos, ExprKind::Name(name.clone()));
+            let call = node(nodes, pos, ExprKind::Call { callee: Box::new(callee), const_args: None, args: vec![] });
+            let value = std::mem::replace(&mut define.value, call);
+            let result = node(nodes, pos, ExprKind::Name(String::new())).id;
+            let (stmt, block) = (node(nodes, pos, ExprKind::Name(String::new())).id, node(nodes, pos, ExprKind::Name(String::new())).id);
+            added.push(Decl { pos, was: None, external: false, kind: DeclKind::Routine(Routine {
+                implementation: None,
+                name_pos: pos,
+                flavor: RoutineKind::Fn,
+                name: vec![name],
+                generics: vec![],
+                const_generics: vec![],
+                bounds: vec![],
+                params: vec![],
+                result: Some(Type::EntryOf { id: result, registry }),
+                phase: None,
+                order: vec![],
+                claims: vec![],
+                body: Some(Block { id: block, pos, stmts: vec![Stmt { id: stmt, pos, label: None, kind: StmtKind::Expr(value) }] }),
+            }) });
+        }
+        file.decls.extend(added);
+    }
+}
