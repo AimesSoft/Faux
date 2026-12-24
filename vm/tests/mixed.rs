@@ -345,6 +345,89 @@ child:0 - Return "a"
 }
 
 #[test]
+fn word_calls_retry_from_the_same_reentrant_continuation() {
+    let program = r#"
+{"session":"words.resume","entry":"main","layouts":{"i32":"I32","bool":"Bool"},"resources":{"total":["i32",0]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":8}
+region main {"signature":{"params":[],"result":"i32"},"slots":{"x":{"Value":"i32"}},"owner":null,"lower":null}
+main:0 - Int ["x",4]
+main:1 ! Call ["x","relay",{"x":"x"}]
+main:4 - Return "x"
+region relay {"signature":{"params":[["x",{"Value":"i32"}]],"result":"i32"},"slots":{},"owner":"patch","lower":null}
+relay:0 - Yield
+relay:1 ! Call ["x","step",{"x":"x"}]
+relay:4 ! Call ["x","step",{"x":"x"}]
+relay:7 - Return "x"
+region step {"signature":{"params":[["x",{"Value":"i32"}]],"result":"i32"},"slots":{"p":{"Inout":"i32"},"one":{"Value":"i32"}},"owner":null,"lower":null}
+step:0 - Int ["one",1]
+step:1 ! Add ["x","x","one"]
+step:2 - Resource ["p","total"]
+step:3 ! Write ["p","x"]
+step:4 - Return "x"
+"#.parse().unwrap();
+    let plan = SessionPlan { session: "words.resume".into(), entries: vec![
+        (key("relay", Meter::Base), Binding::Signed("wrapper".into())),
+        (key("relay", Meter::Inherited), Binding::CheckedCode("relay".into())),
+        (key("step", Meter::Base), Binding::Signed("increment".into())),
+    ] };
+    let (optimized, _) = faux_vm::compile_optimized(&program, faux_vm::Passes::NONE, Default::default()).unwrap();
+    for code in [faux_vm::compile(&program).unwrap(), optimized] {
+        // 基础入口经原生包装重入同一函数；沿袭入口由 VM 执行，挂起后再调两次字入口。
+        let relay = Rc::new(RefCell::new(None));
+        let nested = relay.clone();
+        let wrapper: MixedNative = Rc::new(move |ctx, args| {
+            assert!(ctx.metered());
+            let MixedVmOutcome::Suspended(saved) = ctx.enter(nested.borrow().as_ref().unwrap(), args).unwrap()? else {
+                panic!("重入的解释帧应挂起")
+            };
+            Ok(MixedNativeOutcome::Suspended(Rc::new(move |ctx| {
+                let MixedVmOutcome::Returned(value) = ctx.resume(&saved).unwrap()? else { panic!("恢复后应返回") };
+                Ok(MixedNativeOutcome::Returned(value))
+            })))
+        });
+        let mut session = code.mixed_session_with_words(&plan, |binding, _| {
+            if matches!(binding, Binding::Signed(name) if name == "wrapper") {
+                return Some((wrapper.clone(), Some(Rc::new(|_, _| panic!("可挂起入口不能借用字窗口")))));
+            }
+            Some((Rc::new(|_, _| panic!("同步调用应走字入口")), Some(Rc::new(|ctx, words| {
+                assert!(ctx.metered());
+                let mut x = [0];
+                words.params(&mut x);
+                x[0] += 1;
+                let total = Place { root: Root::Resource(ctx.symbol("total")), path: vec![] };
+                ctx.world().store_place_word(&total, x[0]).unwrap();
+                words.finish(&x);
+                Ok(())
+            }))))
+        }).unwrap();
+        *relay.borrow_mut() = Some(session.link("relay").unwrap());
+        let main = session.link("main").unwrap();
+        let mut meter = FrameMeter { budget: 1, fuel: 0 };
+        let mut frame = session.begin(0, vec![], &mut meter).unwrap();
+        let MixedOutcome::Suspended(saved) = frame.enter_root(&main).unwrap().unwrap() else { panic!("应挂起") };
+        frame.commit().unwrap();
+        for (fuel, succeeds) in [(1, false), (2, true)] {
+            let mut meter = FrameMeter { budget: 2, fuel };
+            let mut frame = session.begin(1, vec![], &mut meter).unwrap();
+            frame.publish_segment();
+            match frame.resume(&saved).unwrap() {
+                Err(err) if !succeeds => {
+                    assert_eq!((err.kind, err.frame, err.segment, err.site), (Fault::FuelExhausted, 1, 1, site("relay:5")));
+                    assert!(frame.commit().is_err());
+                    assert_eq!(session.snapshot().resources["total"], 0);
+                }
+                Ok(MixedOutcome::Returned(value)) if succeeds => {
+                    assert_eq!(value, 6);
+                    frame.commit().unwrap();
+                    assert_eq!(session.snapshot().resources["total"], 6);
+                }
+                _ => panic!("重试没有从原来的字窗口恢复"),
+            }
+            assert_eq!((meter.budget, meter.fuel), (0, 0));
+        }
+    }
+}
+
+#[test]
 fn checked_redirect_and_native_fault_keep_the_original_segment() {
     let code = compile_text(include_str!("../../exec/samples/default.exec")).unwrap();
     let plan = SessionPlan { session: "f.v2+old".into(), entries: vec![
