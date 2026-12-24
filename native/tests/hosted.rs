@@ -2186,7 +2186,9 @@ v:62 - Return "u"
     // 3) 共享世界：push_all 走区域内追加，vm_check 走快速 VM 读回并校验 ArrayContains。
     let (code, image, library, plan, dir) = shared_hosted_session(&program, &["push_all".into()], "push-types-shared");
     let (_, src) = image.hosted_source().unwrap();
-    assert!(src.contains("n3_region_v2_array_push("), "push_all 必须走区域内追加");
+    assert!(image.fallbacks.is_empty(), "{:?}", image.fallbacks);
+    // 两个版本都从优化形发射，追加直接写尾页；实际次数在后面按计数器核对。
+    assert_eq!(src.matches("view->tail.stamps[row] = ++*ctx->witness").count(), 2 * 7, "push_all 必须走区域内追加");
     let table = faux_native::program::run::MixedTable {
         program: &program,
         image: &image,
@@ -3143,4 +3145,90 @@ done:2 - Return "sum"
     drop(native);
     drop(library);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// 只改字面量的会话用读表版：代码从本体程序构建，字面量（整数、记录、布尔、文本、数组元素）在装载时
+/// 按会话程序填表。读表版须从优化形发射，不能退回执行形发射器，结果和各预算下的故障与参考执行器相同。
+#[test]
+fn literal_only_changes_use_the_optimized_table_version() {
+    use faux_exec::abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan};
+    use faux_native::program::{lower_shared_hosted, lower_table, run::{MixedScheduler, MixedTable}};
+    let source = |step: i32, extra: i32, on: bool, label: &str, items: &str| -> Program {
+        format!(r#"{{"session":"native.table.literal","entry":"main","layouts":{{"bool":"Bool","i32":"I32","text":"Text","unit":{{"Record":{{}}}},"pair":{{"Record":{{"a":"i32","b":"i32"}}}},"items":{{"Array":"i32"}},"out":{{"Record":{{"n":"i32","label":"text","last":"i32"}}}}}},"resources":{{"out":["out",{{"n":1,"label":"","last":0}}]}},"components":{{}},"installed":[],"before_resume":null,"budget":64,"fuel":64}}
+region amount {{"signature":{{"params":[],"result":"i32"}},"slots":{{"p":{{"Value":"pair"}},"l":{{"ReadOnly":"pair"}},"b":{{"ReadOnly":"i32"}},"v":{{"Value":"i32"}}}},"owner":null,"lower":null}}
+a:0 - Const ["p",{{"a":100,"b":{extra}}}]
+a:1 - ReadOnlyLocal ["l","p"]
+a:2 ! Field ["b","l","b"]
+a:3 ! Read ["v","b"]
+a:4 - Return "v"
+region main {{"signature":{{"params":[],"result":"unit"}},"slots":{{"o":{{"Inout":"out"}},"n":{{"Inout":"i32"}},"label":{{"Inout":"text"}},"t":{{"Value":"text"}},"v":{{"Value":"i32"}},"d":{{"Value":"i32"}},"e":{{"Value":"i32"}},"on":{{"Value":"bool"}},"u":{{"Value":"unit"}}}},"owner":null,"lower":null}}
+m:0 - Resource ["o","out"]
+m:1 ! Field ["n","o","n"]
+m:2 ! Read ["v","n"]
+m:3 - Int ["d",{step}]
+m:4 ! Numeric ["v","Add","v","d"]
+m:5 - Const ["on",{on}]
+m:6 - Branch ["on","m:7","m:12"]
+m:7 ! Call ["e","amount",{{}}]
+m:10 ! Numeric ["v","Add","v","e"]
+m:12 ! Write ["n","v"]
+m:13 - Const ["t","{label}"]
+m:14 ! Field ["label","o","label"]
+m:15 ! Write ["label","t"]
+m:16 - Const ["u",{{}}]
+m:17 - Return "u"
+region tail {{"signature":{{"params":[],"result":"unit"}},"slots":{{"o":{{"Inout":"out"}},"last":{{"Inout":"i32"}},"e":{{"Value":"i32"}},"xs":{{"Value":"items"}},"xl":{{"ReadOnly":"items"}},"i":{{"Value":"i32"}},"x":{{"ReadOnly":"i32"}},"u":{{"Value":"unit"}}}},"owner":null,"lower":null}}
+t:0 - Resource ["o","out"]
+t:1 - Const ["xs",{items}]
+t:2 - ReadOnlyLocal ["xl","xs"]
+t:3 - Int ["i",1]
+t:4 ! Index ["x","xl","i"]
+t:5 ! Read ["e","x"]
+t:6 ! Field ["last","o","last"]
+t:7 ! Write ["last","e"]
+t:8 - Const ["u",{{}}]
+t:9 - Return "u"
+"#).parse().unwrap()
+    };
+    let base = source(3, 5, true, "base", "[1,2]");
+    let roots = ["main".to_owned(), "tail".to_owned()];
+    for (tag, current) in [
+        ("same", base.clone()),
+        ("changed", source(-40, 9, true, "changed", "[7,8]")),
+        ("overflow", source(2147483647, 5, false, "x", "[0,-1]")),
+    ] {
+        let mut image = lower_shared_hosted(&base, &roots, true).unwrap();
+        assert!(image.fallbacks.iter().all(|item| item.function == "tail"), "{:?}", image.fallbacks);
+        let sealed = image.symbols.clone();
+        let table = lower_table(&base, &roots, &image).unwrap();
+        let symbols = table.symbols.clone();
+        let entries = symbols.iter().map(|(name, index)| (
+            EntryKey { region: name.clone(), instance: vec![], domain: Domain::Sim, meter: Meter::Base, kind: EntryKind::Call },
+            Binding::Signed(format!("region{index}")),
+        )).collect();
+        let plan = SessionPlan { session: base.config.session.clone(), entries };
+        image.symbols = symbols.clone();
+        image.append_table(table);
+        let rejected = image.select_shared_hosted(&current, &plan, &sealed, &symbols);
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert_eq!(image.hosted_tabled("main"), Some(true));
+        let (library, dir) = compile(&image, &format!("literal-{tag}"));
+        let mut code = faux_vm::compile(&current).unwrap();
+        code.set_base_ids(image.base_ids().unwrap().clone());
+        let table = MixedTable { program: &current, library: std::rc::Rc::new(library), sites: image.sites.clone().into(), image: &image };
+        let session = unsafe { table.session(&code, &plan) }.unwrap();
+        let entries = roots.each_ref().map(|name| session.link(name).unwrap());
+        let mut scheduler = MixedScheduler::new(session);
+        let mut oracle = Oracle::new(&current).unwrap();
+        for budget in (0..=16).chain([64, 64]) {
+            let expected = oracle.step(&roots, vec![], FrameMeter { budget, fuel: 64 }).unwrap().map(|_| ());
+            let got = scheduler.step(vec![], &mut FrameMeter { budget, fuel: 64 }, 2, |frame, index| frame.enter_root(&entries[index])).unwrap()
+                .map(|_| ()).map_err(|failure| (failure.kind, failure.site, failure.frame, failure.segment));
+            assert_eq!(got, expected.map_err(|failure| (failure.kind, failure.site, failure.frame, failure.segment)), "{tag} 预算 {budget}");
+            assert_eq!(scheduler.session().snapshot().resources["out"], oracle.world.resource_snapshot()["out"], "{tag} 预算 {budget}");
+        }
+        drop(scheduler);
+        drop(table);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

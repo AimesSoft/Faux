@@ -1,4 +1,4 @@
-use super::{Image, Region, successors};
+use super::{Fallback, Image, Region, successors};
 use crate::selection::{Rejection, publish, summarize};
 use faux_exec::{
     abi::{Binding, Domain, EntryKey, EntryKind, Fact, Meter, Names, SessionPlan, Version},
@@ -44,6 +44,9 @@ pub struct Report {
     /// 函数 → `full`、`table` 或 `interpreter`。
     pub placement: BTreeMap<String, String>,
     pub attributions: Vec<Attribution>,
+    /// 镜像里没有用上优化形的区域版本及原因。
+    #[serde(default)]
+    pub fallbacks: Vec<Fallback>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +104,10 @@ impl Audit {
                     patches(&item.patches)
                 ));
             }
+        }
+        text.push_str("退回执行形发射器\n");
+        for item in &self.report.fallbacks {
+            text.push_str(&format!("{}：{}没有用上优化形；{}\n", item.function, version(&item.version), item.reason));
         }
         text.push_str("逐条前提\n");
         text.push_str(&summarize(&self.rejections));
@@ -446,6 +453,7 @@ fn audit_candidates(
     let report = Report {
         placement,
         attributions: attribute(&baseline.program, &rejections, &versions, &sources, &tables),
+        fallbacks: image.fallbacks.clone(),
     };
     Ok(Audit {
         checked: plan.entries.len() - signed,

@@ -417,6 +417,7 @@ pub fn effect(op: &Op) -> Effect {
         | Op::OvArith(ArithOp::Div | ArithOp::Rem, ..) => DIVIDE,
         Op::NarrowI32(..) => NARROW_I32,
         Op::Const(..)
+        | Op::Literal(..)
         | Op::Icmp(..)
         | Op::Arith(..)
         | Op::OvArith(..)

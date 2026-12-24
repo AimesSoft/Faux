@@ -651,9 +651,15 @@ impl<'a> Emitter<'a> {
                         let items = constant.as_array().ok_or("数组常量不是数组")?;
                         writeln!(body, "N6_RESERVE({target}, {}, {site}, {ordinal});", items.len()).unwrap();
                         let width = self.image.buffers[target];
-                        for (index, item) in items.iter().enumerate() {
-                            let encoded = self.words(&element, item)?;
-                            assign(body, &format!("(call->buffers[{target}].words + {})", index * width), encoded);
+                        if self.image.tabled {
+                            // 元素个数属于读表形状，不会变；元素值可被补丁改，按会话程序填表。
+                            let table = self.datum(Datum::Array { function: function.into(), pc, layout: element.clone() });
+                            copy(body, &format!("call->buffers[{target}].words"), &format!("(entry->tables[{table}] + 1)"), items.len() * width);
+                        } else {
+                            for (index, item) in items.iter().enumerate() {
+                                let encoded = self.words(&element, item)?;
+                                assign(body, &format!("(call->buffers[{target}].words + {})", index * width), encoded);
+                            }
                         }
                         writeln!(body, "call->buffers[{target}].len = {};", items.len()).unwrap();
                         slots.insert(dst.clone(), Slot::Buffer(target));

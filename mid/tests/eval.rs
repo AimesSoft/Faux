@@ -1392,3 +1392,35 @@ v:14 - Return "u""#;
         .unwrap();
     assert_eq!(view_errs[0].as_ref().unwrap_err().kind, Fault::Abandoned);
 }
+
+/// 读表版里没有任何字面量的值：整数全部改掉之后，由原程序构形、经各遍优化的模块仍与参考执行器一致。
+#[test]
+fn open_modules_do_not_depend_on_literal_values() {
+    for (name, program) in programs() {
+        let mut module = build::open_module(&program).unwrap_or_else(|err| panic!("{name}：{err}"));
+        module = faux_mid::inline::run(&module, faux_mid::inline::Options::open()).unwrap().module;
+        module = faux_mid::promote::run(&module).unwrap().module;
+        faux_mid::memory::eliminate(&mut module);
+        faux_mid::checks::eliminate(&mut module);
+        faux_mid::meter::localize(&mut module);
+        faux_mid::verify::verify(&module).unwrap_or_else(|errors| panic!("{name}：{errors:#?}"));
+        let printed = module.to_string();
+        assert_eq!(printed.parse::<Module>().unwrap(), module, "{name}");
+        for shift in [0, 1, -3] {
+            let mut changed = program.clone();
+            let mut literals = 0;
+            for region in changed.regions.values_mut() {
+                for step in &mut region.steps {
+                    if let faux_exec::ir::Op::Int(_, value) = &mut step.op {
+                        *value = value.wrapping_add(shift);
+                        literals += 1;
+                    }
+                }
+            }
+            if shift != 0 && literals == 0 {
+                continue;
+            }
+            run_differ(&format!("{name}，字面量加 {shift}"), &changed, &module, program.config.budget.min(2000), program.config.fuel.min(2000));
+        }
+    }
+}
