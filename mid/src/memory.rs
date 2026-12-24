@@ -245,9 +245,11 @@ fn plan_block(
                             else {
                                 continue;
                             };
-                            if !copy_slice(&mut cached, range, values) {
+                            // 写了整个记录：缓存的是其中一个字段，换成写进去的那一段。
+                            let Some(part) = values.get(range).filter(|part| part.len() == cached.values.len()) else {
                                 continue;
-                            }
+                            };
+                            cached.values = part.to_vec();
                             cached.source = Source::Store(at);
                             next.insert(old_address, cached);
                         }

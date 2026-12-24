@@ -7,7 +7,9 @@
 //! - 只有一条转移的块并进跳到它的地方，条件已知的转移直接接过去，对同一个字的上下界判断合成一条；
 //! - 计费往后挪过不失败、不改世界的指令，相邻的合成一条（余量不够时逐次扣，故障位点不变）；
 //! - 按字的取值区间去掉恒定的界内判断（循环变量的上下界由循环自己的判断给出）；
-//! - 从资源根出发、只经字段的位置在译码时链接好；只为这种访问而算的投影不再执行；
+//! - 从资源根出发的字段、数组元素，和查询行上组件的字段，位置在译码时链接好；只为这种访问而算的
+//!   投影不再执行。组件在循环里只绑定一次，直接用查询已经找到的那一行；
+//! - 注册表行按条目编号拆成一列列的表，不再逐次复制整行；只为读回来而建的局部不再建；
 //! - 结果没人读的纯指令删去（挂起点按恢复表算活）。
 //!
 //! 译不进映像的指令分两种：字层面的交给 `opt_step`，执行形的交回执行循环。
@@ -16,7 +18,7 @@ use super::*;
 use crate::opt::{OptOp, Reinterpret, Step, eval};
 use faux_exec::number::{Number, Overflow};
 use faux_mid::ir::{ArithOp, ChargeClass, Cmp};
-use faux_runtime::{ResourceArrayPlan, ResourceWordPlan};
+use faux_runtime::{BoundComponent, ComponentColumn, FieldSpan, ResourceArrayPlan, ResourceWordPlan};
 
 /// 紧凑指令。寄存器是字寄存器组里的下标，转移去向是映像里的下标。
 #[derive(Clone, Copy, Debug)]
@@ -79,11 +81,59 @@ enum Op {
     ChargeOwnedLessImm(u16, i32, u16, u16),
     /// 循环步进：加常量（溢出写 0），计一次费（总计燃料），再按有符号小于立即数转移。
     StepOwnedLessImm(u16, i16, i32, u16, u16),
+    /// 同上两条，计费看入口的计量。
+    ChargeEntryLessImm(u16, i32, u16, u16),
+    StepEntryLessImm(u16, i16, i32, u16, u16),
+    /// 单实体游标：取下一个实体去前者，取完去后者。
+    NextOr(u16, u16, u16, u16),
     /// 静态资源位置上的一个字。
     LoadResource(u16, u16),
     StoreResource(u16, u16),
-    /// 静态资源数组的一个字元素：结果、位置、下标。
+    /// 无符号小于非负立即数。
+    BranchBelowImm(u16, i32, u16, u16),
+    /// 资源数组元素里的字：位置在附表里。下标越界报 `OutOfBounds`。
     LoadElement(u16, u16, u16),
+    LoadElementPair(u16, u16, u16, u16),
+    StoreElement(u16, u16, u16),
+    StoreElementPair(u16, u16, u16, u16),
+    CheckElement(u16, u16),
+    /// 推进实体游标：分支编号、实体、游标（旁寄存器）。
+    NextEntity(u16, u16, u16),
+    /// 取实体上的组件：绑定槽（列在附表里）、实体。
+    Bind(u16, u16),
+    /// 绑定的组件是否还在；后者把结果写进字寄存器。
+    CheckBound(u16),
+    ValidBound(u16, u16),
+    /// 绑定组件里的字：绑定槽、附表里的字段。
+    LoadBound(u16, u16, u16),
+    LoadBoundPair(u16, u16, u16, u16),
+    StoreBound(u16, u16, u16),
+    StoreBoundPair(u16, u16, u16, u16),
+    /// 注册表行的一列：结果、条目、附表；后者写旁寄存器。
+    TableWord(u16, u16, u16),
+    TableText(u16, u16, u16),
+    /// 涂一格：层名（旁寄存器）、格下标、颜色。
+    FillCell(u16, u16, u16, u16, u16),
+    /// `fix` 向下取整；i32 与 `fix` 的绝对值。
+    Floor(u16, u16),
+    Abs32(u16, u16),
+    AbsFix(u16, u16),
+    /// 有符号字收窄到这么多位（不超过 32），越界报 `Overflow`；最后一项是目标有无符号。
+    Narrow(u16, u16, u8, bool),
+    /// `fix` 的整数部分收窄。
+    FixToInt(u16, u16, u8, bool),
+    /// `fix` 向下取整后收窄。
+    FloorToInt(u16, u16, u8, bool),
+    FixToF32(u16, u16),
+    F32ToF64(u16, u16),
+    MulF32(u16, u16, u16),
+    /// 第一个加数加上后两个的积，两步各自舍入。
+    AddMulF64(u16, u16, u16, u16),
+    AddF64(u16, u16, u16),
+    SubF64(u16, u16, u16),
+    MulF64(u16, u16, u16),
+    /// 其余只看字的运算：结果、三个操作数（没有的写 0）、附表。
+    Eval(u16, u16, u16, u16, u16),
 }
 
 const NONE: u32 = u32::MAX;
@@ -98,6 +148,24 @@ pub(super) struct Image {
     charges: Vec<u32>,
     words: Vec<(ResourceWordPlan, u64)>,
     arrays: Vec<ResourceArrayPlan>,
+    binds: Vec<Bind>,
+    spans: Vec<FieldSpan>,
+    tables: Vec<Column>,
+    evals: Vec<OptOp>,
+}
+
+/// 一个组件绑定位点。
+struct Bind {
+    component: u32,
+    column: ComponentColumn,
+    /// 实体来自这个游标时：游标的旁寄存器、组件在查询里的序号。
+    row: Option<(u16, u16)>,
+}
+
+/// 注册表行的一个叶，按条目编号减去 `first` 排。
+enum Column {
+    Words(u32, Vec<u64>),
+    Texts(u32, Vec<Rc<Value>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,7 +192,36 @@ enum Node {
     Charge(bool, Vec<u32>),
     LoadResource(Reg, u16),
     StoreResource(u16, Reg),
-    LoadElement(Reg, u16, Reg),
+    /// 数组元素里的字：最后一项是它的下标投影在字节码里的位置。
+    LoadElement(Reg, u16, Reg, u32),
+    LoadElementPair(Reg, Reg, u16, Reg, u32),
+    StoreElement(u16, Reg, Reg, u32),
+    StoreElementPair(u16, Reg, Reg, Reg, u32),
+    CheckElement(u16, Reg),
+    NextEntity(Reg, Reg, Reg),
+    /// 绑定槽、实体、实体来自的游标。
+    Bind(u16, Reg, Option<Reg>),
+    CheckBound(u16),
+    ValidBound(Reg, u16),
+    LoadBound(Reg, u16, u16),
+    LoadBoundPair(Reg, Reg, u16, u16),
+    StoreBound(u16, u16, Reg),
+    StoreBoundPair(u16, u16, Reg, Reg),
+    Table(Reg, Reg, u16),
+    FillCell(Reg, Reg, [Reg; 3]),
+    Floor(Reg, Reg),
+    /// 是否 `fix`、源、是否可能越界。
+    Abs(Reg, bool, Reg, bool),
+    /// 是否从 `fix` 来、目标位数、目标有无符号。
+    Narrow(Reg, Reg, bool, u8, bool),
+    FloorToInt(Reg, Reg, u8, bool),
+    FloatWide(Reg, faux_mid::ir::FloatOp, Reg, Reg),
+    AddMul(Reg, Reg, Reg, Reg),
+    FixToF32(Reg, Reg),
+    F32ToF64(Reg, Reg),
+    MulF32(Reg, Reg, Reg),
+    /// 只看字的运算；是否不会失败。
+    Eval(Reg, Vec<Reg>, bool),
     /// 交给 `opt_step`；是否可以在结果没人读时删去。
     Step(bool),
 }
@@ -152,13 +249,31 @@ enum Fact {
     Const(u64),
     Copy(Reg),
     Compare(Cmp, bool, Reg, Operand),
+    /// 这个 `fix` 向下取整。
+    Floor(Reg),
 }
 
-/// 静态资源位置：能当一个字读写，或是字元素的数组，或只是中间的记录。
-enum Static {
-    Word(u16),
-    Array(u16),
-    Record,
+/// 译码时已知怎么走到的位置。
+#[derive(Clone)]
+struct Located {
+    base: Base,
+    path: Vec<u32>,
+    /// 数组下标：放下标的寄存器、下标投影的字节码位置；之后的字段在 `inner` 里。
+    index: Option<(Reg, usize)>,
+    inner: Vec<u32>,
+}
+#[derive(Clone, Copy)]
+enum Base {
+    Resource(u32),
+    /// 绑定槽、组件。
+    Component(u16, u32),
+}
+
+/// 链接好的一次访问。
+enum Access {
+    Resource(u16),
+    Element(u16, Reg, u32),
+    Bound(u16, u16),
 }
 
 const I32: Number = Number::Integer { bits: 32, signed: true, overflow: Overflow::Check };
@@ -216,7 +331,18 @@ impl Node {
             }
             Node::MulAdd(_, left, _, right) => [*left, *right].into_iter().for_each(each),
             Node::Move(_, src) | Node::Convert(_, _, src) | Node::Extend(_, src, _) | Node::Check(_, src)
-            | Node::StoreResource(_, src) | Node::LoadElement(_, _, src) => each(*src),
+            | Node::StoreResource(_, src) | Node::LoadElement(_, _, src, _) | Node::LoadElementPair(_, _, _, src, _)
+            | Node::CheckElement(_, src) | Node::StoreBound(_, _, src) | Node::Table(_, src, _) | Node::Floor(_, src)
+            | Node::Abs(_, _, src, _) | Node::Narrow(_, src, ..) | Node::NextEntity(_, _, src) | Node::FloorToInt(_, src, ..)
+            | Node::FixToF32(_, src) | Node::F32ToF64(_, src) => each(*src),
+            Node::AddMul(_, first, second, third) => [*first, *second, *third].into_iter().for_each(each),
+            Node::CheckBound(_) | Node::ValidBound(..) | Node::LoadBound(..) | Node::LoadBoundPair(..) => {}
+            Node::Bind(_, entity, cursor) => std::iter::once(*entity).chain(*cursor).for_each(each),
+            Node::StoreElement(_, left, right, _) | Node::StoreBoundPair(_, _, left, right)
+            | Node::FloatWide(_, _, left, right) | Node::MulF32(_, left, right) => [*left, *right].into_iter().for_each(each),
+            Node::StoreElementPair(_, index, left, right, _) => [*index, *left, *right].into_iter().for_each(each),
+            Node::FillCell(layer, index, color) => [*layer, *index].into_iter().chain(*color).for_each(each),
+            Node::Eval(_, args, _) => args.iter().copied().for_each(each),
             Node::Select(_, test, yes, no) => [*test, *yes, *no].into_iter().for_each(each),
             Node::Step(_) => match op {
                 Ins::Opt(op) => op.reads().into_iter().for_each(each),
@@ -230,8 +356,18 @@ impl Node {
         match self {
             Node::Word(dst, _) | Node::Move(dst, _) | Node::Compare(dst, ..) | Node::Arith(dst, ..)
             | Node::MulAdd(dst, ..) | Node::Convert(dst, ..) | Node::Extend(dst, ..) | Node::Select(dst, ..)
-            | Node::LoadResource(dst, _) | Node::LoadElement(dst, ..) => each(*dst),
-            Node::Check(..) | Node::Charge(..) | Node::StoreResource(..) => {}
+            | Node::LoadResource(dst, _) | Node::LoadElement(dst, ..) | Node::ValidBound(dst, _) | Node::LoadBound(dst, ..)
+            | Node::Table(dst, ..) | Node::Floor(dst, _) | Node::Abs(dst, ..) | Node::Narrow(dst, ..)
+            | Node::FloatWide(dst, ..) | Node::Eval(dst, ..) | Node::FloorToInt(dst, ..) | Node::AddMul(dst, ..)
+            | Node::FixToF32(dst, _) | Node::F32ToF64(dst, _) | Node::MulF32(dst, ..) => each(*dst),
+            Node::LoadElementPair(first, second, ..) | Node::LoadBoundPair(first, second, ..) => {
+                each(*first);
+                each(*second);
+            }
+            Node::NextEntity(tag, entity, cursor) => [*tag, *entity, *cursor].into_iter().for_each(each),
+            Node::Check(..) | Node::Charge(..) | Node::StoreResource(..) | Node::StoreElement(..) | Node::StoreElementPair(..)
+            | Node::CheckElement(..) | Node::Bind(..) | Node::CheckBound(_) | Node::StoreBound(..) | Node::StoreBoundPair(..)
+            | Node::FillCell(..) => {}
             Node::Step(_) => match op {
                 Ins::Opt(op) => op.writes().into_iter().for_each(each),
                 Ins::Resource(dst, _) => each(*dst),
@@ -244,7 +380,10 @@ impl Node {
     fn pure(&self) -> bool {
         match self {
             Node::Word(..) | Node::Move(..) | Node::Compare(..) | Node::MulAdd(..) | Node::Extend(..)
-            | Node::Convert(..) | Node::Select(..) => true,
+            | Node::Convert(..) | Node::Select(..) | Node::Table(..) | Node::Floor(..) | Node::FloatWide(..)
+            | Node::ValidBound(..) | Node::AddMul(..) | Node::FixToF32(..) | Node::F32ToF64(..) | Node::MulF32(..) => true,
+            Node::Abs(.., fails) => !fails,
+            Node::Eval(_, _, pure) => *pure,
             Node::Arith(_, op, _, _, right, fails) => !fails && !divides(*op, *right),
             Node::Step(removable) => *removable,
             _ => false,
@@ -264,15 +403,58 @@ fn removable(op: &OptOp) -> bool {
     )
 }
 
+/// 交给执行循环的指令里只写不读的目的寄存器。只列能确定的几种。
+fn destination(op: &Ins) -> Option<Reg> {
+    match op {
+        Ins::Read(dst, _) | Ins::Invoke { dst, .. } | Ins::Equal(dst, ..) | Ins::RegistryLookup(dst, ..)
+        | Ins::IntegerRepr(dst, _) | Ins::BorrowRead(dst, _) | Ins::OpenEntities(dst, _) | Ins::OpenQuery(dst, ..)
+        | Ins::Resource(dst, _) => Some(*dst),
+        _ => None,
+    }
+}
+
 /// 交给执行循环的指令会不会改写它提到的这个寄存器。执行形指令不区分读写，能确定只读的几种
 /// 之外都当作会改写。
 fn written(op: &Ins, reg: Reg) -> bool {
     match op {
-        Ins::Read(dst, _) | Ins::Invoke { dst, .. } => *dst == reg,
         Ins::Return(_) | Ins::Branch(..) | Ins::Write(..) | Ins::Put(..) | Ins::Remove(..) | Ins::Insert(..)
-        | Ins::Erase(..) | Ins::Sort(_) | Ins::Clear(_) => false,
-        _ => true,
+        | Ins::Erase(..) | Ins::Sort(_) | Ins::Clear(_) | Ins::DestroyEntity(_) | Ins::Attach(..) | Ins::Emit(..) => false,
+        op => destination(op).is_none_or(|dst| dst == reg),
     }
+}
+
+/// 不装卸组件、不生灭实体的执行形指令：绑定好的组件仍然有效。
+fn steady_exit(op: &Ins) -> bool {
+    matches!(op, Ins::Read(..) | Ins::Equal(..) | Ins::RegistryLookup(..) | Ins::IntegerRepr(..) | Ins::BorrowRead(..)
+        | Ins::OpenEntities(..) | Ins::OpenQuery(..) | Ins::Resource(..) | Ins::Write(..) | Ins::Put(..) | Ins::Remove(..)
+        | Ins::Insert(..) | Ins::Erase(..) | Ins::Sort(_) | Ins::Clear(_) | Ins::Emit(..))
+}
+
+/// 完全不改世界的指令：刚取的数组元素位置仍然有效。
+fn quiet(op: &Ins) -> bool {
+    match op {
+        Ins::Opt(op) => !matches!(op, OptOp::StoreWord(..) | OptOp::Store(..) | OptOp::StorePair(..) | OptOp::Spawn(_)
+            | OptOp::Local(..) | OptOp::TakeLocal(..) | OptOp::Release(_) | OptOp::Start(..)),
+        op => matches!(op, Ins::Equal(..) | Ins::RegistryLookup(..) | Ins::IntegerRepr(..) | Ins::BorrowRead(..) | Ins::Resource(..)),
+    }
+}
+
+/// 只看字寄存器、写一个字的运算；第二项是不会失败。
+fn wordwise(op: &OptOp) -> Option<bool> {
+    use crate::opt::Unary;
+    Some(match op {
+        OptOp::Float(..) | OptOp::FloatCompare(..) | OptOp::TotalCompare(..) | OptOp::Bound(..) | OptOp::Clamp(..)
+        | OptOp::InBounds(..) => true,
+        OptOp::Unary(_, unary, ..) => !matches!(unary, Unary::Abs),
+        OptOp::Convert(..) | OptOp::Shift(_, None, ..) => false,
+        _ => return None,
+    })
+}
+
+/// 整数类型的值域是否都落在另一个里。
+fn widens(from: Number, to: Number) -> bool {
+    let (Number::Integer { bits, signed, .. }, Number::Integer { bits: wide, signed: target, .. }) = (from, to) else { return false };
+    if signed == target { bits <= wide } else { target && bits < wide }
 }
 
 /// 寄存器集合。
@@ -290,11 +472,19 @@ struct Builder<'a> {
     func: &'a Function,
     symbols: &'a [u32],
     world: &'a World,
+    cfg: &'a faux_exec::ir::Config,
     /// 整个函数里只写过一次、写的是常量的寄存器。
     consts: Vec<Option<u64>>,
-    /// 只写过一次的位置寄存器：资源编号和字段路径。
-    places: Vec<Option<(u32, Vec<u32>)>>,
-    statics: Vec<Option<Static>>,
+    /// 只写过一次、走法已知的位置寄存器。
+    places: Vec<Option<Located>>,
+    /// 只为读回来而建的局部，以及它的借用：里面就是这个字寄存器的值。
+    aliases: Vec<Option<Reg>>,
+    /// 不译的字节码位置：并进了别的指令，或者没有作用。
+    skips: Vec<bool>,
+    /// 注册表行的取用：条目名转换的位置 → 条目寄存器、（叶寄存器、附表）。
+    tables: std::collections::BTreeMap<usize, (Reg, Vec<(Reg, u16)>)>,
+    /// 有别的入口的字节码位置。
+    joins: Vec<bool>,
     /// 每个寄存器被读的次数（恢复表里列出也算一次）；执行形指令提到的都算读。
     reads: Vec<u32>,
     writes: Vec<u32>,
@@ -306,7 +496,7 @@ struct Builder<'a> {
 
 impl Image {
     /// 译一个优化函数。寄存器或指令数超出 16 位编号的函数没有映像。
-    pub(super) fn build(func: &Function, symbols: &[u32], world: &World) -> Option<Self> {
+    pub(super) fn build(func: &Function, symbols: &[u32], world: &World, cfg: &faux_exec::ir::Config) -> Option<Self> {
         let limit = usize::from(u16::MAX);
         if func.registers.words >= limit || func.ops.len() * 2 >= limit {
             return None;
@@ -315,17 +505,21 @@ impl Image {
             func,
             symbols,
             world,
+            cfg,
             consts: vec![None; func.types.len()],
             places: vec![],
-            statics: vec![],
+            aliases: vec![None; func.types.len()],
+            skips: vec![false; func.ops.len()],
+            tables: Default::default(),
+            joins: vec![false; func.ops.len() + 1],
             reads: vec![0; func.types.len()],
             writes: vec![0; func.types.len()],
             blocks: vec![],
             starts: vec![usize::MAX; func.ops.len() + 1],
             image: Image { code: vec![], pcs: vec![], entries: vec![NONE; func.ops.len() + 1], ariths: vec![],
-                charges: vec![], words: vec![], arrays: vec![] },
+                charges: vec![], words: vec![], arrays: vec![], binds: vec![], spans: vec![], tables: vec![], evals: vec![] },
         };
-        builder.scan();
+        builder.scan()?;
         builder.split();
         builder.thread();
         builder.simplify();
@@ -333,6 +527,7 @@ impl Image {
         builder.thread();
         builder.merge();
         builder.step_in_place();
+        builder.settle_checks();
         builder.sink_charges();
         builder.sweep();
         builder.fuse();
@@ -341,85 +536,240 @@ impl Image {
 }
 
 impl Builder<'_> {
-    /// 单次写的常量和静态资源位置。
-    fn scan(&mut self) {
+    /// 单次写的常量、走法已知的位置、不必建的局部和注册表行。
+    fn scan(&mut self) -> Option<()> {
         let func = self.func;
         let count = func.types.len();
-        let mut writes = std::mem::take(&mut self.writes);
-        writes[..func.params].fill(2);
+        self.writes[..func.params].fill(2);
         for op in &func.ops {
             match op {
                 Ins::Opt(op) => {
-                    op.writes().into_iter().for_each(|reg| writes[reg] += 1);
+                    op.writes().into_iter().for_each(|reg| self.writes[reg] += 1);
                     op.reads().into_iter().for_each(|reg| self.reads[reg] += 1);
                 }
                 other => crate::code::mentions(other, &mut |reg| {
-                    writes[reg] += u32::from(written(other, reg));
-                    if !matches!(other, Ins::Resource(..)) { self.reads[reg] += 1; }
+                    self.writes[reg] += u32::from(written(other, reg));
+                    if destination(other) != Some(reg) { self.reads[reg] += 1; }
                 }),
             }
+            for target in crate::lower::targets_mut(&mut op.clone()) { self.joins[*target] = true; }
         }
-        for reg in func.resume.iter().flat_map(|resume| resume.slots.iter().chain(&resume.window)).flat_map(|carried| &carried.regs) {
-            self.reads[*reg] += 1;
+        for resume in &func.resume {
+            self.joins[resume.pc] = true;
+            for reg in resume.slots.iter().chain(&resume.window).flat_map(|carried| &carried.regs) { self.reads[*reg] += 1; }
         }
-        self.writes = writes;
-        let writes = &self.writes;
-        let mut places: Vec<Option<(u32, Vec<u32>)>> = vec![None; count];
+        let mut cursors = vec![None; count];
+        for op in &func.ops {
+            match op {
+                Ins::Opt(OptOp::Word(dst, word)) if self.writes[*dst] == 1 => self.consts[*dst] = Some(*word),
+                Ins::Opt(OptOp::NextEntity(_, entity, cursor, _)) if self.writes[*entity] == 1 => cursors[*entity] = Some(*cursor),
+                _ => {}
+            }
+        }
+        self.places = vec![None; count];
         // 定义支配使用，但编排顺序不保证先见到定义，所以扫到不再变化为止。
         loop {
             let mut changed = false;
             for (pc, op) in func.ops.iter().enumerate() {
+                let symbol = self.symbols[pc];
                 let (dst, place) = match op {
-                    Ins::Opt(OptOp::Word(dst, word)) if writes[*dst] == 1 => {
-                        self.consts[*dst] = Some(*word);
-                        continue;
+                    Ins::Resource(dst, _) => (*dst, Some(Located { base: Base::Resource(symbol), path: vec![], index: None, inner: vec![] })),
+                    Ins::Opt(OptOp::Component(dst, entity, _)) if self.places[*dst].is_none() && self.writes[*dst] == 1 => {
+                        let row = cursors[*entity].and_then(|cursor| {
+                            let Ty::EntityCursor(keys) = &func.types[cursor] else { return None };
+                            let field = keys.iter().position(|key| self.world.component_id(key) == symbol)?;
+                            Some((self.side(cursor), field as u16))
+                        });
+                        let slot = u16::try_from(self.image.binds.len()).ok()?;
+                        self.image.binds.push(Bind { component: symbol, column: self.world.component_column(symbol)?, row });
+                        (*dst, Some(Located { base: Base::Component(slot, symbol), path: vec![], index: None, inner: vec![] }))
                     }
-                    Ins::Resource(dst, _) if writes[*dst] == 1 => (*dst, Some((self.symbols[pc], vec![]))),
-                    Ins::Opt(OptOp::Project(dst, src, Step::Field(_))) if writes[*dst] == 1 => {
-                        (*dst, places[*src].as_ref().map(|(id, path)| {
-                            (*id, path.iter().copied().chain([self.symbols[pc]]).collect())
+                    Ins::Opt(OptOp::Project(dst, src, Step::Field(_))) => (*dst, self.places[*src].clone().map(|mut place| {
+                        if place.index.is_some() { place.inner.push(symbol) } else { place.path.push(symbol) }
+                        place
+                    })),
+                    Ins::Opt(OptOp::Project(dst, src, Step::Index(index) | Step::CheckedIndex(index, _))) => {
+                        (*dst, self.places[*src].clone().filter(|place| place.index.is_none() && matches!(place.base, Base::Resource(_))).map(|mut place| {
+                            place.index = Some((*index, pc));
+                            place
                         }))
                     }
                     _ => continue,
                 };
-                if places[dst].is_none() && place.is_some() {
-                    places[dst] = place;
+                if self.writes[dst] == 1 && self.places[dst].is_none() && place.is_some() {
+                    self.places[dst] = place;
                     changed = true;
                 }
             }
             if !changed { break; }
         }
-        self.statics = places.iter().map(|place| {
-            let (id, path) = place.as_ref()?;
-            self.link(*id, path)
-        }).collect();
-        self.places = places;
+        self.find_aliases();
+        self.find_tables();
+        Some(())
     }
 
-    fn link(&mut self, id: u32, path: &[u32]) -> Option<Static> {
+    /// 从一个字建的局部，如果只被（隔着借用）读回来，读到的就是那个字：局部、借用和它的激活都不必有。
+    fn find_aliases(&mut self) {
+        let func = self.func;
+        let borrow = |op: &Ins| match op {
+            Ins::IntegerRepr(dst, src) | Ins::BorrowRead(dst, src) => Some((*dst, *src)),
+            _ => None,
+        };
+        let loaded = |reg: Reg| func.ops.iter().filter(|op| matches!(op, Ins::Opt(OptOp::LoadWord(_, src)) if *src == reg)).count() as u32;
+        let mut kept = std::collections::BTreeSet::new();
+        for (pc, op) in func.ops.iter().enumerate() {
+            let (dst, src, activation) = match op {
+                Ins::Opt(OptOp::Local(dst, src, _, activation, _)) => (*dst, *src, *activation),
+                Ins::Opt(OptOp::TakeLocal(_, _, _, activation)) => { kept.insert(*activation); continue; }
+                _ => continue,
+            };
+            let borrows: Vec<(usize, Reg)> = func.ops.iter().enumerate()
+                .filter_map(|(at, op)| borrow(op).filter(|(_, from)| *from == dst).map(|(to, _)| (at, to))).collect();
+            let simple = matches!(func.registers.entries[src], Register::Word(..)) && self.writes[src] == 1 && self.writes[dst] == 1
+                && self.reads[dst] == borrows.len() as u32 + loaded(dst)
+                && borrows.iter().all(|&(_, reg)| self.writes[reg] == 1 && self.reads[reg] == loaded(reg));
+            if !simple { kept.insert(activation); continue; }
+            self.aliases[dst] = Some(src);
+            self.skips[pc] = true;
+            for (at, reg) in borrows {
+                self.aliases[reg] = Some(src);
+                self.skips[at] = true;
+            }
+        }
+        for (pc, op) in func.ops.iter().enumerate() {
+            if let Ins::Opt(OptOp::Release(activation) | OptOp::Activate(activation)) = op && !kept.contains(activation) { self.skips[pc] = true; }
+        }
+    }
+
+    /// 紧挨着的“条目名、查表、拆叶”三条合成按条目编号取列。
+    fn find_tables(&mut self) {
+        let func = self.func;
+        for pc in 0..func.ops.len().saturating_sub(2) {
+            let [Ins::Opt(OptOp::EntryName(name, entry)), Ins::RegistryLookup(row, key, rows), Ins::Opt(OptOp::Unpack(dsts, shape, src)), ..]
+                = &func.ops[pc..] else { continue };
+            if key != name || src != row || self.reads[*name] != 1 || self.reads[*row] != 1
+                || self.joins[pc + 1] || self.joins[pc + 2] || dsts.contains(entry)
+            {
+                continue;
+            }
+            let ids = &self.world.runtime_ids().entries;
+            let Some(mut found) = rows.iter().map(|(name, row)| Some((ids.resolve(name)?, row))).collect::<Option<Vec<_>>>() else { continue };
+            found.sort_by_key(|(id, _)| *id);
+            // 按条目编号排成稠密的列。模组新增的条目编号接在本体之后，中间的空位不属于这个注册表，不会取到，
+            // 用第一行填上；空位太多时不建表。
+            let (Some(&(first, filler)), Some(&(last, _))) = (found.first(), found.last()) else { continue };
+            if (last - first) as usize > found.len() * 8 + 256 { continue; }
+            let mut leaves = vec![];
+            let mut rows = found.iter().peekable();
+            if (first..=last).any(|id| {
+                let row = rows.next_if(|(found, _)| *found == id).map_or(filler, |(_, row)| *row);
+                let mut cells = vec![];
+                let plain = opt::cells(shape, row, self.world, &mut cells);
+                leaves.push(cells);
+                !plain
+            }) { continue; }
+            let Ok(base) = u16::try_from(self.image.tables.len() + dsts.len()) else { continue };
+            let base = base - dsts.len() as u16;
+            for index in 0..dsts.len() {
+                let text = matches!(leaves[0][index], opt::Cell::Text(_));
+                self.image.tables.push(if text {
+                    Column::Texts(first, leaves.iter().map(|row| match &row[index] { opt::Cell::Text(text) => text.clone(), _ => unreachable!() }).collect())
+                } else {
+                    Column::Words(first, leaves.iter().map(|row| match &row[index] { opt::Cell::Word(word) => *word, _ => unreachable!() }).collect())
+                });
+            }
+            self.tables.insert(pc, (*entry, dsts.iter().copied().zip(base..).collect()));
+            self.skips[pc + 1] = true;
+            self.skips[pc + 2] = true;
+        }
+    }
+
+    /// 在字节码位置 `at` 用一个走法已知的位置：带下标的，从取下标到这里世界和下标都不能变。
+    fn reachable_place(&self, reg: Reg, at: usize) -> Option<&Located> {
+        let place = self.places[reg].as_ref()?;
+        if let Some((index, from)) = place.index {
+            let steady = from < at && (from + 1..at).all(|pc| quiet(&self.func.ops[pc]) && match &self.func.ops[pc] {
+                Ins::Opt(op) => !op.writes().contains(&index),
+                other => destination(other) != Some(index),
+            }) && !self.joins[from + 1..=at].contains(&true);
+            if !steady { return None; }
+        }
+        Some(place)
+    }
+
+    /// 链接位置（再走 `more` 这些字段）上的一个字。
+    fn access(&mut self, reg: Reg, more: &[u32], at: usize) -> Option<Access> {
+        let mut place = self.reachable_place(reg, at)?.clone();
+        if place.index.is_some() { place.inner.extend(more) } else { place.path.extend(more) }
         let data = self.world.native_read();
-        if let Ok(plan) = data.link_resource_word(id, path) {
-            data.load_resource_word(&plan).ok()?;
-            self.image.words.push((plan, path.len() as u64));
-            return Some(Static::Word(u16::try_from(self.image.words.len() - 1).ok()?));
+        match (place.base, place.index) {
+            (Base::Resource(id), None) => {
+                let plan = data.link_resource_word(id, &place.path).ok()?;
+                data.load_resource_word(&plan).ok()?;
+                self.image.words.push((plan, place.path.len() as u64));
+                Some(Access::Resource(u16::try_from(self.image.words.len() - 1).ok()?))
+            }
+            (Base::Resource(id), Some((index, pc))) => {
+                let plan = data.link_resource_array(id, &place.path, &place.inner).ok().filter(|plan| plan.width() == 1)?;
+                Some(Access::Element(self.array(plan)?, index, pc as u32))
+            }
+            (Base::Component(slot, component), _) => {
+                let span = data.link_component_word(component, &place.path).ok()?;
+                self.image.spans.push(span);
+                Some(Access::Bound(slot, u16::try_from(self.image.spans.len() - 1).ok()?))
+            }
         }
-        if let Ok(plan) = data.link_resource_array(id, path) {
-            self.image.arrays.push(plan);
-            return Some(Static::Array(u16::try_from(self.image.arrays.len() - 1).ok()?));
-        }
-        data.has_resource_record(id, path).then_some(Static::Record)
     }
 
+    fn array(&mut self, plan: ResourceArrayPlan) -> Option<u16> {
+        self.image.arrays.push(plan);
+        u16::try_from(self.image.arrays.len() - 1).ok()
+    }
+
+    /// 链接两个字段的平铺记录；第二项是存放次序与给出的次序相反。
+    fn access_pair(&mut self, reg: Reg, fields: [&str; 2], at: usize) -> Option<(Access, bool)> {
+        let place = self.reachable_place(reg, at)?.clone();
+        let ids = &self.world.runtime_ids().fields;
+        let ids = [ids.resolve(fields[0])?, ids.resolve(fields[1])?];
+        let data = self.world.native_read();
+        match (place.base, place.index) {
+            (Base::Resource(_), None) => None,
+            (Base::Resource(id), Some((index, pc))) => {
+                let single = |field: u32| {
+                    let inner: Vec<u32> = place.inner.iter().copied().chain([field]).collect();
+                    data.link_resource_array(id, &place.path, &inner).ok().map(|plan| plan.inside())
+                };
+                let swapped = single(ids[0])? > single(ids[1])?;
+                let plan = data.link_resource_array(id, &place.path, &place.inner).ok().filter(|plan| plan.width() == 2)?;
+                Some((Access::Element(self.array(plan)?, index, pc as u32), swapped))
+            }
+            (Base::Component(slot, component), _) => {
+                let single = |field: u32| {
+                    let path: Vec<u32> = place.path.iter().copied().chain([field]).collect();
+                    data.link_component_word(component, &path).ok().map(|span| span.offset())
+                };
+                let swapped = single(ids[0])? > single(ids[1])?;
+                let span = data.link_field_span(component, &place.path).ok().filter(|span| span.width() == 2)?;
+                self.image.spans.push(span);
+                Some((Access::Bound(slot, u16::try_from(self.image.spans.len() - 1).ok()?), swapped))
+            }
+        }
+    }
+
+    /// 能放进立即数的常量。`i32::MAX` 除外：“大于它”要写成“不小于它加一”，加一就放不下了，而被比较的
+    /// 可能是更宽的数。
     fn operand(&self, reg: Reg) -> Operand {
         match self.consts[reg].map(|word| i32::try_from(word as i64)) {
-            Some(Ok(value)) => Operand::Imm(value),
+            Some(Ok(value)) if value != i32::MAX => Operand::Imm(value),
             _ => Operand::Reg(reg),
         }
     }
 
-    /// 比较规整成左边是寄存器；无符号的大小比较两边都留寄存器。
-    fn comparison(&self, cmp: Cmp, signed: bool, left: Reg, right: Reg) -> (Cmp, bool, Reg, Operand) {
-        if !signed && !matches!(cmp, Cmp::Eq | Cmp::Ne) {
+    /// 比较规整成左边是寄存器。无符号的大小比较只在转移里（`branch`）用非负立即数，否则两边都留寄存器。
+    fn comparison(&self, cmp: Cmp, signed: bool, left: Reg, right: Reg, branch: bool) -> (Cmp, bool, Reg, Operand) {
+        if !signed && !matches!(cmp, Cmp::Eq | Cmp::Ne)
+            && !(branch && [left, right].iter().all(|reg| !matches!(self.operand(*reg), Operand::Imm(..0))))
+        {
             return (cmp, signed, left, Operand::Reg(right));
         }
         match (self.operand(left), self.operand(right)) {
@@ -431,13 +781,14 @@ impl Builder<'_> {
     fn split(&mut self) {
         let func = self.func;
         let count = func.ops.len();
-        // 资源根只在有人要逻辑位置时才造：交给执行循环，由它处理常量资源的合并读。
-        let rooted: Vec<bool> = func.ops.iter().map(|op| matches!(op, Ins::Resource(dst, _)
-            if self.statics[*dst].is_none() || !self.elided(*dst))).collect();
+        // 常量资源的根和紧跟的整读由执行循环合并处理；其余的根在这里造，没人要逻辑位置时随后删去。
+        let rooted: Vec<bool> = func.ops.iter().enumerate().map(|(pc, op)| matches!((op, func.ops.get(pc + 1)),
+            (Ins::Resource(dst, _), Some(Ins::Read(_, src))) if dst == src)).collect();
         let mut leader = vec![false; count + 1];
         leader[0] = true;
         let mut targets = vec![vec![]; count];
         for (pc, op) in func.ops.iter().enumerate() {
+            if self.skips[pc] { continue; }
             let mut op = op.clone();
             targets[pc] = crate::lower::targets_mut(&mut op).into_iter().map(|target| *target).collect();
             for &target in &targets[pc] { leader[target] = true; }
@@ -456,12 +807,13 @@ impl Builder<'_> {
                 let at = pc as u32;
                 let goto = |target: usize| self.starts[target];
                 match &func.ops[pc] {
+                    _ if self.skips[pc] => {}
                     Ins::Jump(target) => break (End::Jump(goto(*target)), at),
                     Ins::Branch(test, yes, no) => {
                         break (End::Branch(Cmp::Ne, false, *test, Operand::Imm(0), goto(*yes), goto(*no)), at);
                     }
                     Ins::Opt(OptOp::CompareBranch(cmp, signed, left, right, yes, no)) => {
-                        let (cmp, signed, left, right) = self.comparison(*cmp, *signed, *left, *right);
+                        let (cmp, signed, left, right) = self.comparison(*cmp, *signed, *left, *right, true);
                         break (End::Branch(cmp, signed, left, right, goto(*yes), goto(*no)), at);
                     }
                     Ins::Opt(OptOp::TagBranch(tag, index, yes, no)) => {
@@ -472,19 +824,13 @@ impl Builder<'_> {
                         break (End::Jump(goto(*target)), at);
                     }
                     Ins::Resource(..) if !rooted[pc] => nodes.push((at, Node::Step(true))),
-                    Ins::Opt(op) => {
-                        let (node, skip) = self.node(pc, op);
-                        nodes.push((at, node));
-                        pc += skip;
-                    }
+                    Ins::Opt(op) => self.translate(pc, op, &mut nodes),
                     _ => break (End::Exit(self.after(pc, &targets[pc])), at),
                 }
                 pc += 1;
                 if leader[pc] { break (End::Jump(self.starts[pc]), at); }
             };
             pc = end_pc as usize + 1;
-            // 元素读把后一条一起译掉时，块尾的位置跟着往后。
-            while pc < count && !leader[pc] { pc += 1; }
             self.blocks.push(Block { nodes, end, end_pc, resume });
         }
     }
@@ -497,64 +843,100 @@ impl Builder<'_> {
         next
     }
 
-    /// 静态位置的寄存器：所有用到它的指令都直接按链接好的位置访问，不需要位置本身。
-    fn elided(&self, reg: Reg) -> bool {
-        let direct = self.func.ops.iter().enumerate().filter(|(pc, op)| match op {
-            Ins::Opt(OptOp::Project(dst, src, step)) if *src == reg => match step {
-                Step::Field(_) => self.statics[*dst].is_some() && self.elided(*dst),
-                _ => self.element(*pc).is_some(),
+    /// 译一条字层面指令。位置照样可以造出来（`Step(true)`），有人要逻辑位置时才留下。
+    fn translate(&mut self, pc: usize, op: &OptOp, nodes: &mut Vec<(u32, Node)>) {
+        let at = pc as u32;
+        if let Some((entry, leaves)) = self.tables.get(&pc) {
+            nodes.extend(leaves.iter().map(|(dst, table)| (at, Node::Table(*dst, *entry, *table))));
+            return;
+        }
+        let word = |access: Access, dst: Reg| match access {
+            Access::Resource(plan) => Node::LoadResource(dst, plan),
+            Access::Element(plan, index, from) => Node::LoadElement(dst, plan, index, from),
+            Access::Bound(slot, span) => Node::LoadBound(dst, slot, span),
+        };
+        match op {
+            OptOp::NextEntity(tag, entity, cursor, [0, 1]) => return nodes.push((at, Node::NextEntity(*tag, *entity, *cursor))),
+            _ => {}
+        }
+        let direct = match op {
+            OptOp::Component(dst, entity, _) => match &self.places[*dst] {
+                Some(Located { base: Base::Component(slot, _), .. }) => {
+                    let row = self.image.binds[usize::from(*slot)].row.is_some();
+                    let cursor = row.then(|| self.func.ops.iter().find_map(|op| match op {
+                        Ins::Opt(OptOp::NextEntity(_, found, cursor, _)) if found == entity => Some(*cursor),
+                        _ => None,
+                    })).flatten();
+                    nodes.push((at, Node::Bind(*slot, *entity, cursor)));
+                    Some(Node::Step(true))
+                }
+                _ => None,
             },
-            Ins::Opt(OptOp::LoadWord(_, src)) if *src == reg => matches!(self.statics[reg], Some(Static::Word(_))),
-            Ins::Opt(OptOp::StoreWord(dst, _)) if *dst == reg => matches!(self.statics[reg], Some(Static::Word(_))),
-            Ins::Opt(OptOp::LoadField(_, src, _)) if *src == reg => self.field(*pc, reg).is_some(),
-            _ => false,
-        }).count();
-        direct == self.reads[reg] as usize
+            OptOp::Project(dst, src, Step::Field(_)) if self.places[*dst].is_some() => match self.reachable_place(*src, pc) {
+                Some(Located { base: Base::Component(slot, _), .. }) => {
+                    nodes.push((at, Node::CheckBound(*slot)));
+                    Some(Node::Step(true))
+                }
+                Some(_) => Some(Node::Step(true)),
+                None => None,
+            },
+            OptOp::Project(dst, _, Step::Index(index) | Step::CheckedIndex(index, _)) => match self.places[*dst].clone() {
+                Some(Located { base: Base::Resource(id), path, .. }) => {
+                    let plan = self.world.native_read().link_resource_array(id, &path, &[]).ok();
+                    plan.and_then(|plan| self.array(plan)).map(|plan| {
+                        nodes.push((at, Node::CheckElement(plan, *index)));
+                        Node::Step(true)
+                    })
+                }
+                _ => None,
+            },
+            OptOp::LoadWord(dst, src) => match self.aliases[*src] {
+                Some(value) => Some(Node::Move(*dst, value)),
+                None => self.access(*src, &[], pc).map(|access| word(access, *dst)),
+            },
+            OptOp::LoadField(dst, src, _) => self.access(*src, &[self.symbols[pc]], pc).map(|access| word(access, *dst)),
+            OptOp::StoreWord(dst, src) => self.access(*dst, &[], pc).map(|access| match access {
+                Access::Resource(plan) => Node::StoreResource(plan, *src),
+                Access::Element(plan, index, from) => Node::StoreElement(plan, index, *src, from),
+                Access::Bound(slot, span) => Node::StoreBound(slot, span, *src),
+            }),
+            OptOp::LoadPair(first, second, src, [left, right]) => self.access_pair(*src, [left, right], pc).map(|(access, swapped)| {
+                let (first, second) = if swapped { (*second, *first) } else { (*first, *second) };
+                match access {
+                    Access::Element(plan, index, from) => Node::LoadElementPair(first, second, plan, index, from),
+                    Access::Bound(slot, span) => Node::LoadBoundPair(first, second, slot, span),
+                    Access::Resource(_) => unreachable!(),
+                }
+            }),
+            OptOp::StorePair(dst, first, second, crate::opt::Shape::Record(fields), _) => {
+                self.access_pair(*dst, [&fields[0].0, &fields[1].0], pc).map(|(access, swapped)| {
+                    let (first, second) = if swapped { (*second, *first) } else { (*first, *second) };
+                    match access {
+                        Access::Element(plan, index, from) => Node::StoreElementPair(plan, index, first, second, from),
+                        Access::Bound(slot, span) => Node::StoreBoundPair(slot, span, first, second),
+                        Access::Resource(_) => unreachable!(),
+                    }
+                })
+            }
+            OptOp::CheckPlace(src) => match self.reachable_place(*src, pc) {
+                Some(Located { base: Base::Component(slot, _), .. }) => Some(Node::CheckBound(*slot)),
+                Some(_) => return,
+                None => None,
+            },
+            OptOp::Valid(dst, src) => match self.reachable_place(*src, pc) {
+                Some(Located { base: Base::Component(slot, _), .. }) => Some(Node::ValidBound(*dst, *slot)),
+                Some(_) => Some(Node::Word(*dst, 1)),
+                None => None,
+            },
+            OptOp::FillCell(layer, index, color) => Some(Node::FillCell(*layer, *index, *color)),
+            _ => None,
+        };
+        let node = direct.unwrap_or_else(|| self.node(pc, op));
+        nodes.push((at, node));
     }
 
-    /// 静态数组上的下标投影，后面紧跟的唯一用法是读这个元素：（数组、下标、结果）。
-    fn element(&self, pc: usize) -> Option<(u16, Reg, Reg)> {
-        let Ins::Opt(OptOp::Project(place, src, Step::Index(index) | Step::CheckedIndex(index, true))) = &self.func.ops[pc] else { return None };
-        let Some(Static::Array(plan)) = self.statics[*src] else { return None };
-        let Some(Ins::Opt(OptOp::LoadWord(dst, read))) = self.func.ops.get(pc + 1) else { return None };
-        (read == place && self.reads[*place] == 1 && self.writes[*place] == 1).then_some((plan, *index, *dst))
-    }
-
-    /// 静态记录上按字段读的那个字。
-    fn field(&self, pc: usize, src: Reg) -> Option<(u32, Vec<u32>)> {
-        let (id, path) = self.places[src].as_ref()?;
-        let path: Vec<u32> = path.iter().copied().chain([self.symbols[pc]]).collect();
-        self.world.native_read().link_resource_word(*id, &path).ok()?;
-        Some((*id, path))
-    }
-
-    /// 直接访问静态资源位置的指令；第二项是一起译掉的后续指令数。
-    fn direct(&mut self, pc: usize, op: &OptOp) -> Option<(Node, usize)> {
-        Some((match op {
-            OptOp::LoadWord(dst, src) => {
-                let Some(Static::Word(plan)) = self.statics[*src] else { return None };
-                Node::LoadResource(*dst, plan)
-            }
-            OptOp::StoreWord(dst, src) => {
-                let Some(Static::Word(plan)) = self.statics[*dst] else { return None };
-                Node::StoreResource(plan, *src)
-            }
-            OptOp::LoadField(dst, src, _) => {
-                let (id, path) = self.field(pc, *src)?;
-                let Some(Static::Word(plan)) = self.link(id, &path) else { return None };
-                Node::LoadResource(*dst, plan)
-            }
-            OptOp::Project(dst, _, Step::Field(_)) if self.statics[*dst].is_some() => Node::Step(true),
-            OptOp::Project(..) => {
-                let (plan, index, dst) = self.element(pc)?;
-                return Some((Node::LoadElement(dst, plan, index), 1));
-            }
-            _ => return None,
-        }, 0))
-    }
-
-    /// 译一条字层面指令；第二项是一起译掉的后续指令数。
-    fn node(&mut self, pc: usize, op: &OptOp) -> (Node, usize) {
+    /// 译一条只看字的指令；其余的交给 `opt_step`。
+    fn node(&mut self, pc: usize, op: &OptOp) -> Node {
         use OptOp as O;
         let arith = |builder: &Self, dst: Reg, op: ArithOp, number: Number, left: Reg, right: Reg, fails: bool| {
             let small = matches!(number, Number::Integer { bits: 32, signed: true, overflow: Overflow::Check });
@@ -573,12 +955,11 @@ impl Builder<'_> {
                 _ => Node::Arith(dst, op, number, left, Operand::Reg(right), fails),
             }
         };
-        if let Some(direct) = self.direct(pc, op) { return direct; }
-        let node = match op {
+        match op {
             O::Word(dst, word) => Node::Word(*dst, *word),
             O::Move(dst, src) => Node::Move(*dst, *src),
             O::Compare(dst, cmp, signed, left, right) => {
-                let (cmp, signed, left, right) = self.comparison(*cmp, *signed, *left, *right);
+                let (cmp, signed, left, right) = self.comparison(*cmp, *signed, *left, *right, false);
                 Node::Compare(*dst, cmp, signed, left, right)
             }
             O::IsTag(dst, tag, index) => Node::Compare(*dst, Cmp::Eq, false, *tag, Operand::Imm(*index as i32)),
@@ -600,9 +981,31 @@ impl Builder<'_> {
             O::Select(dst, test, yes, no) => Node::Select(*dst, *test, *yes, *no),
             O::Check(kind, test) => Node::Check(*kind, *test),
             O::Charge(class) => Node::Charge(!matches!(class, ChargeClass::Inherited), vec![pc as u32]),
-            other => Node::Step(removable(other)),
-        };
-        (node, 0)
+            O::Convert(dst, from @ Number::Integer { bits, signed, .. }, Number::Fix, src) if *bits < 32 || *bits == 32 && *signed => {
+                debug_assert!(matches!(from, Number::Integer { .. }));
+                Node::Convert(*dst, true, *src)
+            }
+            O::Convert(dst, from, to, src) if widens(*from, *to) => Node::Move(*dst, *src),
+            O::Convert(dst, Number::Fix, Number::Integer { bits: bits @ ..=32, signed, overflow: Overflow::Check }, src) => {
+                Node::Narrow(*dst, *src, true, *bits, *signed)
+            }
+            // 源是无符号 64 位时，最高位会被当成符号，不走这里。
+            O::Convert(dst, Number::Integer { bits: from, signed: source, .. }, Number::Integer { bits: bits @ ..=32, signed, overflow: Overflow::Check }, src)
+                if *source || *from < 64 => Node::Narrow(*dst, *src, false, *bits, *signed),
+            O::Unary(dst, crate::opt::Unary::Floor, _, src) => Node::Floor(*dst, *src),
+            O::Unary(dst, crate::opt::Unary::Abs, I32, src) => Node::Abs(*dst, false, *src, true),
+            O::Unary(dst, crate::opt::Unary::Abs, Number::Fix, src) => Node::Abs(*dst, true, *src, true),
+            O::Float(dst, op @ (faux_mid::ir::FloatOp::Add | faux_mid::ir::FloatOp::Sub | faux_mid::ir::FloatOp::Mul), false, left, right) => {
+                Node::FloatWide(*dst, *op, *left, *right)
+            }
+            O::Convert(dst, Number::Fix, Number::F32, src) => Node::FixToF32(*dst, *src),
+            O::Convert(dst, Number::F32, Number::F64, src) => Node::F32ToF64(*dst, *src),
+            O::Float(dst, faux_mid::ir::FloatOp::Mul, true, left, right) => Node::MulF32(*dst, *left, *right),
+            other => match wordwise(other) {
+                Some(pure) => Node::Eval(other.writes()[0], other.reads(), pure),
+                None => Node::Step(removable(other)),
+            },
+        }
     }
 
     /// 跳到空块的直接接到它的去向；跳到只有一条转移的块时把转移抄过来。
@@ -665,6 +1068,7 @@ impl Builder<'_> {
                 let fact = match node {
                     Node::Word(dst, word) => Some((*dst, Fact::Const(*word))),
                     Node::Move(dst, src) if dst != src => Some((*dst, Fact::Copy(*src))),
+                    Node::Floor(dst, src) if dst != src => Some((*dst, Fact::Floor(*src))),
                     Node::Compare(dst, cmp, signed, left, right) if left != dst && *right != Operand::Reg(*dst) => {
                         Some((*dst, Fact::Compare(*cmp, *signed, *left, *right)))
                     }
@@ -718,9 +1122,19 @@ impl Builder<'_> {
                 if let Operand::Reg(reg) = right { swap(reg); }
             }
             Node::Move(_, src) | Node::Convert(_, _, src) | Node::Extend(_, src, _) | Node::Check(_, src)
-            | Node::StoreResource(_, src) | Node::LoadElement(_, _, src) => swap(src),
+            | Node::StoreResource(_, src) | Node::StoreBound(_, _, src) | Node::Table(_, src, _) | Node::Floor(_, src)
+            | Node::Abs(_, _, src, _) | Node::Narrow(_, src, ..) | Node::FixToF32(_, src) | Node::F32ToF64(_, src) => swap(src),
+            Node::MulF32(_, left, right) => { swap(left); swap(right); }
+            Node::StoreElement(_, _, src, _) => swap(src),
+            Node::StoreElementPair(_, _, left, right, _) | Node::StoreBoundPair(_, _, left, right)
+            | Node::FloatWide(_, _, left, right) => { swap(left); swap(right); }
+            Node::Eval(_, args, _) => args.iter_mut().for_each(swap),
+            Node::FillCell(_, index, color) => { swap(index); color.iter_mut().for_each(swap); }
             Node::Select(_, test, yes, no) => { swap(test); swap(yes); swap(no); }
             _ => {}
+        }
+        if let Node::Narrow(dst, src, true, bits, signed) = node && let Some(Fact::Floor(from)) = find(facts, *src) {
+            *node = Node::FloorToInt(*dst, from, *bits, *signed);
         }
         if let Node::Move(dst, src) = node && let Some(word) = word(*src) { *node = Node::Word(*dst, word); }
     }
@@ -738,11 +1152,22 @@ impl Builder<'_> {
             End::Branch(_, _, left, Operand::Imm(_), ..) => Some(left),
             _ => None,
         }).collect();
+        for (_, node) in self.blocks.iter().flat_map(|block| &block.nodes) {
+            match node {
+                Node::Compare(_, _, _, reg, Operand::Imm(_)) | Node::Check(_, reg) | Node::Abs(_, false, reg, true) => wanted.push(*reg),
+                Node::Arith(_, _, number, left, right, _) if small(*number) => {
+                    wanted.push(*left);
+                    if let Operand::Reg(right) = right { wanted.push(*right); }
+                }
+                _ => {}
+            }
+        }
         let mut sources: Vec<(Reg, Reg)> = vec![];
         for (_, node) in self.blocks.iter().flat_map(|block| &block.nodes) {
             match node {
                 Node::Move(dst, src) => sources.push((*dst, *src)),
-                Node::Arith(dst, ArithOp::Add | ArithOp::Mul, I32, left, right, _) => {
+                Node::Abs(dst, false, src, _) => sources.push((*dst, *src)),
+                Node::Arith(dst, _, number, left, right, _) if small(*number) => {
                     sources.push((*dst, *left));
                     if let Operand::Reg(right) = right { sources.push((*dst, *right)); }
                 }
@@ -759,6 +1184,15 @@ impl Builder<'_> {
         }
         if registers == 1 || registers * self.blocks.len() > 1 << 20 { return; }
         let slots = &slots;
+        // 声明成定长整数的寄存器，值域至少由类型限住。
+        let declared: Vec<Range> = self.func.types.iter().map(|ty| match ty {
+            Ty::Value(key) => match self.cfg.layouts.get(key).and_then(Number::of) {
+                Some(Number::Integer { bits: bits @ ..=32, signed: true, .. }) => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
+                Some(Number::Integer { bits: bits @ ..=32, signed: false, .. }) => (0, (1i64 << bits) - 1),
+                _ => ANY,
+            },
+            _ => ANY,
+        }).collect();
         let mut marks = vec![i64::MIN, INT.0, -1, 0, 1, INT.1, i64::MAX];
         for block in &self.blocks {
             if let End::Branch(_, _, _, Operand::Imm(imm), ..) = block.end { marks.extend([-1, 0, 1].map(|step| i64::from(imm) + step)); }
@@ -769,43 +1203,74 @@ impl Builder<'_> {
         marks.sort_unstable();
         marks.dedup();
         let hull = |left: Range, right: Range| (left.0.min(right.0), left.1.max(right.1));
-        let exact = |low: Option<i64>, high: Option<i64>, fails: bool| -> Range {
-            match (low, high) {
-                (Some(low), Some(high)) if low >= INT.0 && high <= INT.1 => (low, high),
-                (Some(low), Some(high)) if low <= INT.1 && high >= INT.0 => {
-                    let range = (low.max(INT.0), high.min(INT.1));
-                    // 不报故障的算术溢出时写 0。
-                    if fails { range } else { hull(range, (0, 0)) }
+        let operand = |state: &[Range], right: Operand| match right {
+            Operand::Imm(imm) => (i64::from(imm), i64::from(imm)),
+            Operand::Reg(reg) => self.consts[reg].map_or(state[slots[reg]], |word| (word as i64, word as i64)),
+        };
+        // 32 位以内的整数算术的精确值域；操作数的值域不明时没有。
+        let result = |op: ArithOp, left: Range, right: Range| -> Option<Range> {
+            let known = |range: Range| range.0 >= INT.0 && range.1 <= i64::from(u32::MAX);
+            if !known(left) || !known(right) { return None; }
+            Some(match op {
+                ArithOp::Add => (left.0 + right.0, left.1 + right.1),
+                ArithOp::Sub => (left.0 - right.1, left.1 - right.0),
+                ArithOp::Mul => {
+                    let ends = [left.0 * right.0, left.0 * right.1, left.1 * right.0, left.1 * right.1];
+                    (*ends.iter().min().unwrap(), *ends.iter().max().unwrap())
                 }
-                _ => INT,
+                _ => return None,
+            })
+        };
+        let truth = |cmp: Cmp, signed: bool, range: Range, imm: i32| -> Option<bool> {
+            let imm = i64::from(imm);
+            match cmp {
+                Cmp::Eq | Cmp::Ne if range.1 < imm || range.0 > imm => Some(cmp == Cmp::Ne),
+                Cmp::Eq | Cmp::Ne if range == (imm, imm) => Some(cmp == Cmp::Eq),
+                Cmp::Lt | Cmp::Ge if signed && range.1 < imm => Some(cmp == Cmp::Lt),
+                Cmp::Lt | Cmp::Ge if signed && range.0 >= imm => Some(cmp == Cmp::Ge),
+                Cmp::Gt | Cmp::Le if signed && range.0 > imm => Some(cmp == Cmp::Gt),
+                Cmp::Gt | Cmp::Le if signed && range.1 <= imm => Some(cmp == Cmp::Le),
+                _ => None,
             }
         };
-        let transfer = |block: &Block, state: &mut Vec<Range>| {
-            for (pc, node) in &block.nodes {
-                let int = |reg: Reg| { let range = state[slots[reg]]; if range.0 >= INT.0 && range.1 <= INT.1 { range } else { INT } };
-                let value = match node {
-                    Node::Word(_, word) => (*word as i64, *word as i64),
-                    Node::Move(_, src) => state[slots[*src]],
-                    Node::Compare(..) => (0, 1),
-                    Node::Arith(_, op @ (ArithOp::Add | ArithOp::Mul), I32, left, Operand::Imm(imm), fails) => {
-                        let (range, imm) = (int(*left), i64::from(*imm));
-                        match op {
-                            ArithOp::Add => exact(Some(range.0 + imm), Some(range.1 + imm), *fails),
-                            _ => {
-                                let (first, second) = (range.0 * imm, range.1 * imm);
-                                exact(Some(first.min(second)), Some(first.max(second)), *fails)
-                            }
+        let apply = |pc: u32, node: &Node, state: &mut Vec<Range>| {
+            let value = match node {
+                Node::Word(_, word) => (*word as i64, *word as i64),
+                Node::Move(_, src) => state[slots[*src]],
+                Node::Compare(_, cmp, signed, left, Operand::Imm(imm)) => match truth(*cmp, *signed, state[slots[*left]], *imm) {
+                    Some(known) => (i64::from(known), i64::from(known)),
+                    None => (0, 1),
+                },
+                Node::Compare(..) | Node::ValidBound(..) => (0, 1),
+                Node::Arith(dst, op, number, left, right, fails) if small(*number) => {
+                    let (low, high) = match *number { I32 => INT, _ => declared[*dst] };
+                    match result(*op, state[slots[*left]], operand(state, *right)) {
+                        Some(range) if range.0 >= low && range.1 <= high => range,
+                        // 可能越界：报故障的算术之后仍在类型范围里，不报的写 0。
+                        Some(range) if range.0 <= high && range.1 >= low => {
+                            let range = (range.0.max(low), range.1.min(high));
+                            if *fails { range } else { hull(range, (0, 0)) }
                         }
+                        _ => (low, high),
                     }
-                    Node::Arith(_, ArithOp::Add, I32, left, Operand::Reg(right), fails) => {
-                        let (left, right) = (int(*left), int(*right));
-                        exact(Some(left.0 + right.0), Some(left.1 + right.1), *fails)
-                    }
-                    Node::Arith(_, _, I32, ..) => INT,
-                    _ => ANY,
-                };
-                node.writes(&self.func.ops[*pc as usize], |reg| if slots[reg] != 0 { state[slots[reg]] = value });
-            }
+                }
+                Node::Abs(_, false, src, _) => {
+                    let range = state[slots[*src]];
+                    if range.0 >= 0 { range } else { (0, range.1.max(range.0.saturating_neg())) }
+                }
+                Node::Narrow(_, _, _, bits, true) | Node::FloorToInt(_, _, bits, true) => (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1),
+                Node::Narrow(_, _, _, bits, false) | Node::FloorToInt(_, _, bits, false) => (0, (1i64 << bits) - 1),
+                _ => ANY,
+            };
+            node.writes(&self.func.ops[pc as usize], |reg| if slots[reg] != 0 {
+                let typed = declared[reg];
+                state[slots[reg]] = (value.0.max(typed.0), value.1.min(typed.1));
+            });
+            // 分支编号只有“没有”和“有”两种。
+            if let Node::NextEntity(tag, ..) = node && slots[*tag] != 0 { state[slots[*tag]] = (0, 1); }
+        };
+        let transfer = |block: &Block, state: &mut Vec<Range>| {
+            for (pc, node) in &block.nodes { apply(*pc, node, state); }
             if let End::Exit(_) = block.end {
                 let op = &self.func.ops[block.end_pc as usize];
                 crate::code::mentions(op, &mut |reg| if slots[reg] != 0 && written(op, reg) { state[slots[reg]] = ANY });
@@ -826,16 +1291,7 @@ impl Builder<'_> {
         };
         let decide = |block: &Block, state: &[Range]| -> Option<bool> {
             let End::Branch(cmp, signed, left, Operand::Imm(imm), ..) = block.end else { return None };
-            let (range, imm) = (state[slots[left]], i64::from(imm));
-            match cmp {
-                Cmp::Eq | Cmp::Ne if range.1 < imm || range.0 > imm => Some(cmp == Cmp::Ne),
-                Cmp::Eq | Cmp::Ne if range == (imm, imm) => Some(cmp == Cmp::Eq),
-                Cmp::Lt | Cmp::Ge if signed && range.1 < imm => Some(cmp == Cmp::Lt),
-                Cmp::Lt | Cmp::Ge if signed && range.0 >= imm => Some(cmp == Cmp::Ge),
-                Cmp::Gt | Cmp::Le if signed && range.0 > imm => Some(cmp == Cmp::Gt),
-                Cmp::Gt | Cmp::Le if signed && range.1 <= imm => Some(cmp == Cmp::Le),
-                _ => None,
-            }
+            truth(cmp, signed, state[slots[left]], imm)
         };
         let mut states: Vec<Option<Vec<Range>>> = vec![None; self.blocks.len()];
         let mut visits = vec![0u32; self.blocks.len()];
@@ -858,7 +1314,15 @@ impl Builder<'_> {
                         .map(|(next, cmp, _)| {
                             let range = match cmp {
                                 Cmp::Eq => Some((i64::from(*imm), i64::from(*imm))),
-                                Cmp::Ne => None,
+                                Cmp::Ne => {
+                                    // 去掉恰好是端点的那个值。
+                                    let (range, imm) = (state[slots[*left]], i64::from(*imm));
+                                    if range.0 == imm && range.1 > imm { Some((imm + 1, range.1)) }
+                                    else if range.1 == imm && range.0 < imm { Some((range.0, imm - 1)) }
+                                    else { None }
+                                }
+                                Cmp::Lt if !signed => Some((0, i64::from(*imm) - 1)),
+                                Cmp::Le if !signed => Some((0, i64::from(*imm))),
                                 _ if !signed => None,
                                 _ => interval(cmp, *imm).map(|(low, high)| (low, if high == i64::MAX { high } else { high - 1 })),
                             };
@@ -895,15 +1359,55 @@ impl Builder<'_> {
                 if changed { visits[next] += 1; queue.insert(next); }
             }
         }
-        let mut ends = vec![];
+        let mut results = vec![];
         for (index, block) in self.blocks.iter().enumerate() {
             let Some(state) = &states[index] else { continue };
-            let End::Branch(.., yes, no) = block.end else { continue };
             let mut state = state.clone();
-            transfer(block, &mut state);
-            if let Some(known) = decide(block, &state) { ends.push((index, if known { yes } else { no })); }
+            let mut nodes = Vec::with_capacity(block.nodes.len());
+            for (pc, node) in &block.nodes {
+                match node {
+                    // 不会越界的算术不必报故障，之后的计费就能合并；落在 i32 里的都按 i32 算。
+                    Node::Arith(dst, op, number, left, right, _)
+                        if small(*number) && result(*op, state[slots[*left]], operand(&state, *right))
+                            .is_some_and(|range| range.0 >= INT.0.max(low_of(*number)) && range.1 <= INT.1.min(high_of(*number)))
+                            && state[slots[*left]].1 <= INT.1 && operand(&state, *right).1 <= INT.1 =>
+                    {
+                        let right = match right {
+                            Operand::Reg(reg) => self.operand(*reg),
+                            imm => *imm,
+                        };
+                        let (op, right) = match (*op, right) {
+                            (ArithOp::Sub, Operand::Imm(value)) if value != i32::MIN => (ArithOp::Add, Operand::Imm(-value)),
+                            (op @ ArithOp::Sub, Operand::Imm(_)) => (op, Operand::Reg(match node { Node::Arith(.., Operand::Reg(reg), _) => *reg, _ => unreachable!() })),
+                            other => other,
+                        };
+                        nodes.push((*pc, Node::Arith(*dst, op, I32, *left, right, false)));
+                    }
+                    Node::Abs(dst, false, src, true) if state[slots[*src]].0 > INT.0 => nodes.push((*pc, Node::Abs(*dst, false, *src, false))),
+                    Node::Check(_, reg) if state[slots[*reg]].0 > 0 || state[slots[*reg]].1 < 0 => continue,
+                    Node::Compare(dst, cmp, signed, left, Operand::Imm(imm)) => nodes.push((*pc, match truth(*cmp, *signed, state[slots[*left]], *imm) {
+                        Some(known) => Node::Word(*dst, u64::from(known)),
+                        None => node.clone(),
+                    })),
+                    node => nodes.push((*pc, node.clone())),
+                }
+                apply(*pc, node, &mut state);
+            }
+            let end = match block.end {
+                End::Branch(cmp, signed, left, right, yes, no) => match decide(block, &state) {
+                    Some(known) => Some(End::Jump(if known { yes } else { no })),
+                    // 非负的字，无符号比较就是有符号比较。
+                    None if !signed && matches!(right, Operand::Imm(_)) && state[slots[left]].0 >= 0 => Some(End::Branch(cmp, true, left, right, yes, no)),
+                    None => None,
+                },
+                _ => None,
+            };
+            results.push((index, nodes, end));
         }
-        for (index, target) in ends { self.blocks[index].end = End::Jump(target); }
+        for (index, nodes, end) in results {
+            self.blocks[index].nodes = nodes;
+            if let Some(end) = end { self.blocks[index].end = end; }
+        }
     }
 
     /// 只有一个前驱、由它直接跳来的块并进前驱。
@@ -991,6 +1495,91 @@ impl Builder<'_> {
         }
     }
 
+    /// 绑定过或查过的组件，在能装卸组件的指令之前不必再查；元素读写自己会查下标，紧挨着的那次单独检查并进它。
+    fn settle_checks(&mut self) {
+        let slots = self.image.binds.len();
+        let walk = |block: &Block, valid: &mut Vec<bool>, mut drop: Option<&mut Vec<bool>>| {
+            for (_, node) in &block.nodes {
+                let (checked, redundant) = match node {
+                    Node::Bind(slot, ..) | Node::LoadBound(_, slot, _) | Node::LoadBoundPair(_, _, slot, _)
+                    | Node::StoreBound(slot, ..) | Node::StoreBoundPair(slot, ..) => (Some(*slot), false),
+                    Node::CheckBound(slot) => (Some(*slot), valid[usize::from(*slot)]),
+                    Node::ValidBound(_, slot) => (None, valid[usize::from(*slot)]),
+                    _ => (None, false),
+                };
+                if let Some(slot) = checked { valid[usize::from(slot)] = true; }
+                if let Some(drop) = drop.as_deref_mut() { drop.push(redundant); }
+            }
+            if let End::Exit(_) = block.end && !steady_exit(&self.func.ops[block.end_pc as usize]) { valid.fill(false); }
+        };
+        if slots != 0 {
+            let mut entry = vec![vec![true; slots]; self.blocks.len()];
+            entry[0].fill(false);
+            for resume in &self.func.resume { entry[self.starts[resume.pc]].fill(false); }
+            loop {
+                let mut changed = false;
+                for (index, block) in self.blocks.iter().enumerate() {
+                    let mut valid = entry[index].clone();
+                    walk(block, &mut valid, None);
+                    for next in Self::successors(&block.end) {
+                        for (old, new) in entry[next].iter_mut().zip(&valid) {
+                            if *old && !new { *old = false; changed = true; }
+                        }
+                    }
+                }
+                if !changed { break; }
+            }
+            let mut drops = vec![];
+            for (index, block) in self.blocks.iter().enumerate() {
+                let mut drop = vec![];
+                walk(block, &mut entry[index], Some(&mut drop));
+                drops.push(drop);
+            }
+            for (block, drop) in self.blocks.iter_mut().zip(drops) {
+                let mut drop = drop.into_iter();
+                block.nodes.retain_mut(|(_, node)| {
+                    let redundant = drop.next().unwrap();
+                    match node {
+                        Node::CheckBound(_) => !redundant,
+                        Node::ValidBound(dst, _) => { if redundant { *node = Node::Word(*dst, 1); } true }
+                        _ => true,
+                    }
+                });
+            }
+        }
+        for block in &mut self.blocks {
+            let mut at = 0;
+            while at < block.nodes.len() {
+                if let (pc, Node::CheckBound(slot)) = block.nodes[at]
+                    && let Some(next) = (at + 1..block.nodes.len()).find(|&next| !block.nodes[next].1.pure())
+                    && let Node::LoadBound(_, other, _) | Node::LoadBoundPair(_, _, other, _) | Node::StoreBound(other, ..)
+                        | Node::StoreBoundPair(other, ..) = block.nodes[next].1
+                    && slot == other
+                {
+                    block.nodes[next].0 = pc;
+                    block.nodes.remove(at);
+                    continue;
+                }
+                if let (pc, Node::CheckElement(_, index)) = block.nodes[at]
+                    && let Some(next) = (at + 1..block.nodes.len()).find(|&next| !block.nodes[next].1.pure())
+                    && let Node::LoadElement(_, _, reg, from) | Node::LoadElementPair(_, _, _, reg, from)
+                        | Node::StoreElement(_, reg, _, from) | Node::StoreElementPair(_, reg, _, _, from) = block.nodes[next].1
+                    && reg == index && from == pc
+                    && block.nodes[at + 1..next].iter().all(|(pc, node)| {
+                        let mut kept = true;
+                        node.writes(&self.func.ops[*pc as usize], |reg| kept &= reg != index);
+                        kept
+                    })
+                {
+                    block.nodes[next].0 = pc;
+                    block.nodes.remove(at);
+                    continue;
+                }
+                at += 1;
+            }
+        }
+    }
+
     /// 计费往后挪到下一条可能失败或碰世界的指令之前，相邻的合起来。
     fn sink_charges(&mut self) {
         for block in &mut self.blocks {
@@ -1033,7 +1622,10 @@ impl Builder<'_> {
                 if let Operand::Reg(reg) = right { each(*reg); }
             }
             End::Within(left, ..) => each(*left),
-            End::Exit(_) => crate::code::mentions(&self.func.ops[block.end_pc as usize], &mut each),
+            End::Exit(_) => {
+                let op = &self.func.ops[block.end_pc as usize];
+                crate::code::mentions(op, &mut |reg| if destination(op) != Some(reg) { each(reg) });
+            }
             End::Jump(_) => {}
         }
     }
@@ -1109,6 +1701,14 @@ impl Builder<'_> {
                         break;
                     }
                 }
+                if let Node::FloatWide(dst, faux_mid::ir::FloatOp::Add, left, right) = node
+                    && left != right && !live.has(right)
+                    && let Some(&(_, Node::FloatWide(product, faux_mid::ir::FloatOp::Mul, first, second))) = nodes.last()
+                    && product == right && first != product && second != product
+                {
+                    nodes.pop();
+                    node = Node::AddMul(dst, left, first, second);
+                }
                 node.reads(op, |reg| live.add(reg));
                 kept.push((pc, node));
             }
@@ -1143,8 +1743,22 @@ impl Builder<'_> {
         index as u16
     }
 
+    fn side(&self, reg: Reg) -> u16 {
+        let Register::Side(index) = self.func.registers.entries[reg] else { unreachable!("{} 不是旁寄存器", self.func.names[reg]) };
+        index as u16
+    }
+
     fn encode(mut self) -> Option<Image> {
         let reachable = self.reachable();
+        // 化简之后每个寄存器还被读几次；挂起时要用的不算可省。
+        let mut reads = vec![0u32; self.func.types.len()];
+        for (block, _) in self.blocks.iter().zip(&reachable).filter(|(_, reachable)| **reachable) {
+            for (pc, node) in &block.nodes { node.reads(&self.func.ops[*pc as usize], |reg| reads[reg] += 1); }
+            self.end_reads(block, |reg| reads[reg] += 1);
+        }
+        for reg in self.func.resume.iter().flat_map(|resume| resume.slots.iter().chain(&resume.window)).flat_map(|carried| &carried.regs) {
+            reads[*reg] += 1;
+        }
         let mut entry = vec![0u16; self.blocks.len()];
         let mut code: Vec<Op> = vec![];
         let mut pcs: Vec<u32> = vec![];
@@ -1160,23 +1774,39 @@ impl Builder<'_> {
                     End::Jump(target) if Some(*target) != next => {
                         Some(if *owned { Op::ChargeOwnedJump(*target as u16) } else { Op::ChargeEntryJump(*target as u16) })
                     }
-                    End::Branch(cmp @ (Cmp::Lt | Cmp::Ge), true, left, Operand::Imm(imm), yes, no) if *owned => {
+                    End::Branch(cmp @ (Cmp::Lt | Cmp::Ge), true, left, Operand::Imm(imm), yes, no) => {
                         let (yes, no) = if *cmp == Cmp::Lt { (*yes, *no) } else { (*no, *yes) };
-                        Some(Op::ChargeOwnedLessImm(self.word(*left), *imm, yes as u16, no as u16))
+                        let (left, yes, no) = (self.word(*left), yes as u16, no as u16);
+                        Some(if *owned { Op::ChargeOwnedLessImm(left, *imm, yes, no) } else { Op::ChargeEntryLessImm(left, *imm, yes, no) })
                     }
                     _ => None,
                 }.map(|op| (*pc, op));
                 if tail.is_some() { nodes.pop(); }
             }
-            if let Some((_, Op::ChargeOwnedLessImm(reg, imm, yes, no))) = tail
+            if let Some((_, Op::ChargeOwnedLessImm(reg, imm, yes, no) | Op::ChargeEntryLessImm(reg, imm, yes, no))) = tail
                 && let Some((_, Node::Arith(dst, ArithOp::Add, I32, from, Operand::Imm(step), false))) = nodes.last()
                 && dst == from && self.word(*dst) == reg && let Ok(step) = i16::try_from(*step)
             {
-                tail = tail.map(|(pc, _)| (pc, Op::StepOwnedLessImm(reg, step, imm, yes, no)));
+                tail = tail.map(|(pc, op)| (pc, match op {
+                    Op::ChargeOwnedLessImm(..) => Op::StepOwnedLessImm(reg, step, imm, yes, no),
+                    _ => Op::StepEntryLessImm(reg, step, imm, yes, no),
+                }));
+                nodes.pop();
+            }
+            // 推进游标后紧跟着只看“有没有”的转移，分支编号没有别人读。
+            if let Some((pc, Node::NextEntity(tag, entity, cursor))) = nodes.last()
+                && reads[*tag] == 1
+                && let End::Branch(cmp @ (Cmp::Eq | Cmp::Ne), _, left, Operand::Imm(imm @ (0 | 1)), yes, no) = &self.blocks[index].end
+                && left == tag
+            {
+                // 编号为 1 是取到了。
+                let found = (*cmp == Cmp::Eq) == (*imm == 1);
+                let (some, none) = if found { (*yes, *no) } else { (*no, *yes) };
+                tail = Some((*pc, Op::NextOr(self.word(*entity), self.side(*cursor), some as u16, none as u16)));
                 nodes.pop();
             }
             for (pc, node) in &nodes {
-                code.push(self.op(node)?);
+                code.push(self.op(*pc, node)?);
                 pcs.push(*pc);
             }
             let block = &self.blocks[index];
@@ -1198,8 +1828,9 @@ impl Builder<'_> {
             match op {
                 Op::Jump(target) | Op::ChargeOwnedJump(target) | Op::ChargeEntryJump(target) => *target = entry[usize::from(*target)],
                 Op::BranchEq(.., yes, no) | Op::BranchLess(.., yes, no) | Op::BranchBelow(.., yes, no)
-                | Op::BranchEqImm(.., yes, no) | Op::BranchLessImm(.., yes, no) | Op::BranchWithin(.., yes, no)
-                | Op::ChargeOwnedLessImm(.., yes, no) | Op::StepOwnedLessImm(.., yes, no) => {
+                | Op::BranchEqImm(.., yes, no) | Op::BranchBelowImm(.., yes, no) | Op::BranchLessImm(.., yes, no) | Op::BranchWithin(.., yes, no)
+                | Op::ChargeOwnedLessImm(.., yes, no) | Op::StepOwnedLessImm(.., yes, no)
+                | Op::ChargeEntryLessImm(.., yes, no) | Op::StepEntryLessImm(.., yes, no) | Op::NextOr(.., yes, no) => {
                     (*yes, *no) = (entry[usize::from(*yes)], entry[usize::from(*no)]);
                 }
                 _ => {}
@@ -1213,7 +1844,7 @@ impl Builder<'_> {
         Some(self.image)
     }
 
-    fn op(&mut self, node: &Node) -> Option<Op> {
+    fn op(&mut self, pc: u32, node: &Node) -> Option<Op> {
         Some(match node {
             Node::Word(dst, word) => Op::Word(self.word(*dst), *word),
             Node::Move(dst, src) => Op::Move(self.word(*dst), self.word(*src)),
@@ -1273,21 +1904,72 @@ impl Builder<'_> {
             },
             Node::LoadResource(dst, plan) => Op::LoadResource(self.word(*dst), *plan),
             Node::StoreResource(plan, src) => Op::StoreResource(*plan, self.word(*src)),
-            Node::LoadElement(dst, plan, index) => Op::LoadElement(self.word(*dst), *plan, self.word(*index)),
+            Node::LoadElement(dst, plan, index, _) => Op::LoadElement(self.word(*dst), *plan, self.word(*index)),
+            Node::LoadElementPair(first, second, plan, index, _) => {
+                Op::LoadElementPair(self.word(*first), self.word(*second), *plan, self.word(*index))
+            }
+            Node::StoreElement(plan, index, src, _) => Op::StoreElement(*plan, self.word(*index), self.word(*src)),
+            Node::StoreElementPair(plan, index, first, second, _) => {
+                Op::StoreElementPair(*plan, self.word(*index), self.word(*first), self.word(*second))
+            }
+            Node::CheckElement(plan, index) => Op::CheckElement(*plan, self.word(*index)),
+            Node::NextEntity(tag, entity, cursor) => Op::NextEntity(self.word(*tag), self.word(*entity), self.side(*cursor)),
+            Node::Bind(slot, entity, _) => Op::Bind(*slot, self.word(*entity)),
+            Node::CheckBound(slot) => Op::CheckBound(*slot),
+            Node::ValidBound(dst, slot) => Op::ValidBound(self.word(*dst), *slot),
+            Node::LoadBound(dst, slot, span) => Op::LoadBound(self.word(*dst), *slot, *span),
+            Node::LoadBoundPair(first, second, slot, span) => Op::LoadBoundPair(self.word(*first), self.word(*second), *slot, *span),
+            Node::StoreBound(slot, span, src) => Op::StoreBound(*slot, *span, self.word(*src)),
+            Node::StoreBoundPair(slot, span, first, second) => Op::StoreBoundPair(*slot, *span, self.word(*first), self.word(*second)),
+            Node::Table(dst, entry, table) => match self.image.tables[usize::from(*table)] {
+                Column::Words(..) => Op::TableWord(self.word(*dst), self.word(*entry), *table),
+                Column::Texts(..) => Op::TableText(self.side(*dst), self.word(*entry), *table),
+            },
+            Node::FillCell(layer, index, [red, green, blue]) => {
+                Op::FillCell(self.side(*layer), self.word(*index), self.word(*red), self.word(*green), self.word(*blue))
+            }
+            Node::Floor(dst, src) => Op::Floor(self.word(*dst), self.word(*src)),
+            Node::Abs(dst, false, src, _) => Op::Abs32(self.word(*dst), self.word(*src)),
+            Node::Abs(dst, true, src, _) => Op::AbsFix(self.word(*dst), self.word(*src)),
+            Node::Narrow(dst, src, false, bits, signed) => Op::Narrow(self.word(*dst), self.word(*src), *bits, *signed),
+            Node::Narrow(dst, src, true, bits, signed) => Op::FixToInt(self.word(*dst), self.word(*src), *bits, *signed),
+            Node::FloorToInt(dst, src, bits, signed) => Op::FloorToInt(self.word(*dst), self.word(*src), *bits, *signed),
+            Node::AddMul(dst, first, second, third) => {
+                Op::AddMulF64(self.word(*dst), self.word(*first), self.word(*second), self.word(*third))
+            }
+            Node::FixToF32(dst, src) => Op::FixToF32(self.word(*dst), self.word(*src)),
+            Node::F32ToF64(dst, src) => Op::F32ToF64(self.word(*dst), self.word(*src)),
+            Node::MulF32(dst, left, right) => Op::MulF32(self.word(*dst), self.word(*left), self.word(*right)),
+            Node::FloatWide(dst, op, left, right) => {
+                let (dst, left, right) = (self.word(*dst), self.word(*left), self.word(*right));
+                match op {
+                    faux_mid::ir::FloatOp::Add => Op::AddF64(dst, left, right),
+                    faux_mid::ir::FloatOp::Sub => Op::SubF64(dst, left, right),
+                    _ => Op::MulF64(dst, left, right),
+                }
+            }
+            Node::Eval(dst, args, _) => {
+                let Ins::Opt(op) = &self.func.ops[pc as usize] else { unreachable!() };
+                self.image.evals.push(op.clone());
+                let at = u16::try_from(self.image.evals.len() - 1).ok()?;
+                let arg = |index: usize| args.get(index).map_or(0, |reg| self.word(*reg));
+                Op::Eval(self.word(*dst), arg(0), arg(1), arg(2), at)
+            }
             Node::Step(_) => Op::Step,
         })
     }
 
     fn branch(&self, cmp: Cmp, signed: bool, left: Reg, right: Operand, yes: u16, no: u16) -> Op {
         let first = self.word(left);
+        // 无符号的立即数都非负。
+        let less = |imm: i32, yes: u16, no: u16| if signed { Op::BranchLessImm(first, imm, yes, no) } else { Op::BranchBelowImm(first, imm, yes, no) };
         match (cmp, right) {
             (Cmp::Eq, Operand::Imm(imm)) => Op::BranchEqImm(first, imm, yes, no),
             (Cmp::Ne, Operand::Imm(imm)) => Op::BranchEqImm(first, imm, no, yes),
-            (Cmp::Lt, Operand::Imm(imm)) => Op::BranchLessImm(first, imm, yes, no),
-            (Cmp::Ge, Operand::Imm(imm)) => Op::BranchLessImm(first, imm, no, yes),
-            // 大于立即数就是不小于它加一；加一越界时恒不成立。
-            (Cmp::Gt, Operand::Imm(imm)) => imm.checked_add(1).map_or(Op::Jump(no), |imm| Op::BranchLessImm(first, imm, no, yes)),
-            (Cmp::Le, Operand::Imm(imm)) => imm.checked_add(1).map_or(Op::Jump(yes), |imm| Op::BranchLessImm(first, imm, yes, no)),
+            (Cmp::Lt, Operand::Imm(imm)) => less(imm, yes, no),
+            (Cmp::Ge, Operand::Imm(imm)) => less(imm, no, yes),
+            (Cmp::Gt, Operand::Imm(imm)) => less(imm + 1, no, yes),
+            (Cmp::Le, Operand::Imm(imm)) => less(imm + 1, yes, no),
             (cmp, Operand::Reg(right)) => {
                 let second = self.word(right);
                 let less = if signed { Op::BranchLess } else { Op::BranchBelow };
@@ -1312,9 +1994,34 @@ fn find(facts: &[(Reg, Fact)], reg: Reg) -> Option<Fact> {
 fn forget(facts: &mut Vec<(Reg, Fact)>, reg: Reg) {
     facts.retain(|(known, fact)| *known != reg && match fact {
         Fact::Const(_) => true,
-        Fact::Copy(src) => *src != reg,
+        Fact::Copy(src) | Fact::Floor(src) => *src != reg,
         Fact::Compare(_, _, left, right) => *left != reg && *right != Operand::Reg(reg),
     });
+}
+
+/// 带检查的、不超过 32 位的整数。
+fn small(number: Number) -> bool {
+    matches!(number, Number::Integer { bits: ..=32, overflow: Overflow::Check, .. })
+}
+fn low_of(number: Number) -> i64 {
+    let Number::Integer { bits, signed, .. } = number else { unreachable!() };
+    if signed { -(1i64 << (bits - 1)) } else { 0 }
+}
+fn high_of(number: Number) -> i64 {
+    let Number::Integer { bits, signed, .. } = number else { unreachable!() };
+    if signed { (1i64 << (bits - 1)) - 1 } else { (1i64 << bits) - 1 }
+}
+
+/// 收窄到不超过 32 位；放不下时没有值。
+#[inline(always)]
+fn narrow(value: i64, bits: u8, signed: bool) -> Option<u64> {
+    let fits = if signed {
+        let shift = 64 - u32::from(bits);
+        (value << shift) >> shift == value
+    } else {
+        value as u64 >> bits == 0
+    };
+    fits.then_some(value as u64)
 }
 
 /// 循环停下的原因。
@@ -1332,7 +2039,7 @@ impl Driver<'_> {
         let image = match linked {
             Some(image) => image.clone(),
             None => {
-                let image = Rc::new(Image::build(func, &self.hot.symbols[frame.func], &self.world));
+                let image = Rc::new(Image::build(func, &self.hot.symbols[frame.func], &self.world, &self.code.cfg));
                 #[cfg(feature = "count")]
                 if let (Some(image), Ok(names)) = (image.as_ref(), std::env::var("FAUX_VM_DUMP"))
                     && names.split(',').any(|name| func.name.contains(name))
@@ -1349,8 +2056,10 @@ impl Driver<'_> {
         let metered = frame.owner.is_some();
         let code = image.code.as_slice();
         let mut ip = image.entries[frame.pc] as usize;
+        let bounds = &mut frame.regs.active().bounds;
+        if bounds.len() < image.binds.len() { bounds.resize(image.binds.len(), BoundComponent::DEAD); }
         loop {
-            let stop = self.run_words(image, code, &mut ip, metered, frame.regs.active().words.as_mut_slice());
+            let stop = self.run_words(image, code, &mut ip, metered, &mut *frame.regs.active());
             let pc = image.pcs[ip - 1] as usize;
             let failed = match stop {
                 Stop::Exit => {
@@ -1358,7 +2067,15 @@ impl Driver<'_> {
                     return Ok(());
                 }
                 Stop::Step => {
-                    let Ins::Opt(op) = &func.ops[pc] else { unreachable!() };
+                    let op = match &func.ops[pc] {
+                        Ins::Opt(op) => op,
+                        Ins::Resource(dst, _) => {
+                            let root = Root::Resource(self.hot.symbols[frame.func][pc]);
+                            frame.regs.set(*dst, Slot::Location(Place { root, path: vec![] }));
+                            continue;
+                        }
+                        _ => unreachable!(),
+                    };
                     match self.opt_step(frame, pc, op) {
                         Ok(()) => continue,
                         Err(kind) => (kind, pc),
@@ -1371,7 +2088,9 @@ impl Driver<'_> {
         }
     }
 
-    fn run_words(&mut self, image: &Image, code: &[Op], at: &mut usize, metered: bool, words: &mut [u64]) -> Stop {
+    fn run_words(&mut self, image: &Image, code: &[Op], at: &mut usize, metered: bool, banks: &mut Banks) -> Stop {
+        let Banks { words, side, bounds, .. } = banks;
+        let (words, side, bounds) = (words.as_mut_slice(), side.as_mut_slice(), bounds.as_mut_slice());
         let (mut budget, mut fuel) = (self.budget, self.fuel);
         let mut ip = *at;
         macro_rules! get { ($reg:expr) => { words[usize::from($reg)] }; }
@@ -1381,6 +2100,29 @@ impl Driver<'_> {
         macro_rules! stop { ($kind:expr) => { break Stop::Fault($kind, image.pcs[ip - 1]) }; }
         macro_rules! checked { ($value:expr) => { match $value { Some(value) => value, None => stop!(Fault::Overflow) } }; }
         macro_rules! jump { ($test:expr, $yes:expr, $no:expr) => { ip = usize::from(if $test { $yes } else { $no }) }; }
+        macro_rules! world { ($result:expr) => { match $result { Ok(value) => value, Err(kind) => stop!(kind) } }; }
+        macro_rules! element {
+            ($plan:expr, $index:expr) => {
+                match self.world.native_read().load_resource_element(&image.arrays[usize::from($plan)], get!($index) as i64) {
+                    Ok(Some(row)) => row,
+                    Ok(None) => stop!(Fault::OutOfBounds),
+                    Err(_) => stop!(Fault::InvalidLocation),
+                }
+            };
+        }
+        macro_rules! bound {
+            ($slot:expr, $span:expr) => {
+                match self.world.native_read().bound_row_words(bounds[usize::from($slot)], &image.spans[usize::from($span)]) {
+                    Ok(row) => row,
+                    Err(_) => stop!(Fault::InvalidLocation),
+                }
+            };
+        }
+        macro_rules! holds {
+            ($slot:expr) => {
+                self.world.native_read().check_bound_component(bounds[usize::from($slot)], &image.binds[usize::from($slot)].column).is_ok()
+            };
+        }
         macro_rules! charge {
             ($fuel:expr) => {{
                 if budget == 0 { stop!(Fault::Abandoned); }
@@ -1482,6 +2224,22 @@ impl Driver<'_> {
                     charge!(true);
                     jump!((get!(reg) as i64) < i64::from(imm), yes, no)
                 }
+                Op::ChargeEntryLessImm(left, imm, yes, no) => {
+                    charge!(metered);
+                    jump!((get!(left) as i64) < i64::from(imm), yes, no)
+                }
+                Op::StepEntryLessImm(reg, step, imm, yes, no) => {
+                    put!(reg, int!(reg).checked_add(i32::from(step)).unwrap_or(0));
+                    charge!(metered);
+                    jump!((get!(reg) as i64) < i64::from(imm), yes, no)
+                }
+                Op::NextOr(entity, cursor, some, none) => {
+                    let Slot::Entities(rows) = &mut side[usize::from(cursor)] else { unreachable!() };
+                    match self.world.next_entity(rows) {
+                        Some(next) => { set!(entity, next); ip = usize::from(some); }
+                        None => { set!(entity, 0); ip = usize::from(none); }
+                    }
+                }
                 Op::LoadResource(dst, plan) => {
                     match self.world.native_read().load_resource_word(&image.words[usize::from(plan)].0) {
                         Ok(word) => set!(dst, word),
@@ -1492,11 +2250,97 @@ impl Driver<'_> {
                     let (plan, witnesses) = &image.words[usize::from(plan)];
                     if let Err(kind) = self.world.store_resource_word(plan, *witnesses, get!(src)) { stop!(kind) }
                 }
-                Op::LoadElement(dst, plan, index) => {
-                    match self.world.native_read().load_resource_element(&image.arrays[usize::from(plan)], get!(index) as i64) {
-                        Ok(Some(word)) => set!(dst, word),
-                        Ok(None) => stop!(Fault::OutOfBounds),
-                        Err(_) => stop!(Fault::InvalidLocation),
+                Op::BranchBelowImm(left, imm, yes, no) => jump!(get!(left) < imm as u64, yes, no),
+                Op::LoadElement(dst, plan, index) => set!(dst, element!(plan, index)[0]),
+                Op::LoadElementPair(first, second, plan, index) => {
+                    let row = element!(plan, index);
+                    let pair = [row[0], row[1]];
+                    set!(first, pair[0]);
+                    set!(second, pair[1]);
+                }
+                Op::CheckElement(plan, index) => { element!(plan, index); }
+                Op::StoreElement(plan, index, src) => {
+                    world!(self.world.write_element(&image.arrays[usize::from(plan)], get!(index) as i64, &[get!(src)]))
+                }
+                Op::StoreElementPair(plan, index, first, second) => {
+                    world!(self.world.write_element(&image.arrays[usize::from(plan)], get!(index) as i64, &[get!(first), get!(second)]))
+                }
+                Op::NextEntity(tag, entity, cursor) => {
+                    let Slot::Entities(rows) = &mut side[usize::from(cursor)] else { unreachable!() };
+                    let next = self.world.next_entity(rows);
+                    set!(tag, u64::from(next.is_some()));
+                    set!(entity, next.unwrap_or(0));
+                }
+                Op::Bind(slot, entity) => {
+                    let bind = &image.binds[usize::from(slot)];
+                    let entity = get!(entity);
+                    bounds[usize::from(slot)] = world!(match bind.row.map(|(cursor, field)| (&side[usize::from(cursor)], field)) {
+                        Some((Slot::Entities(rows), field)) => {
+                            self.world.bind_row(rows, usize::from(field), entity, &bind.column, bind.component)
+                        }
+                        _ => self.world.bind_component(entity, &bind.column),
+                    });
+                }
+                Op::CheckBound(slot) => if !holds!(slot) { stop!(Fault::InvalidLocation) },
+                Op::ValidBound(dst, slot) => set!(dst, u64::from(holds!(slot))),
+                Op::LoadBound(dst, slot, span) => set!(dst, bound!(slot, span)[0]),
+                Op::LoadBoundPair(first, second, slot, span) => {
+                    let row = bound!(slot, span);
+                    let pair = [row[0], row[1]];
+                    set!(first, pair[0]);
+                    set!(second, pair[1]);
+                }
+                Op::StoreBound(slot, span, src) => {
+                    world!(self.world.write_bound_word_span(bounds[usize::from(slot)], &image.spans[usize::from(span)], get!(src)))
+                }
+                Op::StoreBoundPair(slot, span, first, second) => {
+                    world!(self.world.write_bound_pair(bounds[usize::from(slot)], &image.spans[usize::from(span)], [get!(first), get!(second)]))
+                }
+                Op::TableWord(dst, entry, table) => {
+                    let Column::Words(first, column) = &image.tables[usize::from(table)] else { unreachable!() };
+                    set!(dst, column[(get!(entry) - u64::from(*first)) as usize])
+                }
+                Op::TableText(dst, entry, table) => {
+                    let Column::Texts(first, column) = &image.tables[usize::from(table)] else { unreachable!() };
+                    side[usize::from(dst)] = Slot::Shared(column[(get!(entry) - u64::from(*first)) as usize].clone());
+                }
+                Op::FillCell(layer, index, red, green, blue) => {
+                    let layer = match &side[usize::from(layer)] {
+                        Slot::Shared(text) => text.clone(),
+                        other => Rc::new(other.borrowed().cloned().expect("文本寄存器为空")),
+                    };
+                    let color = [red, green, blue].map(|reg| f64::from_bits(get!(reg)));
+                    self.effects.push(Effect::Overlay(Overlay::FillCell { layer, index: get!(index) as u32, color }));
+                }
+                Op::Floor(dst, src) => set!(dst, get!(src) & !0xffff_ffff),
+                Op::Abs32(dst, src) => put!(dst, checked!(int!(src).checked_abs())),
+                Op::AbsFix(dst, src) => set!(dst, checked!((get!(src) as i64).checked_abs()) as u64),
+                Op::Narrow(dst, src, bits, signed) => {
+                    let value = get!(src) as i64;
+                    set!(dst, checked!(narrow(value, bits, signed)))
+                }
+                Op::FixToInt(dst, src, bits, signed) => {
+                    let value = get!(src) as i64 / (1 << 32);
+                    set!(dst, checked!(narrow(value, bits, signed)))
+                }
+                Op::FloorToInt(dst, src, bits, signed) => {
+                    let value = get!(src) as i64 >> 32;
+                    set!(dst, checked!(narrow(value, bits, signed)))
+                }
+                // 与 `convert` 相同：先换成 f64，再舍入到 f32。
+                Op::FixToF32(dst, src) => set!(dst, eval::float(true, (get!(src) as i64) as f64 / (1u64 << 32) as f64)),
+                Op::F32ToF64(dst, src) => set!(dst, eval::real(true, get!(src)).to_bits()),
+                Op::MulF32(dst, left, right) => set!(dst, eval::float(true, eval::real(true, get!(left)) * eval::real(true, get!(right)))),
+                Op::AddMulF64(dst, first, second, third) => {
+                    set!(dst, (f64::from_bits(get!(first)) + f64::from_bits(get!(second)) * f64::from_bits(get!(third))).to_bits())
+                }
+                Op::AddF64(dst, left, right) => set!(dst, (f64::from_bits(get!(left)) + f64::from_bits(get!(right))).to_bits()),
+                Op::SubF64(dst, left, right) => set!(dst, (f64::from_bits(get!(left)) - f64::from_bits(get!(right))).to_bits()),
+                Op::MulF64(dst, left, right) => set!(dst, (f64::from_bits(get!(left)) * f64::from_bits(get!(right))).to_bits()),
+                Op::Eval(dst, first, second, third, entry) => {
+                    match opt::evaluate(&image.evals[usize::from(entry)], [get!(first), get!(second), get!(third)]) {
+                        Ok(value) => set!(dst, value),
+                        Err(kind) => stop!(kind),
                     }
                 }
             }

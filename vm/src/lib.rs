@@ -15,7 +15,7 @@ pub use machine::{
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,
     MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedNativeWords, MixedOutcome,
     MixedQuery, MixedRegionContext, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,
-    MixedWords, MixedWorld, Run,
+    MixedWords, MixedWorld, Overlay, Run,
     Session, Simulation,
 };
 pub use runtime::World;

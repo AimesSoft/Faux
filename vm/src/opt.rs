@@ -381,7 +381,31 @@ pub(crate) mod eval {
                 };
                 result.map(|value| value as i64 as u64).ok_or(Fault::Overflow)
             }
+            // 64 位回绕：符号不影响低 64 位。
+            Number::Integer { bits: 64, overflow: Overflow::Wrap, .. } if matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul) => {
+                Ok(match op {
+                    ArithOp::Add => left.wrapping_add(right),
+                    ArithOp::Sub => left.wrapping_sub(right),
+                    _ => left.wrapping_mul(right),
+                })
+            }
             Number::Integer { bits, signed, overflow } => {
+                // 32 位以内的加减和无符号除法在 64 位里算就是精确值；落在范围里就不必走宽算术。
+                if bits <= 32 && (right != 0 || !matches!(op, ArithOp::Div | ArithOp::Rem)) {
+                    let (left, right) = (left as i64, right as i64);
+                    let exact = match op {
+                        ArithOp::Add => left + right,
+                        ArithOp::Sub => left - right,
+                        ArithOp::Div => left / right,
+                        ArithOp::Rem => left % right,
+                        _ => i64::MIN,
+                    };
+                    let (min, max) = if signed { (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1) } else { (0, (1i64 << bits) - 1) };
+                    if (min..=max).contains(&exact) { return Ok(exact as u64); }
+                }
+                if !signed && right != 0 && matches!(op, ArithOp::Div | ArithOp::Rem) {
+                    return Ok(if op == ArithOp::Div { left / right } else { left % right });
+                }
                 let (left, right) = (wide(number, left), wide(number, right));
                 if matches!(op, ArithOp::Div | ArithOp::Rem) && right == 0 {
                     return Err(Fault::DivideZero);

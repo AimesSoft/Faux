@@ -119,10 +119,13 @@ impl Records {
     pub(super) fn stamp(&self, index: usize) -> Option<Serial> {
         self.pages.get(index / ROWS)?.witness(index % ROWS)
     }
-    /// 元素是一个字时按下标直接读。
+    /// 平铺元素里的连续几个字；下标越界时没有值。
     #[inline]
-    pub(super) fn word(&self, index: usize) -> Option<u64> {
-        (index < self.len()).then(|| self.pages[index / ROWS].storage().words[index % ROWS])
+    pub(super) fn span(&self, index: usize, stride: usize, inside: usize, width: usize) -> Option<&[u64]> {
+        (index < self.len()).then(|| &self.pages[index / ROWS].storage().words[index % ROWS * stride + inside..][..width])
+    }
+    pub(super) fn span_mut(&mut self, index: usize, stride: usize, inside: usize, width: usize) -> &mut [u64] {
+        &mut self.grid_mut(index).words[index % ROWS * stride + inside..][..width]
     }
     pub(super) fn grid(&self, index: usize) -> &Grid { self.pages[index / ROWS].storage() }
     pub(super) fn grid_mut(&mut self, index: usize) -> &mut Grid {

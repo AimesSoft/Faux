@@ -23,7 +23,6 @@ use faux_vm::{
     ExternHandler, Failure, HostRequest, MixedEffect, MixedEntry, MixedSnapshot,
     save::{LoadReport, SaveData, SaveMeta},
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -508,7 +507,7 @@ pub struct AotSession<'a> {
     save_dir: Option<PathBuf>,
     pub output: Vec<String>,
     pub log: Vec<String>,
-    pub overlay: Vec<Value>,
+    pub overlay: Vec<faux_vm::Overlay>,
     pub host_requests: Vec<HostRequest>,
     last_segments: u64,
 }

@@ -37,6 +37,90 @@ fn json_word(leaf: &Leaf, value: &Value, world: &World) -> u64 {
     }
 }
 
+/// 注册表行里的一个叶。
+pub(super) enum Cell {
+    Word(u64),
+    Text(Rc<Value>),
+}
+
+/// 常量行按形状拆成叶，次序同 [`unpack`]；和型载荷里有文本的拆不了（那里的字是本帧文本表的编号）。
+pub(super) fn cells(shape: &Shape, value: &Value, world: &World, out: &mut Vec<Cell>) -> bool {
+    match shape {
+        Shape::Leaf(Leaf::Text) => out.push(Cell::Text(Rc::new(value.clone()))),
+        Shape::Leaf(leaf) => out.push(Cell::Word(json_word(leaf, value, world))),
+        Shape::Record(fields) => return fields.iter().all(|(field, shape)| cells(shape, &value[field], world, out)),
+        Shape::Sum(arms, width) => {
+            let (arm, inner) = value.as_object().unwrap().iter().next().unwrap();
+            let index = arms.iter().position(|(name, _)| name == arm).unwrap();
+            out.push(Cell::Word(index as u64));
+            let start = out.len();
+            if !cells(&arms[index].1, inner, world, out) || out[start..].iter().any(|cell| matches!(cell, Cell::Text(_))) {
+                return false;
+            }
+            out.resize_with(start + width, || Cell::Word(0));
+        }
+    }
+    true
+}
+
+/// 只看字的运算：操作数按 [`OptOp::reads`] 的次序给出，写 [`OptOp::writes`] 的第一个寄存器。
+pub(super) fn evaluate(op: &OptOp, args: [u64; 3]) -> Outcome<u64> {
+    use OptOp as O;
+    let [first, second, third] = args;
+    Ok(match op {
+        O::Shift(_, None, op, number, right_signed, ..) => shift(*op, *number, *right_signed, first, second)?,
+        O::Float(_, op, single, ..) => {
+            let (left, right) = (real(*single, first), real(*single, second));
+            float(*single, match op {
+                FloatOp::Add => left + right,
+                FloatOp::Sub => left - right,
+                FloatOp::Mul => left * right,
+                FloatOp::Div => left / right,
+                FloatOp::Rem => left % right,
+            })
+        }
+        O::FloatCompare(_, cmp, single, ..) => {
+            let (left, right) = (real(*single, first), real(*single, second));
+            u64::from(match cmp {
+                Cmp::Eq => left == right,
+                Cmp::Ne => left != right,
+                Cmp::Lt => left < right,
+                Cmp::Le => left <= right,
+                Cmp::Gt => left > right,
+                Cmp::Ge => left >= right,
+            })
+        }
+        O::TotalCompare(_, cmp, single, ..) => u64::from(holds(*cmp, real(*single, first).total_cmp(&real(*single, second)))),
+        O::Convert(_, from, to, _) => convert(*from, *to, first)?,
+        O::Unary(_, unary, number, _) => match (unary, number) {
+            (Unary::Abs, Number::Integer { bits, signed, overflow }) => {
+                let abs = wide(*number, first).abs();
+                fit(Some(abs), abs, *bits, *signed, *overflow)?
+            }
+            (Unary::Abs, Number::Fix) => (first as i64).checked_abs().ok_or(Fault::Overflow)? as u64,
+            (Unary::Abs, _) => {
+                let single = *number == Number::F32;
+                float(single, real(single, first).abs())
+            }
+            (Unary::Floor, _) => ((first as i64) & !0xffff_ffff) as u64,
+            (Unary::SinTurns, _) => numeric::trig_turns(faux_exec::ir::Builtin::SinTurns, first as i64) as u64,
+            (Unary::CosTurns, _) => numeric::trig_turns(faux_exec::ir::Builtin::CosTurns, first as i64) as u64,
+            (Unary::FitI32, _) => u64::from(i32::try_from(wide(*number, first)).is_ok()),
+        },
+        O::Bound(_, max, number, ..) => if order(*number, first, second).is_gt() == *max { first } else { second },
+        O::Clamp(_, number, ..) => {
+            let lower = if order(*number, first, second).is_gt() { first } else { second };
+            if order(*number, lower, third).is_gt() { third } else { lower }
+        }
+        O::InBounds(_, _, _, inclusive, signed) => {
+            let index = if *signed { i128::from(first as i64) } else { i128::from(first) };
+            let len = i128::from(second);
+            u64::from(index >= 0 && if *inclusive { index <= len } else { index < len })
+        }
+        _ => unreachable!("不是只看字的运算"),
+    })
+}
+
 /// 叶拼成执行形的值。
 pub(super) fn pack(shape: &Shape, regs: &Registers, srcs: &mut std::slice::Iter<'_, Reg>, world: &World) -> Value {
     pack_leaves(shape, regs, srcs, world, false)
@@ -201,92 +285,26 @@ impl Driver<'_> {
                     Err(fault) => return Err(fault),
                 }
             }
-            O::Shift(dst, ok, op, number, right_signed, left, right) => {
-                let (left, right) = (regs.word(*left), regs.word(*right));
-                match (shift(*op, *number, *right_signed, left, right), ok) {
-                    (Ok(value), Some(ok)) => {
-                        regs.set_word(*dst, value);
-                        regs.set_word(*ok, 1);
-                    }
-                    (Err(Fault::Overflow), Some(ok)) => {
-                        regs.set_word(*dst, 0);
-                        regs.set_word(*ok, 0);
-                    }
-                    (result, _) => regs.set_word(*dst, result?),
-                }
-            }
-            O::Float(dst, op, single, left, right) => {
-                let (left, right) = (real(*single, regs.word(*left)), real(*single, regs.word(*right)));
-                let value = match op {
-                    FloatOp::Add => left + right,
-                    FloatOp::Sub => left - right,
-                    FloatOp::Mul => left * right,
-                    FloatOp::Div => left / right,
-                    FloatOp::Rem => left % right,
+            O::Shift(dst, Some(ok), op, number, right_signed, left, right) => {
+                let (value, fits) = match shift(*op, *number, *right_signed, regs.word(*left), regs.word(*right)) {
+                    Err(Fault::Overflow) => (0, 0),
+                    result => (result?, 1),
                 };
-                regs.set_word(*dst, float(*single, value));
+                regs.set_word(*dst, value);
+                regs.set_word(*ok, fits);
             }
-            O::FloatCompare(dst, cmp, single, left, right) => {
-                let (left, right) = (real(*single, regs.word(*left)), real(*single, regs.word(*right)));
-                let result = match cmp {
-                    Cmp::Eq => left == right,
-                    Cmp::Ne => left != right,
-                    Cmp::Lt => left < right,
-                    Cmp::Le => left <= right,
-                    Cmp::Gt => left > right,
-                    Cmp::Ge => left >= right,
-                };
-                regs.set_word(*dst, u64::from(result));
-            }
-            O::TotalCompare(dst, cmp, single, left, right) => {
-                let (left, right) = (real(*single, regs.word(*left)), real(*single, regs.word(*right)));
-                regs.set_word(*dst, u64::from(holds(*cmp, left.total_cmp(&right))));
-            }
-            O::Convert(dst, from, to, src) => {
-                let result = convert(*from, *to, regs.word(*src))?;
+            O::Shift(dst, None, _, _, _, left, right) | O::Float(dst, _, _, left, right) | O::FloatCompare(dst, _, _, left, right)
+            | O::TotalCompare(dst, _, _, left, right) | O::Bound(dst, _, _, left, right) | O::InBounds(dst, left, right, ..) => {
+                let result = evaluate(op, [regs.word(*left), regs.word(*right), 0])?;
                 regs.set_word(*dst, result);
             }
-            O::Unary(dst, unary, number, src) => {
-                let word = regs.word(*src);
-                let result = match (unary, number) {
-                    (Unary::Abs, Number::Integer { bits, signed, overflow }) => {
-                        let abs = wide(*number, word).abs();
-                        fit(Some(abs), abs, *bits, *signed, *overflow)?
-                    }
-                    (Unary::Abs, Number::Fix) => (word as i64).checked_abs().ok_or(Fault::Overflow)? as u64,
-                    (Unary::Abs, _) => {
-                        let single = *number == Number::F32;
-                        float(single, real(single, word).abs())
-                    }
-                    (Unary::Floor, _) => ((word as i64) & !0xffff_ffff) as u64,
-                    (Unary::SinTurns, _) => numeric::trig_turns(faux_exec::ir::Builtin::SinTurns, word as i64) as u64,
-                    (Unary::CosTurns, _) => numeric::trig_turns(faux_exec::ir::Builtin::CosTurns, word as i64) as u64,
-                    (Unary::FitI32, _) => u64::from(i32::try_from(wide(*number, word)).is_ok()),
-                };
+            O::Convert(dst, _, _, src) | O::Unary(dst, _, _, src) => {
+                let result = evaluate(op, [regs.word(*src), 0, 0])?;
                 regs.set_word(*dst, result);
             }
-            O::Bound(dst, max, number, left, right) => {
-                let (first, second) = (regs.word(*left), regs.word(*right));
-                let greater = order(*number, first, second).is_gt();
-                let result = match (max, greater) {
-                    (false, true) => second,
-                    (false, false) => first,
-                    (true, true) => first,
-                    (true, false) => second,
-                };
+            O::Clamp(dst, _, value, low, high) => {
+                let result = evaluate(op, [regs.word(*value), regs.word(*low), regs.word(*high)])?;
                 regs.set_word(*dst, result);
-            }
-            O::Clamp(dst, number, value, low, high) => {
-                let (first, second, high) = (regs.word(*value), regs.word(*low), regs.word(*high));
-                let lower = if order(*number, first, second).is_gt() { first } else { second };
-                let result = if order(*number, lower, high).is_gt() { high } else { lower };
-                regs.set_word(*dst, result);
-            }
-            O::InBounds(dst, index, len, inclusive, signed) => {
-                let index = if *signed { i128::from(regs.word(*index) as i64) } else { i128::from(regs.word(*index)) };
-                let len = i128::from(regs.word(*len));
-                let inside = index >= 0 && if *inclusive { index <= len } else { index < len };
-                regs.set_word(*dst, u64::from(inside));
             }
             O::Select(dst, test, yes, no) => {
                 let word = if regs.word(*test) != 0 { regs.word(*yes) } else { regs.word(*no) };
@@ -518,20 +536,12 @@ impl Driver<'_> {
             }
             O::CompareBranch(..) | O::TagBranch(..) | O::ChargeJump(..) => unreachable!("转移在紧凑循环里执行"),
             O::FillCell(layer, index, color) => {
-                // 与执行形 `FillCell` 产生同一个值，直接拼，不经 JSON 重新序列化。
-                let channel = |reg: &Reg| {
-                    let value = f64::from_bits(regs.word(*reg));
-                    Value::from(if value.is_finite() { value } else { 0.0 })
+                let layer = match &*regs.get(*layer) {
+                    Slot::Shared(text) => text.clone(),
+                    other => Rc::new(other.borrowed().cloned().expect("文本寄存器为空")),
                 };
-                let args = vec![
-                    regs.value(*layer, &self.code.funcs[frame.func].types[*layer]),
-                    Value::from(regs.word(*index)),
-                    Value::Array(color.iter().map(channel).collect()),
-                ];
-                let mut effect = serde_json::Map::new();
-                effect.insert("call".into(), Value::from("tidegarden.render.fill_cell"));
-                effect.insert("args".into(), Value::Array(args));
-                self.effects.push(Effect::Overlay(Value::Object(effect)));
+                let color = color.map(|reg| f64::from_bits(regs.word(reg)));
+                self.effects.push(Effect::Overlay(Overlay::FillCell { layer, index: regs.word(*index) as u32, color }));
             }
             O::Tag(dst, layout, src) => {
                 let value = self.world.read(&regs.side(*src).materialized(), cfg, layout)?;

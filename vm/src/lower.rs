@@ -101,6 +101,14 @@ fn targets(term: &Term) -> Vec<&Target> {
     }
 }
 
+/// 形状里没有文本。
+fn textless(shape: &Shape) -> bool {
+    match shape {
+        Shape::Leaf(leaf) => *leaf != Leaf::Text,
+        Shape::Record(fields) | Shape::Sum(fields, _) => fields.iter().all(|(_, shape)| textless(shape)),
+    }
+}
+
 /// 不失败、无副作用、结果没人用时可以删去的指令。
 fn removable(op: &Op) -> bool {
     use Op::*;
@@ -2507,7 +2515,7 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// 叶上的相等。和型只比活动分支的叶。
+    /// 叶上的相等。文本不在字里，含文本的交给执行形指令。
     fn equal(&mut self, dst: Reg, shape: &Shape, left: &[ValueId], right: &[ValueId], negate: bool) -> Result<Option<()>, String> {
         match shape {
             Shape::Leaf(Leaf::Text) => Ok(None),
@@ -2516,8 +2524,14 @@ impl<'a> Lower<'a> {
                 self.opt(OptOp::Compare(dst, if negate { Cmp::Ne } else { Cmp::Eq }, false, left, right));
                 Ok(Some(()))
             }
-            Shape::Record(fields) if fields.iter().all(|(_, shape)| matches!(shape, Shape::Leaf(leaf) if *leaf != Leaf::Text)) => {
-                if fields.is_empty() {
+            Shape::Sum(arms, _) if arms.iter().all(|(_, shape)| shape.width() == 0) => {
+                let (left, right) = (self.reg(left[0]), self.reg(right[0]));
+                self.opt(OptOp::Compare(dst, if negate { Cmp::Ne } else { Cmp::Eq }, false, left, right));
+                Ok(Some(()))
+            }
+            // 和型没用到的载荷字恒为 0，所以逐字相等就是值相等。
+            shape if textless(shape) => {
+                if shape.width() == 0 {
                     self.opt(OptOp::Word(dst, u64::from(!negate)));
                     return Ok(Some(()));
                 }
@@ -2536,11 +2550,6 @@ impl<'a> Lower<'a> {
                 let zero = self.temp(&Type::Word(Scalar::Bool));
                 self.opt(OptOp::Word(zero, 0));
                 self.opt(OptOp::Compare(dst, if negate { Cmp::Eq } else { Cmp::Ne }, false, all, zero));
-                Ok(Some(()))
-            }
-            Shape::Sum(arms, _) if arms.iter().all(|(_, shape)| shape.width() == 0) => {
-                let (left, right) = (self.reg(left[0]), self.reg(right[0]));
-                self.opt(OptOp::Compare(dst, if negate { Cmp::Ne } else { Cmp::Eq }, false, left, right));
                 Ok(Some(()))
             }
             _ => Ok(None),

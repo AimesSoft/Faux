@@ -764,6 +764,11 @@ pub struct FieldSpan {
     width: usize,
 }
 
+impl FieldSpan {
+    /// 行内的字偏移；用来判断同一列里两个字的存放次序。
+    pub fn offset(&self) -> usize { self.offset }
+}
+
 /// 装载时解析的组件根列，不保存页地址，不进入续体。
 #[derive(Clone)]
 pub struct ComponentColumn {
@@ -781,6 +786,10 @@ pub struct BoundComponent {
     install: Serial,
 }
 impl BoundComponent {
+    /// 不指向任何实体；所有校验都失败。
+    pub const DEAD: Self = Self { entity: EntitySlot { slot: 0, generation: 0 }, component: 0, install: 0 };
+    #[inline]
+    pub fn component(self) -> Id { self.component }
     pub fn root(self) -> Root {
         Root::Component(self.entity.generation, self.component, self.install)
     }
@@ -806,9 +815,20 @@ impl FixedPath {
 #[derive(Clone)]
 pub struct ResourceWordPlan(FixedPath);
 
-/// 装载时解析的资源数组，元素是一个字。使用范围同 [`ResourceWordPlan`]。
+/// 装载时解析的资源数组元素内的位置。使用范围同 [`ResourceWordPlan`]。
 #[derive(Clone)]
-pub struct ResourceArrayPlan(FixedPath);
+pub struct ResourceArrayPlan {
+    path: FixedPath,
+    inside: usize,
+    stride: usize,
+    width: usize,
+}
+
+impl ResourceArrayPlan {
+    /// 元素内的字偏移；用来判断两个字的存放次序。
+    pub fn inside(&self) -> usize { self.inside }
+    pub fn width(&self) -> usize { self.width }
+}
 
 /// 同一会话内记录根的字段投影计划。只含声明字段与基列编号，不保存位置、安装号或页地址。
 pub struct RootFieldPlan {
@@ -2067,23 +2087,42 @@ impl Fast {
             .is_ok_and(|(_, shape)| matches!(shape.plan, Plan::Fields(_)))
     }
 
-    /// 把资源根或固定字段路径上的动态数组链接到页列及字偏移；元素必须是一个字。
-    pub fn link_resource_array(&self, resource: Id, fields: &[Id]) -> Result<ResourceArrayPlan> {
+    /// 链接资源里一个数组的元素内的固定位置：`fields` 是到数组的字段路径，`inner` 是元素内的字段
+    /// 路径。末端须是平铺的（一个字或字的记录）。
+    pub fn link_resource_array(&self, resource: Id, fields: &[Id], inner: &[Id]) -> Result<ResourceArrayPlan> {
         let (path, shape) = self.link_fixed_path(Kind::Resource(resource), fields)?;
         let Plan::Array(item) = &shape.plan else { return Err(InvalidLocation) };
-        if !matches!(item.plan, Plan::Word) { return Err(InvalidLocation); }
-        Ok(ResourceArrayPlan(path))
+        let (mut inside, mut target) = (0, item);
+        for field in inner {
+            let Plan::Fields(fields) = &target.plan else { return Err(InvalidLocation) };
+            let (delta, child) = fields.get(field).ok_or(InvalidLocation)?;
+            inside += delta;
+            target = child;
+        }
+        if !target.is_flat() { return Err(InvalidLocation); }
+        Ok(ResourceArrayPlan { path, inside, stride: item.cells, width: target.cells })
     }
 
-    /// 按链接好的数组读一个元素，不构造位置；下标不在长度内时没有值。
+    /// 按链接好的位置读数组元素里的字，不构造位置；下标不在长度内时没有值。
     /// 每次都重新校验布局和资源活性，等同于在同一处投影再读。
     #[inline]
-    pub fn load_resource_element(&self, plan: &ResourceArrayPlan, index: i64) -> Result<Option<u64>> {
-        let ResourceArrayPlan(path) = plan;
-        let page = self.pages.get(path.page(0)).ok_or(InvalidLocation)?;
+    pub fn load_resource_element(&self, plan: &ResourceArrayPlan, index: i64) -> Result<Option<&[u64]>> {
+        let page = self.pages.get(plan.path.page(0)).ok_or(InvalidLocation)?;
         let Page::Rows(rows) = page else { return Err(InvalidLocation) };
         let cell = rows.first().and_then(Option::as_ref).ok_or(InvalidLocation)?;
-        cell.data.array_element(&path.layout, path.offset, index)
+        cell.data.array_element(&plan.path.layout, plan.path.offset, index, plan.stride, plan.inside, plan.width)
+    }
+
+    /// 写数组元素里的字，走同一帧的页屏障，不改元素见证；下标越界时返回假，不登记备份。
+    #[inline]
+    pub fn store_resource_element(&mut self, plan: &ResourceArrayPlan, index: i64, words: &[u64]) -> Result<bool> {
+        if self.load_resource_element(plan, index)?.is_none() { return Ok(false); }
+        let page = self.pages.edit_existing(plan.path.page(0));
+        let Page::Rows(rows) = page else { unreachable!() };
+        rows[0].as_mut().unwrap().data
+            .array_element_mut(plan.path.offset, index as usize, plan.stride, plan.inside, plan.width)
+            .copy_from_slice(words);
+        Ok(true)
     }
 
     /// 写入链接好的资源字槽。先验证同一世界的布局和资源活性，再走同一帧的页屏障；

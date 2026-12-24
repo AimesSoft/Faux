@@ -39,6 +39,43 @@ pub type ExternHandler = Arc<
         + Sync,
 >;
 
+/// 表现域交给外壳的一项输出。最密的涂色保留原值，要规范形式时才由 [`Overlay::value`] 拼 JSON。
+#[derive(Clone, Debug)]
+pub enum Overlay {
+    /// 层名（文本）、格下标、颜色三个分量。
+    FillCell { layer: Rc<Value>, index: u32, color: [f64; 3] },
+    /// 已是规范形式的其他输出。
+    Call(Value),
+}
+
+impl Overlay {
+    /// 规范形式，与参考执行器的出箱逐字段相同；不是有限数的分量写 0。
+    pub fn value(&self) -> Value {
+        match self {
+            Self::FillCell { layer, index, color } => {
+                let color = color.map(|value| Value::from(if value.is_finite() { value } else { 0.0 }));
+                json!({"call": "tidegarden.render.fill_cell", "args": [layer, index, color]})
+            }
+            Self::Call(value) => value.clone(),
+        }
+    }
+}
+
+impl serde::Serialize for Overlay {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value().serialize(serializer)
+    }
+}
+
+impl PartialEq<Value> for Overlay {
+    fn eq(&self, other: &Value) -> bool {
+        match self {
+            Self::Call(value) => value == other,
+            fill => fill.value() == *other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub kind: Fault,
@@ -375,6 +412,14 @@ impl Frame {
     }
 }
 
+/// 共用的常量值放进寄存器：成块的值不复制。
+fn shared_row(value: Rc<Value>, ty: &Ty) -> Slot {
+    match &*value {
+        Value::Array(_) | Value::Object(_) | Value::String(_) => Slot::Shared(value),
+        value => Slot::data(value.clone(), ty),
+    }
+}
+
 /// 子帧的挂起结果在调用者里的槽名：优化的调用者按它挂起后继的恢复表取。
 fn result_name(parent: Option<(&Function, usize)>, reg: Reg) -> String {
     let (parent, pc) = parent.expect("非根帧必须属于调用者");
@@ -632,6 +677,8 @@ struct Banks {
     words: Vec<u64>,
     live: Vec<u64>,
     side: Vec<Slot>,
+    /// 紧凑映像绑定的组件；只在帧内有效，每次用之前都先绑定，不进续体。
+    bounds: Vec<faux_runtime::BoundComponent>,
 }
 impl WordLayout {
     fn decode(self, bits: u64) -> Slot {
@@ -937,7 +984,7 @@ struct Driver<'a> {
 enum Effect {
     Print(String),
     Save(String, String, Option<Box<crate::save::SaveData>>),
-    Overlay(Value),
+    Overlay(Overlay),
     HostRequest(HostRequest),
 }
 enum SegmentExit {
@@ -1774,11 +1821,11 @@ impl Driver<'_> {
                                 let color = val!(color);
                                 let fields =
                                     ["0", "1", "2"].map(|field| Number::F64.to_dump(&color[field]));
-                                self.effects.push(Effect::Overlay(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]})));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.fill_cell","args":[val!(layer),val!(index),json!(fields)]}))));
                                 json!({})
                             }
                             (PanelText, [panel, text]) => {
-                                self.effects.push(Effect::Overlay(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]})));
+                                self.effects.push(Effect::Overlay(Overlay::Call(json!({"call":"tidegarden.render.panel_text","args":[val!(panel),val!(text)]}))));
                                 json!({})
                             }
                             (ArrayLength, [array]) => {
@@ -2076,6 +2123,19 @@ impl Driver<'_> {
                             .map(|item| item.value.clone())
                             .collect();
                         store!(dst, Slot::FrozenCursor(rows, 0));
+                    }
+                    AdvanceFrozen(cursor, dst, end) if FAST && !TRACE && !func.suspendable => {
+                        let Slot::FrozenCursor(rows, index) = regs.side_mut(*cursor) else { unreachable!() };
+                        if *index < rows.len() {
+                            let row = self.world.frozen_row(rows, *index);
+                            *index += 1;
+                            if let Some(dst) = dst {
+                                let value = shared_row(row, &func.types[*dst]);
+                                store!(dst, value);
+                            }
+                        } else {
+                            frame.pc = *end;
+                        }
                     }
                     AdvanceFrozen(cursor, dst, end) | AdvanceInput(cursor, dst, end) => {
                         let Slot::FrozenCursor(rows, index) = regs.side_mut(*cursor) else {
@@ -2472,6 +2532,14 @@ impl Driver<'_> {
                         store!(dst, moved);
                     }
                     Local(dst, src) | ReadOnlyLocal(dst, src) => {
+                        // 位置不会活过本帧时，常量行的只读局部可以一直用同一个。
+                        if FAST && !TRACE && !func.suspendable && matches!(op, ReadOnlyLocal(..)) {
+                            let shared = match &*regs.get(*src) { Slot::Shared(value) => Some(value.clone()), _ => None };
+                            if let Some(place) = shared.and_then(|value| self.world.frozen_local(&value, layout(*src), cfg)) {
+                                store!(dst, Slot::Location(place));
+                                return Ok(());
+                            }
+                        }
                         let place =
                             self.world
                                 .local(frame.activation, layout(*src), &val!(src), cfg);
@@ -2695,9 +2763,14 @@ impl Driver<'_> {
                         let words = self.world.read_signed_pair(place!(src))?;
                         store!(dst, Slot::WidePair(words, self.hot.wide_pairs[frame.func][*dst].as_ref().unwrap().clone()));
                     }
-                    Read(dst, src) if FAST && !TRACE => store!(dst, Slot::data(
-                        self.world.read_typed(place!(src), self.hot.symbols[frame.func][pc])?, &func.types[*dst]
-                    )),
+                    Read(dst, src) if FAST && !TRACE => {
+                        let symbol = self.hot.symbols[frame.func][pc];
+                        if !func.suspendable && let Some(value) = self.world.frozen_read(place!(src), symbol) {
+                            store!(dst, shared_row(value?, &func.types[*dst]));
+                            return Ok(());
+                        }
+                        store!(dst, Slot::data(self.world.read_typed(place!(src), symbol)?, &func.types[*dst]))
+                    }
                     Read(dst, src) => store!(
                         dst,
                         Slot::data(
