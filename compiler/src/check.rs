@@ -73,6 +73,7 @@ pub struct Binding {
 
 pub struct Checked {
     pub(crate) stores: HashMap<(usize, NodeId), Expr>,
+    columns: HashMap<(usize, NodeId), (SymId, bool)>,
     pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
     pub state_args: HashMap<(usize, NodeId), Ty>,
     pub instances: Vec<(SymId, crate::core::Ty)>,
@@ -88,6 +89,12 @@ pub struct Checked {
 }
 
 impl Checked {
+    // 同一张列的两种投影：键[类型] 与 容器<类型>[键]。
+    pub(crate) fn column<'a>(&self, file: usize, expr: &'a Expr) -> Option<(&'a Expr, SymId)> {
+        let ExprKind::Index { base, index } = &expr.kind else { return None };
+        let &(component, explicit) = self.columns.get(&(file, index.id))?;
+        Some((if explicit { index } else { base }, component))
+    }
     pub(crate) fn index<'a>(&'a self, file: usize, base: &'a Expr, index: &'a Expr) -> (&'a Expr, &'a Expr) {
         self.stores.get(&(file, index.id)).map_or((base, index), |store| (store, base))
     }
@@ -129,6 +136,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         routine_owner: None,
         state_args: HashMap::new(),
         stores: HashMap::new(),
+        columns: HashMap::new(),
         store_roots: HashMap::new(),
         node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
@@ -203,7 +211,7 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+    let mut checked = Checked { columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
         instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
         effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
@@ -265,6 +273,7 @@ struct Interface {
 
 struct Checker<'a> {
     stores: HashMap<(usize, NodeId), Expr>,
+    columns: HashMap<(usize, NodeId), (SymId, bool)>,
     store_roots: HashMap<(usize, NodeId), Target>,
     node_counts: Vec<u32>,
     state_args: HashMap<(usize, NodeId), Ty>,
@@ -871,7 +880,7 @@ impl<'a> Checker<'a> {
                 self.pattern(pattern, &item, pos);
                 let origin = match &iter.kind {
                     ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Intrinsic)
-                        && matches!(&callee.kind, ExprKind::Name(name) if name == "query" || name == "pairs") => Alias::World,
+                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
                     _ => Alias::Place(self.file, iter.id),
                 };
                 self.iter_aliases(pattern, &item, origin);
@@ -905,14 +914,6 @@ impl<'a> Checker<'a> {
                 return Ty::Never;
             }
             StmtKind::Yield { .. } => {}
-            StmtKind::Emit(event) => {
-                self.mutates(pos, "发事件");
-                let ty = self.infer(event).0;
-                let is_event = matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Event));
-                if !is_event && self.shallow(&ty) != Ty::Error {
-                    self.error(pos, "`emit` 后面应当是一个事件");
-                }
-            }
             StmtKind::Start(call) => {
                 self.mutates(pos, "启动任务");
                 self.infer(call);
@@ -1071,12 +1072,15 @@ impl<'a> Checker<'a> {
     /// `for … in e` 里每一轮得到什么。
     fn iterate(&mut self, iter: &Expr) -> Item {
         let pos = iter.pos;
-        if let ExprKind::Call { callee, args, .. } = &iter.kind
+        if let ExprKind::Call { callee, .. } = &iter.kind
             && let ExprKind::Name(name) = &callee.kind
             && self.target(callee) == Some(&Target::Intrinsic)
         {
-            match (name.as_str(), args.as_slice()) {
-                ("query", terms) => return self.query(terms, pos),
+            match (name.as_str(), crate::framework::arguments(iter)) {
+                (name, terms) if crate::framework::query(name).is_some() => {
+                    if crate::framework::query(name) != Some(terms.len()) { self.error(pos, "查询列数不符"); }
+                    return self.query(terms, pos);
+                }
                 ("events", [Arg { label: None, value }]) => {
                     self.world(pos);
                     return match self.target(value) {
@@ -1305,6 +1309,12 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => {
                 self.mark(base);
                 let (base_ty, access) = self.registry_or(base);
+                if let Some(Target::Sym(root)) = self.target(base)
+                    && self.res.symbols[root.0].module == "std.game"
+                    && let Some(Ty::Record(component)) = self.state_args.remove(&(self.file, base.id))
+                {
+                    self.columns.insert((self.file, index.id), (component, true));
+                }
                 self.index_into(&base_ty, access, index, pos)
             }
             ExprKind::Call { callee, args, .. } => value(self.call(expr, callee, args)),
@@ -1492,7 +1502,6 @@ impl<'a> Checker<'a> {
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
                 (self.routine_value(*id, expr.pos, false, true), Access::Value),
             Some(Target::Intrinsic) if name == "todo" => (Ty::Never, Access::Value),
-            Some(Target::Intrinsic) if name == "world" => self.bad(expr.pos, "`world` 后面要跟资源的名字"),
             _ => self.bad(expr.pos, format!("`{name}` 不能当作值来用")),
         }
     }
@@ -1523,10 +1532,6 @@ impl<'a> Checker<'a> {
             }
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine => {
                 return (self.routine_value(*id, pos, false, true), Access::Value);
-            }
-            // `world.资源`
-            Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Resource) && is_world(base) => {
-                return (Ty::Record(*id), self.world(pos));
             }
             Some(Target::Host(name)) => {
                 let slot = self.patch.as_ref().and_then(|i| i.slots.iter().rev().find(|(n, _)| n == name)).map(|(_, id)| *id);
@@ -1568,6 +1573,16 @@ impl<'a> Checker<'a> {
         if candidates.next().is_some() { return self.bad(pos, "TypeIndex 实现冲突"); }
         let access = self.world(pos);
         let mut store = None;
+        if self.res.symbols[path.root.0].module == "std.game" {
+            // 实体键映射由列原语实现，保留组件身份作为布局键。
+            return match self.component(index) {
+                Some(component) => {
+                    self.columns.insert((self.file, index.id), (component, false));
+                    (Ty::Record(component), access)
+                }
+                None => (Ty::Error, Access::Value),
+            };
+        }
         for (name, ty) in &path.steps {
             self.node_counts[self.file] += 1;
             let id = NodeId(self.node_counts[self.file]);
@@ -1603,9 +1618,7 @@ impl<'a> Checker<'a> {
             }
         {
             let arg = self.lower(&Type::Named { id: index.id, pos: index.pos, path, args: vec![] }, pos);
-            if self.shallow(base_ty) != Ty::Entity {
-                return self.type_index(self.resolve(base_ty), index, arg, pos);
-            }
+            return self.type_index(self.resolve(base_ty), index, arg, pos);
         }
         match self.shallow(base_ty) {
             // `注册表[编号]`：`registry_or` 把注册表记成了它的编号类型。
@@ -1613,11 +1626,6 @@ impl<'a> Checker<'a> {
                 self.check(index, &Ty::Id(registry));
                 (self.sigs.registries[&registry].clone(), Access::Read)
             }
-            // `实体[组件]`：位置在世界里，和 `实体` 这个变量能不能写无关。
-            Ty::Entity => match self.component(index) {
-                Some(component) => (Ty::Record(component), self.world(pos)),
-                None => (Ty::Error, Access::Value),
-            },
             Ty::Array(element) | Ty::FixedArray(element, _) => {
                 let index_ty = self.infer(index).0;
                 if !self.integer(&index_ty) {
@@ -1811,6 +1819,7 @@ impl<'a> Checker<'a> {
             },
         };
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && !crate::framework::column_args(callee)
             && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
@@ -1856,17 +1865,6 @@ impl<'a> Checker<'a> {
     /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
     fn method(&mut self, call: &Expr, callee: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
         let pos = call.pos;
-        if is_world(base) && name == "snapshot" {
-            self.world(pos);
-            if !args.is_empty() {
-                self.error(pos, "`world.snapshot()` 不带参数");
-            }
-            let snapshot = self.res.symbols.iter().position(|s| s.module == "std.shell" && s.name == "WorldSnapshot");
-            return match snapshot {
-                Some(index) => Ty::Record(SymId(index)),
-                None => self.bad(pos, "取快照需要标准库的 `std.shell`").0,
-            };
-        }
         self.mark(base);
         let (base_ty, access) = self.infer(base);
         if name == "clone" && self.collection(&base_ty) {
@@ -1889,7 +1887,7 @@ impl<'a> Checker<'a> {
             return Ty::Bool;
         }
         let owner = match &concrete {
-            Ty::Entity => return self.entity_method(name, args, pos),
+            Ty::Entity => return self.entity_method(name, crate::framework::arguments(call), pos),
             Ty::Array(_) | Ty::FixedArray(..) => Some(Owner::Intrinsic("Array".into())),
             Ty::Map(..) => Some(Owner::Intrinsic("Map".into())),
             Ty::OrderedMap(..) => Some(Owner::Intrinsic("OrderedMap".into())),
@@ -1984,7 +1982,7 @@ impl<'a> Checker<'a> {
         let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|name| {
             let argument = if sig.const_generics.contains_key(name) { explicit.next() } else { None };
             let ty = match argument {
-                Some(arg) => self.const_argument(arg, &sig.const_generics[name]),
+                Some(arg) => self.const_argument(&arg.value, &sig.const_generics[name]),
                 None => self.fresh(Kind::Any, pos),
             };
             (name.clone(), ty)
@@ -2172,6 +2170,24 @@ impl<'a> Checker<'a> {
             return self.construct(name, args, pos);
         }
         match name {
+            "snapshot" => {
+                self.world(pos);
+                if !args.is_empty() { self.error(pos, "`snapshot()` 不带参数"); }
+                match self.res.symbols.iter().position(|s| s.module == "std.shell" && s.name == "WorldSnapshot") {
+                    Some(index) => Ty::Record(SymId(index)),
+                    None => self.bad(pos, "取快照需要标准库的 `std.shell`").0,
+                }
+            }
+            "emit" => {
+                self.mutates(pos, "发事件");
+                if let [event] = args {
+                    let ty = self.infer(&event.value).0;
+                    if !matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Event)) {
+                        self.error(pos, "`emit` 的参数应当是一个事件");
+                    }
+                } else { self.error(pos, "需要一个事件"); }
+                Ty::Unit
+            }
             "spawn" => {
                 self.mutates(pos, "生成实体");
                 for arg in args {
@@ -2775,9 +2791,6 @@ fn item_type(item: &Item) -> Ty {
     }
 }
 
-fn is_world(expr: &Expr) -> bool {
-    matches!(&expr.kind, ExprKind::Name(name) if name == "world")
-}
 
 /// 去掉 `#名`：标记不改变被标记的是什么。
 fn peel(expr: &Expr) -> &Expr {

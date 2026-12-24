@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-action work() { for _ in 0..5000001 { }; world.out.n = 1 }
+struct OutState { n: i32 }; var out: OutState = default
+action work() { for _ in 0..5000001 { }; out.n = 1 }

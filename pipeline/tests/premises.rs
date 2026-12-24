@@ -207,16 +207,16 @@ fn lowered_sites_and_region_identities_use_declarations() {
         &[faux::SourceFile {
             path: "base.fx".into(),
             is_mod: false,
-            text: r#"module base : sim
+            text: r#"module base : sim; use std.game.*
 phase p
 const step: fix = 0.5
 struct Item { n: i32 }
 registry Stock: Item
 define Stock.coin = Item { n: 2 }
-resource out { n: fix, m: i32 }
+struct OutState { n: fix, m: i32 }; var out: OutState = default
 fn lookup(id: Id<Stock>) -> i32 { Stock[id].n }
-system folded in p { world.out.n = step; world.out.m = lookup(Stock.coin) }
-system plain in p { world.out.m = 1 }
+system folded in p { out.n = step; out.m = lookup(Stock.coin) }
+system plain in p { out.m = 1 }
 "#
             .into(),
         }],

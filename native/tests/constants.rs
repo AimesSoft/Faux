@@ -34,7 +34,7 @@ fn host() -> faux::SourceFile {
     faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nconst step: fix = 0.5\nresource out { total: fix = 0.0 }\nfn tick() {\n    world.out.total = world.out.total + step\n}".into(),
+        text: "module base : sim\nconst step: fix = 0.5\nstruct OutState { total: fix = 0.0 }; var out: OutState = default\nfn tick() {\n    out.total = out.total + step\n}".into(),
     }
 }
 
@@ -117,7 +117,7 @@ fn lowered_programs_carry_no_literal_pseudo_resources() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nstruct Pair { a: i32, b: i32 = 7 }\nresource out { n: i32 = 0, ok: bool = false, txt: Text = \"\", pair: Pair }\nfn tick() {\n    world.out.n = 3\n    world.out.ok = true\n    world.out.txt = \"hello\"\n    world.out.pair = Pair { a: 1 }\n}".into(),
+        text: "module base : sim\nstruct Pair { a: i32, b: i32 = 7 }\nstruct OutState { n: i32 = 0, ok: bool = false, txt: Text = \"\", pair: Pair }; var out: OutState = default\nfn tick() {\n    out.n = 3\n    out.ok = true\n    out.txt = \"hello\"\n    out.pair = Pair { a: 1 }\n}".into(),
     };
     emit(&directory, &[host]);
     let script = serde_json::from_value(json!({"frames": 1})).unwrap();

@@ -1,5 +1,5 @@
 // 3D 体素浮空岛的表现域渲染逻辑：纯 wgpu.gfx 调用，开放给表现域模组打补丁。
-module voxel.view : view
+module voxel.view : view; use std.game.*
 use voxel.world.*
 use wgpu.gfx.*
 
@@ -27,16 +27,16 @@ fn block_color(kind: i32) -> Color {
 system render_world in render {
     clear(sky_color())
     camera(
-        f32(world.cam.x),
-        f32(world.cam.y),
-        f32(world.cam.z),
-        f32(world.cam.yaw),
-        f32(world.cam.pitch),
+        f32(cam.x),
+        f32(cam.y),
+        f32(cam.z),
+        f32(cam.yaw),
+        f32(cam.pitch),
         fov: 55.0,
     )
     setup_light()
 
-    for (_, blk) in query(Block) {
+    for (_, blk) in query1::<Block>() {
         let h = if blk.kind == 6 { 0.82 } else { 1.0 }
         let cy = if blk.kind == 6 { f32(blk.y) - 0.09 } else { f32(blk.y) }
         draw_box(
@@ -52,9 +52,9 @@ system render_world in render {
 
     // 绕岛旋转的悬浮晶核
     draw_box(
-        f32(world.state.crystal_x),
-        f32(world.state.crystal_y),
-        f32(world.state.crystal_z),
+        f32(state.crystal_x),
+        f32(state.crystal_y),
+        f32(state.crystal_z),
         0.55,
         0.55,
         0.55,
@@ -71,7 +71,7 @@ system render_hud in hud {
     draw_rect_2d(340.0, 534.0, 280.0, 48.0, Color.rgba(0.08, 0.10, 0.14, 0.72))
     for i in 0..5 {
         let sx = 350.0 + f32(i) * 54.0
-        let active = i == world.state.selected_slot
+        let active = i == state.selected_slot
         let border = if active {
             Color.rgba(1.0, 0.92, 0.55, 0.95)
         } else {

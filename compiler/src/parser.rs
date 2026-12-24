@@ -42,7 +42,7 @@ const LEVELS: &[&[(&str, BinOp)]] = &[
 /// 不能当名字用的词。其余的词（`on`、`at`、`after`、`around` 等）只在各自的位置上有特殊含义。
 const RESERVED: &[&str] = &[
     "let", "var", "if", "else", "guard", "match", "for", "in", "while", "loop", "break", "continue", "return",
-    "defer", "emit", "start", "yield", "with", "and", "or", "not", "move", "fn", "define", "alias",
+    "defer", "start", "yield", "with", "and", "or", "not", "move", "fn", "define", "alias",
 ];
 
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
@@ -112,11 +112,7 @@ impl Parser {
         }
     }
 
-    /// 新引入的名字。`world` 有固定的含义，不能另作他用。
     fn binder(&mut self) -> Parse<Binder> {
-        if self.is("world") {
-            return self.fail(format!("{} 有固定的含义，不能用作名字", self.tok()));
-        }
         Ok(Binder { name: self.name()?, id: self.id() })
     }
 
@@ -235,15 +231,14 @@ impl Parser {
                 self.implementation(&mut decls)?;
             } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
                 "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
-                "stage" | "define" | "generate" | "var" | "const" | "task" | "action" | "extend" | "patch" |
-                "system" | "phase" | "resource" | "event" | "component")) {
+                "stage" | "define" | "generate" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
                 applications.push((decls.len(), self.application()?));
             } else {
                 decls.push(self.decl()?);
             }
             self.end_of_statement()?;
         }
-        Ok(File { module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args: self.state_args })
+        Ok(File { implicit: false, module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args: self.state_args })
     }
 
     fn application(&mut self) -> Parse<Application> {
@@ -362,9 +357,6 @@ impl Parser {
                 self.expect("struct")?;
                 self.record(Record::Unique)?
             }
-            "component" => self.record(Record::Component)?,
-            "resource" => self.record(Record::Resource)?,
-            "event" => self.record(Record::Event)?,
             "enum" => DeclKind::Enum { name: self.name()?, variants: self.list("{", "}", Self::variant)? },
             "interface" => {
                 let name = self.name()?;
@@ -417,7 +409,6 @@ impl Parser {
                 DeclKind::Registry { name, entry: self.type_()? }
             }
             "stage" => DeclKind::Stage { name: self.name()?, order: self.orders()? },
-            "phase" => DeclKind::Phase { name: self.name()?, order: self.orders()? },
             "define" => DeclKind::Define(self.define()?),
             "generate" => {
                 let name = self.name()?;
@@ -448,7 +439,6 @@ impl Parser {
             "fn" => DeclKind::Routine(self.routine(RoutineKind::Fn, true)?),
             "task" => DeclKind::Routine(self.routine(RoutineKind::Task, true)?),
             "action" => DeclKind::Routine(self.routine(RoutineKind::Action, true)?),
-            "system" => DeclKind::Routine(self.routine(RoutineKind::System, true)?),
             "extend" => self.extend()?,
             "patch" => DeclKind::Patch(self.patch()?),
             other => return Err(Error { pos, message: format!("不认识的声明 `{other}`") }),
@@ -537,15 +527,9 @@ impl Parser {
         let generics = params.iter().map(|(name, _, _)| name.clone()).collect();
         let bounds = params.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect();
         let const_generics = params.into_iter().filter_map(|(name, ty, _)| ty.map(|ty| (name, ty))).collect();
-        let is_system = flavor == RoutineKind::System;
-        let params = if is_system { vec![] } else { self.list("(", ")", Self::param)? };
+        let params = self.list("(", ")", Self::param)?;
         let result = if self.eat("->") { Some(self.type_()?) } else { None };
-        let phase = if is_system {
-            self.expect("in")?;
-            Some(self.name()?)
-        } else {
-            None
-        };
+        let phase = None;
         let order = self.orders()?;
         let claims = self.claims()?;
         let body = if has_body { Some(self.block()?) } else { None };
@@ -904,10 +888,6 @@ impl Parser {
                 self.bump();
                 StmtKind::Defer(self.block()?)
             }
-            "emit" => {
-                self.bump();
-                StmtKind::Emit(self.expr()?)
-            }
             "start" => {
                 self.bump();
                 StmtKind::Start(self.expr()?)
@@ -1051,7 +1031,7 @@ impl Parser {
                 ExprKind::Field { base: Box::new(expr), name: self.name()? }
             } else if self.is("(") || self.is("::") {
                 let const_args = if self.eat("::") {
-                    Some(self.list("<", ">", Self::unary)?)
+                    Some(self.list("<", ">", |p| Ok(Arg { label: None, value: p.unary()? }))?)
                 } else { None };
                 let args = self.with_records(true, |p| p.list("(", ")", Self::arg))?;
                 ExprKind::Call { callee: Box::new(expr), const_args, args }

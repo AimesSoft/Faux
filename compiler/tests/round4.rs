@@ -50,7 +50,7 @@ fn failed_load_keeps_the_session_and_ready_retry_does_not_step() {
         r#"{{"op":"load","files":[{{"path":"core.fx","text":{}}},{{"path":"t.fx","text":{}}}],"setup":{}}}"#,
         quote(CORE), quote(text), quote(setup),
     ));
-    let ready = load("module t : sim\nresource out { n: i32 = 7 }", "");
+    let ready = load("module t : sim\nstruct OutState { n: i32 = 7 }; var out: OutState = default", "");
     assert!(ready.contains(r#""out":{"n":7}"#), "{ready}");
     assert_eq!(web::handle(r#"{"op":"retry"}"#), ready);
     for (text, setup, error) in [
@@ -67,11 +67,11 @@ fn failed_load_keeps_the_session_and_ready_retry_does_not_step() {
 #[test]
 fn faulted_retry_uses_the_same_inputs() {
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
 struct In { divisor: i32 }
-resource out { n: i32 = 7 }
-system s in p { for x in inputs(In) { world.out.n = 7; world.out.n = 1 / x.divisor } }
+struct OutState { n: i32 = 7 }; var out: OutState = default
+system s in p { for x in inputs::<In>() { out.n = 7; out.n = 1 / x.divisor } }
 "#, &[]);
     let bad = session.input("In", r#"{"divisor":0}"#).unwrap();
     assert!(!session.step(vec![bad]));
@@ -125,11 +125,11 @@ fn deferred_parameters_must_be_values() {
         }
     }
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-task later(x: own i32) { world.out.n += x }
-action also(x: own i32) { world.out.n += x }
+struct OutState { n: i32 }; var out: OutState = default
+task later(x: own i32) { out.n += x }
+action also(x: own i32) { out.n += x }
 fn begin() { let first = 3; let second = 4; start later(move first); schedule(also(move second), frames: 1) }
 "#, &[]);
     session.call("t.begin", vec![]).unwrap();
@@ -141,11 +141,11 @@ fn begin() { let first = 3; let second = 4; start later(move first); schedule(al
 #[test]
 fn explicit_and_tail_returns_both_enter_adjustment() {
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { early: i32, tail: i32 }
+struct OutState { early: i32, tail: i32 }; var out: OutState = default
 fn f(x: bool) -> i32 { if x { return 3 }; 4 }
-system s in p { world.out.early = f(true); world.out.tail = f(false) }
+system s in p { out.early = f(true); out.tail = f(false) }
 "#, &["module m : sim\nuse t.*\npatch change on f { add 2 }"]);
     step(&mut session);
     snapshot_has(&session, r#""early":5,"tail":6"#);
@@ -164,11 +164,11 @@ fn cases_respect_guards_before_fallback() {
 #[test]
 fn extern_boundary_runs_inside_call_step_at_every_call() {
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { first: fix, second: fix }
+struct OutState { first: fix, second: fix }; var out: OutState = default
 fn f() -> fix { floor(1.5) }
-system s in p { world.out.first = f(); world.out.second = floor(3.5) }
+system s in p { out.first = f(); out.second = floor(3.5) }
 "#, &[r#"
 module m : sim
 use t.*
@@ -182,12 +182,12 @@ patch call_step on f at call std.core.floor { map(result) { result + 1.0 } }
 #[test]
 fn integer_adjustments_remain_exact_until_narrowed() {
     let text = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: Wrap<i64>, clipped: i64 }
+struct OutState { n: Wrap<i64>, clipped: i64 }; var out: OutState = default
 fn f() -> Wrap<i64> { 3 }
 fn g() -> i64 { 3 }
-system s in p { world.out.n = f(); world.out.clipped = g() }
+system s in p { out.n = f(); out.clipped = g() }
 "#;
     let mut session = program(text, &[r#"
 module m : sim
@@ -202,10 +202,10 @@ patch clamp on g { scale 9223372036854775807, scale 9223372036854775807, at_most
 #[test]
 fn generic_extern_integer_result_is_narrowed() {
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i8 = 7 }
-system s in p { let a: i8 = -128; world.out.n = abs(a) }
+struct OutState { n: i8 = 7 }; var out: OutState = default
+system s in p { let a: i8 = -128; out.n = abs(a) }
 "#, &[]);
     assert!(!session.step(vec![]));
     assert_eq!(session.fault().unwrap().message, "整数越界");
@@ -223,7 +223,7 @@ fn out_of_range_literals_are_compile_errors_even_for_wrap_and_sat() {
     }
     rejected("module t : sim\nfn unused(x: i8 = 128) {}", &[], "字面量");
     rejected("module t : sim\nstruct Unused { x: fix = 2147483648.0 }", &[], "字面量");
-    let session = program("module t : sim\nresource out { lo: i8 = -128, hi: u64 = 18446744073709551615, min_fix: fix = -2147483648.0 }", &[]);
+    let session = program("module t : sim\nstruct OutState { lo: i8 = -128, hi: u64 = 18446744073709551615, min_fix: fix = -2147483648.0 }; var out: OutState = default", &[]);
     snapshot_has(&session, r#""lo":-128,"hi":18446744073709551615,"min_fix":-2147483648"#);
 }
 
@@ -239,7 +239,7 @@ const B: i32 = size() + 1
 fn size() -> i32 { var count = 0; for (id, entry) in Entries { count += 1 }; count }
 define Entries.first = Entry { n: A }
 define Entries.second = Entry { n: 4 }
-resource out { n: i32 = A, zero: i32 }
+struct OutState { n: i32 = A, zero: i32 }; var out: OutState = default
 "#, &[]);
     snapshot_has(&session, r#""out":{"n":2,"zero":0}"#);
     snapshot_has(&session, r#""first":{"n":2}"#);
@@ -249,10 +249,10 @@ resource out { n: i32 = A, zero: i32 }
 
 #[test]
 fn constants_reject_transitive_world_reads_and_writes() {
-    for operation in ["world.out.n", "{ world.out.n += 1; 0 }", "{ for x in inputs(In) {}; 0 }"] {
+    for operation in ["out.n", "{ out.n += 1; 0 }", "{ for x in inputs(In) {}; 0 }"] {
         let text = format!(r#"
-module t : sim
-resource out {{ n: i32 }}
+module t : sim; use std.game.*
+struct OutState {{ n: i32 }}; var out: OutState = default
 struct In {{ n: i32 }}
 fn relay() -> i32 {{ read() }}
 fn read() -> i32 {{ {operation} }}
@@ -262,21 +262,21 @@ const K: i32 = relay()
     }
     rejected(r#"
 module t : sim
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 const K: i32 = 3
-"#, &["module m : sim\nuse t.*\npatch read on K { replace() { world.out.n } }"], "常量的初值不能读写世界");
+"#, &["module m : sim\nuse t.*\npatch read on K { replace() { out.n } }"], "常量的初值不能读写世界");
 }
 
 #[test]
 fn when_allows_world_reads_and_local_mutation() {
     let text = r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 = 2 }
+struct OutState { n: i32 = 2 }; var out: OutState = default
 fn increment(x: inout i32) { x += 1 }
-fn condition() -> bool { var local = 0; increment(&local); world.out.n == local + 1 }
+fn condition() -> bool { var local = 0; increment(&local); out.n == local + 1 }
 fn f() -> i32 { 3 }
-system s in p { world.out.n = f() }
+system s in p { out.n = f() }
 "#;
     let built = compile(text, &["module m : sim\nuse t.*\npatch yes when condition() on f { add 2 }"]);
     for (name, reads) in [("condition", true), ("increment", false), ("f", true)] {
@@ -293,11 +293,11 @@ system s in p { world.out.n = f() }
 fn all_when_guards_reject_writes_through_recursion_aliases_and_patches() {
     let text = r#"
 module t : sim
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn change(x: inout i32) { alias alias_x = x; alias_x += 1 }
 fn helper(x: inout i32, n: i32) { if n > 0 { relay(&x, n - 1) } else { change(&x) } }
 fn relay(x: inout i32, n: i32) { helper(&x, n) }
-fn impure() -> bool { alias alias_n = world.out.n; relay(&alias_n, 1); true }
+fn impure() -> bool { alias alias_n = out.n; relay(&alias_n, 1); true }
 fn pure() -> bool { true }
 fn f() -> i32 { 3 }
 "#;
@@ -308,11 +308,11 @@ fn f() -> i32 { 3 }
     rejected(text, &[r#"
 module m : sim
 use t.*
-patch writer on pure { before { world.out.n = 1 } }
+patch writer on pure { before { out.n = 1 } }
 patch bad when pure() on f { replace() { 4 } }
 "#], "`when` 不能改世界");
     let guarded_case = fixture!("guardmod").replace("when false", "when impure()");
-    let match_text = format!("{}\nfn impure() -> bool {{ world.out.n = 1; true }}", fixture!("guard"));
+    let match_text = format!("{}\nfn impure() -> bool {{ out.n = 1; true }}", fixture!("guard"));
     rejected(&match_text, &[&guarded_case], "`when` 不能改世界");
 }
 
@@ -320,7 +320,7 @@ patch bad when pure() on f { replace() { 4 } }
 fn effects_follow_replaced_call_positions_and_implicit_defaults() {
     let text = r#"
 module t : sim
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn noop(x: inout i32) {}
 fn condition() -> bool { var local = 0; noop(&local); true }
 fn f() -> i32 { 3 }
@@ -328,7 +328,7 @@ fn f() -> i32 { 3 }
     rejected(text, &[r#"
 module outer : sim
 use t.*
-patch swap on condition at call noop { around(x) { next(&world.out.n) } }
+patch swap on condition at call noop { around(x) { next(&out.n) } }
 patch bad when condition() on f { before {} }
 "#, r#"
 module inner : sim
@@ -338,8 +338,8 @@ patch write on condition at call noop { replace(x) { x += 1 } }
 
     rejected(r#"
 module t : sim
-resource out { n: i32 }
-struct Item { n: i32 = world.out.n }
+struct OutState { n: i32 }; var out: OutState = default
+struct Item { n: i32 = out.n }
 fn from_default(x: Item = Item {}) -> i32 { x.n }
 const K: i32 = from_default()
 "#, &[], "常量的初值不能读写世界");
@@ -348,15 +348,15 @@ const K: i32 = from_default()
 #[test]
 fn defaults_read_preceding_arguments_and_restore_recursive_bindings() {
     let mut session = program(r#"
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32, trace: i32 }
-fn mark(x: i32) -> i32 { world.out.trace = world.out.trace * 10 + x; x }
+struct OutState { n: i32, trace: i32 }; var out: OutState = default
+fn mark(x: i32) -> i32 { out.trace = out.trace * 10 + x; x }
 fn f(a: i32, b: i32 = mark(a + 1), c: i32 = b + 1) -> i32 {
     if a == 1 { let sub = f(0); return a * 100 + b * 10 + c + sub }
     a * 100 + b * 10 + c
 }
-system s in p { world.out.n = f(mark(1)) }
+system s in p { out.n = f(mark(1)) }
 "#, &[]);
     step(&mut session);
     snapshot_has(&session, r#""n":135,"trace":121"#);
@@ -365,10 +365,10 @@ system s in p { world.out.n = f(mark(1)) }
 #[test]
 fn setup_events_commit_and_failed_host_calls_publish_nothing() {
     let mut session = program(r#"
-module t : sim
-event Ping { n: i32 }
-fn begin() { emit Ping { n: 5 } }
-fn bad() { emit Ping { n: 99 }; let bad = 1 / 0 }
+module t : sim; use std.game.*
+struct Ping { n: i32 }; impl Event for Ping {}
+fn begin() { emit(Ping { n: 5 }) }
+fn bad() { emit(Ping { n: 99 }); let bad = 1 / 0 }
 "#, &[]);
     session.call("t.begin", vec![]).unwrap();
     assert!(session.call("t.bad", vec![]).is_err());
@@ -453,7 +453,7 @@ fn direct_map_assignment_inserts_but_alias_assignment_does_not() {
     let mut session = program(fixture!("map"), &[]);
     assert!(!session.step(vec![]));
     assert_eq!(session.fault().unwrap().kind, "MissingKey");
-    let direct = fixture!("map").replace("alias old = world.out.xs[3]; old = 9", "world.out.xs[3] = 9");
+    let direct = fixture!("map").replace("alias old = out.xs[3]; old = 9", "out.xs[3] = 9");
     let mut session = program(&direct, &[]);
     step(&mut session);
     snapshot_has(&session, r#""xs":[[3,9]]"#);

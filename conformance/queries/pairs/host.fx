@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-component H { n:i32 }
+struct OutState { n: i32 }; var out: OutState = default
+struct H { n:i32 }; impl Component for H {}
 system s in p {
 for i in 1..4 { let e = spawn(H { n:i }) }
-for ((_,a),(_,b)) in pairs(query(H)) { world.out.n = world.out.n * 100 + a.n * 10 + b.n }
+for ((_,a),(_,b)) in pairs(query1::<H>()) { out.n = out.n * 100 + a.n * 10 + b.n }
 }

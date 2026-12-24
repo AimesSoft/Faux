@@ -9,7 +9,7 @@ use tidegarden.weather.damage
 /// 风暴期间流向反过来。
 patch reverse_flow on advance_tide at expr #flow {
     map(flow) {
-        if world.storm.level > 0 { Flow { dx: -flow.dx, dy: -flow.dy } } else { flow }
+        if storm.level > 0 { Flow { dx: -flow.dx, dy: -flow.dy } } else { flow }
     }
 }
 

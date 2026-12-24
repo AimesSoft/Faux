@@ -333,7 +333,7 @@ fn real_image_rejects_replaced_function_and_keeps_independent_native_entry() {
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nresource out { n: i32 }\nfn changed() -> i32 { 1 }\nfn leaf() -> i32 { 2 }\nfn left() { world.out.n = changed() }\nfn right() { world.out.n = 3 }\nfn work(x: inout i32) { x = leaf() + 5 }\ntask worker() { work(&world.out.n); world.out.n += 1 }\nfn begin() { start worker() }".into(),
+        text: "module base : sim\nstruct OutState { n: i32 }; var out: OutState = default\nfn changed() -> i32 { 1 }\nfn leaf() -> i32 { 2 }\nfn left() { out.n = changed() }\nfn right() { out.n = 3 }\nfn work(x: inout i32) { x = leaf() + 5 }\ntask worker() { work(&out.n); out.n += 1 }\nfn begin() { start worker() }".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(), is_mod: true,
@@ -485,7 +485,7 @@ fn table_image_reads_session_constants_and_calls_patched_code() {
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nresource out { item: Item }\nfn leaf() -> i32 { #value (1) }\nfn run() { world.out.item.n = interval + leaf() }\nfn construct() { world.out.item = Item { n: 3 } }".into(),
+        text: "module base : sim\nconst interval: i32 = 4\nstruct Item { n: i32 }\nstruct OutState { item: Item }; var out: OutState = default\nfn leaf() -> i32 { #value (1) }\nfn run() { out.item.n = interval + leaf() }\nfn construct() { out.item = Item { n: 3 } }".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(), is_mod: true,
@@ -605,7 +605,7 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
     fs::create_dir_all(&dir).unwrap();
     let host = faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nresource out { pair: Pair, n: i32 }\nfn bump() { world.out.n = world.out.n + 1 }\nfn keep() {\n    let p = world.out.pair\n    world.out.pair = p\n}".into(),
+        text: "module base : sim\nstruct Pair { a: i32, b: i32 }\nstruct OutState { pair: Pair, n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nfn keep() {\n    let p = out.pair\n    out.pair = p\n}".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(), is_mod: true,

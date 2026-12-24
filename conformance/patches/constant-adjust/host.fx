@@ -1,5 +1,5 @@
-module constants : sim
+module constants : sim; use std.game.*
 phase tick
 const interval: i32 = 4
-resource out { n: i32 }
-system read_interval in tick { world.out.n = interval }
+struct OutState { n: i32 }; var out: OutState = default
+system read_interval in tick { out.n = interval }

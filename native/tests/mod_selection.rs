@@ -130,7 +130,7 @@ fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
 fn a_constant_change_deselects_the_callers_that_inlined_it() {
     let outcome = run(
         "inline-constant",
-        "module base : sim\nphase p\nconst step: i32 = 2\nresource out { n: i32, m: i32 }\nfn leaf() -> i32 { step }\nfn top() -> i32 { leaf() + 1 }\nsystem tick in p { world.out.n = world.out.n + top() }\nsystem other in p { world.out.m = world.out.m + 5 }",
+        "module base : sim; use std.game.*\nphase p\nconst step: i32 = 2\nstruct OutState { n: i32, m: i32 }; var out: OutState = default\nfn leaf() -> i32 { step }\nfn top() -> i32 { leaf() + 1 }\nsystem tick in p { out.n = out.n + top() }\nsystem other in p { out.m = out.m + 5 }",
         "module addon : sim\nuse base.*\npatch faster on step { add 3 }",
         3,
     );
@@ -156,7 +156,7 @@ fn a_constant_change_deselects_the_callers_that_inlined_it() {
 fn an_extended_nested_member_is_attributed_to_the_extension() {
     let outcome = run(
         "nested-member",
-        "module base : sim\nphase p\nstruct Inner { a: i32 }\nstruct Outer { inner: Inner, x: i32 }\nresource out { n: i32, k: i32 }\nfn pick(o: Outer) -> i32 { o.x + o.inner.a }\nsystem tick in p { world.out.n = pick(Outer { inner: Inner { a: 2 }, x: 5 }) }\nsystem keep in p { world.out.k = world.out.k + 1 }",
+        "module base : sim; use std.game.*\nphase p\nstruct Inner { a: i32 }\nstruct Outer { inner: Inner, x: i32 }\nstruct OutState { n: i32, k: i32 }; var out: OutState = default\nfn pick(o: Outer) -> i32 { o.x + o.inner.a }\nsystem tick in p { out.n = pick(Outer { inner: Inner { a: 2 }, x: 5 }) }\nsystem keep in p { out.k = out.k + 1 }",
         "module addon : sim\nuse base.*\nextend Inner { b: i64 = 7 }",
         2,
     );
@@ -172,7 +172,7 @@ fn an_extended_nested_member_is_attributed_to_the_extension() {
 fn a_new_sum_branch_is_attributed_to_the_extension() {
     let outcome = run(
         "sum-branch",
-        "module base : sim\nphase p\nenum Shape { Dot(i32), Gap }\nresource out { n: i32 }\nfn size(s: Shape) -> i32 { match s { Shape.Dot(v) => v, Shape.Gap => 0 } }\nsystem tick in p { world.out.n = world.out.n + size(Shape.Dot(4)) }",
+        "module base : sim; use std.game.*\nphase p\nenum Shape { Dot(i32), Gap }\nstruct OutState { n: i32 }; var out: OutState = default\nfn size(s: Shape) -> i32 { match s { Shape.Dot(v) => v, Shape.Gap => 0 } }\nsystem tick in p { out.n = out.n + size(Shape.Dot(4)) }",
         "module addon : sim\nuse base.*\nextend Shape { Wide(i64) else Shape.Gap }",
         2,
     );
@@ -191,7 +191,7 @@ fn a_new_sum_branch_is_attributed_to_the_extension() {
 fn old_versions_are_rejected_for_an_earlier_named_field_and_a_wider_branch() {
     let record = run(
         "earlier-field",
-        "module base : sim\nphase p\nstruct Extended { z_value: i32 }\nresource out { n: i32 }\nfn read(e: Extended) -> i32 { e.z_value }\nsystem tick in p { world.out.n = read(Extended { z_value: 7 }) }",
+        "module base : sim; use std.game.*\nphase p\nstruct Extended { z_value: i32 }\nstruct OutState { n: i32 }; var out: OutState = default\nfn read(e: Extended) -> i32 { e.z_value }\nsystem tick in p { out.n = read(Extended { z_value: 7 }) }",
         "module addon : sim\nuse base.*\nextend Extended { a_extension: i32 = 100 }",
         2,
     );
@@ -201,7 +201,7 @@ fn old_versions_are_rejected_for_an_earlier_named_field_and_a_wider_branch() {
 
     let sum = run(
         "wider-branch",
-        "module base : sim\nphase p\nenum Choice { Narrow(i32), Empty }\nresource out { n: i32 }\nfn read(c: Choice) -> i32 { match c { Choice.Narrow(v) => v, Choice.Empty => 1 } }\nsystem tick in p { world.out.n = read(Choice.Narrow(9)) }",
+        "module base : sim; use std.game.*\nphase p\nenum Choice { Narrow(i32), Empty }\nstruct OutState { n: i32 }; var out: OutState = default\nfn read(c: Choice) -> i32 { match c { Choice.Narrow(v) => v, Choice.Empty => 1 } }\nsystem tick in p { out.n = read(Choice.Narrow(9)) }",
         "module addon : sim\nuse base.*\nextend Choice { Wide(i64) else Choice.Empty }",
         2,
     );
@@ -216,7 +216,7 @@ fn old_versions_are_rejected_for_an_earlier_named_field_and_a_wider_branch() {
 fn appending_a_field_keeps_versions_that_project_earlier_fields() {
     let outcome = run(
         "append-field",
-        "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Pair { z: i32 }\nresource out { n: i32 }\nfn bump(p: inout Pair) { p.z = p.z + bonus }\nsystem tick in p {\n    var local = Pair { z: 10 }\n    bump(&local)\n    world.out.n = world.out.n + local.z\n}",
+        "module base : sim; use std.game.*\nphase p\nconst bonus: i32 = 1\nstruct Pair { z: i32 }\nstruct OutState { n: i32 }; var out: OutState = default\nfn bump(p: inout Pair) { p.z = p.z + bonus }\nsystem tick in p {\n    var local = Pair { z: 10 }\n    bump(&local)\n    out.n = out.n + local.z\n}",
         "module addon : sim\nuse base.*\nextend Pair { a: i32 = 50 }\npatch more on bonus { add 2 }",
         3,
     );
@@ -234,7 +234,7 @@ fn appending_a_field_keeps_versions_that_project_earlier_fields() {
 fn extending_an_earlier_inner_member_rejects_offset_dependent_versions() {
     let outcome = run(
         "inner-member",
-        "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Inner { a: i32 }\nstruct Outer { inner: Inner, x: i32 }\nresource out { n: i32 }\nfn get(o: inout Outer) -> i32 { o.x + bonus }\nsystem tick in p {\n    var local = Outer { inner: Inner { a: 2 }, x: 5 }\n    world.out.n = world.out.n + get(&local)\n}",
+        "module base : sim; use std.game.*\nphase p\nconst bonus: i32 = 1\nstruct Inner { a: i32 }\nstruct Outer { inner: Inner, x: i32 }\nstruct OutState { n: i32 }; var out: OutState = default\nfn get(o: inout Outer) -> i32 { o.x + bonus }\nsystem tick in p {\n    var local = Outer { inner: Inner { a: 2 }, x: 5 }\n    out.n = out.n + get(&local)\n}",
         "module addon : sim\nuse base.*\nextend Inner { b: i64 = 7 }\npatch more on bonus { add 2 }",
         3,
     );
@@ -249,7 +249,7 @@ fn extending_an_earlier_inner_member_rejects_offset_dependent_versions() {
 fn widening_an_earlier_sum_member_rejects_offset_dependent_versions() {
     let outcome = run(
         "sum-member",
-        "module base : sim\nphase p\nconst bonus: i32 = 1\nstruct Two { a: i32, b: i32 }\nenum Choice { Narrow(i32), Empty }\nstruct Row { choice: Choice, x: i32 }\nresource out { n: i32 }\nfn get(r: inout Row) -> i32 { r.x + bonus }\nsystem tick in p {\n    var local = Row { choice: Choice.Narrow(3), x: 5 }\n    world.out.n = world.out.n + get(&local)\n}",
+        "module base : sim; use std.game.*\nphase p\nconst bonus: i32 = 1\nstruct Two { a: i32, b: i32 }\nenum Choice { Narrow(i32), Empty }\nstruct Row { choice: Choice, x: i32 }\nstruct OutState { n: i32 }; var out: OutState = default\nfn get(r: inout Row) -> i32 { r.x + bonus }\nsystem tick in p {\n    var local = Row { choice: Choice.Narrow(3), x: 5 }\n    out.n = out.n + get(&local)\n}",
         "module addon : sim\nuse base.*\nextend Choice { Wide(Two) else Choice.Empty }\npatch more on bonus { add 2 }",
         3,
     );
@@ -269,7 +269,7 @@ fn summary_has_debt(outcome: &Outcome) -> bool {
 fn extending_an_array_element_record_changes_the_stride() {
     let outcome = run(
         "array-stride",
-        "module base : sim\nphase p\nstruct Pair { x: i32, y: i32 }\nresource out { n: i32 }\nfn sum() -> i32 {\n    var xs = [Pair { x: 1, y: 2 }, Pair { x: 3, y: 4 }]\n    xs[1].x + xs[0].y + xs[1].y\n}\nsystem tick in p { world.out.n = world.out.n + sum() }",
+        "module base : sim; use std.game.*\nphase p\nstruct Pair { x: i32, y: i32 }\nstruct OutState { n: i32 }; var out: OutState = default\nfn sum() -> i32 {\n    var xs = [Pair { x: 1, y: 2 }, Pair { x: 3, y: 4 }]\n    xs[1].x + xs[0].y + xs[1].y\n}\nsystem tick in p { out.n = out.n + sum() }",
         "module addon : sim\nuse base.*\nextend Pair { z: i32 = 9 }",
         3,
     );
@@ -281,26 +281,26 @@ fn extending_an_array_element_record_changes_the_stride() {
 /// 以及模组追加一个名字排在前面的字段后，结果都与 exec 一致。
 #[test]
 fn records_whose_declaration_order_differs_from_name_order_agree_with_exec() {
-    let host = "module base : sim\nphase p\n\
+    let host = "module base : sim; use std.game.*\nphase p\n\
 struct Pair { y: i32, x: i32 }\n\
 struct Wide { b: i64, a: i64 }\n\
 struct Mixed { z: i32, b: i64, a: i32 }\n\
 struct Holder { second: Pair, first: Wide, tail: Mixed }\n\
-resource out { n: i32, w: i64, m: i32, held: Holder }\n\
+struct OutState { n: i32, w: i64, m: i32, held: Holder }; var out: OutState = default\n\
 fn make(a: i32, b: i32) -> Pair { Pair { y: a, x: b } }\n\
 fn swap(p: Pair) -> Pair { Pair { y: p.x, x: p.y } }\n\
 fn widen(n: i64) -> Wide { Wide { b: n + 1, a: n + 2 } }\n\
 fn tail(m: Mixed) -> i64 { m.b - 3 }\nfn mix(m: Mixed) -> i32 { m.a * 10 + m.z }\n\
 fn nudge(p: inout Pair) { p.y = p.y + 1; p.x = p.x * 2 }\n\
 system tick in p {\n\
-    var p = swap(make(world.out.n + 3, 5))\n\
+    var p = swap(make(out.n + 3, 5))\n\
     nudge(&p)\n\
-    let w = widen(world.out.w)\n\
+    let w = widen(out.w)\n\
     let m = Mixed { z: 1, b: w.b, a: 7 }\n\
-    world.out.n = p.y - p.x\n\
-    world.out.w = tail(m) + w.a\n\
-    world.out.m = mix(m) + p.x\n\
-    world.out.held = Holder { second: p, first: w, tail: m }\n\
+    out.n = p.y - p.x\n\
+    out.w = tail(m) + w.a\n\
+    out.m = mix(m) + p.x\n\
+    out.held = Holder { second: p, first: w, tail: m }\n\
 }";
     let addon = "module addon : sim\nuse base.*\nextend Pair { a_first: i32 = 100 }\nextend Wide { c: i64 = 1 }\nextend Mixed { aa: i32 = 3 }";
     let outcome = run("declaration-order", host, addon, 4);

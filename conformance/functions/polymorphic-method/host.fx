@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
 interface Go { fn go(self: ref Self) }
 impl<T> Go for [T] {

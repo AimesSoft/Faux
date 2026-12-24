@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
-    world.out.n = 1
+    out.n = 1
     let divide = fn(x: i32) -> i32 { 10 / x }
-    world.out.n = divide(0)
+    out.n = divide(0)
 }

@@ -1,4 +1,5 @@
 module tidegarden.setup : sim
+use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 use tidegarden.commands.plant
@@ -6,8 +7,8 @@ use tidegarden.rays.release_ray
 
 /// 开局：一笔启动养分，一座种好的小庭园，几只游鳐。由外壳在第一帧之前调用。
 fn new_game() {
-    world.rng.state = 20261127
-    world.economy.nutrients = 400
+    rng.state = 20261127
+    economy.nutrients = 400
 
     plant(Reefs.filter, Cell { x: 9, y: 9 })
     plant(Reefs.filter, Cell { x: 10, y: 9 })
@@ -28,7 +29,7 @@ fn new_game() {
         if def.value <= 2 { basic.push(id) }
     }
     var turn: i32 = 0
-    for (_, reef, store) in query(Reef, &Store) {
+    for (_, reef, store) in query2::<Reef, &Store>() {
         if Reefs[reef.kind].role == ReefRole.Filter {
             store.wanted = basic[turn % basic.len()]
             turn += 1

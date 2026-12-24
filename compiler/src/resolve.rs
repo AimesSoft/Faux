@@ -50,7 +50,7 @@ pub enum Target {
     Local(LocalId),
     Sym(SymId),
     Module(String),
-    /// 编译器内建的名字，如 `world`、`query`、`i32`。
+    /// 内建类型和外部原语。
     Intrinsic,
     Variant(SymId, Name),
     Entry(SymId, Name),
@@ -123,7 +123,7 @@ pub const INTRINSIC_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
     "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
 ];
-const INTRINSIC_VALUES: &[&str] = &["world", "spawn", "destroy", "query", "pairs", "inputs", "events", "schedule", "todo"];
+const INTRINSIC_VALUES: &[&str] = &["schedule", "todo", "snapshot"];
 
 /// 所有模块自动引入的模块。
 const PRELUDE: &str = "std.core";
@@ -270,7 +270,7 @@ impl<'a> Resolver<'a> {
                 let on_type = matches!(&decl.kind, DeclKind::Routine(routine) if routine.name.len() > 1);
                 if on_type {
                     // 挂到类型上要先知道那个类型是谁，等引入表建好再做。
-                } else if INTRINSIC_TYPES.contains(&name.as_str()) || INTRINSIC_VALUES.contains(&name.as_str()) {
+                } else if INTRINSIC_TYPES.contains(&name.as_str()) && name != "Entity" || INTRINSIC_VALUES.contains(&name.as_str()) {
                     self.error(file, decl.pos, format!("`{name}` 是内建的名字，不能另行声明"));
                 } else if names.insert(name.clone(), id).is_some() {
                     self.error(file, decl.pos, format!("`{name}` 在这个模块里声明了两次"));
@@ -409,15 +409,25 @@ impl<'a> Resolver<'a> {
         let own = self.module_name(ctx.file);
         let imports = self.imports.get(ctx.file);
         if let Some(target) = imports.and_then(|i| i.named.get(name)) {
+            if let Target::Sym(id) = target {
+                let sym = &self.out.symbols[id.0];
+                if sym.module == "std.game" && self.program.files[sym.file].1.decls[sym.decl].external {
+                    return Some(Target::Intrinsic);
+                }
+            }
             return Some(target.clone());
         }
         let globs = imports.into_iter().flat_map(|i| i.globs.iter().map(String::as_str));
         for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
             if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
+                let sym = &self.out.symbols[id.0];
+                if sym.module == "std.game" && self.program.files[sym.file].1.decls[sym.decl].external {
+                    return Some(Target::Intrinsic);
+                }
                 return Some(Target::Sym(*id));
             }
         }
-        let intrinsic = INTRINSIC_TYPES.contains(&name) || INTRINSIC_VALUES.contains(&name);
+        let intrinsic = INTRINSIC_TYPES.contains(&name) && name != "Entity" || INTRINSIC_VALUES.contains(&name);
         intrinsic.then_some(Target::Intrinsic)
     }
 
@@ -876,7 +886,7 @@ impl<'a> Resolver<'a> {
                 });
             }
             StmtKind::Return(value) => value.iter().for_each(|value| self.expr(ctx, value)),
-            StmtKind::Emit(expr) | StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(ctx, expr),
+            StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(ctx, expr),
             StmtKind::Yield { .. } if ctx.in_lambda => self.error(ctx.file, stmt.pos, "匿名函数不能 `yield`"),
             StmtKind::Break | StmtKind::Continue | StmtKind::Yield { .. } => {}
         }
@@ -937,7 +947,15 @@ impl<'a> Resolver<'a> {
                 None if ctx.patch.is_some() && (name == "host" || name == "next") => {
                     self.error(ctx.file, expr.pos, format!("`{name}` 不能用在这里"))
                 }
-                None => self.error(ctx.file, expr.pos, format!("找不到名字 `{name}`")),
+                None => {
+                    let mut modules: Vec<_> = self.out.symbols.iter()
+                        .filter(|s| s.kind == SymKind::State && s.name == *name)
+                        .map(|s| s.module.as_str()).collect();
+                    modules.sort_unstable();
+                    let message = if modules.is_empty() { format!("找不到名字 `{name}`") }
+                        else { format!("没有引入资源 `{name}`；它在模块 `{}` 中", modules.join("`、`")) };
+                    self.error(ctx.file, expr.pos, message);
+                }
             },
             ExprKind::Field { base, name } => self.field(ctx, expr, base, name),
             ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter().for_each(|item| self.expr(ctx, item)),
@@ -976,7 +994,12 @@ impl<'a> Resolver<'a> {
             ExprKind::Call { callee, const_args, args } => {
                 self.out.visible.insert(key, ctx.visible());
                 self.expr(ctx, callee);
-                for arg in const_args.iter().flatten() {
+                let external = matches!(self.out.refs.get(&(ctx.file, callee.id)), Some(Target::Intrinsic) | None);
+                for Arg { value: arg, .. } in const_args.iter().flatten() {
+                    if external && crate::framework::column_args(callee) {
+                        self.expr(ctx, arg);
+                        continue;
+                    }
                     match &arg.kind {
                         ExprKind::Int(_) | ExprKind::Decimal(_) => (),
                         ExprKind::Unary { op: UnOp::Neg, operand } if matches!(operand.kind, ExprKind::Int(_) | ExprKind::Decimal(_)) => (),
@@ -1082,30 +1105,6 @@ impl<'a> Resolver<'a> {
             return;
         }
 
-        if matches!(&base.kind, ExprKind::Name(world) if world == "world") && self.lookup(ctx, "world") == Some(Target::Intrinsic) {
-            self.out.refs.insert((ctx.file, base.id), Target::Intrinsic);
-            // `world.snapshot()` 是内建的；其余是资源的名字。
-            let resource = |sym: &Symbol| matches!(self.program.files[sym.file].1.decls[sym.decl].kind,
-                DeclKind::Record { flavor: Record::Resource, .. });
-            match self.lookup(ctx, name) {
-                Some(target @ Target::Sym(id)) if resource(&self.out.symbols[id.0]) => {
-                    self.out.refs.insert(key, target);
-                }
-                _ if name == "snapshot" => {}
-                _ => {
-                    let mut modules: Vec<_> = self.out.symbols.iter()
-                        .filter(|sym| sym.name == *name && resource(sym))
-                        .map(|sym| sym.module.as_str()).collect();
-                    modules.sort_unstable();
-                    modules.dedup();
-                    let message = if modules.is_empty() { format!("没有名为 `{name}` 的资源") }
-                        else { format!("没有引入资源 `{name}`；它在模块 `{}` 中", modules.join("`、`")) };
-                    self.error(ctx.file, expr.pos, message);
-                }
-            }
-            return;
-        }
-
         // 整段写出的模块名开头的链，如 `lib.sub.f`。
         if let Some(path) = as_path(expr)
             && self.lookup(ctx, &path[0]).is_none()
@@ -1117,10 +1116,6 @@ impl<'a> Resolver<'a> {
         }
 
         self.expr(ctx, base);
-        // `world.资源` 是一个值，后面跟的是它的字段。
-        if matches!(&base.kind, ExprKind::Field { base: root, .. } if self.out.refs.get(&(ctx.file, root.id)) == Some(&Target::Intrinsic)) {
-            return;
-        }
         let Some(target) = self.out.refs.get(&(ctx.file, base.id)).cloned() else { return };
         let base_name = match &base.kind {
             ExprKind::Name(name) | ExprKind::Field { name, .. } => name.as_str(),

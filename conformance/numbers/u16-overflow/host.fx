@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: u16 }
+struct OutState { n: u16 }; var out: OutState = default
 system s in p {
 var x: u16 = 65535
 x += 1
-world.out.n = x
+out.n = x
 }

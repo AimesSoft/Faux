@@ -139,9 +139,7 @@ impl Machine {
     pub fn new(code: Rc<Program>, natives: &[(&str, Native)]) -> Machine {
         let mod_files = code.files.iter().map(|(_, module)| code.mods.contains(module)).collect();
         Machine {
-            registries: code.entry_keys.iter().map(|(id, keys)| {
-                (*id, keys.iter().map(|key| (key.clone(), Value::Unit)).collect())
-            }).collect(),
+            registries: HashMap::new(),
             code,
             state: State::default(),
             registry_versions: HashMap::new(),
@@ -846,7 +844,6 @@ impl Machine {
                     let Value::Id(_, index) = self.value(*id)? else {
                         return Err(Trouble::Internal("这里应当是编号".into()));
                     };
-                    if !self.registry_versions.contains_key(&(*registry, index as usize)) { return Err(Trouble::Missing); }
                     let value = self.registry_value(*registry, index as usize).ok_or(Trouble::Missing)?.clone();
                     self.set(*dst, value);
                 }
@@ -854,14 +851,17 @@ impl Machine {
                     let entries = self.registries.get(registry);
                     let index = entries.and_then(|entries| entries.iter().enumerate().position(|(index, (existing, _))|
                         existing == name && self.registry_value(*registry, index).is_some()));
-                    let index = index.ok_or(Trouble::Internal(format!("注册表里没有 `{name}`")))?;
+                    // 前向引用只公开编号；尚未登记的条目不可读、不可遍历。
+                    let index = index.or_else(|| code.entry_keys.get(registry)?.iter().position(|key| key == name))
+                        .ok_or(Trouble::Internal(format!("注册表里没有 `{name}`")))?;
                     self.set(*dst, Value::Id(*registry, index as u32));
                 }
                 Instr::IdName(dst, id) => {
                     let Value::Id(registry, index) = self.value(*id)? else {
                         return Err(Trouble::Internal("这里应当是编号".into()));
                     };
-                    let name = self.registries[&registry][index as usize].0.clone();
+                    let name = self.registries.get(&registry).and_then(|entries| entries.get(index as usize))
+                        .map(|entry| entry.0.clone()).unwrap_or_else(|| code.entry_keys[&registry][index as usize].clone());
                     self.set(*dst, Value::Text(name));
                 }
                 Instr::Snapshot(dst) => {

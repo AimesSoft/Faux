@@ -1,10 +1,10 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
 for i in 0..8 {
  guard i != 1 else { continue }
  if i == 4 { break }
- world.out.n += i
+ out.n += i
 }
 }

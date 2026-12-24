@@ -37,11 +37,11 @@ fn generate(seed: u64) -> (Vec<SourceFile>, bool) {
     let value = random.number(3);
     let offset = random.pick(1_000_000);
     let mut body = format!(
-        "module sample : sim\nphase tick\nstruct Signal {{ value: i32 }}\nresource counter {{ value: i32 }}\nfn adjust(arg: i32) -> i32 {{ #amount (arg + {offset}) }}\nsystem advance in tick {{\nfor signal in inputs(Signal) {{ world.counter.value += signal.value }}\nworld.counter.value += adjust({value})\n}}\n"
+        "module sample : sim; use std.game.*\nphase tick\nstruct Signal {{ value: i32 }}\nstruct CounterState {{ value: i32 }}; var counter: CounterState = default\nfn adjust(arg: i32) -> i32 {{ #amount (arg + {offset}) }}\nsystem advance in tick {{\nfor signal in inputs::<Signal>() {{ counter.value += signal.value }}\ncounter.value += adjust({value})\n}}\n"
     );
     let mut extras = Vec::new();
     if random.pick(3) == 0 {
-        body.push_str("enum Mode { Idle, Busy }\ncomponent Item { value: i32 }\ntask later() { yield\nworld.counter.value += 1 }\nsystem queue in tick after advance { start later()\nfor (_, item) in query(Item) { world.counter.value += item.value } }\n");
+        body.push_str("enum Mode { Idle, Busy }\nstruct Item { value: i32 }; impl Component for Item {}\ntask later() { yield\ncounter.value += 1 }\nsystem queue in tick after advance { start later()\nfor (_, item) in query1::<Item>() { counter.value += item.value } }\n");
         extras.push(source("addon.fx", format!("module addon : sim\nuse sample.*\nextend Mode {{ Pause else Mode.Idle }}\npatch change on adjust at expr #amount {{ add {} }}\n", random.pick(12)), true));
     }
     if random.pick(6) == 0 {

@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { xs: Map<i32,i32> }
-system s in p { alias old = world.out.xs[3]; old = 9 }
+struct OutState { xs: Map<i32,i32> }; var out: OutState = default
+system s in p { alias old = out.xs[3]; old = 9 }

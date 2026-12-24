@@ -1,9 +1,9 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { xs:[i32] }
+struct OutState { xs:[i32] }; var out: OutState = default
 fn bump(a:inout i32,b:inout i32) { a += 2; b += 3 }
 system s in p {
-world.out.xs = [0,0]
+out.xs = [0,0]
 let i = 1
-bump(&world.out.xs[0], &world.out.xs[i])
+bump(&out.xs[0], &out.xs[i])
 }

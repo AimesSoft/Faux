@@ -34,9 +34,9 @@ fn game(mods: &[&str]) -> Session {
 /// 一段独立的程序，模块名 `t`。
 fn program(text: &str, patch: &str) -> Session {
     let mut sources = read("std", false, &["core"]);
-    sources.push(SourceFile { path: "t.fx".into(), text: format!("module t : sim\nphase p\n{text}"), is_mod: false });
+    sources.push(SourceFile { path: "t.fx".into(), text: format!("module t : sim; use std.game.*\nphase p\n{text}"), is_mod: false });
     if !patch.is_empty() {
-        sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim\nuse t.*\n{patch}"), is_mod: true });
+        sources.push(SourceFile { path: "m.fx".into(), text: format!("module m : sim; use std.game.*\nuse t.*\n{patch}"), is_mod: true });
     }
     let built = build(&sources).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     Session::new(built.code, &[]).unwrap()
@@ -124,14 +124,14 @@ fn an_injected_yield_suspends_the_host_and_resumes_in_place() {
     // 调用它的任务跟着挂起，三帧之后从原处接着走，实参不重新求值。
     let mut session = program(
         "enum Mood { Idle, Busy }
-         resource log { args: i32, steps: i32, after: i32 }
-         fn pick() -> Mood { world.log.args += 1\n Mood.Idle }
+         struct LogState { args: i32, steps: i32, after: i32 }; var log: LogState = default
+         fn pick() -> Mood { log.args += 1\n Mood.Idle }
          fn act(mood: Mood) -> i32 { match mood { Mood.Idle => 1\n Mood.Busy => 2 } }
-         task life() { let result = act(pick())\n world.log.after = result }
+         task life() { let result = act(pick())\n log.after = result }
          fn begin() { start life() }",
         "extend Mood { Tend else Mood.Idle }
          patch choose on pick { map(mood) { Mood.Tend } }
-         patch tending on act at match Mood { case Mood.Tend { for _ in 0..3 { world.log.steps += 1\n yield }\n 7 } }",
+         patch tending on act at match Mood { case Mood.Tend { for _ in 0..3 { log.steps += 1\n yield }\n 7 } }",
     );
     session.call("t.begin", vec![]).unwrap();
     for expected in [1, 2, 3] {
@@ -146,10 +146,10 @@ fn an_injected_yield_suspends_the_host_and_resumes_in_place() {
 fn unknown_variants_fall_back_where_nobody_handles_them() {
     let mut session = program(
         "enum Mood { Idle, Busy }
-         resource out { seen: i32 }
+         struct OutState { seen: i32 }; var out: OutState = default
          fn make() -> Mood { Mood.Idle }
          fn act(mood: Mood) -> i32 { match mood { Mood.Idle => 1\n Mood.Busy => 2 } }
-         system s in p { world.out.seen = act(make()) }",
+         system s in p { out.seen = act(make()) }",
         "extend Mood { Tend(n: i32) else Mood.Busy }
          patch choose on make { replace() { Mood.Tend(5) } }",
     );
@@ -160,14 +160,14 @@ fn unknown_variants_fall_back_where_nobody_handles_them() {
 #[test]
 fn a_reinstalled_component_is_not_the_old_one() {
     let mut session = program(
-        "component Hp { n: i32 }
-         resource out { n: i32 }
+        "struct Hp { n: i32 }; impl Component for Hp {}
+         struct OutState { n: i32 }; var out: OutState = default
          system s in p {
              let e = spawn(Hp { n: 1 })
              alias hp = e[Hp]
-             e.remove(Hp)
+             e.remove::<Hp>()
              e.add(Hp { n: 2 })
-             world.out.n = e[Hp].n
+             out.n = e[Hp].n
              hp.n = 9
          }",
         "",
@@ -179,10 +179,10 @@ fn a_reinstalled_component_is_not_the_old_one() {
 #[test]
 fn writable_arguments_must_not_overlap_at_run_time() {
     let mut session = program(
-        "resource out { items: [i32; 4] }
+        "struct OutState { items: [i32; 4] }; var out: OutState = default
          fn swap(a: inout i32, b: inout i32) { let t = a\n a = b\n b = t }
-         fn pick(i: u32, j: u32) { swap(&world.out.items[i], &world.out.items[j]) }
-         system s in p { world.out.items[1] = 5\n pick(0, 1)\n pick(2, 2) }",
+         fn pick(i: u32, j: u32) { swap(&out.items[i], &out.items[j]) }
+         system s in p { out.items[1] = 5\n pick(0, 1)\n pick(2, 2) }",
         "",
     );
     assert!(!session.step(vec![]));
@@ -192,9 +192,9 @@ fn writable_arguments_must_not_overlap_at_run_time() {
 #[test]
 fn around_can_change_arguments_and_skip_downstream() {
     let mut session = program(
-        "resource out { a: i32, b: i32, calls: i32 }
-         fn cost(n: i32) -> i32 { world.out.calls += 1\n n * 10 }
-         system s in p { world.out.a = cost(1)\n world.out.b = cost(100) }",
+        "struct OutState { a: i32, b: i32, calls: i32 }; var out: OutState = default
+         fn cost(n: i32) -> i32 { out.calls += 1\n n * 10 }
+         system s in p { out.a = cost(1)\n out.b = cost(100) }",
         "patch cap on cost { around(n) { if n > 50 { return -1 }\n next(n + 1) + next(n) } }",
     );
     assert!(session.step(vec![]));
@@ -203,7 +203,7 @@ fn around_can_change_arguments_and_skip_downstream() {
 
 #[test]
 fn a_runaway_mod_runs_out_of_fuel() {
-    let mut session = program("resource out { n: i32 }\n system s in p { world.out.n = 1 }", "system spin in p { loop { } }");
+    let mut session = program("struct OutState { n: i32 }; var out: OutState = default\n system s in p { out.n = 1 }", "system spin in p { loop { } }");
     assert!(!session.step(vec![]));
     assert_eq!(session.fault().unwrap().message, "模组的代码用完了这一帧的燃料");
     assert_eq!(field(&session, "out", "n"), "0");

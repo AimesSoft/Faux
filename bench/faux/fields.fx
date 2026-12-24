@@ -1,4 +1,5 @@
 module kernel : sim
+use std.game.*
 use bench.*
 struct Point { left:i32, right:i32 }
 system tick in update {

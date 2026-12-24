@@ -1,9 +1,9 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 struct Handler { run: escaping fn(i32) -> i32 }
 system s in p {
     let factor = 3
     let handler = Handler { run: fn(capture0: i32) { capture0 * factor } }
-    world.out.n = handler.run(4)
+    out.n = handler.run(4)
 }

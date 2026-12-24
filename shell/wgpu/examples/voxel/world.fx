@@ -1,17 +1,17 @@
 // 100% 纯 Faux 编写的 3D 体素浮空岛模拟域示例（零外部素材、零 JS）。
-module voxel.world : sim
+module voxel.world : sim; use std.game.*
 use wgpu.input.*
 
 /// 体素方块类型：
 /// 1 = 草方块, 2 = 泥土, 3 = 石砖, 4 = 原木, 5 = 树叶, 6 = 泉水, 7 = 辉金灯笼
-component Block {
+struct Block {
     x: i32
     y: i32
     z: i32
     kind: i32
-}
+}; impl Component for Block {}
 
-resource cam {
+struct CamState {
     x: fix
     y: fix
     z: fix
@@ -23,15 +23,15 @@ resource cam {
     move_d: bool
     move_up: bool
     move_dn: bool
-}
+}; var cam: CamState = default
 
-resource state {
+struct StateState {
     elapsed: fix
     crystal_x: fix
     crystal_y: fix
     crystal_z: fix
     selected_slot: i32
-}
+}; var state: StateState = default
 
 phase input
 phase update after input
@@ -42,7 +42,7 @@ fn place(x: i32, y: i32, z: i32, kind: i32) {
 
 /// 开局构建 3D 浮空岛、石质瞭望塔、水池与体素树。
 fn setup() {
-    alias cam = world.cam
+    alias cam = cam
     cam.x = 8.8
     cam.y = 6.6
     cam.z = 10.6
@@ -102,17 +102,17 @@ fn setup() {
     place(-2, 1, 2, 3)
     place(-2, 2, 2, 7)
 
-    world.state.elapsed = 0.0
-    world.state.crystal_x = 0.0
-    world.state.crystal_y = 4.2
-    world.state.crystal_z = 0.0
-    world.state.selected_slot = 0
+    state.elapsed = 0.0
+    state.crystal_x = 0.0
+    state.crystal_y = 4.2
+    state.crystal_z = 0.0
+    state.selected_slot = 0
 }
 
 system handle_input in input {
-    alias cam = world.cam
-    alias st = world.state
-    for ev in inputs(InputEvent) {
+    alias cam = cam
+    alias st = state
+    for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
                 if k == "KeyW" { cam.move_w = down }
@@ -161,7 +161,7 @@ system handle_input in input {
 }
 
 system orbit_crystal in update {
-    alias st = world.state
+    alias st = state
     let t = st.elapsed * 0.12
     st.crystal_x = cos_turns(t) * 2.1
     st.crystal_z = sin_turns(t) * 2.1

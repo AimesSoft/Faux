@@ -1,11 +1,11 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn divide<const N: i32>(denom: i32) -> escaping fn() -> i32 {
     fn() { #division (N / denom) }
 }
 system s in p {
-    world.out.n = 1
+    out.n = 1
     let cb = divide::<10>(0)
-    world.out.n = cb()
+    out.n = cb()
 }

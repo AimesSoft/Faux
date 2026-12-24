@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i8 }
-system s in p { let a: i8 = -128; world.out.n = abs(a) }
+struct OutState { n: i8 }; var out: OutState = default
+system s in p { let a: i8 = -128; out.n = abs(a) }

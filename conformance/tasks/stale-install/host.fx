@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-component H { n: i32 }
-resource out { e: Entity, phase: i32 }
-task watcher() { for (e,h) in query(&H) { yield; h.n = 9 } }
-fn begin() { world.out.e = spawn(H { n: 1 }); start watcher() }
-system s in p { if world.out.phase == 1 { world.out.e.remove(H); world.out.e.add(H { n: 3 }) }; world.out.phase += 1 }
+struct H { n: i32 }; impl Component for H {}
+struct OutState { e: Entity, phase: i32 }; var out: OutState = default
+task watcher() { for (e,h) in query1::<&H>() { yield; h.n = 9 } }
+fn begin() { out.e = spawn(H { n: 1 }); start watcher() }
+system s in p { if out.phase == 1 { out.e.remove::<H>(); out.e.add(H { n: 3 }) }; out.phase += 1 }

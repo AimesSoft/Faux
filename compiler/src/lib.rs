@@ -22,6 +22,7 @@ mod number;
 mod exact;
 mod effects;
 mod forms;
+mod framework;
 mod linear;
 mod downstream;
 mod monomorph;
@@ -47,7 +48,10 @@ pub struct Built {
 /// 从源码一路做到可以执行的程序。出错时返回各条错误信息。
 pub fn build(sources: &[SourceFile]) -> Result<Built, Vec<String>> {
     let (program, resolution, signatures, checked) = frontend(sources)?;
-    if checked.state_args.is_empty() && (!signatures.implementations.is_empty() || checked.calls.values().any(|call| {
+    let needs_instances = signatures.implementations.values().any(|item| {
+        resolution.symbols[item.iface.0].module != "std.game" && item.store.is_none()
+    });
+    if checked.state_args.is_empty() && (needs_instances || checked.calls.values().any(|call| {
         let symbol = &resolution.symbols[call.target.0];
         call.method.is_some() || !call.types.is_empty() && (!program.files[symbol.file].1.decls[symbol.decl].external
             || signatures.routines.get(&call.target).is_some_and(|signature| !signature.bounds.is_empty()))
@@ -97,12 +101,15 @@ fn frontend(sources: &[SourceFile]) -> Result<(resolve::Program, resolve::Resolu
     if !errors.is_empty() {
         return Err(errors);
     }
+    framework::imports(&mut files)?;
     forms::expand(&mut files)?;
-    let program = resolve::Program { files };
+    framework::registrations(&mut files)?;
+    let mut program = resolve::Program { files };
     let mut resolution = resolve::resolve(&program);
     if !resolution.diagnostics.is_empty() {
         return Err(report(&program, &resolution.diagnostics));
     }
+    framework::columns(&mut program, &resolution)?;
     let (signatures, diagnostics) = types::signatures(&program, &resolution);
     if !diagnostics.is_empty() {
         return Err(report(&program, &diagnostics));

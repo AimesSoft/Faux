@@ -126,6 +126,12 @@ pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Ve
     }
     c.check_implementations();
     if c.diagnostics.is_empty() {
+        c.out.instance_rules = resolution.symbols.iter().enumerate().filter_map(|(index, _)| {
+            let id = SymId(index);
+            Some((id, crate::emit::core_rule(resolution, c.out.implementations.get(&id)?)))
+        }).collect();
+    }
+    if c.diagnostics.is_empty() {
         for (index, symbol) in resolution.symbols.iter().enumerate() {
             let decl = &program.files[symbol.file].1.decls[symbol.decl];
             if let DeclKind::Impl { store: Some(expr), .. } = &decl.kind {
@@ -136,12 +142,6 @@ pub fn signatures(program: &Program, resolution: &Resolution) -> (Signatures, Ve
                 }
             }
         }
-    }
-    if c.diagnostics.is_empty() {
-        c.out.instance_rules = resolution.symbols.iter().enumerate().filter_map(|(index, _)| {
-            let id = SymId(index);
-            Some((id, crate::emit::core_rule(resolution, c.out.implementations.get(&id)?)))
-        }).collect();
     }
     (c.out, c.diagnostics)
 }

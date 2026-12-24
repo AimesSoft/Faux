@@ -1,8 +1,10 @@
 module bench : sim
+use std.game.*
 phase update
-resource out { turn:i32, total:i32, partial:i32, pending:bool }
-fn seed() -> i32 { world.out.turn % 17 + 1 }
+struct OutState { turn:i32, total:i32, partial:i32, pending:bool }
+var out: OutState = default
+fn seed() -> i32 { out.turn % 17 + 1 }
 fn finish(value:i32) {
-    world.out.total = (world.out.total + value) % 1000003
-    world.out.turn += 1
+    out.total = (out.total + value) % 1000003
+    out.turn += 1
 }

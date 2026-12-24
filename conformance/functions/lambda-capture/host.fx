@@ -1,6 +1,6 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 
 fn run(cb: fn(ref i32) -> i32, arg: ref i32) -> i32 { cb(&arg) }
 system s in p {
@@ -8,5 +8,5 @@ system s in p {
     var bias = 3
     let cb: escaping fn(ref i32) -> i32 = fn(x: ref i32) { return x + bias }
     bias = 7
-    world.out.n = cb(&n) + run(fn(x: ref i32) { x + bias }, &n)
+    out.n = cb(&n) + run(fn(x: ref i32) { x + bias }, &n)
 }

@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-component H { n:i32 }
+struct OutState { n: i32 }; var out: OutState = default
+struct H { n:i32 }; impl Component for H {}
 system s in p {
-for (_,h) in query(H) { h.n = 9 }
+for (_,h) in query1::<H>() { h.n = 9 }
 }

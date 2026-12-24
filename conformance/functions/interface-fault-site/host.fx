@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
 interface Iterator { type Item; fn next(self) -> Item }
 impl Iterator for bool { type Item = i32; fn next(self) -> Item { 7 } }

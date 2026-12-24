@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-action add_digit(x:i32) { world.out.n = world.out.n * 10 + x }
+struct OutState { n: i32 }; var out: OutState = default
+action add_digit(x:i32) { out.n = out.n * 10 + x }
 system s in p {
-world.out.n = world.out.n * 10 + 1
+out.n = out.n * 10 + 1
 schedule(add_digit(2), frames:1)
 }

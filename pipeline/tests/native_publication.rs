@@ -13,7 +13,7 @@ fn published_direct_edge_runs_in_native_image() {
         std::env::temp_dir().join(format!("faux-native-publication-{}", std::process::id()));
     fs::create_dir(&directory).unwrap();
     faux::emit::write(&[faux::SourceFile { path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nphase p\nresource out { n: i32 }\nfn id(x: i32) -> i32 { x }\nsystem tick in p { world.out.n = id(3) }".into(),
+        text: "module base : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn id(x: i32) -> i32 { x }\nsystem tick in p { out.n = id(3) }".into(),
     }], &directory).unwrap();
     let host =
         faux::core::decode(&fs::read_to_string(directory.join("base.json")).unwrap()).unwrap();

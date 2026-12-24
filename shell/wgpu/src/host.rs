@@ -1056,22 +1056,22 @@ mod tests {
     #[test]
     fn mod_divide_zero_fault_retry_and_disable_restart() {
         let base_sim = r#"
-module demo.base : sim
+module demo.base : sim; use std.game.*
 
-resource state { ticks: i32 }
+struct StateState { ticks: i32 }; var state: StateState = default
 phase update
 
 system advance in update {
-    world.state.ticks += 1
+    state.ticks += 1
 }
 "#;
         let bad_mod = r#"
-module demo.bad_mod : sim
+module demo.bad_mod : sim; use std.game.*
 use demo.base.*
 
 system boom in update {
-    if world.state.ticks == 2 {
-        let zero = world.state.ticks - 2
+    if state.ticks == 2 {
+        let zero = state.ticks - 2
         let _x = 10 / zero
     }
 }
@@ -1134,15 +1134,15 @@ system boom in update {
     #[test]
     fn base_fault_cannot_disable_mod_but_can_restart() {
         let base_sim = r#"
-module demo.base_crash : sim
+module demo.base_crash : sim; use std.game.*
 
-resource state { step_count: i32 }
+struct StateState { step_count: i32 }; var state: StateState = default
 phase update
 
 system crash in update {
-    world.state.step_count += 1
-    if world.state.step_count == 1 {
-        let z = world.state.step_count - 1
+    state.step_count += 1
+    if state.step_count == 1 {
+        let z = state.step_count - 1
         let _x = 42 / z
     }
 }
@@ -1172,19 +1172,19 @@ system crash in update {
     #[test]
     fn incremental_output_and_save_log_never_duplicate() {
         let sim = r#"
-module demo.logs : sim
+module demo.logs : sim; use std.game.*
 use std.shell
 use std.shell.SaveSlot
 
-resource counter { n: i32 }
+struct CounterState { n: i32 }; var counter: CounterState = default
 phase update
 
 system emit in update {
-    world.counter.n += 1
-    print(format(world.counter.n))
+    counter.n += 1
+    print(format(counter.n))
     let slot = SaveSlot.custom("main")
     with ticket = shell.save_ticket(slot) {
-        shell.write_save(move ticket, slot, world.snapshot())
+        shell.write_save(move ticket, slot, snapshot())
     }
 }
 "#;
@@ -1290,11 +1290,11 @@ system emit in update {
 
     #[test]
     fn declared_module_name_fallback_matches_mod_source() {
-        let src = "// header\nmodule  foo.bar_baz : sim\nphase p\n";
+        let src = "// header\nmodule  foo.bar_baz : sim; use std.game.*\nphase p\n";
         assert_eq!(declared_module_name(src).as_deref(), Some("foo.bar_baz"));
 
         // 验证 file 与源码 path 不一致时，兜底按源码中的 `module <name>` 声明匹配
-        let base_sim = "module demo.empty : sim\nphase p\n";
+        let base_sim = "module demo.empty : sim; use std.game.*\nphase p\n";
         let mod_sim = "module demo.fallback_mod : sim\n";
         let mut sources = std_entries();
         sources.push(SourceEntry { path: "game/empty.fx".into(), text: base_sim.into(), is_mod: false });
@@ -1314,38 +1314,38 @@ system emit in update {
     #[test]
     fn disk_save_load_restores_resources_entities_and_preserves_save_dir_on_restart() {
         let sim = r#"
-module demo.disk_save : sim
+module demo.disk_save : sim; use std.game.*
 use std.shell
 use std.shell.SaveSlot
 
-component Hero { hp: i32, name: Text }
-resource state { score: i32, hero_hp: i32, hero_count: i32, crash_next: bool }
+struct Hero { hp: i32, name: Text }; impl Component for Hero {}
+struct StateState { score: i32, hero_hp: i32, hero_count: i32, crash_next: bool }; var state: StateState = default
 phase update
 
 fn setup() {
     let _hero = spawn(Hero { hp: 100, name: "Aoi" })
-    world.state.score = 10
+    state.score = 10
 }
 
 system step_world in update {
-    if world.state.crash_next {
+    if state.crash_next {
         let zero = 0
         let _boom = 1 / zero
     }
-    world.state.score += 5
+    state.score += 5
     var count = 0
     var last_hp = 0
-    for (_, h) in query(&Hero) {
+    for (_, h) in query1::<&Hero>() {
         h.hp -= 3
         last_hp = h.hp
         count += 1
     }
-    world.state.hero_hp = last_hp
-    world.state.hero_count = count
-    if world.state.score == 20 {
+    state.hero_hp = last_hp
+    state.hero_count = count
+    if state.score == 20 {
         let slot = SaveSlot.custom("main")
         with ticket = shell.save_ticket(slot) {
-            shell.write_save(move ticket, slot, world.snapshot())
+            shell.write_save(move ticket, slot, snapshot())
         }
     }
 }
@@ -1428,13 +1428,13 @@ system step_world in update {
 
         // 验证故障态下读档可清空 fault_banner 并恢复运行，且 stderr 故障说明带 [F9] 提示
         let crash_sim = r#"
-module demo.disk_save_fault : sim
-resource state { ticks: i32 }
+module demo.disk_save_fault : sim; use std.game.*
+struct StateState { ticks: i32 }; var state: StateState = default
 phase update
 system step_it in update {
-    world.state.ticks += 1
-    if world.state.ticks == 2 {
-        let z = world.state.ticks - 2
+    state.ticks += 1
+    if state.ticks == 2 {
+        let z = state.ticks - 2
         let _x = 1 / z
     }
 }

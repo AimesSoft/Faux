@@ -33,3 +33,31 @@ fn apply() -> i32 {
     let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
     assert_eq!(snapshot["registries"]["Commands"]["repeat"]["deps"], serde_json::json!(["other"]));
 }
+
+#[test]
+fn scheduling_consumes_the_same_records_with_and_without_forms() {
+    let files = [input("module app : sim
+use std.game.*
+var result: i32 = 0
+define Phases.p = Phase { before: [], after: [] }
+system second in p after first { result *= 2 }
+fn first() { result += 3 }
+define Systems.first = System { run: first, phase: Phases.p, before: [], after: [] }")];
+    let mut session = Session::new(build(&files).unwrap().code, &[]).unwrap();
+    assert!(session.step(vec![]));
+    let snapshot: serde_json::Value = serde_json::from_str(&session.snapshot()).unwrap();
+    assert_eq!(snapshot["resources"]["result"], 6);
+}
+
+#[test]
+fn game_names_are_not_reserved() {
+    let file = input("module app : sim
+struct Entity { component: i32, resource: i32 }
+var world: Entity = default
+fn events<const N: i32>() -> i32 { N }
+fn system(phase: i32, event: i32) { world.component = phase + event + events::<1>() }");
+    build(&[file]).unwrap();
+    for word in ["component", "resource", "event", "system", "phase"] {
+        assert!(build(&[input(&format!("module app : sim\n{word} X {{}}"))]).is_err());
+    }
+}

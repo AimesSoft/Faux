@@ -12,17 +12,17 @@ fn program(seed: u32) -> (String, bool) {
     let (fields, setup, place, edit, end) = match seed % 4 {
         0 => (
             "items:[i32]",
-            format!("world.out.items = [{values}]"),
-            format!("world.out.items[{index}]"),
-            "world.out.items = world.out.items".into(),
+            format!("out.items = [{values}]"),
+            format!("out.items[{index}]"),
+            "out.items = out.items".into(),
             "",
         ),
         kind @ (1 | 2) => {
-            let place = format!("world.out.items[{key}]");
+            let place = format!("out.items[{key}]");
             let edit = if kind == 1 {
-                "world.out.items = world.out.items".into()
+                "out.items = out.items".into()
             } else {
-                format!("world.out.items.remove({key}); {place} = {seed}")
+                format!("out.items.remove({key}); {place} = {seed}")
             };
             (
                 "items:Map<i32,i32>",
@@ -35,7 +35,7 @@ fn program(seed: u32) -> (String, bool) {
         _ => (
             "items:i32",
             format!(
-                "let entity = spawn(Item {{ value:{seed} }}); for (id,item) in query(&Item) {{"
+                "let entity = spawn(Item {{ value:{seed} }}); for (id,item) in query1::<&Item>() {{"
             ),
             "item.value".into(),
             format!("id.remove(Item); id.add(Item {{ value:{seed} }})"),
@@ -44,7 +44,7 @@ fn program(seed: u32) -> (String, bool) {
     };
     let capture = format!("alias slot = {place}");
     let sequence = if fresh && seed % 4 == 3 {
-        format!("{edit}\nfor (other,newItem) in query(&Item) {{ alias slot = newItem.value")
+        format!("{edit}\nfor (other,newItem) in query1::<&Item>() {{ alias slot = newItem.value")
     } else if fresh {
         format!("{edit}\n{capture}")
     } else {
@@ -52,9 +52,9 @@ fn program(seed: u32) -> (String, bool) {
     };
     let close = if fresh && seed % 4 == 3 { "}" } else { "" };
     let access = if seed & 8 == 0 {
-        "world.out.seen = slot".into()
+        "out.seen = slot".into()
     } else {
-        format!("slot = {seed}; world.out.seen = slot")
+        format!("slot = {seed}; out.seen = slot")
     };
     let expected = if seed % 4 == 0 && seed & 8 == 0 {
         seed + index
@@ -63,7 +63,7 @@ fn program(seed: u32) -> (String, bool) {
     };
     (
         format!(
-            "module sample : sim\nuse std.core.*\nphase tick\ncomponent Item {{ value:i32 }}\nresource out {{ {fields}, seen:i32 }}\nsystem check in tick {{\nworld.out.seen = -1\n{setup}\n{sequence}\n{access}\n{close}{end}\nif world.out.seen != {expected} {{ world.out.seen = 1 / 0 }}\n}}"
+            "module sample : sim; use std.game.*\nuse std.core.*\nphase tick\nstruct Item {{ value:i32 }}; impl Component for Item {{}}\nstruct OutState {{ {fields}, seen:i32 }}; var out: OutState = default\nsystem check in tick {{\nout.seen = -1\n{setup}\n{sequence}\n{access}\n{close}{end}\nif out.seen != {expected} {{ out.seen = 1 / 0 }}\n}}"
         ),
         fresh,
     )
@@ -91,7 +91,7 @@ fn main() {
         let line = text
             .lines()
             .position(|line| {
-                line.starts_with("world.out.seen = slot") || line.starts_with("slot =")
+                line.starts_with("out.seen = slot") || line.starts_with("slot =")
             })
             .unwrap()
             + 1;

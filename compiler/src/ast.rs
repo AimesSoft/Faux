@@ -20,6 +20,7 @@ pub struct Binder {
 
 #[derive(Debug)]
 pub struct File {
+    pub implicit: bool,
     pub module: Path,
     pub domain: Name,
     pub uses: Vec<Use>,
@@ -97,7 +98,6 @@ pub enum Record {
     /// 不可复制的结构。
     Unique,
     Component,
-    Resource,
     Event,
 }
 
@@ -285,7 +285,6 @@ pub enum StmtKind {
     Break,
     Continue,
     Defer(Block),
-    Emit(Expr),
     Start(Expr),
     Yield { label: Option<Name> },
     Expr(Expr),
@@ -322,7 +321,7 @@ pub enum ExprKind {
     Update { base: Box<Expr>, fields: Vec<(Name, Expr)> },
     Field { base: Box<Expr>, name: Name },
     Index { base: Box<Expr>, index: Box<Expr> },
-    Call { callee: Box<Expr>, const_args: Option<Vec<Expr>>, args: Vec<Arg> },
+    Call { callee: Box<Expr>, const_args: Option<Vec<Arg>>, args: Vec<Arg> },
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
     /// `e?`：可能缺失。

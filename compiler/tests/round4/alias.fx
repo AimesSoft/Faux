@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { a: [i32] }
-system s in p { world.out.a = [1]
-alias old = world.out.a[0]
-world.out.a = [2]
+struct OutState { a: [i32] }; var out: OutState = default
+system s in p { out.a = [1]
+alias old = out.a[0]
+out.a = [2]
 old = 9 }

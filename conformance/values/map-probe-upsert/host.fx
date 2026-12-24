@@ -1,9 +1,9 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32, xs: Map<i32,i32> }
+struct OutState { n: i32, xs: Map<i32,i32> }; var out: OutState = default
 system s in p {
-    let absent = world.out.xs[3]?
-    world.out.xs[3] = 4
-    world.out.xs[3] = 5
-    world.out.n = (absent ?? 1) + (world.out.xs[3]? ?? 0)
+    let absent = out.xs[3]?
+    out.xs[3] = 4
+    out.xs[3] = 5
+    out.n = (absent ?? 1) + (out.xs[3]? ?? 0)
 }

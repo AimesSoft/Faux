@@ -100,7 +100,11 @@ fn apply(nodes: &mut u32, schema: &Schema, mut app: Application, entries: &HashS
                         return Err("optional 需要注册表编号列表".into());
                     }
                     if let Some(registry) = &spec.registry && let Some(path) = as_path(&arg) {
-                        let path = if path.len() == 1 { full(registry, &path[0]) } else { path };
+                        let path = match path.as_slice() {
+                            [key] => full(registry, key),
+                            [name, key] if Some(name) == registry.last() => full(registry, key),
+                            _ => path,
+                        };
                         if optional && !entries.contains(&path) { continue; }
                         arg = path_expr(nodes, arg.pos, &path);
                     }
@@ -155,6 +159,7 @@ pub fn expand(files: &mut [(String, File)]) -> Result<(), Vec<String>> {
         for (_, app) in &file.applications {
             let schema = lookup(file, app).map_err(|e| error(path, app.pos, e))?;
             entries.insert(full(&schema.registry, &app.routine.name[0]));
+            entries.insert(full(&file.module, &app.routine.name[0]));
         }
     }
     for (path, file) in files {

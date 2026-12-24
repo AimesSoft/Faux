@@ -34,12 +34,12 @@ fn effects_changes_are_attributed_to_the_patch_that_added_them() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nphase active\nresource out { n: i32 }\nfn f() -> i32 { 1 }\nfn g() -> i32 { f() + 1 }\nsystem tick in active { world.out.n = g() }".into(),
+        text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f() -> i32 { 1 }\nfn g() -> i32 { f() + 1 }\nsystem tick in active { out.n = g() }".into(),
     };
     let addon = faux::SourceFile {
         path: "addon.fx".into(),
         is_mod: true,
-        text: "module addon : sim\nuse base.*\npatch bump on f { before { world.out.n = world.out.n + 1 } }".into(),
+        text: "module addon : sim\nuse base.*\npatch bump on f { before { out.n = out.n + 1 } }".into(),
     };
     let directory = std::env::temp_dir().join(format!("faux-effects-attr-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -67,17 +67,17 @@ fn effects_changes_from_separate_patches_name_only_the_patch_on_that_path() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nphase active\nresource out { n: i32 }\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { f1() + f2() }\nsystem tick in active { world.out.n = g() }".into(),
+        text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { f1() + f2() }\nsystem tick in active { out.n = g() }".into(),
     };
     let left = faux::SourceFile {
         path: "left.fx".into(),
         is_mod: true,
-        text: "module left : sim\nuse base.*\npatch bump_left on f1 { before { world.out.n = world.out.n + 1 } }".into(),
+        text: "module left : sim\nuse base.*\npatch bump_left on f1 { before { out.n = out.n + 1 } }".into(),
     };
     let right = faux::SourceFile {
         path: "right.fx".into(),
         is_mod: true,
-        text: "module right : sim\nuse base.*\npatch bump_right on f2 { before { world.out.n = world.out.n + 1 } }".into(),
+        text: "module right : sim\nuse base.*\npatch bump_right on f2 { before { out.n = out.n + 1 } }".into(),
     };
     let directory = std::env::temp_dir().join(format!("faux-effects-attr-split-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -102,7 +102,7 @@ fn a_program_without_mods_records_no_effects_change() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nphase active\nresource out { n: i32 }\nfn bump() { world.out.n = world.out.n + 1 }\nsystem tick in active { bump() }".into(),
+        text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn bump() { out.n = out.n + 1 }\nsystem tick in active { bump() }".into(),
     };
     let directory = std::env::temp_dir().join(format!("faux-effects-attr-clean-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -124,17 +124,17 @@ fn effects_change_only_blames_patches_for_newly_added_bits() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim\nphase active\nresource out { n: i32 }\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { world.out.n + f1() + f2() }\nsystem tick in active { world.out.n = g() }".into(),
+        text: "module base : sim; use std.game.*\nphase active\nstruct OutState { n: i32 }; var out: OutState = default\nfn f1() -> i32 { 1 }\nfn f2() -> i32 { 2 }\nfn g() -> i32 { out.n + f1() + f2() }\nsystem tick in active { out.n = g() }".into(),
     };
     let only_read = faux::SourceFile {
         path: "reader.fx".into(),
         is_mod: true,
-        text: "module reader : sim\nuse base.*\npatch peek on f1 { before { let _ = world.out.n } }".into(),
+        text: "module reader : sim\nuse base.*\npatch peek on f1 { before { let _ = out.n } }".into(),
     };
     let add_write = faux::SourceFile {
         path: "writer.fx".into(),
         is_mod: true,
-        text: "module writer : sim\nuse base.*\npatch store on f2 { before { world.out.n = 7 } }".into(),
+        text: "module writer : sim\nuse base.*\npatch store on f2 { before { out.n = 7 } }".into(),
     };
     let directory = std::env::temp_dir().join(format!("faux-effects-attr-bits-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -157,17 +157,17 @@ fn effects_added_by_mod_impl_and_suspend_patch_are_attributed() {
     let host = faux::SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: r#"module base : sim
+        text: r#"module base : sim; use std.game.*
 phase active
 struct Mote { n: i32 }
 interface Stepper { fn run(self: inout Self) -> i32 }
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn advance<T: Stepper>(value: inout T) -> i32 { value.run() }
 fn step() -> i32 { 1 }
 action run_step() { let _ = step() }
 system tick in active {
     var mote = Mote { n: 1 }
-    world.out.n = advance(&mote)
+    out.n = advance(&mote)
 }
 "#.into(),
     };
@@ -178,7 +178,7 @@ system tick in active {
 use base.*
 impl Stepper for Mote {
     fn run(self: inout Self) -> i32 {
-        world.out.n = self.n
+        out.n = self.n
         self.n
     }
 }

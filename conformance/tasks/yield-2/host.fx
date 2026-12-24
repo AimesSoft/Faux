@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-task digit(x:i32) { world.out.n = world.out.n * 10 + x; yield; world.out.n = world.out.n * 10 + x + 2 }
+struct OutState { n: i32 }; var out: OutState = default
+task digit(x:i32) { out.n = out.n * 10 + x; yield; out.n = out.n * 10 + x + 2 }
 system s in p {
-if world.out.n == 0 { start digit(1); start digit(2) }
+if out.n == 0 { start digit(1); start digit(2) }
 }
