@@ -14,7 +14,7 @@ if (!args.out || !args.name || !args.call || !positionals.length)
   throw Error("用法：node pack.cjs --name 名称 --out 目录 --call 模块.函数 [--assets 目录] [--controls 配置.json] [--mod 文件] 源文件…");
 const out = path.resolve(args.out);
 const manifest = path.join(root,"shell/apple/native/Cargo.toml");
-const target = process.env.CARGO_TARGET_DIR || path.join(root,"target");
+const target = path.resolve(process.env.CARGO_TARGET_DIR || path.join(root,"target"));
 const platforms = {mac:"darwin", phone:"ios", sim:"ios-sim"};
 const builds = (args.targets || "sim,phone,mac").split(",");
 if (!builds.every(b => Object.hasOwn(platforms,b))) throw Error("目标须为 sim、phone 或 mac");
@@ -31,6 +31,9 @@ fs.mkdirSync(out,{recursive:true});
 // 每次重新打包都选新目录，避免把已经停用的模组或资源混进应用。
 const content = fs.mkdtempSync(path.join(out,"Content-"));
 const bundle = path.basename(content);
+// 固定和静态库匹配的界面，保证仓库后续更新不影响已经生成的工程。
+fs.cpSync(path.join(__dirname,"App"),path.join(content,"App"),{recursive:true});
+fs.copyFileSync(path.join(__dirname,"Surface.h"),path.join(content,"Surface.h"));
 const sources = positionals.map(p => fs.realpathSync(p));
 const mods = (args.mod || []).map(p => fs.realpathSync(p));
 write("pack.json",{out:content, call:args.call, sources, mods});
@@ -57,7 +60,7 @@ for (const b of builds) {
 const settings = {
   ARCHS:"arm64",SWIFT_VERSION:"5.0",GENERATE_INFOPLIST_FILE:"YES",
   INFOPLIST_KEY_CFBundleDisplayName:args.name, PRODUCT_BUNDLE_IDENTIFIER:args.id || "org.faux.surface",
-  SWIFT_OBJC_BRIDGING_HEADER:path.join(__dirname,"Surface.h"),
+  SWIFT_OBJC_BRIDGING_HEADER:bundle+"/Surface.h",
   OTHER_LDFLAGS:"-lfaux_apple -framework Metal -framework QuartzCore -framework CoreGraphics -framework CoreText",
   MARKETING_VERSION:"1.0",CURRENT_PROJECT_VERSION:"1",
   "LIBRARY_SEARCH_PATHS[sdk=macosx*]":'"$(SRCROOT)/lib/aarch64-apple-darwin"',
@@ -65,7 +68,7 @@ const settings = {
   "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]":'"$(SRCROOT)/lib/aarch64-apple-ios-sim"'
 };
 const app = {type:"application", scheme:{},sources:[
-  {path:path.join(__dirname,"App")}, ...["Assets","Mods"].map(name=>({
+  {path:bundle+"/App"}, ...["Assets","Mods"].map(name=>({
     path:bundle+"/"+name,type:"folder",buildPhase:"resources"
   })),{path:bundle+"/Controls.json",buildPhase:"resources"}
 ]};

@@ -26,6 +26,9 @@ resource cam {
 }
 
 resource state {
+    hour: fix
+    quality: i32
+    revision: i32
     elapsed: fix
     crystal_x: fix
     crystal_y: fix
@@ -43,11 +46,13 @@ fn place(x: i32, y: i32, z: i32, kind: i32) {
 /// 开局构建 3D 浮空岛、石质瞭望塔、水池与体素树。
 fn setup() {
     alias cam = world.cam
-    cam.x = 8.8
-    cam.y = 6.6
-    cam.z = 10.6
-    cam.yaw = 0.69
-    cam.pitch = -0.36
+    cam.x = 7.6
+    cam.y = 4.3
+    cam.z = 13.2
+    cam.yaw = 0.46
+    cam.pitch = -0.14
+    world.state.hour = 0.32
+    world.state.quality = 1
 
     // 浮空岛底部锥形岩体（y = -2）
     for x in -1..2 {
@@ -115,6 +120,10 @@ system handle_input in input {
     for ev in inputs(InputEvent) {
         match ev {
             InputEvent.Key(k, down) => {
+                if down and k == "KeyT" { st.hour = 0.478 }
+                if down and k == "KeyN" { st.hour = 0.936 }
+                if down and k == "KeyQ" { st.quality = (st.quality + 1) % 3 }
+                if down and k == "KeyR" { st.revision += 1 }
                 if k == "KeyW" { cam.move_w = down }
                 if k == "KeyS" { cam.move_s = down }
                 if k == "KeyA" { cam.move_a = down }
@@ -132,6 +141,7 @@ system handle_input in input {
             }
             InputEvent.Tick(dt) => {
                 st.elapsed += dt
+                st.hour += dt / 100.0
                 let turns = cam.yaw * 0.15915
                 let sy = sin_turns(turns)
                 let cy = cos_turns(turns)

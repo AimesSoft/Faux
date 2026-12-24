@@ -63,13 +63,12 @@ fn fs_grade(p:Point)->@location(0) vec4<f32>{
             c*=1.-0.064*ao;
         }
         var bloom=vec3<f32>(0.);
-        for(var j=-1;j<=1;j++) {
-            for(var k=-1;k<=1;k++) {
-                let tap=vec2<f32>(f32(k),f32(j));
-                bloom+=textureSampleLevel(glow,linear_sampler,uv+tap*d*8.,0.).rgb;
-            }
+        for(var j=0;j<12;j++) {
+            let a=f32(j)*2.4;
+            let offset=vec2<f32>(cos(a),sin(a))*(1.8+f32(j)*1.7);
+            bloom+=textureSampleLevel(glow,linear_sampler,uv+offset*d,0.).rgb;
         }
-        c+=bloom*(params.w/9.);
+        c+=bloom*(params.w/12.);
     }
     let v=c*params.z;
     let mapped=(v*(2.51*v+0.03))/(v*(2.43*v+0.59)+0.14);

@@ -96,7 +96,7 @@ extern fn draw_rect_2d(
 )
 
 /// 使用外壳内置 8×8 等宽像素字体在逻辑像素 (x, y) 起绘制 2D 文本。
-/// 支持 `\n` 换行（单字宽 8 * scale、行距 10 * scale）；可见 ASCII 0x20..=0x7E 渲染清晰字形，其他字符绘制安全方框占位符。
+/// 支持换行，Apple 平台用系统字体图集绘制中文；纯 ASCII 保留等宽像素字体。
 extern fn draw_text_2d(
     x: f32,
     y: f32,

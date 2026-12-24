@@ -90,7 +90,9 @@ fn noise(p:vec2<f32>)->f32 {
 }
 
 fn daylight()->f32 {return smoothstep(-0.19,0.26,u.light_dir.y);}
-fn dusk()->f32 {return 1.-smoothstep(0.,0.39,abs(u.light_dir.y-0.045));}
+fn dusk()->f32 {
+    return (1.-smoothstep(0.,0.39,abs(u.light_dir.y-0.045)))*smoothstep(-0.21,0.02,u.light_dir.y);
+}
 fn horizon()->vec3<f32> {
     return mix(mix(vec3<f32>(0.025,0.052,0.128),vec3<f32>(0.72,1.05,1.32),daylight()),
         vec3<f32>(1.9,0.49,0.16),dusk());
@@ -101,8 +103,8 @@ fn sky(ray:vec3<f32>)->vec3<f32> {
     let day=daylight();
     let warm=dusk();
     let y=max(0.,ray.y);
-    let top=mix(vec3<f32>(0.002,0.006,0.029),u.ambient.yzw*u.ambient.yzw*0.72,day);
-    var col=mix(horizon(),top,1.-exp(-5.1*y));
+    let top=mix(vec3<f32>(0.002,0.006,0.029),u.ambient.yzw*u.ambient.yzw*0.59,day);
+    var col=mix(horizon(),top,1.-exp(-6.6*y));
     let sun=max(dot(ray,l),0.);
     let moon=max(dot(ray,-l),0.);
     let bright=vec3<f32>(1.0,0.66,0.32);
@@ -138,7 +140,7 @@ fn fs_sky(@builtin(position) pos:vec4<f32>)->@location(0) vec4<f32>{
 
 fn visibility(p:vec3<f32>,n:vec3<f32>)->f32 {
     if u.settings.y<0.5 || u.light_dir.y<=0. {return 1.;}
-    let proj=u.sun_vp*vec4<f32>(p+n*0.038,1.);
+    let proj=u.sun_vp*vec4<f32>(p+n*0.072,1.);
     let edge=max(abs(proj.x),abs(proj.y));
     let uv=proj.xy*vec2<f32>(0.5,-0.5)+0.5;
     let lit=textureSampleCompareLevel(shadow_tex,shadow_sampler,uv,proj.z-0.00045);
@@ -184,17 +186,32 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
     let rgb=texel.rgb*in.color.rgb;
-    var c=rgb*rgb*light;
+    let grain=hash(floor(p.xz*6.)+floor(p.y*6.)*vec2<f32>(33.,17.));
+    var c=rgb*rgb*light*(1.+(grain-0.5)*0.145*(1.-smoothstep(13.,38.,length(ray))));
     if in.material>1.5 || max(max(rgb.x,rgb.y),rgb.z)>1.05 { c=rgb*rgb*4.; }
     if in.material>0.5 && in.material<1.5 {
         let q=p.xz;
         let t=u.eye.w;
-        let slope=vec2<f32>(sin(q.x*1.2+q.y*2.3+t),cos(q.y*1.3+t*1.4)) *0.061;
+        let cell=floor(q*vec2<f32>(4.,8.));
+        let ripple=hash(cell);
+        let gust=noise(q*0.61+vec2<f32>(0.,t*0.46));
+        let slope=vec2<f32>(gust-0.5+sin(q.x*1.2+q.y*2.3+t)*0.24,
+            ripple-0.5+cos(q.y*1.3+t*1.4+gust*9.)*0.38)*0.13;
         let wave=normalize(n+vec3<f32>(slope.x,0.,slope.y));
         let r=reflect(v,wave);
-        let fresnel=pow(1.-abs(dot(v,wave)),3.);
-        let sparkle=pow(max(dot(r,l),0.),120.)*day*3.5;
-        c=mix(c,sky(r),0.19+0.65*fresnel)+sparkle*shadow;
+        let fresnel=pow(max(0.,1.-abs(dot(v,wave))),3.);
+        let sparkle=pow(max(dot(r,l),0.),160.)*day*4.5;
+        c=mix(c,sky(r),0.21+0.55*fresnel)+sparkle*shadow;
+        for(var j=0;j<4;j++){
+            let lamp=u.lamps[j];
+            if lamp.pos.w>0. {
+                let delta=lamp.pos.xyz-p;
+                let s=dot(normalize(delta),r);
+                let gleam=pow(max(0.,s),64.)*(0.18+1.5*ripple);
+                c+=lamp.color.rgb*gleam*min(1.,lamp.pos.w/length(delta));
+            }
+        }
+        c+=vec3<f32>(0.19,0.36,0.39)*step(0.967,ripple)*smoothstep(0.4,0.74,gust)*day;
     }
     let fog=length(ray)/u.settings.x;
     c=mix(c,horizon(),1.-exp(-2.6*fog*fog));

@@ -1,8 +1,5 @@
 //! 图形宿主只跨线程传输输入和绘制请求。会话不能脱离提供静态入口的模块。
-use crate::{
-    engine::{Module, Paths, SETUP, meter},
-    symbols,
-};
+use crate::engine::{Module, Paths, SETUP, meter};
 use faux_native::aot::AotSession;
 use faux_wgpu::{
     pollster::block_on,
@@ -147,7 +144,7 @@ fn verify(paths: &Paths, mods: &[String], events: &Value) -> Result<(), String> 
             raw.push(HostInput::Tick(1.0 / 60.0));
             game.frame(raw, Some(&mut oracle))?;
         }
-        let entered = symbols::take(&module.image);
+        let entered = crate::symbols::take(&module.image);
         let views = game
             .meta
             .views
@@ -232,8 +229,12 @@ impl Display {
             ..Default::default()
         }))
         .ok_or("没有可用的 Metal 设备")?;
-        let (device, queue) = block_on(adapter.request_device(&Default::default(), None))
-            .map_err(|e| e.to_string())?;
+        let desc = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        };
+        let (device, queue) =
+            block_on(adapter.request_device(&desc, None)).map_err(|e| e.to_string())?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("无法配置绘图表面")?;
@@ -281,16 +282,21 @@ impl Display {
         self.worker.tx.send(inputs).map_err(|e| e.to_string())?;
         let frame = self.worker.rx.recv().map_err(|e| e.to_string())??;
         let target = texture.texture.create_view(&Default::default());
+        self.gpu.benchmark(bench);
         let start = Instant::now();
         self.gpu
             .render_to_view(&target, &frame.commands, &self.assets);
-        if bench {
+        let submit = ms(start);
+        let gpu = self.gpu.gpu_ms();
+        if bench && gpu.is_none() {
             self.gpu.device.poll(wgpu::Maintain::Wait);
         }
         let draw = ms(start);
         texture.present();
         Ok(
-            json!({"sim":frame.sim,"view":frame.view,"draw":draw,"locked":frame.commands.cursor_locked}),
+            json!({"sim":frame.sim,"view":frame.view,"draw":draw,"upload":self.gpu.upload_ms,"submit":submit,
+                "gpu":gpu,"wait":draw-submit,"resident":self.gpu.resident_chunks(),
+                "visible":self.gpu.visible_chunks,"locked":frame.commands.cursor_locked}),
         )
     }
 }

@@ -3,6 +3,9 @@
 
 use crate::{chunk,font8x8};
 mod effects;
+mod clock;
+#[cfg(target_vendor="apple")]
+mod glyphs;
 use crate::protocol::{
     BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
 };
@@ -198,6 +201,8 @@ struct BakedBoxes {
 }
 
 pub struct GpuRenderer {
+    #[cfg(target_vendor="apple")]
+    glyphs:glyphs::Atlas,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub target_format: wgpu::TextureFormat,
@@ -235,6 +240,7 @@ pub struct GpuRenderer {
     chunk_water:wgpu::RenderPipeline,
     pub visible_chunks:usize,
     pub upload_ms:f64,
+    clock:Option<clock::Clock>,
 }
 
 impl GpuRenderer {
@@ -511,6 +517,8 @@ impl GpuRenderer {
         textures.insert(BUILTIN_FONT_SLOT, font_bg);
 
         Self {
+            #[cfg(target_vendor="apple")]
+            glyphs:Default::default(),
             device,
             queue,
             target_format,
@@ -539,6 +547,7 @@ impl GpuRenderer {
             loaded_paths: HashMap::new(),
             cached_meshes: HashMap::new(),
             chunks:HashMap::new(),chunk_solid,chunk_water,visible_chunks:0,upload_ms:0.,
+            clock:None,
         }
     }
 
@@ -693,7 +702,7 @@ impl GpuRenderer {
 
     fn sync_resources(&mut self, frame: &FrameCommands, asset_root: &Path) {
         for tex in &frame.textures {
-            if tex.slot == BUILTIN_FONT_SLOT || tex.slot == -1 {
+            if tex.slot <= BUILTIN_FONT_SLOT+1 || tex.slot == -1 {
                 eprintln!("faux-wgpu: 贴图槽位 {} 为外壳保留槽位，已忽略", tex.slot);
                 continue;
             }
@@ -777,6 +786,19 @@ impl GpuRenderer {
             );
         }
     }
+
+    pub fn benchmark(&mut self, active:bool) {
+        if !active { self.clock=None; }
+        else if self.clock.is_none() && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            self.clock=Some(clock::Clock::new(&self.device));
+        }
+    }
+
+    pub fn gpu_ms(&self)->Option<f64>{
+        self.clock.as_ref()?.milliseconds(&self.device,&self.queue)
+    }
+
+    pub fn resident_chunks(&self)->usize{self.chunks.len()}
 
     pub fn render_to_view(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path) {
         self.sync_resources(frame, asset_root);
@@ -889,7 +911,12 @@ impl GpuRenderer {
         };
 
         // 按真实提交顺序合批 2D 矩形与文本（相邻同贴图槽位自动合批，避免底层文字穿透盖在后提交遮罩之上）
-        let cpu_2d_batches = build_2d_batches(frame, self.logical_width, self.logical_height);
+        #[cfg(target_vendor="apple")]
+        if let Some(rgba)=self.glyphs.prepare(frame) {
+            self.textures.insert(glyphs::SLOT,self.glyphs.upload(self,&rgba));
+        }
+        let cpu_2d_batches = build_batches(frame, self.logical_width, self.logical_height,
+            #[cfg(target_vendor="apple")] Some(&self.glyphs));
         let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::with_capacity(cpu_2d_batches.len());
         for (slot, verts) in cpu_2d_batches {
             let label = if slot == BUILTIN_FONT_SLOT { "faux_batch_2d_text" } else { "faux_batch_2d" };
@@ -905,6 +932,7 @@ impl GpuRenderer {
             label: Some("faux_frame_encoder"),
         });
 
+        let mut begin=self.clock.as_ref().map(|clock|clock.stamp(true));
         if quality>=1. && frame.light.dir[1]>0. {
             let sun=Uniforms3D{view_proj:uniforms.sun_vp,..uniforms};
             self.queue.write_buffer(&self.fx.sun_buffer,0,bytemuck::bytes_of(&sun));
@@ -912,7 +940,7 @@ impl GpuRenderer {
                 label:Some("sun"),color_attachments:&[],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
                     view:&targets.shadow,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None
-                }),timestamp_writes:None,occlusion_query_set:None
+                }),timestamp_writes:begin.take(),occlusion_query_set:None
             });
             pass.set_pipeline(&self.fx.shadow_chunk);
             pass.set_bind_group(0,&self.fx.sun_bg,&[]);
@@ -948,7 +976,7 @@ impl GpuRenderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: begin.take(),
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline_3d);
@@ -1049,7 +1077,7 @@ impl GpuRenderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.clock.as_ref().map(|clock|clock.stamp(false)),
                 occlusion_query_set: None,
             });
             let pipe = self.custom_post.as_ref().map(|c| &c.pipeline).unwrap_or(&self.post_passthrough);
@@ -1058,6 +1086,7 @@ impl GpuRenderer {
             pass.draw(0..3, 0..1);
         }
 
+        if let Some(clock)=&self.clock {clock.resolve(&mut encoder);}
         self.queue.submit(Some(encoder.finish()));
     }
 
@@ -1391,13 +1420,23 @@ fn push_text_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, cmd: &Text2DCmd, 
 
 /// 按真实提交顺序构建 2D 顶点批次（连续相同贴图槽位合并，保证 `draw_rect_2d` 与 `draw_text_2d` 严格遵守 Z-order）。
 /// 若 `frame.draw_2d` 为空但 `rects_2d`/`texts_2d` 非空，兼容回退为先画 `rects_2d` 再画 `texts_2d`。
+#[cfg(test)]
 fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Vertex2D>)> {
+    build_batches(frame,vw,vh,#[cfg(target_vendor="apple")]None)
+}
+
+fn build_batches(frame: &FrameCommands, vw: f32, vh: f32,#[cfg(target_vendor="apple")] atlas:Option<&glyphs::Atlas>) -> Vec<(i32, Vec<Vertex2D>)> {
+    let text=|batches:&mut Vec<(i32,Vec<Vertex2D>)>,t:&Text2DCmd|{
+        #[cfg(target_vendor="apple")]
+        if let Some(atlas)=atlas && !t.text.is_ascii(){return atlas.emit(t,batches,vw,vh);}
+        push_text_2d_batch(batches,t,vw,vh)
+    };
     let mut batches: Vec<(i32, Vec<Vertex2D>)> = Vec::new();
     if !frame.draw_2d.is_empty() {
         for item in &frame.draw_2d {
             match item {
                 Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh),
-                Draw2DCmd::Text(t) => push_text_2d_batch(&mut batches, t, vw, vh),
+                Draw2DCmd::Text(t) => text(&mut batches,t),
             }
         }
     } else {
@@ -1405,7 +1444,7 @@ fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Ve
             push_rect_2d_batch(&mut batches, r, vw, vh);
         }
         for t in &frame.texts_2d {
-            push_text_2d_batch(&mut batches, t, vw, vh);
+            text(&mut batches,t);
         }
     }
     batches

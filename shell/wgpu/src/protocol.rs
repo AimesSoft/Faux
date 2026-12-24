@@ -110,7 +110,7 @@ impl RenderCacheState {
         for id in &frame.removed { self.meshes.remove(id); }
         for chunk in &frame.chunks { self.meshes.insert(chunk.id,chunk.rev); }
         for tex in &frame.textures {
-            if tex.slot != -1 && tex.slot != i32::MIN {
+            if tex.slot != -1 && tex.slot > i32::MIN + 1 {
                 self.textures.insert(tex.slot);
             }
         }

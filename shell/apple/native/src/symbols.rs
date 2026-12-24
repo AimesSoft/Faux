@@ -1,6 +1,6 @@
 //! 静态地址表。正常局直接返回原始入口；计时后的重放局在同一 ABI 下记下实际走过的入口。
 
-use faux_native::program::{Image, run::Bridge};
+use faux_native::program::run::Bridge;
 use std::{cell::RefCell, collections::BTreeSet, ffi::c_void};
 
 thread_local! {
@@ -38,7 +38,8 @@ pub fn trace(name: &str) -> Option<*mut c_void> {
     symbol(name, true)
 }
 
-pub fn take(image: &Image) -> BTreeSet<String> {
+#[cfg(any(not(feature = "gpu"), target_os = "macos", target_abi = "sim"))]
+pub fn take(image: &faux_native::program::Image) -> BTreeSet<String> {
     let seen = ENTERED.take();
     image
         .symbols
