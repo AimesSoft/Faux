@@ -1,6 +1,6 @@
 module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 phase p
 struct OutState { n:i32 }; var out: OutState = default
 system s in p {

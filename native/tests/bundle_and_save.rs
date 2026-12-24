@@ -492,7 +492,7 @@ fn tier1_and_aot_bidirectional_disk_save() {
     let source = r#"
 module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 phase tick
 

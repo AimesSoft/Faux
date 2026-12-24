@@ -179,7 +179,7 @@ fn end_to_end_disk_save_load_matches_uninterrupted_session() {
     let host = r#"
 module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 phase input
 phase tick after input
@@ -359,7 +359,7 @@ fn early_snapshot_captures_state_at_snapshot_call_not_frame_end() {
     let host = r#"
 module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
@@ -399,7 +399,7 @@ fn fault_rollback_never_writes_save_file_to_disk() {
     let host = r#"
 module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
@@ -430,7 +430,7 @@ fn wrong_ticket_slot_refuses_disk_write() {
     let host = r#"
 module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
@@ -460,7 +460,7 @@ fn sandbox_blocks_path_escape_and_symlinks_without_rolling_back_frame() {
     let host = r#"
 module t : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase p
 
@@ -732,7 +732,7 @@ fn cli_save_dir_and_load_save_roundtrip() {
     let host_src = r#"
 module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot}
+use std.shell.{SaveSlot, snapshot}
 
 phase input
 phase tick after input

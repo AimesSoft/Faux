@@ -123,7 +123,7 @@ pub const INTRINSIC_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "fix", "bool", "Text", "Entity", "Map",
     "OrderedMap", "Set", "Id", "Wrap", "Sat", "Array",
 ];
-const INTRINSIC_VALUES: &[&str] = &["schedule", "todo", "snapshot"];
+const INTRINSIC_VALUES: &[&str] = &["schedule", "todo"];
 
 /// 所有模块自动引入的模块。
 const PRELUDE: &str = "std.core";
@@ -411,7 +411,7 @@ impl<'a> Resolver<'a> {
         if let Some(target) = imports.and_then(|i| i.named.get(name)) {
             if let Target::Sym(id) = target {
                 let sym = &self.out.symbols[id.0];
-                if sym.module == "std.game" && self.program.files[sym.file].1.decls[sym.decl].external {
+                if self.runner(sym) {
                     return Some(Target::Intrinsic);
                 }
             }
@@ -421,7 +421,7 @@ impl<'a> Resolver<'a> {
         for module in std::iter::once(own.as_str()).chain(globs).chain([PRELUDE]) {
             if let Some(id) = self.modules.get(module).and_then(|m| m.get(name)) {
                 let sym = &self.out.symbols[id.0];
-                if sym.module == "std.game" && self.program.files[sym.file].1.decls[sym.decl].external {
+                if self.runner(sym) {
                     return Some(Target::Intrinsic);
                 }
                 return Some(Target::Sym(*id));
@@ -429,6 +429,12 @@ impl<'a> Resolver<'a> {
         }
         let intrinsic = INTRINSIC_TYPES.contains(&name) && name != "Entity" || INTRINSIC_VALUES.contains(&name);
         intrinsic.then_some(Target::Intrinsic)
+    }
+
+    /// 由运行器直接执行的库声明，只在引入后可见。
+    fn runner(&self, sym: &Symbol) -> bool {
+        self.program.files[sym.file].1.decls[sym.decl].external
+            && (sym.module == "std.game" || sym.module == "std.shell" && sym.name == "snapshot")
     }
 
     /// 名字链 `a.b.c`：先解析开头，再逐段取成员。开头是一个可见的名字，

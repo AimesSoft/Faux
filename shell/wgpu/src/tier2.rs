@@ -2151,7 +2151,7 @@ system draw_scene in render {
         let sim = r#"
 module demo.save_interop : sim; use std.game.*
 use std.shell
-use std.shell.SaveSlot
+use std.shell.{SaveSlot, snapshot}
 use wgpu.input.*
 
 enum Mood { Calm, Alert, Excited }

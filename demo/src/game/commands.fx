@@ -3,7 +3,7 @@ use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 enum Command {
     Plant(Id<Reefs>, Cell)

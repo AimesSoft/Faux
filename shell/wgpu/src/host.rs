@@ -1174,7 +1174,7 @@ system crash in update {
         let sim = r#"
 module demo.logs : sim; use std.game.*
 use std.shell
-use std.shell.SaveSlot
+use std.shell.{SaveSlot, snapshot}
 
 struct CounterState { n: i32 }; var counter: CounterState = default
 phase update
@@ -1316,7 +1316,7 @@ system emit in update {
         let sim = r#"
 module demo.disk_save : sim; use std.game.*
 use std.shell
-use std.shell.SaveSlot
+use std.shell.{SaveSlot, snapshot}
 
 struct Hero { hp: i32, name: Text }; impl Component for Hero {}
 struct StateState { score: i32, hero_hp: i32, hero_count: i32, crash_next: bool }; var state: StateState = default
