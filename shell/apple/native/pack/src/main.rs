@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// 区域代码分成几份；与 `../build.rs` 里的同名常量一致。
+const HOSTED_UNITS: usize = 8;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     if let Some(config) = std::env::args_os().nth(1) {
@@ -102,9 +105,13 @@ fn pack(
     }
     let (bundle, image) = StaticBundle::build(&base, Some(setup), &domains)?;
     fs::write(out.join("bundle.json"), serde_json::to_vec(&bundle)?)?;
-    let (header, source) = image.hosted_source().unwrap_or_default();
+    let (header, _) = image.hosted_source().unwrap_or_default();
     fs::write(out.join("n3.h"), header)?;
-    fs::write(out.join("hosted.c"), source)?;
+    // 份数固定，构建脚本照名字同时编译；份数多于入口时后面的是空文件。
+    let units = image.hosted_units(HOSTED_UNITS);
+    for index in 0..HOSTED_UNITS {
+        fs::write(out.join(format!("hosted{index}.c")), units.get(index).map_or("", String::as_str))?;
+    }
     fs::write(out.join("base.ll"), image.ll)?;
 
     // 强引用使链接器保留所有候选；计时结束后的核对局可换用记录入口的静态包装。

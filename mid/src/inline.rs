@@ -345,7 +345,7 @@ fn eligible(module: &Module, callee: &Id, options: Options) -> bool {
     } else {
         function.header.lower.is_some()
     };
-    if layered || recursive(module).contains(callee) {
+    if layered {
         return false;
     }
     if function.blocks.iter().any(|block| {
@@ -381,39 +381,26 @@ fn eligible(module: &Module, callee: &Id, options: Options) -> bool {
             .map(|block| block.body.len())
             .sum::<usize>()
             <= limit
-    })
+    }) && !reaches(module, callee, callee)
 }
 
+/// 经至少一次调用能否从 `from` 到 `to`；`from` 与 `to` 相同时即是否递归。
 fn reaches(module: &Module, from: &Id, to: &Id) -> bool {
     let mut seen = BTreeSet::new();
-    let mut pending = calls_to(module, from);
-    while let Some(id) = pending.pop_first() {
-        if id == *to {
-            return true;
-        }
-        if seen.insert(id.clone()) {
-            pending.extend(calls_to(module, &id));
+    let mut pending = vec![from];
+    while let Some(id) = pending.pop() {
+        for block in &module.functions[id].blocks {
+            if let Term::Call { callee, .. } = &block.end.term {
+                if callee == to {
+                    return true;
+                }
+                if seen.insert(callee) {
+                    pending.push(callee);
+                }
+            }
         }
     }
     false
-}
-
-fn recursive(module: &Module) -> BTreeSet<Id> {
-    let mut found = BTreeSet::new();
-    for start in module.functions.keys() {
-        let mut seen = BTreeSet::new();
-        let mut pending = calls_to(module, start);
-        while let Some(id) = pending.pop_first() {
-            if id == *start {
-                found.insert(start.clone());
-                break;
-            }
-            if seen.insert(id.clone()) {
-                pending.extend(calls_to(module, &id));
-            }
-        }
-    }
-    found
 }
 
 fn acyclic(function: &Function) -> bool {
@@ -828,7 +815,7 @@ pub fn check_inline(before: &Module, after: &Module, entry: &Entry) -> Result<()
             .blocks
             .iter()
             .any(|block| matches!(block.end.term, Term::Yield { .. }))
-        || recursive(before).contains(callee)
+        || reaches(before, callee, callee)
     {
         return Err("内联了带层、可能挂起或递归的被调者".into());
     }

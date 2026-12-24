@@ -329,7 +329,7 @@ impl Current {
     }
 }
 
-fn loop_headers(function: &Func<'_>) -> Vec<bool> {
+pub(super) fn loop_headers(function: &Func<'_>) -> Vec<bool> {
     let blocks = &function.function.blocks;
     let count = blocks.len();
     let mut headers = vec![false; count];

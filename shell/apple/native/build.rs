@@ -2,6 +2,9 @@
 
 use std::{env, path::PathBuf, process::Command};
 
+/// 打包器把区域代码分成几份；与 `pack/src/main.rs` 里的同名常量一致。
+const HOSTED_UNITS: usize = 8;
+
 fn main() {
     let (sdk, target) = match env::var("TARGET").unwrap().as_str() {
         "aarch64-apple-darwin" => ("macosx", "arm64-apple-macos13.0"),
@@ -19,7 +22,10 @@ fn main() {
     .canonicalize()
     .expect("请先运行打包器");
     println!("cargo:rustc-env=FAUX_STATIC={}", source.display());
-    for file in ["base.ll", "hosted.c", "n3.h"] {
+    let units: Vec<String> = std::iter::once("base.ll".to_owned())
+        .chain((0..HOSTED_UNITS).map(|index| format!("hosted{index}.c")))
+        .collect();
+    for file in units.iter().map(String::as_str).chain(["n3.h"]) {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
     let run = |args: &[&str]| {
@@ -31,21 +37,31 @@ fn main() {
             .expect("无法执行 xcrun");
         assert!(status.success(), "构建静态入口失败：{args:?}");
     };
-    for (file, object) in [("base.ll", "base.o"), ("hosted.c", "hosted.o")] {
-        let path = source.join(file).canonicalize().expect("请先运行打包器");
-        run(&[
-            "clang",
-            "-target",
-            target,
-            "-O3",
-            "-Wno-override-module",
-            "-c",
-            path.to_str().unwrap(),
-            "-o",
-            object,
-        ]);
-    }
-    run(&["ar", "rcs", "libfaux_base.a", "base.o", "hosted.o"]);
+    let objects: Vec<String> = units.iter().map(|unit| format!("{unit}.o")).collect();
+    std::thread::scope(|scope| {
+        for (file, object) in units.iter().zip(&objects) {
+            let path = source.join(file).canonicalize().expect("请先运行打包器");
+            let run = &run;
+            scope.spawn(move || {
+                run(&[
+                    "clang",
+                    "-target",
+                    target,
+                    "-O3",
+                    "-Wno-override-module",
+                    "-c",
+                    path.to_str().unwrap(),
+                    "-o",
+                    object,
+                ]);
+            });
+        }
+    });
+    // 归档会留住旧成员，先删掉再重建。
+    let _ = std::fs::remove_file(out.join("libfaux_base.a"));
+    let mut archive = vec!["ar", "rcs", "libfaux_base.a"];
+    archive.extend(objects.iter().map(String::as_str));
+    run(&archive);
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=faux_base");
 }

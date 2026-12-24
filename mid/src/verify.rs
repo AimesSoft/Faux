@@ -146,6 +146,10 @@ pub fn loop_facts(module: &Module, name: &Id) -> (Vec<MeteredLoop>, Vec<IndexChe
     if !func.prepare() {
         return (vec![], vec![]);
     }
+    // 没有循环就没有可报告的东西，不必求事实。
+    if !facts::loop_headers(&func).contains(&true) {
+        return (vec![], vec![]);
+    }
     let solution = facts::solve(&func);
     let id = |block: usize| function.blocks[block].id;
     let loops = debit::metered_loops(&func, &solution)

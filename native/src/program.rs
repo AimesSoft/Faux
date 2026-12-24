@@ -396,6 +396,18 @@ impl Image {
             self.hosted.iter().fold(hosted::prelude().to_owned(), |source, entry| source + &entry.source)))
     }
 
+    /// 同一份区域代码，按源码长度均分成至多 `parts` 个能各自编译的文件。入口之间互不引用，怎么分都一样。
+    pub fn hosted_units(&self, parts: usize) -> Vec<String> {
+        let mut entries: Vec<_> = self.hosted.iter().map(|entry| entry.source.as_str()).collect();
+        entries.sort_by_key(|source| std::cmp::Reverse(source.len()));
+        let mut units = vec![String::new(); parts.clamp(1, entries.len().max(1))];
+        for source in entries {
+            let smallest = units.iter_mut().min_by_key(|unit| unit.len()).unwrap();
+            smallest.push_str(source);
+        }
+        units.into_iter().filter(|unit| !unit.is_empty()).map(|unit| hosted::prelude().to_owned() + &unit).collect()
+    }
+
     /// 走区域路径的函数名：封闭镜像按入口序号列全部入口，共享世界镜像列本会话挑中的。
     pub fn hosted_entries(&self) -> Vec<&str> {
         match &self.shared {
@@ -801,6 +813,23 @@ pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir:
     Ok(module)
 }
 
+/// 全速版和读表版的优化形，互不依赖，能开线程时同时做。
+fn optimized_modules(program: &Program) -> Result<[faux_mid::ir::Module; 2], String> {
+    if cfg!(target_family = "wasm") {
+        return Ok([optimized_module(program, false)?, optimized_module(program, true)?]);
+    }
+    let inlining = INLINING.with(std::cell::Cell::get);
+    std::thread::scope(|scope| {
+        let tabled = scope.spawn(move || {
+            INLINING.with(|flag| flag.set(inlining));
+            optimized_module(program, true)
+        });
+        let closed = optimized_module(program, false);
+        let tabled = tabled.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok([closed?, tabled?])
+    })
+}
+
 /// 封闭全原生镜像，`targets` 走区域路径：段根直接进入；其余是同步调用入口，
 /// 旧路径的调用者经宿主桥进入同一个区域实现，参数和返回值须为定长值。
 pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[String]) -> Result<Image, String> {
@@ -948,8 +977,7 @@ pub fn lower_all_native_auto(program: &Program, roots: &[String]) -> Result<(Ima
 /// 进区域入口，或经冻结入口表回退；原函数体照常生成。会话装载时只挑选，不再生成代码。
 pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let ids = runtime_ids(program);
-    let modules = [optimized_module(program, false)?,
-        optimized_module(program, true)?];
+    let modules = optimized_modules(program)?;
     let sleeping = sleepers(program);
     let mut hosted = Vec::new();
     let mut hosted_data = hosted::StaticData::default();

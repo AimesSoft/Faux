@@ -225,38 +225,40 @@ struct Info<'a> {
     layouts: &'a Names<Layout>,
     function: &'a Function,
     graph: Graph,
-    users: BTreeMap<ValueId, Vec<Pos>>,
-    defs: BTreeMap<ValueId, Pos>,
-    types: BTreeMap<ValueId, Type>,
+    // 以值的编号为下标。编号密集，而这几张表每提升一个局部都要重建。
+    users: Vec<Vec<Pos>>,
+    defs: Vec<Option<Pos>>,
+    types: Vec<Option<&'a Type>>,
 }
 
 impl<'a> Info<'a> {
     fn new(layouts: &'a Names<Layout>, function: &'a Function) -> Self {
-        let mut users: BTreeMap<ValueId, Vec<Pos>> = BTreeMap::new();
-        let mut defs = BTreeMap::new();
-        let mut types = BTreeMap::new();
+        let count = fresh_value(function) as usize;
+        let mut users: Vec<Vec<Pos>> = vec![vec![]; count];
+        let mut defs = vec![None; count];
+        let mut types = vec![None; count];
+        // 位置依次递增，同一处的重复使用必然相邻。
+        let mut used = |value: ValueId, pos: Pos| {
+            let list = &mut users[value.0 as usize];
+            if list.last() != Some(&pos) {
+                list.push(pos);
+            }
+        };
         for (index, block) in function.blocks.iter().enumerate() {
             for (value, ty) in &block.params {
-                types.insert(*value, ty.clone());
+                types[value.0 as usize] = Some(ty);
             }
             for (at, inst) in block.body.iter().enumerate() {
                 for (value, ty) in &inst.results {
-                    defs.insert(*value, (index, at));
-                    types.insert(*value, ty.clone());
+                    defs[value.0 as usize] = Some((index, at));
+                    types[value.0 as usize] = Some(ty);
                 }
-                let mut seen = BTreeSet::new();
                 for value in op_uses(&inst.op) {
-                    if seen.insert(value) {
-                        users.entry(value).or_default().push((index, at));
-                    }
+                    used(value, (index, at));
                 }
             }
-            let end = (index, block.body.len());
-            let mut seen = BTreeSet::new();
             for value in term_uses(&block.end.term) {
-                if seen.insert(value) {
-                    users.entry(value).or_default().push(end);
-                }
+                used(value, (index, block.body.len()));
             }
         }
         Self {
@@ -269,19 +271,27 @@ impl<'a> Info<'a> {
         }
     }
 
+    fn def(&self, value: ValueId) -> Pos {
+        self.defs[value.0 as usize].unwrap()
+    }
+
+    fn uses(&self, value: ValueId) -> &[Pos] {
+        &self.users[value.0 as usize]
+    }
+
     fn inst(&self, pos: Pos) -> &Inst {
         &self.function.blocks[pos.0].body[pos.1]
     }
 
     fn place_layout(&self, value: ValueId) -> &Id {
-        match &self.types[&value] {
+        match self.types[value.0 as usize].unwrap() {
             Type::Place(_, layout) => layout,
             other => panic!("{value} 不是位置：{other}"),
         }
     }
 
     fn family(&self, root: ValueId) -> Result<Family, Keep> {
-        let root_pos = self.defs[&root];
+        let root_pos = self.def(root);
         let layout = self.place_layout(root).clone();
         if flat_leaves(self.layouts, &layout, &mut vec![]).is_none() {
             return Err(Keep::NotFlat);
@@ -297,7 +307,7 @@ impl<'a> Info<'a> {
         let mut pending = vec![root];
         while let Some(value) = pending.pop() {
             let path = family.members[&value].clone();
-            for &pos in self.users.get(&value).map(Vec::as_slice).unwrap_or(&[]) {
+            for &pos in self.uses(value) {
                 let block = &self.function.blocks[pos.0];
                 if pos.1 == block.body.len() {
                     return Err(terminator_use(&block.end.term, value));
@@ -354,7 +364,7 @@ impl<'a> Info<'a> {
     /// 局部属于内联进来的激活：它在 `LeaveInline` 处离场，而可能挂起的被调者不内联，所以挂起时
     /// 它一定不在世界里。层帧不是新激活，局部归它所在的激活。
     fn inlined(&self, root: ValueId) -> bool {
-        let Some(at) = &self.inst(self.defs[&root]).at else { return false };
+        let Some(at) = &self.inst(self.def(root)).at else { return false };
         let mut frame = at.frame;
         while let Some(caller) = &self.function.frames[frame.0 as usize].caller {
             if !self.function.frames[frame.0 as usize].layer {
@@ -400,10 +410,8 @@ impl<'a> Info<'a> {
             .members
             .keys()
             .flat_map(|member| {
-                self.users
-                    .get(member)
-                    .into_iter()
-                    .flatten()
+                self.uses(*member)
+                    .iter()
                     .map(move |pos| (*member, *pos))
             })
             .collect();
@@ -426,12 +434,10 @@ impl<'a> Info<'a> {
                     if !sum.starts_with(&family.members[target]) {
                         continue;
                     }
-                    let def = self.defs[member];
+                    let def = self.def(*member);
                     let alive = self
-                        .users
-                        .get(member)
-                        .into_iter()
-                        .flatten()
+                        .uses(*member)
+                        .iter()
                         .any(|pos| self.graph.after(*store, def, *pos));
                     if alive {
                         return Some(Keep::CaseOutlivesWrite);
@@ -654,7 +660,7 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
     let family = info.family(root).expect("已判定可提升");
     let leaves = flat_leaves(layouts, &family.layout, &mut vec![]).unwrap();
     let width = leaves.len();
-    let graph = &info.graph;
+    let graph = info.graph;
     let idom = graph.idom();
     let def_block = family.root_pos.0;
     let dominated = |block: usize| {
@@ -677,7 +683,8 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
         .copied()
         .filter(|block| graph.pred[*block].len() >= 2)
         .collect();
-    let mut next = fresh_value(function);
+    let first_new = fresh_value(function);
+    let mut next = first_new;
     let mut params: BTreeMap<usize, Vec<ValueId>> = BTreeMap::new();
     for &block in &joins {
         let values = (0..width)
@@ -709,7 +716,7 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
         order.extend(post);
     }
     let own_activation = {
-        let at = info.inst(family.root_pos).at.as_ref().unwrap();
+        let at = function.blocks[def_block].body[family.root_pos.1].at.as_ref().unwrap();
         activation(function, at.frame)
     };
     let mut out: BTreeMap<usize, Vec<ValueId>> = BTreeMap::new();
@@ -725,9 +732,9 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
             out[&graph.pred[block][0]].clone()
         };
         let mut body = vec![];
-        for (index, inst) in function.blocks[block].body.iter().enumerate() {
+        for (index, inst) in std::mem::take(&mut function.blocks[block].body).into_iter().enumerate() {
             if block == def_block && index < family.root_pos.1 {
-                body.push(inst.clone());
+                body.push(inst);
                 continue;
             }
             let member = |value: &ValueId| family.members.get(value);
@@ -789,7 +796,7 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
                         body.push(kept);
                     }
                 }
-                _ => body.push(inst.clone()),
+                _ => body.push(inst),
             }
         }
         bodies.insert(block, body);
@@ -894,9 +901,7 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
     let mut live: BTreeSet<ValueId> = BTreeSet::new();
     for block in &function.blocks {
         for inst in &block.body {
-            for value in op_uses(&inst.op) {
-                live.insert(value);
-            }
+            live.extend(op_uses(&inst.op).into_iter().filter(|value| value.0 >= first_new));
         }
         let mut term = block.end.term.clone();
         for target in targets_mut(&mut term) {
@@ -905,9 +910,7 @@ fn promote(layouts: &Names<Layout>, function: &mut Function, root: ValueId) {
                 target.args.truncate(keep);
             }
         }
-        for value in term_uses(&term) {
-            live.insert(value);
-        }
+        live.extend(term_uses(&term).into_iter().filter(|value| value.0 >= first_new));
     }
     let mut pending: Vec<ValueId> = live
         .iter()

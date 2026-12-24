@@ -77,6 +77,29 @@ pub fn find_clang() -> Result<PathBuf, String> {
     }
 }
 
+/// 同时编译各个源文件，返回目标文件。任何一份失败都等其余的结束再报错。
+fn compile_units(clang: &Path, dir: &Path, units: &[String]) -> Result<Vec<PathBuf>, String> {
+    let started = units.iter().map(|unit| {
+        let object = dir.join(unit).with_extension("o");
+        let mut command = Command::new(clang);
+        command.args(["-O3", "-Wno-override-module", "-c"]);
+        if !cfg!(windows) { command.arg("-fPIC"); }
+        command.arg(dir.join(unit)).arg("-o").arg(&object)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        (object, command.spawn())
+    }).collect::<Vec<_>>();
+    let mut objects = vec![];
+    let mut failure = None;
+    for (object, child) in started {
+        match child.and_then(|child| child.wait_with_output()) {
+            Ok(output) if output.status.success() => objects.push(object),
+            Ok(output) => { failure.get_or_insert(format!("clang 编译原生程序失败：{}", String::from_utf8_lossy(&output.stderr))); }
+            Err(err) => { failure.get_or_insert(format!("无法启动 clang ({}): {err}", clang.display())); }
+        }
+    }
+    failure.map_or(Ok(objects), Err)
+}
+
 /// 将原生镜像编译为跨平台动态库（`.dylib` / `.so` / `.dll`）并加载；按内容哈希复用 `cache_dir` 缓存。
 pub fn compile_image(
     image: &Image,
@@ -140,28 +163,33 @@ pub fn compile_image(
     fs::create_dir_all(&build_dir).map_err(|err| format!("无法创建 AOT 临时目录：{err}"))?;
 
     let result = (|| -> Result<PathBuf, String> {
-        let ll = build_dir.join("program.ll");
-        fs::write(&ll, &image.ll).map_err(|err| format!("无法写入 LLVM IR：{err}"))?;
+        let write = |name: &str, text: &str| {
+            fs::write(build_dir.join(name), text).map_err(|err| format!("无法写入 {name}：{err}"))
+        };
+        write("program.ll", &image.ll)?;
+        let mut units = vec!["program.ll".to_owned()];
+        if let Some((header, source)) = sealed {
+            write("n3.h", header)?;
+            write("paired_region.c", source)?;
+            units.push("paired_region.c".into());
+        }
+        if let Some((header, _)) = &hosted {
+            write("n3.h", header)?;
+            // 区域代码占编译时间的大头，分成几份同时编。
+            let parts = std::thread::available_parallelism().map_or(1, |cores| cores.get().saturating_sub(1)).max(1);
+            for (index, source) in image.hosted_units(parts).iter().enumerate() {
+                let name = format!("hosted{index}.c");
+                write(&name, source)?;
+                units.push(name);
+            }
+        }
         let tmp_dylib = build_dir.join(format!("program.{}", std::env::consts::DLL_EXTENSION));
+        let objects = compile_units(&clang_bin, &build_dir, &units)?;
 
         let mut clang = Command::new(&clang_bin);
         clang.args(["-O3", "-Wno-override-module"]);
-        if let Some((header, source)) = sealed {
-            let helper = build_dir.join("paired_region.c");
-            fs::write(build_dir.join("n3.h"), header)
-                .and_then(|()| fs::write(&helper, source))
-                .map_err(|err| format!("无法写入区域入口：{err}"))?;
-            clang.arg(&helper);
-            if cfg!(windows) {
-                clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]);
-            }
-        }
-        if let Some((header, source)) = &hosted {
-            let helper = build_dir.join("hosted.c");
-            fs::write(build_dir.join("n3.h"), header)
-                .and_then(|()| fs::write(&helper, source))
-                .map_err(|err| format!("无法写入托管区域入口：{err}"))?;
-            clang.arg(&helper);
+        if sealed.is_some() && cfg!(windows) {
+            clang.args(["-Xlinker", "/EXPORT:n6_paired_read_v2"]);
         }
         if cfg!(target_vendor = "apple") {
             clang.arg("-dynamiclib");
@@ -192,7 +220,7 @@ pub fn compile_image(
         } else {
             clang.arg("-fPIC");
         }
-        clang.arg(&ll).arg("-o").arg(&tmp_dylib);
+        clang.args(&objects).arg("-o").arg(&tmp_dylib);
         if cfg!(target_os = "linux") && hosted.is_some() {
             clang.arg("-lm");
         }
