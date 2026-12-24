@@ -7,7 +7,7 @@ struct Launcher: App {
   var body: some Scene {
     WindowGroup {
       ZStack(alignment: .topLeading) {
-        CanvasView(app: app)
+        CanvasView(app: app).ignoresSafeArea()
         #if os(iOS)
           if !app.benchmark { PadOverlay(input: app.input) }
         #endif

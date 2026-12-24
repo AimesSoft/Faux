@@ -21,13 +21,20 @@ import SwiftUI
       isMultipleTouchEnabled = true
       let link = CADisplayLink(target: self, selector: #selector(tick))
       display = link
-      link.preferredFramesPerSecond = 60
+      let rate = Float(UIScreen.main.maximumFramesPerSecond)
+      link.preferredFrameRateRange = CAFrameRateRange(
+        minimum: 60, maximum: rate, preferred: rate)
       link.add(to: .main, forMode: .common)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc func tick() {
       guard let window, let metal = layer as? CAMetalLayer else { return }
       app.frame(metal, bounds.size, window.screen.scale)
+    }
+    override func safeAreaInsetsDidChange() {
+      super.safeAreaInsetsDidChange()
+      let s = safeAreaInsets
+      app.input.margin = (s.left, s.top, s.right, s.bottom)
     }
     func stop() {
       display?.invalidate()

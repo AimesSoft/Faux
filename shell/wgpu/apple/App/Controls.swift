@@ -47,6 +47,8 @@ final class TouchMap: ObservableObject {
   @Published var locked = true
   @Published var offset = CGSize.zero
   var pending = [Event]()
+  /// 屏幕四周留给圆角和系统手势的边距；按键避开它，画面仍铺满。
+  var margin = (left: CGFloat(0), top: CGFloat(0), right: CGFloat(0), bottom: CGFloat(0))
   private enum Contact {
     case pad(Controls.Pad)
     case drag(CGPoint)
@@ -58,11 +60,19 @@ final class TouchMap: ObservableObject {
   private var contacts = [Int: Contact]()
   init(_ config: Controls) { self.config = config }
 
+  private func center(_ pad: Controls.Pad, _ size: CGSize) -> CGPoint {
+    let c = pad.center(
+      CGSize(
+        width: size.width - margin.left - margin.right,
+        height: size.height - margin.top - margin.bottom))
+    return CGPoint(x: c.x + margin.left, y: c.y + margin.top)
+  }
+
   func touch(_ id: Int, _ phase: Int, _ p: CGPoint, _ size: CGSize) {
     let end = phase >= 2
     if phase == 0 {
       if let pad = config.pads.first(where: {
-        let c = $0.center(size)
+        let c = center($0, size)
         return (locked || $0.always == true) && hypot(c.x - p.x, c.y - p.y) <= $0.r
       }) {
         if pad.keys != nil {
@@ -104,7 +114,7 @@ final class TouchMap: ObservableObject {
       }
     case .stick(let held):
       guard let stick = config.stick, let keys = stick.keys, keys.count == 4 else { return }
-      let center = stick.center(size)
+      let center = center(stick, size)
       let dx = p.x - center.x
       let dy = p.y - center.y
       let radius = stick.r * 0.67

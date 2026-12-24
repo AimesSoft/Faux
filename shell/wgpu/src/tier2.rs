@@ -1689,6 +1689,7 @@ mod tests {
             is_mod: false,
             text: r#"
 module tiles : view
+use std.game.*
 use wgpu.gfx.*
 system draw in render {
     if not mesh_cached(11, 4) {

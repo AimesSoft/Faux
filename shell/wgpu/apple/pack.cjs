@@ -57,6 +57,10 @@ for (const b of builds) {
   fs.mkdirSync(lib,{recursive:true});
   fs.copyFileSync(path.join(target,triple,"release/libfaux_apple.a"),path.join(lib,"libfaux_apple.a"));
 }
+// 高刷新率开关没有对应的自动生成项，由 Xcode 从这份文件合并。
+fs.writeFileSync(path.join(content,"Phone.plist"),`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CADisableMinimumFrameDurationOnPhone</key><true/></dict></plist>
+`);
 const settings = {
   ARCHS:"arm64",SWIFT_VERSION:"5.0",GENERATE_INFOPLIST_FILE:"YES",
   INFOPLIST_KEY_CFBundleDisplayName:args.name, PRODUCT_BUNDLE_IDENTIFIER:args.id || "org.faux.surface",
@@ -77,6 +81,7 @@ write("project.yml",{name:"Surface",options:{deploymentTarget:{iOS:"16.0",macOS:
   SurfacePhone:{...app,platform:"iOS",settings:{
     TARGETED_DEVICE_FAMILY:"1",INFOPLIST_KEY_UILaunchScreen_Generation:"YES",
     INFOPLIST_KEY_UIApplicationSceneManifest_Generation:"YES",
+    INFOPLIST_FILE:bundle+"/Phone.plist",
     INFOPLIST_KEY_UISupportedInterfaceOrientations:"UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
   }}
 }});
