@@ -28,10 +28,9 @@ pub fn filter_text_input(raw: &str) -> Option<String> {
 }
 
 fn encode_fix(v: f64) -> Result<Json, String> {
-    if !v.is_finite() {
-        return Err(format!("fix 输入包含非有限浮点数：{v}"));
-    }
-    let mut text = format!("{v:.6}");
+    // 先取到与第二档相同的 Q32.32 值，再写成恰好等于它的十进制，三种后端收到同一个数。
+    let raw = crate::tier2::encode_fix_q32(v)?;
+    let mut text = format!("{:.32}", raw as f64 / (1u64 << 32) as f64);
     if text.contains('.') {
         let trimmed = text.trim_end_matches('0').trim_end_matches('.');
         text.truncate(trimmed.len());
@@ -1098,7 +1097,7 @@ system handle in input {
             HostInput::Wheel(-1),
             HostInput::Text(tricky_text.into()),
             HostInput::Touch(7, 2, 320.75, 180.125),
-            HostInput::Tick(0.05),
+            HostInput::Tick(0.0166667),
             HostInput::Resize(1280, 720),
         ];
         let decoded: Vec<Value> = host_inputs
@@ -1125,7 +1124,8 @@ system handle in input {
         assert_eq!(as_i32(&fields[9]), 1);
         assert!((as_f32(&fields[10]) - (-0.25)).abs() < 1e-4, "dx={:?}", fields[10]);
         assert!((as_f32(&fields[11]) - 0.5).abs() < 1e-4, "dy={:?}", fields[11]);
-        assert!((as_f32(&fields[12]) - 0.05).abs() < 1e-4, "dt={:?}", fields[12]);
+        // 与第二档收到的是同一个 Q32.32 值，不只是相近。
+        assert!(matches!(fields[12], Value::Fix(raw) if raw == crate::tier2::encode_fix_q32(0.0166667).unwrap()), "dt={:?}", fields[12]);
         assert_eq!(as_i32(&fields[13]), 1280);
         assert_eq!(as_i32(&fields[14]), 720);
     }
