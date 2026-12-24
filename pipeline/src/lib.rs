@@ -329,6 +329,26 @@ impl Loaded {
         self.linked.mods.clone()
     }
 
+    /// 按装载后的声明转换资源、组件或事件，供外壳与参考执行器共用快照格式。
+    pub fn dump_value(&self, id: &str, value: &Value) -> Check<Value> {
+        let decl = self.linked.decls.get(id).ok_or("快照缺少声明")?;
+        lower::transform(&self.linked, &self.tables, &decl.api.result, value, true)
+    }
+
+    /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
+    pub fn dump_registries(&self) -> Check<serde_json::Map<String, Value>> {
+        self.tables.iter().map(|(id, rows)| {
+            let decl = &self.linked.decls[id];
+            let object = rows.iter().map(|(name, value)| {
+                let value = lower::transform(
+                    &self.linked, &self.tables, &decl.api.result, value, false,
+                )?;
+                Ok((name.clone(), self.dump_value(id, &value)?))
+            }).collect::<Check<serde_json::Map<_, _>>>()?;
+            Ok((decl.id.name.clone(), Value::Object(object)))
+        }).collect()
+    }
+
     fn lookup_source(&self, owner: &str, anchor_key: &str) -> Option<&faux::core::Source> {
         fn find_in_body<'a>(body: &'a Body, anchor_key: &str) -> Option<&'a faux::core::Source> {
             body.nodes
@@ -602,34 +622,7 @@ impl Loaded {
         }
         let mut view_errors = vec![];
         let mut fault = Value::Null;
-        let registries = self
-            .tables
-            .iter()
-            .map(|(id, rows)| {
-                let decl = &self.linked.decls[id];
-                let object = rows
-                    .iter()
-                    .map(|(name, value)| {
-                        let value = lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &decl.api.result,
-                            value,
-                            false,
-                        )?;
-                        let value = lower::transform(
-                            &self.linked,
-                            &self.tables,
-                            &decl.api.result,
-                            &value,
-                            true,
-                        )?;
-                        Ok((name.clone(), value))
-                    })
-                    .collect::<Check<serde_json::Map<_, _>>>()?;
-                Ok((decl.id.name.clone(), Value::Object(object)))
-            })
-            .collect::<Check<serde_json::Map<_, _>>>()?;
+        let registries = self.dump_registries()?;
         let mut controls = controls.iter();
         let mut initial = true;
         let mut attempt = session.frame < script.frames;
