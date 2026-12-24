@@ -7,7 +7,7 @@ use crate::code::{Code, compile};
 use faux_exec::{abi::Names, ir::Program, resume::digest};
 use faux_mid::ir::Module;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 /// 装载时开启的遍。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -74,11 +74,20 @@ fn size(module: &Module, name: &str) -> usize {
 
 /// 编译会话并在装载时优化。
 pub fn compile_optimized(program: &Program, passes: Passes, budget: Budget) -> Result<(Code, Report), String> {
-    optimize(program, compile(program)?, passes, budget)
+    compile_beside(program, passes, budget, &BTreeSet::new())
+}
+
+/// 编译会话并在装载时优化，`native` 里的区域由原生版执行：它们只供内联，自己保留执行形降级。
+pub fn compile_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>) -> Result<(Code, Report), String> {
+    optimize(program, compile(program)?, passes, budget, native)
 }
 
 /// 缓存键：会话身份（规范执行形全文的摘要）、中端版本、字节码编码版本、portable 特性开关，加上遍和预算。
 pub fn cache_key(program: &Program, version: u32, passes: Passes, budget: Budget) -> String {
+    cache_key_beside(program, version, passes, budget, &BTreeSet::new())
+}
+
+fn cache_key_beside(program: &Program, version: u32, passes: Passes, budget: Budget, native: &BTreeSet<String>) -> String {
     let key = serde_json::to_vec(&(
         digest(program.to_string().as_bytes()),
         faux_mid::MID_VERSION,
@@ -86,6 +95,7 @@ pub fn cache_key(program: &Program, version: u32, passes: Passes, budget: Budget
         cfg!(feature = "portable"),
         passes,
         budget,
+        native,
     ))
     .unwrap();
     digest(&key)
@@ -95,14 +105,21 @@ pub fn cache_key(program: &Program, version: u32, passes: Passes, budget: Budget
 /// 先核摘要，再按本会话重新降级的执行形逐项核对契约并做流检查，任何一步不过就重算并覆盖。
 /// 第三个返回值说明是否用了缓存。
 pub fn compile_cached(program: &Program, passes: Passes, budget: Budget, dir: &Path) -> Result<(Code, Report, bool), String> {
+    compile_cached_beside(program, passes, budget, &BTreeSet::new(), dir)
+}
+
+/// 同 [`compile_beside`]，带缓存。
+pub fn compile_cached_beside(program: &Program, passes: Passes, budget: Budget, native: &BTreeSet<String>, dir: &Path)
+    -> Result<(Code, Report, bool), String>
+{
     let canonical = compile(program)?;
-    let path = dir.join(format!("{}.vmc", cache_key(program, canonical.version, passes, budget)));
+    let path = dir.join(format!("{}.vmc", cache_key_beside(program, canonical.version, passes, budget, native)));
     if let Ok(bytes) = std::fs::read(&path)
         && let Ok((code, report)) = read_cache(canonical, &bytes)
     {
         return Ok((code, report, true));
     }
-    let (code, report) = optimize(program, compile(program)?, passes, budget)?;
+    let (code, report) = optimize(program, compile(program)?, passes, budget, native)?;
     let body = [serde_json::to_vec(&report).unwrap(), b"\n".to_vec(), code.bytes()].concat();
     let file = [digest(&body).into_bytes(), b"\n".to_vec(), body].concat();
     std::fs::create_dir_all(dir).map_err(|error| format!("无法创建缓存目录：{error}"))?;
@@ -132,7 +149,9 @@ fn read_cache(canonical: Code, bytes: &[u8]) -> Result<(Code, Report), String> {
     Ok((canonical.adopt(&code)?, report))
 }
 
-fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget) -> Result<(Code, Report), String> {
+fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, native: &BTreeSet<String>)
+    -> Result<(Code, Report), String>
+{
     let mut report = Report::default();
     let built = faux_mid::build::module(program)?;
     report.work = program.regions.keys().map(|name| size(&built, name)).sum();
@@ -149,9 +168,12 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget) -
         .cloned()
         .collect();
     let mut module = built;
+    let plain: Vec<_> = native.iter().filter_map(|name| Some((name.clone(), module.functions.get(name)?.clone()))).collect();
     if passes.inline {
         module = faux_mid::inline::step(&module, faux_mid::inline::Options::interpreter())?.module;
     }
+    // 原生执行的区域只供展开：换回没展开过的函数体，后面的遍不必处理变大的版本。
+    module.functions.extend(plain);
     if passes.promote {
         module = faux_mid::promote::step(&module)?.module;
     }
@@ -167,6 +189,9 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget) -
     faux_mid::verify::verify(&module).map_err(|errors| format!("优化形校验失败：{errors:?}"))?;
     let entries: Names<usize> = program.regions.keys().cloned().zip(0..).collect();
     for (index, name) in program.regions.keys().enumerate() {
+        if native.contains(name) {
+            continue;
+        }
         if large.contains(name) {
             report.kept.insert(name.clone(), "函数超出装载优化预算".into());
             continue;

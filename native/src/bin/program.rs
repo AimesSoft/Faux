@@ -398,6 +398,23 @@ fn input_value(
             .from_literal(value),
     })
 }
+/// 所有入口都绑到原生版的区域：解释器从不执行它们。
+fn native_regions(plan: &faux_exec::abi::SessionPlan) -> std::collections::BTreeSet<String> {
+    use faux_exec::abi::Binding;
+    let mut native = std::collections::BTreeSet::new();
+    let mut code = std::collections::BTreeSet::new();
+    for (key, binding) in &plan.entries {
+        match binding {
+            Binding::Signed(_) | Binding::Bridge(_) => {
+                native.insert(key.region.clone());
+            }
+            Binding::CheckedCode(name) => code.extend([key.region.clone(), name.clone()]),
+        }
+    }
+    native.retain(|name| !code.contains(name));
+    native
+}
+
 fn run() -> Result<(), String> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let [mode, directory, script, output, modules @ ..] = args.as_slice() else {
@@ -797,13 +814,15 @@ fn run() -> Result<(), String> {
     if shared {
         // 装载时优化：`MID_PASSES=none` 用执行形降级的字节码。
         // `FAUX_VM_CACHE` 指定字节码缓存目录时先查缓存。
+        let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
         let mut code = match faux_vm::Passes::from_env() {
             Some(passes) => {
                 let start = Instant::now();
+                let native = native_regions(plan);
                 let (code, report, hit) = match std::env::var_os("FAUX_VM_CACHE") {
-                    Some(dir) => faux_vm::compile_cached(program, passes, faux_vm::Budget::default(), Path::new(&dir))?,
+                    Some(dir) => faux_vm::compile_cached_beside(program, passes, faux_vm::Budget::default(), &native, Path::new(&dir))?,
                     None => {
-                        let (code, report) = faux_vm::compile_optimized(program, passes, faux_vm::Budget::default())?;
+                        let (code, report) = faux_vm::compile_beside(program, passes, faux_vm::Budget::default(), &native)?;
                         (code, report, false)
                     }
                 };
@@ -817,7 +836,6 @@ fn run() -> Result<(), String> {
         if let Some(base) = image.base_ids() {
             code.set_base_ids(base.clone());
         }
-        let (plan, _) = loaded.published_backend().ok_or("缺冻结入口计划")?;
         let table = MixedTable { program, image: &image, library: Rc::new(library), sites: image.sites.clone().into() };
         if mode == "bench-shared" {
             return bench_shared(&code, &table, plan, &script, &systems, &views, kickoff.as_deref(), &inputs);
