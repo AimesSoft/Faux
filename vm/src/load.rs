@@ -175,7 +175,7 @@ fn optimize(program: &Program, mut code: Code, passes: Passes, budget: Budget, n
     // 原生执行的区域只供展开：换回没展开过的函数体，后面的遍不必处理变大的版本。
     module.functions.extend(plain);
     if passes.promote {
-        module = faux_mid::promote::step(&module)?.module;
+        module = faux_mid::promote::step_with(&module, faux_mid::promote::Suspended::Released)?.module;
     }
     if passes.fold {
         module = faux_mid::fold::step(&module, &Default::default(), faux_mid::fold::Options::closed())?;

@@ -383,8 +383,10 @@ impl Driver<'_> {
                 regs.set(*dst, Slot::data(value, ty));
             }
             O::Unpack(dsts, shape, src) => {
+                // 成块的值共用一份，拆叶时不复制整棵。
+                let slot = regs.get(*src).into_owned();
                 let ty = &self.code.funcs[frame.func].types[*src];
-                let value = regs.value(*src, ty);
+                let value = slot.borrowed().map_or_else(|| std::borrow::Cow::Owned(slot.value(ty)), std::borrow::Cow::Borrowed);
                 unpack(shape, &value, regs, &mut dsts.iter(), &mut self.world);
             }
             O::EntryName(dst, src) => {

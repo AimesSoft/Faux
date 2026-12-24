@@ -105,6 +105,8 @@ enum Slot {
     Entities(crate::runtime::Entities),
     ArrayCursor(Place, i32),
     FrozenCursor(Rc<[Value]>, usize),
+    /// 一批共用行里的一行，内容是记录或和型。
+    Row(Rc<[Value]>, u32),
     Block(usize),
     Offset(usize, usize),
 }
@@ -150,6 +152,7 @@ impl Slot {
     fn borrowed(&self) -> Option<&Value> {
         match self {
             Self::Shared(value) => Some(value),
+            Self::Row(rows, index) => Some(&rows[*index as usize]),
             Self::Object(value) => Some(value),
             _ => None,
         }
@@ -164,6 +167,7 @@ impl Slot {
             Self::Cell(bits) => Value::from(*bits as i32),
             Self::Object(value) => value.clone(),
             Self::Shared(value) => value.as_ref().clone(),
+            Self::Row(rows, index) => rows[*index as usize].clone(),
             _ => unreachable!(),
         }
     }
@@ -992,6 +996,20 @@ impl Code {
         Ok(Stack { head: None, frames })
     }
 }
+/// 按布局分组，组内保持到达次序。各处都按布局取输入，不看不同布局之间的次序。
+fn group_inputs(inputs: Vec<faux_exec::reference::Event>) -> Vec<(String, Rc<[Value]>)> {
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for faux_exec::reference::Event { layout, value } in inputs {
+        match groups.iter_mut().find(|(name, _)| *name == layout) {
+            Some((_, values)) => values.push(value),
+            None => groups.push((layout, vec![value])),
+        }
+    }
+    groups.into_iter().map(|(layout, values)| (layout, values.into())).collect()
+}
+fn inputs_of(inputs: &[(String, Rc<[Value]>)], layout: &str) -> Rc<[Value]> {
+    inputs.iter().find(|(name, _)| name == layout).map_or_else(|| [].into(), |(_, values)| values.clone())
+}
 struct Driver<'a> {
     routes: Option<mixed::Routes>,
     mixed_identity: Option<Rc<()>>,
@@ -1021,10 +1039,13 @@ struct Driver<'a> {
     ready: std::collections::VecDeque<Stack>,
     suspended: Vec<Stack>,
     task_frames: Vec<Frame>,
+    /// 原生入口的帧用的空寄存器组。
+    bare: Registers,
     call_slots: Vec<Banks>,
     argument_slots: Vec<Slot>,
     task_stacks: Vec<Vec<Frame>>,
-    inputs: Vec<faux_exec::reference::Event>,
+    /// 本帧输入，按布局分组，组内保持到达次序。
+    inputs: Vec<(String, Rc<[Value]>)>,
     visible_events: Option<Vec<faux_exec::reference::Event>>,
     publish_events: bool,
     event_pending: bool,
@@ -1306,6 +1327,14 @@ impl Driver<'_> {
         Self::recycle_launch_window(&mut self.launch_windows, launch.args);
         self.stack_with(frame)
     }
+    /// 没有参数的原生入口：帧只登记激活，不备寄存器。
+    fn launch_native(&mut self, target: usize, native: mixed::NativeState) -> Stack {
+        self.serial += 1;
+        let frame = Frame { func: target, pc: 0, activation: self.serial,
+            owner: self.code.funcs[target].owner.as_ref().map(|_| target), result: None, layer: false, window: None,
+            regs: self.bare.clone(), blocks: vec![], native: Some(native) };
+        self.stack_with(frame)
+    }
     fn launch_borrowed(&mut self, launch: &Launch) -> Stack {
         self.serial += 1;
         let mut frame = self.reuse_frame(launch.target, self.serial, launch.owner, false);
@@ -1499,7 +1528,7 @@ impl Driver<'_> {
                         let exited = stack.frames.pop().unwrap();
                         if !exited.layer { self.world.leave(exited.activation); }
                         let Some(parent) = stack.last_mut() else {
-                            if FAST && !TRACE && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
+                            if FAST && !TRACE && exited.regs.len() != 0 && matches!(exited.regs.storage, RegisterStorage::Active(_)) {
                                 self.task_frames.push(exited);
                             }
                             return Ok(SegmentExit::Native(value));
@@ -2196,12 +2225,7 @@ impl Driver<'_> {
                     }
                     OpenFrozen(dst, _, rows) => store!(dst, Slot::FrozenCursor(rows.clone(), 0)),
                     OpenInputs(dst, ty) => {
-                        let rows: Rc<[Value]> = self
-                            .inputs
-                            .iter()
-                            .filter(|item| item.layout == *ty)
-                            .map(|item| item.value.clone())
-                            .collect();
+                        let rows = inputs_of(&self.inputs, ty);
                         store!(dst, Slot::FrozenCursor(rows, 0));
                     }
                     AdvanceFrozen(cursor, dst, end) if FAST && !TRACE && !func.suspendable => {
@@ -2224,7 +2248,10 @@ impl Driver<'_> {
                         if let Some(row) = rows.get(*index) {
                             *index += 1;
                             if let Some(dst) = dst {
-                                store!(dst, Slot::data(row.clone(), &func.types[*dst]));
+                                store!(dst, match row {
+                                    Value::Object(_) if !TRACE => Slot::Row(rows.clone(), *index as u32 - 1),
+                                    row => Slot::data(row.clone(), &func.types[*dst]),
+                                });
                             }
                         } else {
                             frame.pc = *end;
@@ -3328,6 +3355,8 @@ impl Code {
             ready: std::collections::VecDeque::new(),
             suspended: vec![],
             task_frames: vec![],
+            bare: Registers { layout: Rc::new(RegisterLayout { entries: vec![], words: 0, sides: 0 }),
+                storage: RegisterStorage::Active(Banks::default()), copied: 0, query_places: vec![] },
             call_slots: vec![],
             argument_slots: vec![],
             task_stacks: vec![],

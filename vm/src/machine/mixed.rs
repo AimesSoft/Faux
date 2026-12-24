@@ -367,7 +367,7 @@ impl<'code> MixedNativeContext<'_, 'code> {
     }
 
     pub fn inputs(&self, layout: &str) -> impl Iterator<Item = &Value> {
-        self.driver.inputs.iter().filter(move |event| event.layout == layout).map(|event| &event.value)
+        self.driver.inputs.iter().filter(move |(name, _)| name == layout).flat_map(|(_, values)| values.iter())
     }
     /// 位置属于当前激活。普通返回时由 VM 清理，`next` 返回时保留给上层。
     pub fn local_place(&mut self, layout: &str, value: &Value) -> Result<Place, String> {
@@ -932,7 +932,7 @@ impl<'code> MixedSession<'code> {
         }
         self.driver.frame = frame.checked_add(1).ok_or("帧号超出范围")?;
         self.driver.segment = segment;
-        self.driver.inputs = inputs;
+        self.driver.inputs = group_inputs(inputs);
         self.driver.visible_events = visible;
         self.driver.world.begin();
         if self.driver.visible_events.is_none() { self.driver.world.expire_events(); }
@@ -963,8 +963,11 @@ impl MixedFrame<'_, '_> {
             || self.session.driver.resolve_call(entry.target, None),
             |route| resolve_route(Some(route), entry.target),
         );
-        let stack = self.session.driver.launch(Launch { target, owner: None, args: vec![] });
-        Ok(self.execute_boundary(stack, native))
+        let stack = match native {
+            Some(native) => self.session.driver.launch_native(target, native),
+            None => self.session.driver.launch(Launch { target, owner: None, args: vec![] }),
+        };
+        Ok(self.execute(stack))
     }
 
     fn execute_boundary(&mut self, mut stack: Stack, native: Option<NativeState>) -> Result<MixedOutcome, Failure> {

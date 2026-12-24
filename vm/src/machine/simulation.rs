@@ -451,7 +451,7 @@ impl<'a> Simulation<'a> {
         let serial = self.driver.serial;
         self.begin(&meter);
         self.driver.world.expire_events();
-        self.driver.inputs = inputs;
+        self.driver.inputs = group_inputs(inputs);
         let mut queue = std::mem::take(&mut self.driver.ready);
         let code = &self.driver.code;
         let world = &mut self.driver.world;
