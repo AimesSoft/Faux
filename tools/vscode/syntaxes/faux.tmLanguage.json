@@ -37,7 +37,7 @@
       }
     },
     {
-      "match": "(?<![\\w.])(struct|component|resource|event|enum|interface)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)",
+      "match": "(?<![\\w.])(struct|enum|interface)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)",
       "captures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -48,7 +48,7 @@
       }
     },
     {
-      "match": "(?<![\\w.])(type)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?!\\s*:)",
+      "match": "(?<![\\w.])(type)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)",
       "captures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -67,7 +67,7 @@
       }
     },
     {
-      "match": "(?<![\\w.])(fn|action|task|system)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+      "match": "(?<![\\w.])(fn|action|task)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
       "captures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -78,7 +78,7 @@
       }
     },
     {
-      "match": "(?<![\\w.])(registry|stage|phase|generate|const|patch|🩹|extend)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+      "match": "(?<![\\w.])(registry|form|stage|generate|const|patch|🩹|extend)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
       "captures": {
         "1": {
           "name": "keyword.declaration.faux"
@@ -89,11 +89,238 @@
       }
     },
     {
+      "match": "^(var)\\s+([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?=\\s*[<:])",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "variable.other.faux"
+        }
+      }
+    },
+    {
+      "match": "(=)\\s*(default)\\b(?=\\s*(?:$|;|//))",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.faux"
+        },
+        "2": {
+          "name": "constant.language.faux"
+        }
+      }
+    },
+    {
+      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*\\(|[^{}\"]*\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.function.faux"
+        }
+      },
+      "end": "(?=[{};]|$|//)",
+      "patterns": [
+        {
+          "match": "\\b(?:pure|nosuspend)\\b",
+          "name": "keyword.control.faux"
+        },
+        {
+          "match": "(->|→)\\s*([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.faux"
+            },
+            "2": {
+              "name": "entity.name.type.faux"
+            }
+          }
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "match": ",\\s*(?:(optional)\\s+)?(?:[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{Alphabetic}\\p{N}_.])([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?:(optional)\\s+)?(?:[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            },
+            "2": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{Alphabetic}\\p{N}_.])([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?=\\s+[\"0-9\\[(#-])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    {
+      "begin": "(?:^|(?<=;)\\s*)(?!(?:module|use|was|extern|struct|unique|fn|enum|interface|registry|stage|define|generate|var|const|task|action|extend|patch|form|impl|let|alias|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|at|on|when)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?!(?:else|with|and|or|was|in|as)\\b)([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*(?:$|;|//|[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*))",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.faux"
+        },
+        "2": {
+          "name": "entity.name.section.faux"
+        }
+      },
+      "end": "(?=[{};]|$|//)",
+      "patterns": [
+        {
+          "match": "\\b(?:pure|nosuspend)\\b",
+          "name": "keyword.control.faux"
+        },
+        {
+          "match": "(->|→)\\s*([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.faux"
+            },
+            "2": {
+              "name": "entity.name.type.faux"
+            }
+          }
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        },
+        {
+          "match": ",\\s*(?:(optional)\\s+)?(?:[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{Alphabetic}\\p{N}_.])([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)\\s+(?:(optional)\\s+)?(?:[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*(?:\\s*\\.\\s*[\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            },
+            "2": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{Alphabetic}\\p{N}_.])([\\p{Alphabetic}_][\\p{Alphabetic}\\p{N}_]*)(?=\\s+[\"0-9\\[(#-])",
+          "captures": {
+            "1": {
+              "name": "keyword.control.faux"
+            }
+          }
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    {
+      "begin": "(::)\\s*(<)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.operator.faux"
+        },
+        "2": {
+          "name": "keyword.operator.faux"
+        }
+      },
+      "end": ">",
+      "endCaptures": {
+        "0": {
+          "name": "keyword.operator.faux"
+        }
+      },
+      "patterns": [
+        {
+          "match": "\\bnot\\b",
+          "name": "keyword.control.faux"
+        },
+        {
+          "include": "#typeName"
+        },
+        {
+          "include": "$self"
+        }
+      ]
+    },
+    {
+      "match": "(?<=[\\p{Alphabetic}\\p{N}_)\\]>?!])(\\[)\\s*(\\p{Lu}[\\p{Alphabetic}\\p{N}_]*)\\s*(\\])",
+      "captures": {
+        "2": {
+          "name": "entity.name.type.faux"
+        }
+      }
+    },
+    {
+      "match": "(?<=[\\p{Alphabetic}\\p{N}_])(<)\\s*(\\p{Lu}[\\p{Alphabetic}\\p{N}_]*)\\s*(>)",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.faux"
+        },
+        "2": {
+          "name": "entity.name.type.faux"
+        },
+        "3": {
+          "name": "keyword.operator.faux"
+        }
+      }
+    },
+    {
       "match": "🩹",
       "name": "keyword.declaration.faux"
     },
     {
-      "begin": "(?<!\\.)\\b(at)\\b(?=\\s*(?:[#@]|\\.\\.|(?:expr|call|match|init|let|field|name|arg|binary|lit|if|then|else|cond|loop|body|return|fn|block|array|tuple|record|update|index|unary|try|force|assign|alias|guard|with|break|continue|yield|defer|emit|start|define|default)\\b))",
+      "begin": "(?<!\\.)\\b(at)\\b(?=\\s*(?:[#@]|\\.\\.|(?:expr|call|match|init|let|field|name|arg|binary|lit|if|then|else|cond|loop|body|return|fn|block|array|tuple|record|update|index|unary|try|force|assign|alias|guard|with|break|continue|yield|defer|start|define|default)\\b))",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.faux"
@@ -119,7 +346,7 @@
           }
         },
         {
-          "match": "(?:\\G|(?<=>))\\s*(expr|call|match|init|let|field|name|arg|binary|lit|if|then|else|cond|loop|body|return|fn|block|array|tuple|record|update|index|unary|try|force|assign|alias|guard|with|break|continue|yield|defer|emit|start|define|default)\\b",
+          "match": "(?:\\G|(?<=>))\\s*(expr|call|match|init|let|field|name|arg|binary|lit|if|then|else|cond|loop|body|return|fn|block|array|tuple|record|update|index|unary|try|force|assign|alias|guard|with|break|continue|yield|defer|start|define|default)\\b",
           "captures": {
             "1": {
               "name": "keyword.control.selector.faux"
@@ -189,11 +416,11 @@
       "name": "variable.language.faux"
     },
     {
-      "match": "(?<!\\.)\\bworld\\b(?!\\s*:)|(?<!\\.)\\bself\\b",
+      "match": "(?<!\\.)\\bself\\b",
       "name": "variable.language.faux"
     },
     {
-      "match": "(?<!\\.)\\b(?:spawn|destroy|query|pairs|inputs|events|schedule|next)\\b(?!\\s*:)",
+      "match": "(?<!\\.)\\b(?:spawn|destroy|emit|query[1-4]|pairs|inputs|events|schedule|next)\\b(?=\\s*(?:\\(|::))",
       "name": "support.function.faux"
     },
     {
@@ -209,7 +436,7 @@
       "name": "support.type.faux"
     },
     {
-      "match": "(?<!\\.)\\b(?:let|var|if|else|guard|match|for|in|while|loop|break|continue|return|defer|emit|start|yield|zzz|with|and|or|not|move|fn|define|alias|extern|unique|when|on|before|after|optional|around|linear|replace|case|map|add|scale|at_least|at_most|order|own|ref|inout|pure|nosuspend|touches|sim|view|any|gpu|as|was|escaping|interface|type|at(?=\\s*[#@]))\\b(?!\\s*:)",
+      "match": "(?<!\\.)\\b(?:let|var|if|else|guard|match|for|in|while|loop|break|continue|return|defer|start|yield|zzz|with|and|or|not|move|fn|define|alias|extern|unique|when|on|before|after|optional|around|linear|replace|case|map|add|scale|at_least|at_most|order|own|ref|inout|pure|nosuspend|touches|sim|view|any|gpu|as|was|escaping|interface|type|at(?=\\s*[#@]))\\b(?!\\s*:)",
       "name": "keyword.control.faux"
     },
     {
@@ -220,5 +447,11 @@
       "match": "\\.\\.|::|->|=>|!=|==|<=|>=|<<|>>|\\?\\?|[-+*/%]=?|[→⇒≠≤≥=<>?!&@]",
       "name": "keyword.operator.faux"
     }
-  ]
+  ],
+  "repository": {
+    "typeName": {
+      "match": "\\b(?!(?:Text|Entity|Map|OrderedMap|Set|Id|Wrap|Sat|Array|Self)\\b)\\p{Lu}[\\p{Alphabetic}\\p{N}_]*",
+      "name": "entity.name.type.faux"
+    }
+  }
 }

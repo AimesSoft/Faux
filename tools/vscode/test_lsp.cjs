@@ -103,7 +103,7 @@ async function testStaticAssets() {
   assert.ok(Array.isArray(grammar.patterns) && grammar.patterns.length > 10);
   for (const token of [
     'interface', 'impl', 'type', 'as', 'was', 'linear', 'escaping', 'self', 'Self',
-    'world', 'spawn', 'destroy', 'query', 'pairs', 'inputs', 'events', 'schedule', 'host', 'next',
+    'spawn', 'destroy', 'emit', 'query', 'pairs', 'inputs', 'events', 'schedule', 'host', 'next',
     '::', '@', 'binary', 'lit', '🩹', 'zzz', 'vrai', 'faux', '∅',
   ]) {
     assert.ok(grammarText.includes(token), `语法高亮缺少词法/关键字：${token}`);
@@ -112,16 +112,16 @@ async function testStaticAssets() {
   // 3. snippets/faux.json
   const snippets = JSON.parse(fs.readFileSync(path.join(VSCODE_DIR, 'snippets/faux.json'), 'utf8'));
   const prefixes = new Set(Object.values(snippets).map(s => s.prefix));
-  const original18 = [
+  const patchesAndBodies = [
     'patch-anchor', 'system', 'task', 'extend', 'extend-case', 'define', 'generate',
     'patch-around', 'patch-before', 'patch-after', 'patch-map', 'patch-replace',
     'patch-case', 'patch-init', 'patch-add', 'patch-scale', 'patch-at_least', 'patch-at_most',
   ];
-  const added10 = [
-    'interface', 'impl', 'struct', 'component', 'resource', 'event', 'enum',
+  const others = [
+    'interface', 'impl', 'struct', 'component', 'var', 'event', 'enum', 'phase', 'form',
     'fn', 'patch-linear', 'lambda',
   ];
-  for (const p of [...original18, ...added10]) {
+  for (const p of [...patchesAndBodies, ...others]) {
     assert.ok(prefixes.has(p), `缺少代码片段前缀：${p}`);
   }
   const lambdaSnippet = Object.values(snippets).find(s => s.prefix === 'lambda');
@@ -164,7 +164,7 @@ async function testIndexerRealFiles() {
   const gfxDoc = index.getDocument(gfxPath);
   assert.equal(gfxDoc.moduleName, 'wgpu.gfx');
   assert.equal(gfxDoc.domain, 'view');
-  assert.ok(gfxDoc.decls.some(d => d.kind === 'phase' && d.name === 'render'));
+  assert.ok(gfxDoc.decls.some(d => d.kind === 'entry' && d.form === 'phase' && !d.hasBody && d.name === 'render'));
   assert.ok(gfxDoc.decls.some(d => d.kind === 'struct' && d.name === 'Color' && d.external));
   const drawBox = gfxDoc.decls.find(d => d.name === 'draw_box');
   assert.ok(drawBox && drawBox.signature.includes('face_mask: i32 = 63'));
@@ -178,8 +178,8 @@ async function testIndexerRealFiles() {
   const cmdSymbols = index.getDocumentSymbols(commandsPath);
   const cmdEnum = cmdSymbols.find(s => s.name === 'Command');
   assert.ok(cmdEnum && cmdEnum.children.length === 4, 'Command 枚举应含 4 个变体');
-  assert.ok(cmdSymbols.some(s => s.name === 'CommandRejected' && s.kind === 'event'));
-  assert.ok(cmdSymbols.some(s => s.name === 'run_commands' && s.kind === 'system'));
+  assert.ok(cmdSymbols.some(s => s.name === 'CommandRejected' && s.kind === 'struct' && s.role === 'event'));
+  assert.ok(cmdSymbols.some(s => s.name === 'run_commands' && s.form === 'system' && s.hasBody));
   assert.ok(cmdSymbols.some(s => s.name === 'reserve' && s.kind === 'const'));
 
   // Go to definition on real demo file:
@@ -202,19 +202,19 @@ async function testIndexerRealFiles() {
   const fieldDefs = index.findDefinitions(commandsPath, reefCellLine, cellFieldCol);
   assertIncludes(fieldDefs, d => d.filePath === modelPath && d.symbol.name === 'cell' && d.symbol.kind === 'field', '结构体字段跳转失败');
 
-  // 4) `world.economy.nutrients`
-  const econLine = cmdLines.findIndex(l => l.includes('world.economy.nutrients -= def.cost'));
+  // 4) 模块状态的字段 `economy.nutrients`
+  const econLine = cmdLines.findIndex(l => l.includes('economy.nutrients -= def.cost'));
   const nutrCol = cmdLines[econLine].indexOf('nutrients') + 2;
   const nutrDefs = index.findDefinitions(commandsPath, econLine, nutrCol);
-  assertIncludes(nutrDefs, d => d.filePath === modelPath && d.symbol.name === 'nutrients' && d.symbol.kind === 'field', 'world.economy.nutrients 跳转失败');
+  assertIncludes(nutrDefs, d => d.filePath === modelPath && d.symbol.name === 'nutrients' && d.symbol.kind === 'field', 'economy.nutrients 跳转失败');
 
-  // 5) Hover on built-in `world`, `query`, `i32`, `fix`, `Entity`, `Array`, `Map`
-  const queryLine = cmdLines.findIndex(l => l.includes('query(Reef)'));
+  // 5) Hover on module state, `query1`, `i32`, `fix`, `Entity`, `Array`, `Map`
+  const queryLine = cmdLines.findIndex(l => l.includes('query1::<Reef>()'));
   const queryHover = index.getHover(commandsPath, queryLine, cmdLines[queryLine].indexOf('query') + 1);
   assert.ok(queryHover && queryHover.contents.includes('```fx') && queryHover.contents.includes('组件'), 'query 悬停文档缺失');
 
-  const worldHover = index.getHover(commandsPath, econLine, cmdLines[econLine].indexOf('world') + 1);
-  assert.ok(worldHover && worldHover.contents.includes('全局模拟世界'), 'world 悬停文档缺失');
+  const stateHover = index.getHover(commandsPath, econLine, cmdLines[econLine].indexOf('economy') + 1);
+  assert.ok(stateHover && stateHover.contents.includes('var economy: EconomyState = default'), '模块状态悬停文档缺失');
 
   const i32Line = cmdLines.findIndex(l => l.includes('const reserve: i32 = 4'));
   const i32Hover = index.getHover(commandsPath, i32Line, cmdLines[i32Line].indexOf('i32') + 1);
@@ -230,6 +230,7 @@ async function testIndexerFullFeatures() {
 
     const srcA = [
       'module demo.traits : sim',
+      'use std.game.*',
       '',
       '/// 可展示接口。',
       'was legacy.Show interface Show {',
@@ -240,13 +241,23 @@ async function testIndexerFullFeatures() {
       '',
       'unique struct Token { id: i32 }',
       'struct Counter { value: i32 = 0 }',
-      'component Health { hp: i32 }',
-      'resource config { limit: i32 }',
-      'event Hit { dmg: i32 }',
+      'struct Health { hp: i32 }',
+      'impl Component for Health {}',
+      'struct Config { limit: i32 }',
+      'var config: Config = default',
+      'var tables<T: Component>: Map<i32, T> = Map()',
+      'struct Hit { dmg: i32 }',
+      'impl Event for Hit {}',
+      'impl<T: Component> TypeIndex<T> for i32 {',
+      '    type Store = Map<i32, T>',
+      '    alias store = tables<T>',
+      '}',
+      'form item for Items { value: value }',
       'enum Mode { Fast, Slow(i32) }',
       'registry Items: Counter',
       'stage content',
-      'phase tick after content',
+      'phase tick after early',
+      'item second value 2',
       'define Items.starter = Counter { value: 1 }',
       'generate fill in content {',
       '    #seed: let n = 1',
@@ -279,7 +290,7 @@ async function testIndexerFullFeatures() {
     const srcB = [
       'module demo.app : sim',
       'use demo.traits.Show',
-      'use demo.traits.{Counter, Mode, calc_damage}',
+      'use demo.traits.{Counter, Mode, calc_damage, config}',
       '',
       'fn run(c: Counter, m: Mode) -> Text {',
       '    let x: fix = 1.0',
@@ -293,9 +304,13 @@ async function testIndexerFullFeatures() {
       '    let d = calc_damage(3)',
       '    spawn()',
       '    destroy(e)',
-      '    pairs(Health, Health)',
-      '    inputs(Mode)',
-      '    events(Hit)',
+      '    pairs(query1::<Health>())',
+      '    inputs::<Mode>()',
+      '    events::<Hit>()',
+      '    let lim = config.limit',
+      '    alias cfg = demo.traits.config',
+      '    let lim2 = cfg.limit',
+      '    for (id, hp) in query2::<&Health, not Hit>() { hp.hp = 1 }',
       '    schedule(heal(1), frames: 10)',
       '    #local_mark: return v',
       '}',
@@ -337,12 +352,21 @@ async function testIndexerFullFeatures() {
     const symsA = index.getDocumentSymbols(modA);
     const kindsA = new Set(symsA.map(s => s.kind));
     for (const k of [
-      'interface', 'unique struct', 'struct', 'component', 'resource', 'event',
-      'enum', 'registry', 'stage', 'phase', 'define', 'generate', 'const',
-      'impl', 'fn', 'task', 'action', 'system', 'extend',
+      'interface', 'unique struct', 'struct', 'var', 'enum', 'registry', 'form', 'entry',
+      'stage', 'define', 'generate', 'const', 'impl', 'fn', 'task', 'action', 'extend',
     ]) {
       assert.ok(kindsA.has(k), `大纲缺少声明种类：${k}`);
     }
+    const bySymbol = name => symsA.find(s => s.name === name);
+    assert.equal(bySymbol('Health').role, 'component');
+    assert.equal(bySymbol('Hit').role, 'event');
+    assert.equal(bySymbol('Config').role, undefined);
+    assert.deepEqual([bySymbol('tick').form, bySymbol('tick').hasBody], ['phase', false]);
+    assert.deepEqual([bySymbol('second').form, bySymbol('second').hasBody], ['item', false]);
+    assert.deepEqual([bySymbol('tick_sys').form, bySymbol('tick_sys').hasBody], ['system', true]);
+    assert.ok(bySymbol('item').children.some(c => c.name === 'value' && c.kind === 'clause'));
+    const typeIndex = bySymbol('impl TypeIndex<T> for i32');
+    assert.ok(typeIndex && typeIndex.children.some(c => c.name === 'store' && c.kind === 'assoc_place'));
     const showIface = symsA.find(s => s.name === 'Show');
     assert.ok(showIface.children.some(c => c.name === 'Output' && c.kind === 'assoc_type'));
     assert.ok(showIface.children.some(c => c.name === 'show' && c.kind === 'method'));
@@ -376,6 +400,13 @@ async function testIndexerFullFeatures() {
     const extFieldLine = linesB.findIndex(l => l.includes('c.bonus'));
     const extFieldDefs = index.findDefinitions(modB, extFieldLine, linesB[extFieldLine].indexOf('bonus') + 1);
     assertIncludes(extFieldDefs, d => d.filePath === modA && d.symbol.name === 'bonus' && d.symbol.kind === 'field', 'extend 结构体字段跳转失败');
+
+    // Definition: 模块状态、它的别名和查询绑定的字段
+    for (const [text, field] of [['let lim = config.limit', 'limit'], ['let lim2 = cfg.limit', 'limit'], ['hp.hp = 1', 'hp = 1']]) {
+      const ln = linesB.findIndex(l => l.includes(text));
+      const hits = index.findDefinitions(modB, ln, linesB[ln].lastIndexOf(field) + 1);
+      assertIncludes(hits, d => d.filePath === modA && d.symbol.kind === 'field' && d.symbol.name === field.split(' ')[0], `${text} 跳转失败`);
+    }
 
     // Definition: `patch boost_dmg on calc_damage at #boost`
     const patchLine = linesB.findIndex(l => l.includes('patch boost_dmg on calc_damage'));
@@ -679,7 +710,7 @@ async function testPackageVsix() {
 
 async function main() {
   await testStaticAssets();
-  console.log('✓ 静态资产（package.json / 语法高亮 / 28 个片段）校验通过');
+  console.log('✓ 静态资产（package.json / 语法高亮 / 片段）校验通过');
   await testIndexerRealFiles();
   console.log('✓ 真实仓库文件解析（std/core.fx / gfx.fx / commands.fx）与跳转/悬停校验通过');
   await testIndexerFullFeatures();
