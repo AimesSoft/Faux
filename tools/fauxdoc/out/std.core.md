@@ -4,6 +4,8 @@
 
 ## 目录
 
+- [接口](#section-interface)
+  - [`TypeIndex`](#interface-typeindex)
 - [函数](#section-fn)
   - [`abs`](#fn-abs)（`extern`）
   - [`min`](#fn-min)（`extern`）
@@ -30,6 +32,28 @@
   - [`Set.remove`](#fn-set-remove)（`extern`）
   - [`Set.has`](#fn-set-has)（`extern`）
   - [`Set.len`](#fn-set-len)（`extern`）
+
+<a id="section-interface"></a>
+## 接口
+
+<a id="interface-typeindex"></a>
+### `interface` `TypeIndex`
+
+```fx
+interface TypeIndex<T>
+```
+
+#### 关联类型
+
+- `type Store: Index<Self>`
+
+#### 关联位置
+
+- `alias store: Store`
+
+#### 已有实现
+
+- [`impl<T: Component> TypeIndex<T> for Entity`](std.game.md#impl-typeindex-for-entity)（目标类型：[`Entity`](std.game.md#struct-entity)，模块 [`std.game`](std.game.md)）
 
 <a id="section-fn"></a>
 ## 函数

@@ -1,15 +1,18 @@
 use crate::{
     source::{
-        Source, extract_define_registry_path, extract_enum_variants, extract_impl_items,
-        extract_interface_items, extract_param_defaults, extract_patch_when, extract_record_fields,
-        find_matching_open_brace, first_paragraph, format_expr, format_mode, format_pattern,
-        trim_edges,
+        MemberSlice, Source, as_path, extract_define_registry_path, extract_enum_variants,
+        extract_impl_items, extract_initializer, extract_interface_items, extract_param_defaults,
+        extract_patch_when, extract_record_fields, find_matching_open_brace, first_paragraph,
+        format_expr, format_mode, format_pattern, trim_edges,
     },
-    symbols::{DeclCategory, DeclMeta, LinkContext, ParsedModule, SymbolIndex, inline_code},
+    symbols::{
+        DeclCategory, DeclMeta, Item, LinkContext, ParsedModule, SymbolIndex, form_field_type,
+        impl_target, inline_code,
+    },
 };
 use faux::ast::{
-    Adjust, Advice, Claim, Decl, DeclKind, Field, GenericParams, Order, Param, Routine, Site,
-    Variant,
+    Adjust, Advice, Application, Claim, Decl, DeclKind, Field, Form, GenericParams, Order, Param,
+    Routine, Site, Variant,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -315,6 +318,115 @@ fn render_variants_list(
     }
 }
 
+/// 类型实现的接口。标准游戏库的标记接口另外注明这个类型是组件还是事件。
+fn render_implemented(out: &mut String, parsed: &ParsedModule, name: &str, index: &SymbolIndex) {
+    let items: Vec<_> = index
+        .implemented_by(&parsed.module_name, name)
+        .iter()
+        .map(|item| {
+            let page = if item.module == parsed.module_name {
+                String::new()
+            } else {
+                format!("{}.md", item.module)
+            };
+            let role = item.role.map_or(String::new(), |role| format!("（{role}）"));
+            format!("[{}]({page}#{}){role}", inline_code(&item.iface_text), item.anchor)
+        })
+        .collect();
+    if !items.is_empty() {
+        out.push_str(&format!("\n- 实现接口：{}\n", items.join("、")));
+    }
+}
+
+/// 目录和索引里跟在名字后面的说明。
+fn item_note(parsed: &ParsedModule, meta: &DeclMeta, index: &SymbolIndex) -> String {
+    let mut notes = vec![];
+    if meta.external {
+        notes.push("`extern`".to_string());
+    }
+    if meta.category == DeclCategory::Entry {
+        notes.push(inline_code(&meta.kind_keyword));
+    }
+    let roles = index.implemented_by(&parsed.module_name, &meta.display_name);
+    if matches!(meta.category, DeclCategory::Struct | DeclCategory::UniqueStruct | DeclCategory::Enum) {
+        notes.extend(roles.iter().filter_map(|item| item.role).map(str::to_string));
+    }
+    if notes.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", notes.join("、"))
+    }
+}
+
+fn render_form(out: &mut String, parsed: &ParsedModule, form: &Form, snippet: &str, ctx: &LinkContext) {
+    out.push_str(&format!("\n- 登记到：{}\n", ctx.link_path(&form.registry)));
+    code_block(out, snippet);
+    if form.fields.is_empty() {
+        return;
+    }
+    out.push_str("\n| 子句 | 条目字段 | 类型 |\n| --- | --- | --- |\n");
+    for (clause, field) in &form.fields {
+        let clause = if clause == "body" { "函数体（`body`）".to_string() } else { inline_code(clause) };
+        let ty = form_field_type(parsed, form, field)
+            .map_or("—".to_string(), |ty| escape_table_cell(&ctx.render_type(ty)));
+        out.push_str(&format!("| {clause} | {} | {ty} |\n", inline_code(field)));
+    }
+}
+
+fn render_entry(
+    out: &mut String,
+    source: &Source,
+    part: &[faux::lexer::Token],
+    app: &Application,
+    ctx: &LinkContext,
+) {
+    let routine = &app.routine;
+    let header = match find_matching_open_brace(part) {
+        Some(open) if routine.body.is_some() => &part[..open],
+        _ => part,
+    };
+    code_block(out, source.snippet(header));
+
+    let (form, registry) = ctx.link_form(app);
+    out.push_str(&format!("\n- 声明形式：{form}\n"));
+    if let Some(registry) = registry {
+        out.push_str(&format!("- 登记到：{registry}\n"));
+    }
+    for (clause, values) in &app.clauses {
+        let values: Vec<_> = values
+            .iter()
+            .map(|(optional, value)| {
+                let text = match as_path(value) {
+                    Some(path) => ctx.link_clause(&app.form, clause, &path),
+                    None => inline_code(&format_expr(value)),
+                };
+                if *optional { format!("`optional` {text}") } else { text }
+            })
+            .collect();
+        out.push_str(&format!("- {}：{}\n", inline_code(clause), values.join("、")));
+    }
+    if !routine.claims.is_empty() {
+        out.push_str(&format!("- 断言：{}\n", render_claims(&routine.claims, ctx)));
+    }
+    let defaults = extract_param_defaults(source, header, &routine.params);
+    render_params_table(out, &routine.params, &defaults, ctx);
+    if let Some(ret) = &routine.result {
+        out.push_str(&format!("\n- 返回：{}\n", ctx.render_type(ret)));
+    }
+}
+
+fn render_places(out: &mut String, source: &Source, places: &[MemberSlice]) {
+    if places.is_empty() {
+        return;
+    }
+    out.push_str("\n#### 关联位置\n");
+    for place in places {
+        let doc = source.docs(place.pos).replace('\n', " ");
+        let doc = if doc.is_empty() { doc } else { format!("：{doc}") };
+        out.push_str(&format!("\n- {}{doc}\n", inline_code(place.snippet)));
+    }
+}
+
 fn render_decl(
     out: &mut String,
     parsed: &ParsedModule,
@@ -322,7 +434,6 @@ fn render_decl(
     source: &Source,
     index: &SymbolIndex,
 ) {
-    let decl: &Decl = &parsed.file.decls[meta.decl_index];
     let part = trim_edges(&parsed.tokens[meta.token_start..meta.token_end]);
 
     out.push_str(&format!("\n<a id=\"{}\"></a>\n", meta.anchor));
@@ -331,19 +442,32 @@ fn render_decl(
     } else {
         out.push_str(&format!(
             "### {} {}\n",
-            inline_code(meta.kind_keyword),
+            inline_code(&meta.kind_keyword),
             inline_code(&meta.display_name)
         ));
     }
+    let base_ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses);
+    let decl: &Decl = match meta.item {
+        Item::Decl(idx) => &parsed.file.decls[idx],
+        Item::Form(idx) => {
+            let form = &parsed.file.forms[idx];
+            description(out, &source.docs(form.pos));
+            return render_form(out, parsed, form, source.snippet(part), &base_ctx);
+        }
+        Item::Entry(idx) => {
+            let app = &parsed.file.applications[idx].1;
+            description(out, &source.docs(app.pos));
+            return render_entry(out, source, part, app, &base_ctx);
+        }
+    };
     description(out, &source.docs(decl.pos));
 
-    let base_ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses);
-
     match &decl.kind {
-        DeclKind::Record { fields, .. } => {
+        DeclKind::Record { name, fields, .. } => {
+            render_implemented(out, parsed, name, index);
             let mut tags = vec![];
             if decl.external {
-                tags.push(format!("外部声明：{}", inline_code(meta.kind_keyword)));
+                tags.push(format!("外部声明：{}", inline_code(&meta.kind_keyword)));
             }
             if let Some(was_path) = &decl.was {
                 tags.push(format!(
@@ -363,7 +487,8 @@ fn render_decl(
                 code_block(out, source.snippet(part));
             }
         }
-        DeclKind::Enum { variants, .. } => {
+        DeclKind::Enum { name, variants } => {
+            render_implemented(out, parsed, name, index);
             if let Some(was_path) = &decl.was {
                 out.push_str(&format!(
                     "\n- 迁移自：{}\n",
@@ -397,14 +522,11 @@ fn render_decl(
                         if let Some(mslice) = members.assoc.get(idx) {
                             let doc = source.docs(mslice.pos);
                             if doc.is_empty() {
-                                out.push_str(&format!(
-                                    "\n- {}\n",
-                                    inline_code(&format!("type {assoc_name}"))
-                                ));
+                                out.push_str(&format!("\n- {}\n", inline_code(mslice.snippet)));
                             } else {
                                 out.push_str(&format!(
                                     "\n- {}：{}\n",
-                                    inline_code(&format!("type {assoc_name}")),
+                                    inline_code(mslice.snippet),
                                     doc.replace('\n', " ")
                                 ));
                             }
@@ -416,6 +538,7 @@ fn render_decl(
                         }
                     }
                 }
+                render_places(out, source, &members.places);
                 for (idx, method) in methods.iter().enumerate() {
                     let mname = method.name.join(".");
                     out.push_str(&format!("\n#### 方法 {}\n", inline_code(&mname)));
@@ -468,8 +591,10 @@ fn render_decl(
             iface,
             for_type,
             assoc,
+            store,
             methods,
         } => {
+            let (owner, type_index) = impl_target(for_type, store);
             let generic_set: HashSet<String> = generics.iter().map(|(n, _, _)| n.clone()).collect();
             let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses)
                 .with_generics(generic_set);
@@ -483,7 +608,10 @@ fn render_decl(
 
             out.push('\n');
             out.push_str(&format!("- 接口：{}\n", ctx.link_path(iface)));
-            out.push_str(&format!("- 目标类型：{}\n", ctx.render_type(for_type)));
+            out.push_str(&format!("- 目标类型：{}\n", ctx.render_type(owner)));
+            if let Some(ty) = type_index {
+                out.push_str(&format!("- 类型下标：{}\n", ctx.render_type(ty)));
+            }
             if !name.starts_with("$impl.") {
                 out.push_str(&format!("- 别名（`as`）：{}\n", inline_code(name)));
             }
@@ -520,6 +648,8 @@ fn render_decl(
                         }
                     }
                 }
+
+                render_places(out, source, &members.places);
 
                 let routines = parsed.impl_routines.get(name);
                 for (idx, (method_name, _internal_sym)) in methods.iter().enumerate() {
@@ -558,7 +688,7 @@ fn render_decl(
             out.push_str(&format!("\n- {}\n", tags.join(" · ")));
             code_block(out, source.snippet(part));
         }
-        DeclKind::Stage { order, .. } | DeclKind::Phase { order, .. } => {
+        DeclKind::Stage { order, .. } => {
             let mut tags = vec![];
             if let Some(was_path) = &decl.was {
                 tags.push(format!(
@@ -609,6 +739,29 @@ fn render_decl(
             out.push_str(&format!("\n- {}\n", tags.join(" · ")));
             code_block(out, source.snippet(part));
         }
+        DeclKind::State { param, ty, value, .. } => {
+            let generics: GenericParams =
+                param.iter().map(|(name, bounds)| (name.clone(), None, bounds.clone())).collect();
+            let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses)
+                .with_generics(generics.iter().map(|(name, _, _)| name.clone()).collect());
+            let mut tags = vec![format!("类型：{}", ctx.render_type(ty))];
+            if !generics.is_empty() {
+                tags.push(format!("泛型：{}（每个类型各有一份）", render_generic_params(&generics, &ctx)));
+            }
+            tags.push(match value {
+                Some(_) => format!("初值：{}", inline_code(extract_initializer(source, part))),
+                None => "初值：`default`（字段的默认值，没有默认值的取零值）".to_string(),
+            });
+            if let Some(was_path) = &decl.was {
+                tags.push(format!(
+                    "迁移自：{}",
+                    inline_code(&format!("was {}", was_path.join(".")))
+                ));
+            }
+            out.push_str(&format!("\n- {}\n", tags.join(" · ")));
+            code_block(out, source.snippet(part));
+        }
+        DeclKind::Phase { .. } => unreachable!("阶段由库的声明形式写出，语法分析不单独产生"),
         DeclKind::Routine(routine) => {
             let generic_set: HashSet<String> = routine.generics.iter().cloned().collect();
             let ctx = LinkContext::new(index, &parsed.module_name, &parsed.file.uses)
@@ -635,9 +788,6 @@ fn render_decl(
             }
             if !routine.generics.is_empty() {
                 tags.push(format!("泛型：{}", render_routine_generics(routine, &ctx)));
-            }
-            if let Some(phase) = &routine.phase {
-                tags.push(format!("阶段：{}", ctx.link_path(&[phase.clone()])));
             }
             if !routine.order.is_empty() {
                 tags.push(format!("顺序：{}", render_orders(&routine.order, &ctx)));
@@ -740,8 +890,7 @@ pub fn render_module(parsed: &ParsedModule, index: &SymbolIndex) -> String {
         };
         out.push_str(&format!("- [{}](#{})\n", cat.label(), cat.section_anchor()));
         for meta in items {
-            let decl = &parsed.file.decls[meta.decl_index];
-            let suffix = if decl.external { "（`extern`）" } else { "" };
+            let suffix = item_note(parsed, meta, index);
             out.push_str(&format!(
                 "  - [{}](#{}){suffix}\n",
                 inline_code(&meta.display_name),
@@ -767,13 +916,13 @@ pub fn render_module(parsed: &ParsedModule, index: &SymbolIndex) -> String {
     out
 }
 
-pub fn render_index(modules: &[ParsedModule]) -> String {
+pub fn render_index(modules: &[ParsedModule], index: &SymbolIndex) -> String {
     let mut sorted: Vec<&ParsedModule> = modules.iter().collect();
     sorted.sort_by(|a, b| a.module_name.cmp(&b.module_name));
 
     let total_decls: usize = sorted.iter().map(|m| m.decl_metas.len()).sum();
     let mut domain_counts: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut cat_entries: BTreeMap<DeclCategory, Vec<(&str, &DeclMeta)>> = BTreeMap::new();
+    let mut cat_entries: BTreeMap<DeclCategory, Vec<(&ParsedModule, &DeclMeta)>> = BTreeMap::new();
 
     for parsed in &sorted {
         *domain_counts.entry(parsed.file.domain.as_str()).or_insert(0) += 1;
@@ -781,7 +930,7 @@ pub fn render_index(modules: &[ParsedModule]) -> String {
             cat_entries
                 .entry(meta.category)
                 .or_default()
-                .push((&parsed.module_name, meta));
+                .push((parsed, meta));
         }
     }
 
@@ -864,12 +1013,14 @@ pub fn render_index(modules: &[ParsedModule]) -> String {
             cat.label(),
             items.len()
         ));
-        for (mod_name, meta) in items {
+        for (parsed, meta) in items {
+            let mod_name = &parsed.module_name;
             out.push_str(&format!(
-                "- [{}]({}.md#{}) — [{}]({}.md)\n",
+                "- [{}]({}.md#{}){} — [{}]({}.md)\n",
                 inline_code(&meta.display_name),
                 mod_name,
                 meta.anchor,
+                if meta.external { String::new() } else { item_note(parsed, meta, index) },
                 inline_code(mod_name),
                 mod_name
             ));
