@@ -30,6 +30,12 @@ enum Slot {
     TableRef { key: String, function: String, pc: usize, path: Vec<String> },
     /// 读表版的冻结遍历游标：位置变量与来源。
     FrozenRef(String, String, usize),
+    /// 资源数组元素里的一个字段：数组计划序号、元素见证与元素内的字偏移。
+    ElementField(usize, String, usize),
+    /// 局部数组值的元素里的一个位置。
+    Item(arrays::Item),
+    /// 局部数组值的游标：持有数组的位置、下一个下标与元素布局。
+    Walk(Box<Slot>, String, String),
     /// 动态键投影：世界位置与运行时键。
     Key(Box<WorldPlace>, String),
     /// 资源数组游标：数组计划序号与下一个下标。
@@ -69,11 +75,31 @@ pub(super) struct StaticData {
     /// 空串固定为 0，表下标即区域文本句柄。
     pub strings: Vec<String>,
     pub sites: Vec<Site>,
+    /// 各函数执行形的静态事实，编各个入口时共用。
+    #[serde(skip)]
+    facts: FactCache,
 }
+
+type FactCache = std::rc::Rc<std::cell::RefCell<BTreeMap<String, std::rc::Rc<arrays::Facts>>>>;
 
 impl Default for StaticData {
     fn default() -> Self {
-        Self { strings: vec![String::new()], sites: vec![] }
+        Self { strings: vec![String::new()], sites: vec![], facts: Default::default() }
+    }
+}
+
+/// 会话字表里的数组常量：数组头和它的字，地址在存活期内不变。
+#[derive(Default)]
+pub(super) struct ArrayConstants(Vec<(Box<Array>, Box<[u64]>)>);
+
+impl ArrayConstants {
+    fn add(&mut self, len: usize, words: Vec<u64>) -> u64 {
+        let words = words.into_boxed_slice();
+        let array = Box::new(Array { words: words.as_ptr().cast_mut(), len, cap: len, low: usize::MAX, since: usize::MAX,
+            epoch: 0, born: 0, base: 0, shared: 1 });
+        let handle = std::ptr::from_ref(&*array) as u64;
+        self.0.push((array, words));
+        handle
     }
 }
 
@@ -95,12 +121,15 @@ pub(super) struct Lowering {
     pub components: Vec<u32>,
     pub queries: Vec<faux_runtime::Query>,
     pub paths: Vec<(Kind, Vec<u32>)>,
-    /// 世界数组操作（追加/弹出）：根种类、字段路径与元素布局。
+    /// 经宿主做的世界操作：根种类、字段路径，以及数组追加、弹出的元素布局或整份读写的值布局。
     pub array_ops: Vec<(Kind, Vec<u32>, String)>,
     /// 区内安装：组件编号、组件名与所装值的布局。
     pub installs: Vec<(u32, String, String)>,
     /// `Builtin::Format` 源值的布局名表。
     pub formats: Vec<String>,
+    /// 收取和发出的事件布局。
+    #[serde(default)]
+    pub events: Vec<String>,
     /// `Op::ExternCall` 外部调用计划表。
     pub externs: Vec<ExternPlan>,
     /// 区域内调用的目标名；生成代码按下标取本入口的入口槽，会话装载时按选版结果填槽。
@@ -139,6 +168,11 @@ impl Lowering {
 }
 
 struct Emitter<'a> {
+    /// 数组值按一字句柄表示；否则只有帧内缓冲，含数组的值没有字布局。
+    handles: bool,
+    /// 较大的同步值调用经入口槽进入，不展开。
+    calls: bool,
+    facts: FactCache,
     program: &'a Program,
     ids: &'a RuntimeIds,
     image: Lowering,
@@ -150,8 +184,6 @@ struct Emitter<'a> {
     stack: Vec<String>,
     /// 正在降级的位点，拒绝时随原因一起报出。
     site: String,
-    cased: BTreeSet<String>,
-    written: BTreeSet<String>,
     /// 按平铺字宽用过的布局；字宽、字段偏移和分支形状都按它们连同成员一起烘进代码。
     consulted: std::cell::RefCell<BTreeSet<String>>,
     /// 只看过顶层形状（种类、成员名与成员布局名）的布局；成员本身用到时另记。
@@ -160,6 +192,7 @@ struct Emitter<'a> {
 
 type Lowered<T> = Result<T, String>;
 
+mod arrays;
 pub(super) mod optimized;
 
 /// 区域代码依赖的布局形状：注册表编号只占一字，条目清单的变化由字表承担，不算形状变化。
@@ -197,38 +230,39 @@ pub(super) fn prelude() -> &'static str {
 }
 
 impl Lowering {
-    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool,
+    /// `calls` 允许较大的同步值调用经入口槽进入；被调者须由会话选版保证有入口。
+    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool, calls: bool,
         shared: &mut StaticData) -> Lowered<Self>
     {
         let region = program.regions.get(target).ok_or("没有执行形")?;
         let symbol = format!("n6_hosted_{index}");
         let mut emitter = Emitter {
-            program, ids, serial: 0, stack: vec![], site: String::new(), cased: BTreeSet::new(), written: BTreeSet::new(),
+            handles: true, calls, facts: shared.facts.clone(),
+            program, ids, serial: 0, stack: vec![], site: String::new(),
             strings: &mut shared.strings, site_base: shared.sites.len(), sites: vec![],
             consulted: Default::default(),
             peeked: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
-                formats: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
+                formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
             },
         };
         let mut slots = BTreeMap::new();
+        let mut body = String::new();
         for (key, ty) in &region.header.signature.params {
             let Ty::Value(layout) = ty else { return Err("区域调用入口的参数须为值".into()); };
-            slots.insert(key.clone(), Slot::Words(format!("(call->params + {})", emitter.image.param_words)));
+            let words = format!("(call->params + {})", emitter.image.param_words);
+            emitter.settle(&mut body, target, key, layout, &words, true)?;
+            slots.insert(key.clone(), Slot::Words(words));
             emitter.image.param_words += emitter.width(layout)?;
             emitter.image.params.push(layout.clone());
         }
         emitter.image.result_words = emitter.width(&region.header.signature.result)?;
-        let mut body = String::new();
         emitter.function(&mut body, target, slots, "call->result").map_err(|error| format!("{} {error}", emitter.site))?;
-        if emitter.cased.intersection(&emitter.written).next().is_some() {
-            return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into());
-        }
         let buf_epochs = if emitter.image.buffers.is_empty() {
             String::new()
         } else {
@@ -240,7 +274,7 @@ impl Lowering {
         consulted.extend(image.params.iter().chain([&image.result]).cloned());
         consulted.extend(image.installs.iter().map(|(_, _, layout)| layout.clone()));
         consulted.extend(image.array_ops.iter().map(|(_, _, layout)| layout.clone()));
-        consulted.extend(image.formats.iter().cloned());
+        consulted.extend(image.formats.iter().chain(&image.events).cloned());
         for ext in &image.externs {
             consulted.extend(ext.arg_layouts.iter().map(|(layout, _)| layout.clone()));
             consulted.insert(ext.ret_layout.clone());
@@ -250,16 +284,17 @@ impl Lowering {
             Datum::Count { .. } => None,
         }));
         emitter.image.layouts = shapes(program, consulted, emitter.peeked.take());
-        if tabled {
+        if !emitter.image.data.is_empty() {
             // 先登记本体读表版用到的文本，模组替换字表时沿用这段编号。
-            emitter.image.fill(program, ids, emitter.strings)?;
+            emitter.image.fill(program, ids, emitter.strings, &mut ArrayConstants::default())?;
         }
         shared.sites.extend(emitter.sites);
         Ok(emitter.image)
     }
 
-    /// 按程序和编号填读表版的字表，文本在共享表中去重；烘进代码的入口字表为空。
-    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds, strings: &mut Vec<String>) -> Lowered<Vec<Vec<u64>>> {
+    /// 按程序和编号填字表，文本在共享表中去重，数组常量归 `arrays`。全速版只有数组常量经字表取。
+    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds, strings: &mut Vec<String>, arrays: &mut ArrayConstants) -> Lowered<Vec<Vec<u64>>> {
+        let mut words = |layout: &str, value: &serde_json::Value| words(program, ids, layout, value, strings, Some(&mut *arrays));
         let op = |function: &str, pc: usize| &program.regions[function].steps[pc].op;
         let constant = |function: &str, pc: usize| match op(function, pc) {
             Op::Const(_, value) => Ok(value.clone()),
@@ -269,7 +304,7 @@ impl Lowering {
         self.data.iter().map(|datum| Ok(match datum {
             Datum::Constant { function, pc, layout } => match op(function, *pc) {
                 Op::Int(_, value) => vec![i64::from(*value) as u64],
-                _ => words(program, ids, layout, &constant(function, *pc)?, strings)?,
+                _ => words(layout, &constant(function, *pc)?)?,
             },
             Datum::Rows { function, pc, path, layout } => {
                 let width = width(program, layout)?;
@@ -279,11 +314,11 @@ impl Lowering {
                         for (entry, row) in rows {
                             let index = ids.entries.resolve(entry).ok_or("冻结表项未编号")? as usize;
                             table.resize(table.len().max((index + 1) * width), 0);
-                            table[index * width..(index + 1) * width].copy_from_slice(&words(program, ids, layout, &at(row, path), strings)?);
+                            table[index * width..(index + 1) * width].copy_from_slice(&words(layout, &at(row, path))?);
                         }
                         table
                     }
-                    Op::OpenFrozen(_, _, items) => items.iter().map(|item| words(program, ids, layout, &at(item, path), strings))
+                    Op::OpenFrozen(_, _, items) => items.iter().map(|item| words(layout, &at(item, path)))
                         .collect::<Lowered<Vec<_>>>()?.concat(),
                     _ => return Err(format!("{function} 第 {pc} 步不是冻结表")),
                 }
@@ -296,38 +331,60 @@ impl Lowering {
                 let items = constant(function, *pc)?;
                 let items = items.as_array().ok_or("数组字面量不是数组")?;
                 let mut table = vec![items.len() as u64];
-                for item in items { table.extend(words(program, ids, layout, item, strings)?); }
+                for item in items { table.extend(words(layout, item)?); }
                 table
             }
         })).collect()
     }
 }
 
-/// 值的会话字宽：记录按成员声明序相接，和型是分支编号加最宽载荷，标量与文本句柄一字。
+/// 值的会话字宽：记录按成员声明序相接，和型是分支编号加最宽载荷，标量、文本与数组句柄一字。
 fn width(program: &Program, layout: &str) -> Lowered<usize> {
     match &program.config.layouts[layout] {
         Layout::Record(fields) => fields.values().try_fold(0, |sum, ty| Ok(sum + width(program, ty)?)),
         Layout::Sum(arms) => arms.values().try_fold(1, |size, ty| Ok(size.max(1 + width(program, ty)?))),
         Layout::Entity | Layout::RegistryId(_) | Layout::Bool | Layout::Text => Ok(1),
+        Layout::Array(item) if holds(program, item, &mut BTreeSet::new()) => Ok(1),
         layout if Number::of(layout).is_some() => Ok(1),
         _ => Err(format!("没有固定字布局 {layout}")),
     }
 }
 
+/// 数组元素能否平铺成字；布局可以经数组递归。
+fn holds(program: &Program, layout: &str, seen: &mut BTreeSet<String>) -> bool {
+    if !seen.insert(layout.to_owned()) { return true; }
+    match &program.config.layouts[layout] {
+        Layout::Array(item) => holds(program, item, seen),
+        shape @ (Layout::Record(_) | Layout::Sum(_)) => shape.member_types().into_iter().all(|ty| holds(program, ty, seen)),
+        _ => width(program, layout).is_ok(),
+    }
+}
+
 /// 字面量按会话布局平铺成字；整数按位宽截断，注册表条目和分支用会话编号，文本去重入静态句柄表。
-fn words(program: &Program, ids: &RuntimeIds, layout: &str, value: &serde_json::Value, strings: &mut Vec<String>) -> Lowered<Vec<u64>> {
+/// 非空数组只能放进字表，地址由 `arrays` 持有；烘进代码时没有 `arrays`，报错。
+fn words(program: &Program, ids: &RuntimeIds, layout: &str, value: &serde_json::Value, strings: &mut Vec<String>,
+    mut arrays: Option<&mut ArrayConstants>) -> Lowered<Vec<u64>>
+{
     Ok(match &program.config.layouts[layout] {
         Layout::Record(fields) => {
             let mut out = vec![];
-            for (name, ty) in fields { out.extend(words(program, ids, ty, &value[name], strings)?); }
+            for (name, ty) in fields { out.extend(words(program, ids, ty, &value[name], strings, arrays.as_deref_mut())?); }
             out
         }
         Layout::Sum(arms) => {
             let (tag, value) = value.as_object().and_then(|fields| fields.iter().next()).ok_or("和型字面量无分支")?;
             let mut out = vec![u64::from(ids.variants.resolve(tag).ok_or("和型分支未编号")?)];
-            out.extend(words(program, ids, &arms[tag], value, strings)?);
+            out.extend(words(program, ids, &arms[tag], value, strings, arrays)?);
             out.resize(width(program, layout)?, 0);
             out
+        }
+        Layout::Array(item) => {
+            let items = value.as_array().ok_or("数组字面量不是数组")?;
+            if items.is_empty() { return Ok(vec![0]); }
+            let arrays = arrays.ok_or("数组常量须经字表")?;
+            let mut out = vec![];
+            for value in items { out.extend(words(program, ids, item, value, strings, Some(&mut *arrays))?); }
+            vec![arrays.add(items.len(), out)]
         }
         Layout::RegistryId(_) => vec![u64::from(ids.entries.resolve(value.as_str().ok_or("表项不是名字")?).ok_or("表项未编号")?)],
         Layout::Bool => vec![u64::from(value.as_bool().ok_or("字面量不是布尔")?)],
@@ -411,12 +468,13 @@ impl<'a> Emitter<'a> {
 
     fn width(&self, layout: &str) -> Lowered<usize> {
         self.consulted.borrow_mut().insert(layout.to_owned());
+        if !self.handles && self.contains_array(layout) { return Err(format!("没有固定字布局 {layout}")); }
         width(self.program, layout)
     }
 
     fn words(&mut self, layout: &str, value: &serde_json::Value) -> Lowered<Vec<u64>> {
         self.consulted.borrow_mut().insert(layout.to_owned());
-        words(self.program, self.ids, layout, value, self.strings)
+        words(self.program, self.ids, layout, value, self.strings, None)
     }
 
     /// 读表版的字表号；同一来源只占一张表。
@@ -441,7 +499,7 @@ impl<'a> Emitter<'a> {
 
     fn flat(&self, layout: &str) -> bool {
         match self.layout(layout) {
-            Layout::Sum(_) | Layout::Text => false,
+            Layout::Sum(_) | Layout::Text | Layout::Array(_) => false,
             Layout::Record(fields) => fields.values().all(|ty| self.flat(ty)),
             _ => self.width(layout).is_ok(),
         }
@@ -478,8 +536,22 @@ impl<'a> Emitter<'a> {
                 writeln!(body, "N6_HOST(15, {path}, {}, {}, 0, 0, {dst}, {site}, {ordinal});", place.entity, place.install).unwrap();
                 Ok(())
             }
+            Layout::Array(_) => {
+                if let Kind::Resource(resource) = place.kind && let Ok(array) = self.array(resource, &place.path, layout) {
+                    writeln!(body, "N6_STATUS(n6_load_array(ctx, call->heap, entry->arrays[{array}], {dst}), {site}, {ordinal});").unwrap();
+                    return Ok(());
+                }
+                self.width(layout)?;
+                self.host_place(body, 24, place, layout, dst, site, ordinal);
+                Ok(())
+            }
             Layout::Sum(arms) => {
-                if !arms.values().all(|ty| self.flat(ty)) { return Err("区域和型载荷必须平铺".into()); }
+                if !arms.values().all(|ty| self.flat(ty)) {
+                    if !self.handles { return Err("区域和型载荷必须平铺".into()); }
+                    self.width(layout)?;
+                    self.host_place(body, 24, place, layout, dst, site, ordinal);
+                    return Ok(());
+                }
                 let width = self.width(layout)?;
                 let sum = intern(&mut self.image.sums, (place.kind, place.path.clone()));
                 writeln!(body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_read_sum(ctx, entry->sums[{sum}], n3_region_v2_entity(ctx, {}), {}, &address), {site}, {ordinal});", place.entity, place.install).unwrap();
@@ -537,8 +609,26 @@ impl<'a> Emitter<'a> {
                 }
                 Ok(())
             }
+            Layout::Array(item) if self.handles => {
+                self.image.reads_arrays_only = false;
+                self.width(layout)?;
+                self.host_place(body, if self.flat(&item) { 30 } else { 25 }, place, layout, src, site, ordinal);
+                Ok(())
+            }
+            Layout::Sum(_) if self.handles => {
+                self.image.reads_arrays_only = false;
+                self.width(layout)?;
+                self.host_place(body, 25, place, layout, src, site, ordinal);
+                Ok(())
+            }
             _ => Err("该世界值不支持写入".into()),
         }
+    }
+
+    /// 经宿主整份读写一个世界位置；值按会话布局平铺在 `words`。
+    fn host_place(&mut self, body: &mut String, operation: u32, place: &WorldPlace, layout: &str, words: &str, site: usize, ordinal: u32) {
+        let index = intern(&mut self.image.array_ops, (place.kind, place.path.clone(), layout.to_owned()));
+        writeln!(body, "N6_HOST({operation}, {index}, {}, {}, 0, 0, {words}, {site}, {ordinal});", place.entity, place.install).unwrap();
     }
 
     fn function(&mut self, out: &mut String, name: &str, mut slots: BTreeMap<String, Slot>, result: &str) -> Lowered<()> {
@@ -546,6 +636,7 @@ impl<'a> Emitter<'a> {
         let region = self.program.regions.get(name).ok_or("没有被调执行形")?;
         if region.header.owner.is_some() || region.header.lower.is_some() { return Err("区域不支持织入边界".into()); }
         if !self.stack.is_empty() { self.image.inlined.insert(name.into()); }
+        if self.handles && self.facts(name).stale_case { return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into()); }
         self.stack.push(name.into());
         // 操作模式里的 name 常是字段或资源名，函数名另存。
         let function = name;
@@ -565,12 +656,42 @@ impl<'a> Emitter<'a> {
             self.step(&mut body, &mut declared, &mut slots, function, pc, step, result, &target, &label)?;
         }
         self.stack.pop();
-        writeln!(out, "{{\n{declared}{body}{label}_end:;\n}}").unwrap();
+        // 不返回数组、也不经可写参数带出数组的函数，把帧内堆还到进入时的位置；换过块就留给外层归还。
+        let mut release = String::new();
+        let mut escapes = !self.handles || self.contains_array(&region.header.signature.result);
+        for (_, ty) in &region.header.signature.params {
+            if let Ty::Inout(layout) = ty { escapes |= self.contains_array(layout); }
+        }
+        if !escapes && body.contains("call->heap") {
+            let mark = self.fresh("mark");
+            declared.insert_str(0, &format!("uint64_t *const {mark} = call->heap->cur; const size_t {mark}_chunk = call->heap->chunk;\n"));
+            release = format!("if (call->heap->chunk == {mark}_chunk) call->heap->cur = {mark};\n");
+        }
+        writeln!(out, "{{\n{declared}{body}{label}_end:;\n{release}}}").unwrap();
         Ok(())
     }
 
     /// 发射一个执行形步骤；原样桥接与旧路径共用同一套操作臂。
     fn step(&mut self, body: &mut String, declared: &mut String, slots: &mut BTreeMap<String, Slot>,
+        function: &str, pc: usize, step: &Step, result: &str, target: &impl Fn(&str) -> String, label: &str) -> Lowered<()>
+    {
+        self.operation(body, declared, slots, function, pc, step, result, target, label)?;
+        if !self.handles { return Ok(()); }
+        use Op::*;
+        let (Read(dst, _) | TakeLocal(dst, _) | Copy(dst, _) | Call(dst, ..) | ExternCall(dst, ..) | Builtin(dst, ..) | PackRecord(dst, _)
+            | PackSum(dst, ..) | Events(dst, _) | ProbeIndex(dst, ..) | ProbeComponent(dst, ..)) = &step.op else { return Ok(()) };
+        let Some(Slot::Words(words)) = slots.get(dst).cloned() else { return Ok(()) };
+        let region = &self.program.regions[function];
+        self.settle(body, function, dst, super::layout_id(super::slot_type(region, dst)), &words, false)
+    }
+
+    /// 在本步的第 `phase` 个位点计费。
+    fn charge(&mut self, body: &mut String, site: &Site, phase: u32, force: u32) {
+        let point = self.site_base + intern(&mut self.sites, phase_site(site, phase));
+        writeln!(body, "N6_CHARGE({point}, {}, {force});", site.ordinal + phase).unwrap();
+    }
+
+    fn operation(&mut self, body: &mut String, declared: &mut String, slots: &mut BTreeMap<String, Slot>,
         function: &str, pc: usize, step: &Step, result: &str, target: &impl Fn(&str) -> String, label: &str) -> Lowered<()>
     {
         let region = self.program.regions.get(function).ok_or("没有被调执行形")?;
@@ -586,19 +707,16 @@ impl<'a> Emitter<'a> {
             let ordinal = step.site.ordinal;
             let fault = |code: &str| format!("n3_region_v2_fault(ctx, {code}, {site}, {ordinal})");
             let phase = |phase| phase_site(&step.site, phase);
-            let mut charge = |body: &mut String, phase, force| {
-                let point = if phase == 0 { site } else { site_base + intern(&mut self.sites, phase_site(&step.site, phase)) };
-                writeln!(body, "N6_CHARGE({point}, {}, {force});", step.site.ordinal + phase).unwrap();
-            };
+            let lost = format!("return {};", fault("N3_INVALID_LOCATION"));
             writeln!(body, "{label}_{pc}:;").unwrap();
             self.site = step.site.to_string();
             use Op::*;
             match &step.op {
                 Mark => (),
-                Charge(_) => charge(body, 0, 1),
+                Charge(_) => self.charge(body, &step.site, 0, 1),
                 Jump(to) => writeln!(body, "goto {};", target(to)).unwrap(),
                 Back(to) => {
-                    charge(body, 0, 0);
+                    self.charge(body, &step.site, 0, 0);
                     writeln!(body, "goto {};", target(to)).unwrap();
                 }
                 Branch(test, yes, no) => writeln!(body, "if ({}[0]) goto {}; else goto {};", val(&slots, test)?, target(yes), target(no)).unwrap(),
@@ -606,16 +724,52 @@ impl<'a> Emitter<'a> {
                     copy(body, result, &val(&slots, src)?, self.width(layout(src))?);
                     writeln!(body, "goto {label}_end;").unwrap();
                 }
+                Call(dst, callee, args) if self.enters(callee) => {
+                    if optimized::reaches(self.program, callee, &self.image.target) || self.stack.iter().any(|active| active == callee) {
+                        return Err(format!("递归调用 {callee} 不走区域内直接调用"));
+                    }
+                    self.charge(body, &step.site, 1, 0);
+                    let index = match self.image.calls.iter().position(|old| old == callee) {
+                        Some(index) => index,
+                        None => {
+                            self.image.callee_facts.push(optimized::callee_fact(self.program, callee).ok_or("被调者没有 Callee 事实")?);
+                            self.image.calls.push(callee.clone());
+                            self.image.calls.len() - 1
+                        }
+                    };
+                    let input = self.fresh("call_args");
+                    let mut total = 0;
+                    let mut fill = String::new();
+                    for (key, _) in &self.program.regions[callee].header.signature.params {
+                        let source = args.get(key).ok_or("实参未齐")?;
+                        let width = self.width(layout(source))?;
+                        copy(&mut fill, &format!("({input} + {total})"), &val(&slots, source)?, width);
+                        total += width;
+                    }
+                    writeln!(body, "{{ uint64_t {input}[{}];\n{fill}const N6Slot *slot = entry->slots + {index}; const N6Entry *target = slot->entry;", total.max(1)).unwrap();
+                    writeln!(body, "N6Buffer nested_buffers[target->buffer_count ? target->buffer_count : 1]; memset(nested_buffers, 0, sizeof(nested_buffers));").unwrap();
+                    writeln!(body, "N6Call nested = {{target, call->births, call->births_len, {input}, {}, nested_buffers, NULL, 0, 0, call->metered, call->depth + 1, call->heap}};", val(&slots, dst)?).unwrap();
+                    writeln!(body, "if (target->queries) N6_HOST(21, {index}, 0, 0, 0, 0, NULL, {site}, {ordinal});").unwrap();
+                    writeln!(body, "uint32_t nested_status = slot->code(ctx, &nested); if (nested_status) return nested_status;").unwrap();
+                    writeln!(body, "if (target->queries) N6_HOST(22, {index}, 0, 0, 0, 0, NULL, {site}, {ordinal}); }}").unwrap();
+                }
                 Call(dst, callee, args) => {
                     let callee_region = self.program.regions.get(callee).ok_or("没有被调执行形")?;
                     let exclusive = callee_region.header.signature.params.iter().filter(|(_, ty)| matches!(ty, Ty::Inout(_)))
-                        .map(|(key, _)| get(&slots, args.get(key).ok_or("实参未齐")?)).collect::<Lowered<Vec<_>>>()?;
+                        .map(|(key, ty)| Ok((get(&slots, args.get(key).ok_or("实参未齐")?)?, self.width(super::layout_id(ty)).unwrap_or(0))))
+                        .collect::<Lowered<Vec<_>>>()?;
                     for (index, left) in exclusive.iter().enumerate() {
                         for right in &exclusive[..index] {
-                            writeln!(body, "{}", overlap(left, right, &fault("N6_OVERLAPPING"))?).unwrap();
+                            if self.handles && matches!((&left.0, &right.0), (Slot::Words(_) | Slot::Item(_), Slot::Words(_) | Slot::Item(_))) {
+                                if let Some(test) = self.overlap_items((&left.0, left.1), (&right.0, right.1)) {
+                                    writeln!(body, "if ({test}) return {};", fault("N6_OVERLAPPING")).unwrap();
+                                }
+                                continue;
+                            }
+                            writeln!(body, "{}", overlap(&left.0, &right.0, &fault("N6_OVERLAPPING"))?).unwrap();
                         }
                     }
-                    charge(body, 1, 0);
+                    self.charge(body, &step.site, 1, 0);
                     let bindings = callee_region.header.signature.params.iter().map(|(key, ty)| {
                         let source = args.get(key).ok_or("实参未齐")?;
                         if matches!(ty, Ty::Value(_)) {
@@ -623,6 +777,7 @@ impl<'a> Emitter<'a> {
                             let width = self.width(layout(source))?;
                             writeln!(declared, "uint64_t {temporary}[{}];", width.max(1)).unwrap();
                             copy(body, &temporary, &val(&slots, source)?, width);
+                            if self.handles { self.settle(body, callee, key, layout(source), &temporary, true)?; }
                             Ok((key.clone(), Slot::Words(temporary)))
                         } else {
                             Ok((key.clone(), get(&slots, source)?))
@@ -638,12 +793,17 @@ impl<'a> Emitter<'a> {
                 Const(dst, constant) => {
                     // 常量按会话布局平铺；定长值烘成立即数（读表版取字表），动态数组直接建帧内缓冲。
                     if self.width(layout(dst)).is_ok() {
-                        if self.image.tabled {
+                        let baked = if self.image.tabled { None } else { match self.words(layout(dst), constant) {
+                            Ok(words) => Some(words),
+                            Err(_) if self.contains_array(layout(dst)) => None,
+                            Err(error) => return Err(error),
+                        } };
+                        if baked.is_none() {
                             let table = self.datum(Datum::Constant { function: function.into(), pc, layout: layout(dst).into() });
                             let width = self.width(layout(dst))?;
                             copy(body, &val(&slots, dst)?, &format!("entry->tables[{table}]"), width);
                         } else {
-                            assign(body, &val(&slots, dst)?, self.words(layout(dst), constant)?);
+                            assign(body, &val(&slots, dst)?, baked.unwrap());
                         }
                     } else {
                         let target = self.buffer(layout(dst))?;
@@ -681,7 +841,7 @@ impl<'a> Emitter<'a> {
                 }
                 BorrowRead(dst, src) => { slots.insert(dst.clone(), get(&slots, src)?); }
                 Spawn(dst) => {
-                    charge(body, 0, 0);
+                    self.charge(body, &step.site, 0, 0);
                     let spawned = site_base + intern(&mut self.sites, phase(1));
                     writeln!(body, "N6_HOST(8, 0, 0, 0, 0, 0, {}, {spawned}, {});", val(&slots, dst)?, ordinal + 1).unwrap();
                 }
@@ -725,6 +885,7 @@ impl<'a> Emitter<'a> {
                     let place = match get(&slots, base)? {
                         Slot::World(mut place) => {
                             let array = matches!(self.layout(layout(dst)), Layout::FixedArray(..) | Layout::Array(_));
+                            let array = array && !(self.handles && !place.path.is_empty());
                             let root_level = place.path.is_empty();
                             if root_level {
                                 if let Kind::Component(_) = place.kind {
@@ -750,6 +911,19 @@ impl<'a> Emitter<'a> {
                             Slot::World(place)
                         }
                         Slot::Words(base_words) => Slot::Words(format!("({base_words} + {})", self.offset(layout(base), name)?)),
+                        Slot::Element(array, element) if self.handles => {
+                            writeln!(body, "if (n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element})) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                            Slot::ElementField(array, element, self.offset(layout(base), name)?)
+                        }
+                        Slot::ElementField(array, element, offset) => {
+                            writeln!(body, "if (n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element})) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                            Slot::ElementField(array, element, offset + self.offset(layout(base), name)?)
+                        }
+                        Slot::Item(mut item) => {
+                            self.address(body, &Slot::Item(item.clone()), false, &lost)?;
+                            item.offset += self.offset(layout(base), name)?;
+                            Slot::Item(item)
+                        }
                         Slot::Table(key, rows) => {
                             let rows = rows.iter().map(|(case, row)| (*case, row[name].clone())).collect::<Vec<_>>();
                             if self.width(layout(dst)).is_ok() {
@@ -789,6 +963,17 @@ impl<'a> Emitter<'a> {
                             slots.insert(dst.clone(), Slot::BufferElement(buffer, at, epoch));
                             return Ok(());
                         }
+                        holder @ (Slot::Words(_) | Slot::Item(_)) if self.handles => {
+                            let element = self.element(layout(base))?;
+                            let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                            let exact = self.fresh("index");
+                            // 与参考实现同序：先把下标收成 i32，再验父位置，最后查界。
+                            writeln!(body, "const __int128 {exact} = {at}; if ({exact} < INT32_MIN || {exact} > INT32_MAX) return {};", fault("N6_OUT_OF_BOUNDS")).unwrap();
+                            let outside = format!("return {};", fault("N6_OUT_OF_BOUNDS"));
+                            let item = self.project(body, declared, &holder, &element, &exact, &outside, &lost)?;
+                            slots.insert(dst.clone(), item);
+                            return Ok(());
+                        }
                         _ => return Err("区域下标仅支持世界数组和帧内数组".into()),
                     };
                     let Kind::Resource(resource) = place.kind else { return Err("区域下标仅支持资源数组".into()); };
@@ -802,16 +987,37 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "if (at < 0 || n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t)at, &{element})) return {}; }}", fault("N6_OUT_OF_BOUNDS")).unwrap();
                     slots.insert(dst.clone(), Slot::Element(array, element));
                 }
+                Case(dst, base, tag) if matches!(get(&slots, base)?, Slot::Item(_)) => {
+                    let Slot::Item(mut item) = get(&slots, base)? else { unreachable!() };
+                    let words = self.address(body, &Slot::Item(item.clone()), false, &lost)?;
+                    let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
+                    writeln!(body, "if ({words}[0] != {tag}) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    item.offset += 1;
+                    slots.insert(dst.clone(), Slot::Item(item));
+                }
                 Case(dst, base, tag) => {
                     let base = val(&slots, base)?;
                     let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
                     writeln!(body, "if ({base}[0] != {tag}) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                    self.cased.insert(root(&base));
                     slots.insert(dst.clone(), Slot::Words(format!("({base} + 1)")));
                 }
                 IsCase(dst, src, tag) => {
                     let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
                     writeln!(body, "{}[0] = {}[0] == {tag};", val(&slots, dst)?, val(&slots, src)?).unwrap();
+                }
+                Read(dst, src) if self.handles && matches!(get(&slots, src)?, Slot::Words(_) | Slot::Item(_)) => {
+                    let source = get(&slots, src)?;
+                    let words = self.address(body, &source, false, &lost)?;
+                    let output = val(&slots, dst)?;
+                    copy(body, &output, &words, self.width(layout(src))?);
+                    // 位置还留着原来那份；局部从此不再用到时，读就是取走。
+                    if self.contains_array(layout(src)) && !(matches!(source, Slot::Words(_)) && self.last_read(function, pc, src)) {
+                        self.share(body, layout(src), &output)?;
+                    }
+                }
+                TakeLocal(dst, src) => {
+                    let Slot::Words(words) = get(&slots, src)? else { return Err("只能取走局部值".into()) };
+                    copy(body, &val(&slots, dst)?, &words, self.width(layout(src))?);
                 }
                 Read(dst, src) => {
                     match get(&slots, src)? {
@@ -840,6 +1046,11 @@ impl<'a> Emitter<'a> {
                             copy(body, &dst, "address", width);
                             writeln!(body, "}}").unwrap();
                         }
+                        Slot::ElementField(array, element, offset) => {
+                            writeln!(body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_array_read(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
+                            copy(body, &dst, &format!("(address + {offset})"), width);
+                            writeln!(body, "}}").unwrap();
+                        }
                         Slot::BufferElement(buffer, at, epoch) => {
                             writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
                             copy(body, &dst, &format!("(call->buffers[{buffer}].words + {at} * {width})"), width);
@@ -859,8 +1070,21 @@ impl<'a> Emitter<'a> {
                             writeln!(body, "}}").unwrap();
                         }
                         Slot::Words(local) => {
-                            self.written.insert(root(&local));
                             copy(body, &local, &src_value, width);
+                            if self.handles { self.renew(body, layout(dst), &local)?; }
+                        }
+                        Slot::ElementField(array, element, offset) => {
+                            self.image.reads_arrays_only = false;
+                            writeln!(body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
+                            copy(body, &format!("(address + {offset})"), &src_value, width);
+                            writeln!(body, "}}").unwrap();
+                        }
+                        slot @ Slot::Item(_) => {
+                            writeln!(body, "{{").unwrap();
+                            let words = self.address(body, &slot, true, &lost)?;
+                            copy(body, &words, &src_value, width);
+                            self.renew(body, layout(dst), &words)?;
+                            writeln!(body, "}}").unwrap();
                         }
                         Slot::BufferElement(buffer, at, epoch) => {
                             writeln!(body, "if (buf_epoch[{buffer}] != {epoch} || (uint64_t){at} >= call->buffers[{buffer}].len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
@@ -885,7 +1109,7 @@ impl<'a> Emitter<'a> {
                 }
                 Equal(dst, left, right, not) => {
                     let (left_val, right_val, dst_val) = (val(&slots, left)?, val(&slots, right)?, val(&slots, dst)?);
-                    if self.contains_text(layout(left)) {
+                    if self.contains_text(layout(left)) || self.contains_array(layout(left)) {
                         let eq = self.fresh("eq");
                         writeln!(body, "{{ uint64_t {eq} = 0;").unwrap();
                         self.emit_equals(body, layout(left), &left_val, &right_val, &eq, site, ordinal)?;
@@ -900,7 +1124,7 @@ impl<'a> Emitter<'a> {
                     let input = val(&slots, src)?;
                     writeln!(declared, "uint64_t {key};").unwrap();
                     writeln!(body, "{key} = {input}[0];").unwrap();
-                    if self.image.tabled {
+                    if self.image.tabled || self.handles && self.contains_array(layout(dst)) {
                         slots.insert(dst.clone(), Slot::TableRef { key, function: function.into(), pc, path: vec![] });
                         return Ok(());
                     }
@@ -908,11 +1132,11 @@ impl<'a> Emitter<'a> {
                         .collect::<Lowered<Vec<_>>>()?;
                     slots.insert(dst.clone(), Slot::Table(key, rows));
                 }
-                OpenFrozen(dst, _, items) => {
+                OpenFrozen(dst, item, items) => {
                     let position = self.fresh("frozen");
                     writeln!(declared, "uint64_t {position};").unwrap();
                     writeln!(body, "{position} = 0;").unwrap();
-                    let cursor = if self.image.tabled { Slot::FrozenRef(position, function.into(), pc) } else { Slot::Frozen(position, items.clone()) };
+                    let cursor = if self.image.tabled || self.handles && self.contains_array(item) { Slot::FrozenRef(position, function.into(), pc) } else { Slot::Frozen(position, items.clone()) };
                     slots.insert(dst.clone(), cursor);
                 }
                 AdvanceFrozen(cursor, dst, end) => {
@@ -951,6 +1175,8 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{position} += 1;").unwrap();
                 }
                 OpenInputs(dst, layout) => {
+                    // 事件字按帧留存，活得比帧内堆久。
+                    if self.contains_array(layout) { return Err("输入事件含动态数组".into()); }
                     // 本帧事件表由宿主在进入入口前放好，区域代码只读位置与项数。
                     // 一个入口只承载一种事件布局；遍历第二种时退回旧路径，免得两个游标读同一张表。
                     if self.image.inputs.as_ref().is_some_and(|known| known != layout) {
@@ -1083,6 +1309,32 @@ impl<'a> Emitter<'a> {
                 ProbePlace(dst, base, projection, end) => {
                     let source = get(&slots, base)?;
                     let output = match (source.clone(), projection) {
+                        (Slot::Item(mut item), PlaceProjection::Identity | PlaceProjection::Field(_) | PlaceProjection::Case(_)) => {
+                            let escape = format!("goto {};", target(end));
+                            let words = self.address(body, &Slot::Item(item.clone()), false, &escape)?;
+                            match projection {
+                                PlaceProjection::Field(name) => item.offset += self.offset(layout(base), name)?,
+                                PlaceProjection::Case(tag) => {
+                                    let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
+                                    writeln!(body, "if ({words}[0] != {tag}) {escape}").unwrap();
+                                    item.offset += 1;
+                                }
+                                _ => {}
+                            }
+                            Slot::Item(item)
+                        }
+                        (holder @ (Slot::Words(_) | Slot::Item(_)), PlaceProjection::Index(key)) if self.handles => {
+                            let element = self.element(layout(base))?;
+                            let at = wide(self.number(layout(key))?, &format!("{}[0]", val(&slots, key)?))?;
+                            let exact = self.fresh("index");
+                            writeln!(body, "const __int128 {exact} = {at};").unwrap();
+                            self.project(body, declared, &holder, &element, &exact, &format!("goto {};", target(end)), &lost)?
+                        }
+                        (Slot::Words(words), PlaceProjection::Case(tag)) if self.handles => {
+                            let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
+                            writeln!(body, "if ({words}[0] != {tag}) goto {};", target(end)).unwrap();
+                            Slot::Words(format!("({words} + 1)"))
+                        }
                         (source, PlaceProjection::Identity) => {
                             if let Slot::World(place) = &source {
                                 let field = self.field(place, layout(base))?;
@@ -1110,6 +1362,24 @@ impl<'a> Emitter<'a> {
                     };
                     slots.insert(dst.clone(), output);
                 }
+                OpenArray(dst, base, _) if self.handles && matches!(get(&slots, base)?, Slot::Words(_) | Slot::Item(_)) => {
+                    let holder = get(&slots, base)?;
+                    writeln!(body, "{{").unwrap();
+                    self.address(body, &holder, false, &lost)?;
+                    writeln!(body, "}}").unwrap();
+                    let position = self.fresh("walk_at");
+                    writeln!(declared, "uint64_t {position};").unwrap();
+                    writeln!(body, "{position} = 0;").unwrap();
+                    slots.insert(dst.clone(), Slot::Walk(Box::new(holder), position, self.element(layout(base))?));
+                }
+                AdvanceArray(cursor, dst, end) if matches!(get(&slots, cursor)?, Slot::Walk(..)) => {
+                    let Slot::Walk(holder, position, element) = get(&slots, cursor)? else { unreachable!() };
+                    let at = self.fresh("index");
+                    writeln!(body, "const __int128 {at} = {position};").unwrap();
+                    let item = self.project(body, declared, &holder, &element, &at, &format!("goto {};", target(end)), &lost)?;
+                    writeln!(body, "{position} += 1;").unwrap();
+                    slots.insert(dst.clone(), item);
+                }
                 OpenArray(dst, base, _) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("数组游标必须位于世界".into()) };
                     let Kind::Resource(resource) = place.kind else { return Err("数组游标仅支持资源".into()) };
@@ -1127,6 +1397,32 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "N6_STATUS(n3_region_v2_array_len(ctx, entry->arrays[{array}], &{len}), {site}, {ordinal}); if ({position} >= {len}) goto {};", target(end)).unwrap();
                     writeln!(body, "N6_STATUS(n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t){position}, &{element}), {site}, {ordinal}); {position} += 1;").unwrap();
                     slots.insert(dst.clone(), Slot::Element(array, element));
+                }
+                ProbeIndex(dst, base, key) if self.handles && matches!(self.layout(layout(base)), Layout::Array(_)) => {
+                    let element = self.element(layout(base))?;
+                    let (width, total) = (self.width(&element)?, self.width(layout(dst))?);
+                    let output = val(&slots, dst)?;
+                    let [some, none] = self.optional_tags()?;
+                    let at = wide(self.number(layout(key))?, &format!("{}[0]", val(&slots, key)?))?;
+                    let missing = format!("{output}[0] = {none}; memset({output} + 1, 0, {} * sizeof(uint64_t));", total - 1);
+                    writeln!(body, "{{ const __int128 at = {at};").unwrap();
+                    match get(&slots, base)? {
+                        holder @ (Slot::Words(_) | Slot::Item(_)) => {
+                            let words = self.address(body, &holder, false, &lost)?;
+                            writeln!(body, "const N6Array *items = n6_items({words}[0]);\nif (at < 0 || at > INT32_MAX || (uint64_t)at >= items->len) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
+                            copy(body, &format!("({output} + 1)"), &format!("(items->words + (size_t)at * {width})"), width);
+                            self.share(body, &element, &format!("({output} + 1)"))?;
+                            writeln!(body, "}} }}").unwrap();
+                        }
+                        Slot::World(place) => {
+                            let Kind::Resource(resource) = place.kind else { return Err("区域下标仅支持资源数组".into()) };
+                            let array = self.array(resource, &place.path, layout(base))?;
+                            writeln!(body, "N3RegionElementV2 found; const uint64_t *address;\nif (at < 0 || at > INT32_MAX || n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t)at, &found) || n3_region_v2_array_read(ctx, entry->arrays[{array}], found, &address)) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
+                            copy(body, &format!("({output} + 1)"), "address", width);
+                            writeln!(body, "}} }}").unwrap();
+                        }
+                        _ => return Err("数组探测需要局部或世界数组".into()),
+                    }
                 }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
@@ -1146,9 +1442,58 @@ impl<'a> Emitter<'a> {
                     let expr = self.numeric(body, layout(left), layout(right), *op, &val(&slots, left)?, &val(&slots, right)?, &fault)?;
                     writeln!(body, "{}[0] = {expr};", val(&slots, dst)?).unwrap();
                 }
+                Less(dst, left, right) => {
+                    let expr = self.numeric(body, layout(left), layout(right), NumericOp::Lt, &val(&slots, left)?, &val(&slots, right)?, &fault)?;
+                    writeln!(body, "{}[0] = {expr};", val(&slots, dst)?).unwrap();
+                }
+                Add(dst, left, right) | Add64(dst, left, right) => {
+                    let expr = self.numeric(body, layout(left), layout(right), NumericOp::Add, &val(&slots, left)?, &val(&slots, right)?, &fault)?;
+                    writeln!(body, "{}[0] = {expr};", val(&slots, dst)?).unwrap();
+                }
+                Emit(event, src) => {
+                    let index = intern(&mut self.image.events, event.clone());
+                    writeln!(body, "N6_HOST(27, {index}, 0, 0, 0, 0, {}, {site}, {ordinal});", val(&slots, src)?).unwrap();
+                }
+                Events(dst, event) => {
+                    let output = val(&slots, dst)?;
+                    let index = intern(&mut self.image.events, event.clone());
+                    self.width(event)?;
+                    writeln!(body, "N6_HOST(26, {index}, 0, 0, 0, 0, {output}, {site}, {ordinal});").unwrap();
+                }
                 Convert(dst, src) => {
                     let expr = self.convert(body, layout(src), layout(dst), &val(&slots, src)?, &fault)?;
                     writeln!(body, "{}[0] = {expr};", val(&slots, dst)?).unwrap();
+                }
+                Insert(array, index, src) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                    let element = self.element(layout(array))?;
+                    let width = self.width(&element)?;
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                    let holder = get(&slots, array)?;
+                    writeln!(body, "{{ const __int128 at = {at};").unwrap();
+                    let words = self.address(body, &holder, true, &lost)?;
+                    writeln!(body, "if (at < 0 || at > INT32_MAX || (uint64_t)at > n6_items({words}[0])->len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    let items = self.own(body, &words, &element, 1)?;
+                    writeln!(body, "if ((size_t)at < {items}->len) {{ memmove({items}->words + ((size_t)at + 1) * {width}, {items}->words + (size_t)at * {width}, ({items}->len - (size_t)at) * {width} * sizeof(uint64_t)); n6_shift(call->heap, {items}, (size_t)at); }}").unwrap();
+                    copy(body, &format!("({items}->words + (size_t)at * {width})"), &val(&slots, src)?, width);
+                    writeln!(body, "{items}->len += 1; }}").unwrap();
+                }
+                Erase(array, index) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                    let element = self.element(layout(array))?;
+                    let width = self.width(&element)?;
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                    let holder = get(&slots, array)?;
+                    writeln!(body, "{{ const __int128 at = {at};").unwrap();
+                    let words = self.address(body, &holder, true, &lost)?;
+                    writeln!(body, "if (at < 0 || at > INT32_MAX || (uint64_t)at >= n6_items({words}[0])->len) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    let items = self.own(body, &words, &element, 0)?;
+                    writeln!(body, "memmove({items}->words + (size_t)at * {width}, {items}->words + ((size_t)at + 1) * {width}, ({items}->len - (size_t)at - 1) * {width} * sizeof(uint64_t));").unwrap();
+                    writeln!(body, "{items}->len -= 1; n6_shift(call->heap, {items}, (size_t)at); }}").unwrap();
+                }
+                Clear(array) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                    let holder = get(&slots, array)?;
+                    writeln!(body, "{{").unwrap();
+                    let words = self.address(body, &holder, true, &lost)?;
+                    writeln!(body, "{words}[0] = 0; }}").unwrap();
                 }
                 Insert(array, index, src) => {
                     let Slot::Buffer(buffer) = get(&slots, array)? else { return Err("区域插入仅支持帧内数组".into()); };
@@ -1181,7 +1526,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 Builtin(dst, builtin, args, metered) => {
-                    if *metered { charge(body, 1, 0); }
+                    if *metered { self.charge(body, &step.site, 1, 0); }
                     let site = if *metered { site_base + intern(&mut self.sites, phase(2)) } else { site };
                     let ordinal = ordinal + 2 * u32::from(*metered);
                     let fault = |code: &str| format!("n3_region_v2_fault(ctx, {code}, {site}, {ordinal})");
@@ -1221,6 +1566,88 @@ impl<'a> Emitter<'a> {
                             let (left_key, right_key) = (order_key(num, &format!("{left}[0]")), order_key(num, &format!("{right}[0]")));
                             let (high, low) = if *builtin == Intrinsic::Max { (&left, &right) } else { (&right, &left) };
                             Some(format!("({left_key} > {right_key} ? {high}[0] : {low}[0])"))
+                        }
+                        (Intrinsic::ArrayFirst, [array]) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                            let element = self.element(layout(array))?;
+                            let (width, total) = (self.width(&element)?, self.width(layout(dst))?);
+                            let [some, none] = self.optional_tags()?;
+                            let output = val(&slots, dst)?;
+                            let holder = get(&slots, array)?;
+                            writeln!(body, "{{").unwrap();
+                            let words = self.address(body, &holder, false, &lost)?;
+                            let items = self.fresh("items");
+                            writeln!(body, "const N6Array *{items} = n6_items({words}[0]);\nmemset({output}, 0, {total} * sizeof(uint64_t)); {output}[0] = {items}->len ? {some} : {none};\nif ({items}->len) {{").unwrap();
+                            copy(body, &format!("({output} + 1)"), &format!("{items}->words"), width);
+                            self.share(body, &element, &format!("({output} + 1)"))?;
+                            writeln!(body, "}} }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayContains, [array, item]) if self.handles => {
+                            let element = self.element(layout(array))?;
+                            let width = self.width(&element)?;
+                            let (output, item) = (val(&slots, dst)?, val(&slots, item)?);
+                            writeln!(body, "{{").unwrap();
+                            let words = match get(&slots, array)? {
+                                Slot::World(place) => {
+                                    let whole = self.fresh("whole");
+                                    writeln!(body, "uint64_t {whole}[1];").unwrap();
+                                    self.read_world(body, &place, layout(array), &whole, site, ordinal)?;
+                                    whole
+                                }
+                                holder => self.address(body, &holder, false, &lost)?,
+                            };
+                            let (items, index, same) = (self.fresh("items"), self.fresh("n"), self.fresh("same"));
+                            writeln!(body, "const N6Array *{items} = n6_items({words}[0]); uint64_t {same} = 0;\nfor (size_t {index} = 0; !{same} && {index} < {items}->len; ++{index}) {{").unwrap();
+                            self.emit_equals(body, &element, &format!("({items}->words + {index} * {width})"), &item, &same, site, ordinal)?;
+                            writeln!(body, "}}\n{output}[0] = {same}; }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::TextCodes, [src]) if self.handles => {
+                            writeln!(body, "N6_HOST(28, 0, 0, 0, {}[0], 0, {}, {site}, {ordinal});", val(&slots, src)?, val(&slots, dst)?).unwrap();
+                            None
+                        }
+                        (Intrinsic::TextFromCodes, [src]) if self.handles => {
+                            writeln!(body, "N6_HOST(29, 0, 0, 0, {}[0], 0, {}, {site}, {ordinal});", val(&slots, src)?, val(&slots, dst)?).unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayPush, [array, src]) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                            let element = self.element(layout(array))?;
+                            let width = self.width(&element)?;
+                            let holder = get(&slots, array)?;
+                            writeln!(body, "{{").unwrap();
+                            let words = self.address(body, &holder, true, &lost)?;
+                            let items = self.own(body, &words, &element, 1)?;
+                            copy(body, &format!("({items}->words + {items}->len * {width})"), &val(&slots, src)?, width);
+                            writeln!(body, "{items}->len += 1; }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayClear, [array]) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                            let holder = get(&slots, array)?;
+                            writeln!(body, "{{").unwrap();
+                            let words = self.address(body, &holder, true, &lost)?;
+                            writeln!(body, "{words}[0] = 0; }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayPop, [array]) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                            let element = self.element(layout(array))?;
+                            let (width, total) = (self.width(&element)?, self.width(layout(dst))?);
+                            let [some, none] = self.optional_tags()?;
+                            let output = val(&slots, dst)?;
+                            let holder = get(&slots, array)?;
+                            writeln!(body, "{{").unwrap();
+                            let words = self.address(body, &holder, true, &lost)?;
+                            writeln!(body, "memset({output}, 0, {total} * sizeof(uint64_t));\nif (!n6_items({words}[0])->len) {{ {output}[0] = {none}; }} else {{ {output}[0] = {some};").unwrap();
+                            let items = self.own(body, &words, &element, 0)?;
+                            writeln!(body, "{items}->len -= 1; n6_shift(call->heap, {items}, {items}->len);").unwrap();
+                            copy(body, &format!("({output} + 1)"), &format!("({items}->words + {items}->len * {width})"), width);
+                            writeln!(body, "}} }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayLength, [array]) if self.handles && matches!(get(&slots, array)?, Slot::Words(_) | Slot::Item(_)) => {
+                            let holder = get(&slots, array)?;
+                            let words = self.address(body, &holder, false, &lost)?;
+                            writeln!(body, "if (n6_items({words}[0])->len > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
+                            Some(format!("(uint32_t)n6_items({words}[0])->len"))
                         }
                         (Intrinsic::ArrayPush, [array, src]) => {
                             match get(&slots, array)? {
@@ -1348,7 +1775,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 ExternCall(dst, name, args, metered) => {
-                    if *metered { charge(body, 1, 0); }
+                    if *metered { self.charge(body, &step.site, 1, 0); }
                     let site = if *metered { site_base + intern(&mut self.sites, phase(2)) } else { site };
                     let ordinal = ordinal + 2 * u32::from(*metered);
                     let mut arg_layouts = Vec::with_capacity(args.len());
@@ -1453,12 +1880,21 @@ impl<'a> Emitter<'a> {
 
     /// 静态文本按内容唯一，只有两个不同的动态句柄才回宿主。和型只比较活动分支。
     fn emit_equals(&mut self, body: &mut String, layout: &str, left: &str, right: &str, dst: &str, site: usize, ordinal: u32) -> Lowered<()> {
-        if !self.contains_text(layout) {
+        if !self.contains_text(layout) && !self.contains_array(layout) {
             let expr = self.equals(layout, left, right)?;
             writeln!(body, "{dst} = ({expr});").unwrap();
             return Ok(());
         }
         match self.layout(layout).clone() {
+            Layout::Array(item) => {
+                let (a, b, index, same) = (self.fresh("left"), self.fresh("right"), self.fresh("n"), self.fresh("same"));
+                let width = self.width(&item)?;
+                writeln!(body, "{{ const N6Array *{a} = n6_items({left}[0]), *{b} = n6_items({right}[0]); {dst} = {a}->len == {b}->len;").unwrap();
+                writeln!(body, "for (size_t {index} = 0; {dst} && {index} < {a}->len; ++{index}) {{ uint64_t {same} = 0;").unwrap();
+                self.emit_equals(body, &item, &format!("({a}->words + {index} * {width})"), &format!("({b}->words + {index} * {width})"), &same, site, ordinal)?;
+                writeln!(body, "{dst} = {same}; }} }}").unwrap();
+                Ok(())
+            }
             Layout::Text => {
                 writeln!(body, "{dst} = ({left}[0] == {right}[0]);").unwrap();
                 writeln!(body, "if (!{dst} && {left}[0] >= entry->literal_count && {right}[0] >= entry->literal_count) {{ N6_HOST(17, 0, 0, 0, {left}[0], {right}[0], &{dst}, {site}, {ordinal}); }}").unwrap();
@@ -1740,6 +2176,93 @@ pub(super) struct Call {
     pub metered: u32,
     /// 区域内调用的深度；段根为 0。
     pub depth: usize,
+    pub heap: *mut Heap,
+}
+
+/// 数组头，与 `hosted.c` 的 `N6Array` 同形。
+#[repr(C)]
+pub(super) struct Array {
+    pub words: *mut u64,
+    pub len: usize,
+    pub cap: usize,
+    pub low: usize,
+    pub since: usize,
+    pub epoch: u64,
+    pub born: u64,
+    pub base: u64,
+    pub shared: u64,
+}
+
+/// 帧内数组的堆，前五项与 `hosted.c` 的 `N6Heap` 同形。`cur..end` 是当前块的空闲部分。
+#[repr(C)]
+pub(super) struct Heap {
+    cur: *mut u64,
+    end: *mut u64,
+    epoch: u64,
+    chunk: usize,
+    grow: unsafe extern "C" fn(*mut Heap, usize),
+    chunks: Vec<Vec<u64>>,
+}
+
+const HEAP_CHUNK: usize = 1 << 13;
+
+unsafe extern "C" fn grow_heap(heap: *mut Heap, need: usize) {
+    unsafe { &mut *heap }.advance(need);
+}
+
+impl Heap {
+    pub fn new() -> Box<Self> {
+        let mut heap = Box::new(Self { cur: std::ptr::null_mut(), end: std::ptr::null_mut(), epoch: 1, chunk: 0, grow: grow_heap,
+            chunks: vec![vec![0; HEAP_CHUNK]] });
+        heap.enter(0);
+        heap
+    }
+
+    fn enter(&mut self, chunk: usize) {
+        self.chunk = chunk;
+        let range = self.chunks[chunk].as_mut_ptr_range();
+        self.cur = range.start;
+        self.end = range.end;
+    }
+
+    /// 换到至少有 `need` 个字的下一块；后面的块已经归还，太小就换大的。
+    fn advance(&mut self, need: usize) {
+        let next = self.chunk + 1;
+        let size = need.max(self.chunks[self.chunk].len() * 2);
+        if next == self.chunks.len() { self.chunks.push(Vec::new()); }
+        if self.chunks[next].len() < need { self.chunks[next] = vec![0; size]; }
+        self.enter(next);
+    }
+
+    pub fn mark(&self) -> (usize, *mut u64) { (self.chunk, self.cur) }
+
+    pub fn release(&mut self, (chunk, cur): (usize, *mut u64)) {
+        if chunk != self.chunk { self.enter(chunk); }
+        self.cur = cur;
+    }
+
+    /// 分出 `len` 个元素的数组，字由调用方填。
+    pub fn array(&mut self, len: usize, stride: usize) -> (u64, *mut u64) {
+        const HEAD: usize = size_of::<Array>() / size_of::<u64>();
+        let need = HEAD + len * stride;
+        if (self.end as usize - self.cur as usize) / size_of::<u64>() < need { self.advance(need); }
+        let array = self.cur;
+        self.epoch += 1;
+        unsafe {
+            let words = array.add(HEAD);
+            array.cast::<Array>().write(Array { words, len, cap: len, low: usize::MAX, since: usize::MAX,
+                epoch: self.epoch, born: self.epoch, base: self.epoch, shared: 0 });
+            self.cur = array.add(need);
+            (array as u64, words)
+        }
+    }
+}
+
+/// 数组句柄的长度和字；0 是空数组。
+pub(super) unsafe fn array_words<'a>(handle: u64, stride: usize) -> (usize, &'a [u64]) {
+    if handle == 0 { return (0, &[]); }
+    let array = unsafe { &*(handle as *const Array) };
+    (array.len, unsafe { std::slice::from_raw_parts(array.words, array.len * stride) })
 }
 
 /// 帧内动态数组缓冲的描述符；`len`、`cap` 以元素计，字归宿主的存储所有。
