@@ -21,6 +21,18 @@ def modules(sources):
     return [re.search(r'^module\s+([\w.]+)', path.read_text(), re.M)[1] for path in sources]
 
 
+def library(source):
+    """用到的标准库模块，连同它们自己用到的；与 `faux::library::complete` 相同。"""
+    order = re.findall(r'"(\w+)"', (ROOT / 'compiler/src/library.rs').read_text().split('modules! {', 1)[1].split('}', 1)[0])
+    wanted, queue = set(), [source.read_text(), 'use std.core']
+    while queue:
+        for name in re.findall(r'(?:^|[\n;])\s*use\s+std\.(\w+)', queue.pop()):
+            if name in order and name not in wanted:
+                wanted.add(name)
+                queue.append((ROOT / f'std/{name}.fx').read_text())
+    return [ROOT / f'std/{name}.fx' for name in order if name in wanted]
+
+
 def run_case(case, compiler, program, budget):
     try:
         return compare_case(case, compiler, program, budget)
@@ -33,7 +45,7 @@ def compare_case(case, compiler, program, budget):
     if list(case.glob('mod_*.fx')):
         return str(name), ['有模组']
     source = case / 'host.fx'
-    full = [ROOT / 'std/core.fx', ROOT / 'std/shell.fx', source]
+    full = [*library(source), source]
     result = invoke(compiler, *full)
     if result.returncode:
         return str(name), ['前端拒绝', result.stderr.strip()]
@@ -50,7 +62,7 @@ def compare_case(case, compiler, program, budget):
             inputs[int(frame)].append(dict(type=event, data=json.loads(value)))
     out = OUTPUT / 'cases' / name
     out.mkdir(parents=True, exist_ok=True)
-    sources = full if invoke(compiler, source).returncode else [source]
+    sources = full
     emitted = invoke(compiler, 'emit', *sources, '-o', out)
     if emitted.returncode:
         return str(name), ['发射失败', emitted.stderr.strip()]
