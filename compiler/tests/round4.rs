@@ -249,7 +249,7 @@ struct OutState { n: i32 = A, zero: i32 }; var out: OutState = default
 
 #[test]
 fn constants_reject_transitive_world_reads_and_writes() {
-    for operation in ["out.n", "{ out.n += 1; 0 }", "{ for x in inputs(In) {}; 0 }"] {
+    for operation in ["out.n", "{ out.n += 1; 0 }", "{ for x in inputs::<In>() {}; 0 }"] {
         let text = format!(r#"
 module t : sim; use std.game.*
 struct OutState {{ n: i32 }}; var out: OutState = default

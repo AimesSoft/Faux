@@ -38,7 +38,7 @@ fn program(seed: u32) -> (String, bool) {
                 "let entity = spawn(Item {{ value:{seed} }}); for (id,item) in query1::<&Item>() {{"
             ),
             "item.value".into(),
-            format!("id.remove(Item); id.add(Item {{ value:{seed} }})"),
+            format!("id.remove::<Item>(); id.add(Item {{ value:{seed} }})"),
             "}",
         ),
     };
