@@ -38,7 +38,7 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub fn build(program: &Program, region: &'a Region, predecessors: &[Vec<usize>]) -> Self {
+    pub fn build(program: &Program, region: &'a Region, predecessors: &[Vec<usize>], kept: &BTreeSet<String>) -> Self {
         let layouts = &program.config.layouts;
         let uses = slot_uses(region);
         let mut defs = BTreeMap::new();
@@ -64,6 +64,7 @@ impl<'a> Plan<'a> {
                     references.entry(src).or_default().push(pc);
                     continue;
                 }
+                Op::Read(_, src) if kept.contains(src) => continue,
                 Op::Read(dst, src) => {
                     producers.insert(dst.as_str(), pc);
                     aggregate_reads.insert(dst.as_str(), src.as_str());

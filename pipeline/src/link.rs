@@ -468,20 +468,29 @@ pub fn link_modules(
     crate::stage::compose_constants(&mut linked)?;
     Ok(linked)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceRoot {
+    Local,
+    Parameter,
+    Elsewhere,
+}
 impl Linked {
     pub fn verify_effects(&mut self, artifacts: &[Artifact]) -> Check<()> {
         let mut graph = Names::new();
         let mut effects = Names::new();
+        // 真正碰到世界的写：写调用者交来的可写形参不算，把世界里的位置交给可写形参才算。
+        let mut world_writes = Names::new();
         let mut yields = Names::new();
-        for (id, body) in self
+        for (id, body, params) in self
             .decls
             .iter()
-            .map(|(id, d)| (id.clone(), d.body.as_ref()))
-            .chain(self.patches.iter().map(|p| (key(&p.id), p.body.as_ref())))
+            .map(|(id, d)| (id.clone(), d.body.as_ref(), d.api.params.as_slice()))
+            .chain(self.patches.iter().map(|p| (key(&p.id), p.body.as_ref(), p.api.params.as_slice())))
             .chain(self.decls.values().flat_map(|decl| &decl.members).filter_map(|member| {
-                member.fallback_tree.as_ref().map(|tree| (key(&tree.decl), Some(&tree.body)))
+                member.fallback_tree.as_ref().map(|tree| (key(&tree.decl), Some(&tree.body), &[][..]))
             }))
         {
+            let mut touches_world = false;
             let mut fx = Effects {
                 read: false,
                 write: false,
@@ -511,34 +520,36 @@ impl Linked {
                         _ => None,
                     })
                     .collect::<NamesRef<'_>>();
-                let local_edit = |node: &Node| {
-                    let mut current = node.edges.first().map(|edge| edge.child.as_str());
+                // 位置的根在哪里：这个函数自己的变量、它的可写形参，还是别处。
+                let place_root = |place: Option<&str>| {
+                    let mut current = place;
                     let mut seen = BTreeSet::new();
                     while let Some(id) = current {
                         if !seen.insert(id) {
-                            return false;
+                            return PlaceRoot::Elsewhere;
                         }
                         let Some(node) = positions.get(id) else {
-                            return false;
+                            return PlaceRoot::Elsewhere;
                         };
                         current = match &node.op {
                             Op::LocalPos { slot } => {
                                 match bindings.get(slot.as_str()).map(|node| &node.op) {
-                                    Some(Op::Bind { .. }) => return true,
+                                    Some(Op::Bind { .. }) => return PlaceRoot::Local,
                                     Some(Op::Alias { .. }) => bindings[slot.as_str()]
                                         .edges
                                         .first()
                                         .map(|edge| edge.child.as_str()),
-                                    _ => return false,
+                                    None if params.iter().any(|param| param.key == *slot && param.mode == Mode::Inout) => return PlaceRoot::Parameter,
+                                    _ => return PlaceRoot::Elsewhere,
                                 }
                             }
                             Op::Field { .. } | Op::Index | Op::Inside => {
                                 node.edges.first().map(|edge| edge.child.as_str())
                             }
-                            _ => return false,
+                            _ => return PlaceRoot::Elsewhere,
                         };
                     }
-                    false
+                    PlaceRoot::Elsewhere
                 };
                 for node in nodes {
                     let tick = match node.op {
@@ -552,8 +563,13 @@ impl Linked {
                     if node.tick != tick {
                         return Err(format!("{id}/{} 计量事件不符", node.key));
                     }
+                    // 交出去的可写位置在这里记账，被调函数里对形参的写就不必再算一遍。
+                    let mut lend = |edge: Option<&Edge>| {
+                        touches_world |= edge.is_some_and(|edge| place_root(Some(&edge.child)) == PlaceRoot::Elsewhere);
+                    };
                     match &node.op {
                         Op::Apply { plan } | Op::Arguments { plan } => {
+                            let first = edges.len();
                             if let PlanTarget::Method { method } = &plan.target {
                                 edges.extend(self.decls.values().filter_map(|decl| decl.implementation.as_ref())
                                     .filter(|implementation| implementation.iface == method.iface)
@@ -564,12 +580,30 @@ impl Linked {
                             } else {
                                 edges.push(key(&self.call_target(plan)?.0.id));
                             }
+                            // 实参节点持有交出去的位置；没有单独实参节点的调用自己就是实参节点。
+                            let inline = matches!(node.op, Op::Arguments { .. })
+                                || !node.edges.iter().any(|edge| positions.get(edge.child.as_str()).is_some_and(|child| matches!(child.op, Op::Arguments { .. })));
+                            for callee in edges[first..].iter().filter(|_| inline) {
+                                let params = self.decls.get(callee).into_iter().flat_map(|decl| &decl.api.params);
+                                for (param, (_, origin)) in params.zip(&plan.slots) {
+                                    if param.mode != Mode::Inout { continue; }
+                                    lend(match origin {
+                                        Origin::Receiver => node.edges.first(),
+                                        Origin::Arg { index } => node.edges.get(*index as usize + usize::from(plan.receiver)),
+                                        Origin::DefaultValue => None,
+                                    });
+                                }
+                            }
                         }
                         Op::CallFn => {
                             let callee = node.edges.first().and_then(|edge| positions.get(edge.child.as_str())).ok_or("函数值调用缺目标")?;
                             let Ty::Fn(function) = &callee.ty else { return Err("调用目标不是函数值".into()); };
                             fx.read |= function.effects.read;
                             fx.write |= function.effects.write;
+                            for (edge, param) in node.edges.iter().skip(1).zip(&function.params) {
+                                if param.mode == Mode::Inout { lend(Some(edge)); }
+                            }
+                            touches_world |= function.effects.write;
                             fx.suspend |= function.effects.suspend;
                         }
                         Op::MatchOn { .. } => {
@@ -582,18 +616,26 @@ impl Linked {
                                 }));
                             }
                         }
+                        Op::Next { .. } => node.edges.iter().filter(|edge| edge.r#use == Use::Forward).for_each(|edge| lend(Some(edge))),
                         Op::Yield => {
                             fx.suspend = true;
                             yields.entry(id.clone()).or_insert_with(|| node.key.clone());
                         }
-                        Op::Store | Op::Insert | Op::InsertKey => fx.write |= !local_edit(node),
+                        Op::Store | Op::Insert | Op::InsertKey => {
+                            let root = place_root(node.edges.first().map(|edge| edge.child.as_str()));
+                            fx.write |= root != PlaceRoot::Local;
+                            touches_world |= root == PlaceRoot::Elsewhere;
+                        }
                         Op::Spawn
                         | Op::Destroy
                         | Op::Install { .. }
                         | Op::Remove { .. }
                         | Op::Emit
                         | Op::Start { .. }
-                        | Op::Schedule { .. } => fx.write = true,
+                        | Op::Schedule { .. } => {
+                            fx.write = true;
+                            touches_world = true;
+                        }
                         Op::Resource { .. }
                         | Op::Component { .. }
                         | Op::Events { .. }
@@ -614,13 +656,19 @@ impl Linked {
                     .map(|p| key(&p.id)),
             );
             graph.insert(id.clone(), edges);
+            world_writes.insert(id.clone(), touches_world);
             effects.insert(id, fx);
         }
         // 传播之前先留一份"只看自己函数体"的效果，效果变化的来源靠它判。
         let local = effects.clone();
         loop {
             let prev = effects.clone();
+            let mut spread = false;
             for (id, edges) in &graph {
+                if !world_writes[id] && edges.iter().any(|edge| world_writes.get(edge) == Some(&true)) {
+                    world_writes.insert(id.clone(), true);
+                    spread = true;
+                }
                 let fx = effects.get_mut(id).unwrap();
                 for edge in edges {
                     let callee = prev
@@ -631,7 +679,7 @@ impl Linked {
                     fx.suspend |= callee.suspend;
                 }
             }
-            if prev == effects {
+            if prev == effects && !spread {
                 break;
             }
         }
@@ -697,11 +745,11 @@ impl Linked {
                 }
                 unreachable!();
             }
-            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write) {
+            if matches!(d.kind, Kind::Generator | Kind::Entry) && (fx.read || fx.write && world_writes[id]) {
                 return Err(format!("数据阶段有世界效果：{id}"));
             }
             if self.domains[&d.id.pkg] != Domain::Sim
-                && (fx.write || (fx.read && self.domains[&d.id.pkg] != Domain::View))
+                && (fx.write && world_writes[id] || (fx.read && self.domains[&d.id.pkg] != Domain::View))
             {
                 return Err(format!("域不允许效果：{id}"));
             }
