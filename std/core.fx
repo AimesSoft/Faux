@@ -1,6 +1,12 @@
 // 所有模块自动引入的基础函数。它们由运行时提供，这里只有声明。
 module std.core : any
 
+// 按类型选定一个静态容器，再以接收者作键。
+interface TypeIndex<T> {
+    type Store: Index<Self>
+    alias store: Store
+}
+
 extern fn abs<T>(x: T) -> T
 extern fn min<T>(a: T, b: T) -> T
 extern fn max<T>(a: T, b: T) -> T

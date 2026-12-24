@@ -20,10 +20,31 @@ pub struct Binder {
 
 #[derive(Debug)]
 pub struct File {
+    pub implicit: bool,
     pub module: Path,
     pub domain: Name,
     pub uses: Vec<Use>,
     pub decls: Vec<Decl>,
+    pub forms: Vec<Form>,
+    pub applications: Vec<(usize, Application)>,
+    pub nodes: u32,
+    pub state_args: std::collections::HashMap<NodeId, Type>,
+}
+
+#[derive(Debug)]
+pub struct Form {
+    pub pos: Pos,
+    pub name: Name,
+    pub registry: Path,
+    pub fields: Vec<(Name, Name)>,
+}
+
+#[derive(Debug)]
+pub struct Application {
+    pub pos: Pos,
+    pub form: Name,
+    pub routine: Routine,
+    pub clauses: Vec<(Name, Vec<(bool, Expr)>)>,
 }
 
 #[derive(Debug)]
@@ -57,7 +78,7 @@ pub enum DeclKind {
     Record { flavor: Record, name: Name, fields: Vec<Field> },
     Enum { name: Name, variants: Vec<Variant> },
     Interface { name: Name, assoc: Vec<Name>, methods: Vec<Routine> },
-    Impl { name: Name, generics: GenericParams, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, methods: Vec<(Name, Name)> },
+    Impl { name: Name, generics: GenericParams, iface: Path, for_type: Type, assoc: Vec<(Name, Type)>, store: Option<Expr>, methods: Vec<(Name, Name)> },
     Registry { name: Name, entry: Type },
     Stage { name: Name, order: Vec<Order> },
     /// 系统所在的阶段。
@@ -65,6 +86,7 @@ pub enum DeclKind {
     Define(Define),
     Generate { name: Name, stage: Path, order: Vec<Order>, body: Block },
     Const { name: Name, ty: Type, value: Expr },
+    State { name: Name, param: Option<(Name, Vec<Path>)>, ty: Type, value: Option<Expr> },
     Routine(Routine),
     Extend { target: Path, fields: Vec<Field>, variants: Vec<Variant> },
     Patch(Patch),
@@ -76,7 +98,6 @@ pub enum Record {
     /// 不可复制的结构。
     Unique,
     Component,
-    Resource,
     Event,
 }
 
@@ -264,7 +285,6 @@ pub enum StmtKind {
     Break,
     Continue,
     Defer(Block),
-    Emit(Expr),
     Start(Expr),
     Yield { label: Option<Name> },
     Expr(Expr),
@@ -301,7 +321,7 @@ pub enum ExprKind {
     Update { base: Box<Expr>, fields: Vec<(Name, Expr)> },
     Field { base: Box<Expr>, name: Name },
     Index { base: Box<Expr>, index: Box<Expr> },
-    Call { callee: Box<Expr>, const_args: Option<Vec<Expr>>, args: Vec<Arg> },
+    Call { callee: Box<Expr>, const_args: Option<Vec<Arg>>, args: Vec<Arg> },
     Unary { op: UnOp, operand: Box<Expr> },
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
     /// `e?`：可能缺失。

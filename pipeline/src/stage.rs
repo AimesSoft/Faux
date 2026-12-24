@@ -311,6 +311,7 @@ fn evaluate_node(
     match (&n.op, values.as_slice()) {
         (Op::Lit { v }, []) => Ok(v.clone()),
         (Op::EntryId { key, .. }, []) => Ok(json!(key)),
+        (Op::MakeFn { target }, []) => Ok(json!({"target":target.function_target(&[]),"captures":{}})),
         (Op::EntryName, [Value::String(name)]) => Ok(json!(name)),
         (Op::Binary { name }, [Value::String(left), Value::String(right)]) if name == "add" => {
             Ok(json!(format!("{left}{right}")))
@@ -408,7 +409,7 @@ fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: 
     })
 }
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
-    for decl in linked.decls.values_mut().filter(|decl| decl.kind == Kind::Constant) {
+    for decl in linked.decls.values_mut().filter(|decl| matches!(decl.kind, Kind::Constant | Kind::Resource)) {
         let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
         if patches.is_empty() { continue; }
         let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;

@@ -15,12 +15,12 @@ fn static_catalog_and_live_audit_choose_the_same_versions_for_a_late_patch() {
     let base = SourceFile {
         path: "base.fx".into(),
         is_mod: false,
-        text: "module base : sim
+        text: "module base : sim; use std.game.*
 phase tick
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn value() -> i32 { 1 }
-system left in tick { world.out.n = value() }
-system right in tick { world.out.n += 2 }"
+system left in tick { out.n = value() }
+system right in tick { out.n += 2 }"
             .into(),
     };
     let script = serde_json::from_value(json!({"frames":1})).unwrap();

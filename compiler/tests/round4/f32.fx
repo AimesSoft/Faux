@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { equal: bool }
-system s in p { world.out.equal = f32(16777217) == f32(16777216) }
+struct OutState { equal: bool }; var out: OutState = default
+system s in p { out.equal = f32(16777217) == f32(16777216) }

@@ -7,7 +7,7 @@ use faux::vm::Native;
 use faux::{SourceFile, build};
 
 const HOST: &str = r#"
-module t.view : view
+module t.view : view; use std.game.*
 phase draw
 
 extern struct Pen

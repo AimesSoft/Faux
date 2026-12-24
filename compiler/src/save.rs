@@ -916,15 +916,7 @@ pub fn restore_state(
             return Err(format!("存档中存在重复的资源 `{}`", saved_res.name));
         }
         let val = decode_value_inner(code, registries, &saved_res.value, &mut warnings, &mut max_tag)?;
-        match &val {
-            Value::Record(val_sym, _) if *val_sym == sym => {}
-            _ => {
-                return Err(format!(
-                    "存档资源 `{}` 的值类型与声明不匹配",
-                    saved_res.name
-                ));
-            }
-        }
+        validate_value_type(code, &val, &code.state_types[&sym], &saved_res.name)?;
         restored_resources.insert(sym, val);
     }
     for (req_sym, _, _) in &code.resources {

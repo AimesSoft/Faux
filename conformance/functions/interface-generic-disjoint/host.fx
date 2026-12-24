@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
 interface A {}
 interface B {}
@@ -9,9 +9,9 @@ impl<T: A> A for [T] {}
 impl<T: B> B for [T] {}
 impl<T: A> Score for [T] { fn score(self: ref Self) -> i32 { 3 } }
 impl<T: B> Score for [T] { fn score(self: ref Self) -> i32 { 5 } }
-resource out { value: i32 }
+struct OutState { value: i32 }; var out: OutState = default
 system s in p {
     let xs: [[i32]] = [[7]]
     let ys: [[bool]] = [[true]]
-    world.out.value = xs.score() + ys.score()
+    out.value = xs.score() + ys.score()
 }

@@ -1,12 +1,12 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32, side: i32 }
+struct OutState { n: i32, side: i32 }; var out: OutState = default
 fn init(seed: i32) -> (i32, (i32, i32)) {
-    world.out.side = world.out.side * 10 + 2
+    out.side = out.side * 10 + 2
     (seed, (5, 6))
 }
 system s in p {
     let (x, (_, z)) = init(4)
     let _ = 0
-    world.out.n = x + z + world.out.side
+    out.n = x + z + out.side
 }

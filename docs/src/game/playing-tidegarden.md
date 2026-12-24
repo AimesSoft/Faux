@@ -22,7 +22,7 @@ cargo build --release --manifest-path compiler/Cargo.toml
 
 ### 装上模组并查看状态
 
-用 `--mod` 挂入一个或多个模组，加上 `--dump` 可以在结束时把完整世界状态（含注册表、资源、实体、日志、任务数和已装模组）以 JSON 打印出来：
+用 `--mod` 挂入一个或多个模组，加上 `--dump` 可以在结束时把完整会话状态（含注册表、模块状态、实体、日志、任务数和已装模组）以 JSON 打印出来：
 
 ```text
 ./compiler/target/release/fauxc run std/*.fx demo/src/game/*.fx \
@@ -90,7 +90,7 @@ npm run build
 
 ```text
 第 1000 帧出了故障：整数除以零
-    在 demo/src/mods/buggy.fx:16:39（函数 buggy.count_up，模块 buggy，模组）
+    在 demo/src/mods/buggy.fx:18:33（函数 buggy.count_up，模块 buggy，模组）
     这一帧没有提交，状态停在帧首。
 运行到第 1000 帧
 ```

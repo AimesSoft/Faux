@@ -1,7 +1,7 @@
 use faux::{SourceFile, build, run::Session};
 
 fn sources(host: &str, modules: &[&str]) -> Vec<SourceFile> {
-    let mut text = String::from("module t : sim\n");
+    let mut text = String::from("module t : sim; use std.game.*\n");
     let (imports, body) = host.rsplit_once("\n\n").filter(|(imports, _)| imports.starts_with("use "))
         .map_or(("", host), |parts| parts);
     text.push_str(imports);
@@ -43,7 +43,7 @@ fn borrowed_collection_cannot_supply_an_owned_argument() {
 
 #[test]
 fn conditional_fallback_checks_each_exit_and_effect() {
-    let host = "enum Mood { Idle, Score(i32) }\nresource out { n: i32 }\nfn number() -> i32 { world.out.n }\nfn made() -> Mood { Mood.Idle }";
+    let host = "enum Mood { Idle, Score(i32) }\nstruct OutState { n: i32 }; var out: OutState = default\nfn number() -> i32 { out.n }\nfn made() -> Mood { Mood.Idle }";
     let module = |expr: &str| format!("module m : sim\nuse t.*\nextend Mood {{ New(x: i32) else {expr} }}");
     load(host, &[&module("if x == 0 { Mood.Idle } else { match x { 1 => Mood.Idle, _ => Mood.Score(x) } }")]);
     load(host, &[&module("{ if x == 0 { return Mood.Idle }; Mood.Score(x) }")]);
@@ -78,42 +78,42 @@ fn overlap_gate_does_not_read_the_stale_argument() {
 #[test]
 fn events_use_actual_segment_positions() {
     let mut session = load(r#"
-event Ping { n: i32 }
-resource out { early: i32, same: i32, late: i32 }
+struct Ping { n: i32 }; impl Event for Ping {}
+struct OutState { early: i32, same: i32, late: i32 }; var out: OutState = default
 system early in p {
-    for event in events(Ping) { world.out.early += event.n }
+    for event in events::<Ping>() { out.early += event.n }
 }
 system publisher in p {
-    for event in events(Ping) { world.out.same += event.n }
-    if world.out.same == 0 { emit Ping { n: 3 } }
+    for event in events::<Ping>() { out.same += event.n }
+    if out.same == 0 { emit(Ping { n: 3 }) }
 }
 system late in p {
-    for event in events(Ping) { world.out.late += event.n }
+    for event in events::<Ping>() { out.late += event.n }
 }
-"#, &[r#"module view : view
+"#, &[r#"module view : view; use std.game.*
 use t.*
-system show in p { for event in events(Ping) { print(format(event.n)) } }
+system show in p { for event in events::<Ping>() { print(format(event.n)) } }
 "#]);
     for _ in 0..3 { assert!(session.step(vec![])); }
     assert!(session.snapshot().contains(r#""out":{"early":3,"same":3,"late":3}"#));
     assert_eq!(session.output, ["3"]);
-    assert!(reject("event Ping { n: i32 }\nfn bad() { events(Ping) }", &[]).contains("只能用在"));
+    assert!(reject("struct Ping { n: i32 }; impl Event for Ping {}\nfn bad() { events::<Ping>() }", &[]).contains("只能用在"));
 }
 
 #[test]
 fn yielded_events_are_visible_but_faulting_frames_do_not_publish() {
     let mut session = load(r#"
-event Ping { n: i32 }
-resource out { n: i32 }
+struct Ping { n: i32 }; impl Event for Ping {}
+struct OutState { n: i32 }; var out: OutState = default
 task publish() {
-    emit Ping { n: 1 }
+    emit(Ping { n: 1 })
     yield
-    emit Ping { n: 2 }
+    emit(Ping { n: 2 })
 }
 task observe() {
     loop {
-        for event in events(Ping) { world.out.n += event.n }
-        if world.out.n == 3 { todo }
+        for event in events::<Ping>() { out.n += event.n }
+        if out.n == 3 { todo }
         yield
     }
 }
@@ -179,13 +179,13 @@ fn declaration_order_cycles_are_rejected() {
 #[test]
 fn optional_query_reads_the_component_when_reaching_the_row() {
     let mut session = load(r#"
-component Base { n: i32 }
-component Tag { n: i32 }
+struct Base { n: i32 }; impl Component for Base {}
+struct Tag { n: i32 }; impl Component for Tag {}
 fn sample() -> i32 {
     let first = spawn(Base { n: 1 })
     let second = spawn(Base { n: 2 })
     var total = 0
-    for (entity, _, tag) in query(Base, Tag?) {
+    for (entity, _, tag) in query2::<Base, Tag?>() {
         if entity == first { second.add(Tag { n: 7 }) }
         if let value = tag { total += value.n }
     }
@@ -222,7 +222,7 @@ fn direct() -> i32 { read((8, 1)) }
 
 #[test]
 fn expression_patches_wrap_reads_without_recursion() {
-    let mut session = load("resource out { n: i32 = 2 }\nfn amount(n: i32) -> i32 { (#gain n) + (#field world.out.n) }",
+    let mut session = load("struct OutState { n: i32 = 2 }; var out: OutState = default\nfn amount(n: i32) -> i32 { (#gain n) + (#field out.n) }",
         &["module m : sim\nuse t.*\npatch gain on amount at expr #gain { map(value) { value * 2 } }\npatch field on amount at expr #field { map(value) { value + 1 } }"]);
     let value = session.call("t.amount", vec![faux::code::Value::Int(4)]).unwrap();
     assert_eq!(session.value_json(&value), "11");
@@ -237,12 +237,12 @@ fn suspension_paths_include_woven_calls() {
     assert!(reject("fn helper() -> bool { yield; true }\nconst value: bool = helper()", &[]).contains("初值不能让出"));
     assert!(reject("fn helper() -> bool { yield; true }\nfn target() {}",
         &["module m : sim\nuse t.*\npatch inject when helper() on target { before {} }"]).contains("`when`不能让出"));
-    assert!(reject("", &["module m : view\nuse t.*\nsystem render in p { yield }"]).contains("系统不能让出"));
+    assert!(reject("", &["module m : view; use std.game.*\nuse t.*\nsystem render in p { yield }"]).contains("系统不能让出"));
 }
 
 #[test]
 fn view_fault_records_the_start_of_the_frame() {
-    let mut session = load("", &["module m : view\nuse t.*\nsystem render in p { let zero = 0; let bad = 1 / zero }"]);
+    let mut session = load("", &["module m : view; use std.game.*\nuse t.*\nsystem render in p { let zero = 0; let bad = 1 / zero }"]);
     assert!(session.step(vec![]));
     assert_eq!((session.frame(), session.view_errors[0].frame), (1, 0));
     assert!(session.step(vec![]));
@@ -257,20 +257,20 @@ fn next_and_host_are_ordinary_names_outside_patches() {
 
 #[test]
 fn statement_anchors_keep_let_bindings_in_scope() {
-    let host = r#"resource out { n: i32 }
+    let host = r#"struct OutState { n: i32 }; var out: OutState = default
 fn run() -> i32 {
     #bind: let value = 4
-    #change: world.out.n += value
-    return world.out.n
+    #change: out.n += value
+    return out.n
 }
 "#;
     let mut session = load(host, &[r#"module m : sim
 use t.*
 patch binding on run at expr #bind { around { next() } }
 patch change on run at #change {
-    before { world.out.n = 1 }
+    before { out.n = 1 }
     around { next(); next() }
-    after { world.out.n += 2 }
+    after { out.n += 2 }
 }
 "#]);
     assert_eq!(call(&mut session, "t.run"), "13");
@@ -348,9 +348,9 @@ fn printing_commits_with_load_and_frames() {
     let mut session = load(r#"
 stage seed
 generate init in seed { print("load") }
-resource out { n: i32 }
-system say in p { print("frame"); world.out.n += 1 }
-system fail in p { if world.out.n == 2 { todo } }
+struct OutState { n: i32 }; var out: OutState = default
+system say in p { print("frame"); out.n += 1 }
+system fail in p { if out.n == 2 { todo } }
 fn value() -> i32 { print("call"); 9 }
 "#, &[]);
     assert_eq!(session.output, ["load"]);
@@ -362,6 +362,6 @@ fn value() -> i32 { print("call"); 9 }
 
 #[test]
 fn missing_resource_import_names_the_module() {
-    let errors = reject("fn read() -> i32 { world.remote.n }", &["module other : sim\nresource remote { n: i32 }"]);
+    let errors = reject("fn read() -> i32 { remote.n }", &["module other : sim\nstruct RemoteState { n: i32 }; var remote: RemoteState = default"]);
     assert!(errors.contains("没有引入资源 `remote`；它在模块 `other` 中"), "{errors}");
 }

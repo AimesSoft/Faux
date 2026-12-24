@@ -77,7 +77,7 @@ fn run() -> i32 {
 }
 patch at_pos on run at @12:5 {
   before {
-    #mark: world.out.n += 1
+    #mark: game.out.n += 1
   }
 }
 ---

@@ -1,11 +1,11 @@
-const commaList = rule => optional(seq(rule, repeat(seq(',', rule)), optional(',')));
-const bracedList = (rule, newline) => seq(
-  '{',
+const list = (open, close, rule, newline) => seq(
+  open,
   repeat(newline),
   repeat(seq(rule, choice(seq(',', repeat(newline)), repeat1(newline)))),
   optional(rule),
-  '}',
+  close,
 );
+const bracedList = (rule, newline) => list('{', '}', rule, newline);
 const arrow = choice('->', '→');
 const fatArrow = choice('=>', '⇒');
 const params = ($, keyword) => seq(
@@ -20,7 +20,8 @@ const params = ($, keyword) => seq(
 const binaryLevels = [
   ['or'],
   ['and'],
-  ['==', '!=', '≠', '<=', '≤', '>=', '≥', '<', '>'],
+  // 紧贴左侧的 `<` 与状态实参的 `<` 是同一个记号，由后文决定读法。
+  ['==', '!=', '≠', '<=', '≤', '>=', '≥', '<', token.immediate('<'), '>'],
   ['??'],
   ['..'],
   ['+', '-'],
@@ -29,6 +30,7 @@ const binaryLevels = [
 ];
 const expression = ($, operand, records) => choice(
   $.identifier,
+  $.state_instance,
   $.literal,
   $.number,
   $.string,
@@ -61,6 +63,12 @@ module.exports = grammar({
   name: 'faux',
   word: $ => $.identifier,
   extras: $ => [/[^\S\n]/, $.doc_comment, $.comment],
+  conflicts: $ => [
+    [$.expression, $.state_instance],
+    [$._head, $.state_instance],
+    [$.field_expression, $.state_instance],
+    [$._head_field_expression, $.state_instance],
+  ],
   rules: {
     source_file: $ => seq(
       repeat($._nl),
@@ -101,19 +109,22 @@ module.exports = grammar({
           $.registry,
           $.stage,
           $.constant,
+          $.state,
           $.routine,
-          $.system,
           $.generate,
         ),
       ),
       $.impl_decl,
+      $.form,
+      $.form_declaration,
       $.define,
       $.extend,
       $.patch,
     ),
 
     record: $ => seq(
-      choice(seq(optional('unique'), 'struct'), 'component', 'resource', 'event'),
+      optional('unique'),
+      'struct',
       field('name', $.identifier),
       bracedList($.record_field, $._nl),
     ),
@@ -133,13 +144,16 @@ module.exports = grammar({
     interface_decl: $ => seq(
       'interface',
       field('name', $.identifier),
+      optional($.generics),
       '{',
       repeat($._nl),
-      repeat(seq(choice($.assoc_type_decl, $.interface_method), $._end)),
-      optional(choice($.assoc_type_decl, $.interface_method)),
+      repeat(seq($._interface_item, $._end)),
+      optional($._interface_item),
       '}',
     ),
-    assoc_type_decl: $ => seq('type', field('name', $.identifier)),
+    _interface_item: $ => choice($.assoc_type_decl, $.assoc_place_decl, $.interface_method),
+    assoc_type_decl: $ => seq('type', field('name', $.identifier), optional(seq(':', field('bound', $.type)))),
+    assoc_place_decl: $ => seq('alias', field('name', $.identifier), ':', field('type', $.type)),
     interface_method: $ => seq(
       'fn',
       field('name', $.identifier),
@@ -150,16 +164,19 @@ module.exports = grammar({
       'impl',
       optional($.generics),
       field('interface', $.path),
+      optional(seq('<', field('index', $.type), '>')),
       'for',
       field('type', $.type),
       optional(seq('as', field('name', $.identifier))),
       '{',
       repeat($._nl),
-      repeat(seq(choice($.assoc_type_binding, $.routine), $._end)),
-      optional(choice($.assoc_type_binding, $.routine)),
+      repeat(seq($._impl_item, $._end)),
+      optional($._impl_item),
       '}',
     ),
+    _impl_item: $ => choice($.assoc_type_binding, $.assoc_place_binding, $.routine),
     assoc_type_binding: $ => seq('type', field('name', $.identifier), '=', field('type', $.type)),
+    assoc_place_binding: $ => seq('alias', field('name', $.identifier), '=', field('place', $.expression)),
     external: $ => seq(
       'extern',
       choice(
@@ -168,9 +185,38 @@ module.exports = grammar({
       ),
     ),
     registry: $ => seq('registry', field('name', $.identifier), ':', field('type', $.type)),
-    stage: $ => seq(choice('stage', 'phase'), field('name', $.identifier), repeat($.ordering)),
+    stage: $ => seq('stage', field('name', $.identifier), repeat($.ordering)),
     ordering: $ => seq(choice('before', 'after'), optional('optional'), $.path),
     constant: $ => seq('const', field('name', $.identifier), ':', field('type', $.type), '=', $.expression),
+    state: $ => seq(
+      'var',
+      field('name', $.identifier),
+      optional($.generics),
+      ':',
+      field('type', $.type),
+      '=',
+      field('value', choice('default', $.expression)),
+    ),
+    form: $ => seq(
+      'form',
+      field('name', $.identifier),
+      'for',
+      field('registry', $.path),
+      bracedList($.form_field, $._nl),
+    ),
+    form_field: $ => seq(field('clause', $.identifier), ':', field('field', $.identifier)),
+    // 形式名和子句词由库定义，这里只按位置识别，不列出具体的词。
+    form_declaration: $ => seq(
+      field('form', $.identifier),
+      field('name', $.identifier),
+      optional($.parameters),
+      optional(seq(arrow, field('return_type', $.type))),
+      repeat($.form_clause),
+      repeat($.claim),
+      optional($.block),
+    ),
+    form_clause: $ => seq(field('clause', $.identifier), $.form_value, repeat(seq(',', $.form_value))),
+    form_value: $ => seq(optional('optional'), $._head),
 
     type: $ => choice(
       $.function_type,
@@ -189,12 +235,24 @@ module.exports = grammar({
             )),
           ),
           seq('[', $.type, optional(seq(';', $.expression)), ']'),
-          seq('(', repeat($._nl), commaList($.type), repeat($._nl), ')'),
+          seq(
+            '(',
+            repeat($._nl),
+            optional(seq($.type, repeat(seq(',', repeat($._nl), $.type)), optional(','), repeat($._nl))),
+            ')',
+          ),
         ),
         repeat('?'),
       ),
     ),
-    function_type: $ => seq(
+    // 类型状态的实参紧贴名字；两侧留空格的 `<` 是比较。
+    state_instance: $ => prec.dynamic(1, seq(
+      field('name', $.identifier),
+      token.immediate('<'),
+      field('argument', $.type),
+      '>',
+    )),
+    function_type: $ => prec.right(seq(
       optional('escaping'),
       optional('sim'),
       'fn',
@@ -207,9 +265,8 @@ module.exports = grammar({
         repeat($._nl),
       )),
       ')',
-      arrow,
-      field('return_type', $.type),
-    ),
+      optional(seq(arrow, field('return_type', $.type))),
+    )),
     function_type_param: $ => seq(optional($.parameter_mode), $.type),
     parameter_mode: () => choice('ref', 'inout', 'own'),
 
@@ -231,17 +288,7 @@ module.exports = grammar({
     type_bounds: $ => seq($.path, repeat(seq('+', $.path))),
 
     signature: $ => params($, choice('fn', 'action', 'task')),
-    parameters: $ => seq(
-      '(',
-      repeat($._nl),
-      optional(seq(
-        $.parameter,
-        repeat(seq(',', repeat($._nl), $.parameter)),
-        optional(','),
-        repeat($._nl),
-      )),
-      ')',
-    ),
+    parameters: $ => list('(', ')', $.parameter, $._nl),
     self: () => 'self',
     parameter: $ => choice(
       seq(
@@ -258,17 +305,6 @@ module.exports = grammar({
     ),
     claim: $ => choice('pure', 'nosuspend', seq('touches', $.path, repeat(seq(',', $.path)))),
     routine: $ => seq($.signature, $.block),
-    system: $ => seq(
-      'system',
-      field('name', $.path),
-      optional($.generics),
-      optional(seq(arrow, field('return_type', $.type))),
-      'in',
-      field('phase', $.identifier),
-      repeat($.ordering),
-      repeat($.claim),
-      $.block,
-    ),
     define: $ => $.definition_expression,
     definition_expression: $ => prec.right(seq('define', $._head, '=', $.expression)),
     generate: $ => seq('generate', field('name', $.identifier), 'in', field('stage', $.path), repeat($.ordering), $.block),
@@ -316,7 +352,7 @@ module.exports = grammar({
           'if', 'then', 'else', 'cond', 'loop', 'body', 'return', 'fn', 'block',
           'array', 'tuple', 'record', 'update', 'index', 'unary', 'try', 'force',
           'assign', 'alias', 'guard', 'with', 'break', 'continue', 'yield', 'zzz',
-          'defer', 'emit', 'start', 'define', 'default',
+          'defer', 'start', 'define', 'default',
         ),
         optional($.selector_index),
       ),
@@ -348,12 +384,14 @@ module.exports = grammar({
     ),
     _const_arg: $ => choice(
       $.path,
+      $.state_instance,
       $.number,
       $.string,
       $.literal,
       $.parentheses,
       $.brackets,
-      seq(choice('-', 'not', '&', 'move'), $._const_arg),
+      prec.left(13, seq($._const_arg, choice('?', '!'))),
+      prec.right(11, seq(choice('-', 'not', '&', 'move'), $._const_arg)),
     ),
     call_expression: $ => prec.left(13, seq(
       field('function', $.expression),
@@ -365,16 +403,14 @@ module.exports = grammar({
       optional($.const_arguments),
       field('arguments', $.parentheses),
     )),
-    field_expression: $ => prec.left(13, seq(
-      field('value', $.expression),
-      '.',
-      field('field', $.identifier),
-    )),
-    _head_field_expression: $ => prec.left(13, seq(
-      field('value', $._head),
-      '.',
-      field('field', $.identifier),
-    )),
+    field_expression: $ => seq(
+      prec(13, seq(field('value', $.expression), '.')),
+      field('field', choice($.identifier, $.state_instance)),
+    ),
+    _head_field_expression: $ => seq(
+      prec(13, seq(field('value', $._head), '.')),
+      field('field', choice($.identifier, $.state_instance)),
+    ),
 
     record_values: $ => bracedList($.entry, $._nl),
     entry: $ => seq(field('name', $.identifier), ':', $.expression),
@@ -442,7 +478,7 @@ module.exports = grammar({
     with_statement: $ => seq('with', $.identifier, '=', $._head, $.block),
     return_statement: $ => seq('return', optional($.expression)),
     yield_statement: $ => seq(choice('yield', 'zzz'), optional($.anchor)),
-    effect_statement: $ => choice('break', 'continue', seq('defer', $.block), seq(choice('emit', 'start'), $.expression)),
+    effect_statement: $ => choice('break', 'continue', seq('defer', $.block), seq('start', $.expression)),
 
     literal: () => choice('true', 'false', 'vrai', 'faux', 'none', '∅', 'todo', '???', '…'),
     parentheses: $ => seq('(', repeat($._part), ')'),
@@ -467,7 +503,7 @@ module.exports = grammar({
     ),
     body_keyword: () => choice(
       'let', 'var', 'if', 'else', 'guard', 'alias', 'match', 'for', 'in', 'while', 'loop',
-      'break', 'continue', 'return', 'defer', 'emit', 'start', 'yield', 'zzz', 'with',
+      'break', 'continue', 'return', 'defer', 'start', 'yield', 'zzz', 'with',
       'and', 'or', 'not', 'move', 'fn', 'define', 'ref', 'inout', 'own', 'escaping',
     ),
     operator: () => choice(

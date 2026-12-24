@@ -11,8 +11,8 @@
 ; 关键字与修饰符
 (body_keyword) @keyword
 (parameter_mode) @keyword
-["let" "var" "if" "else" "guard" "alias" "match" "for" "in" "while" "loop" "break" "continue" "return" "defer" "emit" "start" "yield" "zzz" "with" "and" "or" "not" "move"] @keyword
-["module" "use" "extern" "unique" "struct" "component" "event" "resource" "enum" "interface" "impl" "type" "as" "was" "registry" "const" "phase" "stage" "fn" "task" "action" "system" "generate" "define" "extend" "patch" "🩹" "sim" "view" "any" "gpu" "on" "when" "optional" "order" "linear" "around" "replace" "before" "after" "map" "case" "add" "scale" "at_least" "at_most" "touches" "pure" "nosuspend" "escaping"] @keyword
+["let" "var" "if" "else" "guard" "alias" "match" "for" "in" "while" "loop" "break" "continue" "return" "defer" "start" "yield" "zzz" "with" "and" "or" "not" "move"] @keyword
+["module" "use" "extern" "unique" "struct" "enum" "interface" "impl" "type" "as" "was" "registry" "const" "stage" "fn" "task" "action" "form" "generate" "define" "extend" "patch" "🩹" "sim" "view" "any" "gpu" "on" "when" "optional" "order" "linear" "around" "replace" "before" "after" "map" "case" "add" "scale" "at_least" "at_most" "touches" "pure" "nosuspend" "escaping"] @keyword
 
 ; 选择器、位置与锚点
 (selector "at" @keyword)
@@ -22,7 +22,7 @@
    "if" "then" "else" "cond" "loop" "body" "return" "fn" "block"
    "array" "tuple" "record" "update" "index" "unary" "try" "force"
    "assign" "alias" "guard" "with" "break" "continue" "yield" "zzz"
-   "defer" "emit" "start" "define" "default"] @keyword)
+   "defer" "start" "define" "default"] @keyword)
 (selector_step ".." @operator)
 (selector_binary_op) @operator
 (selector_position "@" @operator)
@@ -43,6 +43,8 @@
 (interface_decl name: (identifier) @type.definition)
 (assoc_type_decl name: (identifier) @type.definition)
 (assoc_type_binding name: (identifier) @type)
+(assoc_place_decl name: (identifier) @property)
+(assoc_place_binding name: (identifier) @property)
 (impl_decl interface: (path) @type)
 (impl_decl name: (identifier) @type.definition)
 (external name: (identifier) @type.definition)
@@ -59,10 +61,27 @@
 (parameter name: (identifier) @variable.parameter)
 (interface_method name: (identifier) @function)
 (signature name: (path) @function)
-(system name: (path) @function)
 (generate name: (identifier) @function)
 (patch name: (identifier) @function)
 (constant name: (identifier) @constant)
+(state name: (identifier) @variable)
+(state "default" @constant.builtin)
+(state_instance name: (identifier) @variable)
+
+; 声明形式：形式名和子句词由库定义，按位置当关键字着色
+(form name: (identifier) @function.macro)
+(form registry: (path) @type)
+(form_field clause: (identifier) @keyword)
+(form_field field: (identifier) @property)
+(form_declaration form: (identifier) @keyword)
+(form_declaration name: (identifier) @label)
+(form_declaration name: (identifier) @function (block))
+(form_clause clause: (identifier) @keyword)
+
+; 调用的类型实参与类型下标。下标里是类型还是值要由编译器判定，这里按类型名大写的惯例区分。
+(const_arguments (path) @type)
+((brackets . (identifier) @type .)
+  (#match? @type "^[A-Z]"))
 
 ; 调用
 (call_expression
@@ -80,8 +99,8 @@
 ; 内建类型与内建值
 (self) @variable.builtin
 ((identifier) @type.builtin
-  (#match? @type.builtin "^([iu](8|16|32|64)|f32|f64|fix|bool|Text|Entity|Map|OrderedMap|Set|Id|Wrap|Sat|Array|Self)$"))
+  (#match? @type.builtin "^([iu](8|16|32|64)|f32|f64|fix|bool|Text|Map|OrderedMap|Set|Id|Wrap|Sat|Array|Self)$"))
 ((identifier) @variable.builtin
-  (#match? @variable.builtin "^(self|world|host)$"))
+  (#match? @variable.builtin "^(self|host)$"))
 ((identifier) @function.builtin
-  (#match? @function.builtin "^(next|spawn|destroy|query|pairs|inputs|events|schedule)$"))
+  (#match? @function.builtin "^(next|schedule)$"))

@@ -1,6 +1,9 @@
-use crate::source::{Source, format_expr, format_mode, format_type_plain};
+use crate::source::{Source, extract_define_registry_path, format_expr, format_mode, format_type_plain, is_unit};
 use faux::{
-    ast::{Decl, DeclKind, File, GenericParams, Imported, Record, RoutineKind, Type, Use},
+    ast::{
+        Application, Decl, DeclKind, Expr, ExprKind, File, Form, GenericParams, Imported, Record,
+        RoutineKind, Type, Use,
+    },
     lexer::{self, Pos, Tok, Token},
     parser,
 };
@@ -11,20 +14,18 @@ pub enum DeclCategory {
     Interface,
     Struct,
     UniqueStruct,
-    Component,
-    Resource,
-    Event,
     Enum,
     Impl,
     Registry,
     Const,
+    State,
     Stage,
-    Phase,
     Fn,
     Task,
     Action,
-    System,
     Generate,
+    Form,
+    Entry,
     Define,
     Extend,
     Patch,
@@ -35,20 +36,18 @@ impl DeclCategory {
         DeclCategory::Interface,
         DeclCategory::Struct,
         DeclCategory::UniqueStruct,
-        DeclCategory::Component,
-        DeclCategory::Resource,
-        DeclCategory::Event,
         DeclCategory::Enum,
         DeclCategory::Impl,
         DeclCategory::Registry,
         DeclCategory::Const,
+        DeclCategory::State,
         DeclCategory::Stage,
-        DeclCategory::Phase,
         DeclCategory::Fn,
         DeclCategory::Task,
         DeclCategory::Action,
-        DeclCategory::System,
         DeclCategory::Generate,
+        DeclCategory::Form,
+        DeclCategory::Entry,
         DeclCategory::Define,
         DeclCategory::Extend,
         DeclCategory::Patch,
@@ -59,20 +58,18 @@ impl DeclCategory {
             DeclCategory::Interface => "接口",
             DeclCategory::Struct => "结构",
             DeclCategory::UniqueStruct => "唯一结构",
-            DeclCategory::Component => "组件",
-            DeclCategory::Resource => "资源",
-            DeclCategory::Event => "事件",
             DeclCategory::Enum => "枚举",
             DeclCategory::Impl => "接口实现",
             DeclCategory::Registry => "注册表",
             DeclCategory::Const => "常量",
+            DeclCategory::State => "模块状态",
             DeclCategory::Stage => "数据阶段",
-            DeclCategory::Phase => "系统阶段",
             DeclCategory::Fn => "函数",
             DeclCategory::Task => "任务",
             DeclCategory::Action => "动作",
-            DeclCategory::System => "系统",
             DeclCategory::Generate => "生成器",
+            DeclCategory::Form => "声明形式",
+            DeclCategory::Entry => "用声明形式登记的条目",
             DeclCategory::Define => "条目定义",
             DeclCategory::Extend => "类型扩展",
             DeclCategory::Patch => "补丁",
@@ -84,20 +81,18 @@ impl DeclCategory {
             DeclCategory::Interface => "section-interface",
             DeclCategory::Struct => "section-struct",
             DeclCategory::UniqueStruct => "section-unique-struct",
-            DeclCategory::Component => "section-component",
-            DeclCategory::Resource => "section-resource",
-            DeclCategory::Event => "section-event",
             DeclCategory::Enum => "section-enum",
             DeclCategory::Impl => "section-impl",
             DeclCategory::Registry => "section-registry",
             DeclCategory::Const => "section-const",
+            DeclCategory::State => "section-var",
             DeclCategory::Stage => "section-stage",
-            DeclCategory::Phase => "section-phase",
             DeclCategory::Fn => "section-fn",
             DeclCategory::Task => "section-task",
             DeclCategory::Action => "section-action",
-            DeclCategory::System => "section-system",
             DeclCategory::Generate => "section-generate",
+            DeclCategory::Form => "section-form",
+            DeclCategory::Entry => "section-entry",
             DeclCategory::Define => "section-define",
             DeclCategory::Extend => "section-extend",
             DeclCategory::Patch => "section-patch",
@@ -109,20 +104,18 @@ impl DeclCategory {
             DeclCategory::Interface => "interface",
             DeclCategory::Struct => "struct",
             DeclCategory::UniqueStruct => "unique-struct",
-            DeclCategory::Component => "component",
-            DeclCategory::Resource => "resource",
-            DeclCategory::Event => "event",
             DeclCategory::Enum => "enum",
             DeclCategory::Impl => "impl",
             DeclCategory::Registry => "registry",
             DeclCategory::Const => "const",
+            DeclCategory::State => "var",
             DeclCategory::Stage => "stage",
-            DeclCategory::Phase => "phase",
             DeclCategory::Fn => "fn",
             DeclCategory::Task => "task",
             DeclCategory::Action => "action",
-            DeclCategory::System => "system",
             DeclCategory::Generate => "generate",
+            DeclCategory::Form => "form",
+            DeclCategory::Entry => "entry",
             DeclCategory::Define => "define",
             DeclCategory::Extend => "extend",
             DeclCategory::Patch => "patch",
@@ -163,9 +156,18 @@ pub fn slugify(text: &str) -> String {
     }
 }
 
+/// 类型下标的实现在语法树里把 `impl I<T> for S` 记成目标类型 `(S, T)`；这里还原成 `(S, Some(T))`。
+pub fn impl_target<'a>(for_type: &'a Type, store: &Option<Expr>) -> (&'a Type, Option<&'a Type>) {
+    match for_type {
+        Type::Tuple(items) if store.is_some() => (&items[0], Some(&items[1])),
+        _ => (for_type, None),
+    }
+}
+
 pub fn format_impl_title(
     generics: &GenericParams,
     iface: &[String],
+    index: Option<&Type>,
     for_type: &Type,
     name: &str,
 ) -> String {
@@ -191,6 +193,9 @@ pub fn format_impl_title(
     }
     out.push(' ');
     out.push_str(&iface.join("."));
+    if let Some(ty) = index {
+        out.push_str(&format!("<{}>", format_type_plain(ty)));
+    }
     out.push_str(" for ");
     out.push_str(&format_type_plain(for_type));
     if !name.starts_with("$impl.") {
@@ -200,15 +205,23 @@ pub fn format_impl_title(
     out
 }
 
+/// 一项声明在语法树里的位置。声明形式和用它写的条目不在 `file.decls` 里。
+#[derive(Clone, Copy)]
+pub enum Item {
+    Decl(usize),
+    Form(usize),
+    Entry(usize),
+}
+
 pub struct DeclMeta {
-    /// 对应 `file.decls` 的索引。
-    pub decl_index: usize,
+    pub item: Item,
     /// 对应在顶层声明序列中的起止 token 下标 `[token_start..token_end)`。
     pub token_start: usize,
     pub token_end: usize,
     pub category: DeclCategory,
-    /// 例如 `extern unique struct`、`fn`、`impl` 等语法前缀标签。
-    pub kind_keyword: &'static str,
+    /// 例如 `extern unique struct`、`fn`、`impl` 等语法前缀标签；条目用它的形式名。
+    pub kind_keyword: String,
+    pub external: bool,
     /// 用于标题、目录和索引展示的名称（不会出现 `$impl.N`）。
     pub display_name: String,
     /// 注册进全局符号表的可引用名称；`extend` / `define` / 匿名 `impl` 为 `None`。
@@ -253,22 +266,48 @@ impl ParsedModule {
             top_indices.push(idx);
         }
 
-        let mut starts: Vec<usize> = top_indices
+        let mut items: Vec<(Pos, Item)> = top_indices
             .iter()
-            .map(|&idx| {
-                let pos = file.decls[idx].pos;
+            .map(|&idx| (file.decls[idx].pos, Item::Decl(idx)))
+            .collect();
+        items.extend(file.forms.iter().enumerate().map(|(i, form)| (form.pos, Item::Form(i))));
+        items.extend(file.applications.iter().enumerate().map(|(i, (_, app))| (app.pos, Item::Entry(i))));
+        items.sort_by_key(|(pos, _)| (pos.line, pos.col));
+
+        let mut starts: Vec<usize> = items
+            .iter()
+            .map(|(pos, _)| {
                 tokens.partition_point(|token| (token.pos.line, token.pos.col) < (pos.line, pos.col))
             })
             .collect();
         starts.push(tokens.len().saturating_sub(1));
 
         let mut used_anchors: HashMap<String, usize> = HashMap::new();
-        let mut decl_metas = Vec::with_capacity(top_indices.len());
-        for (pos_in_top, &decl_index) in top_indices.iter().enumerate() {
-            let decl = &file.decls[decl_index];
-            let (category, kind_keyword, display_name, symbol_name, base_slug) =
-                classify_decl(decl);
-            let raw_anchor = format!("{}-{}", category.anchor_prefix(), slugify(&base_slug));
+        let mut decl_metas = Vec::with_capacity(items.len());
+        for (pos_in_top, &(_, item)) in items.iter().enumerate() {
+            let external = matches!(item, Item::Decl(idx) if file.decls[idx].external);
+            let (category, kind_keyword, display_name, symbol_name, base_slug) = match item {
+                Item::Decl(idx) => {
+                    let (category, keyword, display, symbol, slug) = classify_decl(&file.decls[idx]);
+                    (category, keyword.to_string(), display, symbol, slug)
+                }
+                Item::Form(idx) => {
+                    let name = &file.forms[idx].name;
+                    (DeclCategory::Form, "form".into(), name.clone(), Some(name.clone()), name.clone())
+                }
+                Item::Entry(idx) => {
+                    let app = &file.applications[idx].1;
+                    let name = &app.routine.name[0];
+                    // 带块的条目同时是一个同名函数，可以按名字引用；不带块的只是注册表里的一项。
+                    let symbol = app.routine.body.is_some().then(|| name.clone());
+                    (DeclCategory::Entry, app.form.clone(), name.clone(), symbol, name.clone())
+                }
+            };
+            let prefix = match item {
+                Item::Entry(_) => slugify(&kind_keyword),
+                _ => category.anchor_prefix().to_string(),
+            };
+            let raw_anchor = format!("{prefix}-{}", slugify(&base_slug));
             let count = used_anchors.entry(raw_anchor.clone()).or_insert(0);
             *count += 1;
             let anchor = if *count == 1 {
@@ -277,11 +316,12 @@ impl ParsedModule {
                 format!("{raw_anchor}-{}", *count)
             };
             decl_metas.push(DeclMeta {
-                decl_index,
+                item,
                 token_start: starts[pos_in_top],
                 token_end: starts[pos_in_top + 1],
                 category,
                 kind_keyword,
+                external,
                 display_name,
                 symbol_name,
                 anchor,
@@ -323,27 +363,9 @@ fn classify_decl(
                 Some(name.clone()),
                 name.clone(),
             ),
-            Record::Component => (
-                DeclCategory::Component,
-                "component",
-                name.clone(),
-                Some(name.clone()),
-                name.clone(),
-            ),
-            Record::Resource => (
-                DeclCategory::Resource,
-                "resource",
-                name.clone(),
-                Some(name.clone()),
-                name.clone(),
-            ),
-            Record::Event => (
-                DeclCategory::Event,
-                "event",
-                name.clone(),
-                Some(name.clone()),
-                name.clone(),
-            ),
+            Record::Component | Record::Event => {
+                unreachable!("组件和事件由接口实现标明，语法分析只产生普通结构")
+            }
         },
         DeclKind::Enum { name, .. } => (
             DeclCategory::Enum,
@@ -364,14 +386,16 @@ fn classify_decl(
             generics,
             iface,
             for_type,
+            store,
             ..
         } => {
+            let (owner, index) = impl_target(for_type, store);
             let explicit_name = (!name.starts_with("$impl.")).then(|| name.clone());
-            let title = format_impl_title(generics, iface, for_type, name);
+            let title = format_impl_title(generics, iface, index, owner, name);
             let base_slug = if let Some(alias) = &explicit_name {
                 alias.clone()
             } else {
-                format!("{}-for-{}", iface.join("-"), format_type_plain(for_type))
+                format!("{}-for-{}", iface.join("-"), format_type_plain(owner))
             };
             (DeclCategory::Impl, "impl", title, explicit_name, base_slug)
         }
@@ -389,13 +413,7 @@ fn classify_decl(
             Some(name.clone()),
             name.clone(),
         ),
-        DeclKind::Phase { name, .. } => (
-            DeclCategory::Phase,
-            "phase",
-            name.clone(),
-            Some(name.clone()),
-            name.clone(),
-        ),
+        DeclKind::Phase { .. } => unreachable!("阶段由库的声明形式写出，语法分析不单独产生"),
         DeclKind::Define(define) => {
             let target = format_expr(&define.target);
             (DeclCategory::Define, "define", target.clone(), None, target)
@@ -414,6 +432,13 @@ fn classify_decl(
             Some(name.clone()),
             name.clone(),
         ),
+        DeclKind::State { name, .. } => (
+            DeclCategory::State,
+            "var",
+            name.clone(),
+            Some(name.clone()),
+            name.clone(),
+        ),
         DeclKind::Routine(routine) => {
             let full = routine.name.join(".");
             let (cat, kw) = match routine.flavor {
@@ -423,7 +448,7 @@ fn classify_decl(
                 ),
                 RoutineKind::Task => (DeclCategory::Task, "task"),
                 RoutineKind::Action => (DeclCategory::Action, "action"),
-                RoutineKind::System => (DeclCategory::System, "system"),
+                RoutineKind::System => unreachable!("系统由库的声明形式写出，语法分析不单独产生"),
             };
             (cat, kw, full.clone(), Some(full.clone()), full)
         }
@@ -457,12 +482,85 @@ pub struct ImplRecord {
     pub for_type_target: Option<SymbolTarget>,
 }
 
+/// 一个类型实现的一个接口。
+#[derive(Clone, Debug)]
+pub struct Implemented {
+    pub module: String,
+    pub anchor: String,
+    /// 接口连同类型下标实参，例如 `TypeIndex<T>`。
+    pub iface_text: String,
+    /// 标准游戏库给这个接口的含义。
+    pub role: Option<&'static str>,
+}
+
+/// `(模块名, 名字)`。
+type Key = (String, String);
+
+/// 一种声明形式：它登记到哪个注册表，各子句引用哪个注册表的编号。
+struct FormSchema {
+    registry: Key,
+    clauses: HashMap<String, Key>,
+}
+
 pub struct SymbolIndex {
     pub modules: BTreeSet<String>,
     pub by_module: BTreeMap<String, BTreeMap<String, SymbolTarget>>,
     unique_global: HashMap<String, Option<SymbolTarget>>,
     /// `(iface_module, iface_name)` -> 实现列表。
     pub impls_by_interface: BTreeMap<(String, String), Vec<ImplRecord>>,
+    /// `(类型所在模块, 类型名)` -> 它实现的接口。
+    implemented: HashMap<Key, Vec<Implemented>>,
+    forms: HashMap<Key, FormSchema>,
+    /// 注册表 -> 条目名 -> 登记它的各处。
+    entries: HashMap<Key, HashMap<String, Vec<SymbolTarget>>>,
+}
+
+/// 同一模块里的名字补上模块名，已限定的路径原样拆开。
+fn qualify(module: &str, path: &[String]) -> Key {
+    match path {
+        [name] => (module.to_string(), name.clone()),
+        _ => (path[..path.len() - 1].join("."), path[path.len() - 1].clone()),
+    }
+}
+
+/// 形式、注册表和条目类型在同一个模块里，按声明就能读出子句引用的注册表。
+fn form_schema(parsed: &ParsedModule, form: &Form) -> FormSchema {
+    let registry = qualify(&parsed.module_name, &form.registry);
+    let clauses = form
+        .fields
+        .iter()
+        .filter_map(|(clause, field)| {
+            let ty = match form_field_type(parsed, form, field)? {
+                Type::Array(item) => item,
+                ty => ty,
+            };
+            match ty {
+                Type::Named { path, args, .. } if path == &["Id"] => match args.as_slice() {
+                    [Type::Named { path, .. }] => {
+                        Some((clause.clone(), qualify(&parsed.module_name, path)))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .collect();
+    FormSchema { registry, clauses }
+}
+
+/// 声明形式的一个字段在条目类型里写的类型。
+pub fn form_field_type<'a>(parsed: &'a ParsedModule, form: &Form, field: &str) -> Option<&'a Type> {
+    let registry = form.registry.last()?;
+    let record = parsed.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Registry { name, entry: Type::Named { path, .. } } if name == registry => path.last(),
+        _ => None,
+    })?;
+    parsed.file.decls.iter().find_map(|decl| match &decl.kind {
+        DeclKind::Record { name, fields, .. } if name == record => {
+            fields.iter().find(|f| f.name == field).map(|f| &f.ty)
+        }
+        _ => None,
+    })
 }
 
 impl SymbolIndex {
@@ -495,27 +593,59 @@ impl SymbolIndex {
             by_module,
             unique_global,
             impls_by_interface: BTreeMap::new(),
+            implemented: HashMap::new(),
+            forms: HashMap::new(),
+            entries: HashMap::new(),
         };
+
+        for parsed in modules {
+            for form in &parsed.file.forms {
+                index
+                    .forms
+                    .insert((parsed.module_name.clone(), form.name.clone()), form_schema(parsed, form));
+            }
+        }
+        index.collect_entries(modules);
 
         // 第二遍：解析所有 `impl Iface for Target`，建立接口到实现的反向索引。
         for parsed in modules {
             for meta in &parsed.decl_metas {
-                if let DeclKind::Impl {
-                    generics,
-                    iface,
-                    for_type,
-                    ..
-                } = &parsed.file.decls[meta.decl_index].kind
+                if let Item::Decl(decl_index) = meta.item
+                    && let DeclKind::Impl {
+                        generics,
+                        iface,
+                        for_type,
+                        store,
+                        ..
+                    } = &parsed.file.decls[decl_index].kind
                 {
+                    let (owner, type_index) = impl_target(for_type, store);
                     let generic_names: HashSet<String> =
                         generics.iter().map(|(n, _, _)| n.clone()).collect();
                     let ctx = LinkContext::new(&index, &parsed.module_name, &parsed.file.uses)
                         .with_generics(generic_names);
-                    if let Some(iface_target) = ctx.resolve_path(iface) {
-                        let for_type_target = match for_type {
-                            Type::Named { path, .. } => ctx.resolve_path(path),
-                            _ => None,
-                        };
+                    let for_type_target = match owner {
+                        Type::Named { path, .. } => ctx.resolve_path(path),
+                        _ => None,
+                    };
+                    let implemented = Implemented {
+                        module: parsed.module_name.clone(),
+                        anchor: meta.anchor.clone(),
+                        iface_text: match type_index {
+                            Some(ty) => format!("{}<{}>", iface.join("."), format_type_plain(ty)),
+                            None => iface.join("."),
+                        },
+                        role: ctx.game_role(iface),
+                    };
+                    let iface_target = ctx.resolve_path(iface);
+                    if let Some(target) = &for_type_target {
+                        index
+                            .implemented
+                            .entry((target.module.clone(), target.name.clone()))
+                            .or_default()
+                            .push(implemented);
+                    }
+                    if let Some(iface_target) = iface_target {
                         index
                             .impls_by_interface
                             .entry((iface_target.module, iface_target.name))
@@ -524,7 +654,7 @@ impl SymbolIndex {
                                 module: parsed.module_name.clone(),
                                 anchor: meta.anchor.clone(),
                                 title: meta.display_name.clone(),
-                                for_type_text: format_type_plain(for_type),
+                                for_type_text: format_type_plain(owner),
                                 for_type_target,
                             });
                     }
@@ -537,6 +667,50 @@ impl SymbolIndex {
         }
 
         index
+    }
+
+    /// 收集各注册表的条目：用声明形式写的，以及直接写 `define R.x` 的。
+    fn collect_entries(&mut self, modules: &[ParsedModule]) {
+        let mut found = vec![];
+        for parsed in modules {
+            let ctx = LinkContext::new(self, &parsed.module_name, &parsed.file.uses);
+            for meta in &parsed.decl_metas {
+                let (registry, name) = match meta.item {
+                    Item::Entry(idx) => {
+                        let app = &parsed.file.applications[idx].1;
+                        let Some(schema) = ctx.form(&app.form) else { continue };
+                        (schema.registry.clone(), app.routine.name[0].clone())
+                    }
+                    Item::Decl(idx) => {
+                        let DeclKind::Define(define) = &parsed.file.decls[idx].kind else { continue };
+                        let ExprKind::Field { name, .. } = &define.target.kind else { continue };
+                        let Some(registry) = extract_define_registry_path(&define.target)
+                            .and_then(|path| ctx.resolve_path(&path))
+                        else {
+                            continue;
+                        };
+                        ((registry.module, registry.name), name.clone())
+                    }
+                    Item::Form(_) => continue,
+                };
+                let target = SymbolTarget {
+                    module: parsed.module_name.clone(),
+                    anchor: meta.anchor.clone(),
+                    name: name.clone(),
+                };
+                found.push((registry, name, target));
+            }
+        }
+        for (registry, name, target) in found {
+            self.entries.entry(registry).or_default().entry(name).or_default().push(target);
+        }
+    }
+
+    /// 某个类型实现的接口。
+    pub fn implemented_by(&self, module: &str, name: &str) -> &[Implemented] {
+        self.implemented
+            .get(&(module.to_string(), name.to_string()))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn impls_for(&self, module: &str, interface_name: &str) -> &[ImplRecord] {
@@ -578,6 +752,91 @@ impl<'a> LinkContext<'a> {
 
     fn lookup_in_module(&self, module: &str, name: &str) -> Option<SymbolTarget> {
         self.index.by_module.get(module)?.get(name).cloned()
+    }
+
+    /// `name` 是否由 `use` 从 `module` 引入。
+    fn imported(&self, module: &str, name: &str) -> bool {
+        self.uses.iter().any(|u| match &u.names {
+            Imported::All => u.path.join(".") == module,
+            Imported::Some(names) => u.path.join(".") == module && names.iter().any(|n| n == name),
+            Imported::Itself => {
+                u.path.last().is_some_and(|last| last == name)
+                    && u.path[..u.path.len() - 1].join(".") == module
+            }
+        })
+    }
+
+    /// 标准游戏库的标记接口。只看名字从哪里来，所以输入里没有 `std/game.fx` 时也认得出。
+    pub fn game_role(&self, iface: &[String]) -> Option<&'static str> {
+        const GAME: &str = "std.game";
+        let (name, prefix) = iface.split_last()?;
+        let from_game = match prefix {
+            [] => {
+                self.current_module == GAME
+                    || self.lookup_in_module(self.current_module, name).is_none()
+                        && self.imported(GAME, name)
+            }
+            [alias] => alias == "game" && self.imported("std", "game"),
+            _ => prefix.join(".") == GAME,
+        };
+        match name.as_str() {
+            "Component" if from_game => Some("组件"),
+            "Event" if from_game => Some("事件"),
+            _ => None,
+        }
+    }
+
+    fn form(&self, name: &str) -> Option<&'a FormSchema> {
+        let index = self.index;
+        index.forms.get(&(self.current_module.to_string(), name.to_string())).or_else(|| {
+            index
+                .forms
+                .iter()
+                .find(|((module, form), _)| form == name && self.imported(module, name))
+                .map(|(_, schema)| schema)
+        })
+    }
+
+    /// 条目所用的形式和它登记到的注册表。
+    pub fn link_form(&self, app: &Application) -> (String, Option<String>) {
+        let form = self.link_path(std::slice::from_ref(&app.form));
+        let registry = self.form(&app.form).map(|schema| {
+            let (module, name) = &schema.registry;
+            match self.lookup_in_module(module, name) {
+                Some(target) => self.link_target(name, &target),
+                None => inline_code(name),
+            }
+        });
+        (form, registry)
+    }
+
+    /// 子句里引用的条目。同名条目不止一处时，先取本模块的，再取引入模块的；仍不唯一就不加链接。
+    pub fn link_clause(&self, form: &str, clause: &str, path: &[String]) -> String {
+        let label = path.join(".");
+        let targets = self
+            .form(form)
+            .and_then(|schema| schema.clauses.get(clause))
+            .and_then(|registry| self.index.entries.get(registry))
+            .and_then(|entries| entries.get(path.last()?))
+            .map_or(&[][..], Vec::as_slice);
+        let used = |target: &&SymbolTarget| {
+            self.uses.iter().any(|u| {
+                let path = u.path.join(".");
+                path == target.module || path == format!("{}.{}", target.module, target.name)
+            })
+        };
+        let hit = targets
+            .iter()
+            .find(|target| target.module == self.current_module)
+            .or_else(|| targets.iter().find(used))
+            .or_else(|| match targets {
+                [only] => Some(only),
+                _ => None,
+            });
+        match hit {
+            Some(target) => self.link_target(&label, target),
+            None => inline_code(&label),
+        }
     }
 
     pub fn resolve_path(&self, path: &[String]) -> Option<SymbolTarget> {
@@ -762,8 +1021,11 @@ impl<'a> LinkContext<'a> {
                     }
                     self.write_type(out, pty);
                 }
-                out.push_code(") -> ");
-                self.write_type(out, result);
+                out.push_code(")");
+                if !is_unit(result) {
+                    out.push_code(" -> ");
+                    self.write_type(out, result);
+                }
             }
         }
     }

@@ -140,7 +140,7 @@ fn lambda_cannot_change_capture_or_exit_outer_loop() {
 
 #[test]
 fn lambda_closes_effects_through_calls() {
-    let prefix = "module t : sim\nresource Counter { value: i32 }\nfn read() -> i32 { world.Counter.value }\n";
+    let prefix = "module t : sim\nstruct CounterState { value: i32 }; var Counter: CounterState = default\nfn read() -> i32 { Counter.value }\n";
     let pure = checked(&format!("{prefix}fn outer() {{ let cb = fn() {{ read() }} }}"));
     assert!(pure.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("纯匿名函数不能读写世界")), "{:?}", pure.diagnostics);
     let sim = checked(&format!("{prefix}fn outer() {{ let cb: escaping sim fn() -> i32 = fn() {{ read() }} }}"));

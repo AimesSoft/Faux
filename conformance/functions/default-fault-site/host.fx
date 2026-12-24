@@ -1,9 +1,9 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn score(denom: i32, value: i32 = #division (10 / denom)) -> i32 { value }
 system s in p {
-    world.out.n = score(0, 1)
-    world.out.n = score(2)
-    world.out.n = score(0)
+    out.n = score(0, 1)
+    out.n = score(2)
+    out.n = score(0)
 }

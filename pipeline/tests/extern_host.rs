@@ -103,13 +103,13 @@ fn wgpu_extern_calls_defaults_and_patch_around_end_to_end() {
     sources.push(SourceFile {
         path: "demo/sim.fx".into(),
         is_mod: false,
-        text: r#"module demo.sim : sim
+        text: r#"module demo.sim : sim; use std.game.*
 phase update
-resource box_state {
+struct BoxStateState {
     yaw: fix
-}
+}; var box_state: BoxStateState = default
 system spin in update {
-    world.box_state.yaw += 0.25
+    box_state.yaw += 0.25
 }
 "#
         .into(),
@@ -117,7 +117,7 @@ system spin in update {
     sources.push(SourceFile {
         path: "demo/view.fx".into(),
         is_mod: false,
-        text: r#"module demo.view : view
+        text: r#"module demo.view : view; use std.game.*
 use demo.sim.*
 use wgpu.gfx.*
 
@@ -135,7 +135,7 @@ system draw_scene in render {
         0.5,
         0.5,
         0.0,
-        f32(world.box_state.yaw),
+        f32(box_state.yaw),
         0.0,
         c,
         face_mask: 21,
@@ -221,14 +221,14 @@ fn resolve_fault_info_recovers_source_location_and_mod_flag() {
     sources.push(SourceFile {
         path: "fault/world.fx".into(),
         is_mod: false,
-        text: r#"module fault.world : sim
+        text: r#"module fault.world : sim; use std.game.*
 phase update
-resource acc { v: i32 }
+struct AccState { v: i32 }; var acc: AccState = default
 fn compute(d: i32) -> i32 {
     10 / d
 }
 system tick in update {
-    world.acc.v = compute(1)
+    acc.v = compute(1)
 }
 "#
         .into(),

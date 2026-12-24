@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 unique struct Token { n:i32 }
-fn take(x: own Token) { world.out.n = x.n }
+fn take(x: own Token) { out.n = x.n }
 system s in p {
 var item = Token { n:4 }
 let copy = item

@@ -1,5 +1,5 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32, calls: i32 }
-fn f(x: i32) -> i32 { world.out.calls += 1; x }
-system s in p { world.out.n = f(2) }
+struct OutState { n: i32, calls: i32 }; var out: OutState = default
+fn f(x: i32) -> i32 { out.calls += 1; x }
+system s in p { out.n = f(2) }

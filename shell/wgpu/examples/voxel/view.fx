@@ -1,5 +1,6 @@
 // 3D 体素浮空岛的表现域渲染逻辑：纯 wgpu.gfx 调用，开放给表现域模组打补丁。
 module voxel.view : view
+use std.game.*
 use voxel.world.*
 use wgpu.gfx.*
 
@@ -10,9 +11,9 @@ fn sky_color() -> Color {
 
 /// 主方向光配置（可供模组通过 patch 改写）。
 fn setup_light() {
-    let t = world.state.hour
+    let t = state.hour
     light(0.5 + f32(cos_turns(t)) * 0.65, f32(sin_turns(t)), f32(cos_turns(t)), intensity: 1.46, ambient: 0.36)
-    atmosphere(f32(world.state.elapsed), 194.0, world.state.quality, 0.91, 0.38)
+    atmosphere(f32(state.elapsed), 194.0, state.quality, 0.91, 0.38)
 }
 
 fn block_color(kind: i32) -> Color {
@@ -29,11 +30,11 @@ fn block_color(kind: i32) -> Color {
 system render_world in render {
     clear(sky_color())
     camera(
-        f32(world.cam.x),
-        f32(world.cam.y),
-        f32(world.cam.z),
-        f32(world.cam.yaw),
-        f32(world.cam.pitch),
+        f32(cam.x),
+        f32(cam.y),
+        f32(cam.z),
+        f32(cam.yaw),
+        f32(cam.pitch),
         fov: 55.0,
     )
     setup_light()
@@ -45,7 +46,7 @@ system render_world in render {
     draw_box(-2.0, 6.4, -2.0, 2.0, 0.5, 2.0, Color.rgb(0.22,0.32,0.37))
     draw_box(-2.0, 6.9, -2.0, 0.38, 0.95, 0.38, Color.rgb(0.76,0.34,0.13))
 
-    for (_, blk) in query(Block) {
+    for (_, blk) in query1::<Block>() {
         let h = if blk.kind == 6 { 0.82 } else { 1.0 }
         let cy = if blk.kind == 6 { f32(blk.y) - 0.09 } else { f32(blk.y) }
         draw_box(
@@ -61,9 +62,9 @@ system render_world in render {
 
     // 绕岛旋转的悬浮晶核
     draw_box(
-        f32(world.state.crystal_x),
-        f32(world.state.crystal_y),
-        f32(world.state.crystal_z),
+        f32(state.crystal_x),
+        f32(state.crystal_y),
+        f32(state.crystal_z),
         0.55,
         0.55,
         0.55,
@@ -127,10 +128,10 @@ fn fir(x: f32, y: f32, z: f32, size: f32) {
 
 // 造面只在新增环带和中心改动时执行，离线录制绘制命令也不需要查询显存。
 system stream_tiles in render {
-    let radius = world.state.radius
-    let previous = world.state.previous_radius
-    if previous < 0 or world.state.revision != world.state.previous_revision {
-        tile(312,world.state.revision,0,0)
+    let radius = state.radius
+    let previous = state.previous_radius
+    if previous < 0 or state.revision != state.previous_revision {
+        tile(312,state.revision,0,0)
     }
     if radius > previous {
         for i in -radius..radius+1 {
@@ -144,13 +145,13 @@ system stream_tiles in render {
 }
 
 fn lake() {
-    let radius = world.state.radius
+    let radius = state.radius
     for i in -radius..radius+1 {
         for j in -radius..radius+1 {
             draw_mesh((i+12)*25+j+12)
         }
     }
-    if world.state.previous_radius < 0 {
+    if state.previous_radius < 0 {
         begin_mesh(700,0)
         for i in 0..12 {
             let a = f32(i)

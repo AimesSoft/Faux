@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-event Ping { n:i32 }
+struct OutState { n: i32 }; var out: OutState = default
+struct Ping { n:i32 }; impl Event for Ping {}
 system s in p {
-emit Ping { n:5 }; for e in events(Ping) { world.out.n += e.n }
+emit(Ping { n:5 }); for e in events::<Ping>() { out.n += e.n }
 }

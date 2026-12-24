@@ -75,7 +75,6 @@ fn block<'a>(body: &'a Block, matched: &impl Fn(&Expr) -> String) -> Vec<Node<'a
             StmtKind::For { iter, body: inner, .. } => ("loop".into(), vec![value(iter), body(inner)]),
             StmtKind::With { source, body: inner, .. } => ("with".into(), vec![value(source), body(inner)]),
             StmtKind::Defer(inner) => ("defer".into(), vec![body(inner)]),
-            StmtKind::Emit(inner) => ("emit".into(), vec![value(inner)]),
             StmtKind::Start(inner) => ("start".into(), vec![value(inner)]),
             StmtKind::Break => ("break".into(), vec![]),
             StmtKind::Continue => ("continue".into(), vec![]),
@@ -121,7 +120,7 @@ fn expr<'a>(value: &'a Expr, matched: &impl Fn(&Expr) -> String) -> Node<'a> {
         Call { callee, args, const_args } => {
             let mut children = vec![child(callee)];
             children.extend(args.iter().enumerate().map(|(index, arg)| edge(format!("arg {}", index + 1), &arg.value)));
-            children.extend(const_args.iter().flatten().map(child));
+            children.extend(const_args.iter().flatten().map(|arg| child(&arg.value)));
             (format!("call {}", path(callee)), children)
         }
         If { conds: items, then, otherwise } => {

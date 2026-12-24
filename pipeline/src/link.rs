@@ -452,10 +452,18 @@ pub fn link_modules(
             }
         }
     }
+    let instances = faux::program_instances(&artifacts)?;
+    for (id, arg) in instances.roots {
+        let mut root = decls[&key(&id)].clone();
+        let param = root.generics.remove(0);
+        root.api.result = faux::instances::instantiate(&root.api.result, &[(param.name().into(), arg.clone())].into());
+        root.id = id.specialized(&arg);
+        decls.insert(key(&root.id), root);
+    }
     let mut linked = Linked {
         decls,
         rules,
-        closures: faux::closure_instances(&artifacts)?.into_iter()
+        closures: instances.closures.into_iter()
             .map(|(id, types)| (crate::lower::region_key(&id, &types), (id, types))).collect(),
         order,
         patches,

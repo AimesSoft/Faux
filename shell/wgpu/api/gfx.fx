@@ -1,6 +1,7 @@
 // shell/wgpu 外壳的绘制接口（表现域）。
 // 仅含声明，由这个外壳基于 Metal / Vulkan / DX12 / WebGPU 履行。
 module wgpu.gfx : view
+use std.game.phase
 
 /// 场景主体绘制阶段（3D/2D 世界）。
 phase render

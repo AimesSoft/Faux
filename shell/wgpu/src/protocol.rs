@@ -600,22 +600,22 @@ mod tests {
     fn api_and_view_mod_patch_run_through_session() {
         let file = |path: &str, text: &str, is_mod| SourceFile { path: path.into(), text: text.into(), is_mod };
         let host_sim = r#"
-module demo.world : sim
+module demo.world : sim; use std.game.*
 use wgpu.input.*
 
-resource state { x: fix, jumps: i32, vw: i32, vh: i32 }
+struct StateState { x: fix, jumps: i32, vw: i32, vh: i32 }; var state: StateState = default
 phase input
 
 system handle in input {
-    for ev in inputs(InputEvent) {
+    for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
-                if k == "Space" and down { world.state.jumps += 1 }
+                if k == "Space" and down { state.jumps += 1 }
             }
-            InputEvent.Tick(dt) => { world.state.x += dt }
+            InputEvent.Tick(dt) => { state.x += dt }
             InputEvent.Resize(w, h) => {
-                world.state.vw = w
-                world.state.vh = h
+                state.vw = w
+                state.vh = h
             }
             _ => {}
         }
@@ -623,7 +623,7 @@ system handle in input {
 }
 "#;
         let host_view = r#"
-module demo.view : view
+module demo.view : view; use std.game.*
 use demo.world.*
 use wgpu.gfx.*
 
@@ -635,7 +635,7 @@ system draw_scene in render {
     clear(sky_color())
     camera(0.0, 2.0, 5.0, 0.0, 0.0)
     light(0.5, 1.0, 0.3)
-    draw_box(f32(world.state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
+    draw_box(f32(state.x), 0.5, 0.0, 1.0, 1.0, 1.0, Color.rgb(0.3, 0.8, 0.3))
     draw_box(1.0, 2.0, 3.0, 1.0, 1.0, 1.0, Color.rgba(0.2, 0.5, 0.9, 0.7), face_mask: 1)
 }
 
@@ -646,7 +646,7 @@ system draw_hud in hud {
 }
 "#;
         let view_mod = r#"
-module mod_sunset : view
+module mod_sunset : view; use std.game.*
 use wgpu.gfx.*
 use demo.view.sky_color
 
@@ -854,10 +854,10 @@ system post_fx in hud {
             is_mod,
         };
         let host_sim = r#"
-module demo.input_test : sim
+module demo.input_test : sim; use std.game.*
 use wgpu.input.*
 
-resource state {
+struct StateState {
     px: fix,
     py: fix,
     text: Text,
@@ -873,45 +873,45 @@ resource state {
     dt: fix,
     vw: i32,
     vh: i32,
-}
+}; var state: StateState = default
 
 phase input
 
 system handle in input {
-    for ev in inputs(InputEvent) {
+    for ev in inputs::<InputEvent>() {
         match ev {
             InputEvent.Key(k, down) => {
-                if k == "KeyA" and down { world.state.keys += 1 }
+                if k == "KeyA" and down { state.keys += 1 }
             }
             InputEvent.PointerDelta(dx, dy) => {
-                world.state.dx = dx
-                world.state.dy = dy
+                state.dx = dx
+                state.dy = dy
             }
             InputEvent.PointerPos(x, y) => {
-                world.state.px = x
-                world.state.py = y
+                state.px = x
+                state.py = y
             }
             InputEvent.MouseButton(btn, down) => {
-                if btn == 0 and down { world.state.buttons += 1 }
+                if btn == 0 and down { state.buttons += 1 }
             }
             InputEvent.Wheel(step) => {
-                world.state.wheel += step
+                state.wheel += step
             }
             InputEvent.Text(s) => {
-                world.state.text = s
+                state.text = s
             }
             InputEvent.Touch(id, phase, x, y) => {
-                world.state.touch_id = id
-                world.state.touch_phase = phase
-                world.state.tx = x
-                world.state.ty = y
+                state.touch_id = id
+                state.touch_phase = phase
+                state.tx = x
+                state.ty = y
             }
             InputEvent.Tick(dt) => {
-                world.state.dt = dt
+                state.dt = dt
             }
             InputEvent.Resize(w, h) => {
-                world.state.vw = w
-                world.state.vh = h
+                state.vw = w
+                state.vh = h
             }
         }
     }
@@ -980,15 +980,15 @@ system handle in input {
             is_mod,
         };
         let host_sim = r#"
-module demo.prim_sim : sim
+module demo.prim_sim : sim; use std.game.*
 use wgpu.input.*
 phase input
 system noop in input {
-    for _ev in inputs(InputEvent) {}
+    for _ev in inputs::<InputEvent>() {}
 }
 "#;
         let host_view = r#"
-module demo.prim_view : view
+module demo.prim_view : view; use std.game.*
 use wgpu.gfx.*
 
 system draw_scene in render {

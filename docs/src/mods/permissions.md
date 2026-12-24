@@ -6,7 +6,7 @@
 
 Faux 只设立两道安全线：内存安全，以及文件、网络、系统调用等外部系统能力。
 
-- 在游戏世界内部，模组没有人为的权限等级划分：任何本体玩法函数都可以被补丁，组件、资源与存档里的游戏数据内容都可以被合法改写。
+- 在游戏世界内部，模组没有人为的权限等级划分：任何本体玩法函数都可以被补丁，模块状态、组件与存档里的游戏数据内容都可以被合法改写。
 - 对游戏世界之外的操作系统资源，模组不能凭空获取能力，也不能借助高权限的本体函数把能力“洗出来”。
 
 ## 本体与混淆代理人攻击
@@ -15,14 +15,15 @@ Faux 只设立两道安全线：内存安全，以及文件、网络、系统调
 
 ```fx
 module game.save : sim
+use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 enum Command { Save(SaveSlot) }
 phase input
 
 fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
-    shell.write_save(move ticket, slot, world.snapshot())
+    shell.write_save(move ticket, slot, snapshot())
 }
 
 fn request_save(slot: SaveSlot) {
@@ -32,7 +33,7 @@ fn request_save(slot: SaveSlot) {
 }
 
 system run_commands in input {
-    for cmd in inputs(Command) {
+    for cmd in inputs::<Command>() {
         match cmd {
             Command.Save(slot) => request_save(slot)
         }
@@ -65,7 +66,7 @@ patch redirect on write_save {
 
 这种改参越权会在两个层面被拦住：
 
-1. 票据不可伪造、不可复制、不可逃逸。`SaveTicket` 声明为 `extern unique struct`，由外壳在 `with` 块里签发，属于不可复制的二等作用域值。模组不能自行构造一张新票据，不能用 `let` 复制，不能把 `ticket` 存进世界留到以后使用，也不能用同一张票据调用两次 `next(move ticket, ...)`（所有权检查会在第二次转发时拒绝）。
+1. 票据不可伪造、不可复制、不可逃逸。`SaveTicket` 声明为 `extern unique struct`，由外壳在 `with` 块里签发，属于不可复制的二等作用域值。模组不能自行构造一张新票据，不能用 `let` 复制，不能把 `ticket` 存进模块状态留到以后使用，也不能用同一张票据调用两次 `next(move ticket, ...)`（所有权检查会在第二次转发时拒绝）。
 2. 外壳按最终请求核验授权，且在帧提交后履行。`shell.write_save` 在模拟帧中只记录一条效果意图；整帧成功提交后外壳履行时，会对照签发给 `ticket` 的绑定授权（只允许写入玩家选定的 `"slot1"`）与请求里最终传入的 `slot`（`"../../elsewhere"`）。两者不符，外壳直接拒绝写入。
 
 此外，外部履行只在整帧提交后发生，并按稳定提交标识去重，所以重放或故障回滚都不会造成多余的写盘或重复发包。

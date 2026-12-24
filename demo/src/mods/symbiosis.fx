@@ -1,6 +1,7 @@
 // 共生：相邻的礁体互相扶持，游鳐会照料礁体。
 // 用到：加字段、加枚举变体、函数体内包裹一次调用、函数边界包裹、给匹配加分支、注入挂起。
 module symbiosis : sim
+use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 use tidegarden.production.absorb
@@ -12,7 +13,7 @@ extend Mood { Tend(Entity) else Mood.Idle }
 
 fn neighbors(cell: Cell) -> [Entity] {
     var found: [Entity] = []
-    for (id, reef) in query(Reef) {
+    for (id, reef) in query1::<Reef>() {
         if distance(reef.cell, cell) == 1 { found.push(id) }
     }
     move found
@@ -20,7 +21,7 @@ fn neighbors(cell: Cell) -> [Entity] {
 
 /// 每帧按邻居数量更新羁绊。
 system bond_up in production before absorb {
-    for (_, reef) in query(&Reef) {
+    for (_, reef) in query1::<&Reef>() {
         reef.bond = neighbors(reef.cell).len()
     }
 }
@@ -47,7 +48,7 @@ patch share_damage on damage {
 }
 
 fn hurt_reef_near(from: Position, range: i32) -> Entity? {
-    for (id, reef) in query(Reef) {
+    for (id, reef) in query1::<Reef>() {
         if reef.durability < 100 and distance(reef.cell, cell_of(from)) <= range { return id }
     }
     none

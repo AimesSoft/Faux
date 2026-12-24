@@ -1,9 +1,9 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
     var value = 2
     alias location = value
     location += 4
-    world.out.n += value
+    out.n += value
 }

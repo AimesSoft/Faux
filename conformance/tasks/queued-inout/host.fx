@@ -1,5 +1,5 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 task change(x: inout i32) { yield; x = 9 }
-fn begin() { start change(&world.out.n) }
+fn begin() { start change(&out.n) }

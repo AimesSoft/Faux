@@ -1,3 +1,3 @@
 module m : sim
 use t.*
-patch a on damage at assign { after { world.out.n += host.n } }
+patch a on damage at assign { after { out.n += host.n } }

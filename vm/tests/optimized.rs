@@ -530,11 +530,11 @@ fn unoptimized_samples_match_exec_fault_kind_and_site() {
 #[test]
 fn text_in_sum_payloads_matches_exec() {
     const TEXT: &str = r#"
-module probe : sim
+module probe : sim; use std.game.*
 
 enum Word { Empty, Say(Text), Pair(Text, i32) }
 
-resource log { last: Word, hits: i32, turn: i32 }
+struct LogState { last: Word, hits: i32, turn: i32 }; var log: LogState = default
 
 fn weigh(word: Word, depth: i32) -> i32 {
     var total = depth
@@ -551,7 +551,7 @@ fn weigh(word: Word, depth: i32) -> i32 {
 phase update
 
 system talk in update {
-    alias l = world.log
+    alias l = log
     l.turn += 1
     var word = Word.Empty
     for index in 0..6 {
@@ -614,18 +614,18 @@ fn compare_source(text: &str, system: &str, frames: usize, budgets: impl Iterato
 #[test]
 fn components_through_query_rows_match_exec() {
     compare_source(r#"
-module probe : sim
+module probe : sim; use std.game.*
 
 struct Spot { x: fix, y: fix }
-component Body { at: Spot, kind: i16, weight: i32 }
-component Mark { hits: i32, last: Entity? }
+struct Body { at: Spot, kind: i16, weight: i32 }; impl Component for Body {}
+struct Mark { hits: i32, last: Entity? }; impl Component for Mark {}
 
-resource log { seen: i32, sum: fix, turn: i32 }
+struct LogState { seen: i32, sum: fix, turn: i32 }; var log: LogState = default
 
 phase update
 
 system crowd in update {
-    alias l = world.log
+    alias l = log
     l.turn += 1
     if l.turn == 1 {
         for index in 0..6 {
@@ -633,9 +633,9 @@ system crowd in update {
             if index % 2 == 0 { id.add(Mark { hits: index, last: none }) }
         }
     }
-    for (id, body, mark) in query(&Body, &Mark) {
+    for (id, body, mark) in query2::<&Body, &Mark>() {
         l.seen += 1
-        for (other, seen) in query(Body) {
+        for (other, seen) in query1::<Body>() {
             guard seen.kind == body.kind else { continue }
             l.sum += abs(seen.at.x - body.at.x) + seen.at.y
             mark.hits += i32(seen.kind) + seen.weight
@@ -646,12 +646,12 @@ system crowd in update {
         mark.last = id
     }
     if l.turn == 2 {
-        for (id, body) in query(&Body) {
+        for (id, body) in query1::<&Body>() {
             if body.kind == 1 {
                 id.add(Mark { hits: 100, last: id })
             }
             if let old = id[Mark]?, old.hits > 100 {
-                id.remove(Mark)
+                id.remove::<Mark>()
                 id.add(Mark { hits: 1, last: none })
             }
         }
@@ -664,16 +664,16 @@ system crowd in update {
 #[test]
 fn array_elements_match_exec() {
     compare_source(r#"
-module probe : sim
+module probe : sim; use std.game.*
 
 struct Flow { dy: fix, dx: fix }
 
-resource grid { flows: [Flow], cells: [i32], turn: i32, total: fix }
+struct GridState { flows: [Flow], cells: [i32], turn: i32, total: fix }; var grid: GridState = default
 
 phase update
 
 system flow in update {
-    alias g = world.grid
+    alias g = grid
     g.turn += 1
     if g.turn == 1 {
         for index in 0..70 {
@@ -696,14 +696,14 @@ system flow in update {
 #[test]
 fn wide_numbers_compare_with_the_largest_small_constant() {
     compare_source(r#"
-module probe : sim
+module probe : sim; use std.game.*
 
-resource log { value: i64, over: i32, under: i32 }
+struct LogState { value: i64, over: i32, under: i32 }; var log: LogState = default
 
 phase update
 
 system grow in update {
-    alias l = world.log
+    alias l = log
     l.value += 1500000000
     if l.value > 2147483647 { l.over += 1 }
     if l.value <= 2147483647 { l.under += 1 }

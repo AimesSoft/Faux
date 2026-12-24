@@ -15,13 +15,14 @@ pub struct Error {
 type Parse<T> = Result<T, Error>;
 
 pub fn parse(tokens: Vec<Token>) -> Parse<File> {
-    Parser { tokens, at: 0, nodes: 0, record_ok: true }.file()
+    Parser { tokens, at: 0, nodes: 0, record_ok: true, state_args: Default::default() }.file()
 }
 
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
     nodes: u32,
+    state_args: std::collections::HashMap<NodeId, Type>,
     /// 名字后面跟 `{` 是否读作结构字面量。在 `if x {` 这类位置上不是。
     record_ok: bool,
 }
@@ -41,7 +42,7 @@ const LEVELS: &[&[(&str, BinOp)]] = &[
 /// 不能当名字用的词。其余的词（`on`、`at`、`after`、`around` 等）只在各自的位置上有特殊含义。
 const RESERVED: &[&str] = &[
     "let", "var", "if", "else", "guard", "match", "for", "in", "while", "loop", "break", "continue", "return",
-    "defer", "emit", "start", "yield", "with", "and", "or", "not", "move", "fn", "define", "alias",
+    "defer", "start", "yield", "with", "and", "or", "not", "move", "fn", "define", "alias",
 ];
 
 const ASSIGN: &[(&str, Option<BinOp>)] = &[
@@ -111,11 +112,7 @@ impl Parser {
         }
     }
 
-    /// 新引入的名字。`world` 有固定的含义，不能另作他用。
     fn binder(&mut self) -> Parse<Binder> {
-        if self.is("world") {
-            return self.fail(format!("{} 有固定的含义，不能用作名字", self.tok()));
-        }
         Ok(Binder { name: self.name()?, id: self.id() })
     }
 
@@ -215,15 +212,58 @@ impl Parser {
         }
 
         let mut decls = vec![];
+        let mut forms = vec![];
+        let mut applications = vec![];
         while *self.tok() != Tok::Eof {
-            if self.is("impl") {
+            if self.is("form") {
+                let pos = self.pos();
+                self.bump();
+                let name = self.name()?;
+                self.expect("for")?;
+                let registry = self.path()?;
+                let fields = self.list("{", "}", |p| {
+                    let clause = p.name()?;
+                    p.expect(":")?;
+                    Ok((clause, p.name()?))
+                })?;
+                forms.push(Form { pos, name, registry, fields });
+            } else if self.is("impl") {
                 self.implementation(&mut decls)?;
+            } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
+                "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
+                "stage" | "define" | "generate" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
+                applications.push((decls.len(), self.application()?));
             } else {
                 decls.push(self.decl()?);
             }
             self.end_of_statement()?;
         }
-        Ok(File { module, domain, uses, decls })
+        Ok(File { implicit: false, module, domain, uses, decls, forms, applications, nodes: self.nodes, state_args: self.state_args })
+    }
+
+    fn application(&mut self) -> Parse<Application> {
+        let pos = self.pos();
+        let form = self.name()?;
+        let name_pos = self.pos();
+        let name = vec![self.name()?];
+        let params = if self.is("(") { self.list("(", ")", Self::param)? } else { vec![] };
+        let result = if self.eat("->") { Some(self.type_()?) } else { None };
+        let mut clauses = vec![];
+        while matches!(self.tok(), Tok::Ident(word) if !matches!(word.as_str(), "pure" | "nosuspend" | "touches")) {
+            let keyword = self.name()?;
+            let mut values = vec![];
+            loop {
+                let optional = self.eat("optional");
+                values.push((optional, self.with_records(false, Self::expr)?));
+                if !self.eat(",") { break; }
+            }
+            clauses.push((keyword, values));
+        }
+        let claims = self.claims()?;
+        let body = if self.is("{") { Some(self.block()?) } else { None };
+        let routine = Routine { implementation: None, name_pos, flavor: RoutineKind::Fn, name,
+            generics: vec![], const_generics: vec![], bounds: vec![], params, result, phase: None, order: vec![], claims, body };
+        Ok(Application { pos, form, routine, clauses })
     }
 
     fn use_(&mut self) -> Parse<Use> {
@@ -244,8 +284,17 @@ impl Parser {
         self.expect("impl")?;
         let generics = self.generic_params()?;
         let iface = self.path()?;
+        let index = if self.eat("<") {
+            let arg = self.type_()?;
+            self.close_angle()?;
+            Some(arg)
+        } else { None };
         self.expect("for")?;
-        let for_type = self.type_()?;
+        let owner = self.type_()?;
+        // 用 (Self, T) 作为实现匹配键，沿用普通接口的约束与唯一性检查。
+        let indexed = index.is_some();
+        let for_type = if let Some(arg) = index { Type::Tuple(vec![owner, arg]) } else { owner };
+        let mut store = None;
         let name = if self.eat("as") { self.name()? } else { format!("$impl.{}", decls.len()) };
         self.expect("{")?;
         self.skip_newlines();
@@ -257,6 +306,13 @@ impl Parser {
                 let item = self.name()?;
                 self.expect("=")?;
                 assoc.push((item, self.type_()?));
+            } else if self.eat("alias") {
+                if !indexed || store.is_some() { return self.fail("这里不能声明关联位置"); }
+                self.expect("store")?;
+                self.expect("=")?;
+                let path = self.expr()?;
+                if as_path(&path).is_none() { return self.fail("关联位置只能是状态根和静态字段投影"); }
+                store = Some(path);
             } else {
                 self.expect("fn")?;
                 let mut routine = self.routine(RoutineKind::Fn, true)?;
@@ -277,7 +333,8 @@ impl Parser {
             }
             self.end_of_statement()?;
         }
-        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, methods } });
+        if indexed && store.is_none() { return self.fail("实现缺少关联位置 store"); }
+        decls.push(Decl { pos, was: None, external: false, kind: DeclKind::Impl { name, generics, iface, for_type, assoc, store, methods } });
         decls.extend(routines);
         Ok(())
     }
@@ -300,12 +357,15 @@ impl Parser {
                 self.expect("struct")?;
                 self.record(Record::Unique)?
             }
-            "component" => self.record(Record::Component)?,
-            "resource" => self.record(Record::Resource)?,
-            "event" => self.record(Record::Event)?,
             "enum" => DeclKind::Enum { name: self.name()?, variants: self.list("{", "}", Self::variant)? },
             "interface" => {
                 let name = self.name()?;
+                let indexed = self.eat("<");
+                if indexed {
+                    self.name()?;
+                    self.close_angle()?;
+                }
+                let mut alias = false;
                 let mut assoc = vec![];
                 let mut methods = vec![];
                 self.expect("{")?;
@@ -313,6 +373,19 @@ impl Parser {
                 while !self.eat("}") {
                     if self.eat("type") {
                         assoc.push(self.name()?);
+                        if indexed {
+                            self.expect(":")?;
+                            self.expect("Index")?;
+                            self.expect("<")?;
+                            self.expect("Self")?;
+                            self.close_angle()?;
+                        }
+                    } else if indexed && self.eat("alias") {
+                        if alias { return self.fail("关联位置重复"); }
+                        self.expect("store")?;
+                        self.expect(":")?;
+                        self.expect("Store")?;
+                        alias = true;
                     } else {
                         self.expect("fn")?;
                         let method = self.routine(RoutineKind::Fn, false)?;
@@ -325,6 +398,9 @@ impl Parser {
                     }
                     self.end_of_statement()?;
                 }
+                if indexed && (!alias || assoc != ["Store"] || name != "TypeIndex") {
+                    return self.fail("类型下标接口需要 Store 和关联位置 store");
+                }
                 DeclKind::Interface { name, assoc, methods }
             }
             "registry" => {
@@ -333,12 +409,25 @@ impl Parser {
                 DeclKind::Registry { name, entry: self.type_()? }
             }
             "stage" => DeclKind::Stage { name: self.name()?, order: self.orders()? },
-            "phase" => DeclKind::Phase { name: self.name()?, order: self.orders()? },
             "define" => DeclKind::Define(self.define()?),
             "generate" => {
                 let name = self.name()?;
                 self.expect("in")?;
                 DeclKind::Generate { name, stage: self.path()?, order: self.orders()?, body: self.block()? }
+            }
+            "var" => {
+                let name = self.name()?;
+                let mut params = self.generic_params()?;
+                let param = match params.pop() {
+                    Some((n, None, bounds)) if params.is_empty() => Some((n, bounds)),
+                    Some(_) => return self.fail("泛型状态根接受一个类型参数"),
+                    None => None,
+                };
+                self.expect(":")?;
+                let ty = self.type_()?;
+                self.expect("=")?;
+                let value = if self.eat("default") { None } else { Some(self.expr()?) };
+                DeclKind::State { name, param, ty, value }
             }
             "const" => {
                 let name = self.name()?;
@@ -350,7 +439,6 @@ impl Parser {
             "fn" => DeclKind::Routine(self.routine(RoutineKind::Fn, true)?),
             "task" => DeclKind::Routine(self.routine(RoutineKind::Task, true)?),
             "action" => DeclKind::Routine(self.routine(RoutineKind::Action, true)?),
-            "system" => DeclKind::Routine(self.routine(RoutineKind::System, true)?),
             "extend" => self.extend()?,
             "patch" => DeclKind::Patch(self.patch()?),
             other => return Err(Error { pos, message: format!("不认识的声明 `{other}`") }),
@@ -439,15 +527,9 @@ impl Parser {
         let generics = params.iter().map(|(name, _, _)| name.clone()).collect();
         let bounds = params.iter().flat_map(|(name, _, bounds)| bounds.iter().map(move |bound| (name.clone(), bound.clone()))).collect();
         let const_generics = params.into_iter().filter_map(|(name, ty, _)| ty.map(|ty| (name, ty))).collect();
-        let is_system = flavor == RoutineKind::System;
-        let params = if is_system { vec![] } else { self.list("(", ")", Self::param)? };
+        let params = self.list("(", ")", Self::param)?;
         let result = if self.eat("->") { Some(self.type_()?) } else { None };
-        let phase = if is_system {
-            self.expect("in")?;
-            Some(self.name()?)
-        } else {
-            None
-        };
+        let phase = None;
         let order = self.orders()?;
         let claims = self.claims()?;
         let body = if has_body { Some(self.block()?) } else { None };
@@ -669,8 +751,7 @@ impl Parser {
             let sim = self.eat("sim");
             self.expect("fn")?;
             let params = self.list("(", ")", |parser| Ok((parser.parameter_mode(), parser.type_()?)))?;
-            self.expect("->")?;
-            let result = Box::new(self.type_()?);
+            let result = Box::new(if self.eat("->") { self.type_()? } else { Type::Tuple(vec![]) });
             Type::Function { params, result, sim, escaping }
         } else if self.eat("[") {
             let element = Box::new(self.type_()?);
@@ -807,10 +888,6 @@ impl Parser {
                 self.bump();
                 StmtKind::Defer(self.block()?)
             }
-            "emit" => {
-                self.bump();
-                StmtKind::Emit(self.expr()?)
-            }
             "start" => {
                 self.bump();
                 StmtKind::Start(self.expr()?)
@@ -937,11 +1014,24 @@ impl Parser {
             if self.next_line_starts_with(".") {
                 self.skip_newlines();
             }
+            // 只有紧贴名字且有配对右尖括号的类型才是状态实参；其余交还比较表达式。
+            if self.is("<") && let Tok::Ident(name) = &self.tokens[self.at-1].tok
+                && self.tokens[self.at-1].pos.col + name.chars().count() as u32 == pos.col
+                && !self.state_args.contains_key(&expr.id)
+            {
+                let saved = (self.at, self.nodes);
+                self.bump();
+                if let Ok(ty) = self.type_() && self.eat(">") {
+                    self.state_args.insert(expr.id, ty);
+                    continue;
+                }
+                (self.at, self.nodes) = saved;
+            }
             let kind = if self.eat(".") {
                 ExprKind::Field { base: Box::new(expr), name: self.name()? }
             } else if self.is("(") || self.is("::") {
                 let const_args = if self.eat("::") {
-                    Some(self.list("<", ">", Self::unary)?)
+                    Some(self.list("<", ">", |p| Ok(Arg { label: None, value: p.unary()? }))?)
                 } else { None };
                 let args = self.with_records(true, |p| p.list("(", ")", Self::arg))?;
                 ExprKind::Call { callee: Box::new(expr), const_args, args }

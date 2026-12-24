@@ -202,7 +202,7 @@ fn normalize_save_json(mut value: Value) -> Value {
 #[test]
 fn lang_features_three_way_consistency() {
     let base_game = r#"
-module game : sim
+module game : sim; use std.game.*
 phase tick
 
 struct Item {
@@ -223,7 +223,7 @@ enum Mode {
     Busy
 }
 
-resource state {
+struct StateState {
     while_sum: i32 = 0
     while_let_sum: i32 = 0
     while_combo: i32 = 0
@@ -255,7 +255,7 @@ resource state {
     match_bool: i32 = 0
     match_f32: i32 = 0
     match_enum: i32 = 0
-}
+}; var state: StateState = default
 
 fn bump(p: Point) -> Point {
     p with { x: 10, note: 7 }
@@ -307,14 +307,14 @@ system run in tick {
         s += n
         n -= 1
     }
-    world.state.while_sum = s
+    state.while_sum = s
 
     var arr = [10, 20, 30]
     var drained = 0
     while let x = arr.pop() {
         drained += x
     }
-    world.state.while_let_sum = drained
+    state.while_let_sum = drained
 
     var arr2 = [1, 2, 3, 4]
     var limit = 2
@@ -323,61 +323,61 @@ system run in tick {
         combo += x
         limit -= 1
     }
-    world.state.while_combo = combo
+    state.while_combo = combo
 
     // e with { ... } 含跨模块 extend 字段保留
-    world.state.pt.y = 4
-    world.state.pt = bump(world.state.pt)
-    world.state.pt_copy = world.state.pt with {}
+    state.pt.y = 4
+    state.pt = bump(state.pt)
+    state.pt_copy = state.pt with {}
 
     // Set<i32> & Set<Id<Stock>>
-    world.state.set_insert_first = world.state.nums.insert(10)
-    world.state.set_insert_dup = world.state.nums.insert(10)
-    let _ = world.state.nums.insert(20)
-    world.state.set_has_num = world.state.nums.has(20)
-    world.state.set_remove_ok = world.state.nums.remove(10)
-    world.state.set_remove_miss = world.state.nums.remove(999)
-    world.state.set_num_len = world.state.nums.len()
+    state.set_insert_first = state.nums.insert(10)
+    state.set_insert_dup = state.nums.insert(10)
+    let _ = state.nums.insert(20)
+    state.set_has_num = state.nums.has(20)
+    state.set_remove_ok = state.nums.remove(10)
+    state.set_remove_miss = state.nums.remove(999)
+    state.set_num_len = state.nums.len()
 
     var local_set: Set<i32> = Set()
     let _ = local_set.insert(1)
     let _ = local_set.insert(2)
     let _ = local_set.insert(3)
     let _ = local_set.remove(2)
-    world.state.local_set_len = local_set.len()
+    state.local_set_len = local_set.len()
 
-    let _ = world.state.items.insert(Stock.apple)
-    let _ = world.state.items.insert(Stock.pear)
-    let _ = world.state.items.remove(Stock.apple)
-    world.state.set_item_has = world.state.items.has(Stock.pear)
-    world.state.set_item_len = world.state.items.len()
+    let _ = state.items.insert(Stock.apple)
+    let _ = state.items.insert(Stock.pear)
+    let _ = state.items.remove(Stock.apple)
+    state.set_item_has = state.items.has(Stock.pear)
+    state.set_item_len = state.items.len()
 
     // Map & OrderedMap
-    world.state.scores[1] = 100
-    world.state.scores[2] = 200
-    world.state.scores[3] = 300
-    world.state.map_has_yes = world.state.scores.has(1)
-    world.state.map_has_no = world.state.scores.has(9)
-    if let v = world.state.scores.remove(2) {
-        world.state.map_removed = v
+    state.scores[1] = 100
+    state.scores[2] = 200
+    state.scores[3] = 300
+    state.map_has_yes = state.scores.has(1)
+    state.map_has_no = state.scores.has(9)
+    if let v = state.scores.remove(2) {
+        state.map_removed = v
     }
-    world.state.map_len = world.state.scores.len()
+    state.map_len = state.scores.len()
 
-    world.state.ordered[Stock.apple] = 42
-    world.state.ordered[Stock.pear] = 84
-    world.state.omap_has_before = world.state.ordered.has(Stock.apple)
-    if let v = world.state.ordered.remove(Stock.apple) {
-        world.state.omap_removed = v
+    state.ordered[Stock.apple] = 42
+    state.ordered[Stock.pear] = 84
+    state.omap_has_before = state.ordered.has(Stock.apple)
+    if let v = state.ordered.remove(Stock.apple) {
+        state.omap_removed = v
     }
-    world.state.omap_has_after = world.state.ordered.has(Stock.apple)
-    world.state.omap_len = world.state.ordered.len()
+    state.omap_has_after = state.ordered.has(Stock.apple)
+    state.omap_len = state.ordered.len()
 
     // 标量 match（i32 / Text / bool / f32）与早返回 enum match
-    world.state.match_i32 = classify_i32(0) + classify_i32(1) + classify_i32(5)
-    world.state.match_text = classify_text("hit") + classify_text("miss") + classify_text("other")
-    world.state.match_bool = classify_bool(true) + classify_bool(false)
-    world.state.match_f32 = classify_f32(0.5) + classify_f32(1.5) + classify_f32(2.0)
-    world.state.match_enum = classify_mode(Mode.Idle) + classify_mode(Mode.Busy)
+    state.match_i32 = classify_i32(0) + classify_i32(1) + classify_i32(5)
+    state.match_text = classify_text("hit") + classify_text("miss") + classify_text("other")
+    state.match_bool = classify_bool(true) + classify_bool(false)
+    state.match_f32 = classify_f32(0.5) + classify_f32(1.5) + classify_f32(2.0)
+    state.match_enum = classify_mode(Mode.Idle) + classify_mode(Mode.Busy)
 }
 "#;
 
@@ -490,9 +490,9 @@ extend Point {
 #[test]
 fn tier1_and_aot_bidirectional_disk_save() {
     let source = r#"
-module game : sim
+module game : sim; use std.game.*
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 phase tick
 
@@ -522,15 +522,15 @@ enum Payload {
     Hit(dmg: i32)
 }
 
-component Unit {
+struct Unit {
     name: Text
     hp: i32
     item: Id<Item>
     season: Season
     payload: Payload
-}
+}; impl Component for Unit {}
 
-resource world_state {
+struct WorldStateState {
     step_no: i32 = 0
     score: i32 = 0
     bonus: i32 = 0
@@ -548,11 +548,11 @@ resource world_state {
     tags: Set<i32>
     do_fault: bool = false
     bad_ticket: bool = false
-}
+}; var world_state: WorldStateState = default
 
 action delayed_bonus(amount: i32) {
-    world.world_state.bonus += amount
-    world.world_state.history.push(amount)
+    world_state.bonus += amount
+    world_state.history.push(amount)
 }
 
 fn setup() {
@@ -563,62 +563,62 @@ fn setup() {
     destroy(e2)
     let _ = e1
     let _ = e3
-    world.world_state.ratio = 3.25
-    world.world_state.speed = 1.75
-    world.world_state.note = "init"
-    world.world_state.featured = Item.potion
-    world.world_state.stats = Stats { hp: 42, ratio: 2.5, speed: 0.5, title: "knight" }
-    world.world_state.season = Season.Winter
-    world.world_state.payload = Payload.Hit(77)
-    world.world_state.maybe_id = 123
-    world.world_state.history.push(1)
-    world.world_state.scores[10] = 100
-    world.world_state.stock[Item.sword] = 3
-    world.world_state.stock[Item.potion] = 5
-    let _ = world.world_state.tags.insert(7)
-    let _ = world.world_state.tags.insert(9)
+    world_state.ratio = 3.25
+    world_state.speed = 1.75
+    world_state.note = "init"
+    world_state.featured = Item.potion
+    world_state.stats = Stats { hp: 42, ratio: 2.5, speed: 0.5, title: "knight" }
+    world_state.season = Season.Winter
+    world_state.payload = Payload.Hit(77)
+    world_state.maybe_id = 123
+    world_state.history.push(1)
+    world_state.scores[10] = 100
+    world_state.stock[Item.sword] = 3
+    world_state.stock[Item.potion] = 5
+    let _ = world_state.tags.insert(7)
+    let _ = world_state.tags.insert(9)
 }
 
 system advance in tick {
-    world.world_state.step_no += 1
-    let n = world.world_state.step_no
+    world_state.step_no += 1
+    let n = world_state.step_no
 
     // 第 1 步（第 0 帧）：排程 2 帧后触发的定时奖励，测试早拍快照语义
     if n == 1 {
         schedule(delayed_bonus(50), frames: 2)
-        world.world_state.score = 10
-        let snap = world.snapshot()
+        world_state.score = 10
+        let snap = snapshot()
         let slot = SaveSlot.custom("early_snap")
         with ticket = shell.save_ticket(slot) {
-            world.world_state.score = 99
+            world_state.score = 99
             shell.write_save(move ticket, slot, snap)
         }
     } else if n == 2 {
         // 第 2 步（第 1 帧）：再 spawn 一个新实体（BirthKey 必须为 4 而非被销毁的 2），并写常规存档
         let _ = spawn(Unit { name: "delta", hp: 40, item: Item.potion, season: Season.Winter, payload: Payload.Hit(12) })
-        world.world_state.scores[20] = 200
-        world.world_state.note = "frame1"
-        if world.world_state.bad_ticket {
+        world_state.scores[20] = 200
+        world_state.note = "frame1"
+        if world_state.bad_ticket {
             let slot_a = SaveSlot.custom("ticket_a")
             let slot_b = SaveSlot.custom("ticket_b")
             with ticket = shell.save_ticket(slot_a) {
-                shell.write_save(move ticket, slot_b, world.snapshot())
+                shell.write_save(move ticket, slot_b, snapshot())
             }
         } else {
             let slot = SaveSlot.custom("mid_slot")
             with ticket = shell.save_ticket(slot) {
-                shell.write_save(move ticket, slot, world.snapshot())
+                shell.write_save(move ticket, slot, snapshot())
             }
         }
     } else {
-        world.world_state.score += n
-        if world.world_state.do_fault {
+        world_state.score += n
+        if world_state.do_fault {
             let slot = SaveSlot.custom("fault_slot")
             with ticket = shell.save_ticket(slot) {
-                shell.write_save(move ticket, slot, world.snapshot())
+                shell.write_save(move ticket, slot, snapshot())
             }
             let zero = 0
-            world.world_state.score = 100 / zero
+            world_state.score = 100 / zero
         }
     }
 }

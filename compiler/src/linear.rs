@@ -116,7 +116,7 @@ impl<F: Fn(&Expr) -> bool> Analysis<F> {
                 });
                 Flow::normal(counts)
             }
-            StmtKind::Emit(expr) | StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(expr, counts),
+            StmtKind::Start(expr) | StmtKind::Expr(expr) => self.expr(expr, counts),
             StmtKind::Yield { .. } => Flow::normal(counts),
         }
     }

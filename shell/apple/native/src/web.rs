@@ -182,7 +182,7 @@ mod tests {
 
         let file = faux::SourceFile {
             path: "late.fx".into(), is_mod: true,
-            text: "module late : sim\nphase extra\nresource proof { n: i32 }\nsystem tick in extra { world.proof.n += 1 }".into(),
+            text: "module late : sim; use std.game.*\nphase extra\nstruct Proof { n: i32 }; var proof: Proof = default\nsystem tick in extra { proof.n += 1 }".into(),
         };
         let artifact = faux::emit_artifacts(&[file]).unwrap().pop().unwrap();
         fs::write(

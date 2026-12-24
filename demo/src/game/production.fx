@@ -1,4 +1,5 @@
 module tidegarden.production : sim
+use std.game.*
 use tidegarden.data.*
 use tidegarden.model.*
 
@@ -8,11 +9,11 @@ fn catch_chance(kind: Id<Reefs>, dist: i32) -> i32 {
 }
 
 system absorb in production {
-    for (_, reef, store) in query(Reef, &Store) {
+    for (_, reef, store) in query2::<Reef, &Store>() {
         let def = Reefs[reef.kind]
         guard def.role == ReefRole.Filter, let wanted = store.wanted else { continue }
 
-        for (mote_id, mote) in query(Mote) {
+        for (mote_id, mote) in query1::<Mote>() {
             guard mote.kind == wanted else { continue }
             let dist = distance(cell_of(mote.at), reef.cell)
             guard dist <= def.radius else { continue }
@@ -33,7 +34,7 @@ fn has_inputs(stock: ref Map<Id<Nutrients>, i32>, inputs: ref [(Id<Nutrients>, i
 }
 
 system refine in production after absorb {
-    for (_, reef, store) in query(Reef, &Store) {
+    for (_, reef, store) in query2::<Reef, &Store>() {
         guard Reefs[reef.kind].role == ReefRole.Refine else { continue }
 
         for (_, recipe) in Recipes {
@@ -42,7 +43,7 @@ system refine in production after absorb {
                 withdraw(&store.stock, kind, count)
             }
             deposit(&store.stock, recipe.output, recipe.amount)
-            world.economy.score += i64(Nutrients[recipe.output].value * recipe.amount)
+            economy.score += i64(Nutrients[recipe.output].value * recipe.amount)
             break
         }
     }
@@ -63,7 +64,7 @@ fn balance(a: inout Map<Id<Nutrients>, i32>, b: inout Map<Id<Nutrients>, i32>) {
 }
 
 system share in production after refine {
-    for ((_, reef_a, store_a), (_, reef_b, store_b)) in pairs(query(Reef, &Store)) {
+    for ((_, reef_a, store_a), (_, reef_b, store_b)) in pairs(query2::<Reef, &Store>()) {
         if distance(reef_a.cell, reef_b.cell) == 1 {
             balance(&store_a.stock, &store_b.stock)
         }

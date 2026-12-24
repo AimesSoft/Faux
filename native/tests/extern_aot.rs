@@ -517,13 +517,13 @@ fn extern_call_14_args_and_host_error_consistency() {
     sources.push(SourceFile {
         path: "demo/sim.fx".into(),
         is_mod: false,
-        text: r#"module demo.sim : sim
+        text: r#"module demo.sim : sim; use std.game.*
 phase update
-resource st {
+struct StState {
     yaw: fix
-}
+}; var st: StState = default
 system spin in update {
-    world.st.yaw += 0.25
+    st.yaw += 0.25
 }
 "#
         .into(),
@@ -531,7 +531,7 @@ system spin in update {
     sources.push(SourceFile {
         path: "demo/view.fx".into(),
         is_mod: false,
-        text: r#"module demo.view : view
+        text: r#"module demo.view : view; use std.game.*
 use demo.sim.*
 use wgpu.gfx.*
 
@@ -548,7 +548,7 @@ system draw in render {
         0.5,
         0.5,
         0.0,
-        f32(world.st.yaw),
+        f32(st.yaw),
         0.0,
         tint(),
         face_mask: 21,
@@ -716,23 +716,23 @@ fn view_domain_pure_fn_enters_shared_hosted_and_matches_all_engines() {
     base_sources.push(SourceFile {
         path: "vh/sim.fx".into(),
         is_mod: false,
-        text: r#"module vh.sim : sim
+        text: r#"module vh.sim : sim; use std.game.*
 phase update
-resource st {
+struct StState {
     tick: i32,
     yaw: fix,
     items: [i32],
-}
+}; var st: StState = default
 system rebuild_visible in update {
-    world.st.tick += 1
-    world.st.yaw += 0.25
-    world.st.items.clear()
+    st.tick += 1
+    st.yaw += 0.25
+    st.items.clear()
     for i in 0..5 {
-        world.st.items.push(i + world.st.tick)
+        st.items.push(i + st.tick)
     }
-    let popped = world.st.items.pop()
+    let popped = st.items.pop()
     if let v = popped {
-        world.st.items.push(v * 2)
+        st.items.push(v * 2)
     }
 }
 "#
@@ -741,14 +741,14 @@ system rebuild_visible in update {
     base_sources.push(SourceFile {
         path: "vh/view.fx".into(),
         is_mod: false,
-        text: r#"module vh.view : view
+        text: r#"module vh.view : view; use std.game.*
 use vh.sim.*
 use wgpu.gfx.*
 
 fn calc_height(x: f32, bias: f32) -> f32 {
-    let count = f32(world.st.items.len())
-    let first = f32(world.st.items[0])
-    let yaw = f32(world.st.yaw)
+    let count = f32(st.items.len())
+    let first = f32(st.items[0])
+    let yaw = f32(st.yaw)
     let raw = abs(x * 0.5 - bias) + (yaw % 1.5) + first * 0.1 + count * 0.05
     clamp(raw, 0.25, 10.0)
 }
@@ -758,7 +758,7 @@ fn tint() -> Color {
 }
 
 system draw in render {
-    let h = calc_height(f32(world.st.tick), 0.75)
+    let h = calc_height(f32(st.tick), 0.75)
     draw_box(0.0, h, 0.0, 1.0, h, 1.0, tint())
 }
 "#

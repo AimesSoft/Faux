@@ -29,6 +29,17 @@ enum WireId {
 }
 
 impl Id {
+    pub fn specialized(&self, arg: &Ty) -> Self {
+        fn label(ty: &Ty) -> String {
+            match ty {
+                Ty::Prim { name } => name.clone(),
+                Ty::Named { id } => format!("{}.{}", id.pkg, id.name),
+                Ty::App { head, arg } => format!("{}<{}>", label(head), label(arg)),
+                _ => serde_json::to_string(ty).unwrap(),
+            }
+        }
+        Self::named(self.pkg.clone(), format!("{}<{}>", self.name, label(arg)))
+    }
     pub fn named(pkg: String, name: String) -> Self { Self { pkg, name, derived: None } }
 
     pub fn derived(owner: Id, node: String) -> Self {
@@ -327,7 +338,7 @@ pub enum Op {
     Field { name: String },
     Index,
     Component { id: Id },
-    Resource { id: Id },
+    Resource { id: Id, #[serde(default, skip_serializing_if = "Option::is_none")] argument: Option<Ty> },
     Inside,
     Load,
     Store,

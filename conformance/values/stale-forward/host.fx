@@ -1,6 +1,6 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn keep(old: inout i32, live: inout i32) { live = 7 }
 system s in p {
     var table: Map<i32,i32> = Map()
@@ -10,5 +10,5 @@ system s in p {
     table.remove(key)
     table[key] = 3
     keep(&old, &table[key])
-    world.out.n = table[key]
+    out.n = table[key]
 }

@@ -110,7 +110,7 @@ fn static_place(nodes: &[Node], root: &str) -> Check<Option<Vec<String>>> {
         if !visited.insert(&current.key) { return Err("位置投影有环".into()); }
         match &current.op {
             Op::LocalPos { slot } => break vec!["slot".into(), slot.clone()],
-            Op::Resource { id } => break vec!["resource".into(), key(id)],
+            Op::Resource { id, .. } => break vec!["resource".into(), key(id)],
             Op::Field { name } => {
                 fields.push(name.clone());
                 let [parent] = current.edges.as_slice() else { return Err("字段投影缺唯一来源".into()); };

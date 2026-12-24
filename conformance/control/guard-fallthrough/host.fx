@@ -1,6 +1,6 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
-guard true else { world.out.n = 1 }
+guard true else { out.n = 1 }
 }

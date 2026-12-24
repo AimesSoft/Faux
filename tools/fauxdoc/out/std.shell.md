@@ -11,6 +11,7 @@
   - [`SaveTicket`](#unique-struct-saveticket)（`extern`）
 - [函数](#section-fn)
   - [`SaveSlot.custom`](#fn-saveslot-custom)（`extern`）
+  - [`snapshot`](#fn-snapshot)（`extern`）
   - [`save_ticket`](#fn-save_ticket)（`extern`）
   - [`write_save`](#fn-write_save)（`extern`）
 
@@ -66,6 +67,19 @@ extern fn SaveSlot.custom(path: Text) -> SaveSlot
 | `path` | 值 | `Text` | — |
 
 - 返回：[`SaveSlot`](#struct-saveslot)
+
+<a id="fn-snapshot"></a>
+### `extern fn` `snapshot`
+
+取下当前的全部状态，供存档使用。
+
+```fx
+extern fn snapshot() -> WorldSnapshot
+```
+
+- 外部声明：`extern`
+
+- 返回：[`WorldSnapshot`](#struct-worldsnapshot)
 
 <a id="fn-save_ticket"></a>
 ### `extern fn` `save_ticket`

@@ -58,7 +58,7 @@ impl Relocation {
                 Op::Construct { form, names } if form == "record" => if let Ty::Named { id } = &node.ty {
                     for name in names { self.field(id, name); }
                 },
-                Op::Component { id } | Op::Resource { id } | Op::Constant { id } | Op::RegistryGet { id }
+                Op::Component { id } | Op::Resource { id, .. } | Op::Constant { id } | Op::RegistryGet { id }
                 | Op::Events { event_type: id } | Op::Install { id } | Op::Remove { id } | Op::MakeFn { target: id }
                 | Op::EntryId { registry: id, .. } | Op::RegisterValue { registry: id } | Op::Register { registry: id, .. }
                 | Op::OpenCursor { source: CursorSource::Registry { id } | CursorSource::Inputs { id } } => self.id(id),

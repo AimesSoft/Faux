@@ -46,6 +46,7 @@ pub enum Instr {
     Index(Slot, Slot, Slot),
     Component(Slot, Slot, SymId),
     Resource(Slot, SymId),
+    StateInstance(Slot, SymId, crate::core::Ty),
     /// 可选值里面的那个值。
     Inner(Slot, Slot),
     Load(Slot, Slot),
@@ -199,8 +200,11 @@ pub struct Program {
     /// 枚举的名字和各变体的名字。
     pub enums: HashMap<SymId, (String, Vec<String>)>,
     pub registries: Vec<(SymId, String)>,
+    pub entry_keys: HashMap<SymId, Vec<String>>,
     /// 资源：名字，初始值。
     pub resources: Vec<(SymId, String, Value)>,
+    pub state_types: HashMap<SymId, crate::types::Ty>,
+    pub state_instances: Vec<(SymId, crate::core::Ty, SymId)>,
     pub resource_initializers: Vec<(SymId, usize)>,
     /// 常量和算它的函数。
     pub consts: Vec<(SymId, usize)>,

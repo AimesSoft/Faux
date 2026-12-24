@@ -1,5 +1,5 @@
 // 表现域模组示例：不修改本体源码，将浮空岛变为黄昏暖色调、增加浮空灯标，并挂载原生 WGSL 后处理着色器。
-module mod_sunset_retro : view
+module mod_sunset_retro : view; use std.game.*
 use wgpu.gfx.*
 use voxel.view.{sky_color, setup_light}
 use voxel.world.*
@@ -13,7 +13,7 @@ patch sunset_sky on sky_color {
 patch low_sun on setup_light {
     around() {
         light(-0.72, 0.22, -0.58, intensity: 1.6, ambient: 0.48)
-        atmosphere(f32(world.state.elapsed), 128.0, world.state.quality, 0.84, 0.52)
+        atmosphere(f32(state.elapsed), 128.0, state.quality, 0.84, 0.52)
     }
 }
 

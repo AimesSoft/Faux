@@ -2735,11 +2735,11 @@ fn shared_world_signed_integer_words_match_across_native_and_vm() {
     };
     let host = SourceFile {
         path: "base.fx".into(),
-        text: r#"module base : sim
+        text: r#"module base : sim; use std.game.*
 use std.core.*
 phase write_phase
 phase read_phase after write_phase
-resource state {
+struct StateState {
     v8: i8,
     v16: i16,
     v32: i32,
@@ -2751,26 +2751,26 @@ resource state {
     aw: [Wrap<i32>],
     asat: [Sat<i32>],
     flags: i32,
-}
+}; var state: StateState = default
 system writer in write_phase {
     let x8: i8 = -5
     let x16: i16 = -300
     let x32: i32 = -11
     let xw: Wrap<i32> = -7
     let xs: Sat<i32> = -9
-    world.state.v8 = x8
-    world.state.v16 = x16
-    world.state.v32 = x32
-    world.state.vw = xw
-    world.state.vs = xs
-    world.state.a8.push(x8)
-    world.state.a16.push(x16)
-    world.state.a32.push(x32)
-    world.state.aw.push(xw)
-    world.state.asat.push(xs)
+    state.v8 = x8
+    state.v16 = x16
+    state.v32 = x32
+    state.vw = xw
+    state.vs = xs
+    state.a8.push(x8)
+    state.a16.push(x16)
+    state.a32.push(x32)
+    state.aw.push(xw)
+    state.asat.push(xs)
 }
 system reader in read_phase {
-    world.state.flags = 0
+    state.flags = 0
 }
 "#.into(),
         is_mod: false,
@@ -2790,19 +2790,19 @@ patch inspect on reader {
         let neg11: i32 = -11
         let neg7: Wrap<i32> = -7
         let neg9: Sat<i32> = -9
-        if world.state.v8 == neg5 { mask = mask + 1 }
-        if world.state.v8 < zero8 { mask = mask + 2 }
-        if world.state.v8 + five8 == zero8 { mask = mask + 4 }
-        if world.state.v16 == neg300 { mask = mask + 8 }
-        if world.state.v32 == neg11 { mask = mask + 16 }
-        if world.state.vw == neg7 { mask = mask + 32 }
-        if world.state.vs == neg9 { mask = mask + 64 }
-        if world.state.a8.contains(neg5) { mask = mask + 128 }
-        if world.state.a16.contains(neg300) { mask = mask + 256 }
-        if world.state.a32.contains(neg11) { mask = mask + 512 }
-        if world.state.aw.contains(neg7) { mask = mask + 1024 }
-        if world.state.asat.contains(neg9) { mask = mask + 2048 }
-        world.state.flags = mask
+        if state.v8 == neg5 { mask = mask + 1 }
+        if state.v8 < zero8 { mask = mask + 2 }
+        if state.v8 + five8 == zero8 { mask = mask + 4 }
+        if state.v16 == neg300 { mask = mask + 8 }
+        if state.v32 == neg11 { mask = mask + 16 }
+        if state.vw == neg7 { mask = mask + 32 }
+        if state.vs == neg9 { mask = mask + 64 }
+        if state.a8.contains(neg5) { mask = mask + 128 }
+        if state.a16.contains(neg300) { mask = mask + 256 }
+        if state.a32.contains(neg11) { mask = mask + 512 }
+        if state.aw.contains(neg7) { mask = mask + 1024 }
+        if state.asat.contains(neg9) { mask = mask + 2048 }
+        state.flags = mask
     }
 }
 "#.into(),
@@ -2941,11 +2941,11 @@ reader:14 - Return "u"
     };
     let host = SourceFile {
         path: "base.fx".into(),
-        text: r#"module base : sim
+        text: r#"module base : sim; use std.game.*
 use std.core.*
 phase p
 const delta: i32 = 10
-resource out { left: Text = "", right: Text = "", right_lit: Text = "", shared_r: Text = "", n: i32 = 0 }
+struct OutState { left: Text = "", right: Text = "", right_lit: Text = "", shared_r: Text = "", n: i32 = 0 }; var out: OutState = default
 fn bump(d: i32) -> i32 {
     var acc = d
     for i in 0..2 {
@@ -2954,14 +2954,14 @@ fn bump(d: i32) -> i32 {
     acc
 }
 system left_sys in p {
-    world.out.left = "shared"
-    world.out.n = bump(world.out.n)
+    out.left = "shared"
+    out.n = bump(out.n)
 }
 system right_sys in p {
-    world.out.right = format(delta)
-    world.out.right_lit = "right_only"
-    world.out.shared_r = "shared"
-    world.out.n = bump(world.out.n)
+    out.right = format(delta)
+    out.right_lit = "right_only"
+    out.shared_r = "shared"
+    out.n = bump(out.n)
 }
 "#.into(),
         is_mod: false,

@@ -2,11 +2,11 @@
 
 本目录是 Faux（`.fx`）的零外部 npm 依赖 VS Code 扩展，内置轻量实时语言服务，提供：
 
-- **语法高亮与代码片段**：完整覆盖 `interface`、`impl`、`type`、`was`、`as`、`linear around`、`escaping`、`self`/`Self`、结构选择器与 `@line:col` 位置选择器、`::`/`@` 运算符、内建值与词法别名，提供 28 个常用代码片段。
+- **语法高亮与代码片段**：完整覆盖 `interface`、`impl`、`type`、`was`、`as`、`linear around`、`escaping`、`self`/`Self`、结构选择器与 `@line:col` 位置选择器、`::`/`@` 运算符、模块级 `var`、`form` 声明形式、`query2::<A, &B>()` 的类型实参、`id[Health]` 类型下标、内建值与词法别名，并提供常用代码片段。`system`、`phase` 这样的形式名由库定义，高亮按“行首两个相邻的名字”识别，别的库定义的形式同样着色。
 - **未保存实时诊断 + 保存即时检查**：基于 `fauxc` 的全项目诊断；输入时按防抖延迟将未保存的脏缓冲区写入临时隔离目录校验，并将诊断精准映射回真实源文件与 UTF-16 列号（兼容 Unix 与 Windows 路径），自动取消过期进程且不改动磁盘文件；保存时立即触发检查。
-- **文档符号大纲（Outline / Breadcrumbs）**：容错解析全部 13 类顶层声明（`struct`/`unique struct`/`component`/`resource`/`event`/`enum`/`interface`/`impl`/`registry`/`stage`/`phase`/`define`/`generate`/`const`/`fn`/`task`/`action`/`system`/`extend`/`patch`）及字段、枚举变体、关联类型、方法与 `#anchor` 锚点。
-- **跳转定义（Go to Definition）**：支持同模块符号、`use` 导入符号（含 `use a.b.Sym`、`use a.b.{X, Y}`、`use a.b.*`）、限定路径 `a.b.Sym`、`Type.method` / `Enum.Variant`、结构体字段、`patch ... on target` 目标以及 `#anchor` 锚点。
-- **悬停文档（Hover）**：展示 `fx` 代码签名块、所属模块/域、`was` 旧名与 `///` 文档注释，并为 Faux 内建类型（`i32`/`fix`/`Entity`/`Array`/`Map` 等）与内建值/函数（`world`/`spawn`/`destroy`/`query`/`pairs`/`inputs`/`events`/`schedule`）提供中文说明。
+- **文档符号大纲（Outline / Breadcrumbs）**：容错解析全部顶层声明（`struct`/`unique struct`/`enum`/`interface`/`impl`/`registry`/`form`/`stage`/`var`/`define`/`generate`/`const`/`fn`/`task`/`action`/`extend`/`patch`，以及用库的声明形式写的条目）及字段、枚举变体、关联类型、关联位置、方法与 `#anchor` 锚点；实现了 `Component` 或 `Event` 的结构标明是组件还是事件。
+- **跳转定义（Go to Definition）**：支持同模块符号、`use` 导入符号（含 `use a.b.Sym`、`use a.b.{X, Y}`、`use a.b.*`）、限定路径 `a.b.Sym`、`Type.method` / `Enum.Variant`、结构体字段、模块状态及其字段、`patch ... on target` 目标以及 `#anchor` 锚点。
+- **悬停文档（Hover）**：展示 `fx` 代码签名块、所属模块/域、`was` 旧名与 `///` 文档注释，并为 Faux 内建类型（`i32`/`fix`/`Entity`/`Array`/`Map` 等）与常用函数（`spawn`/`destroy`/`emit`/`query1`～`query4`/`pairs`/`inputs`/`events`/`schedule`）提供中文说明。
 - **上下文感知补全（Completion）**：`.` 后补全结构体字段、类型方法、枚举变体与模块导出；`#` 后补全锚点；`at ` / `>` 后补全结构选择器步骤；普通位置补全关键字、内建类型/值及同模块与已导入符号。
 
 ## 安装与打包
@@ -23,7 +23,7 @@ python3 package.py
 
 常用代码片段前缀：
 
-- 声明类：`struct`、`component`、`resource`、`event`、`enum`、`interface`、`impl`、`fn`、`lambda`、`system`、`task`、`extend`、`extend-case`、`define`、`generate`
+- 声明类：`struct`、`component`、`event`、`var`、`enum`、`interface`、`impl`、`form`、`fn`、`lambda`、`phase`、`system`、`task`、`extend`、`extend-case`、`define`、`generate`
 - 补丁类：`patch-around`、`patch-linear`、`patch-before`、`patch-after`、`patch-map`、`patch-replace`、`patch-case`、`patch-init`、`patch-anchor`、`patch-add`、`patch-scale`、`patch-at_least`、`patch-at_most`
 
 ## 实时与保存项目诊断

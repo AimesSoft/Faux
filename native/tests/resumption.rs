@@ -217,7 +217,7 @@ fn merged_adds_fault_at_second_notification() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("generated/test-resume/merged-adds/artifacts");
     let sources = [
-        ("host", "module host : sim\nphase p\nresource out { n: i32 }\nfn amount() -> i32 { 2 }\nsystem s in p { world.out.n = 9; world.out.n = amount() }"),
+        ("host", "module host : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn amount() -> i32 { 2 }\nsystem s in p { out.n = 9; out.n = amount() }"),
         ("first", "module first : sim\nuse host.*\npatch extra on amount { add 3 }"),
         ("second", "module second : sim\nuse host.*\npatch extra on amount { add 5 }"),
     ];

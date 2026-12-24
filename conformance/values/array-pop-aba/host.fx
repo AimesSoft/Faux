@@ -1,11 +1,11 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 system s in p {
     var items = [1, 2]
     alias prefix = items[0]
     alias old = items[1]
     items.pop()
     items.push(3)
-    world.out.n = prefix + old
+    out.n = prefix + old
 }

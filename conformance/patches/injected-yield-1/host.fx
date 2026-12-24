@@ -1,8 +1,8 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { n: i32 }
-fn change() { world.out.n = 7 }
+struct OutState { n: i32 }; var out: OutState = default
+fn change() { out.n = 7 }
 task worker() { change() }
 system s in p {
-if world.out.n == 0 { start worker() }
+if out.n == 0 { start worker() }
 }

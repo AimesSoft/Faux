@@ -8,8 +8,10 @@
 
 ```fx
 module game.actor : sim
+use std.game.*
 
-component Hero { hp: i32, max_hp: i32 }
+struct Hero { hp: i32, max_hp: i32 }
+impl Component for Hero {}
 enum Action { Idle, Heal }
 
 fn perform(hero: inout Hero, action: Action) {

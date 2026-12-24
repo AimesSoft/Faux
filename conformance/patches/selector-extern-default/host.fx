@@ -1,7 +1,7 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-resource out { omitted: Text, explicit: Text }
+struct OutState { omitted: Text, explicit: Text }; var out: OutState = default
 system s in p {
-    world.out.omitted = format(1.5)
-    world.out.explicit = format(1.5, 1)
+    out.omitted = format(1.5)
+    out.explicit = format(1.5, 1)
 }

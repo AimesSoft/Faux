@@ -101,7 +101,7 @@ fn legacy_array_lengths_link_with_typed_imports() {
     let dir = std::env::temp_dir().join(format!("faux-legacy-arrays-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sources = [
-        faux::SourceFile { path: "host.fx".into(), is_mod: false, text: "module host : sim\nphase p\nresource values { xs: [i32; 2] }\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { world.values.xs[0] = sum(&world.values.xs) }".into() },
+        faux::SourceFile { path: "host.fx".into(), is_mod: false, text: "module host : sim; use std.game.*\nphase p\nstruct ValuesState { xs: [i32; 2] }; var values: ValuesState = default\nfn sum(xs: ref [i32; 2]) -> i32 { xs[0] + xs[1] }\nsystem s in p { values.xs[0] = sum(&values.xs) }".into() },
         faux::SourceFile { path: "mod.fx".into(), is_mod: true, text: "module mod : sim\npatch plus on host.sum { around(xs) { next(&xs) + xs[1] + 1 } }".into() },
     ];
     faux::emit::write(&sources, &dir).unwrap();
@@ -309,7 +309,7 @@ fn next_transfers_owned_slots_but_not_replacements() {
     std::fs::create_dir(&temp).unwrap();
     faux::emit::write(&[faux::SourceFile {
         path: "base.fx".into(), is_mod: false,
-        text: "module base : sim\nphase p\nresource out { n: i32 }\nfn id(x:i32) -> i32 { x }\nsystem tick in p { world.out.n = id(3) }".into(),
+        text: "module base : sim; use std.game.*\nphase p\nstruct OutState { n: i32 }; var out: OutState = default\nfn id(x:i32) -> i32 { x }\nsystem tick in p { out.n = id(3) }".into(),
     }], &temp).unwrap();
     let mut host = faux::core::decode(&std::fs::read_to_string(temp.join("base.json")).unwrap()).unwrap();
     std::fs::remove_dir_all(temp).unwrap();
@@ -529,21 +529,21 @@ fn projection_probe_keeps_the_original_place() {
         path: "probes.fx".into(),
         is_mod: false,
         text: r#"
-module probes : sim
+module probes : sim; use std.game.*
 phase active
 struct Item { n: i32 }
 enum Choice { Value(i32), Empty }
-resource out { items: Map<i32, Item>, answer: i32 }
+struct OutState { items: Map<i32, Item>, answer: i32 }; var out: OutState = default
 fn unpack(choice: Choice) -> i32 {
     match choice { Choice.Value(3) => 9, Choice.Value(n) => n, Choice.Empty => 0 }
 }
 system tick in active {
-    world.out.items[1] = Item { n: 2 }
-    if alias item = world.out.items[1]? { item.n = 3 }
-    if alias missing = world.out.items[2]? { missing.n = 5 }
-    let present = (world.out.items[1]? ?? Item { n: 7 }).n
-    let absent = (world.out.items[2]? ?? Item { n: 8 }).n
-    world.out.answer = unpack(Choice.Value(present)) * 100 + unpack(Choice.Value(absent))
+    out.items[1] = Item { n: 2 }
+    if alias item = out.items[1]? { item.n = 3 }
+    if alias missing = out.items[2]? { missing.n = 5 }
+    let present = (out.items[1]? ?? Item { n: 7 }).n
+    let absent = (out.items[2]? ?? Item { n: 8 }).n
+    out.answer = unpack(Choice.Value(present)) * 100 + unpack(Choice.Value(absent))
 }
 "#
         .into(),
@@ -573,12 +573,12 @@ fn projection_probe_does_not_swallow_index_fault() {
         path: "probe_fault.fx".into(),
         is_mod: false,
         text: r#"
-module probe_fault : sim
+module probe_fault : sim; use std.game.*
 phase active
-resource out { items: Map<i32, i32>, divisor: i32, answer: i32 }
+struct OutState { items: Map<i32, i32>, divisor: i32, answer: i32 }; var out: OutState = default
 system tick in active {
-    if alias item = world.out.items[1 / world.out.divisor]? { item = 3 }
-    else { world.out.answer = 5 }
+    if alias item = out.items[1 / out.divisor]? { item = 3 }
+    else { out.answer = 5 }
 }
 "#
         .into(),
@@ -617,10 +617,10 @@ fn deferred_cleanup_follows_scope_exits() {
         path: "cleanup.fx".into(),
         is_mod: false,
         text: r#"
-module cleanup : sim
+module cleanup : sim; use std.game.*
 phase active
-resource out { n: i32 }
-fn digit(n: i32) { world.out.n = world.out.n * 10 + n }
+struct OutState { n: i32 }; var out: OutState = default
+fn digit(n: i32) { out.n = out.n * 10 + n }
 fn work() -> i32 {
     defer { digit(8) }
     var index = 0
@@ -639,7 +639,7 @@ task run() {
     yield
     digit(work())
 }
-system tick in active { if world.out.n == 0 { start run(); digit(9) } }
+system tick in active { if out.n == 0 { start run(); digit(9) } }
 "#
         .into(),
     };
@@ -672,13 +672,13 @@ fn fault_does_not_run_deferred_cleanup() {
         path: "cleanup_fault.fx".into(),
         is_mod: false,
         text: r#"
-module cleanup_fault : sim
+module cleanup_fault : sim; use std.game.*
 phase active
-resource out { n: i32, zero: i32 }
+struct OutState { n: i32, zero: i32 }; var out: OutState = default
 system tick in active {
-    defer { world.out.n = 1 / world.out.zero }
-    world.out.n = 2147483647
-    world.out.n += 1
+    defer { out.n = 1 / out.zero }
+    out.n = 2147483647
+    out.n += 1
 }
 "#
         .into(),
@@ -706,14 +706,14 @@ fn tuple_patterns_skip_failed_arms_before_binding() {
         path: "patterns.fx".into(),
         is_mod: false,
         text: r#"
-module patterns : sim
+module patterns : sim; use std.game.*
 phase active
-resource out { n: i32 }
+struct OutState { n: i32 }; var out: OutState = default
 fn pick(x: (i32, (bool, i32))) -> i32 {
     match x { (0, (true, n)) => n, (0, (false, n)) => n + 1, _ => 9 }
 }
 system tick in active {
-    world.out.n = pick((0, (true, 3))) * 100 + pick((0, (false, 5))) * 10 + pick((2, (true, 4)))
+    out.n = pick((0, (true, 3))) * 100 + pick((0, (false, 5))) * 10 + pick((2, (true, 4)))
 }
 "#
         .into(),
@@ -741,16 +741,16 @@ fn integer_adjustments_apply_overflow_policy_once() {
             path: "adjust.fx".into(),
             is_mod: false,
             text: r#"
-module adjust : sim
+module adjust : sim; use std.game.*
 phase active
-resource out { wrapped: Wrap<i8>, saturated: Sat<i8>, unsigned: u64 }
+struct OutState { wrapped: Wrap<i8>, saturated: Sat<i8>, unsigned: u64 }; var out: OutState = default
 fn wrap_value(value: Wrap<i8>) -> Wrap<i8> { value }
 fn saturate_value(value: Sat<i8>) -> Sat<i8> { value }
 fn unsigned_value(value: u64) -> u64 { value }
 system tick in active {
-    world.out.wrapped = wrap_value(120)
-    world.out.saturated = saturate_value(120)
-    world.out.unsigned = unsigned_value(18446744073709551614)
+    out.wrapped = wrap_value(120)
+    out.saturated = saturate_value(120)
+    out.unsigned = unsigned_value(18446744073709551614)
 }
 "#
             .into(),
@@ -877,14 +877,14 @@ fn records_extension_fallback_in_the_using_body() {
 #[test]
 fn static_overlap_is_rejected_in_both_windows() {
     use faux::core::Op;
-    let files = [faux::SourceFile { path: "source.fx".into(), is_mod: false, text: r#"module source : sim
+    let files = [faux::SourceFile { path: "source.fx".into(), is_mod: false, text: r#"module source : sim; use std.game.*
 phase active
-resource values { left: i32, right: i32 }
+struct ValuesState { left: i32, right: i32 }; var values: ValuesState = default
 fn bump(a: inout i32, b: inout i32) { a += 1; b += 1 }
-system tick in active { bump(&world.values.left, &world.values.right) }
+system tick in active { bump(&values.left, &values.right) }
 "#.into() }, faux::SourceFile { path: "addon.fx".into(), is_mod: true, text: r#"module addon : sim
 use source.*
-patch wrap on tick at call bump { around(a, b) { next(&world.values.left, &world.values.right) } }
+patch wrap on tick at call bump { around(a, b) { next(&values.left, &values.right) } }
 "#.into() }];
     let dir = std::env::temp_dir().join(format!("N11-static-overlap-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -909,15 +909,15 @@ fn inline_call_layers_check_both_windows() {
         path: "inline_window.fx".into(),
         is_mod: false,
         text: r#"
-module inline_window : sim
+module inline_window : sim; use std.game.*
 phase active
-resource out { left: [i32], right: [i32], index: i32 }
+struct OutState { left: [i32], right: [i32], index: i32 }; var out: OutState = default
 fn bump(a: inout i32, b: inout i32) { a += 1; b += 2 }
 system tick in active {
-    world.out.left = [1, 2]
-    world.out.right = [3, 4]
-    let i = world.out.index
-    bump(&world.out.left[0], &world.out.left[i + OFFSET])
+    out.left = [1, 2]
+    out.right = [3, 4]
+    let i = out.index
+    bump(&out.left[0], &out.left[i + OFFSET])
 }
 "#.into(),
     };
@@ -928,7 +928,7 @@ system tick in active {
 module inline_advice : sim
 use inline_window.*
 patch wrap on tick at call bump {
-    around(a, b) { let i = world.out.index; next(&world.out.right[0], &world.out.right[i]) }
+    around(a, b) { let i = out.index; next(&out.right[0], &out.right[i]) }
 }
 "#.into(),
     };
@@ -980,8 +980,8 @@ fn suspended_task_checks_content_before_resuming() {
         is_mod: false,
         text: r#"
 module suspended : sim
-resource out { n: i32 }
-task later() { world.out.n = 1; yield; world.out.n = 2 }
+struct OutState { n: i32 }; var out: OutState = default
+task later() { out.n = 1; yield; out.n = 2 }
 fn setup() { start later() }
 "#.into(),
     };
@@ -1023,18 +1023,18 @@ fn registry_cursor_and_map_follow_registration_order() {
         path: "registry.fx".into(),
         is_mod: false,
         text: r#"
-module registry_test : sim
+module registry_test : sim; use std.game.*
 stage content
 phase active
 struct Item { n: i32 }
 registry Stock: Item
 define Stock.z = Item { n: 1 }
 define Stock.a = Item { n: 2 }
-resource result { order: i32, amounts: Map<Id<Stock>, i32> }
+struct ResultState { order: i32, amounts: Map<Id<Stock>, i32> }; var result: ResultState = default
 system count in active {
     for (id, item) in Stock {
-        world.result.order = world.result.order * 10 + item.n
-        world.result.amounts[id] = (world.result.amounts[id]? ?? 0) + Stock[id].n
+        result.order = result.order * 10 + item.n
+        result.amounts[id] = (result.amounts[id]? ?? 0) + Stock[id].n
     }
 }
 "#

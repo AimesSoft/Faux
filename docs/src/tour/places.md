@@ -4,11 +4,11 @@
 
 ## 拿位置还是拿副本：`alias` 与 `let`
 
-在 Faux 里，没有裸指针，也不能把引用存进结构体、数组或闭包。要就地修改世界里的某个组件、资源或容器中的元素，必须明确拿到它的位置，而不是值的副本。
+在 Faux 里，没有裸指针，也不能把引用存进结构体、数组或闭包。要就地修改模块状态或容器中的元素，必须明确拿到它的位置，而不是值的副本。
 
 语言用两个不同的关键字来区分这两件事：
 
-- `let` 取出的是值的副本。后续修改它（若是 `var`）不会反映回原来的世界或容器。
+- `let` 取出的是值的副本。后续修改它（若是 `var`）不会反映回原来的状态或容器。
 - `alias` 给位置起另一个名字。之后读这个名字是读原处，给它赋值也是直接写回原处，而不是让这个名字改指别处。
 
 对照下面两段代码：
@@ -16,33 +16,35 @@
 ```fx
 module demo.places : sim
 
-component Health { hp: i32, armor: i32 }
+struct Account { balance: i32, fee: i32 }
+var accounts: Map<Text, Account> = Map()
 
-// 错误示范：想扣血却写了 let（拿到的是副本）
-fn damage_wrong(target: Entity, amount: i32) {
-    guard let health = target[Health]? else { return }
-    // health 只是拷贝，即使改成 var，修改它的 hp 也不会影响世界里的实体
-    let _ = health.hp - amount
+// 错误示范：想扣款却写了 let（拿到的是副本）
+fn charge_wrong(owner: Text, amount: i32) {
+    guard let acc = accounts[owner]? else { return }
+    // acc 只是拷贝，即使改成 var，修改它的 balance 也不会影响 accounts 里的记录
+    let _ = acc.balance - amount
 }
 
-// 正确写法：用 alias 拿到世界里该组件的位置
-fn damage(target: Entity, amount: i32) {
-    guard alias health = target[Health]? else { return }
-    let net = max(0, amount - health.armor)
-    health.hp = max(0, health.hp - net)
-    if health.hp == 0 {
-        destroy(target)
+// 正确写法：用 alias 拿到表项的位置
+fn charge(owner: Text, amount: i32) {
+    guard alias acc = accounts[owner]? else { return }
+    let total = amount + acc.fee
+    acc.balance = max(0, acc.balance - total)
+    if acc.balance == 0 {
+        accounts.remove(owner)
     }
 }
 ```
 
-同样，对全局资源的槽位赋值时，`alias` 也是直接写回原槽：
+同样，对模块状态的槽位赋值时，`alias` 也是直接写回原槽：
 
 ```fx
-resource counter { value: i32 }
+struct Counter { value: i32 }
+var counter: Counter = default
 
 fn next_id() -> i32 {
-    alias value = world.counter.value
+    alias value = counter.value
     value += 1
     value
 }
@@ -51,9 +53,9 @@ fn next_id() -> i32 {
 在 `if` 和 `guard` 条件里，同样用 `alias` 绑定可能缺失的位置：
 
 ```fx
-fn heal_if_alive(target: Entity, bonus: i32) {
-    if alias health = target[Health]? {
-        health.hp += bonus
+fn refund_if_present(owner: Text, bonus: i32) {
+    if alias acc = accounts[owner]? {
+        acc.balance += bonus
     }
 }
 ```
@@ -62,25 +64,22 @@ fn heal_if_alive(target: Entity, bonus: i32) {
 
 ## `&` 的用途
 
-`&` 只能直接写在函数调用的实参前面，以及 `query(...)` 的组件列表里，不能用来给局部变量起别名或单独出现在其他表达式中：
-
-1. 调用函数时，把位置交给接收 `inout T` 或 `ref T` 参数的被调者，例如 `add_item(&bag.items, "药水", 1)`。如果 `&` 后面已经是 `alias` 绑定的名字或 `inout`/`ref` 参数，这是一次裸转发，不触发有效性检查。
-2. 在 `query(...)` 里标记需要可写访问的组件，例如 `query(Position, &Health)`（见 [查询](../game/queries.md)）。
+`&` 只能直接写在函数调用的实参前面，把位置交给接收 `inout T` 或 `ref T` 参数的被调者，例如 `add_item(&bag.items, "药水", 1)`。如果 `&` 后面已经是 `alias` 绑定的名字或 `inout` / `ref` 参数，这是一次裸转发，不触发有效性检查。不能用 `&` 给局部变量起别名，也不能让它单独出现在其他表达式中。
 
 ## 位置不是指针，且允许环境重入
 
-与 Rust 的 `&mut` 不同，Faux 里的位置不会在作用域内锁死整个世界——在模组深度改写游戏时，被调函数上的补丁常常会经 `world` 修改外层正在借用的实体。
+与 Rust 的 `&mut` 不同，Faux 里的位置不会在作用域内锁死整个会话状态——在模组深度改写程序时，被调函数上的补丁常常会经模块状态修改外层正在借用的记录。
 
-假设 `damage` 在开头用 `alias health = target[Health]?` 持有了目标实体的血量位置，随后调用了另一个函数 `armor_of(target)`。如果某个模组给 `armor_of` 打了补丁，在里面经 `world` 提前扣了同一实体的血：
+假设 `charge` 在开头用 `alias acc = accounts[owner]?` 持有了某个账户表项的位置，随后调用了另一个函数 `fee_of(owner)`。如果某个模组给 `fee_of` 打了补丁，在里面经 `accounts` 提前扣了同一账户的余额：
 
 - 这个重入写入当场可见，没有退出函数时把旧副本覆盖回去的问题。
-- 但如果补丁直接销毁了这个实体，或者移除了它的 `Health` 组件，`health` 指向的那次存在就终结了；接下来 `health.hp -= net` 真正试图读写时，会确定性触发位置失效故障，不会写到错误对象或悬空内存上。
+- 但如果补丁直接删掉了 `accounts` 里的这个键，`acc` 指向的那次存在就终结了；接下来 `acc.balance -= total` 真正试图读写时，会确定性触发位置失效故障，不会写到错误对象或悬空内存上。
 
 只有同一次函数调用中显式传入两个重叠的可写 `inout` 实参时才会触发重叠检查：若两者指向同一个变量、字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入被调者前检查（如果补丁用 `next(...)` 换了实参，进入下游前会再检查一次），重叠时触发实参重叠故障。
 
 ## 位置何时有效，何时失效
 
-位置语义上记录的是“从哪里出发、沿什么路径走”以及路径上每一步的存在见证。下标在形成位置时求值一次；取字段和下标时，父位置必须存在；真正读写时沿整条路径再找一遍并核对每一步的见证。唯一的原则是：路径上每一步捕获的存在必须自形成以来连续延续；只要某一步断过一次（例如组件摘掉再装上获得新的安装序号），即使后面值变回一模一样，旧位置也不会复活。
+位置语义上记录的是“从哪里出发、沿什么路径走”以及路径上每一步的存在见证。下标在形成位置时求值一次；取字段和下标时，父位置必须存在；真正读写时沿整条路径再找一遍并核对每一步的见证。唯一的原则是：路径上每一步捕获的存在必须自形成以来连续延续；只要某一步断过一次（例如表项删掉再插回获得新的安装序号），即使后面值变回一模一样，旧位置也不会复活。
 
 给 `Map` 的下标赋值时，如果键尚不存在会自动插入；其余所有写入（包括数组下标赋值）都要求目标位置已经存在。
 
@@ -93,13 +92,13 @@ fn heal_if_alive(target: Entity, bonus: i32) {
 | 数组整体赋值（哪怕赋回等值副本）、排序、清空 | 全部旧元素位置失效 |
 | Map 改写已有键的值、内部重排 | 键项位置延续 |
 | Map 删键再插同键、整体替换 Map | 旧键项位置失效 |
-| 实体覆盖组件值 | 组件位置延续 |
-| 实体销毁、或移除组件再重新添加同名组件 | 旧组件位置失效 |
+
+用 `TypeIndex` 把类型下标映射到 `Map` 等容器的库（例如 `std.game` 的实体组件，见 [类型下标与声明形式](type-index-and-forms.md)）直接继承底层容器的延续与失效规则。
 
 几条需要注意的边界行为：
 
 - 延迟检查：把一个已经失效的位置原样转发给一个不访问它的函数不会报错；只要新形成子投影、读（哪怕读出的值未使用）或写，就会立刻触发故障。
 - 复合赋值顺序：对 `a[i] += rhs()`，先形成左边的位置并读出旧值，再求 `rhs()`，最后重验该位置并写入“旧值 + 右值”。若 `a[i]` 原来是 `10`，`rhs()` 期间某补丁把 `a[i]` 改成了 `40` 并返回 `2`，最终写入 `12`；若 `rhs()` 删除了该元素，最终写入时触发位置失效故障。
-- 不可逃逸：位置是有作用域的二等值，不能存入结构体、数组或组件，不能作为函数返回值，也不能被逃逸闭包捕获。
+- 不可逃逸：位置是有作用域的二等值，不能存入结构体、数组或模块状态，不能作为函数返回值，也不能被逃逸闭包捕获。
 
 接下来读什么：[集合](collections.md)。

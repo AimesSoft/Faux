@@ -1,0 +1,1 @@
+{"frame":1,"fields":{"resources.tape":{"value":9,"memory":3,"count":4,"step":3}}}

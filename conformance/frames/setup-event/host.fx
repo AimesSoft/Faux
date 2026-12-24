@@ -1,4 +1,4 @@
-module t : sim
+module t : sim; use std.game.*
 phase p
-event Ping { n: i32 }
-fn begin() { emit Ping { n: 5 } }
+struct Ping { n: i32 }; impl Event for Ping {}
+fn begin() { emit(Ping { n: 5 }) }

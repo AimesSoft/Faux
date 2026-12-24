@@ -5,6 +5,7 @@
   (enumeration)
   (interface_decl)
   (impl_decl)
+  (form)
   (extend)
   (patch)
   (match_expression)

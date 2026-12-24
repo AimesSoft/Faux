@@ -139,9 +139,9 @@ impl Machine {
     pub fn new(code: Rc<Program>, natives: &[(&str, Native)]) -> Machine {
         let mod_files = code.files.iter().map(|(_, module)| code.mods.contains(module)).collect();
         Machine {
+            registries: HashMap::new(),
             code,
             state: State::default(),
-            registries: HashMap::new(),
             registry_versions: HashMap::new(),
             generator: None,
             consts: HashMap::new(),
@@ -450,6 +450,12 @@ impl Machine {
                     self.set(*dst, Value::Place(Place { root, path: vec![] }));
                 }
                 Instr::Resource(dst, id) => self.set(*dst, Value::Place(Place { root: Root::Resource(*id), path: vec![] })),
+                Instr::StateInstance(dst, id, arg) => {
+                    let arg = arg.instance(&self.top().types);
+                    let (_, _, root) = code.state_instances.iter().find(|(s, ty, _)| s == id && ty == &arg)
+                        .ok_or_else(|| Trouble::Internal("找不到状态根实例".into()))?;
+                    self.set(*dst, Value::Place(Place { root: Root::Resource(*root), path: vec![] }));
+                }
                 Instr::Inner(dst, base) => {
                     let mut place = self.place(*base)?.clone();
                     let tag = self.tag(&place)?;
@@ -845,14 +851,17 @@ impl Machine {
                     let entries = self.registries.get(registry);
                     let index = entries.and_then(|entries| entries.iter().enumerate().position(|(index, (existing, _))|
                         existing == name && self.registry_value(*registry, index).is_some()));
-                    let index = index.ok_or(Trouble::Internal(format!("注册表里没有 `{name}`")))?;
+                    // 前向引用只公开编号；尚未登记的条目不可读、不可遍历。
+                    let index = index.or_else(|| code.entry_keys.get(registry)?.iter().position(|key| key == name))
+                        .ok_or(Trouble::Internal(format!("注册表里没有 `{name}`")))?;
                     self.set(*dst, Value::Id(*registry, index as u32));
                 }
                 Instr::IdName(dst, id) => {
                     let Value::Id(registry, index) = self.value(*id)? else {
                         return Err(Trouble::Internal("这里应当是编号".into()));
                     };
-                    let name = self.registries[&registry][index as usize].0.clone();
+                    let name = self.registries.get(&registry).and_then(|entries| entries.get(index as usize))
+                        .map(|entry| entry.0.clone()).unwrap_or_else(|| code.entry_keys[&registry][index as usize].clone());
                     self.set(*dst, Value::Text(name));
                 }
                 Instr::Snapshot(dst) => {

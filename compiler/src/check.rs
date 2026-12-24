@@ -72,6 +72,11 @@ pub struct Binding {
 }
 
 pub struct Checked {
+    pub(crate) stores: HashMap<(usize, NodeId), Expr>,
+    columns: HashMap<(usize, NodeId), (SymId, bool)>,
+    pub(crate) store_roots: HashMap<(usize, NodeId), Target>,
+    pub state_args: HashMap<(usize, NodeId), Ty>,
+    pub instances: Vec<(SymId, crate::core::Ty)>,
     pub locals: HashMap<LocalId, (Ty, Access)>,
     pub types: HashMap<(usize, NodeId), Ty>,
     pub access: HashMap<(usize, NodeId), Access>,
@@ -81,6 +86,18 @@ pub struct Checked {
     pub effects: HashMap<SymId, Effect>,
     pub(crate) literals: HashMap<(usize, NodeId), Value>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Checked {
+    // 同一张列的两种投影：键[类型] 与 容器<类型>[键]。
+    pub(crate) fn column<'a>(&self, file: usize, expr: &'a Expr) -> Option<(&'a Expr, SymId)> {
+        let ExprKind::Index { base, index } = &expr.kind else { return None };
+        let &(component, explicit) = self.columns.get(&(file, index.id))?;
+        Some((if explicit { index } else { base }, component))
+    }
+    pub(crate) fn index<'a>(&'a self, file: usize, base: &'a Expr, index: &'a Expr) -> (&'a Expr, &'a Expr) {
+        self.stores.get(&(file, index.id)).map_or((base, index), |store| (store, base))
+    }
 }
 
 pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> Checked {
@@ -117,6 +134,11 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         literals: HashMap::new(),
         skippable: HashSet::new(),
         routine_owner: None,
+        state_args: HashMap::new(),
+        stores: HashMap::new(),
+        columns: HashMap::new(),
+        store_roots: HashMap::new(),
+        node_counts: program.files.iter().map(|(_, file)| file.nodes).collect(),
         bounds: vec![],
     };
     let mut c = checker();
@@ -189,7 +211,9 @@ pub fn check(program: &Program, resolution: &Resolution, sigs: &Signatures) -> C
         })
         .collect();
     let locals = c.locals.iter().map(|(id,local)| (*id,(c.resolve(&local.ty),local.access))).collect();
-    let mut checked = Checked { locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes, effects: HashMap::new(), literals, diagnostics: c.diagnostics };
+    let mut checked = Checked { columns: c.columns, stores: c.stores, store_roots: c.store_roots, state_args: c.state_args,
+        instances: vec![], locals, types, access: c.access, calls, bindings: c.bindings, host_writes: c.host_writes,
+        effects: HashMap::new(), literals, diagnostics: c.diagnostics };
     if checked.diagnostics.is_empty() {
         effects::infer(program, resolution, &mut checked, c.aliases);
     }
@@ -248,6 +272,11 @@ struct Interface {
 }
 
 struct Checker<'a> {
+    stores: HashMap<(usize, NodeId), Expr>,
+    columns: HashMap<(usize, NodeId), (SymId, bool)>,
+    store_roots: HashMap<(usize, NodeId), Target>,
+    node_counts: Vec<u32>,
+    state_args: HashMap<(usize, NodeId), Ty>,
     skippable: HashSet<(usize, NodeId)>,
     routine_owner: Option<SymId>,
     bounds: Vec<(usize, Pos, Option<SymId>, SymId, Ty)>,
@@ -577,6 +606,10 @@ impl<'a> Checker<'a> {
             let from = self.vars.len();
             match &decl.kind {
                 DeclKind::Const { value, .. } => self.check(value, &sigs.consts[&sym.unwrap()]),
+                DeclKind::State { value, .. } => {
+                    if self.domain() != Domain::Sim { self.error(decl.pos, "只能在模拟域声明状态根"); }
+                    if let Some(value) = value { self.check(value, &sigs.states[&sym.unwrap()]); }
+                }
                 DeclKind::Define(define) => {
                     self.define(define, decl.pos);
                 }
@@ -847,7 +880,7 @@ impl<'a> Checker<'a> {
                 self.pattern(pattern, &item, pos);
                 let origin = match &iter.kind {
                     ExprKind::Call { callee, .. } if self.target(callee) == Some(&Target::Intrinsic)
-                        && matches!(&callee.kind, ExprKind::Name(name) if name == "query" || name == "pairs") => Alias::World,
+                        && matches!(&callee.kind, ExprKind::Name(name) if crate::framework::query(name).is_some() || name == "pairs") => Alias::World,
                     _ => Alias::Place(self.file, iter.id),
                 };
                 self.iter_aliases(pattern, &item, origin);
@@ -881,14 +914,6 @@ impl<'a> Checker<'a> {
                 return Ty::Never;
             }
             StmtKind::Yield { .. } => {}
-            StmtKind::Emit(event) => {
-                self.mutates(pos, "发事件");
-                let ty = self.infer(event).0;
-                let is_event = matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Event));
-                if !is_event && self.shallow(&ty) != Ty::Error {
-                    self.error(pos, "`emit` 后面应当是一个事件");
-                }
-            }
             StmtKind::Start(call) => {
                 self.mutates(pos, "启动任务");
                 self.infer(call);
@@ -1047,12 +1072,15 @@ impl<'a> Checker<'a> {
     /// `for … in e` 里每一轮得到什么。
     fn iterate(&mut self, iter: &Expr) -> Item {
         let pos = iter.pos;
-        if let ExprKind::Call { callee, args, .. } = &iter.kind
+        if let ExprKind::Call { callee, .. } = &iter.kind
             && let ExprKind::Name(name) = &callee.kind
             && self.target(callee) == Some(&Target::Intrinsic)
         {
-            match (name.as_str(), args.as_slice()) {
-                ("query", terms) => return self.query(terms, pos),
+            match (name.as_str(), crate::framework::arguments(iter)) {
+                (name, terms) if crate::framework::query(name).is_some() => {
+                    if crate::framework::query(name) != Some(terms.len()) { self.error(pos, "查询列数不符"); }
+                    return self.query(terms, pos);
+                }
                 ("events", [Arg { label: None, value }]) => {
                     self.world(pos);
                     return match self.target(value) {
@@ -1281,6 +1309,12 @@ impl<'a> Checker<'a> {
             ExprKind::Index { base, index } => {
                 self.mark(base);
                 let (base_ty, access) = self.registry_or(base);
+                if let Some(Target::Sym(root)) = self.target(base)
+                    && self.res.symbols[root.0].module == "std.game"
+                    && let Some(Ty::Record(component)) = self.state_args.remove(&(self.file, base.id))
+                {
+                    self.columns.insert((self.file, index.id), (component, true));
+                }
                 self.index_into(&base_ty, access, index, pos)
             }
             ExprKind::Call { callee, args, .. } => value(self.call(expr, callee, args)),
@@ -1307,8 +1341,8 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { op, left, right } => value(self.binary(*op, left, right, pos)),
             // `e?`：e 不存在时得到 `none`。得到的是一个值；要拿位置，用 `if alias` 或 `guard alias`。
             ExprKind::Try(inner) => {
-                if !matches!(peel(inner).kind, ExprKind::Index { .. }) {
-                    self.error(pos, "`?` 只能跟在下标或组件访问后面");
+                if !matches!(peel(inner).kind, ExprKind::Index { .. }) && !matches!(self.target(inner), Some(Target::Entry(..) | Target::MissingEntry(_))) {
+                    self.error(pos, "`?` 只能跟在下标或注册表条目后面");
                 }
                 self.mark(inner);
                 let ty = self.infer(inner).0;
@@ -1431,6 +1465,27 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn state(&mut self, expr: &Expr, id: SymId) -> (Ty, Access) {
+        let owner = &self.res.symbols[id.0];
+        let decl = &self.program.files[owner.file].1.decls[owner.decl];
+        let DeclKind::State { param, .. } = &decl.kind else { unreachable!() };
+        let ty = &self.sigs.states[&id];
+        let argument = self.program.files[self.file].1.state_args.get(&expr.id);
+        let ty = match (param, argument) {
+            (None, None) => ty.clone(),
+            (Some((name, _)), Some(arg)) => {
+                let arg = crate::types::lower(self.program, self.res, self.file, arg, expr.pos, &mut self.diagnostics);
+                for (_, iface) in self.res.bounds.get(&(owner.file, decl.pos)).into_iter().flatten() {
+                    self.bounds.push((self.file, expr.pos, self.routine_owner, *iface, arg.clone()));
+                }
+                self.state_args.insert((self.file, expr.id), arg.clone());
+                instantiate(ty, &[(name.clone(), arg)])
+            }
+            _ => return self.bad(expr.pos, "状态根的类型实参数量不符"),
+        };
+        (ty, self.world(expr.pos))
+    }
+
     fn name(&mut self, expr: &Expr, name: &Name) -> (Ty, Access) {
         match self.target(expr) {
             Some(Target::ConstGeneric) => (self.sigs.routines[&self.routine_owner.unwrap()].const_generics[name].clone(), Access::Value),
@@ -1443,10 +1498,10 @@ impl<'a> Checker<'a> {
                 None => self.bad(expr.pos, format!("`{name}` 在这里还没有值")),
             },
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => (self.sigs.consts[id].clone(), Access::Read),
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => self.state(expr, *id),
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine =>
                 (self.routine_value(*id, expr.pos, false, true), Access::Value),
             Some(Target::Intrinsic) if name == "todo" => (Ty::Never, Access::Value),
-            Some(Target::Intrinsic) if name == "world" => self.bad(expr.pos, "`world` 后面要跟资源的名字"),
             _ => self.bad(expr.pos, format!("`{name}` 不能当作值来用")),
         }
     }
@@ -1470,16 +1525,13 @@ impl<'a> Checker<'a> {
                 }
                 return (Ty::Enum(*owner), Access::Value);
             }
-            Some(Target::Entry(registry, _)) => return (Ty::Id(*registry), Access::Value),
+            Some(Target::Entry(registry, _) | Target::MissingEntry(registry)) => return (Ty::Id(*registry), Access::Value),
+            Some(Target::Sym(id)) if self.kind(*id) == SymKind::State => return self.state(expr, *id),
             Some(Target::Sym(id)) if self.kind(*id) == SymKind::Const => {
                 return (self.sigs.consts[id].clone(), Access::Read);
             }
             Some(Target::Sym(id) | Target::Method(id)) if self.kind(*id) == SymKind::Routine => {
                 return (self.routine_value(*id, pos, false, true), Access::Value);
-            }
-            // `world.资源`
-            Some(Target::Sym(id)) if self.flavor(*id) == Some(&Record::Resource) && is_world(base) => {
-                return (Ty::Record(*id), self.world(pos));
             }
             Some(Target::Host(name)) => {
                 let slot = self.patch.as_ref().and_then(|i| i.slots.iter().rev().find(|(n, _)| n == name)).map(|(_, id)| *id);
@@ -1514,19 +1566,66 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn type_index(&mut self, owner: Ty, index: &Expr, arg: Ty, pos: Pos) -> (Ty, Access) {
+        let pair = Ty::Tuple(vec![owner, arg]);
+        let mut candidates = self.implementations(&pair).into_iter().filter_map(|(i, types)| Some((i.store.as_ref()?, types)));
+        let Some((path, types)) = candidates.next() else { return self.bad(pos, "找不到满足接口约束的 TypeIndex 实现"); };
+        if candidates.next().is_some() { return self.bad(pos, "TypeIndex 实现冲突"); }
+        let access = self.world(pos);
+        let mut store = None;
+        if self.res.symbols[path.root.0].module == "std.game" {
+            // 实体键映射由列原语实现，保留组件身份作为布局键。
+            return match self.component(index) {
+                Some(component) => {
+                    self.columns.insert((self.file, index.id), (component, false));
+                    (Ty::Record(component), access)
+                }
+                None => (Ty::Error, Access::Value),
+            };
+        }
+        for (name, ty) in &path.steps {
+            self.node_counts[self.file] += 1;
+            let id = NodeId(self.node_counts[self.file]);
+            let key = (self.file, id);
+            let kind = if let Some(base) = store {
+                ExprKind::Field { base: Box::new(base), name: name.clone() }
+            } else {
+                self.store_roots.insert(key, Target::Sym(path.root));
+                if let Some(arg) = &path.argument { self.state_args.insert(key, instantiate(arg, &types)); }
+                ExprKind::Name(name.clone())
+            };
+            self.types.insert(key, instantiate(ty, &types));
+            self.access.insert(key, access);
+            store = Some(Expr { pos, id, kind });
+        }
+        let store = store.unwrap();
+        let element = match &self.types[&(self.file, store.id)] {
+            Ty::Array(t) | Ty::FixedArray(t, _) | Ty::Map(_, t) | Ty::OrderedMap(_, t) => *t.clone(),
+            _ => unreachable!(),
+        };
+        self.stores.insert((self.file, index.id), store);
+        (element, access)
+    }
+
     /// `base[index]`。`base` 的类型和访问方式已经求出。
     fn index_into(&mut self, base_ty: &Ty, access: Access, index: &Expr, pos: Pos) -> (Ty, Access) {
+        if let Some(path) = crate::resolve::as_path(index)
+            && match self.target(index) {
+                Some(Target::Sym(id)) => matches!(self.kind(*id), SymKind::Record | SymKind::Enum),
+                Some(Target::Generic) => true,
+                Some(Target::Intrinsic) => INTRINSIC_TYPES.contains(&path[0].as_str()),
+                _ => false,
+            }
+        {
+            let arg = self.lower(&Type::Named { id: index.id, pos: index.pos, path, args: vec![] }, pos);
+            return self.type_index(self.resolve(base_ty), index, arg, pos);
+        }
         match self.shallow(base_ty) {
             // `注册表[编号]`：`registry_or` 把注册表记成了它的编号类型。
             Ty::Id(registry) if access == Access::Value && self.kind(registry) == SymKind::Registry => {
                 self.check(index, &Ty::Id(registry));
                 (self.sigs.registries[&registry].clone(), Access::Read)
             }
-            // `实体[组件]`：位置在世界里，和 `实体` 这个变量能不能写无关。
-            Ty::Entity => match self.component(index) {
-                Some(component) => (Ty::Record(component), self.world(pos)),
-                None => (Ty::Error, Access::Value),
-            },
             Ty::Array(element) | Ty::FixedArray(element, _) => {
                 let index_ty = self.infer(index).0;
                 if !self.integer(&index_ty) {
@@ -1688,6 +1787,7 @@ impl<'a> Checker<'a> {
         let pos = call.pos;
         let target = self.target(callee).cloned();
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && !(target == Some(Target::Intrinsic) && crate::framework::column_args(callee))
             && matches!(&target, Some(Target::Variant(..) | Target::Intrinsic | Target::Next))
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
@@ -1720,6 +1820,7 @@ impl<'a> Checker<'a> {
             },
         };
         if matches!(&call.kind, ExprKind::Call { const_args: Some(_), .. })
+            && !crate::framework::column_args(callee)
             && !self.calls.contains_key(&(self.file, call.id)) && result != Ty::Error
         {
             return self.bad(pos, "这次调用不能写显式常量实参").0;
@@ -1765,17 +1866,6 @@ impl<'a> Checker<'a> {
     /// `x.f(…)`：在 x 的类型上找函数 f，x 作它的 `self`。
     fn method(&mut self, call: &Expr, callee: &Expr, base: &Expr, name: &Name, args: &[Arg]) -> Ty {
         let pos = call.pos;
-        if is_world(base) && name == "snapshot" {
-            self.world(pos);
-            if !args.is_empty() {
-                self.error(pos, "`world.snapshot()` 不带参数");
-            }
-            let snapshot = self.res.symbols.iter().position(|s| s.module == "std.shell" && s.name == "WorldSnapshot");
-            return match snapshot {
-                Some(index) => Ty::Record(SymId(index)),
-                None => self.bad(pos, "取快照需要标准库的 `std.shell`").0,
-            };
-        }
         self.mark(base);
         let (base_ty, access) = self.infer(base);
         if name == "clone" && self.collection(&base_ty) {
@@ -1798,7 +1888,7 @@ impl<'a> Checker<'a> {
             return Ty::Bool;
         }
         let owner = match &concrete {
-            Ty::Entity => return self.entity_method(name, args, pos),
+            Ty::Entity => return self.entity_method(name, crate::framework::arguments(call), pos),
             Ty::Array(_) | Ty::FixedArray(..) => Some(Owner::Intrinsic("Array".into())),
             Ty::Map(..) => Some(Owner::Intrinsic("Map".into())),
             Ty::OrderedMap(..) => Some(Owner::Intrinsic("OrderedMap".into())),
@@ -1893,7 +1983,7 @@ impl<'a> Checker<'a> {
         let generics: Vec<(Name, Ty)> = sig.generics.iter().map(|name| {
             let argument = if sig.const_generics.contains_key(name) { explicit.next() } else { None };
             let ty = match argument {
-                Some(arg) => self.const_argument(arg, &sig.const_generics[name]),
+                Some(arg) => self.const_argument(&arg.value, &sig.const_generics[name]),
                 None => self.fresh(Kind::Any, pos),
             };
             (name.clone(), ty)
@@ -2081,6 +2171,24 @@ impl<'a> Checker<'a> {
             return self.construct(name, args, pos);
         }
         match name {
+            "snapshot" => {
+                self.world(pos);
+                if !args.is_empty() { self.error(pos, "`snapshot()` 不带参数"); }
+                match self.res.symbols.iter().position(|s| s.module == "std.shell" && s.name == "WorldSnapshot") {
+                    Some(index) => Ty::Record(SymId(index)),
+                    None => self.bad(pos, "取快照需要标准库的 `std.shell`").0,
+                }
+            }
+            "emit" => {
+                self.mutates(pos, "发事件");
+                if let [event] = args {
+                    let ty = self.infer(&event.value).0;
+                    if !matches!(self.shallow(&ty), Ty::Record(id) if self.flavor(id) == Some(&Record::Event)) {
+                        self.error(pos, "`emit` 的参数应当是一个事件");
+                    }
+                } else { self.error(pos, "需要一个事件"); }
+                Ty::Unit
+            }
             "spawn" => {
                 self.mutates(pos, "生成实体");
                 for arg in args {
@@ -2383,6 +2491,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 DeclKind::Const { .. } => Interface { result: sigs.consts[&target].clone(), ..base },
+                DeclKind::State { .. } => Interface { result: sigs.states[&target].clone(), ..base },
                 _ => {
                     self.error(pos, "这种声明目前还不能打补丁");
                     return None;
@@ -2416,7 +2525,7 @@ impl<'a> Checker<'a> {
         };
         match &decl.kind {
             DeclKind::Routine(Routine { body: Some(body), .. }) => crate::walk::block(body, &mut on_stmt, &mut on_expr),
-            DeclKind::Const { value, .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
+            DeclKind::Const { value, .. } | DeclKind::State { value: Some(value), .. } => crate::walk::expr(value, &mut on_stmt, &mut on_expr),
             _ => {}
         }
         if let Some(stmt) = statement {
@@ -2683,9 +2792,6 @@ fn item_type(item: &Item) -> Ty {
     }
 }
 
-fn is_world(expr: &Expr) -> bool {
-    matches!(&expr.kind, ExprKind::Name(name) if name == "world")
-}
 
 /// 去掉 `#名`：标记不改变被标记的是什么。
 fn peel(expr: &Expr) -> &Expr {
@@ -2711,7 +2817,7 @@ fn place_path(arg: &Expr) -> Option<Vec<String>> {
 }
 
 /// 把签名里的类型参数换成这次调用的待定类型。
-fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>> {
+pub(crate) fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>> {
     fn add(res: &Resolution, ty: &Ty, out: &mut Vec<(crate::core::Ty, Ty)>) -> Option<()> {
         match ty {
             Ty::Error | Ty::Var(_) => return None,
@@ -2732,7 +2838,7 @@ fn source_terms(res: &Resolution, ty: &Ty) -> Option<Vec<(crate::core::Ty, Ty)>>
     Some(terms)
 }
 
-fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
+pub(crate) fn instantiate(ty: &Ty, generics: &[(Name, Ty)]) -> Ty {
     let re = |inner: &Ty| Box::new(instantiate(inner, generics));
     match ty {
         Ty::Param(name) => generics.iter().find(|(g, _)| g == name).map_or(ty.clone(), |(_, var)| var.clone()),

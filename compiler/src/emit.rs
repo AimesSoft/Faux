@@ -205,11 +205,15 @@ impl Context<'_> {
                     } else if !signature.has_default {
                         return Err(format!("常量缺少字段 `{}`", signature.name));
                     } else {
-                        return Err(format!("常量字段 `{}` 的缺省初值尚未发射", signature.name));
+                        // 有默认值的字段由装载器在合并扩展后补齐。
                     }
                 }
                 Ok(Value::Object(values))
             }
+            ExprKind::Array(items) | ExprKind::Tuple(items) =>
+                items.iter().map(|item| self.literal(file, item)).collect::<Result<Vec<_>, _>>().map(Value::Array),
+            ExprKind::Call { callee, args, .. } if args.is_empty() &&
+                matches!(&callee.kind, ExprKind::Name(name) if matches!(name.as_str(), "Map" | "OrderedMap" | "Set")) => Ok(json!([])),
             _ => Err("初值不是已检查的字面量；格式 1 没有初值表达式根".into()),
         }
     }
@@ -301,7 +305,6 @@ impl Context<'_> {
             DeclKind::Record { flavor, fields, .. } => {
                 decl.kind = match flavor {
                     ast::Record::Component => Kind::Component,
-                    ast::Record::Resource => Kind::Resource,
                     ast::Record::Unique => Kind::UniqueRecord,
                     _ => Kind::Record,
                 };
@@ -310,18 +313,8 @@ impl Context<'_> {
                     decl.body = self.initializers(file, fields.iter().filter_map(|field| field.default.as_ref()))?;
                     return Ok(decl);
                 }
-                let mut values = serde_json::Map::new();
                 for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
                     let initial = field.default.as_ref().map(|expr| self.literal(file, expr)).transpose()?;
-                    if decl.kind == Kind::Resource {
-                        values.insert(
-                            field.name.clone(),
-                            match &initial {
-                                Some(value) => value.clone(),
-                                None => self.zero(&signature.ty)?,
-                            },
-                        );
-                    }
                     decl.members.push(Member {
                         name: field.name.clone(),
                         was: field.was.clone(),
@@ -330,11 +323,6 @@ impl Context<'_> {
                         fallback: None,
                         fallback_tree: None,
                         api: None,
-                    });
-                }
-                if decl.kind == Kind::Resource {
-                    decl.initial = Some(Initial {
-                        value: Value::Object(values),
                     });
                 }
             }
@@ -349,6 +337,29 @@ impl Context<'_> {
             DeclKind::Registry { .. } => {
                 decl.kind = Kind::Registry;
                 decl.api.result = self.ty(&self.sigs.registries[&sym]);
+            }
+            DeclKind::State { value, param, .. } => {
+                if let Some((name, _)) = param {
+                    let bounds = self.res.bounds.get(&(file, source.pos)).cloned().unwrap_or_default();
+                    decl.generics = core_generics(self.res, std::slice::from_ref(name), &HashMap::new(), &bounds);
+                }
+                let ty = &self.sigs.states[&sym];
+                decl.kind = Kind::Resource;
+                decl.api.result = self.ty(ty);
+                if self.instance_check {
+                    decl.body = self.initializers(file, value.iter())?;
+                } else {
+                    let mut initial = match value {
+                        Some(expr) => self.literal(file, expr)?,
+                        None => self.zero(ty)?,
+                    };
+                    if value.is_none() && let Type::Record(record) = ty {
+                        for field in &self.sigs.fields[record] {
+                            if field.has_default { initial.as_object_mut().unwrap().remove(&field.name); }
+                        }
+                    }
+                    decl.initial = Some(Initial { value: initial });
+                }
             }
             DeclKind::Const { value, .. } => {
                 decl.kind = Kind::Constant;
@@ -597,18 +608,19 @@ impl Tree<'_> {
             let tail = self.scope(stop, end, looping, pos, false);
             return Ok(self.scope(cursor, start, tail, pos, false));
         }
-        let ExprKind::Call { callee, args, .. } = &iter.kind else {
+        let ExprKind::Call { callee, .. } = &iter.kind else {
             if let Some(Target::Sym(id)) = self.ctx.res.refs.get(&(self.file, iter.id)) && self.ctx.sigs.registries.contains_key(id) {
                 return self.scan(CursorSource::Registry { id: self.ctx.id(*id) }, &[], pat, body, pos);
             }
             let sequence = self.expr(iter, true)?;
             return self.scan(CursorSource::Sequence, &[sequence], pat, body, pos);
         };
+        let args = crate::framework::arguments(iter);
         let ExprKind::Name(name) = &callee.kind else {
             return Err("这种游标尚未发射".into());
         };
-        if name == "pairs" || (name == "query" && (!matches!(pat, ast::Pattern::Tuple(items) if items.iter().all(|item| matches!(item, ast::Pattern::Bind(_) | ast::Pattern::Wildcard))) || args.iter().any(|arg| matches!(arg.value.kind, ExprKind::Try(_) | ExprKind::Unary { op: ast::UnOp::Not, .. })))) {
-            let args = if name == "pairs" { let ExprKind::Call { args, .. } = &args[0].value.kind else { unreachable!() }; args } else { args };
+        if name == "pairs" || (crate::framework::query(name).is_some() && (!matches!(pat, ast::Pattern::Tuple(items) if items.iter().all(|item| matches!(item, ast::Pattern::Bind(_) | ast::Pattern::Wildcard))) || args.iter().any(|arg| matches!(arg.value.kind, ExprKind::Try(_) | ExprKind::Unary { op: ast::UnOp::Not, .. })))) {
+            let args = if name == "pairs" { crate::framework::arguments(&args[0].value) } else { args };
             let terms = args.iter().map(|arg| {
                 let (expr, term) = match &arg.value.kind {
                     ExprKind::Unary { op: ast::UnOp::Place, operand } => (&**operand, QueryTerm::Write),
@@ -621,7 +633,7 @@ impl Tree<'_> {
             }).collect();
             return self.scan(CursorSource::Rows { terms, pairs: name == "pairs" }, &[], pat, body, pos);
         }
-        if name == "query" {
+        if crate::framework::query(name).is_some() {
             let ast::Pattern::Tuple(items) = pat else {
                 return Err("查询行需要元组".into());
             };
@@ -887,7 +899,8 @@ impl Tree<'_> {
                 if ctx.sigs.consts.contains_key(sym) {
                     self.val(Op::Constant { id: ctx.id(*sym) }, ty.unwrap(), pos, &[])
                 } else {
-                    self.node(Op::Resource { id: ctx.id(*sym) }, ty.unwrap(), access, pos, &[])
+                    let argument = ctx.checked.state_args.get(&(self.file, expr.id)).map(|ty| ctx.ty(ty));
+                    self.node(Op::Resource { id: ctx.id(*sym), argument }, ty.unwrap(), access, pos, &[])
                 }
             }
             Name(_) | Field { .. } if matches!(target, Some(Target::Variant(..))) => {
@@ -947,6 +960,7 @@ impl Tree<'_> {
                 }
             }
             Index { base, index } => {
+                let (base, index) = ctx.checked.index(self.file, base, index);
                 if let Some(Target::Sym(registry)) = ctx.res.refs.get(&(self.file, base.id))
                     && ctx.sigs.registries.contains_key(registry)
                 {
@@ -956,11 +970,9 @@ impl Tree<'_> {
                         self.expr(index, false)?
                     };
                     self.val(Op::RegistryGet { id: ctx.id(*registry) }, ty.unwrap(), pos, &[key])
-                } else if let Some(Target::Sym(component)) = ctx.res.refs.get(&(self.file, index.id))
-                    && matches!(ctx.checked.types.get(&(self.file, base.id)), Some(Type::Entity))
-                {
-                    let entity = self.expr(base, false)?;
-                    self.node(Op::Component { id: ctx.id(*component) }, ty.unwrap(), access, pos, &[entity])
+                } else if let Some((key, component)) = ctx.checked.column(self.file, expr) {
+                    let entity = self.expr(key, false)?;
+                    self.node(Op::Component { id: ctx.id(component) }, ty.unwrap(), access, pos, &[entity])
                 } else {
                     let base = self.expr(base, true)?;
                     let index = self.expr(index, false)?;
@@ -1170,9 +1182,6 @@ impl Tree<'_> {
                 let value = self.expr(base, false)?;
                 self.val(Op::Block, ty.unwrap(), pos, &[value])
             }
-            Call { callee, .. } if matches!(&callee.kind, Field { base, name } if matches!(&base.kind, Name(name) if name == "world") && name == "snapshot") => {
-                self.val(Op::Snapshot, ty.unwrap(), pos, &[])
-            }
             Call { callee, args, .. } if matches!(ctx.res.refs.get(&(self.file, callee.id)), Some(Target::Variant(..))) => {
                 let Target::Variant(owner, name) = &ctx.res.refs[&(self.file, callee.id)] else { unreachable!() };
                 let payload = &ctx.sigs.variants[owner].iter().find(|variant| &variant.name == name).unwrap().payload;
@@ -1186,6 +1195,12 @@ impl Tree<'_> {
             Force(inner) => {
                 let src = self.expr(inner, true)?;
                 self.node(Op::Inside, ty.unwrap(), access, pos, &[src])
+            }
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::MissingEntry(_))) =>
+                self.val(Op::Construct { form: "none".into(), names: vec![] }, ty.unwrap(), pos, &[]),
+            Try(inner) if matches!(ctx.res.refs.get(&(self.file, inner.id)), Some(Target::Entry(..))) => {
+                let entry = self.expr(inner, false)?;
+                self.val(Op::Lift, ty.unwrap(), pos, &[entry])
             }
             Try(inner) => {
                 let src = self.expr(inner, true)?;
@@ -1217,6 +1232,11 @@ impl Tree<'_> {
                 let Name(name) = &callee.kind else { unreachable!() };
                 match (name.as_str(), args.as_slice()) {
                     ("Map" | "OrderedMap" | "Set" | "Array", []) => self.val(Op::Construct { form: name.to_ascii_lowercase(), names: vec![] }, ty.unwrap(), pos, &[]),
+                    ("snapshot", []) => self.val(Op::Snapshot, ty.unwrap(), pos, &[]),
+                    ("emit", [arg]) => {
+                        let event = self.expr(&arg.value, false)?;
+                        self.val(Op::Emit, unit(), pos, &[event])
+                    }
                     ("spawn", args) => {
                         let mut slots = vec![];
                         for arg in args {
@@ -1331,7 +1351,8 @@ impl Tree<'_> {
                 self.val(Op::Apply { plan }, ty.unwrap(), pos, &[arguments])
             }
             Block(body) => return self.source_block(body, &ty.unwrap()),
-            Call { callee, args, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+            Call { callee, .. } if matches!(&callee.kind,Field{name,..} if name=="add"||name=="remove") => {
+                let args = crate::framework::arguments(expr);
                 let Field { base, name } = &callee.kind else { unreachable!() };
                 let entity = self.expr(base, false)?;
                 let arg = &args[0].value;
@@ -1481,7 +1502,29 @@ impl Tree<'_> {
                 } else { self.register(define)? },
                 StmtKind::Expr(expr) => self.expr(expr, false)?,
                 StmtKind::Assign { place, op: None, value } => {
-                    if let ExprKind::Index { base, index } = &place.kind
+                    if let Some((key, component)) = self.ctx.checked.column(self.file, place) {
+                        let id = self.ctx.id(component);
+                        let ty = Ty::Named { id: id.clone() };
+                        let entity = self.expr(key, false)?;
+                        let src = self.expr(value, false)?;
+                        let target = self.slot("entity", prim("entity"), Mode::Val);
+                        let item = self.slot("item", ty.clone(), Mode::Val);
+                        let read = self.local(&target, pos, false);
+                        let cell = self.node(Op::Component { id: id.clone() }, ty.clone(), Access::Read, pos, &[read]);
+                        let probe = self.val(Op::Load, app(prim("optional"), ty.clone()), pos, &[cell]);
+                        self.nodes[probe].edges[0].r#use = Use::Probe;
+                        let dest = self.local(&target, pos, false);
+                        let write = self.node(Op::Component { id: id.clone() }, ty, Access::Write, pos, &[dest]);
+                        let payload = self.local(&item, pos, false);
+                        let store = self.val(Op::Store, unit(), pos, &[write, payload]);
+                        let dest = self.local(&target, pos, false);
+                        let payload = self.local(&item, pos, false);
+                        let install = self.val(Op::Install { id }, unit(), pos, &[dest, payload]);
+                        let branch = self.optional_branch(probe, install, store, unit(), pos);
+                        let body = self.scope(item, src, branch, pos, false);
+                        self.scope(target, entity, body, pos, false)
+                    } else if let ExprKind::Index { base, index } = &place.kind
+                        && let (base, index) = self.ctx.checked.index(self.file, base, index)
                         && matches!(
                             self.ctx.checked.types.get(&(self.file, base.id)),
                             Some(Type::Map(..) | Type::OrderedMap(..))
@@ -1666,10 +1709,6 @@ impl Tree<'_> {
                     let branch = self.optional_branch(read, no, yes, result.clone(), pos);
                     children.push(self.scope(subject, init, branch, pos, false));
                     break;
-                }
-                StmtKind::Emit(value) => {
-                    let value = self.expr(value, false)?;
-                    self.val(Op::Emit, unit(), pos, &[value])
                 }
                 StmtKind::Guard { conds, otherwise } => {
                     let (checks, mut branches) = self.checks(conds)?;
@@ -1941,7 +1980,7 @@ fn imports(artifact: &Artifact, shapes: &HashMap<(String, String), &Decl>) -> Re
                         refs.push((id.clone(), Some(Usage::Fields), vec![name.clone()]));
                     }
                 }
-                Op::Resource { id }
+                Op::Resource { id, .. }
                 | Op::Component { id }
                 | Op::Install { id }
                 | Op::Remove { id }
@@ -2095,6 +2134,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
     };
     let mut artifacts = vec![];
     for (file, (path, module)) in program.files.iter().enumerate() {
+        if !instance_check && module.implicit { continue; }
         let pkg = module.module.join(".");
         let domain = match module.domain.as_str() {
             "sim" => Domain::Sim,
@@ -2114,6 +2154,10 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
             patches: vec![],
         };
         for (index, source) in module.decls.iter().enumerate() {
+            if !instance_check && let DeclKind::Impl { .. } = &source.kind {
+                let iface = sigs.implementations[&res.decl_syms[&(file, index)]].iface;
+                if program.files[res.symbols[iface.0].file].1.implicit { continue; }
+            }
             if let DeclKind::Define(define) = &source.kind {
                 let stage = Id::named(artifact.pkg.clone(), "$entries".into());
                 let mut decl = Decl {

@@ -64,7 +64,7 @@ Faux 把参数传递给函数的方式明确分成四种，声明处和调用处
 
 ```fx
 use std.shell
-use std.shell.{SaveSlot, SaveTicket}
+use std.shell.{SaveSlot, SaveTicket, snapshot}
 
 // 只读位置：检查背包库存时不复制 Map
 fn has_item(items: ref Map<Text, i32>, name: Text, need: i32) -> bool {
@@ -85,23 +85,23 @@ fn transfer(from: inout Map<Text, i32>, to: inout Map<Text, i32>, name: Text, co
 
 // 所有权转移：把不可复制的存档票据向下移交
 fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
-    shell.write_save(move ticket, slot, world.snapshot())
+    shell.write_save(move ticket, slot, snapshot())
 }
 ```
 
 使用位置传递与所有权移交时，有四条由编译器和运行器共同保障的规则：
 
-- 语法位置：`&` 和 `move` 只能直接写在函数调用的实参前面（以及 `query(&C)` 中），不能作为普通表达式单独出现。
+- 语法位置：`&` 和 `move` 只能直接写在函数调用的实参前面，不能作为普通表达式单独出现。
 - 类型严格匹配：按值传递时 `T` 可以自动抬升为 `T?`，但用 `&x` 交给 `ref` / `inout` 参数、或用 `move x` 交给 `own` 参数时，类型必须完全相同，因为被调者操作的是原槽本身。
 - 移交后失效：`move x` 之后不能再使用 `x`。在条件分支里，只要任意一支移交了 `x`，分支之后 `x` 都算已经移交；在循环体内不能 `move` 循环外面声明的变量。
 - 重叠检查：同一次调用中显式传入两个指向重叠位置的 `inout` 实参（例如 `transfer(&bag, &bag, "药水", 1)`）时，若两者是同一个变量、同一个字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入函数前检查（若补丁用 `next(...)` 换了实参，进入下游前会再检查一次）。位置的完整规则见 [位置与别名](places.md)。
 
 ## 可选断言：`pure`、`touches`、`nosuspend`
 
-一个函数读写了哪些组件、会不会挂起、是不是纯计算，由编译器从函数体自动推导，不强制手写。作者可以把其中几项写成签名末尾的断言让编译器检查：
+一个函数读写了哪些状态、会不会挂起、是不是纯计算，由编译器从函数体自动推导，不强制手写。作者可以把其中几项写成签名末尾的断言让编译器检查：
 
-- `pure`：断言这段源码自身不读写世界也不发效果（如上面的 `manhattan`）。
-- `touches ...`：断言这段源码自身只接触列出的资源或组件，例如 `system advance_clock in logic touches clock`。
+- `pure`：断言这段源码自身不读写会话状态也不发效果（如上面的 `manhattan`）。
+- `touches ...`：断言这段源码自身只接触列出的状态，例如 `fn advance_clock() touches clock { clock.tick += 1 }`。
 - `nosuspend`：标记必须当场同步返回的外部回调边界。
 
 `pure` 和 `touches` 只约束这段源码自己，不阻止模组补丁往里加入新的读写；当补丁打破这一事实时，失效的是依赖该前提的预编原生版本，而不是拒绝模组。`nosuspend` 则是硬边界：如果模组向其下游注入了 `yield` 并沿调用链传播到此处，加载时会报错并给出完整路径。

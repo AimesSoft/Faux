@@ -60,6 +60,7 @@ ln -sf ../base.png "$OUT/assets/link.png"
 cp "$OUT/base.png" "$OUT/assets/ok.png"
 cat > "$OUT/escape.fx" <<'FX'
 module mod_escape : view
+use std.game.*
 use wgpu.gfx.*
 
 system escape in render {
