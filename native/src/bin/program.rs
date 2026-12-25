@@ -359,7 +359,7 @@ fn input_value(
                 None
             }
         }
-        Layout::Map(item) | Layout::RegistryMap(_, item) => {
+        Layout::Map(key_ty, item) => {
             let Some(rows) = value.as_array() else {
                 return Ok(None);
             };
@@ -368,23 +368,13 @@ fn input_value(
                 let Some([key, data]) = row.as_array().map(Vec::as_slice) else {
                     return Ok(None);
                 };
-                let key = if let Layout::RegistryMap(key_ty, _) = shape {
-                    let Some(Value::String(name)) = input_value(program, linked, key_ty, key)?
-                    else {
-                        return Ok(None);
-                    };
-                    name
-                } else {
-                    let Some(number) = key.as_i64().and_then(|number| i32::try_from(number).ok())
-                    else {
-                        return Ok(None);
-                    };
-                    number.to_string()
+                let Some(key) = input_value(program, linked, key_ty, key)? else {
+                    return Ok(None);
                 };
                 let Some(data) = input_value(program, linked, item, data)? else {
                     return Ok(None);
                 };
-                if output.insert(key, data).is_some() {
+                if output.insert(faux_exec::key::name(&key), data).is_some() {
                     return Ok(None);
                 }
             }

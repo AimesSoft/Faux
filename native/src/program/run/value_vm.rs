@@ -191,6 +191,7 @@ fn value_op(op: &Op) -> bool {
         | Case(..)
         | Index(..)
         | Key(..)
+        | KeyPlace(..)
         | Read(..)
         | TryRead(..)
         | ProbePlace(..)
@@ -229,6 +230,7 @@ fn value_op(op: &Op) -> bool {
                 | ValueBuiltin::TextConcat
                 | ValueBuiltin::ArrayLength
                 | ValueBuiltin::MapLength
+                | ValueBuiltin::MapKeys
                 | ValueBuiltin::ArrayFirst
                 | ValueBuiltin::ArrayContains
                 | ValueBuiltin::ColorRgb
@@ -385,6 +387,7 @@ waiter.end:0 - Return "out""#.parse().unwrap();
         let mut lane = code.link().unwrap();
         let codec = Codec {
             layouts: &program.config.layouts,
+            keys: program.config.keys(),
             ids: runtime_ids(&program),
         };
         let mut meter = [8, 1];

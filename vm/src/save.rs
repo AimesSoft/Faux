@@ -522,7 +522,7 @@ pub fn encode_rt_value(
                 return Err(format!("布局 `{layout_name}` 期望映射值"));
             };
             let key = |key: &rt::Key| {
-                let value = crate::key::load(cfg, runtime_ids, key_ty, key)
+                let value = crate::key::load(cfg.keys(), runtime_ids, key_ty, key)
                     .ok_or_else(|| format!("`{layout_name}` 的键与布局 `{key_ty}` 不符"))?;
                 encode_rt_value(cfg, runtime_ids, key_ty, &crate::runtime::pack(runtime_ids, &value, cfg, key_ty), meta)
             };
@@ -685,7 +685,7 @@ pub fn encode_rt_value(
 
 /// 将 `EncodedValue` 按目标二档布局解码并严格校验为 `faux_runtime::Value`。
 fn store_key(cfg: &Config, ids: &rt::RuntimeIds, ty: &str, key: &rt::Value) -> rt::Key {
-    crate::key::store(cfg, ids, ty, &crate::runtime::unpack(ids, key, cfg, ty))
+    crate::key::store(cfg.keys(), ids, ty, &crate::runtime::unpack(ids, key, cfg, ty))
 }
 
 pub fn decode_rt_value(
@@ -1183,7 +1183,7 @@ fn pack_json_literal(
                     .keys()
                     .parse(key_ty, k)
                     .ok_or_else(|| format!("常量映射 `{ty}` 的键 `{k}` 不合布局 `{key_ty}`"))?;
-                let key = crate::key::store(cfg, runtime_ids, key_ty, &key);
+                let key = crate::key::store(cfg.keys(), runtime_ids, key_ty, &key);
                 out.insert(key, pack_json_literal(cfg, runtime_ids, item, v)?);
             }
             rt::Value::Map(out)

@@ -1726,6 +1726,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::ArrayContains
                             | crate::program::Builtin::MapRemove
                             | crate::program::Builtin::MapLength
+                            | crate::program::Builtin::MapKeys
                             | crate::program::Builtin::Abs
                             | crate::program::Builtin::EntryName
                             | crate::program::Builtin::TextCodes
@@ -1965,7 +1966,7 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                     let target = body.get(place);
                     body.bridge(pc as i128, &target, &word(0), None);
                 }
-                Index(dst, src, index) | Key(dst, src, index) => {
+                Index(dst, src, index) | Key(dst, src, index) | KeyPlace(dst, src, index) => {
                     let place = body.get(src);
                     let index = body.get(index);
                     let out = body.slots[dst].clone();

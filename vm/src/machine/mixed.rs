@@ -224,6 +224,12 @@ impl MixedWorld<'_> {
     pub fn collection_len(&self, place: &Place) -> faux_runtime::Result<i32> {
         self.world.native_read().collection_len(place)
     }
+    pub fn map_keys(&self, place: &Place) -> faux_runtime::Result<Vec<faux_runtime::Key>> {
+        self.world.native_read().map_keys(place)
+    }
+    pub fn key_place(&self, place: &Place, key: faux_runtime::Key) -> faux_runtime::Result<Place> {
+        self.world.native_read().key_place(place, key)
+    }
     pub fn array_first(&self, place: &Place) -> faux_runtime::Result<Option<faux_runtime::Value>> {
         self.world.native_read().array_first(place)
     }

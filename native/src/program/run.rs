@@ -11,6 +11,7 @@ use faux_exec::{
     model::Fault,
     reference::{Event, ExecutionFault},
 };
+use faux_exec::key::Keys;
 use faux_runtime as rt;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -540,6 +541,7 @@ impl TextPool<'_> {
 
 struct Codec<'a, I = rt::RuntimeIds> {
     layouts: &'a Names<Layout>,
+    keys: Keys<'a>,
     ids: I,
 }
 impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
@@ -554,6 +556,19 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
     }
     fn variant(&self, name: &str) -> u32 {
         self.ids.borrow().variants.resolve(name).unwrap()
+    }
+    /// 键值的存储键。
+    fn key(&self, ty: &str, key: &rt::Value) -> rt::Key {
+        match (&self.layouts[ty], key) {
+            (Layout::I32, rt::Value::Word(word)) => rt::Key::Int(*word as i32),
+            (Layout::RegistryId(_), rt::Value::Word(word)) => rt::Key::registry(*word as u32),
+            _ => faux_vm::key::store(self.keys, self.ids.borrow(), ty, &self.decode(ty, key)),
+        }
+    }
+    /// 表里的键按键序列成数组。
+    fn sorted_keys(&self, array: &str, stored: Vec<rt::Key>) -> rt::Value {
+        let Layout::Array(ty) = &self.layouts[array] else { unreachable!() };
+        self.to_value(array, &faux_vm::key::sorted(self.keys, self.ids.borrow(), ty, stored))
     }
     fn entry(&self, name: &str) -> u32 {
         self.ids.borrow().entries.resolve(name).unwrap()
@@ -575,7 +590,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             Layout::Array(ty) | Layout::FixedArray(ty, _) => {
                 rt::Layout::Array(Box::new(self.shape(ty)))
             }
-            Layout::Map(ty) | Layout::RegistryMap(_, ty) => {
+            Layout::Map(_, ty) => {
                 rt::Layout::Map(Box::new(self.shape(ty)))
             }
             Layout::Text | Layout::SaveTicket => rt::Layout::Text,
@@ -607,23 +622,14 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                     .map(|item| self.to_value(ty, item))
                     .collect(),
             ),
-            Layout::Map(ty) => rt::Value::Map(
+            Layout::Map(key_ty, ty) => rt::Value::Map(
                 value
                     .as_object()
                     .unwrap()
                     .iter()
                     .map(|(key, item)| {
-                        (rt::Key::Int(key.parse().unwrap()), self.to_value(ty, item))
-                    })
-                    .collect(),
-            ),
-            Layout::RegistryMap(_, ty) => rt::Value::Map(
-                value
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, item)| {
-                        (rt::Key::registry(self.entry(key)), self.to_value(ty, item))
+                        let key = self.keys.parse(key_ty, key).unwrap();
+                        (faux_vm::key::store(self.keys, self.ids.borrow(), key_ty, &key), self.to_value(ty, item))
                     })
                     .collect(),
             ),
@@ -778,30 +784,12 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
             (Layout::Array(ty) | Layout::FixedArray(ty, _), rt::Value::Array(values)) => {
                 Value::Array(values.iter().map(|item| self.decode(ty, item)).collect())
             }
-            (Layout::Map(ty), rt::Value::Map(values)) => Value::Object(
+            (Layout::Map(key_ty, ty), rt::Value::Map(values)) => Value::Object(
                 values
                     .iter()
                     .map(|(key, value)| {
-                        let rt::Key::Int(key) = key else {
-                            unreachable!()
-                        };
-                        (key.to_string(), self.decode(ty, value))
-                    })
-                    .collect(),
-            ),
-            (Layout::RegistryMap(_, ty), rt::Value::Map(values)) => Value::Object(
-                values
-                    .iter()
-                    .map(|(key, value)| {
-                        (
-                            self.ids
-                                .borrow()
-                                .entries
-                                .identity(key.registry_id().unwrap())
-                                .unwrap()
-                                .to_owned(),
-                            self.decode(ty, value),
-                        )
+                        let key = faux_vm::key::load(self.keys, self.ids.borrow(), key_ty, key).unwrap();
+                        (faux_exec::key::name(&key), self.decode(ty, value))
                     })
                     .collect(),
             ),
@@ -869,7 +857,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                     ),
                 }
             }
-            (Layout::Map(ty) | Layout::RegistryMap(_, ty), rt::Value::Map(items)) => {
+            (Layout::Map(_, ty), rt::Value::Map(items)) => {
                 rt::Value::Map(
                     items
                         .into_iter()
@@ -916,7 +904,7 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                         .collect(),
                 )
             }
-            (Layout::Map(ty) | Layout::RegistryMap(_, ty), rt::Value::Map(items)) => {
+            (Layout::Map(_, ty), rt::Value::Map(items)) => {
                 rt::Value::Map(
                     items
                         .into_iter()
@@ -978,17 +966,9 @@ impl<I: std::borrow::Borrow<rt::RuntimeIds>> Codec<'_, I> {
                         })
                     })
             }
-            (Layout::Map(item), R::Map(values)) => values
-                .iter()
-                .all(|(k, v)| matches!(k, rt::Key::Int(_)) && self.rt_value_fits(item, v)),
-            (Layout::RegistryMap(key_ty, item), R::Map(values)) => {
-                matches!(self.layouts.get(key_ty), Some(Layout::RegistryId(entries)) if values.iter().all(|(k, v)| {
-                    k.registry_id()
-                        .and_then(|id| ids.entries.identity(id))
-                        .is_some_and(|name| entries.iter().any(|e| e == name))
-                        && self.rt_value_fits(item, v)
-                }))
-            }
+            (Layout::Map(key_ty, item), R::Map(values)) => values.iter().all(|(key, value)| {
+                faux_vm::key::load(self.keys, ids, key_ty, key).is_some() && self.rt_value_fits(item, value)
+            }),
             (Layout::Sum(cases), R::Case(tag, payload)) => {
                 ids.variants.identity(*tag).is_some_and(|name| {
                     cases
@@ -1011,8 +991,8 @@ fn supported(layouts: &Names<Layout>, id: &str, seen: &mut BTreeSet<String>) -> 
         }
         Layout::Array(ty)
         | Layout::FixedArray(ty, _)
-        | Layout::Map(ty)
-        | Layout::RegistryMap(_, ty) => supported(layouts, ty, seen),
+        => supported(layouts, ty, seen),
+        Layout::Map(key, ty) => supported(layouts, key, seen) && supported(layouts, ty, seen),
         layout => {
             scalar(layout)
                 || matches!(
@@ -1528,7 +1508,7 @@ impl HostedSession {
         let mut interpreted = Vec::<Interpreted>::new();
         let mut stubs = BTreeMap::<String, *const super::hosted::Entry>::new();
         let mut guarded = BTreeMap::<String, u64>::new();
-        let widths = Codec { layouts: &program.config.layouts, ids };
+        let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
                 let native = calls.get(name).copied().filter(|&callee| interpret.is_none() || entries[callee].lowering.inputs.is_none());
@@ -1627,7 +1607,7 @@ impl HostedEntry {
         patched: &BTreeSet<String>) -> Result<Self, String>
     {
         let target = &lowering.target;
-        let widths = Codec { layouts: &program.config.layouts, ids };
+        let widths = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids };
         let mut constants = Default::default();
         let tables = lowering.fill(program, ids, strings, &mut constants, patched).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
         let table_words: Vec<_> = tables.iter().map(|table| table.as_ptr()).collect();
@@ -2276,14 +2256,7 @@ impl Context<'_> {
         }
     }
     fn key(&self, ty: &str, value: u64) -> rt::Key {
-        if matches!(self.codec.layouts[ty], Layout::RegistryId(_)) {
-            return rt::Key::registry(value as u32);
-        }
-        match self.raw(ty, value) {
-            rt::Value::Text(key) => rt::Key::text(&key),
-            rt::Value::Word(key) => rt::Key::Int(key as i32),
-            _ => unreachable!("集合键布局不符"),
-        }
+        self.codec.key(ty, &self.raw(ty, value))
     }
     fn index(&self, ty: &str, value: u64) -> Result<i32, u32> {
         self.codec
@@ -2547,6 +2520,11 @@ impl Context<'_> {
                     Some(self.project(left, step).map_err(|error| {
                         if error == 5 && self.world.fast().collection_len(&self.places[left as usize]).is_ok() { missing } else { error }
                     })?)
+                }
+                Op::KeyPlace(_, _, key) => {
+                    let key = self.key(ty(key), right);
+                    let place = self.world.fast().key_place(&self.places[left as usize], key).map_err(world_fault)?;
+                    Some(self.place(place))
                 }
                 Op::ProbeIndex(dst, base, key) => {
                     let projection = match self.codec.layouts[ty(base)] {
@@ -2818,6 +2796,10 @@ impl Context<'_> {
                             let edit = rt::Edit::Remove(self.key(ty(&args[1]), right));
                             let value = self.world.fast_mut().edit(&self.places[left as usize], &edit).map_err(world_fault)?;
                             self.optional(ty(dst), value)
+                        }
+                        MapKeys => {
+                            let stored = self.world.fast().map_keys(&self.places[left as usize]).map_err(world_fault)?;
+                            self.value(self.codec.sorted_keys(ty(dst), stored))
                         }
                         MapLength => {
                             let len = self
@@ -3607,6 +3589,7 @@ impl<'a, E: Entries> Session<'a, E> {
         let config = &program.config;
         let codec = Codec {
             layouts: &config.layouts,
+            keys: config.keys(),
             ids: ids.clone(),
         };
         let local_ids: rt::DenseIds = config.layouts.keys().cloned().collect();

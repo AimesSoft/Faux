@@ -2497,6 +2497,13 @@ impl Fast {
         let (side, path) = self.route(place);
         self.cell(place.root, side)?.has_key(path, key)
     }
+    /// 遍历的一行：键还在时是它的位置，不在时是一个失效的位置，读写它才出故障。
+    pub fn key_place(&self, place: &Place, key: Key) -> Result<Place> {
+        if self.has_key(place, &key)? { return self.project(place, Step::Key(key)); }
+        let mut place = place.clone();
+        place.path.push((Step::Key(key), (0, 0)));
+        Ok(place)
+    }
     /// 表里的键，次序不定。
     pub fn map_keys(&self, place: &Place) -> Result<Vec<Key>> {
         let (side, path) = self.route(place);

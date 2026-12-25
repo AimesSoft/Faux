@@ -119,7 +119,10 @@ enum StepPlan {
     AdvanceFrozen(Option<Operand>),
     OpenArray,
     AdvanceArray,
-    ProbeIndex(Option<MapKey>, Layout),
+    ProbeIndex(Layout),
+    ProbeKey(MapKey),
+    MapKeys(String),
+    KeyPlace(MapKey),
     Array(Builtin, Option<Operand>),
     MapRemove(MapKey),
     Emit(String, Operand),
@@ -184,22 +187,42 @@ enum ContainerEdit {
 enum MapKey {
     Int,
     Registry,
+    /// 其余布局的键按键值编码：值在桥上怎样承载，和它的布局。
+    Encoded(Operand, String),
 }
 
 impl MapKey {
-    fn link(layout: Layout) -> Result<Self, String> {
-        match layout {
-            Layout::I32 => Ok(Self::Int),
-            Layout::RegistryId(_) => Ok(Self::Registry),
-            _ => Err(format!("混合桥不支持映射键布局：{layout:?}")),
+    fn link(ty: &str, layouts: &Names<Layout>, operand: Operand) -> Self {
+        match &layouts[ty] {
+            Layout::I32 => Self::Int,
+            Layout::RegistryId(_) => Self::Registry,
+            _ => Self::Encoded(operand, ty.into()),
         }
     }
 
-    fn decode(&self, word: u64) -> rt::Key {
+    fn decode(&self, call: &Call<'_, '_, '_>, word: u64) -> rt::Key {
         match self {
             Self::Int => rt::Key::Int(word as i32),
             Self::Registry => rt::Key::registry(word as u32),
+            Self::Encoded(operand, ty) => call.codec().key(ty, &call.read_value(operand, word)),
         }
+    }
+}
+
+/// 会话的布局表和和型的分支次序，读写值和表键都要用。
+struct Shapes {
+    names: Names<Layout>,
+    order: Names<Vec<String>>,
+}
+
+impl std::ops::Deref for Shapes {
+    type Target = Names<Layout>;
+    fn deref(&self) -> &Self::Target { &self.names }
+}
+
+impl Shapes {
+    fn codec<'a>(&'a self, ids: &'a rt::RuntimeIds) -> Codec<'a, &'a rt::RuntimeIds> {
+        Codec { layouts: &self.names, keys: Keys::new(&self.names, &self.order), ids }
     }
 }
 
@@ -214,7 +237,7 @@ struct Linked {
     saved: Option<Vec<(Operand, Option<usize>)>>,
     params: Vec<Operand>,
     result: Operand,
-    layouts: Rc<Names<Layout>>,
+    layouts: Rc<Shapes>,
     steps: Vec<StepPlan>,
     callees: OnceCell<Vec<Option<MixedEntry>>>,
     fields: OnceCell<Rc<RegionFields>>,
@@ -404,7 +427,7 @@ impl MixedTable<'_> {
         let leaf_tasks = interpreted_tasks(self.program);
         let mut entries = BTreeMap::<String, Rc<Linked>>::new();
         let dispatch = Rc::new(OnceCell::<BTreeMap<usize, Rc<Linked>>>::new());
-        let layouts = Rc::new(self.program.config.layouts.clone());
+        let layouts = Rc::new(Shapes { names: self.program.config.layouts.clone(), order: self.program.config.order.clone() });
         let shared = self.image.shared.as_ref();
         // 区域代码按本体编号编成；会话编号表的本体段不一致时整份回退原生桥，不重新生成代码。
         let mut keeps = None;
@@ -511,7 +534,7 @@ impl MixedTable<'_> {
         name: &str,
         index: usize,
         ids: &rt::RuntimeIds,
-        layouts: Rc<Names<Layout>>,
+        layouts: Rc<Shapes>,
         sleeping: &BTreeSet<String>,
         leaf_tasks: &BTreeSet<String>,
     ) -> Result<Linked, String> {
@@ -525,12 +548,10 @@ impl MixedTable<'_> {
             let param = region.header.signature.params.iter().position(|(key, _)| key == &slot);
             Ok((Operand::link(program, &ty)?, param))
         }).collect::<Result<Vec<_>, String>>()).transpose()?;
-        let codec = Codec {
-            layouts: &layouts,
-            ids,
-        };
+        let codec = layouts.codec(ids);
         let operand = |slot: &str| Operand::link(program, slot_type(region, slot));
         let result = |layout: &str| Operand::link(program, &Ty::Value(layout.into()));
+        let map_key = |slot: &str| Ok::<_, String>(MapKey::link(layout_id(slot_type(region, slot)), &layouts, operand(slot)?));
         let typed = |slot: &str| match operand(slot)? {
             Operand::Word(layout) => Ok(layout),
             _ => Err(format!("混合桥需要数值字槽：{name} {slot}")),
@@ -578,15 +599,14 @@ impl MixedTable<'_> {
                     Op::OpenInputs(_, layout) => StepPlan::OpenInputs(layout.clone()),
                     Op::AdvanceInput(_, dst, _) => StepPlan::AdvanceInput(dst.as_deref().map(operand).transpose()?),
                     Op::ProbeIndex(_, source, key) => {
-                        let key = typed(key)?;
-                        let map = matches!(layouts[layout_id(slot_type(region, source))], Layout::Map(_) | Layout::RegistryMap(..));
-                        StepPlan::ProbeIndex(if map { Some(MapKey::link(key.clone())?) } else { None }, key)
+                        let map = matches!(layouts[layout_id(slot_type(region, source))], Layout::Map(..));
+                        if map { StepPlan::ProbeKey(map_key(key)?) } else { StepPlan::ProbeIndex(typed(key)?) }
                     }
                     Op::Builtin(_, kind @ (Builtin::ArrayPush | Builtin::ArrayPop | Builtin::ArrayLength | Builtin::ArrayClear | Builtin::ArrayFirst | Builtin::ArrayContains | Builtin::MapLength), args, _) => {
                         StepPlan::Array(*kind, args.get(1).map(|name| operand(name)).transpose()?)
                     }
                     Op::Builtin(_, Builtin::MapRemove, args, _) => {
-                        StepPlan::MapRemove(MapKey::link(typed(&args[1])?)?)
+                        StepPlan::MapRemove(map_key(&args[1])?)
                     }
                     Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp
                         | Builtin::BitAnd | Builtin::BitOr | Builtin::BitXor | Builtin::FixBits | Builtin::FixFromBits, _, _) => StepPlan::Inline,
@@ -666,7 +686,9 @@ impl MixedTable<'_> {
                             .ok_or_else(|| format!("未链接变体：{tag}"))?,
                     ),
                     Op::Index(_, _, key) => StepPlan::Index(typed(key)?),
-                    Op::Key(_, _, key) => StepPlan::Key(MapKey::link(typed(key)?)?),
+                    Op::Key(_, _, key) => StepPlan::Key(map_key(key)?),
+                    Op::KeyPlace(_, _, key) => StepPlan::KeyPlace(map_key(key)?),
+                    Op::Builtin(dst, Builtin::MapKeys, _, _) => StepPlan::MapKeys(layout_id(slot_type(region, dst)).into()),
                     Op::RegistryLookup(dst, _, rows) => {
                         let layout = layout_id(slot_type(region, dst));
                         StepPlan::RegistryLookup {
@@ -708,11 +730,11 @@ impl MixedTable<'_> {
                     Op::Snapshot(_) => StepPlan::Snapshot,
                     Op::Write(_, src) => StepPlan::Write(operand(src)?),
                     Op::Put(_, key, src) => StepPlan::Edit(ContainerEdit::Put(
-                        MapKey::link(typed(key)?)?,
+                        map_key(key)?,
                         operand(src)?,
                     )),
                     Op::Remove(_, key) => {
-                        StepPlan::Edit(ContainerEdit::Remove(MapKey::link(typed(key)?)?))
+                        StepPlan::Edit(ContainerEdit::Remove(map_key(key)?))
                     }
                     Op::Insert(_, key, src) => {
                         StepPlan::Edit(ContainerEdit::Insert(typed(key)?, operand(src)?))
@@ -916,10 +938,7 @@ impl Linked {
 
 impl Call<'_, '_, '_> {
     fn codec(&self) -> Codec<'_, &rt::RuntimeIds> {
-        Codec {
-            layouts: &self.linked.layouts,
-            ids: self.context.runtime_ids(),
-        }
+        self.linked.layouts.codec(self.context.runtime_ids())
     }
 
     fn value(&mut self, value: rt::Value) -> u64 {
@@ -957,6 +976,14 @@ impl Call<'_, '_, '_> {
         let (tag, value) = value.map_or_else(|| ("none", rt::Value::Record(Default::default())), |value| ("some", value));
         let tag = self.codec().variant(tag);
         self.value(rt::Value::Case(tag, Box::new(value)))
+    }
+
+    /// 子项的值；没有这一项时是空的可选值。
+    fn probe(&mut self, handle: u64, step: Option<rt::Step>) -> Result<u64, u32> {
+        let world = self.context.world();
+        let projected = step.and_then(|step| world.project(&self.places[handle as usize], step).ok());
+        let data = projected.as_ref().map(|place| world.read(place)).transpose().map_err(world_fault)?;
+        Ok(self.optional(data))
     }
 
     /// 投影失败的状态码：容器本身还在而子项缺失时是 `missing`，否则位置已失效。
@@ -1038,7 +1065,7 @@ const STACK_RESULTS: usize = 16;
 struct SharedHosted {
     index: usize,
     compact: bool,
-    layouts: Rc<Names<Layout>>,
+    layouts: Rc<Shapes>,
     session: Rc<OnceCell<HostedSession>>,
 }
 
@@ -1046,7 +1073,7 @@ impl SharedHosted {
     /// 同步值调用：参数按链接好的寄存器编号收集，成功才把结果散回调用者。
     fn invoke_words(&self, context: &mut MixedRegionContext<'_, '_>, window: MixedWords<'_>) -> Result<(), Failure> {
         let session = self.session.get().unwrap();
-        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        let codec = self.layouts.codec(&session.ids);
         if self.compact {
             let entry = &session.entries[self.index];
             let mut frame = HostedFrame { session, entry, inputs: None, scratch: None, _heap: HeapMark::new(session) };
@@ -1082,7 +1109,7 @@ impl SharedHosted {
             }
         })?;
         let session = self.session.get().unwrap();
-        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        let codec = self.layouts.codec(&session.ids);
         Ok(MixedNativeOutcome::Returned(codec.decode(&session.entries[self.index].lowering.result, &value)))
     }
 
@@ -1091,7 +1118,7 @@ impl SharedHosted {
         params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &[String], &mut Vec<u64>, &mut TextPool<'_>)) -> Result<rt::Value, Failure>
     {
         let session = self.session.get().unwrap();
-        let codec = Codec { layouts: &self.layouts, ids: &session.ids };
+        let codec = self.layouts.codec(&session.ids);
         let mut frame = session.frame(self.index);
         {
             let layouts = &frame.entry.lowering.params;
@@ -1660,18 +1687,16 @@ unsafe extern "C" fn bridge(
                 _ => unreachable!("输入值与执行形不符"),
             }
         }
-        StepPlan::ProbeIndex(map, layout) => {
-            let path = match map {
-                Some(key) => Some(rt::Step::Key(key.decode(right))),
-                None => index(layout, right).map(rt::Step::Index),
-            };
-            let world = call.context.world();
-            let projected = path.and_then(|path| world.project(&call.places[left as usize], path).ok());
-            let data = match projected.as_ref().map(|place| world.read(place)).transpose() {
-                Ok(data) => data,
-                Err(fault) => return world_fault(fault),
-            };
-            call.optional(data)
+        StepPlan::ProbeIndex(layout) => match call.probe(left, index(layout, right).map(rt::Step::Index)) {
+            Ok(handle) => handle,
+            Err(status) => return status,
+        },
+        StepPlan::ProbeKey(key) => {
+            let key = key.decode(call, right);
+            match call.probe(left, Some(rt::Step::Key(key))) {
+                Ok(handle) => handle,
+                Err(status) => return status,
+            }
         }
         StepPlan::Array(kind, operand) => {
             let operand = operand.as_ref().map(|operand| call.read_value(operand, right));
@@ -1700,10 +1725,11 @@ unsafe extern "C" fn bridge(
             }
         }
         StepPlan::MapRemove(key) => {
+            let edit = rt::Edit::Remove(key.decode(call, right));
             let removed = call
                 .context
                 .world()
-                .edit(&call.places[left as usize], &rt::Edit::Remove(key.decode(right)));
+                .edit(&call.places[left as usize], &edit);
             match removed {
                 Ok(value) => call.optional(value),
                 Err(fault) => return world_fault(fault),
@@ -1803,10 +1829,25 @@ unsafe extern "C" fn bridge(
                 Err(_) => return call.missing(left, super::super::STACK_INDEX_BOUNDS),
             }
         }
-        StepPlan::Key(key) => match call.project(left, rt::Step::Key(key.decode(right))) {
+        StepPlan::Key(key) => match call.project(left, rt::Step::Key(key.decode(call, right))) {
             Ok(handle) => handle,
             Err(_) => return call.missing(left, super::super::MISSING_KEY),
         },
+        StepPlan::KeyPlace(key) => {
+            let key = key.decode(call, right);
+            let place = call.context.world().key_place(&call.places[left as usize], key);
+            match place {
+                Ok(place) => call.place(place),
+                Err(fault) => return world_fault(fault),
+            }
+        }
+        StepPlan::MapKeys(array) => {
+            let stored = call.context.world().map_keys(&call.places[left as usize]);
+            match stored {
+                Ok(stored) => call.value(call.codec().sorted_keys(array, stored)),
+                Err(fault) => return world_fault(fault),
+            }
+        }
         StepPlan::RegistryLookup { rows, result } => {
             let value = &rows[&(left as u32)];
             match (result, value) {
@@ -1887,10 +1928,10 @@ unsafe extern "C" fn bridge(
         StepPlan::Edit(operation) => {
             let edit = match operation {
                 ContainerEdit::Put(key, operand) => rt::Edit::Put(
-                    key.decode(right),
+                    key.decode(call, right),
                     call.read_value(operand, unsafe { extra.read() }),
                 ),
-                ContainerEdit::Remove(key) => rt::Edit::Remove(key.decode(right)),
+                ContainerEdit::Remove(key) => rt::Edit::Remove(key.decode(call, right)),
                 ContainerEdit::Insert(layout, operand) => {
                     let Some(index) = index(layout, right) else {
                         return 5;

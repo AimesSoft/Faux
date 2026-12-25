@@ -228,8 +228,8 @@ fn shapes(program: &Program, consulted: BTreeSet<String>, peeked: BTreeSet<Strin
         let layout = &program.config.layouts[&id];
         match layout {
             Layout::Record(_) | Layout::Sum(_) => pending.extend(layout.member_types().into_iter().cloned()),
-            Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => pending.push(item.clone()),
-            Layout::RegistryMap(key, item) => pending.extend([key.clone(), item.clone()]),
+            Layout::Array(item) | Layout::FixedArray(item, _) => pending.push(item.clone()),
+            Layout::Map(key, item) => pending.extend([key.clone(), item.clone()]),
             _ => {}
         }
         shapes.insert(id, shape(layout));
@@ -485,6 +485,13 @@ impl<'a> Emitter<'a> {
     fn layout(&self, id: &str) -> &'a Layout {
         self.peeked.borrow_mut().insert(id.to_owned());
         &self.program.config.layouts[id]
+    }
+
+    /// 注册表键的表的值布局；别的键走解释执行。
+    fn registry_map(&self, layout: &str) -> Lowered<String> {
+        let Layout::Map(key, item) = self.layout(layout) else { return Err("动态表的布局不是表".into()) };
+        if !matches!(self.layout(key), Layout::RegistryId(_)) { return Err("仅支持注册表键的动态表".into()); }
+        Ok(item.clone())
     }
 
     fn width(&self, layout: &str) -> Lowered<usize> {
@@ -1428,7 +1435,7 @@ impl<'a> Emitter<'a> {
                         }
                         (Slot::Words(words), PlaceProjection::Field(name)) => Slot::Words(format!("({words} + {})", self.offset(layout(base), name)?)),
                         (Slot::World(place), PlaceProjection::Key(key)) => {
-                            let Layout::RegistryMap(_, _) = self.layout(layout(base)) else { return Err("键探测仅支持注册表键".into()) };
+                            self.registry_map(layout(base))?;
                             let path = intern(&mut self.image.paths, (place.kind, place.path.clone()));
                             let [some, _] = self.optional_tags()?;
                             let probe = self.fresh("probe");
@@ -1499,8 +1506,8 @@ impl<'a> Emitter<'a> {
                 }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
-                    let Layout::RegistryMap(_, item) = self.layout(layout(base)) else { return Err("仅支持注册表键的动态表".into()); };
-                    if !matches!(self.layout(item), Layout::I32) { return Err("仅支持 i32 动态表项".into()); }
+                    let item = self.registry_map(layout(base))?;
+                    if !matches!(self.layout(&item), Layout::I32) { return Err("仅支持 i32 动态表项".into()); }
                     let path = intern(&mut self.image.paths, (place.kind, place.path));
                     let key = val(&slots, key)?;
                     let value = val(&slots, dst)?;

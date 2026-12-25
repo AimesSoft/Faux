@@ -28,6 +28,7 @@ pub(super) fn supports(op: &Op) -> bool {
             | Op::TryRead(..)
             | Op::Index(..)
             | Op::Key(..)
+            | Op::KeyPlace(..)
             | Op::Case(..)
             | Op::Equal(..)
             | Op::Convert(..)
@@ -207,6 +208,7 @@ impl<E: Entries> Interpreter<'_, '_, E> {
                 | Op::Adjust { dst, src, .. } => Some((dst, dispatch(slots[src], 0)?.unwrap())),
                 Op::Index(dst, src, key)
                 | Op::Key(dst, src, key)
+                | Op::KeyPlace(dst, src, key)
                 | Op::Equal(dst, src, key, _)
                 | Op::ProbeIndex(dst, src, key) => {
                     Some((dst, dispatch(slots[src], slots[key])?.unwrap()))

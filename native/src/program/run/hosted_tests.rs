@@ -69,7 +69,7 @@ right:12 - Return "text"
     let mut program = base.clone();
     program.regions.get_mut("right").unwrap().steps[2].op = Op::Const("text".into(), json!("added"));
     let ids = runtime_ids(&program);
-    let codec = Codec { layouts: &program.config.layouts, ids: &ids };
+    let codec = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids: &ids };
     let mut world = rt::Fast::default();
     for (name, (layout, value)) in &program.config.resources {
         let id = ids.resources.resolve(name).unwrap();
@@ -91,7 +91,7 @@ right:12 - Return "text"
     assert_ne!(left, hosted.entries[1].arrays[0].index);
 
     let mut structure = SealedStructure {
-        codec: &Codec { layouts: codec.layouts, ids: ids.clone() },
+        codec: &Codec { layouts: codec.layouts, keys: codec.keys, ids: ids.clone() },
         births: &Births(vec![]), entities: &mut BTreeMap::new(), extern_handler: None, host_requests: &mut vec![], visible: &[], emitted: &mut vec![],
     };
     let handles = [(0, "left"), (1, "right")].map(|(index, name)| {
@@ -200,7 +200,7 @@ right:28 - Return "txt"
     let targets = ["left".into(), "right".into()];
     let image = lower_all_native_hosted(&program, &roots, &targets).unwrap();
     let ids = runtime_ids(&program);
-    let codec = Codec { layouts: &program.config.layouts, ids: &ids };
+    let codec = Codec { layouts: &program.config.layouts, keys: program.config.keys(), ids: &ids };
     let mut world = rt::Fast::default();
     for (name, (layout, value)) in &program.config.resources {
         let id = ids.resources.resolve(name).unwrap();
@@ -247,7 +247,7 @@ right:28 - Return "txt"
         }
     });
     let mut structure = SealedStructure {
-        codec: &Codec { layouts: codec.layouts, ids: ids.clone() },
+        codec: &Codec { layouts: codec.layouts, keys: codec.keys, ids: ids.clone() },
         births: &births,
         entities: &mut entities,
         extern_handler: Some(&handler),

@@ -45,6 +45,10 @@ impl<'a> Keys<'a> {
         Self { layouts, order }
     }
 
+    pub fn layout(&self, ty: &str) -> &'a Layout {
+        &self.layouts[ty]
+    }
+
     /// 能不能作键。票据和世界快照没有值的次序，函数值的目标随会话变，都不行。
     pub fn sortable(&self, ty: &str) -> bool {
         let mut seen = std::collections::BTreeSet::new();

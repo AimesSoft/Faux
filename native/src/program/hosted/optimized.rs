@@ -90,7 +90,7 @@ impl Emitter<'_> {
     fn region_flat(&self, layout: &str) -> bool {
         match self.layout(layout) {
             Layout::Record(fields) => fields.values().all(|field| self.region_flat(field)),
-            Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..)
+            Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(..)
             | Layout::Sum(_) | Layout::Text | Layout::SaveTicket => false,
             _ => true,
         }
@@ -1067,7 +1067,7 @@ impl OptimizedEmitter<'_> {
                     Slot::Buffer(buffer) => format!("call->buffers[{buffer}].len"),
                     Slot::World(world) => {
                         let parent = self.place_layout_of(*value, env)?;
-                        let (Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..)) = self.legacy.layout(&parent) else { return Err("Len 的父位置不是集合".into()) };
+                        let (Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(..)) = self.legacy.layout(&parent) else { return Err("Len 的父位置不是集合".into()) };
                         let Kind::Resource(resource) = world.kind else { return Err("Len 仅支持资源集合".into()) };
                         let array = self.legacy.array(resource, &world.path, &parent)?;
                         let len = self.legacy.fresh("len");

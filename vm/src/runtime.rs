@@ -102,7 +102,7 @@ impl Decoder {
             (Self::Ticket, R::Text(text)) => serde_json::from_str(&text).unwrap(),
             (Self::Array(item), R::Array(items)) => Value::Array(items.into_iter().map(|value| Self::decode(table, ids, cfg, *item, value)).collect()),
             (Self::Map(item, ty), R::Map(items)) => Value::Object(items.into_iter().map(|(key, value)| {
-                (name(&key::load(cfg, ids, ty, &key).unwrap()), Self::decode(table, ids, cfg, *item, value))
+                (name(&key::load(cfg.keys(), ids, ty, &key).unwrap()), Self::decode(table, ids, cfg, *item, value))
             }).collect()),
             (Self::Record(fields), R::Record(values)) => Value::Object(fields.iter().zip(values.into_values()).map(|((key, item), value)| (key.clone(), Self::decode(table, ids, cfg, *item, value))).collect()),
             (Self::Sum(cases), R::Case(tag, value)) => {
@@ -149,7 +149,7 @@ pub(crate) fn pack(ids: &rt::RuntimeIds, value: &Value, cfg: &Config, ty: &str) 
                 .iter()
                 .map(|(key, value)| {
                     (
-                        key::store(cfg, ids, key_ty, &cfg.keys().parse(key_ty, key).unwrap()),
+                        key::store(cfg.keys(), ids, key_ty, &cfg.keys().parse(key_ty, key).unwrap()),
                         pack(ids, value, cfg, item),
                     )
                 })
@@ -197,7 +197,7 @@ pub(crate) fn unpack(ids: &rt::RuntimeIds, value: &rt::Value, cfg: &Config, ty: 
             values
                 .iter()
                 .map(|(key, val)| {
-                    let key = name(&key::load(cfg, ids, key_ty, key).unwrap());
+                    let key = name(&key::load(cfg.keys(), ids, key_ty, key).unwrap());
                     (key, unpack(ids, val, cfg, item))
                 })
                 .collect(),
@@ -315,7 +315,7 @@ impl Symbols {
                     })
             }
             (Layout::Map(key_ty, item), R::Map(values)) => values.iter().all(|(key, value)| {
-                key::load(cfg, &self.1, key_ty, key).is_some() && self.value_fits(value, cfg, item)
+                key::load(cfg.keys(), &self.1, key_ty, key).is_some() && self.value_fits(value, cfg, item)
             }),
             (Layout::Sum(cases), R::Case(tag, payload)) => {
                 self.1.variants.identity(*tag).is_some_and(|name| {
@@ -969,7 +969,7 @@ impl World {
                 rt::Step::Index(index) => CanonicalProjection::Index(*index),
                 rt::Step::Key(key) => {
                     let Layout::Map(ty, _) = &cfg.layouts[current] else { unreachable!() };
-                    CanonicalProjection::Key(name(&key::load(cfg, self.runtime_ids(), ty, key).expect("表键与布局不符")))
+                    CanonicalProjection::Key(name(&key::load(cfg.keys(), self.runtime_ids(), ty, key).expect("表键与布局不符")))
                 }
             };
             current = child_layout(&cfg.layouts[current], &projection);
@@ -1001,7 +1001,7 @@ impl World {
                 ),
                 CanonicalProjection::Key(key) => {
                     let Layout::Map(ty, _) = &cfg.layouts[current] else { unreachable!() };
-                    let key = key::store(cfg, self.runtime_ids(), ty, &cfg.keys().parse(ty, key).expect("表键与布局不符"));
+                    let key = key::store(cfg.keys(), self.runtime_ids(), ty, &cfg.keys().parse(ty, key).expect("表键与布局不符"));
                     let entry = match stamp { 0 => 0, _ => stamp.checked_sub(self.witness_offset() + 1).expect("规范键见证小于时钟偏移") };
                     (rt::Step::Key(key), (0, entry))
                 }
@@ -1017,31 +1017,18 @@ impl World {
     pub(crate) fn field_id(&self, key: &str) -> u32 { self.runtime_ids().fields.resolve(key).unwrap() }
     pub(crate) fn variant_id(&self, key: &str) -> u32 { self.runtime_ids().variants.resolve(key).unwrap() }
     pub(crate) fn key(&self, key: &Value, cfg: &Config, ty: &str) -> rt::Key {
-        key::store(cfg, self.runtime_ids(), ty, key)
+        key::store(cfg.keys(), self.runtime_ids(), ty, key)
     }
     /// 表里的键，按键序。
     pub(crate) fn map_keys(&mut self, place: &rt::Place, cfg: &Config, ty: &str) -> Outcome<Value> {
         self.check(place);
-        let mut keys = self.data.map_keys(place).map_err(fault)?;
-        let ids = self.runtime_ids();
-        if let Layout::RegistryId(entries) = &cfg.layouts[ty] {
-            // 会话内编号的次序不是条目在注册表里的次序。
-            let present: BTreeSet<_> = keys.iter().filter_map(rt::Key::registry_id).collect();
-            return Ok(entries.iter().filter(|name| ids.entries.resolve(name).is_some_and(|id| present.contains(&id))).map(|name| json!(name)).collect());
-        }
-        keys.sort_unstable();
-        Ok(keys.iter().map(|key| key::load(cfg, ids, ty, key).unwrap()).collect())
+        let stored = self.data.map_keys(place).map_err(fault)?;
+        Ok(key::sorted(cfg.keys(), self.runtime_ids(), ty, stored))
     }
     /// 遍历的一行：键还在时是它的位置，不在时是一个失效的位置。
     pub(crate) fn key_place(&mut self, place: &rt::Place, key: rt::Key) -> Outcome<rt::Place> {
-        match self.project_key(place, rt::Step::Key(key.clone())) {
-            Err(Fault::MissingKey) => {
-                let mut place = place.clone();
-                place.path.push((rt::Step::Key(key), (0, 0)));
-                Ok(place)
-            }
-            result => result,
-        }
+        self.check(place);
+        self.data.key_place(place, key).map_err(fault)
     }
     /// 登记一个文本，返回放进载荷字的编号；只在本帧内有效。
     pub(crate) fn text_word(&mut self, text: Rc<Value>) -> u64 {
