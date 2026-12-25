@@ -18,7 +18,9 @@
 use super::*;
 use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}, reference::{Event, FrameMeter}};
 use std::{cell::Cell, collections::BTreeMap};
+mod reenter;
 mod words;
+pub use reenter::{MixedCode, MixedCodeArg};
 pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
 
 /// 链接后的入口及其参数布局，只能用于签发它的会话。
@@ -85,6 +87,7 @@ pub(super) enum NativeState {
     Resume(MixedNativeResume),
 }
 
+#[derive(Clone)]
 enum Route {
     Code(usize),
     Native(MixedNative, Option<MixedNativeWords>),
@@ -326,7 +329,7 @@ pub struct MixedNativeContext<'frame, 'code> {
 
 impl<'code> MixedNativeContext<'_, 'code> {
     pub fn region(&mut self) -> MixedRegionContext<'_, 'code> {
-        MixedRegionContext { driver: self.driver, metered: self.owner.is_some() }
+        MixedRegionContext { driver: self.driver, metered: self.owner.is_some(), owner: self.owner }
     }
     pub fn world(&mut self) -> MixedWorld<'_> {
         MixedWorld { world: &mut self.driver.world, cfg: &self.driver.code.cfg, session: self.driver.mixed_identity.as_ref().unwrap() }
@@ -738,6 +741,10 @@ impl Code {
                 _ => return Err(format!("根或排队入口须使用基础计费键：{}", key.region)),
             };
             if route.replace(resolved).is_some() { return Err(format!("重复的混合入口：{}", key.region)); }
+        }
+        // 发布时每个区域只登记所属模块那个域的入口；中立模块和模拟域的纯函数也会被表现代码调用，沿用同一份。
+        for (view, sim) in view_routes.iter_mut().zip(&routes) {
+            if view.iter().all(Option::is_none) { *view = sim.clone(); }
         }
         let view_crosses = view_routes.iter().enumerate().any(|(target, entries)| entries.iter().any(|route| matches!(route, Some(Route::Native(..))) || matches!(route, Some(Route::Code(region)) if *region != target)));
         if view_crosses { session.view_calls = Some(Routes::link(self, view_routes)); }

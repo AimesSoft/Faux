@@ -909,7 +909,7 @@ impl<'a> Lower<'a> {
                 if let (Shape::Leaf(Leaf::Registry), [src]) = (&shape, srcs.as_slice()) {
                     self.opt(OptOp::EntryName(dst, *src));
                 } else {
-                    self.opt(OptOp::Pack(dst, shape, srcs));
+                    self.opt(OptOp::Pack(dst, Rc::new(shape), srcs));
                 }
                 Ok(dst)
             }
@@ -958,7 +958,7 @@ impl<'a> Lower<'a> {
     fn unpack(&mut self, pending: Option<(Vec<Reg>, Shape)>, src: Reg) {
         if let Some((dsts, shape)) = pending {
             if !dsts.is_empty() {
-                self.opt(OptOp::Unpack(dsts, shape, src));
+                self.opt(OptOp::Unpack(dsts, Rc::new(shape), src));
             }
         }
     }
@@ -1119,7 +1119,7 @@ impl<'a> Lower<'a> {
         for (leaves, shape, index) in unpacks {
             let dsts = self.regs(&leaves);
             if !dsts.is_empty() {
-                self.opt(OptOp::Unpack(dsts, shape, index));
+                self.opt(OptOp::Unpack(dsts, Rc::new(shape), index));
             }
         }
         self.prologue_at = self.ops.len();
@@ -2718,7 +2718,7 @@ impl<'a> Lower<'a> {
             Transfer::Copy(dst) => self.copy(dst, src),
             Transfer::Unpack(dsts, shape) => {
                 if !dsts.is_empty() {
-                    self.opt(OptOp::Unpack(dsts, shape, src));
+                    self.opt(OptOp::Unpack(dsts, Rc::new(shape), src));
                 }
             }
         }

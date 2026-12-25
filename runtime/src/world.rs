@@ -14,7 +14,7 @@ mod snapshot_tests;
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
-pub use region_v2::{REGION_V2_FAULT, RegionArrayV2, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2, RegionSumV2};
+pub use region_v2::{REGION_V2_FAULT, RegionArrayV2, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2, RegionSumV2, region_v2_host};
 mod windows;
 pub use windows::{FramePlace, FrameSchema, FrameWindows};
 pub use oracle::Oracle;
@@ -2460,6 +2460,25 @@ impl Fast {
         }
         let mut clock = self.numbers.witness;
         self.with_cell_mut(place.root, side, |cell| cell.store_signed_pair(path, words, &mut clock))?;
+        Ok(true)
+    }
+    /// 借出平铺记录的全部字，按会话布局的格次序。`count` 是布局的格数；跨扩展列的整积没有连续的字，返回空。
+    pub fn with_cells<T>(&self, place: &Place, count: usize, read: impl FnOnce(&[u64]) -> T) -> Result<Option<T>> {
+        let (side, path) = self.route(place);
+        if self.has_sides && place.path.is_empty() && !self.columns.get(&place.root.address().0).ok_or(InvalidLocation)?.sides.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.cell(place.root, side)?.cells(path, count)?.map(read))
+    }
+    /// 整个写入平铺记录，检查与 `store_signed_pair` 相同；要分列写时返回假，什么也没写。
+    pub fn store_cells(&mut self, place: &Place, words: &[u64]) -> Result<bool> {
+        let (side, path) = self.route(place);
+        if self.cell(place.root, side)?.cells(path, words.len())?.is_none() { return Ok(false); }
+        if self.has_sides && path.is_empty() && place.path.is_empty() && !self.columns[&place.root.address().0].sides.is_empty() {
+            return Ok(false);
+        }
+        let mut clock = self.numbers.witness;
+        self.with_cell_mut(place.root, side, |cell| cell.store_cells(path, words, &mut clock))?;
         Ok(true)
     }
     pub fn read_pair_i32(&self, place: &Place) -> Result<u64> {

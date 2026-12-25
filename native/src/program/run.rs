@@ -1220,6 +1220,9 @@ trait Structure {
     fn push_host_request(&mut self, request: faux_vm::HostRequest);
     /// 当前段看得见的某种事件，按发出的先后。
     fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value>;
+    /// 执行一个解释函数到返回，参数和结果按字槽传。期间不得使用回调借到的世界和账本。
+    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, result: *mut u64, texts: &mut TextPool<'_>)
+        -> Result<(), faux_vm::Failure>;
     fn emit(&mut self, world: &mut rt::Fast, layout: &str, value: rt::Value);
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32>;
     fn destroy(&mut self, world: &mut rt::Fast, entity: u64) -> Result<(), u32>;
@@ -1248,6 +1251,9 @@ struct SealedStructure<'a, 'b> {
 }
 
 impl Structure for SealedStructure<'_, '_> {
+    fn interpret(&mut self, _: &Interpreted, _: bool, _: *const u64, _: *mut u64, _: &mut TextPool<'_>) -> Result<(), faux_vm::Failure> {
+        unreachable!("封闭会话的区域只调用区域")
+    }
     fn births(&self) -> &[u64] { &self.births.0 }
     fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
     fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {
@@ -1337,8 +1343,41 @@ struct HostedActivation {
     pairs: Vec<Option<PairCursor>>,
 }
 
+/// 区域代码调用的解释函数：入口槽指向通用桩，桩经宿主回调回到解释器。
+struct Interpreted {
+    /// `id` 是它在会话解释函数表里的下标。
+    _data: Box<super::hosted::Entry>,
+    code: faux_vm::MixedCode,
+    /// 参数的布局和字宽。
+    params: Vec<(String, usize)>,
+    result: (String, usize),
+}
+
+/// 宿主操作：调用解释函数。`index` 是解释函数表下标，`install` 是计量标志。
+const INTERPRET: u32 = 31;
+/// 解释器里出的故障已带完整位点，存在会话里，区域只负责退出。
+const FOREIGN_FAULT: u32 = 24;
+
+/// 入口槽里的通用桩。
+extern "C" fn interpreted_entry(context: *const rt::RegionContextV2, data: *mut c_void) -> u32 {
+    unsafe {
+        let call = &*data.cast::<super::hosted::Call>();
+        let mut operands = super::hosted::Operands { entry: 0, index: (*call.entry).id, born: 0, install: call.metered.into(),
+            key: 0, value: 0, output: call.result, input: call.params };
+        rt::region_v2_host(context, INTERPRET, ptr::from_mut(&mut operands).cast())
+    }
+}
+
+/// 链接一个改由解释器执行的被调者。
+type LinkCode<'a> = &'a dyn Fn(&str) -> Result<faux_vm::MixedCode, String>;
+
 struct HostedSession {
     plan: RefCell<rt::RegionPlanV2>,
+    /// 重入用的计划：外层区域占着 `plan` 时，内层从这里取，用完放回；不够时从 `pristine` 复制。
+    spare_plans: RefCell<Vec<rt::RegionPlanV2>>,
+    pristine: rt::RegionPlanV2,
+    interpreted: Vec<Interpreted>,
+    foreign_fault: Cell<Option<faux_vm::Failure>>,
     entries: Vec<HostedEntry>,
     data: super::hosted::StaticData,
     literals: HashMap<String, u64>,
@@ -1420,7 +1459,7 @@ impl HostedSession {
     }
 
     fn link(world: &rt::Fast, image: &Image, indices: impl IntoIterator<Item = usize>, library: &Library,
-        program: &Program, ids: &rt::RuntimeIds) -> Result<Self, String>
+        program: &Program, ids: &rt::RuntimeIds, interpret: Option<LinkCode<'_>>) -> Result<Self, String>
     {
         let indices = indices.into_iter().collect::<Vec<_>>();
         let calls = indices.iter().enumerate().map(|(index, &image_index)| {
@@ -1434,9 +1473,33 @@ impl HostedSession {
         let mut input_sources = Vec::new();
         let mut columns = BTreeMap::new();
         // 入口槽指向被调者的代码和描述符；描述符在 `entries` 的堆上，之后不再移动。
+        // 共享世界里，没有区域入口或要按次准备事件的被调者改由解释器进入。
+        let mut interpreted = Vec::<Interpreted>::new();
+        let mut stubs = BTreeMap::<String, *const super::hosted::Entry>::new();
+        let widths = Codec { layouts: &program.config.layouts, ids };
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
-                let &callee = calls.get(name).ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
+                let native = calls.get(name).copied().filter(|&callee| interpret.is_none() || entries[callee].lowering.inputs.is_none());
+                if let (None, Some(interpret)) = (native, interpret) {
+                    let entry = match stubs.get(name) {
+                        Some(&entry) => entry,
+                        None => {
+                            let signature = &program.regions[name].header.signature;
+                            let sized = |layout: &str| (layout.to_owned(), widths.words(layout));
+                            let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
+                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), slots: ptr::null(),
+                                buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
+                            let entry = ptr::from_ref(&*data);
+                            interpreted.push(Interpreted { _data: data, code: interpret(name)?,
+                                params: signature.params.iter().map(|(_, ty)| sized(super::layout_id(ty))).collect(),
+                                result: sized(&signature.result) });
+                            stubs.insert(name.clone(), entry);
+                            entry
+                        }
+                    };
+                    return Ok(super::hosted::EntrySlot { code: interpreted_entry, entry });
+                }
+                let callee = native.ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
                 Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
             }).collect::<Result<Vec<_>, String>>()?;
             let entry = &mut entries[index];
@@ -1459,7 +1522,8 @@ impl HostedSession {
             ..Default::default()
         };
         let events = entries.iter().any(|entry| !entry.lowering.events.is_empty());
-        Ok(Self { plan: RefCell::new(plan), events, entries, data, literals, input_sources, ids: ids.clone(),
+        Ok(Self { pristine: plan.fork(), plan: RefCell::new(plan), spare_plans: Default::default(), interpreted,
+            foreign_fault: Default::default(), events, entries, data, literals, input_sources, ids: ids.clone(),
             pool: Cell::new(Some(Box::new(scratch))), heap: Box::into_raw(super::hosted::Heap::new()) })
     }
 
@@ -1608,11 +1672,23 @@ impl HostedFrame<'_> {
         // 短调用通常没有宿主操作。首个回调才借缓冲组、初始化查询状态。
         let mut queries = None;
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
-            _fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
+            fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let HostedScratch { storage, dynamic_texts, .. } =
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
             let args = unsafe { &*data.cast::<Operands>() };
+            if operation == INTERPRET {
+                let mut texts = TextPool { session, dynamic: dynamic_texts };
+                let target = &session.interpreted[args.index];
+                return match structure.interpret(target, args.install != 0, args.input, args.output, &mut texts) {
+                    Ok(()) => 0,
+                    Err(failure) => {
+                        session.foreign_fault.set(Some(failure));
+                        fault_out.kind = FOREIGN_FAULT;
+                        rt::REGION_V2_FAULT
+                    }
+                };
+            }
             let source = &session.entries[args.entry];
             let count = &source.host_ops[operation as usize];
             count.set(count.get() + 1);
@@ -1917,9 +1993,17 @@ impl HostedFrame<'_> {
         };
         // 生成器已计入内联的数组写入；经入口槽调用的下游不在此标记内。
         let reads_arrays_only = entry.lowering.reads_arrays_only && entry.slots.is_empty();
-        let status = unsafe { world.with_region_v2_host_access(&mut session.plan.borrow_mut(), &mut cursor, budget, fuel, &mut fault,
+        let mut primary = session.plan.try_borrow_mut().ok();
+        let mut spare = primary.is_none().then(|| session.spare_plans.borrow_mut().pop().unwrap_or_else(|| session.pristine.fork()));
+        let plan = primary.as_deref_mut().or(spare.as_mut()).unwrap();
+        let status = unsafe { world.with_region_v2_host_access(plan, &mut cursor, budget, fuel, &mut fault,
             entry.code, ptr::from_mut(&mut call).cast(), reads_arrays_only, callback) }.expect("托管区域计划不属于当前世界");
+        session.spare_plans.borrow_mut().extend(spare);
         if status == 0 { return Ok(()); }
+        if fault.kind == FOREIGN_FAULT {
+            let faux_vm::Failure { kind, site, .. } = session.foreign_fault.take().unwrap();
+            return Err((kind, site));
+        }
         assert_eq!(status, rt::REGION_V2_FAULT, "未知托管区域退出状态");
         assert_ne!(fault.kind, 23, "从 {} 进入的区域代码里已证明的断言不成立（生成的 C 第 {} 行）", entry.lowering.target, fault.site);
         let kind = match fault.kind {
@@ -3363,7 +3447,7 @@ impl<'a> Session<'a> {
         }
         if !image.hosted.is_empty() {
             session.context.hosted = Some(HostedSession::link(session.context.world.fast(), image, 0..image.hosted.len(), library,
-                program, &session.context.codec.ids)?);
+                program, &session.context.codec.ids, None)?);
         }
         Ok(session)
     }

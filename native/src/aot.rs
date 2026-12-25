@@ -309,6 +309,13 @@ pub struct AotModule {
     mode: BundleMode,
 }
 
+/// 设 FAUX_AOT_REPORT 时列出没进区域入口的函数和原因；它们由解释器执行。
+fn report_rejected(rejected: &[(String, String)]) {
+    if std::env::var_os("FAUX_AOT_REPORT").is_some() {
+        for (name, reason) in rejected { eprintln!("{name}：没有区域入口，{reason}"); }
+    }
+}
+
 /// 会话里由解释器执行的部分：装载时优化过的字节码。原生执行的区域只供内联。
 fn interpreter_code(program: &Program, image: &Image, plan: &SessionPlan) -> Result<faux_vm::Code, String> {
     let native = native_regions(&image.interpret_bridged(plan));
@@ -389,10 +396,7 @@ impl AotModule {
             entries: entries.into_iter().collect(),
         };
         let rejected = image.select_shared_hosted(program, &plan, &sealed_symbols, &BTreeMap::new());
-        // 设 FAUX_AOT_REPORT 时列出没进区域入口的函数和原因；它们走较慢的宿主桥。
-        if std::env::var_os("FAUX_AOT_REPORT").is_some() {
-            for (name, reason) in &rejected { eprintln!("{name}：没有区域入口，{reason}"); }
-        }
+        report_rejected(&rejected);
         let exports: Vec<usize> = sealed_symbols.values().copied().collect();
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(program, &image, &plan)?;
@@ -455,12 +459,13 @@ impl AotModule {
             })
             .collect();
         image.append_table(table.image);
-        let _ = image.select_shared_hosted(
+        let rejected = image.select_shared_hosted(
             &current.program,
             &audit.plan,
             &sealed_symbols,
             &table_symbols,
         );
+        report_rejected(&rejected);
         let artifact = compile_image(&image, cache_dir, &exports, true)?;
         let code = interpreter_code(&current.program, &image, &audit.plan)?;
         Ok((

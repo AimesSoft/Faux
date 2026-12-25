@@ -365,6 +365,8 @@ enum Change<'a> {
     Edit(&'a Edit),
     Copy(&'a Packed),
     SignedPair([i64; 2]),
+    /// 平铺记录的全部字，按格次序。
+    Cells(&'a [u64]),
 }
 impl Grid {
     fn follow_mut(&mut self, path: &GridPath) -> &mut Grid {
@@ -695,6 +697,12 @@ impl Grid {
             };
         }
         let edit = match edit {
+            Change::Cells(words) => {
+                if !matches!(shape.plan, Plan::Fields(_)) || shape.cells != words.len() { return Err(InvalidLocation); }
+                debug_assert!(shape.is_flat());
+                self.words[at..at + words.len()].copy_from_slice(words);
+                return Ok(None);
+            }
             Change::SignedPair(words) => {
                 let Plan::Fields(fields) = &shape.plan else { return Err(InvalidLocation) };
                 if fields.len() != 2 || !fields.values().all(|(_, child)| matches!(child.scalar, Some(Scalar::I32 | Scalar::I64 | Scalar::Fix))) {
@@ -1094,6 +1102,16 @@ impl Packed {
     }
     pub(crate) fn store_signed_pair(&mut self, path: &[(Step, Witness)], words: [i64; 2], clock: &mut Serial) -> Result<()> {
         self.grid.edit(0, &self.shape, path, Change::SignedPair(words), clock).map(|_| ())
+    }
+    /// 平铺记录的全部字；另存的大记录没有连续的字。
+    pub(crate) fn cells(&self, path: &[(Step, Witness)], count: usize) -> Result<Option<&[u64]>> {
+        let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;
+        if !matches!(shape.plan, Plan::Fields(_)) || shape.cells != count { return Ok(None); }
+        debug_assert!(shape.is_flat());
+        Ok(Some(&grid.words[at..at + count]))
+    }
+    pub(crate) fn store_cells(&mut self, path: &[(Step, Witness)], words: &[u64], clock: &mut Serial) -> Result<()> {
+        self.grid.edit(0, &self.shape, path, Change::Cells(words), clock).map(|_| ())
     }
     pub(crate) fn pair_i32(&self, path: &[(Step, Witness)]) -> Result<u64> {
         let (grid, at, shape) = self.grid.locate(0, &self.shape, path)?;

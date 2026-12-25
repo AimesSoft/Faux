@@ -54,6 +54,33 @@ impl Shape {
             Self::Sum(_, width) => 1 + width,
         }
     }
+
+    /// 记录或和型，而且每个叶只凭字本身就能换成 JSON：不含文本和条目。
+    pub(crate) fn plain(&self) -> bool {
+        fn leaves(shape: &Shape) -> bool {
+            match shape {
+                Shape::Leaf(leaf) => !matches!(leaf, Leaf::Text | Leaf::Registry),
+                Shape::Record(fields) | Shape::Sum(fields, _) => fields.iter().all(|(_, shape)| leaves(shape)),
+            }
+        }
+        !matches!(self, Self::Leaf(_)) && leaves(self)
+    }
+
+    /// 全由数、布尔和句柄组成的记录：各叶的字与原生区域的字窗口逐一相同。和型的分支编号两边不同，不在此列。
+    pub(crate) fn record(layout: &str, cfg: &faux_exec::ir::Config) -> Option<Self> {
+        use faux_exec::abi::Layout;
+        fn shape(layout: &str, cfg: &faux_exec::ir::Config) -> Option<Shape> {
+            Some(Shape::Leaf(match &cfg.layouts[layout] {
+                Layout::Record(_) => return Shape::record(layout, cfg),
+                Layout::Bool => Leaf::Bool,
+                Layout::Entity => Leaf::Entity,
+                Layout::Snapshot => Leaf::Snapshot,
+                other => Leaf::Number(Number::of(other)?),
+            }))
+        }
+        let Layout::Record(fields) = &cfg.layouts[layout] else { return None };
+        fields.iter().map(|(field, ty)| Some((field.clone(), shape(ty, cfg)?))).collect::<Option<_>>().map(Self::Record)
+    }
 }
 
 /// 载荷裸字解释成叶时的做法。
@@ -158,9 +185,9 @@ pub(crate) enum OptOp {
     /// 离开内联帧：结束该激活号的局部。
     Release(Reg),
     /// 平铺的叶拼成执行形的值：目标旁寄存器（或字寄存器）、形状、各叶。
-    Pack(Reg, Shape, Vec<Reg>),
+    Pack(Reg, std::rc::Rc<Shape>, Vec<Reg>),
     /// 执行形的值拆成叶：各叶、形状、源寄存器。
-    Unpack(Vec<Reg>, Shape, Reg),
+    Unpack(Vec<Reg>, std::rc::Rc<Shape>, Reg),
     /// 注册表条目字换成执行形的条目名（旁寄存器）。
     EntryName(Reg, Reg),
     /// 位置是否有效。

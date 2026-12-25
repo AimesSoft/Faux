@@ -43,6 +43,14 @@ fn fault(error: rt::Fault) -> Fault {
         rt::Fault::ResumeMismatch => unreachable!(),
     }
 }
+/// 平铺记录与世界里连续各格的对应。
+pub(crate) struct Span {
+    cells: usize,
+    /// 按叶的次序：格的位置，以及取回窄整数时先左后右移的位数。
+    leaves: Vec<(usize, u8)>,
+    /// 记录和叶的总数，写入时推进序号用。
+    nodes: u64,
+}
 struct Symbols(Names<u32>, rt::RuntimeIds);
 fn registry_key(id: u32) -> rt::Key {
     rt::Key::Int((id ^ (1 << 31)) as i32)
@@ -671,6 +679,8 @@ pub struct World {
     query_entities: Vec<(u64, u64)>,
     inserted: Vec<u64>,
     pub(crate) copied: u64,
+    /// 整条写记录时排格用的缓冲。
+    cells: Vec<u64>,
     pub(crate) witnesses: u64,
 }
 impl World {
@@ -873,6 +883,7 @@ impl World {
             checkpoint: None,
             inserted: vec![],
             copied: 0,
+            cells: vec![],
             witnesses: 0,
         }
     }
@@ -1820,6 +1831,61 @@ impl World {
         let words = self.data.read_signed_pair(place).map_err(fault)?;
         self.copied += 16;
         Ok(words)
+    }
+    /// 平铺记录各叶在格里的位置；含文本、容器或和型的布局没有。
+    pub(crate) fn link_span(&self, shape: &crate::opt::Shape, layout: &str, cfg: &Config) -> Option<Span> {
+        use crate::opt::{Leaf, Shape};
+        fn walk(world: &World, shape: &Shape, abi: &rt::AbiShape, at: usize, span: &mut Span) -> Option<()> {
+            span.nodes += 1;
+            match (shape, &abi.plan) {
+                (Shape::Record(fields), rt::Plan::Fields(cells)) => {
+                    for (field, shape) in fields {
+                        let (offset, abi) = cells.get(&world.field_id(field))?;
+                        walk(world, shape, abi, at + offset, span)?;
+                    }
+                }
+                (Shape::Leaf(leaf), rt::Plan::Word) if *leaf != Leaf::Text => {
+                    let shift = match leaf {
+                        Leaf::Number(Number::Integer { bits, signed: true, .. }) => 64 - bits,
+                        _ => 0,
+                    };
+                    span.leaves.push((at, shift));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        if !matches!(shape, Shape::Record(_)) { return None; }
+        let abi = self.native_shape(cfg, layout);
+        let mut span = Span { cells: abi.cells, leaves: vec![], nodes: 0 };
+        walk(self, shape, &abi, 0, &mut span)?;
+        (span.leaves.len() == span.cells && span.cells != 0).then_some(span)
+    }
+    /// 平铺记录按叶的次序逐字交出；要分列读时返回假。
+    pub(crate) fn read_span(&mut self, place: &rt::Place, span: &Span, mut each: impl FnMut(usize, u64)) -> Outcome<bool> {
+        self.check(place);
+        let read = self.data.with_cells(place, span.cells, |cells| {
+            for (index, &(at, shift)) in span.leaves.iter().enumerate() {
+                each(index, ((cells[at] << shift) as i64 >> shift) as u64);
+            }
+        }).map_err(fault)?;
+        if read.is_none() { return Ok(false); }
+        self.copied += 8 * span.cells as u64;
+        Ok(true)
+    }
+    pub(crate) fn write_span(&mut self, place: &rt::Place, span: &Span, word: impl Fn(usize) -> u64) -> Outcome<bool> {
+        self.check(place);
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.resize(span.cells, 0);
+        for (index, &(at, _)) in span.leaves.iter().enumerate() { cells[at] = word(index); }
+        let stored = self.data.store_cells(place, &cells[..span.cells]).map_err(fault);
+        self.cells = cells;
+        if stored? {
+            self.serial += span.nodes;
+            self.copied += 8 * span.cells as u64;
+            return Ok(true);
+        }
+        Ok(false)
     }
     pub(crate) fn read_word(&mut self, place: &rt::Place) -> Outcome<u64> {
         self.check(place);

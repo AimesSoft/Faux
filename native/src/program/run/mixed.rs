@@ -453,7 +453,7 @@ impl MixedTable<'_> {
                             let index = hosted_indices.len();
                             hosted_indices.push(image_index);
                             let lowering = &self.image.hosted[image_index];
-                            let compact = lowering.param_words <= STACK_PARAMS && lowering.result_words <= 1
+                            let compact = lowering.param_words <= STACK_PARAMS && lowering.result_words <= STACK_RESULTS
                                 && lowering.buffers.is_empty() && lowering.inputs.is_none();
                             Rc::new(SharedHosted { index, compact, layouts: layouts.clone(), session: hosted_session.clone() })
                         }).clone()
@@ -469,18 +469,19 @@ impl MixedTable<'_> {
                 Some((callback, words))
             })
             .map_err(|error| link_error.unwrap_or(error))?;
-        // 区域内调用的被调者经入口槽进入，VM 不一定解析到它们；选版已保证它们都选上了区域版。
+        // 区域内调用的被调者经入口槽进入，VM 不一定解析到它们；没选上区域版的由解释器执行。
         let mut cursor = 0;
         while let Some(&image_index) = hosted_indices.get(cursor) {
             cursor += 1;
             for callee in &self.image.hosted[image_index].calls {
-                let callee = shared.unwrap().enabled[callee];
+                let Some(&callee) = shared.unwrap().enabled.get(callee) else { continue };
+                if self.image.hosted[callee].inputs.is_some() { continue; }
                 if !hosted_indices.contains(&callee) { hosted_indices.push(callee); }
             }
         }
         if !hosted_indices.is_empty() {
             let linked = HostedSession::link(session.native_world(), self.image, hosted_indices, &self.library,
-                self.program, session.runtime_ids())?;
+                self.program, session.runtime_ids(), Some(&|name| session.link_code(name)))?;
             assert!(hosted_session.set(linked).is_ok());
         }
         if entries.is_empty() {
@@ -1029,7 +1030,8 @@ impl Call<'_, '_, '_> {
 }
 
 // 短调用在栈上收集最多八个参数字，较宽的窗口复用会话缓冲组。
-const STACK_PARAMS: usize = 8;
+const STACK_PARAMS: usize = 32;
+const STACK_RESULTS: usize = 16;
 
 /// 共享世界里的区域入口：代码是构建时编好的，装载后链接到会话世界并按会话程序填字表，
 /// 参数与返回值按会话编号平铺。
@@ -1049,7 +1051,7 @@ impl SharedHosted {
             let entry = &session.entries[self.index];
             let mut frame = HostedFrame { session, entry, inputs: None, scratch: None, _heap: HeapMark::new(session) };
             let mut params = [0; STACK_PARAMS];
-            let mut result = [0];
+            let mut result = [0; STACK_RESULTS];
             let params = &mut params[..entry.lowering.param_words];
             let result = &mut result[..entry.lowering.result_words];
             window.params(params);
@@ -1107,8 +1109,9 @@ impl SharedHosted {
             frame.prepare_inputs(context.inputs(layout));
         }
         let metered = context.metered();
+        let raw = ptr::from_mut(&mut *context).cast();
         let outcome = context.with_native_region_extern(|world, entities, host, budget, fuel| {
-            frame.enter(world, &mut SharedStructure { entities, host, codec }, budget, fuel, metered, window)
+            frame.enter(world, &mut SharedStructure { entities, host, codec, context: raw }, budget, fuel, metered, window)
         });
         outcome.map_err(|(kind, site)| context.failure(kind, site))
     }
@@ -1119,6 +1122,8 @@ struct SharedStructure<'a, 'b, 'c, 'd> {
     entities: &'a mut faux_vm::MixedEntities<'b>,
     host: &'a mut faux_vm::MixedRegionHost<'d>,
     codec: &'a Codec<'c, &'c rt::RuntimeIds>,
+    /// 进入本次区域的上下文，只在解释被调者时借出。
+    context: *mut c_void,
 }
 
 fn exec_status(fault: Fault) -> u32 {
@@ -1131,6 +1136,26 @@ fn exec_status(fault: Fault) -> u32 {
 }
 
 impl Structure for SharedStructure<'_, '_, '_, '_> {
+    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, result: *mut u64, texts: &mut TextPool<'_>)
+        -> Result<(), Failure>
+    {
+        let mut from = 0;
+        let args: Vec<_> = target.params.iter().enumerate().map(|(index, (layout, width))| {
+            let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
+            from += width;
+            if target.code.flat(index) { return faux_vm::MixedCodeArg::Words(words); }
+            faux_vm::MixedCodeArg::Value(self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts)))
+        }).collect();
+        let (layout, width) = &target.result;
+        let result = unsafe { std::slice::from_raw_parts_mut(result, *width) };
+        // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
+        let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
+        if let Some(value) = context.interpret(&target.code, metered, args.into_iter(), result)? {
+            self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
+        }
+        assert!(self.entities.direct(), "解释函数出生的实体号与世界出生号失去对应");
+        Ok(())
+    }
     fn births(&self) -> &[u64] { &[] }
     fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
     fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {

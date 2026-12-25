@@ -250,12 +250,17 @@ impl Code {
             O::SelectSide(dst, test, yes, no) => { side(*dst)?; word(*test)?; side(*yes)?; side(*no) }
             O::Disjoint(dst, places) => { word(*dst)?; places.iter().try_for_each(|reg| side(*reg)) }
             O::Pack(dst, shape, srcs) => {
-                if matches!(entry(*dst)?, Register::Word(..)) && !matches!(shape, Shape::Leaf(_)) {
+                if matches!(entry(*dst)?, Register::Word(..)) && !matches!(**shape, Shape::Leaf(_)) {
                     return Err(());
                 }
                 flat(shape, srcs)
             }
-            O::Unpack(dsts, shape, _) | O::Load(dsts, shape, _, _) => {
+            O::Unpack(..) | O::Load(..) => {
+                let (dsts, shape) = match op {
+                    O::Unpack(dsts, shape, _) => (dsts, &**shape),
+                    O::Load(dsts, shape, _, _) => (dsts, shape),
+                    _ => unreachable!(),
+                };
                 if let O::Load(_, _, layout, src) = op {
                     place(*src)?;
                     self.cfg.layouts.get(layout).ok_or(())?;

@@ -276,6 +276,24 @@ pub struct RegionPlanV2 {
 impl RegionPlanV2 {
     /// 本计划里这个数组的描述符被重描述了几次。
     pub fn array_describes(&self, array: RegionArrayV2) -> u64 { self.arrays[array.index].describes }
+
+    /// 链接相同、发布状态从头开始的另一份计划。区域里重入另一个区域时两层各用一份，
+    /// 内层不改外层已交给生成代码的描述符；同一字段和数组在两份计划里编号相同。
+    pub fn fork(&self) -> Self {
+        Self { world: self.world.clone(), linked: self.linked.clone(), linked_pending: true, cache_epoch: None,
+            query: None, query_recheck: false, query_columns: 0, required: Vec::new(), without: Vec::new(), optional: Vec::new(),
+            arrays: self.arrays.iter().map(|link| ArrayLink { column: link.column, offset: link.offset,
+                element: link.element.clone(), pages: Vec::new(), cached: None, describes: 0 }).collect(),
+            array_views: Vec::new(), readonly_revision: None, read_revision: None }
+    }
+}
+
+/// 生成代码里 `n3_region_v2_host` 的 Rust 写法，供宿主自己写的入口使用。
+///
+/// # Safety
+/// `context` 来自当前同步入口，且该入口启用了宿主桥；操作包按桥的约定填好。
+pub unsafe fn region_v2_host(context: *const RegionContextV2, operation: u32, operands: *mut c_void) -> u32 {
+    unsafe { ((*context).callbacks.host.expect("区域入口没有宿主桥"))(context, operation, operands) }
 }
 
 /// 世界独占；目录中的地址不跨回调交给生成代码保存。
@@ -430,8 +448,9 @@ impl Fast {
     ///
     /// # Safety
     /// 入口及桥须遵守头文件的同步协议：入口不跨回调保存借出地址，操作包只含调用方数据；
-    /// 桥不得借助别名访问世界或账本，不得重入当前区域、替换世界、变更会话布局、
-    /// 开始或结束事务、挂起或跨边界展开。
+    /// 桥不得借助别名访问世界或账本，替换世界、变更会话布局、
+    /// 开始或结束事务、挂起或跨边界展开。桥可以同步进入另一个区域，但要用另一份计划（见 `RegionPlanV2::fork`），
+    /// 并且在那次进入期间不碰自己收到的借用。
     /// 只可在桥的调用期间使用桥收到的借用；运行时不借用任何其他引擎状态。
     pub unsafe fn with_region_v2_host(&mut self, plan: &mut RegionPlanV2, cursor: &mut Option<Cursor>,
         budget: &mut u64, fuel: &mut u64, fault: &mut RegionFaultV2, entry: RegionEntryV2,

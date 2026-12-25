@@ -96,6 +96,8 @@ enum Slot {
     Cell(u64),
     Object(Value),
     Shared(Rc<Value>),
+    /// 平铺成字的记录或和型；要 JSON 时才换，换过的留着。
+    Flat(Rc<Flat>),
     Pair(u64, Rc<[String; 2]>),
     WidePair([i64; 2], Rc<[String; 2]>),
     MaybeEntity(Option<u64>),
@@ -109,6 +111,14 @@ enum Slot {
     Row(Rc<[Value]>, u32),
     Block(usize),
     Offset(usize, usize),
+}
+struct Flat {
+    words: Box<[u64]>,
+    shape: Rc<crate::opt::Shape>,
+    value: std::cell::OnceCell<Value>,
+}
+impl Flat {
+    fn value(&self) -> &Value { self.value.get_or_init(|| opt::plain_value(&self.shape, &self.words)) }
 }
 impl Slot {
     fn materialized(&self) -> std::borrow::Cow<'_, Place> {
@@ -132,7 +142,7 @@ impl Slot {
             Self::WidePair(..) => 16,
             Self::MaybeEntity(Some(_)) => 8,
             Self::Object(value) => crate::runtime::payload(value),
-            Self::Shared(_) => 0,
+            Self::Shared(_) | Self::Flat(_) => 0,
             _ => 0,
         }
     }
@@ -152,6 +162,7 @@ impl Slot {
     fn borrowed(&self) -> Option<&Value> {
         match self {
             Self::Shared(value) => Some(value),
+            Self::Flat(flat) => Some(flat.value()),
             Self::Row(rows, index) => Some(&rows[*index as usize]),
             Self::Object(value) => Some(value),
             _ => None,
@@ -167,6 +178,7 @@ impl Slot {
             Self::Cell(bits) => Value::from(*bits as i32),
             Self::Object(value) => value.clone(),
             Self::Shared(value) => value.as_ref().clone(),
+            Self::Flat(flat) => flat.value().clone(),
             Self::Row(rows, index) => rows[*index as usize].clone(),
             _ => unreachable!(),
         }
@@ -1781,7 +1793,7 @@ impl Driver<'_> {
                         self.places += 1;
                     }
                     regs.set(*$dst, value);
-                    if TRACE && matches!(*regs.get(*$dst), Slot::Object(_) | Slot::Shared(_) | Slot::Cell(_)) {
+                    if TRACE && matches!(*regs.get(*$dst), Slot::Object(_) | Slot::Shared(_) | Slot::Flat(_) | Slot::Cell(_)) {
                         suffix!(" {}", val!($dst));
                     }
                 }};

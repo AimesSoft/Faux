@@ -83,7 +83,7 @@ right:12 - Return "text"
     let artifact = compile_image(&image, &out, &exports, false).unwrap();
     let indices = [("left", false), ("right", true)].map(|(name, tabled)|
         image.hosted.iter().position(|entry| entry.target == name && entry.tabled == tabled).unwrap());
-    let hosted = HostedSession::link(&world, &image, indices, &artifact.library, &program, &ids).unwrap();
+    let hosted = HostedSession::link(&world, &image, indices, &artifact.library, &program, &ids, None).unwrap();
     assert_eq!(&hosted.data.strings[..image.hosted_data.strings.len()], &image.hosted_data.strings);
     assert_eq!(hosted.data.strings.last().unwrap(), "added");
     let left = hosted.entries[0].arrays[0].index;
@@ -230,7 +230,7 @@ right:28 - Return "txt"
     let _ = std::fs::remove_dir_all(&out);
     let exports: Vec<_> = image.symbols.values().copied().collect();
     let artifact = compile_image(&image, &out, &exports, false).unwrap();
-    let hosted = HostedSession::link(&world, &image, 0..image.hosted.len(), &artifact.library, &program, &ids).unwrap();
+    let hosted = HostedSession::link(&world, &image, 0..image.hosted.len(), &artifact.library, &program, &ids, None).unwrap();
 
     let extern_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u64>)>::new()));
     let recorded = extern_calls.clone();

@@ -469,41 +469,32 @@ impl Image {
         for name in &candidates {
             let pick = || -> Result<usize, String> {
                 if sleeping.contains(name) { return Err("可让出".into()); }
-                let tabled = version(&name).ok_or("未绑定本体原生版")?;
+                let own = version(&name).ok_or("未绑定本体原生版")?;
                 let versions = shared.versions.get(name)
                     .ok_or_else(|| shared.unlowered.get(name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
-                let any = versions[usize::from(tabled)].or(versions[1]).ok_or("没有可用的区域版")?;
-                let mut tabled = tabled;
-                for callee in &self.hosted[any].inlined {
-                    tabled |= version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
-                }
-                let index = versions[usize::from(tabled)].ok_or("读表版不能降级")?;
-                let lowering = &self.hosted[index];
-                lowering.layouts_hold(program)?;
-                // 区域内调用经入口槽，被调者换版不牵连调用者；只要求被调者的签名与可否挂起没变。
-                for (callee, expected) in lowering.calls.iter().zip(&lowering.callee_facts) {
-                    if hosted::optimized::callee_fact(program, callee).as_ref() != Some(expected) {
-                        return Err(format!("区域调用 {callee} 的被调者前提不成立（签名或可否挂起已变）"));
+                // 全速版展开得多，被展开的函数被改时换读表版：那里它们多半还是调用。
+                let fits = |tabled: bool| -> Result<usize, String> {
+                    let index = versions[usize::from(tabled)].ok_or("没有可用的区域版")?;
+                    let lowering = &self.hosted[index];
+                    for callee in &lowering.inlined {
+                        let callee_tabled = version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
+                        if callee_tabled && !tabled { return Err("读表版不能降级".into()); }
                     }
-                }
-                Ok(index)
+                    lowering.layouts_hold(program)?;
+                    // 区域内调用经入口槽，被调者换版或改由解释器执行都不牵连调用者；只要求被调者的签名与可否挂起没变。
+                    for (callee, expected) in lowering.calls.iter().zip(&lowering.callee_facts) {
+                        if hosted::optimized::callee_fact(program, callee).as_ref() != Some(expected) {
+                            return Err(format!("区域调用 {callee} 的被调者前提不成立（签名或可否挂起已变）"));
+                        }
+                    }
+                    Ok(index)
+                };
+                if own { fits(true) } else { fits(false).or_else(|_| fits(true)) }
             };
             match pick() {
                 Ok(index) => { shared.enabled.insert(name.clone(), index); }
                 Err(reason) => rejected.push((name.clone(), reason)),
             }
-        }
-        // 入口槽装载时按选版结果填：被调者没选上区域版、或读本帧事件，调用者也不能用；直到不再变。
-        loop {
-            let enabled = &shared.enabled;
-            let unusable = enabled.iter().find_map(|(name, &index)| {
-                self.hosted[index].calls.iter()
-                    .find(|callee| enabled.get(*callee).is_none_or(|&callee| self.hosted[callee].inputs.is_some()))
-                    .map(|callee| (name.clone(), callee.clone()))
-            });
-            let Some((name, callee)) = unusable else { break };
-            shared.enabled.remove(&name);
-            rejected.push((name, format!("区域调用 {callee} 没有可用的区域入口")));
         }
         rejected
     }
@@ -784,7 +775,7 @@ pub fn native_regions(plan: &faux_exec::abi::SessionPlan) -> BTreeSet<String> {
 /// SSA 值；全速版再给没有观察者的计数循环做带守卫的快版（批量预检、下标对长度）。各遍自己校验
 /// 输入输出，最后整体再过一次校验器。
 pub fn optimized_module(program: &Program, tabled: bool) -> Result<faux_mid::ir::Module, String> {
-    let options = if tabled { faux_mid::inline::Options::open() } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
+    let options = if tabled { faux_mid::inline::Options::replaceable(INLINE_CALLER_LIMIT) } else { faux_mid::inline::Options::capped(INLINE_CALLER_LIMIT) };
     let build = if tabled { faux_mid::build::open_module } else { faux_mid::build::module };
     let module = build(program).map_err(|error| format!("无法构建优化形：{error}"))?;
     let module = if INLINING.with(std::cell::Cell::get) {

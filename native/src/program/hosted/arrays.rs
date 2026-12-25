@@ -320,6 +320,7 @@ impl Emitter<'_> {
     }
 
     /// 同步值调用是否经入口槽进入：被调者的参数都是值，不读本帧事件，也没有小到适合展开。
+    /// 读表版里只传值的都经入口槽，被改的函数能单独换掉。
     pub(super) fn enters(&self, callee: &str) -> bool {
         if !self.calls { return false; }
         let region = &self.program.regions[callee];
@@ -341,7 +342,7 @@ impl Emitter<'_> {
                 }
             }
         }
-        large
+        large || self.image.tabled
     }
 }
 

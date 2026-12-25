@@ -223,6 +223,8 @@ pub(super) struct Engine {
     pub(super) frame_locals: Vec<Vec<bool>>,
     pub(super) numbers: Vec<Vec<Option<faux_exec::number::Number>>>,
     pub(super) symbols: Vec<Vec<u32>>,
+    /// 整条读写平铺记录的指令，`symbols` 里是它在这里的下标加一。
+    pub(super) spans: Vec<crate::runtime::Span>,
     /// 优化函数的紧凑映像，第一次执行时译；里面为空表示这个函数译不了。
     pub(super) images: Vec<Option<Rc<Option<super::compact::Image>>>>,
     pub(super) queries: Vec<Vec<Option<crate::runtime::LinkedQuery>>>,
@@ -905,6 +907,7 @@ impl Engine {
                 }
             }
         }
+        let mut spans = vec![];
         let mut engine = Self {
             map_plans,
             entries: vec![],
@@ -1033,6 +1036,12 @@ impl Engine {
                         OptOp::StorePair(_, _, _, crate::opt::Shape::Record(fields), _) => {
                             u32::from(world.field_id(&fields[0].0) > world.field_id(&fields[1].0))
                         }
+                        OptOp::Load(_, shape, layout, _) | OptOp::Store(_, shape, layout, _) => {
+                            world.link_span(shape, layout, &code.cfg).map_or(0, |span| {
+                                spans.push(span);
+                                spans.len() as u32
+                            })
+                        }
                         _ => 0,
                     }
                 }
@@ -1043,6 +1052,7 @@ impl Engine {
                 Ins::Read(dst, _) => match &func.types[*dst] { Ty::Value(key) => world.id(key), _ => unreachable!() },
                 _ => 0,
             }).collect()).collect(),
+            spans,
             queries: code.funcs.iter().map(|func| func.ops.iter().map(|op| {
                 let mut query = faux_runtime::Query::default();
                 match op {

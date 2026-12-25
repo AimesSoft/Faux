@@ -12,7 +12,7 @@ mod verify;
 pub use code::{Code, compile, compile_text, verify, verify_text};
 pub use load::{Budget, Passes, Report, cache_key, compile_beside, compile_cached, compile_cached_beside, compile_optimized, verify_optimized};
 pub use machine::{
-    BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedContinuation,
+    BatchPayload, ExternHandler, Failure, HostRequest, MixedArgument, MixedCall, MixedCode, MixedCodeArg, MixedContinuation,
     MixedEffect, MixedEntities, MixedEntry, MixedFrame, MixedLaunch, MixedNative,
     MixedNativeContext, MixedNativeOutcome, MixedNativeResult, MixedNativeResume, MixedNativeWords, MixedOutcome,
     MixedQuery, MixedRegionContext, MixedRegionHost, MixedSession, MixedSnapshot, MixedVmContinuation, MixedVmOutcome,

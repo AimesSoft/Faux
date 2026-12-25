@@ -7,7 +7,7 @@ use crate::{
     transform_log::{Change, Entry, Log},
 };
 use faux_exec::{
-    abi::{Id, Names},
+    abi::{Id, Names, Ty},
     ir::Site,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +29,8 @@ pub struct Options {
     pub caller: Option<usize>,
     /// 也展开进入下层（层链对本会话固定时，即装载时）：下层不建新激活，返回处不结束局部。
     pub layers: bool,
+    /// 只展开带位置参数的被调者：只传值的调用都留着，被调者换成别的实现时调用者不用换。
+    pub places: bool,
 }
 
 impl Default for Options {
@@ -44,6 +46,7 @@ impl Options {
             native_callee: false,
             caller: None,
             layers: false,
+            places: false,
         }
     }
 
@@ -66,6 +69,15 @@ impl Options {
             native_callee: false,
             caller: None,
             layers: false,
+            places: false,
+        }
+    }
+
+    /// 读表版：被改的函数要能单独换掉，所以只传值的调用不展开；带位置参数的不能经入口槽调用，都展开。
+    pub fn replaceable(caller: usize) -> Self {
+        Self {
+            places: true,
+            ..Self::capped(caller)
         }
     }
 
@@ -339,6 +351,9 @@ fn inline_function(
 
 fn eligible(module: &Module, callee: &Id, options: Options) -> bool {
     let function = &module.functions[callee];
+    if options.places && !function.header.signature.params.iter().any(|(_, ty)| !matches!(ty, Ty::Value(_))) {
+        return false;
+    }
     // 展开下层时，被调者自己的下层已先展开（自底向上），剩下没展开的进入下层不能搬进调用者。
     let layered = if options.layers {
         function.blocks.iter().any(|block| matches!(block.end.term, Term::Next { .. }))

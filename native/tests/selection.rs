@@ -655,8 +655,9 @@ fn shared_regions_are_built_from_the_base_and_only_selected_per_session() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// 被调者没有绑定原生版：展开了它的全速版不能用，调用者换读表版留在原生，被调者经入口槽由解释器执行。
 #[test]
-fn shared_hosted_caller_requires_its_callee_entry() {
+fn shared_hosted_caller_stays_native_when_its_callee_is_interpreted() {
     use faux_exec::abi::SessionPlan;
     use faux_native::program::lower_shared_hosted;
 
@@ -682,8 +683,9 @@ m:3 - Return "u"
         )],
     };
     let rejected = image.select_shared_hosted(&program, &plan, &sealed, &BTreeMap::new());
-    assert!(rejected.iter().any(|(name, reason)| name == "main" && reason.contains("helper")), "{rejected:?}");
-    assert!(image.hosted_entries().is_empty());
+    assert!(rejected.is_empty(), "{rejected:?}");
+    assert_eq!(image.hosted_entries(), ["main"]);
+    assert_eq!(image.hosted_tabled("main"), Some(true));
 }
 
 /// 区域内调用经入口槽：被调者用读表版时调用者仍用全速版；被调者的签名变了，调用者因 `Callee`

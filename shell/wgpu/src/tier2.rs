@@ -1085,7 +1085,7 @@ impl Tier2Session {
         let (runtime, meta) = match backend {
             EngineBackend::Vm => {
                 let meta = Tier2Meta::from_loaded(&loaded);
-                let code = faux_vm::compile(&loaded.program)?;
+                let (code, _) = faux_vm::compile_optimized(&loaded.program, faux_vm::Passes::ALL, faux_vm::Budget::default())?;
                 let mut vm = OwnedVmSession::new(
                     code,
                     Arc::clone(&render_cache),

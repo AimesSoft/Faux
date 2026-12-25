@@ -98,6 +98,7 @@ fn full_version_inlines_large_callees_but_not_cycles_or_layers() {
             &optimized(
                 &program,
                 Options {
+                    places: false,
                     budget: Some(256),
                     native_callee: true,
                     caller: None,

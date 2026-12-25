@@ -13,14 +13,40 @@ use faux_mid::ir::{ChargeClass, Cmp, FloatOp};
 
 fn word_json(leaf: &Leaf, word: u64, world: &World) -> Value {
     match leaf {
+        Leaf::Registry => Value::from(world.runtime_ids().entries.identity(word as u32).expect("条目编号不属于本会话")),
+        leaf => plain_word(leaf, word),
+    }
+}
+
+/// 只凭字本身就能换的叶。
+fn plain_word(leaf: &Leaf, word: u64) -> Value {
+    match leaf {
         Leaf::Number(Number::Integer { signed: false, .. } | Number::F32 | Number::F64) | Leaf::Entity | Leaf::Snapshot => {
             Value::from(word)
         }
         Leaf::Number(_) => Value::from(word as i64),
         Leaf::Bool => Value::from(word != 0),
-        Leaf::Registry => Value::from(world.runtime_ids().entries.identity(word as u32).expect("条目编号不属于本会话")),
         Leaf::Tag(arms) => Value::from(arms[word as usize].clone()),
-        Leaf::Text => unreachable!("文本不在字寄存器里"),
+        Leaf::Registry | Leaf::Text => unreachable!("这个叶不能只凭字换成 JSON"),
+    }
+}
+
+/// 平铺的记录或和型换成 JSON；形状须是 [`Shape::plain`]。
+pub(super) fn plain_value(shape: &Shape, words: &[u64]) -> Value {
+    match shape {
+        Shape::Leaf(leaf) => plain_word(leaf, words[0]),
+        Shape::Record(fields) => {
+            let mut at = 0;
+            Value::Object(fields.iter().map(|(field, shape)| {
+                let from = at;
+                at += shape.width();
+                (field.clone(), plain_value(shape, &words[from..at]))
+            }).collect())
+        }
+        Shape::Sum(arms, _) => {
+            let (arm, shape) = &arms[words[0] as usize];
+            json!({ arm: plain_value(shape, &words[1..=shape.width()]) })
+        }
     }
 }
 
@@ -34,6 +60,25 @@ fn json_word(leaf: &Leaf, value: &Value, world: &World) -> u64 {
         Leaf::Registry => u64::from(world.runtime_ids().entries.resolve(value.as_str().unwrap()).expect("条目不属于本会话")),
         Leaf::Tag(arms) => arms.iter().position(|arm| Some(arm.as_str()) == value.as_str()).unwrap() as u64,
         Leaf::Text => unreachable!(),
+    }
+}
+
+/// [`Shape::record`] 给出的记录逐叶写成字，返回用掉的个数。
+pub(super) fn record_words(shape: &Shape, value: &Value, out: &mut [u64]) -> usize {
+    match shape {
+        Shape::Record(fields) => fields.iter().fold(0, |at, (field, shape)| at + record_words(shape, &value[field], &mut out[at..])),
+        Shape::Leaf(leaf) => {
+            out[0] = match leaf {
+                Leaf::Number(Number::Integer { signed: false, .. } | Number::F32 | Number::F64) | Leaf::Entity | Leaf::Snapshot => {
+                    value.as_u64().unwrap()
+                }
+                Leaf::Number(_) => value.as_i64().unwrap() as u64,
+                Leaf::Bool => u64::from(value.as_bool().unwrap()),
+                Leaf::Registry | Leaf::Text | Leaf::Tag(_) => unreachable!("记录里有不能直传的叶"),
+            };
+            1
+        }
+        Shape::Sum(..) => unreachable!("记录里有和型"),
     }
 }
 
@@ -379,6 +424,11 @@ impl Driver<'_> {
                 self.world.leave(activation);
             }
             O::Pack(dst, shape, srcs) => {
+                if shape.plain() {
+                    let words = srcs.iter().map(|src| regs.word(*src)).collect();
+                    regs.set(*dst, Slot::Flat(Rc::new(Flat { words, shape: shape.clone(), value: Default::default() })));
+                    return Ok(());
+                }
                 let value = pack(shape, regs, &mut srcs.iter(), &self.world);
                 let ty = &self.code.funcs[frame.func].types[*dst];
                 regs.set(*dst, Slot::data(value, ty));
@@ -386,6 +436,10 @@ impl Driver<'_> {
             O::Unpack(dsts, shape, src) => {
                 // 成块的值共用一份，拆叶时不复制整棵。
                 let slot = regs.get(*src).into_owned();
+                if let Slot::Flat(flat) = &slot {
+                    for (dst, word) in dsts.iter().zip(&flat.words) { regs.set_word(*dst, *word); }
+                    return Ok(());
+                }
                 let ty = &self.code.funcs[frame.func].types[*src];
                 let value = slot.borrowed().map_or_else(|| std::borrow::Cow::Owned(slot.value(ty)), std::borrow::Cow::Borrowed);
                 unpack(shape, &value, regs, &mut dsts.iter(), &mut self.world);
@@ -445,6 +499,9 @@ impl Driver<'_> {
                 let word = self.world.read_word(&regs.side(*src).materialized())?;
                 regs.set_word(*dst, word);
             }
+            O::Load(dsts, _, _, src) if symbol != 0
+                && self.world.read_span(&regs.side(*src).materialized().into_owned(), &self.hot.spans[symbol as usize - 1],
+                    |index, word| regs.set_word(dsts[index], word))? => {}
             O::Load(dsts, shape, layout, src) => {
                 let value = self.world.read(&regs.side(*src).materialized(), cfg, layout)?;
                 unpack(shape, &value, regs, &mut dsts.iter(), &mut self.world);
@@ -453,6 +510,9 @@ impl Driver<'_> {
                 let word = regs.word(*src);
                 self.world.write_word(&regs.side(*dst).materialized(), word)?;
             }
+            O::Store(dst, _, _, srcs) if symbol != 0
+                && self.world.write_span(&regs.side(*dst).materialized(), &self.hot.spans[symbol as usize - 1],
+                    |index| regs.word(srcs[index]))? => {}
             O::Store(dst, shape, layout, srcs) => {
                 let value = pack(shape, regs, &mut srcs.iter(), &self.world);
                 self.world.write(&regs.side(*dst).materialized(), layout, &value, cfg)?;

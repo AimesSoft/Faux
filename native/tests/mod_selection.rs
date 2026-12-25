@@ -2,7 +2,7 @@
 //! 该版本必须落选、退到仍然正确的版本，报告指到那条修改；依赖仍成立的版本留在全速版。
 //! 每个用例都把本体加模组的共享世界与 exec 逐帧对照。
 
-use faux::SourceFile;
+use faux::{SourceFile, library::complete};
 use faux_exec::{
     abi::{Binding, Fact},
     model::{Place, Root},
@@ -17,6 +17,8 @@ use std::fs;
 
 struct Outcome {
     audit: Audit,
+    /// 会话里走原生区域入口的函数。
+    hosted: Vec<String>,
 }
 
 impl Outcome {
@@ -78,19 +80,12 @@ fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
     let _ = fs::remove_dir_all(&dir);
     let host = SourceFile { path: "base.fx".into(), text: host.into(), is_mod: false };
     let addon = SourceFile { path: "addon.fx".into(), text: addon.into(), is_mod: true };
-    faux::emit::write(std::slice::from_ref(&host), &dir.join("base")).unwrap();
-    faux::emit::write(&[host, addon], &dir.join("mod")).unwrap();
-    let artifact = |sub: &str, file: &str| {
-        faux::core::decode(&fs::read_to_string(dir.join(sub).join(file)).unwrap()).unwrap()
-    };
     let script: Script = serde_json::from_value(serde_json::json!({"frames": frames})).unwrap();
-    let baseline = load_modules(vec![artifact("base", "base.json")], 1, &script).unwrap();
-    let mut current = load_modules(
-        vec![artifact("base", "base.json"), artifact("mod", "addon.json")],
-        1,
-        &script,
-    )
-    .unwrap();
+    let base = complete(vec![host.clone()]);
+    let baseline = load_modules(faux::emit_artifacts(&base).unwrap(), base.len(), &script).unwrap();
+    let mut both = base.clone();
+    both.push(addon);
+    let mut current = load_modules(faux::emit_artifacts(&both).unwrap(), base.len(), &script).unwrap();
     let domains = infer_domains(&current);
     let (module, audit) =
         AotModule::compile_with_mods(&baseline, &mut current, None, &domains, &dir.join("cache"))
@@ -106,9 +101,12 @@ fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
             actual.is_ok(),
             expected.is_ok(),
             "{name} 第 {frame} 帧故障不同：{:?} ≠ {:?}",
-            actual.err().map(|failure| failure.kind),
-            expected.err().map(|failure| failure.kind)
+            actual.as_ref().err().map(|failure| failure.kind),
+            expected.as_ref().err().map(|failure| failure.kind)
         );
+        if let (Err(actual), Err(expected)) = (&actual, &expected) {
+            assert_eq!((actual.kind, &actual.site), (expected.kind, &expected.site), "{name} 第 {frame} 帧故障位点不同");
+        }
         let snapshot = mixed.snapshot();
         for (resource, value) in &snapshot.resources {
             let place = Place { root: Root::Resource(resource.clone()), path: vec![] };
@@ -121,9 +119,10 @@ fn run(name: &str, host: &str, addon: &str, frames: u64) -> Outcome {
         assert_eq!(snapshot.entities, oracle.world.entity_snapshot(), "{name} 第 {frame} 帧实体不同");
     }
     drop(mixed);
+    let hosted = module.hosted_entries().into_iter().map(str::to_owned).collect();
     drop(module);
     fs::remove_dir_all(dir).unwrap();
-    Outcome { audit }
+    Outcome { audit, hosted }
 }
 
 #[test]
@@ -312,4 +311,66 @@ system tick in p {\n\
     for region in ["base::make", "base::swap", "base::widen", "base::tail", "base::mix", "base::nudge", "base::tick"] {
         assert!(outcome.full_speed(region), "{region}: {:?}", outcome.binding(region));
     }
+}
+
+/// 模组只改了被调者：调用者仍跑原生代码，到调用处进解释器，返回后接着跑。
+/// 参数和结果覆盖标量、记录、可选值、文本和数组；被调者改世界、出生和销毁实体、开自己的查询，
+/// 再调回原生函数；调用者此时正开着查询、持有数组。
+#[test]
+fn native_callers_enter_patched_functions_and_continue() {
+    let host = "module base : sim; use std.core.*; use std.game.*\nphase p\n\
+struct Mark { v: i32, w: fix }\nimpl Component for Mark {}\n\
+struct Vec { x: fix, y: fix, on: bool }\n\
+struct OutState { n: i32, m: fix, t: Text, seen: i32, items: [Vec] }; var out: OutState = default\n\
+fn long(v: Vec) -> fix { var s = 0.0\n for i in 0..6 { s += v.x * fix(i) - v.y }\n s }\n\
+fn turn(v: Vec, k: i32) -> Vec { Vec { x: v.y * fix(k), y: v.x, on: not v.on } }\n\
+fn pick(v: Vec, limit: fix?) -> i32? { if let l = limit { if v.x > l { return i32(v.x) } }\n none }\n\
+fn label(name: Text, n: i32) -> Text { name + \"!\" }\n\
+fn fold(items: [Vec], by: fix) -> [Vec] { var next: [Vec] = []\n for v in items { next.push(turn(v, 2)) }\n move next }\n\
+fn count() -> i32 { var n = 0\n for (id, m) in query1::<Mark>() { n += m.v }\n n }\n\
+fn grow(by: i32) -> i32 { spawn(Mark { v: by, w: 0.5 })\n count() }\n\
+fn chain(v: Vec) -> Vec { let a = turn(v, 1)\n let b = turn(a, 2)\n Vec { x: long(b), y: a.y, on: b.on } }\n\
+system start in p { if out.n == 0 { for i in 1..5 { spawn(Mark { v: i, w: fix(i) }) } } }\n\
+system tick in p {\n\
+    out.n += 1\n\
+    var kept = [out.n, out.n * 2]\n\
+    for (id, m) in query1::<&Mark>() {\n\
+        let v = chain(Vec { x: m.w, y: fix(out.n), on: m.v > 2 })\n\
+        kept.push(m.v)\n\
+        out.m += v.x - v.y\n\
+        if out.n < 4 and m.v == 2 { out.seen += grow(m.v + kept[2]) }\n\
+        m.w += 0.25\n\
+    }\n\
+    if let k = pick(Vec { x: out.m, y: 1.0, on: true }, 2.0) { out.seen += k }\n\
+    if let k = pick(Vec { x: out.m, y: 1.0, on: true }, none) { out.seen += k }\n\
+    out.t = label(\"a\", kept.len())\n\
+    out.items = fold([Vec { x: out.m, y: 2.0, on: false }, Vec { x: 1.0, y: out.m, on: true }], 1.5)\n\
+    out.seen += kept[0] + kept.len() + out.items.len()\n\
+}";
+    let addon = "module addon : sim\nuse std.core.*\nuse std.game.*\nuse base.*\n\
+patch turned on turn { around(v, k) { let r = next(v, k + 1)\n Vec { x: r.x + long(v) * 0.01, y: r.y, on: r.on } } }\n\
+patch picked on pick { around(v, limit) { if let k = next(v, limit) { return k + 1 }\n 7 } }\n\
+patch labelled on label { around(name, n) { next(name + \"~\", n) + name } }\n\
+patch folded on fold { around(items, by) { var r = next(items, by)\n r.push(Vec { x: by, y: fix(items.len()), on: true })\n move r } }\n\
+patch grown on grow { around(by) { spawn(Mark { v: 1, w: 9.0 })\n let n = next(by + 1)\n for (e, m) in query1::<Mark>() { if m.w == 9.0 { destroy(e) } }\n n + count() } }";
+    let outcome = run("patched-callees", host, addon, 8);
+    for region in ["base::turn", "base::pick", "base::label", "base::fold", "base::grow"] {
+        assert!(outcome.interpreted(region), "{region}: {:?}", outcome.binding(region));
+    }
+    for region in ["base::chain", "base::tick", "base::long", "base::count"] {
+        assert!(outcome.hosted.iter().any(|name| name == region), "{region} 没有留在原生区域：{:?}", outcome.hosted);
+    }
+}
+
+/// 解释执行的被调者里出故障：种类和位点原样穿过原生调用者，整帧回滚。
+#[test]
+fn a_fault_inside_a_patched_callee_passes_through_its_native_caller() {
+    let host = "module base : sim; use std.game.*\nphase p\n\
+struct OutState { n: i32, m: i32 }; var out: OutState = default\n\
+fn step(n: i32) -> i32 { n + 1 }\n\
+fn twice(n: i32) -> i32 { step(step(n)) }\n\
+system tick in p { out.n = twice(out.n)\n out.m += 1 }";
+    let addon = "module addon : sim\nuse base.*\npatch burst on step { around(n) { if n == 5 { return 2147483647 + n }\n next(n) } }";
+    let outcome = run("patched-callee-fault", host, addon, 5);
+    assert!(outcome.hosted.iter().any(|name| name == "base::tick"), "{:?}", outcome.hosted);
 }

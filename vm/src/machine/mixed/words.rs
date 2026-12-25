@@ -1,7 +1,8 @@
-//! 同步区域直接借调用者的寄存器。按调用点链接参数顺序和两种计量入口，
+//! 同步区域直接借调用者的寄存器，平铺的记录按字传。按调用点链接参数顺序和两种计量入口，
 //! 不建被调者的解释帧，也不改变可序列化的字节码和恢复点。
 
 use super::*;
+use crate::opt::Shape;
 
 /// 与逻辑值入口执行同一段代码；只在实体号可直用时进入，不得挂起。
 pub type MixedNativeWords = Rc<dyn Fn(&mut MixedRegionContext<'_, '_>, MixedWords<'_>) -> Result<(), Failure>>;
@@ -11,6 +12,8 @@ pub type MixedNativeWords = Rc<dyn Fn(&mut MixedRegionContext<'_, '_>, MixedWord
 pub struct MixedRegionContext<'frame, 'code> {
     pub(super) driver: &'frame mut Driver<'code>,
     pub(super) metered: bool,
+    /// 计量归属的补丁函数；解释器从区域里再进入时沿用。
+    pub(super) owner: Option<usize>,
 }
 
 impl MixedRegionContext<'_, '_> {
@@ -36,10 +39,24 @@ pub struct MixedWords<'a> {
 
 impl MixedWords<'_> {
     pub fn params(&self, out: &mut [u64]) {
-        let banks = self.regs.banks();
-        assert_eq!(out.len(), self.call.params.len());
-        for (word, &index) in out.iter_mut().zip(&self.call.params) {
-            *word = banks.words[index];
+        assert_eq!(out.len(), self.call.width);
+        let mut rest = out;
+        for param in &self.call.params {
+            let (here, after) = rest.split_at_mut(param.width());
+            match param {
+                Param::Word(index) => here[0] = self.regs.banks().words[*index],
+                Param::Record(reg, ty, shape) => {
+                    let slot = self.regs.get(*reg);
+                    match &*slot {
+                        Slot::Flat(flat) => here.copy_from_slice(&flat.words),
+                        slot => {
+                            let value = slot.borrowed().map_or_else(|| std::borrow::Cow::Owned(slot.value(ty)), std::borrow::Cow::Borrowed);
+                            super::super::opt::record_words(shape, &value, here);
+                        }
+                    }
+                }
+            }
+            rest = after;
         }
     }
 
@@ -47,6 +64,23 @@ impl MixedWords<'_> {
         match &self.call.result {
             Output::Word(index) => self.regs.active().write_word(*index, result[0]),
             Output::Unit(reg, empty) => self.regs.set(*reg, Slot::Shared(empty.clone())),
+            Output::Record(reg, shape) => self.regs.set(*reg, Slot::Flat(Rc::new(Flat {
+                words: result.into(), shape: shape.clone(), value: Default::default(),
+            }))),
+        }
+    }
+}
+
+enum Param {
+    Word(usize),
+    Record(Reg, Ty, Rc<Shape>),
+}
+
+impl Param {
+    fn width(&self) -> usize {
+        match self {
+            Self::Word(_) => 1,
+            Self::Record(_, _, shape) => shape.width(),
         }
     }
 }
@@ -54,14 +88,19 @@ impl MixedWords<'_> {
 enum Output {
     Word(usize),
     Unit(Reg, Rc<Value>),
+    Record(Reg, Rc<Shape>),
 }
 
 struct Call {
+    target: usize,
     owned: bool,
     entries: [Option<MixedNativeWords>; 2],
     charge: bool,
     layer: bool,
-    params: Vec<usize>,
+    /// 按签名次序。
+    params: Vec<Param>,
+    /// 全部参数的字数。
+    width: usize,
     result: Output,
 }
 
@@ -83,22 +122,31 @@ impl Call {
         if entries.iter().all(Option::is_none) || callee.suspendable || args.len() != callee.params {
             return None;
         }
-        let mut params = vec![0; callee.params];
+        let mut params: Vec<Option<Param>> = (0..callee.params).map(|_| None).collect();
         for &(param, src) in args {
             // 优化函数可用字寄存器存中间结果。能否按字传递由被调签名决定。
-            let Register::Word(index, layout) = *func.registers.entries.get(src)? else { return None };
-            let Register::Word(_, expected) = *callee.registers.entries[..callee.params].get(param)? else { return None };
-            if layout != expected { return None; }
-            params[param] = index;
+            params[param] = Some(match (*func.registers.entries.get(src)?, *callee.registers.entries[..callee.params].get(param)?) {
+                (Register::Word(index, layout), Register::Word(_, expected)) if layout == expected => Param::Word(index),
+                (Register::Side(_), Register::Side(_)) => {
+                    let ty @ Ty::Value(layout) = &callee.types[param] else { return None };
+                    if func.types.get(src) != Some(ty) { return None; }
+                    Param::Record(src, ty.clone(), Rc::new(Shape::record(layout, &code.cfg)?))
+                }
+                _ => return None,
+            });
         }
+        let params = params.into_iter().collect::<Option<Vec<_>>>()?;
+        let width = params.iter().map(Param::width).sum();
         let result = match *func.registers.entries.get(dst)? {
             Register::Word(index, layout) if word_layout(&Ty::Value(callee.result.clone()), &code.cfg) == Some(layout) =>
                 Output::Word(index),
             Register::Side(_) if matches!(&code.cfg.layouts[&callee.result], Layout::Record(fields) if fields.is_empty()) =>
                 Output::Unit(dst, Rc::new(json!({}))),
+            Register::Side(_) if func.types.get(dst).is_some_and(|ty| matches!(ty, Ty::Value(layout) if *layout == callee.result)) =>
+                Output::Record(dst, Rc::new(Shape::record(&callee.result, &code.cfg)?)),
             _ => return None,
         };
-        Some(Self { owned: callee.owner.is_some(), entries, charge, layer, params, result })
+        Some(Self { target, owned: callee.owner.is_some(), entries, charge, layer, params, width, result })
     }
 }
 
@@ -137,8 +185,8 @@ impl Driver<'_> {
         let call = call.clone();
         // 普通调用依旧占用一个激活号，进入下层则沿用原号。
         if !call.layer { self.serial += 1; }
-        self.copied += call.params.len() as u64 * 8;
-        let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited };
+        self.copied += call.width as u64 * 8;
+        let mut context = MixedRegionContext { driver: self, metered: call.owned || inherited, owner: if call.owned { Some(call.target) } else { frame.owner } };
         crate::count::native_call();
         let previous = crate::count::switch(crate::count::Owner::Native);
         let result = entry(&mut context, MixedWords { regs: &mut frame.regs, call: &call });
