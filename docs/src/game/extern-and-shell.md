@@ -26,7 +26,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 
 ## 标准库与外壳接口的划分
 
-标准库（`std/`）除声明运行时与框架边界的 `std.core`、`std.game`、`std.shell` 外，还包含二十个用 Faux 写的常用模块（其中 `std.bits` 和 `std.text` 各声明了少量由运行时提供的底层原语），详见 [标准库](../reference/std.md)。`fauxc` 等工具会按 `use` 自动补齐用到的标准库模块，命令行不必手列。
+标准库（`std/`）除声明运行时与框架边界的 `std.core`、`std.game`、`std.shell` 外，还包含一批用 Faux 写的常用模块（其中 `std.bits` 和 `std.text` 各声明了少量由运行时提供的底层原语），详见 [标准库](../reference/std.md)。`fauxc` 等工具会按 `use` 自动补齐用到的标准库模块，命令行不必手列。
 
 绘制与输入接口不在标准库里，而是由各自外壳按自己的平台能力声明并提供。例如基于 `wgpu` 的跨平台原生 GPU 外壳把接口放在 `shell/wgpu/api/` 下，分别声明为 `wgpu.gfx`（表现域绘制与后处理着色器）与 `wgpu.input`（模拟域输入事件）。换用其他外壳（如浏览器或 Apple 原生外壳）时，使用对应外壳声明的渲染与输入模块。
 

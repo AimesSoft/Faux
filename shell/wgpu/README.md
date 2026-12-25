@@ -131,6 +131,7 @@ system ambience in render {
 - `examples/sound/`：用随机数种子写出的生成式小曲，乐谱在模拟域（`score.fx`），发声在表现域（`view.fx`）。
 - `examples/voxel/`：用 Faux 编写的 3D 体素浮空岛示例（`world.fx` + `view.fx`）与日落胶片后处理模组（`mods/sunset_retro.fx`）。
 - `examples/look/`：自定义画风示例，包含平滑曲面、镜面、常驻草地与带骨骼的物体。
+- `examples/strider/`：一只在沙丘上散步的四脚长腿兽（`world.fx` + `view.fx`），没有预制动画；落脚、屈膝和身体倾斜由 `std.rig` 现算，飘带和触须由 `std.cloth` 推动，网格也由代码生成，不需要任何素材。
 - `tests/`：着色器错误隔离等测试用模组（如 `broken_filter.fx`、`broken_look.fx`）。
 - `verify.sh`：编译、单测与无头 GPU 离屏渲染对比验证脚本。
 

@@ -40,7 +40,7 @@ use std.shell                       // 引入模块本身，后续通过 shell.s
 use game.combat.take_damage         // 引入单个声明，后续直接使用 take_damage
 ```
 
-标准库放在 `std/` 下，各模块用法见 [标准库](../reference/std.md)；绘制和输入接口不在标准库里，由各自外壳提供。其中 `std.core` 会自动引入到所有模块，因此 `TypeIndex`、`abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format`、`print` 以及 `Array`、`Map`、`OrderedMap`、`Set` 的基础方法不需要手动 `use`。其余模块（如游戏框架 `std.game`、外壳服务 `std.shell`，以及 `std.math`、`std.text`、`std.random` 等二十个用 Faux 写的模块）在文件开头写 `use` 即可使用。`fauxc` 等工具会按 `use` 自动补齐用到的标准库模块及其依赖，命令行不必列出 `std/` 下的文件；没有 `use` 到的模块不装载也不编译，命令行若显式传入某个标准库模块文件则覆盖内置版本。
+标准库放在 `std/` 下，各模块用法见 [标准库](../reference/std.md)；绘制和输入接口不在标准库里，由各自外壳提供。其中 `std.core` 会自动引入到所有模块，因此 `TypeIndex`、`abs`、`min`、`max`、`clamp`、`floor`、`sin_turns`、`cos_turns`、`format`、`print` 以及 `Array`、`Map`、`OrderedMap`、`Set` 的基础方法不需要手动 `use`。其余模块（如游戏框架 `std.game`、外壳服务 `std.shell`，以及 `std.math`、`std.text`、`std.random` 等用 Faux 写的模块）在文件开头写 `use` 即可使用。`fauxc` 等工具会按 `use` 自动补齐用到的标准库模块及其依赖，命令行不必列出 `std/` 下的文件；没有 `use` 到的模块不装载也不编译，命令行若显式传入某个标准库模块文件则覆盖内置版本。
 
 ## 模块所在的域
 

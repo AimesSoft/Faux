@@ -2,7 +2,7 @@
 
 标准库放在 `std/` 里，每个文件是一个模块。`std.core` 自动引入到所有模块，其余模块写一行 `use` 即可使用（例如 `use std.random.*`）。`fauxc` 等工具会按源码里的 `use` 自动补上用到的标准库模块及其依赖，命令行不必列出 `std/` 下的文件；没有用到的模块不会装载，也不参与编译。如果命令行显式传入了某个标准库模块文件，则以传入的文件为准。
 
-除了 `std.core`、`std.game`、`std.shell` 中的运行时声明以及 `std.bits`、`std.text` 中的几个底层原语，其余二十个模块全是用 Faux 写的普通代码，因此模组可以像修改本体代码那样给标准库打补丁。上手示例见 [用标准库写小程序](../tour/using-std.md)，仓库里的 `examples/` 与 `examples/mods/` 也提供了六个完整示范程序和三个模组。
+除了 `std.core`、`std.game`、`std.shell` 中的运行时声明以及 `std.bits`、`std.text` 中的几个底层原语，其余二十二个模块全是用 Faux 写的普通代码，因此模组可以像修改本体代码那样给标准库打补丁。上手示例见 [用标准库写小程序](../tour/using-std.md)，仓库里的 `examples/` 与 `examples/mods/` 也提供了六个完整示范程序和三个模组。
 
 绘制和输入接口不在标准库里，而是由各自外壳声明并提供（例如 `shell/wgpu/api/` 下的 `wgpu.gfx` 与 `wgpu.input` 属于 `wgpu` 外壳）。
 
@@ -222,7 +222,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 
 ## 用 Faux 写的模块
 
-下面二十个模块都声明在 `: any` 域，可以在所有计算域里使用。涉及小数的计算一律用定点数（`fix`），结果在各平台上逐位相同。每节只列出最常用的类型与函数，完整实现和逐项注释请直接查看 `std/` 下对应的 `.fx` 源文件。
+下面二十二个模块都声明在 `: any` 域，可以在所有计算域里使用。涉及小数的计算一律用定点数（`fix`），结果在各平台上逐位相同。每节只列出最常用的类型与函数，完整实现和逐项注释请直接查看 `std/` 下对应的 `.fx` 源文件。
 
 | 模块 | 用途 |
 | :--- | :--- |
@@ -242,6 +242,8 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 | [`std.worldgen`](#stdworldgen) | 洞穴、迷宫、岛屿高度图与均匀撒点 |
 | [`std.names`](#stdnames) | 按音节规则拼名字，或从样例列表学习并生成新名字 |
 | [`std.motion`](#stdmotion) | 缓动曲线、补间、隐式弹簧、指数追随、冷却与节拍 |
+| [`std.rig`](#stdrig) | 骨骼朝向与位置、两节肢体弯折、骨骼对齐与蒙皮矩阵 |
+| [`std.cloth`](#stdcloth) | 挂在骨骼上的飘带与布料模拟、身体避让与缝合 |
 | [`std.color`](#stdcolor) | 定点数 RGB 与 HSV 互转、十六进制读写、混合、染色与渐变 |
 | [`std.canvas`](#stdcanvas) | 字符画布、绘图原语、进度条、小型折线图与对齐表格 |
 | [`std.machine`](#stdmachine) | 用规则表描述的有限状态机与可达状态分析 |
@@ -665,6 +667,80 @@ fn main() {
 ```
 
 运行 `fauxc run motion_ex.fx --call demo.motion_ex.main --frames 0` 输出 `半程=75.0 冷却=正常`。
+
+### `std.rig`
+
+处理骨骼的朝向、位置与两节肢体弯折。约定角色面朝 `-z`、右手一侧是 `+x`、头顶是 `+y`，角度一律以“圈”为单位。
+
+- `struct Place { x: Vec3, y: Vec3, z: Vec3, at: Vec3 }`、`fn place(at: Vec3) -> Place`、`fn turned(yaw: fix, pitch: fix = 0.0, roll: fix = 0.0) -> Place`：`Place` 是一个朝向加一个位置（`x`、`y`、`z` 为互相垂直的单位轴），用于把绑定姿势下的点搬到现在的位置；`place` 只平移不旋转，`turned` 在原点先向右歪 `roll`、再向前俯 `pitch`、最后向左转 `yaw`。
+- `fn Place.turn(self: Place, v: Vec3) -> Vec3`、`fn Place.put(self: Place, p: Vec3) -> Vec3`：`turn` 只旋转方向，`put` 旋转并平移一个点。
+- `fn Place.after(self: Place, other: Place) -> Place`、`fn Place.undo(self: Place) -> Place`、`fn Place.pinned(self: Place, joint: Vec3, at: Vec3) -> Place`：`a.after(b)` 是先做 `b` 再做 `a`（例如身体位置 `.after` 骨头位置得到骨头在世界里的位置）；`undo` 是反过来做，把搬过去的点搬回原处；`pinned` 朝向不变、调整位置，让绑定姿势下在 `joint` 的关节正好落在 `at`。
+- `fn facing_along(along: Vec3, hint: Vec3) -> Place`、`fn swing(from: Place, to: Place) -> Place`、`fn shortest_arc(from: Vec3, to: Vec3) -> Place`、`fn Place.blend(self: Place, other: Place, t: fix) -> Place`：`facing_along` 以 `along` 为 y 轴、x 轴尽量朝 `hint` 构造朝向；`swing` 求从朝向 `from` 到 `to` 的转动；`shortest_arc` 求两个单位方向之间的最短转动；`blend` 在差得不远的两个朝向和位置之间插值。
+- `struct Bent { middle: Vec3, tip: Vec3 }`、`fn reach(root: Vec3, target: Vec3, first: fix, second: fix, pole: Vec3) -> Bent`：从 `root` 伸向 `target` 计算两节肢体（长 `first`、`second`）的中间关节与末端位置，关节朝 `pole` 一侧弯；目标够不到就尽量伸直，不会拉长。
+- `fn limb(rest_from: Vec3, rest_to: Vec3, rest_out: Vec3, from: Vec3, to: Vec3, out: Vec3) -> Place`：把绑定姿势下从 `rest_from` 到 `rest_to` 的一节搬到现在的两个端点 `from`、`to` 上，`rest_out` 与 `out` 分别指定前后姿势里这一节正面的朝向。
+- `fn Array.matrices(self: ref [Place]) -> [f32]`：把每块骨头排成 12 个 `f32`（按行排列的 3×4 矩阵），即 `draw_skinned` 要的矩阵。
+
+```fx
+module demo.rig_ex : any
+use std.rig.*
+use std.vec.*
+
+fn main() {
+    let hip = vec3(0.0, 1.0, 0.0)
+    let knee = vec3(0.0, 0.5, 0.0)
+    let pole = vec3(0.0, 0.0, -1.0)
+    let bent = reach(hip, vec3(0.0, 0.2, 0.0), 0.5, 0.5, pole)
+    let thigh = limb(hip, knee, pole, hip, bent.middle, pole)
+    let body = place(vec3(2.0, 0.0, 0.0)).after(turned(0.25))
+    let world_thigh = body.after(thigh)
+    let at = world_thigh.put(knee)
+    let mats = [body, world_thigh].matrices()
+    print("膝盖=(" + format(at.x, 2) + "," + format(at.y, 2) + "," + format(at.z, 2)
+        + ") 矩阵数=" + format(mats.len()))
+}
+```
+
+运行 `fauxc run rig_ex.fx --call demo.rig_ex.main --frames 0` 输出 `膝盖=(1.70,0.60,0.00) 矩阵数=24`。
+
+### `std.cloth`
+
+模拟挂在骨骼上的头发、斗篷、飘带、尾巴与链条。每一条由一串间距不变的珠子组成，头一颗钉在骨头上，其余的有惯性、会下坠、被风吹，也会往原形回弹，并可绕开身体与地面。
+
+- `struct Strand { bone: i32, points: [Vec3], stiff: fix = 0.2, drag: fix = 3.4, collides: bool = true, ignore: [i32] = [] }`：描述一条珠串；`points` 是绑定姿势下各珠子的位置，头一颗钉在 `bone` 指定的骨头上，`stiff` 是每 1/60 秒向原形靠回的比例（`0` 为软绳，接近 `1` 较硬，越往末端越软），`drag` 是每秒损失的速度倍数，`collides` 与 `ignore` 控制是否绕开身体及不用绕开的骨头编号。
+- `struct Capsule { bone: i32, a: Vec3, b: Vec3, ra: fix, rb: fix }`、`struct Seam { left: i32, right: i32 }`：`Capsule` 是绑在 `bone` 上、绑定姿势下从 `a` 到 `b`（两端半径分别为 `ra`、`rb`）的圆棒障碍；`Seam` 按挂上的编号把两条相邻珠串一颗对一颗缝成一片。
+- `struct Cloth`、`fn cloth(solids: [Capsule] = []) -> Cloth`、`fn Cloth.hang(self: inout Cloth, strand: Strand) -> i32`：`cloth` 建一个空的 `Cloth`，`solids` 是挡住它的身体；`hang` 挂上一条 `Strand` 并返回它是第几条（从 `0` 起）。`Cloth` 的 `seams: [Seam] = []` 按这个编号把两条缝成一片，`floor: fix? = none` 是可选的地面高度；其余字段（珠子、上一步的位置等）是内部状态，由各方法维护，直接照着用即可。
+- `fn Cloth.step(self: inout Cloth, bones: ref [Place], time: fix, weight: fix, wind: fn(Vec3) -> Vec3)`：向前推进 `time` 秒；`bones` 是每块骨头现在的位置，珠子就在那个坐标系里（通常是世界坐标），`weight` 是向下的重力加速度，`wind` 按位置给出风的加速度。调用时应先把 `bones` 放进一个变量再写成 `&bones`；`wind` 直接写在实参里，或者传一个有名字的函数，先存进 `let` 的函数值目前不能传。
+- `fn Cloth.settle(self: inout Cloth, bones: ref [Place])`：立刻回到绑定形状并停住不动，用在瞬移之后，避免整条布从旧位置甩过来。
+- `fn Cloth.places(self: ref Cloth, bones: ref [Place]) -> [Place]`：给每两颗相邻珠子之间算出一块骨头，按挂上去的次序排列，可直接接在角色骨骼后面转为矩阵；`bones` 与 `step` 时传入的相同。
+
+```fx
+module demo.cloth_ex : any
+use std.cloth.*
+use std.rig.*
+use std.vec.*
+
+fn main() {
+    var ribbon = cloth()
+    let id = ribbon.hang(Strand {
+        bone: 0,
+        points: [
+            vec3(0.0, 0.0, 0.0), vec3(0.0, -0.2, 0.0),
+            vec3(0.0, -0.4, 0.0), vec3(0.0, -0.6, 0.0),
+        ],
+        stiff: 0.05,
+    })
+    let bones = [place(vec3(0.0, 1.0, 0.0))]
+    for _ in 0..30 {
+        ribbon.step(&bones, 0.02, 9.8, fn(at: Vec3) { vec3(8.0, 0.0, 0.0) })
+    }
+    let joints = ribbon.places(&bones)
+    let tip = joints[2].put(vec3(0.0, -0.6, 0.0))
+    print("编号=" + format(id) + " 骨节=" + format(joints.len())
+        + " 末端=(" + format(tip.x, 2) + "," + format(tip.y, 2) + ")")
+}
+```
+
+运行 `fauxc run cloth_ex.fx --call demo.cloth_ex.main --frames 0` 输出 `编号=0 骨节=3 末端=(0.19,0.43)`。
 
 ### `std.color`
 
