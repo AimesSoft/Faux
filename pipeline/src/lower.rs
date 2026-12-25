@@ -855,6 +855,15 @@ struct LoopExit {
     breaks: Vec<usize>,
     cleanup_depth: usize,
 }
+/// 序列游标的打开和取行在循环语句的位置上出故障，锚点以循环节点的键开头。
+fn cursor_site(nodes: &[c::Node], id: &str) -> String {
+    let child = |node: &c::Node, index: usize| node.edges.get(index).map(|edge| edge.child.clone());
+    nodes.iter().find_map(|node| match node.op {
+        c::Op::Loop if child(node, 0).as_deref() == Some(id) => Some(node.key.clone()),
+        c::Op::Bind { .. } if child(node, 0).as_deref() == Some(id) => child(node, 1),
+        _ => None,
+    }).map_or_else(|| id.to_owned(), |source| format!("{source}$cursor:{id}"))
+}
 #[derive(Clone)]
 struct Cleanup {
     source: String,
@@ -1811,6 +1820,7 @@ impl Builder<'_> {
             C::OpenCursor {
                 source: c::CursorSource::Sequence,
             } => {
+                let id = &cursor_site(nodes, id);
                 let mut base = self.expr(nodes, get(0)?, env)?;
                 let (ty, writable) = match self.slot(&base)? {
                     Ty::Inout(ty) => (ty, true),
@@ -1849,6 +1859,7 @@ impl Builder<'_> {
             C::AdvanceRow { pattern, slots } => {
                 let cursor = self.expr(nodes, get(0)?, env)?;
                 if let Ty::ArrayCursor(element, writable) = self.slot(&cursor)? {
+                    let id = &cursor_site(nodes, id);
                     let dst = self.temp(if writable {
                         Ty::Inout(element)
                     } else {

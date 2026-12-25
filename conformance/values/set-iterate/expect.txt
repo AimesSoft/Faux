@@ -1,0 +1,1 @@
+{"frame":1,"fields":{"resources.out.words":["a","fire","ice"],"resources.out.shapes":[{"square":[-3]},{"square":[3]},{"dot":[]},{"circle":[]}],"resources.out.pairs":[[-1,true],[1,false],[1,true]],"resources.out.told":[true,true,false,true,true,false],"resources.out.left":["a","aa","fire"]}}

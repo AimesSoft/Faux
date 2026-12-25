@@ -1,0 +1,1 @@
+{"frame":1,"fields":{"resources.out.keys":[1,2,3],"resources.out.live":[[2,200],[3,300],[4,400]],"resources.out.sum":510}}

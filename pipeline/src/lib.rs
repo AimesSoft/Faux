@@ -89,6 +89,11 @@ pub struct FaultMap {
     pub sources: BTreeMap<String, BTreeMap<String, SourceLoc>>,
 }
 
+/// 一个源节点降低成几处操作时，锚点在源节点键后面带后缀；报告故障时只用源节点键。
+fn source_key(key: &str) -> &str {
+    ["$callFn:", "$cursor:"].iter().find_map(|mark| key.split_once(mark)).map_or(key, |(source, _)| source)
+}
+
 impl FaultMap {
     pub fn resolve_fault_info(&self, fault: &ExecutionFault) -> FaultInfo {
         let kind = if fault.kind == faux_exec::model::Fault::OverlappingInout {
@@ -113,9 +118,7 @@ impl FaultMap {
         let (pkg, name) = owner
             .split_once("::")
             .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
-        let anchor_key = raw_key
-            .split_once("$callFn:")
-            .map_or(raw_key.as_str(), |(source, _)| source);
+        let anchor_key = source_key(&raw_key);
         let (file, line, col) = match self
             .sources
             .get(&owner)
@@ -395,9 +398,7 @@ impl Loaded {
                 else {
                     continue;
                 };
-                let anchor_key = raw_key
-                    .split_once("$callFn:")
-                    .map_or(raw_key.as_str(), |(source, _)| source);
+                let anchor_key = source_key(&raw_key);
                 if sources
                     .get(&owner)
                     .is_some_and(|anchors| anchors.contains_key(anchor_key))
@@ -467,9 +468,7 @@ impl Loaded {
         let (pkg, name) = owner
             .split_once("::")
             .map_or(("", owner.as_str()), |(pkg, name)| (pkg, name));
-        let anchor_key = raw_key
-            .split_once("$callFn:")
-            .map_or(raw_key.as_str(), |(source, _)| source);
+        let anchor_key = source_key(&raw_key);
         let (file, line, col) = match self.lookup_source(&owner, anchor_key) {
             Some(site) => (
                 (!site.file.is_empty()).then(|| site.file.clone()),
@@ -537,7 +536,7 @@ impl Loaded {
         if path.first().is_some_and(|step| step.get("defaultCopy").is_some()) { path.remove(0); }
         let (pkg, name) = owner.split_once("::").ok_or("源节点缺声明身份")?;
         let decl = self.linked.decls.get(&owner).map(|decl| decl.id.clone()).unwrap_or_else(|| faux::core::Id::named(pkg.into(), name.into()));
-        let key = key.split_once("$callFn:").map_or(key.as_str(), |(source, _)| source);
+        let key = source_key(&key);
         let label = if kind == faux_exec::model::Fault::OverlappingInout {
             "Overlap".into()
         } else {

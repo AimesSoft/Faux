@@ -1,0 +1,1 @@
+{"frame":1,"fields":{"resources.out.order":["fig","pear","apple"],"resources.out.numbers":[[-90,8],[-2,-196],[1,103],[2,7],[4,402],[7,701],[10,1000]],"resources.out.names":[["apple",[]],["fig",[2,3,9]],["pear",[1,9]]],"resources.out.count":5,"resources.out.tail":[2,3,9,1,9]}}
