@@ -377,12 +377,15 @@ impl Fallback {
 struct SharedRegions {
     /// 构建时用的本体编号；会话编号表的本体段须与它逐项一致。
     base: faux_runtime::RuntimeIds,
-    /// 每个能降级的函数：`[全速版, 读表版]` 在 `Image::hosted` 里的序号。
-    versions: BTreeMap<String, [Option<usize>; 2]>,
+    /// 每个能降级的函数：`[全速版, 读表版, 调用处带检查的读表版]` 在 `Image::hosted` 里的序号。
+    versions: BTreeMap<String, [Option<usize>; 3]>,
     /// 构建时不能降级的函数及第一处拒绝。
     unlowered: BTreeMap<String, String>,
     /// 本会话挑中的入口：函数 → `Image::hosted` 序号。
     enabled: BTreeMap<String, usize>,
+    /// 挑中的入口里展开过、但本会话要改由解释器执行的被调者。
+    #[serde(default)]
+    patched: BTreeSet<String>,
 }
 
 impl Image {
@@ -465,6 +468,7 @@ impl Image {
             .filter(|(key, _)| matches!(key.domain, Domain::Sim | Domain::View) && matches!(key.kind, EntryKind::Root | EntryKind::Call))
             .map(|(key, _)| key.region.clone()).collect::<BTreeSet<_>>();
         shared.enabled.clear();
+        shared.patched.clear();
         let mut rejected = Vec::new();
         for name in &candidates {
             let pick = || -> Result<usize, String> {
@@ -473,8 +477,9 @@ impl Image {
                 let versions = shared.versions.get(name)
                     .ok_or_else(|| shared.unlowered.get(name).cloned().unwrap_or_else(|| "构建时没有区域版".into()))?;
                 // 全速版展开得多，被展开的函数被改时换读表版：那里它们多半还是调用。
-                let fits = |tabled: bool| -> Result<usize, String> {
-                    let index = versions[usize::from(tabled)].ok_or("没有可用的区域版")?;
+                let fits = |kind: usize| -> Result<usize, String> {
+                    let tabled = kind != 0;
+                    let index = versions[kind].ok_or("没有可用的区域版")?;
                     let lowering = &self.hosted[index];
                     for callee in &lowering.inlined {
                         let callee_tabled = version(callee).ok_or_else(|| format!("展开的被调者 {callee} 未绑定本体原生版"))?;
@@ -482,17 +487,23 @@ impl Image {
                     }
                     lowering.layouts_hold(program)?;
                     // 区域内调用经入口槽，被调者换版或改由解释器执行都不牵连调用者；只要求被调者的签名与可否挂起没变。
-                    for (callee, expected) in lowering.calls.iter().zip(&lowering.callee_facts) {
+                    for (callee, expected) in lowering.calls.iter().zip(&lowering.callee_facts)
+                        .chain(lowering.guards.iter().map(|(callee, fact)| (callee, fact))) {
                         if hosted::optimized::callee_fact(program, callee).as_ref() != Some(expected) {
                             return Err(format!("区域调用 {callee} 的被调者前提不成立（签名或可否挂起已变）"));
                         }
                     }
                     Ok(index)
                 };
-                if own { fits(true) } else { fits(false).or_else(|_| fits(true)) }
+                let tabled = |_| fits(1).or_else(|error| fits(2).map_err(|_| error));
+                if own { tabled(String::new()) } else { fits(0).or_else(tabled) }
             };
             match pick() {
-                Ok(index) => { shared.enabled.insert(name.clone(), index); }
+                Ok(index) => {
+                    let guards = self.hosted[index].guards.iter().map(|(callee, _)| callee);
+                    shared.patched.extend(guards.filter(|callee| version(callee).is_none()).cloned());
+                    shared.enabled.insert(name.clone(), index);
+                }
                 Err(reason) => rejected.push((name.clone(), reason)),
             }
         }
@@ -841,7 +852,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
             if seen.contains(callee) { continue; }
             let mut probe = hosted::StaticData::default();
             let compiled = hosted::Lowering::compile_optimized(program, &module, &ids, callee, 0, false, false, None, &mut probe)
-                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, false, &mut probe));
+                .or_else(|_| hosted::Lowering::compile(program, &ids, callee, 0, false, false, false, false, &mut probe));
             if compiled.is_ok() {
                 seen.insert(callee.clone());
                 entries.push(callee.clone());
@@ -868,7 +879,7 @@ pub fn lower_all_native_hosted(program: &Program, roots: &[String], targets: &[S
                 .or_else(|reason| {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, target, index, root, false, false, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, target, index, root, false, false, false, &mut hosted_data)
                         .inspect(|_| fallbacks.push(Fallback::new(target, false, reason)))
                 });
             let entry = match compiled {
@@ -924,7 +935,7 @@ pub fn select_hosted(program: &Program, roots: &[String]) -> HostedSelection {
         } else {
             match hosted::Lowering::compile_optimized(program, &module, &ids, name, 0, root, false, None, &mut hosted::StaticData::default()) {
                 Ok(_) => return true,
-                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, false, &mut hosted::StaticData::default()) {
+                Err(error) => match hosted::Lowering::compile(program, &ids, name, 0, root, false, false, false, &mut hosted::StaticData::default()) {
                     Ok(_) => return true,
                     Err(_) => error,
                 },
@@ -980,7 +991,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
             unlowered.insert(name.clone(), "可让出".to_owned());
             continue;
         }
-        let mut pair = [None, None];
+        let mut pair = [None; 3];
         for tabled in [false, true] {
             let strings = hosted_data.strings.len();
             let sites = hosted_data.sites.len();
@@ -990,7 +1001,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
                 Err(reason) => {
                     hosted_data.strings.truncate(strings);
                     hosted_data.sites.truncate(sites);
-                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, true, &mut hosted_data)
+                    hosted::Lowering::compile(program, &ids, name, hosted.len(), false, tabled, true, false, &mut hosted_data)
                         .inspect(|_| fallbacks.push(Fallback::new(name, tabled, reason)))
                 }
             };
@@ -1006,7 +1017,21 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
                 }
             }
         }
-        if pair != [None, None] {
+        // 展开了带位置参数的调用时，再编一份调用处带检查的：被改的只有这些被调者时，本函数仍走原生。
+        if program.regions[name].steps.iter().any(|step| matches!(&step.op, Op::Call(..))) {
+            let (strings, sites) = (hosted_data.strings.len(), hosted_data.sites.len());
+            match hosted::Lowering::compile(program, &ids, name, hosted.len(), false, true, true, true, &mut hosted_data) {
+                Ok(entry) if !entry.guards.is_empty() => {
+                    pair[2] = Some(hosted.len());
+                    hosted.push(entry);
+                }
+                _ => {
+                    hosted_data.strings.truncate(strings);
+                    hosted_data.sites.truncate(sites);
+                }
+            }
+        }
+        if pair != [None; 3] {
             unlowered.remove(name);
             versions.insert(name.clone(), pair);
         }
@@ -1017,7 +1042,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
     image.hosted = hosted;
     image.hosted_data = hosted_data;
     image.fallbacks = fallbacks;
-    image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new() });
+    image.shared = Some(SharedRegions { base: ids, versions, unlowered, enabled: BTreeMap::new(), patched: BTreeSet::new() });
     Ok(image)
 }
 
@@ -1025,7 +1050,7 @@ pub fn lower_shared_hosted(program: &Program, roots: &[String], patchable: bool)
 pub fn lower_shared(program: &Program, roots: &[String], patchable: bool) -> Result<Image, String> {
     let mut image = lower_plan(program, roots, "region", false, patchable, None, None, BTreeSet::new(), false, &BTreeMap::new())?;
     image.shared = Some(SharedRegions {
-        base: runtime_ids(program), versions: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(),
+        base: runtime_ids(program), versions: BTreeMap::new(), unlowered: BTreeMap::new(), enabled: BTreeMap::new(), patched: BTreeSet::new(),
     });
     Ok(image)
 }

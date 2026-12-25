@@ -224,10 +224,17 @@ impl Emitter<'_> {
 }
 
 /// 同一种根下两个可写位置重叠的条件：静态字段在同一处不同就不会重叠；沿途下标都相同才会。
-pub(super) fn overlap(left: &Slot, right: &Slot) -> Option<String> {
+/// `arrays` 是资源数组计划，元素位置按它还原路径。有一边不在世界里时返回空。
+pub(super) fn overlap(left: &Slot, right: &Slot, arrays: &[(u32, Vec<u32>, usize)]) -> Option<String> {
     let parts = |slot: &Slot| match slot {
-        Slot::World(place) => Some((place.clone(), String::new())),
-        Slot::Nest(nest) => Some((nest.place.clone(), nest.marks.clone())),
+        Slot::World(place) => Some((place.clone(), vec![])),
+        Slot::Nest(nest) => Some((nest.place.clone(), (0..nest.depth).map(|level| format!("{}[{}]", nest.marks, 3 * level)).collect())),
+        Slot::Element(array, element) | Slot::ElementField(array, element, ..) => {
+            let (resource, mut path, _) = arrays[*array].clone();
+            path.push(INDEX);
+            if let Slot::ElementField(_, _, _, fields) = slot { path.extend(fields); }
+            Some((WorldPlace { kind: Kind::Resource(resource), path, entity: "0".into(), install: "1".into() }, vec![format!("{element}.index")]))
+        }
         _ => None,
     };
     let ((left, a), (right, b)) = (parts(left)?, parts(right)?);
@@ -240,7 +247,7 @@ pub(super) fn overlap(left: &Slot, right: &Slot) -> Option<String> {
     for (one, other) in left.path.iter().zip(&right.path) {
         if one != other { return Some("0".into()); }
         if *one == INDEX {
-            terms.push(format!("{a}[{0}] == {b}[{0}]", 3 * depth));
+            terms.push(format!("{} == {}", a[depth], b[depth]));
             depth += 1;
         }
     }

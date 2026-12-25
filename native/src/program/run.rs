@@ -1220,8 +1220,8 @@ trait Structure {
     fn push_host_request(&mut self, request: faux_vm::HostRequest);
     /// 当前段看得见的某种事件，按发出的先后。
     fn events(&self, world: &rt::Fast, layout: &str) -> Vec<rt::Value>;
-    /// 执行一个解释函数到返回，参数和结果按字槽传。期间不得使用回调借到的世界和账本。
-    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, result: *mut u64, texts: &mut TextPool<'_>)
+    /// 执行一个解释函数到返回。值参数和结果按字槽传，位置参数依次在 `places` 里。期间不得使用回调借到的世界和账本。
+    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, places: Vec<PlaceArgument>, result: *mut u64, texts: &mut TextPool<'_>)
         -> Result<(), faux_vm::Failure>;
     fn emit(&mut self, world: &mut rt::Fast, layout: &str, value: rt::Value);
     fn spawn(&mut self, world: &mut rt::Fast) -> Result<u64, u32>;
@@ -1251,7 +1251,7 @@ struct SealedStructure<'a, 'b> {
 }
 
 impl Structure for SealedStructure<'_, '_> {
-    fn interpret(&mut self, _: &Interpreted, _: bool, _: *const u64, _: *mut u64, _: &mut TextPool<'_>) -> Result<(), faux_vm::Failure> {
+    fn interpret(&mut self, _: &Interpreted, _: bool, _: *const u64, _: Vec<PlaceArgument>, _: *mut u64, _: &mut TextPool<'_>) -> Result<(), faux_vm::Failure> {
         unreachable!("封闭会话的区域只调用区域")
     }
     fn births(&self) -> &[u64] { &self.births.0 }
@@ -1319,6 +1319,7 @@ struct HostedEntry {
     data: super::hosted::Entry,
     /// 本入口各调用目标的入口槽；会话链接完全部入口后填。
     slots: Vec<super::hosted::EntrySlot>,
+    guards: Vec<u64>,
     _fields: Vec<rt::RegionFieldV2>,
     _sums: Vec<rt::RegionSumV2>,
     arrays: Vec<rt::RegionArrayV2>,
@@ -1331,7 +1332,7 @@ struct HostedEntry {
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; 36],
+    host_ops: [Cell<u64>; 37],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1349,15 +1350,63 @@ struct Interpreted {
     /// `id` 是它在会话解释函数表里的下标。
     _data: Box<super::hosted::Entry>,
     code: faux_vm::MixedCode,
-    /// 参数的布局和字宽。
-    params: Vec<(String, usize)>,
+    /// 参数的布局、字宽，以及是不是位置。
+    params: Vec<(String, usize, bool)>,
     result: (String, usize),
 }
 
+/// 生成代码借给解释函数的一个位置。
+enum PlaceArgument {
+    World(rt::Place),
+    /// 调用者局部里的字，返回时写回。
+    Local(*mut u64),
+}
+
+/// 宿主操作：调用解释函数，参数里有位置。`index` 是解释函数表下标，`install` 是计量标志。
+const INTERPRET_PLACES: u32 = 36;
 /// 宿主操作：调用解释函数。`index` 是解释函数表下标，`install` 是计量标志。
 const INTERPRET: u32 = 31;
 /// 解释器里出的故障已带完整位点，存在会话里，区域只负责退出。
 const FOREIGN_FAULT: u32 = 24;
+
+impl Interpreted {
+    fn link(data: Box<super::hosted::Entry>, code: faux_vm::MixedCode, signature: &faux_exec::abi::Signature,
+        widths: &Codec<'_, impl std::borrow::Borrow<rt::RuntimeIds>>) -> Self
+    {
+        Self { _data: data, code,
+            params: signature.params.iter().map(|(_, ty)| {
+                let layout = super::layout_id(ty);
+                let place = !matches!(ty, Ty::Value(_));
+                (layout.to_owned(), if place { 0 } else { widths.words(layout) }, place)
+            }).collect(),
+            result: (signature.result.clone(), widths.words(&signature.result)) }
+    }
+
+    /// 取出参数字里的各个位置。
+    ///
+    /// # Safety
+    /// `input` 是生成代码按本函数的签名填好的参数字，`lowering` 是填它的入口。
+    unsafe fn places(&self, world: &rt::Fast, lowering: &super::hosted::Lowering, input: *const u64) -> Result<Vec<PlaceArgument>, u32> {
+        use super::hosted::guards::PLACE_WORDS;
+        let mut from = 0;
+        let mut places = Vec::new();
+        for (_, width, place) in &self.params {
+            if !place { from += width; continue; }
+            let &[local, index, born, install, marks] = unsafe { &*input.add(from).cast::<[u64; PLACE_WORDS]>() };
+            from += PLACE_WORDS;
+            places.push(if local != 0 { PlaceArgument::Local(index as *mut u64) } else {
+                let (kind, path) = &lowering.paths[index as usize];
+                let root = match *kind {
+                    rt::Kind::Component(id) => rt::Root::Component(born, id, install),
+                    rt::Kind::Resource(id) => rt::Root::Resource(id),
+                    rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
+                };
+                PlaceArgument::World(locate(world, root, path, marks)?)
+            });
+        }
+        Ok(places)
+    }
+}
 
 /// 入口槽里的通用桩。
 extern "C" fn interpreted_entry(context: *const rt::RegionContextV2, data: *mut c_void) -> u32 {
@@ -1469,7 +1518,8 @@ impl HostedSession {
         let mut plan = world.region_plan_v2();
         let mut data = image.hosted_data.clone();
         let mut entries: Vec<HostedEntry> = indices.iter().enumerate().map(|(index, &image_index)| {
-            HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings)
+            HostedEntry::link(world, &mut plan, &image.hosted[image_index], index, library, program, ids, &mut data.strings,
+                image.shared.as_ref().map(|shared| &shared.patched).unwrap_or(&BTreeSet::new()))
         }).collect::<Result<_, _>>()?;
         let mut input_sources = Vec::new();
         let mut columns = BTreeMap::new();
@@ -1477,6 +1527,7 @@ impl HostedSession {
         // 共享世界里，没有区域入口或要按次准备事件的被调者改由解释器进入。
         let mut interpreted = Vec::<Interpreted>::new();
         let mut stubs = BTreeMap::<String, *const super::hosted::Entry>::new();
+        let mut guarded = BTreeMap::<String, u64>::new();
         let widths = Codec { layouts: &program.config.layouts, ids };
         for index in 0..entries.len() {
             let slots = entries[index].lowering.calls.iter().map(|name| {
@@ -1486,14 +1537,11 @@ impl HostedSession {
                         Some(&entry) => entry,
                         None => {
                             let signature = &program.regions[name].header.signature;
-                            let sized = |layout: &str| (layout.to_owned(), widths.words(layout));
-                            let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(),
+                                                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
+                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
                                 buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
                             let entry = ptr::from_ref(&*data);
-                            interpreted.push(Interpreted { _data: data, code: interpret(name)?,
-                                params: signature.params.iter().map(|(_, ty)| sized(super::layout_id(ty))).collect(),
-                                result: sized(&signature.result) });
+                            interpreted.push(Interpreted::link(data, interpret(name)?, signature, &widths));
                             stubs.insert(name.clone(), entry);
                             entry
                         }
@@ -1503,7 +1551,26 @@ impl HostedSession {
                 let callee = native.ok_or_else(|| format!("区域入口 {} 的调用目标 {name} 没有入口", entries[index].lowering.target))?;
                 Ok(super::hosted::EntrySlot { code: entries[callee].code, entry: ptr::from_ref(&entries[callee].data) })
             }).collect::<Result<Vec<_>, String>>()?;
+            // 留了检查的被调者：没改过的走展开的代码，改过的登记进解释函数表。
+            let guards = entries[index].lowering.guards.iter().map(|(name, _)| {
+                if !image.shared.as_ref().is_some_and(|shared| shared.patched.contains(name)) { return Ok(0); }
+                let interpret = interpret.ok_or_else(|| format!("区域入口 {} 展开的 {name} 被改过，但会话不能解释执行", entries[index].lowering.target))?;
+                let entry = match guarded.get(name) {
+                    Some(&entry) => entry,
+                    None => {
+                        let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
+                            components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(), guards: ptr::null(),
+                            buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
+                        interpreted.push(Interpreted::link(data, interpret(name)?, &program.regions[name].header.signature, &widths));
+                        guarded.insert(name.clone(), interpreted.len() as u64);
+                        interpreted.len() as u64
+                    }
+                };
+                Ok(entry)
+            }).collect::<Result<Vec<u64>, String>>()?;
             let entry = &mut entries[index];
+            entry.guards = guards;
+            entry.data.guards = entry.guards.as_ptr();
             entry.slots = slots;
             entry.data.slots = entry.slots.as_ptr();
             // 所有读表入口都已填完，静态表不再增长。
@@ -1556,12 +1623,13 @@ impl HostedSession {
 impl HostedEntry {
     /// 装载时把入口用到的组件、字段、和型与数组链接进会话计划，并填读表版的字表。
     fn link(world: &rt::Fast, plan: &mut rt::RegionPlanV2, lowering: &super::hosted::Lowering, index: usize,
-        library: &Library, program: &Program, ids: &rt::RuntimeIds, strings: &mut Vec<String>) -> Result<Self, String>
+        library: &Library, program: &Program, ids: &rt::RuntimeIds, strings: &mut Vec<String>,
+        patched: &BTreeSet<String>) -> Result<Self, String>
     {
         let target = &lowering.target;
         let widths = Codec { layouts: &program.config.layouts, ids };
         let mut constants = Default::default();
-        let tables = lowering.fill(program, ids, strings, &mut constants).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
+        let tables = lowering.fill(program, ids, strings, &mut constants, patched).map_err(|error| format!("区域入口 {target} 的读表数据：{error}"))?;
         let table_words: Vec<_> = tables.iter().map(|table| table.as_ptr()).collect();
         let mut fields = Vec::new();
         for (kind, path, width) in &lowering.fields {
@@ -1605,9 +1673,10 @@ impl HostedEntry {
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             input_column: 0,
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
-                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), spans: spans.as_ptr(), slots: ptr::null(),
+                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), spans: spans.as_ptr(), slots: ptr::null(), guards: ptr::null(),
                 buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()), literal_count: 0 },
             slots: Vec::new(),
+            guards: Vec::new(),
             _fields: fields, _sums: sums, _components: components, arrays,
             _tables: tables, _table_words: table_words, _spans: spans, _constants: constants, host_ops: std::array::from_fn(|_| Cell::new(0)),
         })
@@ -1625,15 +1694,15 @@ struct NestedView {
     epoch: u64,
 }
 
-/// 操作数指的世界位置。经过下标的路径由生成代码交来沿途见证，是否仍有效由随后的读写复验。
-fn locate(world: &rt::Fast, root: rt::Root, path: &[u32], args: &super::hosted::Operands) -> Result<rt::Place, u32> {
+/// 生成代码指的世界位置。经过下标的路径由 `marks` 给出沿途见证，是否仍有效由随后的读写复验。
+fn locate(world: &rt::Fast, root: rt::Root, path: &[u32], marks: u64) -> Result<rt::Place, u32> {
     use super::hosted::nests::INDEX;
     let depth = path.iter().filter(|&&step| step == INDEX).count();
     if depth == 0 {
         return path.iter().try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
             .map_err(region_status);
     }
-    let marks = unsafe { std::slice::from_raw_parts(args.key as *const [u64; 3], depth) };
+    let marks = unsafe { std::slice::from_raw_parts(marks as *const [u64; 3], depth) };
     let mut marks = marks.iter();
     let path = path.iter().map(|&step| if step == INDEX {
         let &[at, epoch, stamp] = marks.next().unwrap();
@@ -1713,10 +1782,14 @@ impl HostedFrame<'_> {
             let args = unsafe { &*data.cast::<Operands>() };
             // 与 `faux_runtime` 的只读操作号一致；其余操作都可能搬动嵌套数组的页。
             if !matches!(operation, 17..=20 | 26 | 28 | 29 | 32) { unsafe { (*session.heap).version += 1 }; }
-            if operation == INTERPRET {
+            if matches!(operation, INTERPRET | INTERPRET_PLACES) {
                 let mut texts = TextPool { session, dynamic: dynamic_texts };
                 let target = &session.interpreted[args.index];
-                return match structure.interpret(target, args.install != 0, args.input, args.output, &mut texts) {
+                let places = if operation == INTERPRET { Ok(vec![]) } else {
+                    unsafe { target.places(world, &session.entries[args.entry].lowering, args.input) }
+                };
+                let places = match places { Ok(places) => places, Err(status) => return status };
+                return match structure.interpret(target, args.install != 0, args.input, places, args.output, &mut texts) {
                     Ok(()) => 0,
                     Err(failure) => {
                         session.foreign_fault.set(Some(failure));
@@ -1816,7 +1889,7 @@ impl HostedFrame<'_> {
                             rt::Kind::Resource(id) => rt::Root::Resource(id),
                             rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
                         };
-                        let place = locate(world, root, path, args)?;
+                        let place = locate(world, root, path, args.key)?;
                         match operation {
                             24 => {
                                 let value = world.read(&place).map_err(region_status)?;
@@ -1898,7 +1971,7 @@ impl HostedFrame<'_> {
                                 rt::Kind::Resource(id) => rt::Root::Resource(id),
                                 rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
                             };
-                            locate(world, root, path, args)
+                            locate(world, root, path, args.key)
                         };
                         match operation {
                             11 => {

@@ -202,7 +202,7 @@ impl Lowering {
         }
         emitter.legacy.image.layouts = super::shapes(program, consulted, emitter.legacy.peeked.take());
         if tabled {
-            emitter.legacy.image.fill(program, ids, emitter.legacy.strings, &mut super::ArrayConstants::default())?;
+            emitter.legacy.image.fill(program, ids, emitter.legacy.strings, &mut super::ArrayConstants::default(), &BTreeSet::new())?;
         }
         shared.sites.extend(emitter.legacy.sites);
         Ok(emitter.legacy.image)
@@ -229,6 +229,7 @@ impl<'a> OptimizedEmitter<'a> {
             handles: false,
             caches: String::new(),
             calls: false,
+            guarded: false,
             facts: Default::default(),
             program,
             ids,
@@ -260,6 +261,7 @@ impl<'a> OptimizedEmitter<'a> {
                 externs: vec![],
                 calls: vec![],
                 callee_facts: vec![],
+                guards: vec![],
                 buffers: vec![],
                 inputs: None,
                 inlined: BTreeSet::new(),

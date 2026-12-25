@@ -28,7 +28,7 @@ pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
 /// AOT 预编译制品包 ABI 版本标识。v3 的托管入口按次接收调用数据，宿主操作包带入口编号；
 /// v4 的记录按声明顺序平铺；v5 的区域内调用经会话入口槽，调用数据带调用深度；
 /// v6 的数组值占一字，调用数据带帧内数组堆。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v6";
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v7";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

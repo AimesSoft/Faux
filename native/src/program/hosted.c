@@ -54,6 +54,8 @@ struct N6Entry {
     const size_t *spans;
     /* 本入口各调用目标的入口槽，按入口降级时登记调用目标的顺序。 */
     const N6Slot *slots;
+    /* 展开时留了检查的各个被调者：0 表示没被模组改过，走展开的代码；否则是解释函数表下标加一。 */
+    const uint64_t *guards;
     size_t buffer_count, input_item;
     /* 本入口会打开区域查询：调用它前后由宿主换下、换回调用者的活动游标。 */
     uint32_t queries;

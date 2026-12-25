@@ -30,8 +30,8 @@ enum Slot {
     TableRef { key: String, function: String, pc: usize, path: Vec<String> },
     /// 读表版的冻结遍历游标：位置变量与来源。
     FrozenRef(String, String, usize),
-    /// 资源数组元素里的一个字段：数组计划序号、元素见证与元素内的字偏移。
-    ElementField(usize, String, usize),
+    /// 资源数组元素里的一个字段：数组计划序号、元素见证、元素内的字偏移与字段路径。
+    ElementField(usize, String, usize, Vec<u32>),
     /// 局部数组值的元素里的一个位置。
     Item(arrays::Item),
     /// 局部数组值的游标：持有数组的位置、下一个下标与元素布局。
@@ -145,6 +145,9 @@ pub(super) struct Lowering {
     /// 与 `calls` 逐项对应的 `Callee` 前提：降级时被调者的签名与是否可能挂起。
     #[serde(default)]
     pub callee_facts: Vec<String>,
+    /// 展开时留了检查的被调者和它们的 `Callee` 前提：被模组改过时改由解释器执行，展开的那份不用。
+    #[serde(default)]
+    pub guards: Vec<(String, String)>,
     /// 帧内动态数组缓冲的元素字宽。
     pub buffers: Vec<usize>,
     /// 本入口读取的事件布局；非空时宿主每次调用前按它平铺本帧事件。
@@ -181,6 +184,8 @@ struct Emitter<'a> {
     caches: String,
     /// 较大的同步值调用经入口槽进入，不展开。
     calls: bool,
+    /// 展开的调用都留检查，被调者可以单独换成解释执行。
+    guarded: bool,
     facts: FactCache,
     program: &'a Program,
     ids: &'a RuntimeIds,
@@ -202,6 +207,7 @@ struct Emitter<'a> {
 type Lowered<T> = Result<T, String>;
 
 mod arrays;
+pub(super) mod guards;
 pub(super) mod nests;
 pub(super) mod optimized;
 
@@ -241,13 +247,14 @@ pub(super) fn prelude() -> &'static str {
 
 impl Lowering {
     /// `calls` 允许较大的同步值调用经入口槽进入；被调者须由会话选版保证有入口。
-    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool, calls: bool,
+    /// `guarded` 只用于读表版：不经入口槽的调用照样展开，但先查被调者是否被改过。
+    pub(super) fn compile(program: &Program, ids: &RuntimeIds, target: &str, index: usize, root: bool, tabled: bool, calls: bool, guarded: bool,
         shared: &mut StaticData) -> Lowered<Self>
     {
         let region = program.regions.get(target).ok_or("没有执行形")?;
         let symbol = format!("n6_hosted_{index}");
         let mut emitter = Emitter {
-            handles: true, calls, facts: shared.facts.clone(), caches: String::new(),
+            handles: true, calls, guarded, facts: shared.facts.clone(), caches: String::new(),
             program, ids, serial: 0, stack: vec![], site: String::new(),
             strings: &mut shared.strings, site_base: shared.sites.len(), sites: vec![],
             consulted: Default::default(),
@@ -255,7 +262,7 @@ impl Lowering {
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
                 sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], spans: vec![], installs: vec![],
-                formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
+                formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
                 layouts: BTreeMap::new(),
@@ -296,14 +303,16 @@ impl Lowering {
         emitter.image.layouts = shapes(program, consulted, emitter.peeked.take());
         if !emitter.image.data.is_empty() {
             // 先登记本体读表版用到的文本，模组替换字表时沿用这段编号。
-            emitter.image.fill(program, ids, emitter.strings, &mut ArrayConstants::default())?;
+            emitter.image.fill(program, ids, emitter.strings, &mut ArrayConstants::default(), &BTreeSet::new())?;
         }
         shared.sites.extend(emitter.sites);
         Ok(emitter.image)
     }
 
-    /// 按程序和编号填字表，文本在共享表中去重，数组常量归 `arrays`。全速版只有数组常量经字表取。
-    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds, strings: &mut Vec<String>, arrays: &mut ArrayConstants) -> Lowered<Vec<Vec<u64>>> {
+    /// 按程序和编号填字表，文本在共享表中去重，数组常量归 `arrays`。展开的 `patched` 函数不会执行，它们的表留空。全速版只有数组常量经字表取。
+    pub(super) fn fill(&self, program: &Program, ids: &RuntimeIds, strings: &mut Vec<String>, arrays: &mut ArrayConstants,
+        patched: &BTreeSet<String>) -> Lowered<Vec<Vec<u64>>>
+    {
         let mut words = |layout: &str, value: &serde_json::Value| words(program, ids, layout, value, strings, Some(&mut *arrays));
         let op = |function: &str, pc: usize| &program.regions[function].steps[pc].op;
         let constant = |function: &str, pc: usize| match op(function, pc) {
@@ -312,6 +321,8 @@ impl Lowering {
         };
         let at = |row: &serde_json::Value, path: &[String]| path.iter().fold(row.clone(), |value, name| value[name].clone());
         self.data.iter().map(|datum| Ok(match datum {
+            Datum::Constant { function, .. } | Datum::Rows { function, .. } | Datum::Count { function, .. } | Datum::Array { function, .. }
+                if patched.contains(function) => vec![0],
             Datum::Constant { function, pc, layout } => match op(function, *pc) {
                 Op::Int(_, value) => vec![i64::from(*value) as u64],
                 _ => words(layout, &constant(function, *pc)?)?,
@@ -645,7 +656,7 @@ impl<'a> Emitter<'a> {
         if self.stack.iter().any(|active| active == name) { return Err("同步展开不支持递归".into()); }
         let region = self.program.regions.get(name).ok_or("没有被调执行形")?;
         if region.header.owner.is_some() || region.header.lower.is_some() { return Err("区域不支持织入边界".into()); }
-        if !self.stack.is_empty() { self.image.inlined.insert(name.into()); }
+        if !self.stack.is_empty() && !self.guarded { self.image.inlined.insert(name.into()); }
         if self.handles && self.facts(name).stale_case { return Err("局部和型的分支投影之后又写入该局部，尚未接分支见证".into()); }
         self.stack.push(name.into());
         // 操作模式里的 name 常是字段或资源名，函数名另存。
@@ -777,7 +788,7 @@ impl<'a> Emitter<'a> {
                                 }
                                 continue;
                             }
-                            writeln!(body, "{}", overlap(&left.0, &right.0, &fault("N6_OVERLAPPING"))?).unwrap();
+                            writeln!(body, "{}", overlap(&left.0, &right.0, &self.image.arrays, &fault("N6_OVERLAPPING"))?).unwrap();
                         }
                     }
                     self.charge(body, &step.site, 1, 0);
@@ -794,7 +805,23 @@ impl<'a> Emitter<'a> {
                             Ok((key.clone(), get(&slots, source)?))
                         }
                     }).collect::<Lowered<BTreeMap<_, _>>>()?;
-                    self.function(body, callee, bindings, &val(&slots, dst)?)?;
+                    if self.guarded {
+                        let index = match self.image.guards.iter().position(|(old, _)| old == callee) {
+                            Some(index) => index,
+                            None => {
+                                self.image.guards.push((callee.clone(), optimized::callee_fact(self.program, callee).ok_or("被调者没有 Callee 事实")?));
+                                self.image.guards.len() - 1
+                            }
+                        };
+                        writeln!(body, "if (__builtin_expect(entry->guards[{index}] != 0, 0)) {{").unwrap();
+                        let params = &callee_region.header.signature.params;
+                        self.interpret(body, params, &bindings, index, &val(&slots, dst)?, nested)?;
+                        writeln!(body, "}} else {{").unwrap();
+                        self.function(body, callee, bindings, &val(&slots, dst)?)?;
+                        writeln!(body, "}}").unwrap();
+                    } else {
+                        self.function(body, callee, bindings, &val(&slots, dst)?)?;
+                    }
                 }
                 Int(dst, _) if self.image.tabled => {
                     let table = self.datum(Datum::Constant { function: function.into(), pc, layout: "i32".into() });
@@ -931,11 +958,12 @@ impl<'a> Emitter<'a> {
                         Slot::Words(base_words) => Slot::Words(format!("({base_words} + {})", self.offset(layout(base), name)?)),
                         Slot::Element(array, element) if self.handles => {
                             writeln!(body, "if (n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element})) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                            Slot::ElementField(array, element, self.offset(layout(base), name)?)
+                            Slot::ElementField(array, element, self.offset(layout(base), name)?, vec![self.ids.fields.resolve(name).ok_or("字段未编号")?])
                         }
-                        Slot::ElementField(array, element, offset) => {
+                        Slot::ElementField(array, element, offset, mut path) => {
+                            path.push(self.ids.fields.resolve(name).ok_or("字段未编号")?);
                             writeln!(body, "if (n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element})) return {};", fault("N3_INVALID_LOCATION")).unwrap();
-                            Slot::ElementField(array, element, offset + self.offset(layout(base), name)?)
+                            Slot::ElementField(array, element, offset + self.offset(layout(base), name)?, path)
                         }
                         Slot::Item(mut item) => {
                             self.address(body, &Slot::Item(item.clone()), false, &lost)?;
@@ -1073,7 +1101,7 @@ impl<'a> Emitter<'a> {
                             copy(body, &dst, "address", width);
                             writeln!(body, "}}").unwrap();
                         }
-                        Slot::ElementField(array, element, offset) => {
+                        Slot::ElementField(array, element, offset, _) => {
                             writeln!(body, "{{ const uint64_t *address; N6_STATUS(n3_region_v2_array_read(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                             copy(body, &dst, &format!("(address + {offset})"), width);
                             writeln!(body, "}}").unwrap();
@@ -1101,7 +1129,7 @@ impl<'a> Emitter<'a> {
                             copy(body, &local, &src_value, width);
                             if self.handles { self.renew(body, layout(dst), &local)?; }
                         }
-                        Slot::ElementField(array, element, offset) => {
+                        Slot::ElementField(array, element, offset, _) => {
                             self.image.reads_arrays_only = false;
                             writeln!(body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
                             copy(body, &format!("(address + {offset})"), &src_value, width);
@@ -2197,9 +2225,9 @@ impl<'a> Emitter<'a> {
 
 /// 两个可写实参的重叠门禁（A-4）：同根且静态路径互为前缀才可能重叠，比较根的出生号与安装号，不读世界。
 /// 同根同路径的字段见证在区域里不会分叉，所以静态路径相合即见证相合。
-fn overlap(left: &Slot, right: &Slot, fault: &str) -> Lowered<String> {
-    if matches!((left, right), (Slot::Nest(_), Slot::World(_) | Slot::Nest(_)) | (Slot::World(_), Slot::Nest(_))) {
-        return Ok(format!("if ({}) return {fault};", nests::overlap(left, right).unwrap()));
+fn overlap(left: &Slot, right: &Slot, arrays: &[(u32, Vec<u32>, usize)], fault: &str) -> Lowered<String> {
+    if !matches!((left, right), (Slot::World(_), Slot::World(_))) && let Some(test) = nests::overlap(left, right, arrays) {
+        return Ok(format!("if ({test}) return {fault};"));
     }
     Ok(match (left, right) {
         (Slot::World(left), Slot::World(right)) if left.kind == right.kind
@@ -2212,8 +2240,8 @@ fn overlap(left: &Slot, right: &Slot, fault: &str) -> Lowered<String> {
         (Slot::Buffer(b1), Slot::BufferElement(b2, _, _)) | (Slot::BufferElement(b1, _, _), Slot::Buffer(b2)) if b1 == b2 => format!("return {fault};"),
         (Slot::BufferElement(b1, i1, _), Slot::BufferElement(b2, i2, _)) if b1 == b2 => format!("if ({i1} == {i2}) return {fault};"),
         (
-            Slot::World(_) | Slot::Nest(_) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
-            Slot::World(_) | Slot::Nest(_) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
+            Slot::World(_) | Slot::Nest(_) | Slot::Element(..) | Slot::ElementField(..) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
+            Slot::World(_) | Slot::Nest(_) | Slot::Element(..) | Slot::ElementField(..) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
         ) => String::new(),
         _ => return Err("可写实参不是位置".into()),
     })
@@ -2243,6 +2271,7 @@ pub(super) struct Entry {
     pub tables: *const *const u64,
     pub spans: *const usize,
     pub slots: *const EntrySlot,
+    pub guards: *const u64,
     pub buffer_count: usize,
     pub input_item: usize,
     pub queries: u32,

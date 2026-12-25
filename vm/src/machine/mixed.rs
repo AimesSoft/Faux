@@ -20,7 +20,7 @@ use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan, Signature}
 use std::{cell::Cell, collections::BTreeMap};
 mod reenter;
 mod words;
-pub use reenter::{MixedCode, MixedCodeArg};
+pub use reenter::{MixedCode, MixedCodeArg, MixedReturn};
 pub use words::{MixedNativeWords, MixedRegionContext, MixedWords};
 
 /// 链接后的入口及其参数布局，只能用于签发它的会话。

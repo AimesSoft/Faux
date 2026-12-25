@@ -374,3 +374,70 @@ system tick in p { out.n = twice(out.n)\n out.m += 1 }";
     let outcome = run("patched-callee-fault", host, addon, 5);
     assert!(outcome.hosted.iter().any(|name| name == "base::tick"), "{:?}", outcome.hosted);
 }
+
+const PLACES: &str = r#"module base : sim; use std.game.*
+phase p
+struct Pair { a: i32, b: fix }
+struct Unit { hp: i32, name: Text, at: Pair, bag: Array<i32> }
+impl Component for Unit {}
+struct Squad { units: Array<Unit>, pairs: Array<Pair>, lead: Pair, hits: i32 }
+var squad: Squad = default
+struct Out { n: i64, t: Text }; var out: Out = default
+
+fn hurt(unit: inout Unit, by: i32) -> i32 { unit.hp -= by; squad.hits += 1; unit.hp }
+fn nudge(pair: inout Pair, by: i32) { pair.a += by; pair.b += 0.5 }
+fn sum(pair: ref Pair) -> i32 { pair.a + 1 }
+fn bump(cell: inout i32) { cell += 1 }
+fn outer(unit: inout Unit) { nudge(&unit.at, 2); bump(&unit.bag[0]); unit.name = "{unit.name}." }
+fn both(a: inout i32, b: inout i32) { a += 1; b += 2 }
+
+system fill in p {
+    if squad.units.len() > 0 { return }
+    for n in 0..3 { squad.units.push(Unit { hp: 50, name: "u{n}", at: Pair { a: n, b: 0.0 }, bag: [n, 1] }); squad.pairs.push(Pair { a: n, b: 1.0 }) }
+    for n in 0..2 { spawn(Unit { hp: 80, name: "e{n}", at: Pair { a: n, b: 0.0 }, bag: [n, 1] }) }
+}
+system fight in p {
+    for (_, unit) in query1::<&Unit>() { out.n += i64(hurt(&unit, 3)); outer(&unit) }
+    for y in 0..squad.units.len() { out.n += i64(hurt(&squad.units[y], y)); outer(&squad.units[y]) }
+}
+system flat in p {
+    nudge(&squad.pairs[1], 4)
+    bump(&squad.pairs[2].a)
+    nudge(&squad.lead, 1)
+    out.n += i64(sum(&squad.pairs[1]))
+}
+system local in p {
+    var pair = Pair { a: 5, b: 0.25 }
+    for n in 0..3 { nudge(&pair, n); bump(&pair.a) }
+    var text = Pair { a: sum(&pair), b: pair.b }
+    nudge(&text, 7)
+    out.t = "{pair.a} {pair.b} {text.a}"
+}
+system cross in p {
+    let last = out.n % 3
+    both(&squad.pairs[0].a, &squad.pairs[i32(last)].a)
+}
+"#;
+
+/// 调用者仍走原生入口，只有被改的函数由解释器执行；状态、故障与位点逐帧同 exec。
+fn callers_stay_native(name: &str, addon: &str, frames: u64) {
+    let outcome = run(name, PLACES, &format!("module addon : sim\nuse base.*\nuse std.game.*\n{addon}"), frames);
+    for caller in ["base::fight", "base::flat", "base::local", "base::cross"] {
+        assert!(outcome.hosted.iter().any(|entry| entry == caller), "{name}：{caller} 应留在原生");
+    }
+}
+
+#[test]
+fn a_patched_function_with_places_leaves_its_callers_native() {
+    callers_stay_native("places-leaf", "patch p1 on nudge { before { host.pair.a += 10 }\n after { host.pair.b += 1.0; out.n += 1 } }", 8);
+    callers_stay_native("places-method", "patch p1 on hurt { before { host.unit.name = \"hit\"; host.unit.bag.push(host.by * 2) } }", 8);
+    callers_stay_native("places-outer", "patch p1 on outer { after { nudge(&host.unit.at, 100); squad.units[0].hp += 5 } }", 8);
+    callers_stay_native("places-several", "patch p1 on bump { before { host.cell += 7 } }\npatch p2 on sum { map(r) { r + 1 } }\npatch p3 on both { after { host.a += host.b } }", 8);
+}
+
+#[test]
+fn faults_and_moves_inside_a_patched_function_with_places_match() {
+    // 被调者清掉自己所在的数组：之后再碰参数，位置已失效。
+    callers_stay_native("places-lost", "patch p1 on hurt { before { if squad.hits > 6 { squad.units.clear() } } }", 6);
+    callers_stay_native("places-spawn", "patch p1 on hurt { after { if squad.hits % 4 == 0 { spawn(Unit { hp: 9, name: \"new\", at: Pair { a: 0, b: 0.0 }, bag: [1] }) } } }", 8);
+}

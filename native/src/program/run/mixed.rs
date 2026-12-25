@@ -1136,22 +1136,41 @@ fn exec_status(fault: Fault) -> u32 {
 }
 
 impl Structure for SharedStructure<'_, '_, '_, '_> {
-    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, result: *mut u64, texts: &mut TextPool<'_>)
-        -> Result<(), Failure>
+    fn interpret(&mut self, target: &Interpreted, metered: bool, params: *const u64, places: Vec<PlaceArgument>, result: *mut u64,
+        texts: &mut TextPool<'_>) -> Result<(), Failure>
     {
+        use faux_vm::MixedCodeArg as Arg;
         let mut from = 0;
-        let args: Vec<_> = target.params.iter().enumerate().map(|(index, (layout, width))| {
+        let mut places = places.into_iter();
+        let mut locals = Vec::new();
+        let args: Vec<_> = target.params.iter().enumerate().map(|(index, (layout, width, place))| {
+            let value = |words: &[u64], texts: &TextPool<'_>| self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts));
+            if *place {
+                from += super::hosted::guards::PLACE_WORDS;
+                return match places.next().unwrap() {
+                    PlaceArgument::World(place) => Arg::Place(place),
+                    PlaceArgument::Local(words) => {
+                        let width = self.codec.words(layout);
+                        locals.push((layout, words, width));
+                        Arg::Local(value(unsafe { std::slice::from_raw_parts(words, width) }, texts))
+                    }
+                };
+            }
             let words = unsafe { std::slice::from_raw_parts(params.add(from), *width) };
             from += width;
-            if target.code.flat(index) { return faux_vm::MixedCodeArg::Words(words); }
-            faux_vm::MixedCodeArg::Value(self.codec.decode(layout, &self.codec.unflatten(layout, &mut words.iter().copied(), texts)))
+            if target.code.flat(index) { Arg::Words(words) } else { Arg::Value(value(words, texts)) }
         }).collect();
         let (layout, width) = &target.result;
         let result = unsafe { std::slice::from_raw_parts_mut(result, *width) };
         // 本对象、世界和账本的借用到返回前都不再使用；解释器从进入区域的上下文重新借出整个驱动。
         let context = unsafe { &mut *self.context.cast::<MixedRegionContext<'_, '_>>() };
-        if let Some(value) = context.interpret(&target.code, metered, args.into_iter(), result)? {
+        let back = context.interpret(&target.code, metered, args.into_iter(), result)?;
+        if let Some(value) = back.value {
             self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), result, texts);
+        }
+        for ((layout, words, width), value) in locals.into_iter().zip(back.locals) {
+            let words = unsafe { std::slice::from_raw_parts_mut(words, width) };
+            self.codec.flatten_into(layout, &self.codec.to_value(layout, &value), words, texts);
         }
         assert!(self.entities.direct(), "解释函数出生的实体号与世界出生号失去对应");
         Ok(())
