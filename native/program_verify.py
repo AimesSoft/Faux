@@ -12,8 +12,8 @@ ROOT = NATIVE.parent
 OUTPUT = NATIVE / 'generated/program'
 
 
-def invoke(*args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=20)
+def invoke(*args, timeout=20):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
 def run_case(case, compiler, program, budget):
@@ -64,7 +64,8 @@ def compare_case(case, compiler, program, budget):
         return str(name), ['可达让出' if cause.startswith('不在封闭验收范围') else '管线失败', cause]
     if (case / 'control.json').is_file():
         args[3:3] = ['--control', case / 'control.json']
-    result = invoke(program, 'compare', *args)
+    # 有的用例故意死循环，要把整份预算跑完两遍才停，时限放宽。
+    result = invoke(program, 'compare', *args, timeout=180)
     if result.returncode:
         cause = result.stderr.strip()
         return str(name), ['未支持' if cause.startswith('未支持') else '失败', cause]
