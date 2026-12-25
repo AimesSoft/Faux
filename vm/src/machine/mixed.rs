@@ -230,6 +230,9 @@ impl MixedWorld<'_> {
     pub fn key_place(&self, place: &Place, key: faux_runtime::Key) -> faux_runtime::Result<Place> {
         self.world.native_read().key_place(place, key)
     }
+    pub fn check_place(&self, place: &Place) -> faux_runtime::Result<()> {
+        self.world.native_read().check_place(place)
+    }
     pub fn array_first(&self, place: &Place) -> faux_runtime::Result<Option<faux_runtime::Value>> {
         self.world.native_read().array_first(place)
     }

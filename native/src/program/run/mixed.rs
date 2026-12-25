@@ -1,5 +1,5 @@
 use super::*;
-use faux_exec::abi::{Binding, Domain, EntryKind, Meter, SessionPlan};
+use faux_exec::{abi::{Binding, Domain, EntryKind, Meter, SessionPlan}, ir::PlaceProjection};
 use faux_vm::{
     Code, Failure, MixedArgument, MixedEffect, MixedEntry, MixedNative, MixedNativeContext, MixedNativeOutcome,
     MixedNativeResult, MixedNativeWords, MixedQuery, MixedRegionContext, MixedSession, MixedVmOutcome, MixedWords,
@@ -123,6 +123,7 @@ enum StepPlan {
     ProbeKey(MapKey),
     MapKeys(String),
     KeyPlace(MapKey),
+    ProbePlace(ProbeStep),
     Array(Builtin, Option<Operand>),
     MapRemove(MapKey),
     Emit(String, Operand),
@@ -167,6 +168,14 @@ enum StepPlan {
         result: Operand,
         next: bool,
     },
+}
+
+enum ProbeStep {
+    Here,
+    Field(u32),
+    Case(u32),
+    Index(Layout),
+    Key(MapKey),
 }
 
 enum QueryOutput {
@@ -688,6 +697,13 @@ impl MixedTable<'_> {
                     Op::Index(_, _, key) => StepPlan::Index(typed(key)?),
                     Op::Key(_, _, key) => StepPlan::Key(map_key(key)?),
                     Op::KeyPlace(_, _, key) => StepPlan::KeyPlace(map_key(key)?),
+                    Op::ProbePlace(_, _, projection, _) => StepPlan::ProbePlace(match projection {
+                        PlaceProjection::Identity => ProbeStep::Here,
+                        PlaceProjection::Field(key) => ProbeStep::Field(ids.fields.resolve(key).ok_or_else(|| format!("未链接字段：{key}"))?),
+                        PlaceProjection::Case(tag) => ProbeStep::Case(ids.variants.resolve(tag).ok_or_else(|| format!("未链接变体：{tag}"))?),
+                        PlaceProjection::Index(key) => ProbeStep::Index(typed(key)?),
+                        PlaceProjection::Key(key) => ProbeStep::Key(map_key(key)?),
+                    }),
                     Op::Builtin(dst, Builtin::MapKeys, _, _) => StepPlan::MapKeys(layout_id(slot_type(region, dst)).into()),
                     Op::RegistryLookup(dst, _, rows) => {
                         let layout = layout_id(slot_type(region, dst));
@@ -1839,6 +1855,27 @@ unsafe extern "C" fn bridge(
             match place {
                 Ok(place) => call.place(place),
                 Err(fault) => return world_fault(fault),
+            }
+        }
+        StepPlan::ProbePlace(step) => {
+            let step = match step {
+                ProbeStep::Here => None,
+                ProbeStep::Field(id) => Some(rt::Step::Field(*id)),
+                ProbeStep::Case(tag) => Some(rt::Step::Case(*tag)),
+                ProbeStep::Index(layout) => match index(layout, right) {
+                    Some(index) => Some(rt::Step::Index(index)),
+                    None => return 8,
+                },
+                ProbeStep::Key(key) => Some(rt::Step::Key(key.decode(call, right))),
+            };
+            let source = call.places[left as usize].clone();
+            let found = match step {
+                None => call.context.world().check_place(&source).map(|()| source),
+                Some(step) => call.context.world().project(&source, step),
+            };
+            match found {
+                Ok(place) => call.place(place),
+                Err(_) => return 8,
             }
         }
         StepPlan::MapKeys(array) => {

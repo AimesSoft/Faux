@@ -9,6 +9,6 @@ system s in p {
     for (k, v) in m {
         out.keys.push(k)
         if k == "a" { m.remove("b") }
-        if k == "b" { m["b"] = 9; v += 1 }
+        if k == "b" { m["b"] = 9; v = 1 }
     }
 }
