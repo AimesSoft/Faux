@@ -224,6 +224,22 @@ fn ensure_extern_layout_deps(shape: &Layout, layouts: &mut Names<Layout>) {
     }
 }
 
+/// 有不会执行到的调用（[`Op::Todo`]）时，删掉它之后到不了的指令。
+fn remove_unreachable(steps: &mut Vec<Step>) {
+    if !steps.iter().any(|step| matches!(step.op, Op::Todo)) { return; }
+    let at: std::collections::BTreeMap<String, usize> = steps.iter().enumerate().map(|(index, step)| (step.site.to_string(), index)).collect();
+    let mut reached = vec![false; steps.len()];
+    let mut pending = vec![0];
+    while let Some(index) = pending.pop() {
+        if index >= steps.len() || std::mem::replace(&mut reached[index], true) { continue; }
+        let op = &steps[index].op;
+        pending.extend(op.targets().into_iter().map(|target| at[target]));
+        if op.falls() { pending.push(index + 1); }
+    }
+    let mut reached = reached.into_iter();
+    steps.retain(|_| reached.next().unwrap());
+}
+
 pub fn config(
     linked: &Linked,
     tables: &Tables,
@@ -841,6 +857,9 @@ pub fn transform(
                 } else {
                     json!({"none":{}})
                 })
+            } else if !dump {
+                // 声明里的初值直接写着里面的值。
+                Ok(json!({"some":transform(linked, tables, arg, value, false)?}))
             } else {
                 Err("可选值初值格式错误".into())
             }
@@ -968,6 +987,7 @@ impl Builder<'_> {
         let (fn_layout, cases) = self.closure_cases(&callee.ty)?;
         if cases.is_empty() {
             // 整个程序里没有这种签名的函数值，所以这次调用不会执行到。库里没被用上的高阶函数就是这样。
+            // 它后面到不了的指令在整个函数降级完后一起删掉。
             let layout = add_layout(&call.ty, &mut self.pool.layouts)?;
             let result = self.temp(Ty::Value(layout));
             self.emit(id, Op::Todo);
@@ -3899,6 +3919,7 @@ pub fn lower(
                 let value = builder.finish_return(value)?;
                 builder.emit("$entry", Op::Return(value));
             }
+            remove_unreachable(&mut builder.region.steps);
             regions.insert(region_id(index), builder.region);
         }
     }

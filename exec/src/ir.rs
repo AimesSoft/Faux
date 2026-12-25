@@ -115,6 +115,22 @@ pub enum Op {
     Todo,
 }
 impl Op {
+    /// 除了接着执行下一条之外，可能跳到的位点。
+    pub fn targets(&self) -> Vec<&Id> {
+        match self {
+            Self::AdvanceQuery(.., end) | Self::AdvanceInput(.., end) | Self::AdvanceFrozen(.., end) | Self::AdvanceArray(.., end)
+                | Self::Row(.., end) | Self::ProbePlace(.., end) | Self::ProbeComponentPlace(.., end) => vec![end],
+            Self::Jump(target) | Self::Back(target) => vec![target],
+            Self::Branch(_, yes, no) => vec![yes, no],
+            _ => vec![],
+        }
+    }
+
+    /// 执行完可能接着执行下一条。
+    pub fn falls(&self) -> bool {
+        !matches!(self, Self::Return(_) | Self::Jump(_) | Self::Back(_) | Self::Branch(..) | Self::Todo)
+    }
+
     pub fn can_fail(&self) -> bool {
         !matches!(
             self,
