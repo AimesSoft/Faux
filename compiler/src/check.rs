@@ -534,6 +534,12 @@ impl<'a> Checker<'a> {
 
     /// 要求一个值能用在需要 `want` 的地方。需要 `T?` 的地方可以直接给 `T`。
     fn expect(&mut self, got: &Ty, want: &Ty, pos: Pos) {
+        // 能活过这次调用的函数值，当然也能只在这次调用里用。
+        if let (Ty::Function { params, result, sim, escaping: true }, Ty::Function { escaping: false, .. }) = (self.shallow(got), self.shallow(want)) {
+            let local = Ty::Function { params, result, sim, escaping: false };
+            if !self.unify(&local, want) { self.mismatch(got, want, pos); }
+            return;
+        }
         let plain = !self.optional(got) && !self.open(got) && !matches!(self.shallow(got), Ty::Never | Ty::Error);
         let ok = match self.shallow(want) {
             Ty::Optional(inner) if plain => self.unify(got, &inner),

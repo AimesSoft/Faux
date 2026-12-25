@@ -140,7 +140,7 @@ fn demo() -> i32 {
 }
 ```
 
-直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 `xs.map(fn(x: i32) { x * 10 })` 和 `apply(4, double)`）；单独绑定到 `let` 的函数值默认带有 `escaping`，因此可以直接存进 `Handler.run` 字段，但不能再直接传给不逃逸的 `fn(...)` 形参。运行 `fauxc run fn_values.fx --call demo.fn_values.demo --frames 0` 返回 `82`（`60 + 8 + 6 + 8`）。
+直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 `xs.map(fn(x: i32) { x * 10 })` 和 `apply(4, double)`）；单独绑定到 `let` 的函数值默认带有 `escaping`，既可以存进 `Handler.run` 字段，也可以传给不逃逸的 `fn(...)` 形参；反过来，不逃逸的函数值不能用在需要 `escaping` 的地方。运行 `fauxc run fn_values.fx --call demo.fn_values.demo --frames 0` 返回 `82`（`60 + 8 + 6 + 8`）。
 
 ## 可选断言：`pure`、`touches`、`nosuspend`
 
