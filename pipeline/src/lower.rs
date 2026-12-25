@@ -568,6 +568,19 @@ pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
         _ => return None,
     })
 }
+/// 泛型函数按给定实参写出的一份：签名、默认实参和函数体里不再有类型参数。
+pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<c::Decl> {
+    let types = substitution(linked, decl, types)?;
+    let mut decl = decl.clone();
+    for ty in decl.api.params.iter_mut().map(|slot| &mut slot.ty).chain([&mut decl.api.result]) {
+        instantiate(ty, &types);
+        linked.project(ty)?;
+    }
+    instantiate_nodes(linked, &mut decl.default_nodes, &types)?;
+    if let Some(body) = &mut decl.body { instantiate_nodes(linked, &mut body.nodes, &types)?; }
+    decl.generics.clear();
+    Ok(decl)
+}
 fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names<c::Ty>> {
     if decl.generics.len() != types.len() {
         return Err("泛型实参数量不符".into());
@@ -1316,7 +1329,8 @@ impl Builder<'_> {
         };
         let start_no = self.region.steps.len();
         let second = no(self)?;
-        if !self.returned() {
+        // 这一支可以一条指令都没有（直接用已有的槽），那时最后一条是上一支的跳转。
+        if self.region.steps.len() == start_no || !self.returned() {
             self.emit(id, Op::Copy(dst.clone(), second));
         }
         if let Some(jump) = jump {
@@ -3073,7 +3087,7 @@ impl Builder<'_> {
                 self.source = owner;
                 result
             };
-            if !self.returned() {
+            if self.region.steps.len() == start || !self.returned() {
                 self.emit(anchor, Op::Copy(dst.clone(), result));
                 exits.push(self.region.steps.len());
                 self.emit(anchor, Op::Jump(String::new()));

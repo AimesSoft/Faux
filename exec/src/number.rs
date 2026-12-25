@@ -202,7 +202,7 @@ impl Number {
             _ => integer(left).unwrap().cmp(&integer(right).unwrap()),
         }
     }
-    pub(crate) fn format(self, value: &Value, digits: usize) -> String {
+    pub fn format(self, value: &Value, digits: usize) -> String {
         match self {
             Self::Integer { .. } => integer(value).unwrap().to_string(),
             Self::Fix => format!(

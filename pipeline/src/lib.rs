@@ -190,6 +190,7 @@ pub fn load_modules_with_options(
 ) -> Check<Loaded> {
     let mut linked = link_modules(artifacts.clone(), hosts, ledger)?;
     let tables = stage::freeze(&mut linked)?;
+    stage::initials(&mut linked, &tables, true)?;
     let pool = lower::config(
         &linked,
         &tables,

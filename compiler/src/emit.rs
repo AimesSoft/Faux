@@ -84,6 +84,24 @@ impl Context<'_> {
         Ok(root.map(|root| Body { root, nodes: tree.nodes }))
     }
 
+    /// 初值写成字面量时直接给出；否则给出求它的节点树，由装载器在合并补丁之后算。
+    fn initial(&self, file: usize, value: &Expr) -> Result<(Option<Initial>, Option<Body>), String> {
+        match self.literal(file, value) {
+            Ok(value) => Ok((Some(Initial::known(value)), None)),
+            Err(_) => Ok((None, self.initializers(file, std::iter::once(value))?)),
+        }
+    }
+
+    /// 字段默认值。写成表达式的，连同它的求值一起放进 `owner` 名下的一个常量。
+    fn default(&self, file: usize, value: &Expr, ty: &Ty, owner: Id) -> Result<Initial, String> {
+        let (initial, body) = self.initial(file, value)?;
+        if let Some(initial) = initial { return Ok(initial); }
+        let mut decl = instance_root("", String::new(), body.unwrap());
+        (decl.id, decl.kind, decl.api) = (owner.clone(), Kind::Constant, interface(ty.clone()));
+        self.derived.borrow_mut().push(decl);
+        Ok(Initial { value: Value::Null, from: Some(owner) })
+    }
+
     fn tree(&self, file: usize, result: Ty) -> Tree<'_> {
         Tree {
             ctx: self,
@@ -343,12 +361,14 @@ impl Context<'_> {
                     return Ok(decl);
                 }
                 for (field, signature) in fields.iter().zip(&self.sigs.fields[&sym]) {
-                    let initial = field.default.as_ref().map(|expr| self.literal(file, expr)).transpose()?;
+                    let ty = self.ty(&signature.ty);
+                    let owner = || Id::named(decl.id.pkg.clone(), format!("$default.{}.{}", decl.id.name, field.name));
+                    let initial = field.default.as_ref().map(|expr| self.default(file, expr, &ty, owner())).transpose()?;
                     decl.members.push(Member {
                         name: field.name.clone(),
                         was: field.was.clone(),
-                        ty: self.ty(&signature.ty),
-                        initial: initial.map(|value| Initial { value }),
+                        ty,
+                        initial,
                         fallback: None,
                         fallback_tree: None,
                         api: None,
@@ -377,17 +397,16 @@ impl Context<'_> {
                 decl.api.result = self.ty(ty);
                 if self.instance_check {
                     decl.body = self.initializers(file, value.iter())?;
+                } else if let Some(value) = value {
+                    (decl.initial, decl.body) = self.initial(file, value)?;
                 } else {
-                    let mut initial = match value {
-                        Some(expr) => self.literal(file, expr)?,
-                        None => self.zero(ty)?,
-                    };
-                    if value.is_none() && let Type::Record(record) = ty {
+                    let mut initial = self.zero(ty)?;
+                    if let Type::Record(record) = ty {
                         for field in &self.sigs.fields[record] {
                             if field.has_default { initial.as_object_mut().unwrap().remove(&field.name); }
                         }
                     }
-                    decl.initial = Some(Initial { value: initial });
+                    decl.initial = Some(Initial::known(initial));
                 }
             }
             DeclKind::Const { value, .. } => {
@@ -396,7 +415,7 @@ impl Context<'_> {
                 if self.instance_check {
                     decl.body = self.initializers(file, std::iter::once(value))?;
                 } else {
-                    decl.initial = Some(Initial { value: self.literal(file, value)? });
+                    (decl.initial, decl.body) = self.initial(file, value)?;
                 }
             }
             DeclKind::Generate { body, .. } => {
@@ -2251,16 +2270,16 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                 let mut members = vec![];
                 for field in fields {
                     if field.was.is_some() { return Err("扩展字段不能声明本体旧身份".into()); }
-                    let ty = &sigs.fields[&sym].iter().find(|member| member.name == field.name).unwrap().ty;
+                    let ty = ctx.ty(&sigs.fields[&sym].iter().find(|member| member.name == field.name).unwrap().ty);
+                    let owner = || Id::named(artifact.pkg.clone(), format!("$default.{index}.{}", field.name));
                     let initial = (!instance_check).then_some(field)
                         .and_then(|field| field.default.as_ref())
-                        .map(|expr| ctx.literal(file, expr))
-                        .transpose()?
-                        .map(|value| Initial { value });
+                        .map(|expr| ctx.default(file, expr, &ty, owner()))
+                        .transpose()?;
                     members.push(Member {
                         name: field.name.clone(),
                         was: None,
-                        ty: ctx.ty(ty),
+                        ty,
                         initial,
                         fallback: None,
                         fallback_tree: None,
