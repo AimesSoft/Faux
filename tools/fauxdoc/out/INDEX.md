@@ -1,6 +1,6 @@
 # Faux 文档索引
 
-共收录 **24** 个模块、**398** 项声明（执行域分布：`any` 22 · `sim` 2）。
+共收录 **26** 个模块、**426** 项声明（执行域分布：`any` 24 · `sim` 2）。
 
 ## 模块列表
 
@@ -8,6 +8,7 @@
 | --- | --- | ---: | --- | --- |
 | [`std.bits`](std.bits.md) | `any` | 14 | 接口 1 · 接口实现 8 · 函数 5 | — |
 | [`std.canvas`](std.canvas.md) | `any` | 17 | 结构 1 · 函数 16 | — |
+| [`std.cloth`](std.cloth.md) | `any` | 12 | 结构 5 · 函数 7 | — |
 | [`std.collections`](std.collections.md) | `any` | 18 | 结构 2 · 函数 16 | — |
 | [`std.color`](std.color.md) | `any` | 17 | 结构 2 · 函数 15 | — |
 | [`std.core`](std.core.md) | `any` | 26 | 接口 1 · 函数 25 | — |
@@ -22,6 +23,7 @@
 | [`std.noise`](std.noise.md) | `any` | 14 | 结构 1 · 函数 13 | — |
 | [`std.path`](std.path.md) | `any` | 11 | 函数 11 | — |
 | [`std.random`](std.random.md) | `any` | 22 | 结构 3 · 函数 19 | — |
+| [`std.rig`](std.rig.md) | `any` | 16 | 结构 2 · 函数 14 | — |
 | [`std.shell`](std.shell.md) | `sim` | 7 | 结构 2 · 唯一结构 1 · 函数 4 | — |
 | [`std.stats`](std.stats.md) | `any` | 10 | 结构 1 · 函数 9 | — |
 | [`std.text`](std.text.md) | `any` | 29 | 函数 29 | — |
@@ -36,14 +38,14 @@
 | 类别 | 数量 |
 | --- | ---: |
 | [接口](#index-interface) | 4 |
-| [结构](#index-struct) | 30 |
+| [结构](#index-struct) | 37 |
 | [唯一结构](#index-unique-struct) | 1 |
 | [枚举](#index-enum) | 1 |
 | [接口实现](#index-impl) | 9 |
 | [注册表](#index-registry) | 2 |
 | [常量](#index-const) | 3 |
 | [模块状态](#index-var) | 1 |
-| [函数](#index-fn) | 345 |
+| [函数](#index-fn) | 366 |
 | [声明形式](#index-form) | 2 |
 
 <a id="index-interface"></a>
@@ -55,9 +57,14 @@
 - [`Event`](std.game.md#interface-event) — [`std.game`](std.game.md)
 
 <a id="index-struct"></a>
-### 结构（30）
+### 结构（37）
 
 - [`Canvas`](std.canvas.md#struct-canvas) — [`std.canvas`](std.canvas.md)
+- [`Strand`](std.cloth.md#struct-strand) — [`std.cloth`](std.cloth.md)
+- [`Capsule`](std.cloth.md#struct-capsule) — [`std.cloth`](std.cloth.md)
+- [`Seam`](std.cloth.md#struct-seam) — [`std.cloth`](std.cloth.md)
+- [`Cloth`](std.cloth.md#struct-cloth) — [`std.cloth`](std.cloth.md)
+- [`Thread`](std.cloth.md#struct-thread) — [`std.cloth`](std.cloth.md)
 - [`Ring`](std.collections.md#struct-ring) — [`std.collections`](std.collections.md)
 - [`Groups`](std.collections.md#struct-groups) — [`std.collections`](std.collections.md)
 - [`Rgb`](std.color.md#struct-rgb) — [`std.color`](std.color.md)
@@ -77,6 +84,8 @@
 - [`Rng`](std.random.md#struct-rng) — [`std.random`](std.random.md)
 - [`Bag`](std.random.md#struct-bag) — [`std.random`](std.random.md)
 - [`Dice`](std.random.md#struct-dice) — [`std.random`](std.random.md)
+- [`Place`](std.rig.md#struct-place) — [`std.rig`](std.rig.md)
+- [`Bent`](std.rig.md#struct-bent) — [`std.rig`](std.rig.md)
 - [`SaveSlot`](std.shell.md#struct-saveslot) — [`std.shell`](std.shell.md)
 - [`WorldSnapshot`](std.shell.md#struct-worldsnapshot) — [`std.shell`](std.shell.md)
 - [`Tally`](std.stats.md#struct-tally) — [`std.stats`](std.stats.md)
@@ -130,7 +139,7 @@
 - [`components`](std.game.md#var-components) — [`std.game`](std.game.md)
 
 <a id="index-fn"></a>
-### 函数（345）
+### 函数（366）
 
 - [`bit_and`](std.bits.md#fn-bit_and) — [`std.bits`](std.bits.md)
 - [`bit_or`](std.bits.md#fn-bit_or) — [`std.bits`](std.bits.md)
@@ -153,6 +162,13 @@
 - [`sparkline`](std.canvas.md#fn-sparkline) — [`std.canvas`](std.canvas.md)
 - [`bar`](std.canvas.md#fn-bar) — [`std.canvas`](std.canvas.md)
 - [`table`](std.canvas.md#fn-table) — [`std.canvas`](std.canvas.md)
+- [`cloth`](std.cloth.md#fn-cloth) — [`std.cloth`](std.cloth.md)
+- [`Cloth.hang`](std.cloth.md#fn-cloth-hang) — [`std.cloth`](std.cloth.md)
+- [`Cloth.step`](std.cloth.md#fn-cloth-step) — [`std.cloth`](std.cloth.md)
+- [`Cloth.settle`](std.cloth.md#fn-cloth-settle) — [`std.cloth`](std.cloth.md)
+- [`Cloth.sew`](std.cloth.md#fn-cloth-sew) — [`std.cloth`](std.cloth.md)
+- [`Cloth.places`](std.cloth.md#fn-cloth-places) — [`std.cloth`](std.cloth.md)
+- [`Capsule.outside`](std.cloth.md#fn-capsule-outside) — [`std.cloth`](std.cloth.md)
 - [`Array.heap_push`](std.collections.md#fn-array-heap_push) — [`std.collections`](std.collections.md)
 - [`Array.heap_pop`](std.collections.md#fn-array-heap_pop) — [`std.collections`](std.collections.md)
 - [`priority_at`](std.collections.md#fn-priority_at) — [`std.collections`](std.collections.md)
@@ -356,6 +372,20 @@
 - [`Rng.roll`](std.random.md#fn-rng-roll) — [`std.random`](std.random.md)
 - [`Dice.lowest`](std.random.md#fn-dice-lowest) — [`std.random`](std.random.md)
 - [`Dice.highest`](std.random.md#fn-dice-highest) — [`std.random`](std.random.md)
+- [`place`](std.rig.md#fn-place) — [`std.rig`](std.rig.md)
+- [`turned`](std.rig.md#fn-turned) — [`std.rig`](std.rig.md)
+- [`Place.turn`](std.rig.md#fn-place-turn) — [`std.rig`](std.rig.md)
+- [`Place.put`](std.rig.md#fn-place-put) — [`std.rig`](std.rig.md)
+- [`Place.after`](std.rig.md#fn-place-after) — [`std.rig`](std.rig.md)
+- [`Place.undo`](std.rig.md#fn-place-undo) — [`std.rig`](std.rig.md)
+- [`Place.pinned`](std.rig.md#fn-place-pinned) — [`std.rig`](std.rig.md)
+- [`facing_along`](std.rig.md#fn-facing_along) — [`std.rig`](std.rig.md)
+- [`swing`](std.rig.md#fn-swing) — [`std.rig`](std.rig.md)
+- [`shortest_arc`](std.rig.md#fn-shortest_arc) — [`std.rig`](std.rig.md)
+- [`Place.blend`](std.rig.md#fn-place-blend) — [`std.rig`](std.rig.md)
+- [`reach`](std.rig.md#fn-reach) — [`std.rig`](std.rig.md)
+- [`limb`](std.rig.md#fn-limb) — [`std.rig`](std.rig.md)
+- [`Array.matrices`](std.rig.md#fn-array-matrices) — [`std.rig`](std.rig.md)
 - [`SaveSlot.custom`](std.shell.md#fn-saveslot-custom) — [`std.shell`](std.shell.md)
 - [`snapshot`](std.shell.md#fn-snapshot) — [`std.shell`](std.shell.md)
 - [`save_ticket`](std.shell.md#fn-save_ticket) — [`std.shell`](std.shell.md)

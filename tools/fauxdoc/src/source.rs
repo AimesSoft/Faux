@@ -722,6 +722,8 @@ pub fn format_type_plain(ty: &Type) -> String {
             format!("({})", inner.join(", "))
         }
         Type::Optional(inner) => format!("{}?", format_type_plain(inner)),
+        // 只由登记展开生成，源码里不会出现。
+        Type::EntryOf { registry, .. } => registry.join("."),
         Type::Function {
             params,
             result,

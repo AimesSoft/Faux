@@ -973,6 +973,7 @@ impl<'a> LinkContext<'a> {
                     out.push_code(">");
                 }
             }
+            Type::EntryOf { registry, .. } => out.push_code(&registry.join(".")),
             Type::Array(elem) => {
                 out.push_code("[");
                 self.write_type(out, elem);
