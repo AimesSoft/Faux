@@ -358,3 +358,58 @@ impl Grid {
         items.prepared_window(page, element.cells, epoch, backup)
     }
 }
+
+/// 嵌套在世界值里的动态数组的一页，以地址交付。元素可以含堆句柄：对应的格在 `words` 里只是占位，
+/// 只有平铺的字段才能按链接得到的格偏移直接读写。页号越过末尾时 `count` 为 0，地址不可用。
+/// 地址在世界的下一次结构修改、撤销登记之外的编辑或帧边界之前有效。
+#[derive(Clone, Copy, Debug)]
+pub struct NestedPage {
+    pub words: *mut u64,
+    pub witnesses: *const Serial,
+    /// 本页实际存在的元素数与整个数组的元素数。
+    pub count: usize,
+    pub len: usize,
+    /// 相邻元素相隔的格数。
+    pub width: usize,
+    pub epoch: Serial,
+}
+
+impl Records {
+    fn nested(&self, number: usize, width: usize, epoch: Serial) -> NestedPage {
+        let len = self.len();
+        let mut page = NestedPage { words: std::ptr::null_mut(), witnesses: std::ptr::null(), count: 0, len, width, epoch };
+        if let Some(entry) = self.pages.get(number) {
+            page.count = (len - number * ROWS).min(ROWS);
+            page.witnesses = entry.witness_root();
+            page.words = entry.storage().words.as_ptr().cast_mut();
+        }
+        page
+    }
+}
+
+impl Packed {
+    /// 只读取得一页。位置逐层复验见证；写穿返回的地址无效。
+    pub(crate) fn nested_page(&self, path: &[(Step, Witness)], number: usize) -> Result<NestedPage> {
+        let (mut grid, mut at, mut shape) = self.grid.locate(0, &self.shape, path)?;
+        while let Plan::Large(_) = shape.plan {
+            let Heap::Large(item) = &*grid.heaps[&at] else { unreachable!() };
+            (grid, at, shape) = (&item.grid, 0, &item.shape);
+        }
+        let Plan::Array(element) = &shape.plan else { return Err(InvalidLocation) };
+        let Heap::Records(items) = &*grid.heaps[&at] else { return Err(InvalidLocation) };
+        Ok(items.nested(number, element.cells, grid.epochs[&at]))
+    }
+
+    /// 把沿途各层与目标页都换成独占的一份，再取得可写的一页。位置须先经 `nested_page` 复验，页须存在。
+    pub(crate) fn nested_page_mut(&mut self, path: &[(Step, Witness)], number: usize) -> NestedPage {
+        let (resolved, shape) = self.resolve_path(path).unwrap();
+        let Plan::Array(element) = &shape.plan else { unreachable!() };
+        let width = element.cells;
+        let grid = self.grid.follow_mut(&resolved);
+        let epoch = grid.epochs[&resolved.at];
+        let Heap::Records(items) = grid.unique(resolved.at) else { unreachable!() };
+        items.bump();
+        Rc::make_mut(&mut items.pages[number]);
+        items.nested(number, width, epoch)
+    }
+}

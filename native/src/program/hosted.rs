@@ -36,6 +36,10 @@ enum Slot {
     Item(arrays::Item),
     /// 局部数组值的游标：持有数组的位置、下一个下标与元素布局。
     Walk(Box<Slot>, String, String),
+    /// 世界里的嵌套数组，或数组元素里的位置。
+    Nest(nests::Nest),
+    /// 嵌套数组的游标：数组位置与下一个下标。
+    NestCursor(nests::Nest, String),
     /// 动态键投影：世界位置与运行时键。
     Key(Box<WorldPlace>, String),
     /// 资源数组游标：数组计划序号与下一个下标。
@@ -123,6 +127,9 @@ pub(super) struct Lowering {
     pub paths: Vec<(Kind, Vec<u32>)>,
     /// 经宿主做的世界操作：根种类、字段路径，以及数组追加、弹出的元素布局或整份读写的值布局。
     pub array_ops: Vec<(Kind, Vec<u32>, String)>,
+    /// 嵌套数组元素里的平铺位置与字宽，装载时换算成元素内的格偏移。
+    #[serde(default)]
+    pub spans: Vec<(Kind, Vec<u32>, usize)>,
     /// 区内安装：组件编号、组件名与所装值的布局。
     pub installs: Vec<(u32, String, String)>,
     /// `Builtin::Format` 源值的布局名表。
@@ -170,6 +177,8 @@ impl Lowering {
 struct Emitter<'a> {
     /// 数组值按一字句柄表示；否则只有帧内缓冲，含数组的值没有字布局。
     handles: bool,
+    /// 嵌套数组页缓存的声明，放在入口函数最外层：展开的被调者每次进入都沿用。
+    caches: String,
     /// 较大的同步值调用经入口槽进入，不展开。
     calls: bool,
     facts: FactCache,
@@ -193,6 +202,7 @@ struct Emitter<'a> {
 type Lowered<T> = Result<T, String>;
 
 mod arrays;
+pub(super) mod nests;
 pub(super) mod optimized;
 
 /// 区域代码依赖的布局形状：注册表编号只占一字，条目清单的变化由字表承担，不算形状变化。
@@ -237,14 +247,14 @@ impl Lowering {
         let region = program.regions.get(target).ok_or("没有执行形")?;
         let symbol = format!("n6_hosted_{index}");
         let mut emitter = Emitter {
-            handles: true, calls, facts: shared.facts.clone(),
+            handles: true, calls, facts: shared.facts.clone(), caches: String::new(),
             program, ids, serial: 0, stack: vec![], site: String::new(),
             strings: &mut shared.strings, site_base: shared.sites.len(), sites: vec![],
             consulted: Default::default(),
             peeked: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
-                sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], installs: vec![],
+                sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], spans: vec![], installs: vec![],
                 formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
@@ -268,7 +278,7 @@ impl Lowering {
         } else {
             format!("    uint64_t buf_epoch[{}] = {{0}};\n    (void)buf_epoch;\n", emitter.image.buffers.len())
         };
-        emitter.image.source = format!("\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    const N6Call *call = data;\n    const N6Entry *entry = call->entry;\n    size_t active = SIZE_MAX;\n{buf_epochs}{body}return N3_OK;\n}}\n");
+        emitter.image.source = format!("\nN6_EXPORT uint32_t {symbol}(const N3RegionContextV2 *ctx, void *data) {{\n    const N6Call *call = data;\n    const N6Entry *entry = call->entry;\n    size_t active = SIZE_MAX;\n{buf_epochs}{}{body}return N3_OK;\n}}\n", emitter.caches);
         let mut consulted = emitter.consulted.take();
         let image = &emitter.image;
         consulted.extend(image.params.iter().chain([&image.result]).cloned());
@@ -708,6 +718,7 @@ impl<'a> Emitter<'a> {
             let fault = |code: &str| format!("n3_region_v2_fault(ctx, {code}, {site}, {ordinal})");
             let phase = |phase| phase_site(&step.site, phase);
             let lost = format!("return {};", fault("N3_INVALID_LOCATION"));
+            let nested = nests::Site { site, ordinal, lost: &lost };
             writeln!(body, "{label}_{pc}:;").unwrap();
             self.site = step.site.to_string();
             use Op::*;
@@ -916,6 +927,7 @@ impl<'a> Emitter<'a> {
                             }
                             Slot::World(place)
                         }
+                        Slot::Nest(nest) => Slot::Nest(self.nest_field(body, nest, name, nested)?),
                         Slot::Words(base_words) => Slot::Words(format!("({base_words} + {})", self.offset(layout(base), name)?)),
                         Slot::Element(array, element) if self.handles => {
                             writeln!(body, "if (n3_region_v2_check_array_element(ctx, entry->arrays[{array}], {element})) return {};", fault("N3_INVALID_LOCATION")).unwrap();
@@ -955,6 +967,14 @@ impl<'a> Emitter<'a> {
                         _ => return Err("不支持该父位置的字段投影".into()),
                     };
                     slots.insert(dst.clone(), place);
+                }
+                Index(dst, base, index) if self.nest(&get(&slots, base)?, layout(base)).is_some() => {
+                    let nest = self.nest(&get(&slots, base)?, layout(base)).unwrap();
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                    let exact = self.fresh("index");
+                    writeln!(body, "const __int128 {exact} = {at}; if ({exact} < INT32_MIN || {exact} > INT32_MAX) return {};", fault("N6_OUT_OF_BOUNDS")).unwrap();
+                    let item = self.nest_index(body, declared, &nest, &exact, &format!("return {};", fault("N6_OUT_OF_BOUNDS")), nested);
+                    slots.insert(dst.clone(), Slot::Nest(item));
                 }
                 Index(dst, base, index) => {
                     let place = match get(&slots, base)? {
@@ -1045,6 +1065,7 @@ impl<'a> Emitter<'a> {
                     match get(&slots, src)? {
                         Slot::Words(src) => copy(body, &dst, &src, width),
                         Slot::World(place) => self.read_world(body, &place, layout(src), &dst, site, ordinal)?,
+                        Slot::Nest(nest) => self.nest_read(body, &nest, layout(src), &dst, nested)?,
                         Slot::Table(key, rows) => self.select(body, &key, &rows, layout(src), &dst)?,
                         Slot::TableRef { key, function, pc, path } => self.table_row(body, &key, &function, pc, &path, layout(src), &dst)?,
                         Slot::Element(array, element) => {
@@ -1069,6 +1090,7 @@ impl<'a> Emitter<'a> {
                     let width = self.width(layout(src))?;
                     match get(&slots, dst)? {
                         Slot::World(place) => self.write_world(body, &place, layout(dst), &src_value, site, ordinal)?,
+                        Slot::Nest(nest) => self.nest_write(body, &nest, layout(dst), &src_value, nested)?,
                         Slot::Element(array, element) => {
                             self.image.reads_arrays_only = false;
                             writeln!(body, "{{ uint64_t *address; N6_STATUS(n3_region_v2_array_write(ctx, entry->arrays[{array}], {element}, &address), {site}, {ordinal});").unwrap();
@@ -1336,6 +1358,21 @@ impl<'a> Emitter<'a> {
                             writeln!(body, "const __int128 {exact} = {at};").unwrap();
                             self.project(body, declared, &holder, &element, &exact, &format!("goto {};", target(end)), &lost)?
                         }
+                        (Slot::Nest(nest), PlaceProjection::Identity | PlaceProjection::Field(_)) => {
+                            let escape = format!("goto {};", target(end));
+                            let escape = nests::Site { lost: &escape, ..nested };
+                            match projection {
+                                PlaceProjection::Field(name) => Slot::Nest(self.nest_field(body, nest, name, escape)?),
+                                _ => { self.nest_check(body, &nest, escape); Slot::Nest(nest) }
+                            }
+                        }
+                        (holder, PlaceProjection::Index(key)) if self.nest(&holder, layout(base)).is_some() => {
+                            let nest = self.nest(&holder, layout(base)).unwrap();
+                            let at = wide(self.number(layout(key))?, &format!("{}[0]", val(&slots, key)?))?;
+                            let exact = self.fresh("index");
+                            writeln!(body, "const __int128 {exact} = {at};").unwrap();
+                            Slot::Nest(self.nest_index(body, declared, &nest, &exact, &format!("goto {};", target(end)), nested))
+                        }
                         (Slot::Words(words), PlaceProjection::Case(tag)) if self.handles => {
                             let tag = self.ids.variants.resolve(tag).ok_or("分支未编号")?;
                             writeln!(body, "if ({words}[0] != {tag}) goto {};", target(end)).unwrap();
@@ -1386,6 +1423,22 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{position} += 1;").unwrap();
                     slots.insert(dst.clone(), item);
                 }
+                OpenArray(dst, base, _) if self.nest(&get(&slots, base)?, layout(base)).is_some() => {
+                    let nest = self.nest(&get(&slots, base)?, layout(base)).unwrap();
+                    self.nest_check(body, &nest, nested);
+                    let position = self.fresh("nest_at");
+                    writeln!(declared, "uint64_t {position};").unwrap();
+                    writeln!(body, "{position} = 0;").unwrap();
+                    slots.insert(dst.clone(), Slot::NestCursor(nest, position));
+                }
+                AdvanceArray(cursor, dst, end) if matches!(get(&slots, cursor)?, Slot::NestCursor(..)) => {
+                    let Slot::NestCursor(nest, position) = get(&slots, cursor)? else { unreachable!() };
+                    let at = self.fresh("index");
+                    writeln!(body, "const __int128 {at} = {position};").unwrap();
+                    let item = self.nest_index(body, declared, &nest, &at, &format!("goto {};", target(end)), nested);
+                    writeln!(body, "{position} += 1;").unwrap();
+                    slots.insert(dst.clone(), Slot::Nest(item));
+                }
                 OpenArray(dst, base, _) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("数组游标必须位于世界".into()) };
                     let Kind::Resource(resource) = place.kind else { return Err("数组游标仅支持资源".into()) };
@@ -1405,30 +1458,9 @@ impl<'a> Emitter<'a> {
                     slots.insert(dst.clone(), Slot::Element(array, element));
                 }
                 ProbeIndex(dst, base, key) if self.handles && matches!(self.layout(layout(base)), Layout::Array(_)) => {
-                    let element = self.element(layout(base))?;
-                    let (width, total) = (self.width(&element)?, self.width(layout(dst))?);
-                    let output = val(&slots, dst)?;
-                    let [some, none] = self.optional_tags()?;
                     let at = wide(self.number(layout(key))?, &format!("{}[0]", val(&slots, key)?))?;
-                    let missing = format!("{output}[0] = {none}; memset({output} + 1, 0, {} * sizeof(uint64_t));", total - 1);
-                    writeln!(body, "{{ const __int128 at = {at};").unwrap();
-                    match get(&slots, base)? {
-                        holder @ (Slot::Words(_) | Slot::Item(_)) => {
-                            let words = self.address(body, &holder, false, &lost)?;
-                            writeln!(body, "const N6Array *items = n6_items({words}[0]);\nif (at < 0 || at > INT32_MAX || (uint64_t)at >= items->len) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
-                            copy(body, &format!("({output} + 1)"), &format!("(items->words + (size_t)at * {width})"), width);
-                            self.share(body, &element, &format!("({output} + 1)"))?;
-                            writeln!(body, "}} }}").unwrap();
-                        }
-                        Slot::World(place) => {
-                            let Kind::Resource(resource) = place.kind else { return Err("区域下标仅支持资源数组".into()) };
-                            let array = self.array(resource, &place.path, layout(base))?;
-                            writeln!(body, "N3RegionElementV2 found; const uint64_t *address;\nif (at < 0 || at > INT32_MAX || n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t)at, &found) || n3_region_v2_array_read(ctx, entry->arrays[{array}], found, &address)) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
-                            copy(body, &format!("({output} + 1)"), "address", width);
-                            writeln!(body, "}} }}").unwrap();
-                        }
-                        _ => return Err("数组探测需要局部或世界数组".into()),
-                    }
+                    let total = self.width(layout(dst))?;
+                    self.element_or_none(body, declared, &get(&slots, base)?, layout(base), &at, &val(&slots, dst)?, total, nested)?;
                 }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
@@ -1501,6 +1533,26 @@ impl<'a> Emitter<'a> {
                     let words = self.address(body, &holder, true, &lost)?;
                     writeln!(body, "{words}[0] = 0; }}").unwrap();
                 }
+                Insert(array, index, src) if self.world_array(&get(&slots, array)?).is_some() => {
+                    let nest = self.world_array(&get(&slots, array)?).unwrap();
+                    let element = self.element(layout(array))?;
+                    self.width(&element)?;
+                    self.image.reads_arrays_only = false;
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                    writeln!(body, "{{ const __int128 at = {at}; if (at < 0 || at > INT32_MAX) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    let op = intern(&mut self.image.array_ops, (nest.place.kind, nest.place.path.clone(), element));
+                    self.nest_host(body, 34, op, &nest, "(uint64_t)at", "NULL", &val(&slots, src)?, nested);
+                    writeln!(body, "}}").unwrap();
+                }
+                Erase(array, index) if self.world_array(&get(&slots, array)?).is_some() => {
+                    let nest = self.world_array(&get(&slots, array)?).unwrap();
+                    self.image.reads_arrays_only = false;
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
+                    writeln!(body, "{{ const __int128 at = {at}; if (at < 0 || at > INT32_MAX) return {};", fault("N3_INVALID_LOCATION")).unwrap();
+                    let op = intern(&mut self.image.paths, (nest.place.kind, nest.place.path.clone()));
+                    self.nest_host(body, 35, op, &nest, "(uint64_t)at", "NULL", "NULL", nested);
+                    writeln!(body, "}}").unwrap();
+                }
                 Insert(array, index, src) => {
                     let Slot::Buffer(buffer) = get(&slots, array)? else { return Err("区域插入仅支持帧内数组".into()); };
                     let width = self.image.buffers[buffer];
@@ -1528,6 +1580,7 @@ impl<'a> Emitter<'a> {
                             let path = intern(&mut self.image.paths, (place.kind, place.path));
                             writeln!(body, "N6_HOST(12, {path}, {}, {}, 0, 0, NULL, {site}, {ordinal});", place.entity, place.install).unwrap();
                         }
+                        Slot::Nest(nest) => self.nest_clear(body, &nest, nested),
                         _ => return Err("区域清空仅支持帧内或世界数组".into()),
                     }
                 }
@@ -1600,12 +1653,24 @@ impl<'a> Emitter<'a> {
                                     self.read_world(body, &place, layout(array), &whole, site, ordinal)?;
                                     whole
                                 }
+                                Slot::Nest(nest) => {
+                                    let whole = self.fresh("whole");
+                                    writeln!(body, "uint64_t {whole}[1];").unwrap();
+                                    self.nest_read(body, &nest, layout(array), &whole, nests::Site { site, ordinal, lost: &lost })?;
+                                    whole
+                                }
                                 holder => self.address(body, &holder, false, &lost)?,
                             };
                             let (items, index, same) = (self.fresh("items"), self.fresh("n"), self.fresh("same"));
                             writeln!(body, "const N6Array *{items} = n6_items({words}[0]); uint64_t {same} = 0;\nfor (size_t {index} = 0; !{same} && {index} < {items}->len; ++{index}) {{").unwrap();
                             self.emit_equals(body, &element, &format!("({items}->words + {index} * {width})"), &item, &same, site, ordinal)?;
                             writeln!(body, "}}\n{output}[0] = {same}; }}").unwrap();
+                            None
+                        }
+                        (Intrinsic::ArrayFirst, [array]) if self.handles => {
+                            let total = self.width(layout(dst))?;
+                            let at = nests::Site { site, ordinal, lost: &lost };
+                            self.element_or_none(body, declared, &get(&slots, array)?, layout(array), "0", &val(&slots, dst)?, total, at)?;
                             None
                         }
                         (Intrinsic::TextCodes, [src]) if self.handles => {
@@ -1678,6 +1743,13 @@ impl<'a> Emitter<'a> {
                                         writeln!(body, "N6_HOST_IN(13, {op}, {}, {}, 0, 0, NULL, {}, {site}, {ordinal});", place.entity, place.install, val(&slots, src)?).unwrap();
                                     }
                                 }
+                                Slot::Nest(nest) => {
+                                    let element = self.element(layout(array))?;
+                                    self.width(&element)?;
+                                    self.image.reads_arrays_only = false;
+                                    let op = intern(&mut self.image.array_ops, (nest.place.kind, nest.place.path.clone(), element));
+                                    self.nest_host(body, 13, op, &nest, "0", "NULL", &val(&slots, src)?, nests::Site { site, ordinal, lost: &lost });
+                                }
                                 _ => return Err("区域内只支持帧内或世界数组追加".into()),
                             }
                             None
@@ -1690,6 +1762,7 @@ impl<'a> Emitter<'a> {
                                     let path = intern(&mut self.image.paths, (place.kind, place.path));
                                     writeln!(body, "N6_HOST(12, {path}, {}, {}, 0, 0, NULL, {site}, {ordinal});", place.entity, place.install).unwrap();
                                 }
+                                Slot::Nest(nest) => self.nest_clear(body, &nest, nests::Site { site, ordinal, lost: &lost }),
                                 _ => return Err("区域内只支持帧内或世界数组清空".into()),
                             }
                             None
@@ -1714,9 +1787,21 @@ impl<'a> Emitter<'a> {
                                     let op = intern(&mut self.image.array_ops, (place.kind, place.path, elem));
                                     writeln!(body, "N6_HOST(14, {op}, {}, {}, 0, 0, {dst_words}, {site}, {ordinal});", place.entity, place.install).unwrap();
                                 }
+                                Slot::Nest(nest) => {
+                                    self.image.reads_arrays_only = false;
+                                    let op = intern(&mut self.image.array_ops, (nest.place.kind, nest.place.path.clone(), elem));
+                                    self.nest_host(body, 14, op, &nest, "0", &dst_words, "NULL", nests::Site { site, ordinal, lost: &lost });
+                                }
                                 _ => return Err("区域内只支持帧内或世界数组弹出".into()),
                             }
                             None
+                        }
+                        (Intrinsic::ArrayLength, [array]) if self.nest(&get(&slots, array)?, layout(array)).is_some() => {
+                            let nest = self.nest(&get(&slots, array)?, layout(array)).unwrap();
+                            let lost = format!("return {};", fault("N3_INVALID_LOCATION"));
+                            let len = self.nest_len(body, declared, &nest, nests::Site { site, ordinal, lost: &lost });
+                            writeln!(body, "if ({len} > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
+                            Some(format!("(uint32_t){len}"))
                         }
                         (Intrinsic::ArrayLength, [array]) => match get(&slots, array)? {
                             Slot::Buffer(buffer) => {
@@ -2113,6 +2198,9 @@ impl<'a> Emitter<'a> {
 /// 两个可写实参的重叠门禁（A-4）：同根且静态路径互为前缀才可能重叠，比较根的出生号与安装号，不读世界。
 /// 同根同路径的字段见证在区域里不会分叉，所以静态路径相合即见证相合。
 fn overlap(left: &Slot, right: &Slot, fault: &str) -> Lowered<String> {
+    if matches!((left, right), (Slot::Nest(_), Slot::World(_) | Slot::Nest(_)) | (Slot::World(_), Slot::Nest(_))) {
+        return Ok(format!("if ({}) return {fault};", nests::overlap(left, right).unwrap()));
+    }
     Ok(match (left, right) {
         (Slot::World(left), Slot::World(right)) if left.kind == right.kind
             && (left.path.starts_with(&right.path) || right.path.starts_with(&left.path)) => match left.kind {
@@ -2124,8 +2212,8 @@ fn overlap(left: &Slot, right: &Slot, fault: &str) -> Lowered<String> {
         (Slot::Buffer(b1), Slot::BufferElement(b2, _, _)) | (Slot::BufferElement(b1, _, _), Slot::Buffer(b2)) if b1 == b2 => format!("return {fault};"),
         (Slot::BufferElement(b1, i1, _), Slot::BufferElement(b2, i2, _)) if b1 == b2 => format!("if ({i1} == {i2}) return {fault};"),
         (
-            Slot::World(_) | Slot::Words(_) | Slot::Buffer(_) | Slot::BufferElement(..),
-            Slot::World(_) | Slot::Words(_) | Slot::Buffer(_) | Slot::BufferElement(..),
+            Slot::World(_) | Slot::Nest(_) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
+            Slot::World(_) | Slot::Nest(_) | Slot::Words(_) | Slot::Item(_) | Slot::Buffer(_) | Slot::BufferElement(..),
         ) => String::new(),
         _ => return Err("可写实参不是位置".into()),
     })
@@ -2153,6 +2241,7 @@ pub(super) struct Entry {
     pub components: *const usize,
     pub arrays: *const RegionArrayV2,
     pub tables: *const *const u64,
+    pub spans: *const usize,
     pub slots: *const EntrySlot,
     pub buffer_count: usize,
     pub input_item: usize,
@@ -2207,6 +2296,8 @@ pub(super) struct Heap {
     epoch: u64,
     chunk: usize,
     grow: unsafe extern "C" fn(*mut Heap, usize),
+    /// 世界可能有结构变化时加一；生成代码留着的嵌套数组页地址随之作废。
+    pub version: u64,
     chunks: Vec<Vec<u64>>,
 }
 
@@ -2218,7 +2309,7 @@ unsafe extern "C" fn grow_heap(heap: *mut Heap, need: usize) {
 
 impl Heap {
     pub fn new() -> Box<Self> {
-        let mut heap = Box::new(Self { cur: std::ptr::null_mut(), end: std::ptr::null_mut(), epoch: 1, chunk: 0, grow: grow_heap,
+        let mut heap = Box::new(Self { cur: std::ptr::null_mut(), end: std::ptr::null_mut(), epoch: 1, chunk: 0, grow: grow_heap, version: 1,
             chunks: vec![vec![0; HEAP_CHUNK]] });
         heap.enter(0);
         heap

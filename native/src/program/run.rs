@@ -1325,12 +1325,13 @@ struct HostedEntry {
     _components: Vec<usize>,
     _tables: Vec<Vec<u64>>,
     _table_words: Vec<*const u64>,
+    _spans: Vec<usize>,
     _constants: super::hosted::ArrayConstants,
     input_item: usize,
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; 32],
+    host_ops: [Cell<u64>; 36],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1487,7 +1488,7 @@ impl HostedSession {
                             let signature = &program.regions[name].header.signature;
                             let sized = |layout: &str| (layout.to_owned(), widths.words(layout));
                             let data = Box::new(super::hosted::Entry { id: interpreted.len(), fields: ptr::null(), sums: ptr::null(),
-                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), slots: ptr::null(),
+                                components: ptr::null(), arrays: ptr::null(), tables: ptr::null(), spans: ptr::null(), slots: ptr::null(),
                                 buffer_count: 0, input_item: 0, queries: 0, literal_count: 0 });
                             let entry = ptr::from_ref(&*data);
                             interpreted.push(Interpreted { _data: data, code: interpret(name)?,
@@ -1589,6 +1590,11 @@ impl HostedEntry {
             if array.width != *width { return Err(format!("区域入口 {target} 的数组元素宽度不符")); }
             arrays.push(array);
         }
+        let spans = lowering.spans.iter().map(|(kind, path, width)| {
+            let steps: Vec<_> = path.iter().map(|&step| (step != super::hosted::nests::INDEX).then_some(step)).collect();
+            world.link_nested_span(*kind, &steps).filter(|(_, cells)| cells == width).map(|(offset, _)| offset)
+                .ok_or_else(|| format!("区域入口 {target} 的嵌套位置 {kind:?}/{path:?} 无法链接"))
+        }).collect::<Result<Vec<_>, _>>()?;
         let code = unsafe { std::mem::transmute::<*mut c_void, rt::RegionEntryV2>(library.symbol(&lowering.symbol)?) };
         let input_item = lowering.inputs.as_ref().map_or(Ok(0), |layout| {
             widths.layouts.get(layout).map(|_| widths.words(layout))
@@ -1599,13 +1605,41 @@ impl HostedEntry {
             input_plan: lowering.inputs.as_deref().map(|layout| inputs::InputPlan::link(&widths, layout)),
             input_column: 0,
             data: super::hosted::Entry { id: index, fields: fields.as_ptr(), sums: sums.as_ptr(), components: components.as_ptr(),
-                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), slots: ptr::null(),
+                arrays: arrays.as_ptr(), tables: table_words.as_ptr(), spans: spans.as_ptr(), slots: ptr::null(),
                 buffer_count: lowering.buffers.len(), input_item, queries: u32::from(!lowering.queries.is_empty()), literal_count: 0 },
             slots: Vec::new(),
             _fields: fields, _sums: sums, _components: components, arrays,
-            _tables: tables, _table_words: table_words, _constants: constants, host_ops: Default::default(),
+            _tables: tables, _table_words: table_words, _spans: spans, _constants: constants, host_ops: std::array::from_fn(|_| Cell::new(0)),
         })
     }
+}
+
+/// 交给生成代码的一页嵌套数组，与 `hosted.c` 的 `N6Page` 前六项同形。
+#[repr(C)]
+struct NestedView {
+    words: *mut u64,
+    stamps: *const u64,
+    count: usize,
+    len: usize,
+    width: usize,
+    epoch: u64,
+}
+
+/// 操作数指的世界位置。经过下标的路径由生成代码交来沿途见证，是否仍有效由随后的读写复验。
+fn locate(world: &rt::Fast, root: rt::Root, path: &[u32], args: &super::hosted::Operands) -> Result<rt::Place, u32> {
+    use super::hosted::nests::INDEX;
+    let depth = path.iter().filter(|&&step| step == INDEX).count();
+    if depth == 0 {
+        return path.iter().try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
+            .map_err(region_status);
+    }
+    let marks = unsafe { std::slice::from_raw_parts(args.key as *const [u64; 3], depth) };
+    let mut marks = marks.iter();
+    let path = path.iter().map(|&step| if step == INDEX {
+        let &[at, epoch, stamp] = marks.next().unwrap();
+        (rt::Step::Index(at as i32), (epoch, stamp))
+    } else { (rt::Step::Field(step), (0, 0)) }).collect();
+    Ok(rt::Place { root, path })
 }
 
 impl HostedFrame<'_> {
@@ -1677,6 +1711,8 @@ impl HostedFrame<'_> {
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
             let args = unsafe { &*data.cast::<Operands>() };
+            // 与 `faux_runtime` 的只读操作号一致；其余操作都可能搬动嵌套数组的页。
+            if !matches!(operation, 17..=20 | 26 | 28 | 29 | 32) { unsafe { (*session.heap).version += 1 }; }
             if operation == INTERPRET {
                 let mut texts = TextPool { session, dynamic: dynamic_texts };
                 let target = &session.interpreted[args.index];
@@ -1780,9 +1816,7 @@ impl HostedFrame<'_> {
                             rt::Kind::Resource(id) => rt::Root::Resource(id),
                             rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
                         };
-                        let place = path.iter()
-                            .try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
-                            .map_err(region_status)?;
+                        let place = locate(world, root, path, args)?;
                         match operation {
                             24 => {
                                 let value = world.read(&place).map_err(region_status)?;
@@ -1857,16 +1891,14 @@ impl HostedFrame<'_> {
                             }
                         }
                     }
-                    11..=16 => {
+                    11..=16 | 32..=35 => {
                         let resolve_place = |world: &rt::Fast, kind: rt::Kind, path: &[u32]| -> Result<rt::Place, u32> {
                             let root = match kind {
                                 rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
                                 rt::Kind::Resource(id) => rt::Root::Resource(id),
                                 rt::Kind::Local(_) => unreachable!("区域世界字段不能位于局部槽"),
                             };
-                            path.iter()
-                                .try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)))
-                                .map_err(region_status)
+                            locate(world, root, path, args)
                         };
                         match operation {
                             11 => {
@@ -1917,6 +1949,26 @@ impl HostedFrame<'_> {
                                 let place = resolve_place(world, *kind, path)?;
                                 let text = texts.get(args.value).to_owned();
                                 world.edit(&place, &rt::Edit::Write(rt::Value::Text(text))).map_err(region_status)?;
+                            }
+                            32 | 33 => {
+                                let (kind, path) = &lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let number = args.value as usize;
+                                let page = if operation == 33 { world.nested_page_mut(&place, number) } else { world.nested_page(&place, number) }
+                                    .map_err(region_status)?;
+                                let rt::NestedPage { words, witnesses, count, len, width, epoch } = page;
+                                unsafe { args.output.cast::<NestedView>().write(NestedView { words, stamps: witnesses, count, len, width, epoch }) };
+                            }
+                            34 => {
+                                let (kind, path, elem_layout) = &lowering.array_ops[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                let item = structure.unflatten(elem_layout, args.input, &texts);
+                                world.edit(&place, &rt::Edit::Insert(args.value as i32, item)).map_err(region_status)?;
+                            }
+                            35 => {
+                                let (kind, path) = &lowering.paths[args.index];
+                                let place = resolve_place(world, *kind, path)?;
+                                world.edit(&place, &rt::Edit::Erase(args.value as i32)).map_err(region_status)?;
                             }
                             _ => unreachable!(),
                         }

@@ -294,6 +294,43 @@ impl Emitter<'_> {
         Ok(Slot::Item(Item { holder: Box::new(holder.clone()), at: index, epoch, element: element.to_owned(), offset: 0 }))
     }
 
+    /// 把第 `at` 个元素作为可选值写进 `output`，越界时写空；`total` 是可选值的字宽。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn element_or_none(&mut self, body: &mut String, declared: &mut String, base: &Slot, layout: &str,
+        at: &str, output: &str, total: usize, site: nests::Site) -> Lowered<()>
+    {
+        let element = self.element(layout)?;
+        let width = self.width(&element)?;
+        let [some, none] = self.optional_tags()?;
+        let missing = format!("{output}[0] = {none}; memset({output} + 1, 0, {} * sizeof(uint64_t));", total - 1);
+        writeln!(body, "{{ const __int128 at = {at};").unwrap();
+        if let Some(nest) = self.nest(base, layout) {
+            let (absent, done) = (self.fresh("absent"), self.fresh("done"));
+            let item = self.nest_index(body, declared, &nest, "at", &format!("goto {absent};"), site);
+            writeln!(body, "{output}[0] = {some};").unwrap();
+            self.nest_read(body, &item, &element, &format!("({output} + 1)"), site)?;
+            writeln!(body, "goto {done};\n{absent}:; {missing}\n{done}:; }}").unwrap();
+            return Ok(());
+        }
+        match base {
+            Slot::Words(_) | Slot::Item(_) => {
+                let words = self.address(body, base, false, site.lost)?;
+                writeln!(body, "const N6Array *items = n6_items({words}[0]);\nif (at < 0 || at > INT32_MAX || (uint64_t)at >= items->len) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
+                copy(body, &format!("({output} + 1)"), &format!("(items->words + (size_t)at * {width})"), width);
+                self.share(body, &element, &format!("({output} + 1)"))?;
+            }
+            Slot::World(place) => {
+                let Kind::Resource(resource) = place.kind else { return Err("区域下标仅支持资源数组".into()) };
+                let array = self.array(resource, &place.path, layout)?;
+                writeln!(body, "N3RegionElementV2 found; const uint64_t *address;\nif (at < 0 || at > INT32_MAX || n3_region_v2_array_index(ctx, entry->arrays[{array}], (int32_t)at, &found) || n3_region_v2_array_read(ctx, entry->arrays[{array}], found, &address)) {{ {missing} }} else {{ {output}[0] = {some};").unwrap();
+                copy(body, &format!("({output} + 1)"), "address", width);
+            }
+            _ => return Err("数组探测需要局部或世界数组".into()),
+        }
+        writeln!(body, "}} }}").unwrap();
+        Ok(())
+    }
+
     /// 两个局部值里的可写位置是否重叠的 C 条件；根不同时恒不重叠。
     pub(super) fn overlap_items(&self, left: (&Slot, usize), right: (&Slot, usize)) -> Option<String> {
         fn chain<'s>(slot: &'s Slot, width: usize, out: &mut Vec<(Option<&'s str>, String, usize)>) -> Option<()> {

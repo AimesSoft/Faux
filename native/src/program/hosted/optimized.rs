@@ -227,6 +227,7 @@ impl<'a> OptimizedEmitter<'a> {
         let traps = super::super::assume_traps();
         let mut legacy = Emitter {
             handles: false,
+            caches: String::new(),
             calls: false,
             facts: Default::default(),
             program,
@@ -252,6 +253,7 @@ impl<'a> OptimizedEmitter<'a> {
                 queries: vec![],
                 paths: vec![],
                 array_ops: vec![],
+                spans: vec![],
                 installs: vec![],
                 formats: vec![],
                 events: vec![],
@@ -541,7 +543,7 @@ impl OptimizedEmitter<'_> {
             Slot::BufferElement(buffer, at, epoch) => {
                 writeln!(body, "{name}.kind = N6_PHI_BUFFER_ELEMENT; {name}.a = {buffer}; {name}.b = {at}; {name}.c = {epoch};").unwrap();
             }
-            Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) => unreachable!("优化形的数组值只有帧内缓冲"),
+            Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) | Slot::Nest(_) | Slot::NestCursor(..) => unreachable!("优化形的数组值只有帧内缓冲"),
             Slot::TableRef { key, function, pc, path } => {
                 let function = function_id(function, &mut self.functions);
                 let path = intern(&mut self.paths.clone(), path.clone());
@@ -1812,7 +1814,7 @@ fn phi_meta(slot: Slot, rows: &mut Vec<Vec<(u64, Value)>>, frozen: &mut Vec<Vec<
         Slot::Input(_) => PhiMeta::Input,
         Slot::Key(place, _) => PhiMeta::Key { kind: place.kind, path: place.path },
         Slot::ArrayCursor(array, _) => PhiMeta::ArrayCursor(array),
-        Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) => unreachable!("优化形的数组值只有帧内缓冲"),
+        Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) | Slot::Nest(_) | Slot::NestCursor(..) => unreachable!("优化形的数组值只有帧内缓冲"),
     })
 }
 

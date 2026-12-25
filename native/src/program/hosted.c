@@ -31,6 +31,8 @@ struct N6Heap {
     uint64_t epoch;
     size_t chunk;
     void (*grow)(N6Heap *, size_t need);
+    /* 世界可能有结构变化时由宿主加一。 */
+    uint64_t version;
 };
 
 typedef struct N6Entry N6Entry;
@@ -48,6 +50,8 @@ struct N6Entry {
     const N3RegionArrayV2 *arrays;
     /* 读表版的常量、字面量与冻结表由会话装载时填好。 */
     const uint64_t *const *tables;
+    /* 嵌套数组元素里各平铺位置的格偏移。 */
+    const size_t *spans;
     /* 本入口各调用目标的入口槽，按入口降级时登记调用目标的顺序。 */
     const N6Slot *slots;
     size_t buffer_count, input_item;
@@ -136,6 +140,56 @@ enum { N6_OVERFLOW = 16, N6_DIVIDE_ZERO, N6_ABANDONED, N6_FUEL, N6_OUT_OF_BOUNDS
     N6Operands operands = {entry->id, index, born, install, key, value, out, in}; \
     N6_STATUS(n3_region_v2_host(ctx, op, &operands), site, ordinal); \
 } while (0)
+
+/* 嵌套数组的一页地址，与 `run.rs` 的 `NestedView` 同形；键另存，依次是根的出生号、安装号和沿途各层见证。
+   宿主没有可能改动世界结构的操作时（heap->version 未变）一直有效：直接写只落在已登记撤销、已独占的页上。 */
+typedef struct {
+    uint64_t *words;
+    const uint64_t *stamps;
+    size_t count, len, width;
+    uint64_t epoch;
+    size_t number;
+    uint64_t version;
+    uint32_t writable;
+} N6Page;
+
+/* 取得数组的第 number 页。命中时不离开生成代码；marks 是沿途 depth 层的见证，每层三个字。 */
+static inline uint32_t n6_page(const N3RegionContextV2 *ctx, const N6Call *call, const N6Entry *entry, N6Page *page, uint64_t *key,
+    size_t path, uint64_t born, uint64_t install, const uint64_t *marks, size_t depth, size_t number, uint32_t write) {
+    int hit = page->version == call->heap->version && page->number == number && page->writable >= write && key[0] == born && key[1] == install;
+    for (size_t i = 0; i < 3 * depth; ++i) hit = hit && key[2 + i] == marks[i];
+    if (__builtin_expect(hit, 1)) return N3_OK;
+    page->version = 0;
+    N6Operands operands = {entry->id, path, born, install, (uint64_t)(uintptr_t)marks, number, (uint64_t *)page, NULL};
+    const uint32_t status = n3_region_v2_host(ctx, write ? 33 : 32, &operands);
+    if (status) return status;
+    page->number = number;
+    page->writable = write;
+    page->version = call->heap->version;
+    key[0] = born;
+    key[1] = install;
+    for (size_t i = 0; i < 3 * depth; ++i) key[2 + i] = marks[i];
+    return N3_OK;
+}
+
+/* 记下第 at 个元素的见证；调用方已查过界并取得它所在的页。 */
+static inline void n6_mark(const N6Page *page, uint64_t *mark, uint64_t at) {
+    mark[0] = at;
+    mark[1] = page->epoch;
+    mark[2] = page->stamps[at % 64];
+}
+
+/* 最内层一组见证指的元素的首格；元素已不在原处时位置失效。 */
+static inline uint32_t n6_element(const N3RegionContextV2 *ctx, const N6Call *call, const N6Entry *entry, N6Page *page, uint64_t *key,
+    size_t path, uint64_t born, uint64_t install, const uint64_t *marks, size_t depth, uint32_t write, uint64_t **row) {
+    const uint64_t *mark = marks + 3 * (depth - 1);
+    const uint32_t status = n6_page(ctx, call, entry, page, key, path, born, install, marks, depth - 1, mark[0] / 64, write);
+    if (status) return status;
+    const size_t at = mark[0] % 64;
+    if (at >= page->count || page->epoch != mark[1] || page->stamps[at] != mark[2]) return N3_INVALID_LOCATION;
+    *row = page->words + at * page->width;
+    return N3_OK;
+}
 
 /* 保证缓冲至少容纳 need 个元素；不够时经宿主扩容。 */
 #define N6_RESERVE(buffer, need, site, ordinal) do { \
