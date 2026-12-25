@@ -1482,7 +1482,7 @@ impl<'a> Lower<'a> {
             }
             ExprKind::Array(items) => {
                 let element = match &ty {
-                    Ty::Array(element) => (**element).clone(),
+                    Ty::Array(element) | Ty::FixedArray(element, _) => (**element).clone(),
                     _ => Ty::Error,
                 };
                 let items = items.iter().map(|item| self.coerced(item, &element)).collect();

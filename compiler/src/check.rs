@@ -1201,16 +1201,29 @@ impl<'a> Checker<'a> {
             self.access.insert((self.file, expr.id), Access::Value);
             return Some(ty);
         }
-        if let (ExprKind::Tuple(items), Ty::Tuple(types)) = (&expr.kind, context)
+        if let (ExprKind::Tuple(items), Ty::Tuple(types)) = (&expr.kind, &context)
             && items.len() == types.len()
         {
-            for (item, ty) in items.iter().zip(&types) {
+            for (item, ty) in items.iter().zip(types) {
                 self.check(item, ty);
             }
-            let ty = Ty::Tuple(types);
+            let ty = context.clone();
             self.types.insert((self.file, expr.id), ty.clone());
             self.access.insert((self.file, expr.id), Access::Value);
             return Some(ty);
+        }
+        if let (ExprKind::Array(items), Ty::Array(element) | Ty::FixedArray(element, _)) = (&expr.kind, &context) {
+            for item in items {
+                self.check(item, element);
+                self.require_independent(item);
+            }
+            if let Ty::FixedArray(_, size) = &context && !self.unify(size, &Ty::Length(items.len() as u64)) {
+                let want = self.show(size);
+                self.error(expr.pos, format!("这个数组定长 {want}，这里写了 {} 个元素", items.len()));
+            }
+            self.types.insert((self.file, expr.id), context.clone());
+            self.access.insert((self.file, expr.id), Access::Value);
+            return Some(context);
         }
         None
     }

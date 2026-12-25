@@ -39,7 +39,7 @@ RULES = {
     'decimal-context': '小数.*类型|写出.*类型', 'overflow': '整数越界|溢出',
     'divide-zero': '除以零|除零', 'missing-place': '位置不存在', 'unwrap-none': 'none.*!',
     'array-bounds': '数组下标越界', 'missing-key': '映射的键不存在',
-    'runner-only': '由运行器直接执行', 'fuel': '用完.*燃料|燃料耗尽', 'abandoned': '外壳放弃',
+    'array-count': '数组定长', 'runner-only': '由运行器直接执行', 'fuel': '用完.*燃料|燃料耗尽', 'abandoned': '外壳放弃',
 }
 
 

@@ -581,6 +581,26 @@ pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> C
     decl.generics.clear();
     Ok(decl)
 }
+/// 某种布局的一个合法的值，内容马上会被盖掉。
+fn blank(layouts: &Names<Layout>, ty: &str) -> Check<Value> {
+    Ok(match &layouts[ty] {
+        Layout::I32 | Layout::I64 | Layout::Entity | Layout::Number(_) => json!(0),
+        Layout::Bool => json!(false),
+        Layout::Text => json!(""),
+        Layout::Array(_) => json!([]),
+        Layout::Map(_) | Layout::RegistryMap(..) => json!({}),
+        Layout::FixedArray(item, size) => json!(vec![blank(layouts, item)?; *size]),
+        Layout::Record(fields) => Value::Object(fields.iter().map(|(name, ty)| Ok((name.clone(), blank(layouts, ty)?))).collect::<Check<_>>()?),
+        Layout::Sum(arms) => {
+            // 递归的和型总有不再往里递归的分支。
+            let (name, ty) = arms.iter().find(|(_, ty)| matches!(&layouts[*ty], Layout::Record(fields) if fields.is_empty()))
+                .or_else(|| arms.iter().next()).ok_or("空的和型没有值")?;
+            json!({name: blank(layouts, ty)?})
+        }
+        Layout::RegistryId(entries) => json!(entries.first().ok_or("空的注册表没有条目")?),
+        Layout::SaveTicket | Layout::Snapshot => return Err("一次性的值不能放进定长数组".into()),
+    })
+}
 fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names<c::Ty>> {
     if decl.generics.len() != types.len() {
         return Err("泛型实参数量不符".into());
@@ -2807,6 +2827,24 @@ impl Builder<'_> {
                 let c::Ty::App { arg, .. } = &n.ty else {
                     return Err("数组布局不符".into());
                 };
+                if fixed_array(&n.ty).is_some() {
+                    // 定长数组没有插入：先放一份空白的，再逐个写。
+                    add_layout(&n.ty, &mut self.pool.layouts)?;
+                    let init = self.literal(id, &ty, blank(&self.pool.layouts, &ty)?)?;
+                    let place = self.temp(Ty::Inout(ty.clone()));
+                    self.emit(id, Op::Local(place.clone(), init));
+                    let Layout::FixedArray(element, _) = self.pool.layouts[&ty].clone() else { unreachable!() };
+                    for (i, e) in kids.iter().enumerate() {
+                        let value = self.expr(nodes, &e.child, env)?;
+                        let index = self.literal(id, "i32", json!(i))?;
+                        let slot = self.temp(Ty::Inout(element.clone()));
+                        self.emit(id, Op::Index(slot.clone(), place.clone(), index));
+                        self.emit(id, Op::Write(slot, value));
+                    }
+                    let dst = self.temp(Ty::Value(ty));
+                    self.emit(id, Op::Read(dst.clone(), place));
+                    return Ok(dst);
+                }
                 self.pool
                     .layouts
                     .insert(ty.clone(), Layout::Array(layout(arg)?));
