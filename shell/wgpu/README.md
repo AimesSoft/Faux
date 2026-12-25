@@ -159,6 +159,8 @@ system ambience in render {
 - `--headless-png <文件> --frames <帧数>`：逐帧执行模拟、视图、命令采集与真实 GPU 渲染，并在结束时输出精确分项平均耗时（第二档打印 `sim` / `view` / `collect` / `gpu` 与总计 ms/帧；第一档打印 `step_sim+view` / `collect` / `gpu` 与总计 ms/帧）。
 - `--gpu-times`：离屏模式最后把末帧连画许多遍，报告整帧与各绘制通道 GPU 毫秒数的中位数。
 - `--scale <倍数>`：离屏模式一个逻辑像素占几个物理像素，用来按手机的密度检查描边和界面。
+- `--shots <起始帧>:<间隔>`：离屏模式沿途连拍，文件名在 `--headless-png` 后面加上帧号。
+- `--send-input <[帧:]JSON>`：离屏模式在指定帧（省略帧号时默认第 `0` 帧）向模拟域注入一条 `wgpu.input.InputEvent`，如 `30:{"Key":["KeyE",true]}`，可重复写多次。
 
 ## 执行引擎后端（`--backend`、`--aot-cache` 与 AOT 预编译制品包）
 
@@ -169,7 +171,7 @@ system ambience in render {
 - `--backend native`：第二档 LLVM AOT 原生动态库（`faux-native` + `clang -O3`），按内容 SHA-256 复用磁盘缓存；无模组时将开局入口、模拟系统与表现视图整编为原生机器码，挂载模组时自动执行「本体缓存 AOT + 模组共享世界 VM」混合模式，同样完整支持磁盘存档互通。
 - `--aot-cache <目录>`：指定 `native` 后端与导出制品包时使用的 AOT 动态库缓存目录（默认使用系统临时目录下的 `faux-wgpu-aot-cache`）。
 - `--export-aot-bundle <目录>`：将源码（含可选 `--mod` 与 `--call` 开局入口）编译并导出为包含预编译动态库与紧凑清单 `bundle.json` 的制品包目录后退出。
-- `--aot-bundle <目录>`：零源码、零 `clang` 直接加载预编译 AOT 制品包运行（无需传入 `.fx` 源文件；完整支持窗口模式、无头离屏 `--headless-png`、`--send-input`、`--save-dir`、`--load-save`、`F5`/`F9` 与 `Shift+R` 重开）。
+- `--aot-bundle <目录>`：零源码、零 `clang` 直接加载预编译 AOT 制品包运行（无需传入 `.fx` 源文件；完整支持窗口模式、无头离屏 `--headless-png`、`--send-input <[帧:]JSON>`、`--save-dir`、`--load-save`、`F5`/`F9` 与 `Shift+R` 重开）。
 
 使用 `native` AOT 后端运行体素示例（用到的 `std/` 模块按 `use` 自动补上，只需传入外壳接口 `api/input.fx`、`api/gfx.fx` 与程序文件）：
 

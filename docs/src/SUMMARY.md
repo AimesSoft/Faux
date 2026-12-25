@@ -34,6 +34,7 @@
 - [模拟域与表现域](game/sim-and-view.md)
 - [外部声明与外壳](game/extern-and-shell.md)
 - [一帧怎样运行](game/running.md)
+- [不开窗口测试游戏](game/testing.md)
 
 # 写模组
 

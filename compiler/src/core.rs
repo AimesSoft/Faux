@@ -434,6 +434,12 @@ pub struct Body {
 #[serde(rename_all = "camelCase")]
 pub struct Initial {
     pub value: Value,
+    /// 写成表达式的字段默认值：值由这个常量在装载时算出，算好之前 `value` 是空的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Id>,
+}
+impl Initial {
+    pub fn known(value: Value) -> Self { Self { value, from: None } }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -86,6 +86,8 @@ struct Locals {
     slots: Names<Slot>,
     values: Vec<Value>,
     rows: Tables,
+    /// 已按实参写出的泛型函数。
+    generic: Names<std::rc::Rc<Decl>>,
     steps: usize,
     depth: usize,
     /// 当前这次调用的编号，和已经用掉的编号数。
@@ -121,6 +123,16 @@ impl Locals {
         let mut value = &mut self.values[*index];
         for step in path { value = part_mut(value, step).ok_or_else(|| format!("数据阶段里 `{step}` 不存在"))?; }
         Ok(value)
+    }
+    fn specialized(&mut self, linked: &Linked, target: &Decl, types: &[Ty]) -> Check<std::rc::Rc<Decl>> {
+        if linked.patches.iter().any(|patch| patch.target.decl == target.id) {
+            return Err(format!("数据阶段里还不能调用被补丁的泛型函数：{}", key(&target.id)));
+        }
+        let name = crate::lower::region_key(&target.id, types);
+        if !self.generic.contains_key(&name) {
+            self.generic.insert(name.clone(), crate::lower::specialized(linked, target, types)?.into());
+        }
+        Ok(self.generic[&name].clone())
     }
     /// 换一批局部名字执行一段代码，结束后换回来。
     fn within<T>(&mut self, slots: Names<Slot>, run: impl FnOnce(&mut Self) -> Flow<T>) -> Flow<T> {
@@ -288,7 +300,7 @@ fn call(scope: Scope<'_>, target: &Decl, args: Vec<Slot>, captures: Names<Slot>,
 }
 fn builtin(target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals: &mut Locals) -> Check<Value> {
     use faux_exec::ir::Builtin as B;
-    let unknown = || format!("数据阶段里还不能调用 {}", key(&target.id));
+    let unknown = || format!("装载期还不能调用 {}", key(&target.id));
     let kind = crate::lower::builtin(&target.id).ok_or_else(unknown)?;
     let number = crate::lower::number(result);
     let raw = |index: usize| values.get(index).and_then(|value| number?.from_literal(value)).ok_or_else(unknown);
@@ -302,6 +314,27 @@ fn builtin(target: &Decl, places: &[Slot], values: &[Value], result: &Ty, locals
         B::Abs => done(number.ok_or_else(unknown)?.abs(&raw(0)?).map_err(|fault| format!("数据阶段的计算出错：{fault:?}"))?),
         B::Floor if number == Some(Number::Fix) => done(json!(raw(0)?.as_i64().unwrap() & !0xffff_ffff)),
         B::SinTurns if number == Some(Number::Fix) => done(json!(Number::sin_turns(raw(0)?.as_i64().unwrap()))),
+        B::CosTurns if number == Some(Number::Fix) => done(json!(Number::sin_turns(raw(0)?.as_i64().unwrap().wrapping_add(1 << 30)))),
+        B::Format => {
+            Ok(match (&values[0], crate::lower::number(&target.api.params[0].ty)) {
+                (text @ Value::String(_), _) => text.clone(),
+                (Value::Bool(value), _) => json!(value.to_string()),
+                (value, Some(number)) => {
+                    let digits = values.get(1).and_then(Value::as_u64).filter(|digits| *digits < 1000).ok_or_else(unknown)?;
+                    json!(number.format(&number.from_literal(value).ok_or_else(unknown)?, digits as usize))
+                }
+                _ => return Err(unknown()),
+            })
+        }
+        B::BitAnd | B::BitOr | B::BitXor => done(faux_exec::builtin::bitwise(kind, &raw(0)?, &raw(1)?)),
+        B::FixBits => Ok(Number::Fix.from_literal(&values[0]).ok_or_else(unknown)?),
+        B::FixFromBits => Ok(literal(Number::Fix, values[0].clone())),
+        B::TextCodes => Ok(faux_exec::builtin::codes(&values[0])),
+        B::TextFromCodes => Ok(faux_exec::builtin::from_codes(&values[0])),
+        B::ArrayFirst => Ok(values[0].as_array().ok_or_else(unknown)?.first().map_or(Value::Null, |item| json!({"some":item}))),
+        B::ArrayContains => Ok(json!(values[0].as_array().ok_or_else(unknown)?.contains(&values[1]))),
+        B::ArrayPop => Ok(locals.place(&places[0])?.as_array_mut().ok_or_else(unknown)?.pop().map_or(Value::Null, |item| json!({"some":item}))),
+        B::ArrayClear => { locals.place(&places[0])?.as_array_mut().ok_or_else(unknown)?.clear(); Ok(Value::Null) }
         B::ArrayLength => Ok(json!(values[0].as_array().ok_or_else(unknown)?.len())),
         B::ArrayPush => {
             let value = values.get(1).cloned().ok_or_else(unknown)?;
@@ -370,7 +403,8 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
                 )
             } else if let Op::OpenCursor { source: CursorSource::Sequence } = &init.op {
                 let source = init.edges.first().ok_or("阶段遍历缺来源")?;
-                let items = evaluate(scope, &source.child, locals)?;
+                let place = position(scope, &source.child, locals)?;
+                let items = locals.read(&place)?;
                 Slot::Cursor(items.as_array().ok_or("数据阶段里只能遍历数组和注册表")?.iter().map(|item| (String::new(), item.clone())).collect())
             } else if matches!(n.op, Op::Alias { .. }) {
                 position(scope, &init.key, locals)?
@@ -488,7 +522,8 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
         }
         Op::Apply { plan } => {
             let (target, types) = linked.call_target(plan)?;
-            if !types.is_empty() && target.body.is_some() { return Err(format!("数据阶段里还不能调用泛型函数：{}", key(&target.id)).into()); }
+            let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
+            let target = written.as_deref().unwrap_or(target);
             let actuals = node(&body.nodes, child(0)?)?;
             let kids = &actuals.edges;
             let mut args: Vec<Slot> = vec![];
@@ -532,14 +567,25 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
     match (&n.op, values.as_slice()) {
         (Op::Lit { v }, []) => Ok(v.clone()),
         (Op::EntryId { key, .. }, []) => Ok(json!(key)),
-        (Op::MakeFn { target }, captured) => {
+        (Op::MakeFn { .. } | Op::MakeFnInstance { .. }, captured) => {
+            let (target, types) = match &n.op {
+                Op::MakeFn { target } => (target, &[][..]),
+                Op::MakeFnInstance { target, types } => (target, types.as_slice()),
+                _ => unreachable!(),
+            };
             let names = linked.decls.get(&key(target)).map(|decl| &decl.api.captures).ok_or("函数值的目标不存在")?;
             let captures: serde_json::Map<_, _> = names.iter().map(|slot| slot.key.clone()).zip(captured.iter().cloned()).collect();
-            Ok(json!({"target":target.function_target(&[]),"captures":captures}))
+            Ok(json!({"target":target.function_target(types),"captures":captures}))
         }
         (Op::CallFn, [function, args @ ..]) => {
-            let id: Id = serde_json::from_value(function["target"].clone()).map_err(|_| "数据阶段里的函数值不合法".to_owned())?;
+            let illegal = |_| "数据阶段里的函数值不合法".to_owned();
+            let mut id = function["target"].clone();
+            let types = id.as_object_mut().and_then(|id| id.remove("path"));
+            let types: Vec<Ty> = types.map_or(Ok(vec![]), |path| serde_json::from_value(path[0]["types"].clone())).map_err(illegal)?;
+            let id: Id = serde_json::from_value(id).map_err(illegal)?;
             let target = linked.decls.get(&key(&id)).ok_or("函数值的目标不存在")?;
+            let written = if types.is_empty() { None } else { Some(locals.specialized(linked, target, &types)?) };
+            let target = written.as_deref().unwrap_or(target);
             let mut captures = Names::new();
             for (name, value) in function["captures"].as_object().into_iter().flatten() {
                 let slot = locals.data(value.clone());
@@ -575,8 +621,8 @@ fn evaluate_node(scope: Scope<'_>, id: &str, locals: &mut Locals) -> Flow<Value>
                     .iter()
                     .position(|k| k == &member.name)
                     .map(|i| &args[i])
-                    .or_else(|| member.initial.as_ref().map(|v| &v.value))
-                    .ok_or("构造缺字段")?;
+                    .or_else(|| member.initial.as_ref().filter(|initial| initial.from.is_none()).map(|initial| &initial.value))
+                    .ok_or_else(|| format!("字段 `{}` 没有值，或默认值还没算好", member.name))?;
                 object.insert(member.name.clone(), value.clone());
             }
             Ok(Value::Object(object))
@@ -639,34 +685,74 @@ fn adjust_literal(number: Number, original: &Value, delta: &Coefficient, scale: 
     Ok(literal(number, number.adjust_integer(&input, delta, scale, floor, cap)?))
 }
 pub(crate) fn compose_constants(linked: &mut Linked) -> Check<()> {
-    for decl in linked.decls.values_mut().filter(|decl| matches!(decl.kind, Kind::Constant | Kind::Resource)) {
-        let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
-        if patches.is_empty() { continue; }
-        let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;
-        let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
-        let evaluate = |group: &[&Patch]| {
-            let (delta, scale, floor, cap) = crate::lower::adjustments(group)?;
-            Ok::<_, String>(adjust_literal(number, &initial.value, &delta, &scale, floor, cap))
-        };
-        let next = match evaluate(&patches)? {
-            Ok(value) => value,
-            Err(fault) => {
-                let mut cause = patches.len() - 1;
-                while cause > 0 && evaluate(&patches[..cause])?.is_err() { cause -= 1; }
-                return Err(format!("常量 {} 调整越界，补丁 {}：{fault:?}", key(&decl.id), key(&patches[cause].id)));
-            }
-        };
-        if next != initial.value {
-            linked.changes.push(Change {
-                key: Fact::Constant(key(&decl.id)),
-                before: initial.value.to_string(),
-                after: next.to_string(),
-                patch: patches.iter().map(|patch| key(&patch.id)).collect::<Vec<_>>().join(","),
-            });
-            initial.value = next;
+    let ready = linked.decls.iter().filter(|(_, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource) && decl.initial.is_some())
+        .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    ready.iter().try_for_each(|id| compose_constant(linked, id))
+}
+/// 把模组对一个初值的数值调整算进去。
+fn compose_constant(linked: &mut Linked, id: &str) -> Check<()> {
+    let decl = linked.decls.get_mut(id).unwrap();
+    let patches = linked.patches.iter().filter(|patch| patch.target.decl == decl.id).collect::<Vec<_>>();
+    if patches.is_empty() { return Ok(()); }
+    let number = crate::lower::number(&decl.api.result).ok_or("常量调整需要数值")?;
+    let initial = decl.initial.as_mut().ok_or("常量缺初值")?;
+    let evaluate = |group: &[&Patch]| {
+        let (delta, scale, floor, cap) = crate::lower::adjustments(group)?;
+        Ok::<_, String>(adjust_literal(number, &initial.value, &delta, &scale, floor, cap))
+    };
+    let next = match evaluate(&patches)? {
+        Ok(value) => value,
+        Err(fault) => {
+            let mut cause = patches.len() - 1;
+            while cause > 0 && evaluate(&patches[..cause])?.is_err() { cause -= 1; }
+            return Err(format!("常量 {} 调整越界，补丁 {}：{fault:?}", key(&decl.id), key(&patches[cause].id)));
         }
+    };
+    if next != initial.value {
+        linked.changes.push(Change {
+            key: Fact::Constant(key(&decl.id)),
+            before: initial.value.to_string(),
+            after: next.to_string(),
+            patch: patches.iter().map(|patch| key(&patch.id)).collect::<Vec<_>>().join(","),
+        });
+        initial.value = next;
     }
     Ok(())
+}
+/// 算出写成表达式的初值。它们可以用别的常量、函数和注册表：用到的还没算好就先放着，
+/// 一轮轮算到没有进展为止。`last` 表示注册表已经冻结，剩下的都是错误。
+pub(crate) fn initials(linked: &mut Linked, tables: &Tables, last: bool) -> Check<()> {
+    loop {
+        let pending = linked.decls.iter().filter(|(_, decl)| matches!(decl.kind, Kind::Constant | Kind::Resource)
+            && decl.generics.is_empty() && decl.initial.is_none() && decl.body.is_some())
+            .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let (mut progress, mut failure) = (false, None);
+        for id in &pending {
+            let decl = &linked.decls[id];
+            let body = decl.body.as_ref().unwrap();
+            let scope = Scope { linked, tables, decl, body, next: None };
+            let mut locals = Locals::default();
+            match locals.activation(Names::new(), |locals| evaluate(scope, &body.root, locals)) {
+                Ok(value) => {
+                    linked.decls.get_mut(id).unwrap().initial = Some(Initial::known(value));
+                    compose_constant(linked, id)?;
+                    progress = true;
+                }
+                Err(Stop::Error(error)) => { failure.get_or_insert_with(|| format!("{id} 的初值算不出来：{error}")); }
+                Err(_) => { failure.get_or_insert_with(|| format!("{id} 的初值里有跳不出去的跳转")); }
+            }
+        }
+        // 字段默认值取自算好的常量。
+        let values = linked.decls.iter().filter_map(|(id, decl)| Some((id.clone(), decl.initial.as_ref()?.value.clone()))).collect::<Names<_>>();
+        for member in linked.decls.values_mut().flat_map(|decl| &mut decl.members) {
+            if let Some(initial) = &mut member.initial
+                && let Some(value) = initial.from.as_ref().and_then(|from| values.get(&key(from))) {
+                *initial = Initial::known(value.clone());
+                progress = true;
+            }
+        }
+        if !progress { return if last { failure.map_or(Ok(()), Err) } else { Ok(()) }; }
+    }
 }
 pub fn freeze(linked: &mut Linked) -> Check<Tables> {
     let stages = graph(linked, Kind::Stage);

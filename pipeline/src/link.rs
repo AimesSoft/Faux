@@ -474,6 +474,7 @@ pub fn link_modules(
     crate::composition::check(&linked, &artifacts)?;
     linked.verify_effects(&artifacts)?;
     crate::stage::compose_constants(&mut linked)?;
+    crate::stage::initials(&mut linked, &Default::default(), false)?;
     Ok(linked)
 }
 #[derive(Clone, Copy, PartialEq, Eq)]

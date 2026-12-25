@@ -11,6 +11,17 @@ use std::collections::BTreeSet;
 
 pub(crate) type FallbackUse = (String, String, String, String);
 
+fn erase_escaping(ty: &mut c::Ty) {
+    match ty {
+        c::Ty::Fn(function) => {
+            function.escaping = true;
+            function.params.iter_mut().for_each(|param| erase_escaping(&mut param.ty));
+            erase_escaping(&mut function.result);
+        }
+        c::Ty::App { head, arg } => { erase_escaping(head); erase_escaping(arg); }
+        _ => (),
+    }
+}
 pub fn layout(ty: &c::Ty) -> Check<String> {
     if let Some((kind, key, item)) = map_parts(ty) {
         // 整数键是省略写法，名字里不写。
@@ -48,7 +59,12 @@ pub fn layout(ty: &c::Ty) -> Check<String> {
         };
     }
     match ty {
-        c::Ty::Fn(_) => Ok(format!("$fn:{}", serde_json::to_string(ty).unwrap())),
+        c::Ty::Fn(_) => {
+            // 能不能活过这次调用只在编译时查，运行时是同一种值。
+            let mut ty = ty.clone();
+            erase_escaping(&mut ty);
+            Ok(format!("$fn:{}", serde_json::to_string(&ty).unwrap()))
+        }
         c::Ty::Prim { name }
             if matches!(
                 name.as_str(),
@@ -562,6 +578,39 @@ pub(crate) fn builtin(id: &c::Id) -> Option<Builtin> {
         "Map.remove" | "OrderedMap.remove" => Builtin::MapRemove,
         "Map.len" | "OrderedMap.len" | "Set.len" => Builtin::MapLength,
         _ => return None,
+    })
+}
+/// 泛型函数按给定实参写出的一份：签名、默认实参和函数体里不再有类型参数。
+pub(crate) fn specialized(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<c::Decl> {
+    let types = substitution(linked, decl, types)?;
+    let mut decl = decl.clone();
+    for ty in decl.api.params.iter_mut().map(|slot| &mut slot.ty).chain([&mut decl.api.result]) {
+        instantiate(ty, &types);
+        linked.project(ty)?;
+    }
+    instantiate_nodes(linked, &mut decl.default_nodes, &types)?;
+    if let Some(body) = &mut decl.body { instantiate_nodes(linked, &mut body.nodes, &types)?; }
+    decl.generics.clear();
+    Ok(decl)
+}
+/// 某种布局的一个合法的值，内容马上会被盖掉。
+fn blank(layouts: &Names<Layout>, ty: &str) -> Check<Value> {
+    Ok(match &layouts[ty] {
+        Layout::I32 | Layout::I64 | Layout::Entity | Layout::Number(_) => json!(0),
+        Layout::Bool => json!(false),
+        Layout::Text => json!(""),
+        Layout::Array(_) => json!([]),
+        Layout::Map(_) | Layout::RegistryMap(..) => json!({}),
+        Layout::FixedArray(item, size) => json!(vec![blank(layouts, item)?; *size]),
+        Layout::Record(fields) => Value::Object(fields.iter().map(|(name, ty)| Ok((name.clone(), blank(layouts, ty)?))).collect::<Check<_>>()?),
+        Layout::Sum(arms) => {
+            // 递归的和型总有不再往里递归的分支。
+            let (name, ty) = arms.iter().find(|(_, ty)| matches!(&layouts[*ty], Layout::Record(fields) if fields.is_empty()))
+                .or_else(|| arms.iter().next()).ok_or("空的和型没有值")?;
+            json!({name: blank(layouts, ty)?})
+        }
+        Layout::RegistryId(entries) => json!(entries.first().ok_or("空的注册表没有条目")?),
+        Layout::SaveTicket | Layout::Snapshot => return Err("一次性的值不能放进定长数组".into()),
     })
 }
 fn substitution(linked: &Linked, decl: &c::Decl, types: &[c::Ty]) -> Check<Names<c::Ty>> {
@@ -1249,7 +1298,8 @@ impl Builder<'_> {
         };
         let start_no = self.region.steps.len();
         let second = no(self)?;
-        if !self.returned() {
+        // 这一支可以一条指令都没有（直接用已有的槽），那时最后一条是上一支的跳转。
+        if self.region.steps.len() == start_no || !self.returned() {
             self.emit(id, Op::Copy(dst.clone(), second));
         }
         if let Some(jump) = jump {
@@ -2755,6 +2805,24 @@ impl Builder<'_> {
                 let c::Ty::App { arg, .. } = &n.ty else {
                     return Err("数组布局不符".into());
                 };
+                if fixed_array(&n.ty).is_some() {
+                    // 定长数组没有插入：先放一份空白的，再逐个写。
+                    add_layout(&n.ty, &mut self.pool.layouts)?;
+                    let init = self.literal(id, &ty, blank(&self.pool.layouts, &ty)?)?;
+                    let place = self.temp(Ty::Inout(ty.clone()));
+                    self.emit(id, Op::Local(place.clone(), init));
+                    let Layout::FixedArray(element, _) = self.pool.layouts[&ty].clone() else { unreachable!() };
+                    for (i, e) in kids.iter().enumerate() {
+                        let value = self.expr(nodes, &e.child, env)?;
+                        let index = self.literal(id, "i32", json!(i))?;
+                        let slot = self.temp(Ty::Inout(element.clone()));
+                        self.emit(id, Op::Index(slot.clone(), place.clone(), index));
+                        self.emit(id, Op::Write(slot, value));
+                    }
+                    let dst = self.temp(Ty::Value(ty));
+                    self.emit(id, Op::Read(dst.clone(), place));
+                    return Ok(dst);
+                }
                 self.pool
                     .layouts
                     .insert(ty.clone(), Layout::Array(layout(arg)?));
@@ -3035,7 +3103,7 @@ impl Builder<'_> {
                 self.source = owner;
                 result
             };
-            if !self.returned() {
+            if self.region.steps.len() == start || !self.returned() {
                 self.emit(anchor, Op::Copy(dst.clone(), result));
                 exits.push(self.region.steps.len());
                 self.emit(anchor, Op::Jump(String::new()));

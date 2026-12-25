@@ -18,16 +18,24 @@ fn collect_even(limit: i32) -> [i32] {
 }
 ```
 
-长度固定的数组写作 `[T; N]`，适合棋盘、固定槽位这类定长连续数据：
+长度固定的数组写作 `[T; N]`，适合棋盘、固定槽位这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：
 
 ```fx
-struct Board { cells: [i32; 16] }
+struct Board {
+    cells: [i32; 16]
+    rows: [[i32; 2]; 2] = [[1, 2], [3, 4]]
+}
 var board: Board = default
 
 fn clear_board() {
     for i in 0..16 {
         board.cells[i] = 0
     }
+}
+
+fn pair_sum() -> fix {
+    let b: [fix; 2] = [0.5, 1.5]
+    b[0] + b[1]
 }
 ```
 

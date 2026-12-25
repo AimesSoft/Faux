@@ -80,6 +80,7 @@ impl Relocation {
     fn member(&self, member: &mut Member) -> Check<()> {
         self.ty(&mut member.ty);
         if let Some(api) = &mut member.api { self.api(api); }
+        if let Some(from) = member.initial.as_mut().and_then(|initial| initial.from.as_mut()) { self.id(from); }
         if let Some(tree) = &mut member.fallback_tree {
             for slot in tree.payload.iter_mut().flatten() { self.ty(&mut slot.ty); }
             self.nodes(&mut tree.body.nodes)?;
