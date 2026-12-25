@@ -864,6 +864,10 @@ fn cursor_site(nodes: &[c::Node], id: &str) -> String {
         _ => None,
     }).map_or_else(|| id.to_owned(), |source| format!("{source}$cursor:{id}"))
 }
+/// 复合赋值先把目标存进 `dst$语句号`，经它的读写都在这条语句的位置上出故障。
+fn target_site(slot: &str, id: &str) -> String {
+    slot.strip_prefix("dst$").map_or_else(|| id.to_owned(), |stmt| format!("s{stmt}$target:{id}"))
+}
 #[derive(Clone)]
 struct Cleanup {
     source: String,
@@ -2133,7 +2137,11 @@ impl Builder<'_> {
             C::Store => {
                 let pos = self.expr(nodes, get(0)?, env)?;
                 let value = self.expr(nodes, get(1)?, env)?;
-                self.emit(id, Op::Write(pos, value));
+                let site = match &node(nodes, get(0)?)?.op {
+                    C::LocalPos { slot } => target_site(slot, id),
+                    _ => id.to_owned(),
+                };
+                self.emit(&site, Op::Write(pos, value));
                 self.unit(id)
             }
             C::Insert => {
@@ -2186,7 +2194,7 @@ impl Builder<'_> {
                     Ok(src)
                 } else if matches!(kind, Ty::Inout(_) | Ty::ReadOnly(_)) {
                     let dst = self.temp(Ty::Value(ty?));
-                    self.emit(id, Op::Read(dst.clone(), src));
+                    self.emit(&target_site(slot, id), Op::Read(dst.clone(), src));
                     Ok(dst)
                 } else {
                     Ok(src)

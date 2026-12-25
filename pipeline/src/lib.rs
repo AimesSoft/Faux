@@ -91,7 +91,7 @@ pub struct FaultMap {
 
 /// 一个源节点降低成几处操作时，锚点在源节点键后面带后缀；报告故障时只用源节点键。
 fn source_key(key: &str) -> &str {
-    ["$callFn:", "$cursor:"].iter().find_map(|mark| key.split_once(mark)).map_or(key, |(source, _)| source)
+    ["$callFn:", "$cursor:", "$target:"].iter().find_map(|mark| key.split_once(mark)).map_or(key, |(source, _)| source)
 }
 
 impl FaultMap {
