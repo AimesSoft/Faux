@@ -14,8 +14,8 @@ pub enum Projection {
     Field(Id),
     Case(Id),
     Index(i32),
-    Key(i32),
-    RegistryKey(Id),
+    /// 键在 JSON 对象里的名字，见 [`crate::key::name`]。
+    Key(Id),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -56,8 +56,8 @@ pub enum Body {
     Record(Names<Cell>),
     Sum(Id, Box<Cell>),
     Array(Vec<Cell>),
-    Map(BTreeMap<i32, Cell>),
-    RegistryMap(Names<Cell>),
+    /// 按键的名字存放；键序另由 [`crate::key`] 给出。
+    Map(Names<Cell>),
 }
 /// 世界里的一个格子：见证号与内容。
 #[derive(Clone, Debug, PartialEq)]
@@ -103,17 +103,7 @@ impl Cell {
                     .map(|value| Self::make(value, ty, layouts, clock))
                     .collect(),
             ),
-            Layout::Map(ty) => Body::Map(
-                value
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, value)| {
-                        (key.parse().unwrap(), Self::make(value, ty, layouts, clock))
-                    })
-                    .collect(),
-            ),
-            Layout::RegistryMap(_, ty) => Body::RegistryMap(
+            Layout::Map(_, ty) => Body::Map(
                 value
                     .as_object()
                     .unwrap()
@@ -143,12 +133,6 @@ impl Cell {
             Body::Sum(tag, cell) => json!({tag:cell.value()}),
             Body::Array(items) => Value::Array(items.iter().map(Self::value).collect()),
             Body::Map(items) => Value::Object(
-                items
-                    .iter()
-                    .map(|(key, cell)| (key.to_string(), cell.value()))
-                    .collect(),
-            ),
-            Body::RegistryMap(items) => Value::Object(
                 items
                     .iter()
                     .map(|(key, cell)| (key.clone(), cell.value()))
@@ -183,11 +167,7 @@ impl Cell {
                 let ty = &layouts[ty];
                 items.iter().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
             }
-            (Body::Map(items), Layout::Map(ty)) => {
-                let ty = &layouts[ty];
-                items.values().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
-            }
-            (Body::RegistryMap(items), Layout::RegistryMap(_, ty)) => {
+            (Body::Map(items), Layout::Map(_, ty)) => {
                 let ty = &layouts[ty];
                 items.values().all(|cell| Self::matches_layout(cell.body(), ty, layouts))
             }
@@ -202,7 +182,6 @@ impl Cell {
                 items.get_mut(usize::try_from(*index).ok()?)
             }
             (Body::Map(items), Projection::Key(key)) => items.get_mut(key),
-            (Body::RegistryMap(items), Projection::RegistryKey(key)) => items.get_mut(key),
             _ => None,
         }
     }
@@ -391,7 +370,7 @@ impl World {
     pub fn project(&mut self, mut parent: Place, step: Projection) -> Outcome<Place> {
         let missing = match &step {
             Projection::Index(_) => Fault::OutOfBounds,
-            Projection::Key(_) | Projection::RegistryKey(_) => Fault::MissingKey,
+            Projection::Key(_) => Fault::MissingKey,
             _ => Fault::InvalidLocation,
         };
         let stamp = self
@@ -450,7 +429,7 @@ impl World {
     pub fn put(
         &mut self,
         place: &Place,
-        key: i32,
+        key: Id,
         ty: &str,
         value: &Value,
         config: &Config,
@@ -476,49 +455,21 @@ impl World {
         }
         Ok(())
     }
-    pub fn remove(&mut self, place: &Place, key: i32) -> Outcome<()> {
+    pub fn remove(&mut self, place: &Place, key: &str) -> Outcome<()> {
         self.take_key(place, key).map(|_| ())
     }
-    pub fn take_key(&mut self, place: &Place, key: i32) -> Outcome<Option<Value>> {
+    pub fn take_key(&mut self, place: &Place, key: &str) -> Outcome<Option<Value>> {
         let Body::Map(items) = &mut self.resolve(place)?.body else {
             unreachable!()
         };
-        Ok(items.remove(&key).map(|cell| cell.value()))
-    }
-    pub fn put_registry_key(
-        &mut self,
-        place: &Place,
-        key: Id,
-        ty: &str,
-        value: &Value,
-        config: &Config,
-    ) -> Outcome<()> {
-        self.resolve(place)?;
-        let Body::RegistryMap(items) = &self.resolve(place)?.body else {
-            unreachable!()
-        };
-        // 与数值 Map 相同：已有键的布局不匹配是无效位置，世界保持不变。
-        if items.get(&key).is_some_and(|cell|
-            !Cell::matches_layout(cell.body(), &config.layouts[ty], &config.layouts)) {
-            return Err(Fault::InvalidLocation);
-        }
-        let new = Cell::make(value, ty, &config.layouts, &mut self.clock);
-        let Body::RegistryMap(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
-        match items.entry(key) {
-            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().assign(new),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(new);
-            }
-        }
-        Ok(())
-    }
-    pub fn take_registry_key(&mut self, place: &Place, key: &str) -> Outcome<Option<Value>> {
-        let Body::RegistryMap(items) = &mut self.resolve(place)?.body else {
-            unreachable!()
-        };
         Ok(items.remove(key).map(|cell| cell.value()))
+    }
+    /// 表里这个键的位置；键不在时位置带一个不会发出的见证号 0，读写它都是位置无效。
+    pub fn key_place(&mut self, mut parent: Place, key: Id) -> Outcome<Place> {
+        let step = Projection::Key(key);
+        let stamp = self.resolve(&parent)?.child(&step).map_or(0, |cell| cell.stamp);
+        parent.path.push((step, stamp));
+        Ok(parent)
     }
     pub fn pop(&mut self, place: &Place) -> Outcome<Option<Value>> {
         let Body::Array(items) = &mut self.resolve(place)?.body else {

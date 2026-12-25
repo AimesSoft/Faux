@@ -621,7 +621,7 @@ pub fn exec_effect(op: &ExecOp) -> Effect {
         },
         Events(..) | OpenInputs(..) => reads(Parts::INPUTS),
         ProbeIndex(..) | ProbePlace(..) | OpenArray(..) | AdvanceArray(..) | Field(..)
-        | Case(..) | Index(..) | Key(..) | Read(..) | TryRead(..) => reads(Parts::WORLD),
+        | Case(..) | Index(..) | Key(..) | KeyPlace(..) | Read(..) | TryRead(..) => reads(Parts::WORLD),
         ProbeComponent(..)
         | ProbeComponentPlace(..)
         | EntityComponent(..)
@@ -673,7 +673,7 @@ fn builtin_effect(builtin: Builtin) -> Effect {
         Abs | Floor | SaveSlot | IssueTicket | Min | Max | Clamp | SinTurns | CosTurns
         | TextConcat | ColorRgb | ColorMix | EntryName | BitAnd | BitOr | BitXor
         | FixBits | FixFromBits | TextCodes | TextFromCodes => RAW,
-        MapLength | ArrayLength | ArrayFirst | ArrayContains => Effect {
+        MapLength | MapKeys | ArrayLength | ArrayFirst | ArrayContains => Effect {
             reads: Parts::WORLD,
             ..RAW
         },

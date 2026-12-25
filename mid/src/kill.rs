@@ -247,7 +247,7 @@ fn renewed<'a, D: Clone>(
             ));
             out.push(Area::new(here, Reach::Exact, Facts::TAG));
         }
-        Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..) => {
+        Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(..) => {
             out.push(Area::new(
                 extend(&here, Pattern::AnyMember),
                 Reach::Subtree,
@@ -330,7 +330,7 @@ impl<R: Clone, D: Clone, E: Clone> Edit<R, D, E> {
                 let here = m.here();
                 let mut areas = values_and_len(&here);
                 let item = match &layouts[layout] {
-                    Layout::Map(item) | Layout::RegistryMap(_, item) => item,
+                    Layout::Map(_, item) => item,
                     other => panic!("按键写入的不是表：{other:?}"),
                 };
                 renewed(

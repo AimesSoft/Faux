@@ -806,16 +806,7 @@ impl Driver<'_, '_> {
                         .and_then(|index| i32::try_from(index).ok())
                         .ok_or(Fault::OutOfBounds)
                 };
-                let registry_key = |id: &Id| val(id).as_str().unwrap().to_owned();
-                let is_registry_map =
-                    |id: &Id| matches!(cfg.layouts[data(ty(id))], Layout::RegistryMap(..));
-                let key_projection = |map: &Id, key: &Id| {
-                    if is_registry_map(map) {
-                        Projection::RegistryKey(registry_key(key))
-                    } else {
-                        Projection::Key(int(key))
-                    }
-                };
+                let key_name = |id: &Id| crate::key::name(&val(id));
                 let place = |id: &Id| match &slots[id] {
                     Operand::Place(p) => p.clone(),
                     _ => unreachable!(),
@@ -1035,13 +1026,12 @@ impl Driver<'_, '_> {
                                 json!({})
                             }
                             (ArrayPop, [array]) => optional(state.world.pop(&place(array))?),
-                            (MapRemove, [map, key]) => optional(if is_registry_map(map) {
-                                state
-                                    .world
-                                    .take_registry_key(&place(map), &registry_key(key))?
-                            } else {
-                                state.world.take_key(&place(map), int(key))?
-                            }),
+                            (MapRemove, [map, key]) => optional(state.world.take_key(&place(map), &key_name(key))?),
+                            (MapKeys, [map]) => {
+                                let Layout::Map(key, _) = &cfg.layouts[data(ty(map))] else { unreachable!() };
+                                let rows = state.world.read(&place(map))?;
+                                Value::Array(cfg.keys().sorted(key, rows.as_object().unwrap()))
+                            }
                             (MapLength, [map]) => {
                                 let entries = state.world.read(&place(map))?;
                                 let entries = entries.as_object().unwrap();
@@ -1191,7 +1181,7 @@ impl Driver<'_, '_> {
                                     PlaceProjection::Field(name) => Ok(Projection::Field(name.clone())),
                                     PlaceProjection::Case(name) => Ok(Projection::Case(name.clone())),
                                     PlaceProjection::Index(index) => array_index(index).map(Projection::Index),
-                                    PlaceProjection::Key(key) => Ok(key_projection(base, key)),
+                                    PlaceProjection::Key(key) => Ok(Projection::Key(key_name(key))),
                                     PlaceProjection::Identity => unreachable!(),
                                 };
                                 step.and_then(|step| state.world.project(base_place, step))
@@ -1277,7 +1267,7 @@ impl Driver<'_, '_> {
                         write = Some((dst, Operand::Place(place(src))))
                     }
                     RegistryLookup(dst, key, rows) => {
-                        write = Some((dst, Operand::Data(rows[&registry_key(key)].clone())));
+                        write = Some((dst, Operand::Data(rows[&key_name(key)].clone())));
                     }
                     AdvanceInput(cursor, dst, end) | AdvanceFrozen(cursor, dst, end) => {
                         let Operand::InputCursor { items, index } =
@@ -1387,9 +1377,7 @@ impl Driver<'_, '_> {
                             Layout::Array(_) | Layout::FixedArray(..) => {
                                 array_index(index).map(Projection::Index)
                             }
-                            Layout::Map(_) | Layout::RegistryMap(..) => {
-                                Ok(key_projection(base, index))
-                            }
+                            Layout::Map(..) => Ok(Projection::Key(key_name(index))),
                             _ => unreachable!(),
                         };
                         let value = match projection
@@ -1530,13 +1518,16 @@ impl Driver<'_, '_> {
                             Field(..) => Projection::Field(arg.clone()),
                             Case(..) => Projection::Case(arg.clone()),
                             Index(..) => Projection::Index(array_index(arg)?),
-                            Key(..) => key_projection(src, arg),
+                            Key(..) => Projection::Key(key_name(arg)),
                             _ => unreachable!(),
                         };
                         write = Some((
                             dst,
                             Operand::Place(state.world.project(place(src), projection)?),
                         ))
+                    }
+                    KeyPlace(dst, src, key) => {
+                        write = Some((dst, Operand::Place(state.world.key_place(place(src), key_name(key))?)))
                     }
                     Read(dst, src) => {
                         write = Some((dst, Operand::Data(state.world.read(&place(src))?)))
@@ -1565,30 +1556,8 @@ impl Driver<'_, '_> {
                             label += &format!(" {}", val(src));
                         }
                     }
-                    Put(dst, key, src) => {
-                        if is_registry_map(dst) {
-                            state.world.put_registry_key(
-                                &place(dst),
-                                registry_key(key),
-                                data(ty(src)),
-                                &val(src),
-                                cfg,
-                            )?
-                        } else {
-                            state
-                                .world
-                                .put(&place(dst), int(key), data(ty(src)), &val(src), cfg)?
-                        }
-                    }
-                    Remove(dst, key) => {
-                        if is_registry_map(dst) {
-                            state
-                                .world
-                                .take_registry_key(&place(dst), &registry_key(key))?;
-                        } else {
-                            state.world.remove(&place(dst), int(key))?;
-                        }
-                    }
+                    Put(dst, key, src) => state.world.put(&place(dst), key_name(key), data(ty(src)), &val(src), cfg)?,
+                    Remove(dst, key) => state.world.remove(&place(dst), &key_name(key))?,
                     Insert(dst, key, src) => state.world.resize(
                         &place(dst),
                         int(key),

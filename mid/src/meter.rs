@@ -129,9 +129,8 @@ fn flat_types(layouts: &Names<Layout>, layout: &Id, open: &mut Vec<Id>) -> Optio
             Some(leaves)
         }
         Layout::Array(_)
-        | Layout::Map(_)
+        | Layout::Map(..)
         | Layout::FixedArray(..)
-        | Layout::RegistryMap(..)
         | Layout::SaveTicket => None,
     };
     open.pop();

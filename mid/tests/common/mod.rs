@@ -388,7 +388,7 @@ fn sample_value(program: &Program, layout: &str) -> Value {
                 .collect(),
         ),
         AbiLayout::Array(_) => json!([]),
-        AbiLayout::Map(_) => json!({}),
+        AbiLayout::Map(..) => json!({}),
         AbiLayout::Sum(cases) => {
             let (tag, payload) = cases.iter().next().unwrap();
             json!({ tag: sample_value(program, payload) })
@@ -397,7 +397,6 @@ fn sample_value(program: &Program, layout: &str) -> Value {
             Value::Array(vec![sample_value(program, element); *len])
         }
         AbiLayout::RegistryId(values) => json!(values.first().unwrap()),
-        AbiLayout::RegistryMap(..) => json!({}),
         AbiLayout::I32
         | AbiLayout::I64
         | AbiLayout::Entity

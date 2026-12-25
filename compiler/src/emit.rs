@@ -884,6 +884,13 @@ impl Tree<'_> {
     fn empty(&mut self, pos: Pos) -> usize {
         self.val(Op::Block, unit(), pos, &[])
     }
+    /// 表达式是表时的键类型。
+    fn key_type(&self, base: &Expr) -> Option<Ty> {
+        match self.ctx.checked.types.get(&(self.file, base.id)) {
+            Some(Type::Map(key, _) | Type::OrderedMap(key, _)) => Some(self.ctx.ty(key)),
+            _ => None,
+        }
+    }
     fn lift(&mut self, index: usize, want: &Ty, pos: Pos) -> usize {
         if *want == app(prim("optional"), self.nodes[index].ty.clone()) {
             self.val(Op::Lift, want.clone(), pos, &[index])
@@ -1008,8 +1015,11 @@ impl Tree<'_> {
                     let entity = self.expr(key, false)?;
                     self.node(Op::Component { id: ctx.id(component) }, ty.unwrap(), access, pos, &[entity])
                 } else {
+                    let key = self.key_type(base);
                     let base = self.expr(base, true)?;
-                    let index = self.expr(index, false)?;
+                    let at = index.pos;
+                    let mut index = self.expr(index, false)?;
+                    if let Some(key) = key { index = self.lift(index, &key, at); }
                     if self.nodes[base].access == Access::Value {
                         self.part_of(base, expr.id, Op::Index, ty.unwrap(), pos, &[index])
                     } else {
@@ -1575,9 +1585,12 @@ impl Tree<'_> {
                             Some(Type::Map(..) | Type::OrderedMap(..))
                         )
                     {
+                        let (key_ty, item_ty) = (self.key_type(base), self.ctx.ty(&self.ctx.checked.types[&(self.file, place.id)]));
                         let table = self.expr(base, true)?;
                         let key = self.expr(index, false)?;
+                        let key = self.lift(key, &key_ty.unwrap(), index.pos);
                         let src = self.expr(value, false)?;
+                        let src = self.lift(src, &item_ty, value.pos);
                         self.val(Op::Insert, unit(), pos, &[table, key, src])
                     } else {
                         let dst = self.expr(place, true)?;

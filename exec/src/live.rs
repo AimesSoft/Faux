@@ -315,6 +315,7 @@ impl<'a> Shape<'a> {
                     | Op::Case(dst, src, _)
                     | Op::Index(dst, src, _)
                     | Op::Key(dst, src, _)
+                    | Op::KeyPlace(dst, src, _)
                     | Op::BorrowRead(dst, src)
                     | Op::Copy(dst, src)
                     | Op::IntegerRepr(dst, src)
@@ -490,6 +491,7 @@ fn reads(op: &Op) -> Vec<&Id> {
         | Attach(left, _, right)
         | Index(_, left, right)
         | Key(_, left, right)
+        | KeyPlace(_, left, right)
         | Write(left, right)
         | Remove(left, right)
         | Erase(left, right) => vec![left, right],
@@ -550,6 +552,7 @@ fn writes(op: &Op) -> Vec<&Id> {
         | Case(dst, ..)
         | Index(dst, ..)
         | Key(dst, ..)
+        | KeyPlace(dst, ..)
         | Read(dst, _)
         | TryRead(dst, _)
         | Open(dst, _) => vec![dst],

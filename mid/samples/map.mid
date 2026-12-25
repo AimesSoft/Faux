@@ -1,5 +1,5 @@
 # 表：按键写入、按键投影、删除并取回被删项的可选值、只删除、长度。
-{"session":"map","entry":"bump","layouts":{"Scores":{"Map":"i32"},"bool":"Bool","i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"unit":{"Record":{}}},"resources":{"scores":["Scores",{"1":10}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
+{"session":"map","entry":"bump","layouts":{"Scores":{"Map":["i32","i32"]},"bool":"Bool","i32":"I32","opt":{"Sum":{"none":"unit","some":"i32"}},"unit":{"Record":{}}},"resources":{"scores":["Scores",{"1":10}]},"components":{},"installed":[],"before_resume":null,"budget":8,"fuel":4}
 func bump {"header":{"signature":{"params":[["k",{"Value":"i32"}],["v",{"Value":"i32"}]],"result":"opt"},"slots":{},"owner":null,"lower":null},"frames":[{"region":"bump","caller":null,"layer":false,"owner":null}]}
 b0(v0: i32, v1: i32):
   v2: inout "Scores" = Resource "scores"

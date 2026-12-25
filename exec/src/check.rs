@@ -75,18 +75,8 @@ pub fn fits(value: &Value, ty: &str, layouts: &Names<Layout>) -> bool {
                     .iter()
                     .all(|(k, t)| map.get(k).is_some_and(|v| fits(v, t, layouts)))
         }),
-        Layout::Map(ty) => value.as_object().is_some_and(|map| {
-            map.iter().all(|(k, v)| {
-                k.parse::<i32>().is_ok_and(|n| n.to_string() == *k) && fits(v, ty, layouts)
-            })
-        }),
-        Layout::RegistryMap(key, ty) => value.as_object().is_some_and(|map| {
-            let Layout::RegistryId(entries) = &layouts[key] else {
-                unreachable!()
-            };
-            map.iter()
-                .all(|(name, value)| entries.contains(name) && fits(value, ty, layouts))
-        }),
+        Layout::Map(key, ty) => value.as_object().is_some_and(|map| map.iter()
+            .all(|(name, value)| crate::key::parse(layouts, key, name).is_some() && fits(value, ty, layouts))),
         Layout::Sum(tags) => value.as_object().is_some_and(|map| {
             map.len() == 1
                 && map
@@ -134,14 +124,11 @@ impl Program {
                         known(ty)?
                     }
                 }
-                Layout::Array(ty) | Layout::Map(ty) | Layout::FixedArray(ty, _) => known(ty)?,
-                Layout::RegistryMap(key, ty) => {
+                Layout::Array(ty) | Layout::FixedArray(ty, _) => known(ty)?,
+                Layout::Map(key, ty) => {
                     known(key)?;
                     known(ty)?;
-                    require(
-                        matches!(cfg.layouts[key], Layout::RegistryId(_)),
-                        "表键不是注册表标识",
-                    )?;
+                    require(cfg.keys().sortable(key), "表键的布局没有次序")?;
                 }
                 Layout::RegistryId(entries) => require(
                     entries.iter().collect::<BTreeSet<_>>().len() == entries.len(),
@@ -156,11 +143,17 @@ impl Program {
             require(
                 !match layout {
                     Layout::Record(_) | Layout::Sum(_) => layout.member_types().into_iter().any(ticket),
-                    Layout::Array(ty) | Layout::Map(ty) | Layout::FixedArray(ty, _) => ticket(ty),
-                    Layout::RegistryMap(_, ty) => ticket(ty),
+                    Layout::Array(ty) | Layout::Map(_, ty) | Layout::FixedArray(ty, _) => ticket(ty),
                     _ => false,
                 },
                 "票据不能放入复合值",
+            )?;
+        }
+        for (ty, order) in &cfg.order {
+            require(
+                matches!(cfg.layouts.get(ty), Some(Layout::Sum(arms))
+                    if order.len() == arms.len() && order.iter().collect::<BTreeSet<_>>() == arms.keys().collect()),
+                "分支次序与和型不符",
             )?;
         }
         for (resource, (ty, value)) in &cfg.resources {
@@ -610,28 +603,28 @@ impl Program {
                             optional(dst, elem)?
                         }
                         (MapRemove, [map, key]) => {
-                            let elem = match &cfg.layouts[place(map, true)?] {
-                                Layout::Map(elem) => {
-                                    int(key)?;
-                                    elem
-                                }
-                                Layout::RegistryMap(key_ty, elem) => {
-                                    expect(key, value(key_ty))?;
-                                    elem
-                                }
-                                _ => return Err("移除需要表".into()),
+                            let Layout::Map(key_ty, elem) = &cfg.layouts[place(map, true)?] else {
+                                return Err("移除需要表".into());
                             };
+                            expect(key, value(key_ty))?;
                             optional(dst, elem)?
                         }
                         (MapLength, [map]) => {
                             require(
-                                matches!(
-                                    &cfg.layouts[place(map, false)?],
-                                    Layout::Map(_) | Layout::RegistryMap(..)
-                                ),
+                                matches!(&cfg.layouts[place(map, false)?], Layout::Map(..)),
                                 "长度需要表",
                             )?;
                             value("i32")
+                        }
+                        (MapKeys, [map]) => {
+                            let Layout::Map(key, _) = &cfg.layouts[place(map, false)?] else {
+                                return Err("列键需要表".into());
+                            };
+                            let Some(Ty::Value(array)) = types.get(dst) else {
+                                return Err("列键需要值槽".into());
+                            };
+                            require(cfg.layouts[array] == Layout::Array(key.clone()), "列键的数组布局不符")?;
+                            value(array)
                         }
                         (Print, [line]) => {
                             let Ty::Value(text) = read(line)? else {
@@ -888,11 +881,7 @@ impl Program {
                             index_value(index)?;
                             element
                         }
-                        Layout::Map(element) => {
-                            int(index)?;
-                            element
-                        }
-                        Layout::RegistryMap(key, element) => {
+                        Layout::Map(key, element) => {
                             expect(index, value(key))?;
                             element
                         }
@@ -1091,7 +1080,8 @@ impl Program {
                 Field(dst, src, arg)
                 | Case(dst, src, arg)
                 | Index(dst, src, arg)
-                | Key(dst, src, arg) => {
+                | Key(dst, src, arg)
+                | KeyPlace(dst, src, arg) => {
                     let base = place(src, false)?;
                     let t = match (&step.op, &cfg.layouts[base]) {
                         (Field(..), Layout::Record(fields)) => fields.get(arg).ok_or("未知字段或分支")?,
@@ -1100,11 +1090,7 @@ impl Program {
                             index_value(arg)?;
                             t
                         }
-                        (Key(..), Layout::Map(t)) => {
-                            int(arg)?;
-                            t
-                        }
-                        (Key(..), Layout::RegistryMap(key, ty)) => {
+                        (Key(..) | KeyPlace(..), Layout::Map(key, ty)) => {
                             expect(arg, value(key))?;
                             ty
                         }
@@ -1133,11 +1119,7 @@ impl Program {
                             index_value(index)?;
                             item
                         }
-                        (PlaceProjection::Key(index), Layout::Map(item)) => {
-                            int(index)?;
-                            item
-                        }
-                        (PlaceProjection::Key(index), Layout::RegistryMap(key, item)) => {
+                        (PlaceProjection::Key(index), Layout::Map(key, item)) => {
                             expect(index, value(key))?;
                             item
                         }
@@ -1177,11 +1159,11 @@ impl Program {
                 Put(dst, key, src) | Insert(dst, key, src) => {
                     let layout = &cfg.layouts[place(dst, true)?];
                     let ty = match (&step.op, layout) {
-                        (Put(..), Layout::Map(t)) | (Insert(..), Layout::Array(t)) => {
+                        (Insert(..), Layout::Array(t)) => {
                             int(key)?;
                             t
                         }
-                        (Put(..), Layout::RegistryMap(key_ty, ty)) => {
+                        (Put(..), Layout::Map(key_ty, ty)) => {
                             expect(key, value(key_ty))?;
                             ty
                         }
@@ -1191,8 +1173,8 @@ impl Program {
                 }
                 Erase(dst, key) | Remove(dst, key) => {
                     match (&step.op, &cfg.layouts[place(dst, true)?]) {
-                        (Erase(..), Layout::Array(_)) | (Remove(..), Layout::Map(_)) => int(key)?,
-                        (Remove(..), Layout::RegistryMap(key_ty, _)) => expect(key, value(key_ty))?,
+                        (Erase(..), Layout::Array(_)) => int(key)?,
+                        (Remove(..), Layout::Map(key_ty, _)) => expect(key, value(key_ty))?,
                         _ => return Err("删除的容器类型不符".into()),
                     }
                 }
@@ -1285,7 +1267,7 @@ impl Program {
                     after.borrowed.insert(dst.clone(), BTreeSet::from([dst.clone()]));
                 }
                 BorrowRead(dst, src) | IntegerRepr(dst, src) | Copy(dst, src)
-                | Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _)
+                | Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _) | KeyPlace(dst, src, _)
                 | ProbePlace(dst, src, ..) | OpenArray(dst, src, _) | AdvanceArray(src, dst, _) => {
                     if let Some(roots) = before.borrowed.get(src) {
                         after.borrowed.insert(dst.clone(), roots.clone());

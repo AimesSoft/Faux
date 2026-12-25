@@ -90,15 +90,15 @@ fn rich_program() -> Program {
     );
     layouts.insert("array<i32>".into(), Layout::Array("i32".into()));
     layouts.insert("fixedArray<i32,2>".into(), Layout::FixedArray("i32".into(), 2));
-    layouts.insert("map<i32>".into(), Layout::Map("i32".into()));
+    layouts.insert("map<i32>".into(), Layout::Map("i32".into(), "i32".into()));
     layouts.insert(
         "orderedMap<Id<game::Item>,i32>".into(),
-        Layout::RegistryMap("Id<game::Item>".into(), "i32".into()),
+        Layout::Map("Id<game::Item>".into(), "i32".into()),
     );
-    layouts.insert("set<i32>".into(), Layout::Map("unit".into()));
+    layouts.insert("set<i32>".into(), Layout::Map("i32".into(), "unit".into()));
     layouts.insert(
         "set<Id<game::Item>>".into(),
-        Layout::RegistryMap("Id<game::Item>".into(), "unit".into()),
+        Layout::Map("Id<game::Item>".into(), "unit".into()),
     );
     layouts.insert(
         "tuple<i32,text>".into(),
@@ -654,6 +654,7 @@ fn rich_program() -> Program {
             session: "save_test".into(),
             entry: "game::setup".into(),
             layouts,
+            order: Names::new(),
             resources,
             components,
             installed: vec![],

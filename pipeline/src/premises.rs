@@ -251,12 +251,9 @@ fn expanded_layout(program: &Program, layout: &Id) -> Option<serde_json::Value> 
                 .collect::<BTreeMap<_, _>>()
         }),
         Layout::Array(item) => json!({"Array": expanded_layout(program, item)}),
-        Layout::Map(item) => json!({"Map": expanded_layout(program, item)}),
+        Layout::Map(key, item) => json!({"Map": [expanded_layout(program, key), expanded_layout(program, item)]}),
         Layout::FixedArray(item, len) => {
             json!({"FixedArray": [expanded_layout(program, item), len]})
-        }
-        Layout::RegistryMap(key, item) => {
-            json!({"RegistryMap": [expanded_layout(program, key), expanded_layout(program, item)]})
         }
         // 注册表编号占一字，本体条目的编号在会话里不变；条目清单的变化由折叠位点的
         // `Registry` 前提承担，不算布局变化。
@@ -349,10 +346,10 @@ fn reach(program: &Program, layout: &Id, out: &mut BTreeSet<Id>) {
                 reach(program, ty, out);
             }
         }
-        Layout::Array(item) | Layout::FixedArray(item, _) | Layout::Map(item) => {
+        Layout::Array(item) | Layout::FixedArray(item, _) => {
             reach(program, item, out)
         }
-        Layout::RegistryMap(key, item) => {
+        Layout::Map(key, item) => {
             reach(program, key, out);
             reach(program, item, out);
         }
@@ -936,7 +933,7 @@ fn placeholder(
                     })
                     .unwrap_or_default(),
             ),
-            Layout::Map(item) | Layout::RegistryMap(_, item) => serde_json::Value::Object(
+            Layout::Map(_, item) => serde_json::Value::Object(
                 value
                     .as_object()
                     .map(|map| {

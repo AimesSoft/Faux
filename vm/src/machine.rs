@@ -329,7 +329,7 @@ impl Frame {
         let mut args = vec![Slot::Empty; func.params];
         for (reg, name) in func.names[..func.params].iter().enumerate() {
             let operand = segment.window.get(name).ok_or("规范帧缺少参数窗口")?;
-            args[reg] = restore_slot(operand.clone(), &func.types[reg], world)?;
+            args[reg] = restore_slot(operand.clone(), &func.types[reg], world, &code.cfg)?;
         }
         let result = segment.result.as_deref().map(|name| result_register(parent, name)).transpose()?;
         let owner = segment
@@ -346,11 +346,11 @@ impl Frame {
         if resume.pc != 0 {
             for carried in &resume.slots {
                 let operand = segment.slots.get(&carried.name).ok_or("规范帧缺少活槽")?;
-                restore_carried(carried, operand.clone(), &mut frame.regs, world)?;
+                restore_carried(carried, operand.clone(), &mut frame.regs, world, &code.cfg)?;
             }
             for carried in &resume.window {
                 let operand = segment.window.get(&carried.name).ok_or("规范帧缺少参数窗口")?;
-                restore_carried(carried, operand.clone(), &mut frame.regs, world)?;
+                restore_carried(carried, operand.clone(), &mut frame.regs, world, &code.cfg)?;
             }
         }
         Ok(frame)
@@ -390,7 +390,7 @@ impl Frame {
         let mut args = vec![Slot::Empty; func.params];
         for (reg, name) in func.names[..func.params].iter().enumerate() {
             let operand = segment.window.get(name).ok_or("规范帧缺少参数窗口")?;
-            args[reg] = restore_slot(operand.clone(), &func.types[reg], world)?;
+            args[reg] = restore_slot(operand.clone(), &func.types[reg], world, &code.cfg)?;
         }
         let result = segment
             .result
@@ -422,7 +422,7 @@ impl Frame {
                 .iter()
                 .position(|slot| slot == &name)
                 .ok_or("规范帧槽不存在")?;
-            frame.regs.set(reg, restore_slot(operand, &func.types[reg], world)?);
+            frame.regs.set(reg, restore_slot(operand, &func.types[reg], world, &code.cfg)?);
         }
         Ok(frame)
     }
@@ -471,10 +471,10 @@ fn carried_operand(carried: &crate::opt::Carried, regs: &Registers, cfg: &faux_e
     }
 }
 
-fn restore_carried(carried: &crate::opt::Carried, operand: Operand, regs: &mut Registers, world: &mut World) -> Result<(), String> {
+fn restore_carried(carried: &crate::opt::Carried, operand: Operand, regs: &mut Registers, world: &mut World, cfg: &faux_exec::ir::Config) -> Result<(), String> {
     match &carried.shape {
         None => {
-            let slot = restore_slot(operand, &carried.ty, world)?;
+            let slot = restore_slot(operand, &carried.ty, world, cfg)?;
             regs.set(carried.regs[0], slot);
         }
         Some(shape) => {
@@ -536,11 +536,12 @@ fn restore_slot(
     operand: Operand,
     ty: &Ty,
     world: &mut World,
+    cfg: &faux_exec::ir::Config,
 ) -> Result<Slot, String> {
     match (ty, operand) {
         (Ty::Value(_) | Ty::Maybe(_), Operand::Data(value)) => Ok(Slot::data(value, ty)),
         (Ty::Inout(_) | Ty::ReadOnly(_), Operand::Place(place)) => {
-            Ok(Slot::Location(world.runtime_place(&place)))
+            Ok(Slot::Location(world.runtime_place(&place, cfg)))
         }
         (Ty::Cursor(_), Operand::Cursor { candidates, index }) => {
             Ok(Slot::Cursor(world.restore_cursor(candidates, index)))
@@ -556,7 +557,7 @@ fn restore_slot(
             Ok(Slot::FrozenCursor(items.into(), index))
         }
         (Ty::ArrayCursor(_, _), Operand::ArrayCursor { place, index }) => Ok(Slot::ArrayCursor(
-            world.runtime_place(&place),
+            world.runtime_place(&place, cfg),
             i32::try_from(index).map_err(|_| "数组游标下标溢出")?,
         )),
         _ => Err("规范帧槽类型不符".into()),
@@ -1818,11 +1819,8 @@ impl Driver<'_> {
                         let (Ty::Inout(layout) | Ty::ReadOnly(layout)) = &func.types[*$base] else {
                             unreachable!()
                         };
-                        if matches!(cfg.layouts[layout], Layout::RegistryMap(..)) {
-                            self.world.registry_key(val!($key).as_str().unwrap())
-                        } else {
-                            int!($key).into()
-                        }
+                        let Layout::Map(ty, _) = &cfg.layouts[layout] else { unreachable!() };
+                        if ty == "i32" { int!($key).into() } else { self.world.key(&val!($key), cfg, ty) }
                     }};
                 }
                 let number = |reg: Reg| self.hot.numbers[frame.func][reg].unwrap();
@@ -1994,6 +1992,11 @@ impl Driver<'_> {
                                 cfg,
                                 some_type(),
                             )?),
+                            (MapKeys, [map]) => {
+                                let (Ty::Inout(layout) | Ty::ReadOnly(layout)) = &func.types[*map] else { unreachable!() };
+                                let Layout::Map(ty, _) = &cfg.layouts[layout] else { unreachable!() };
+                                self.world.map_keys(place!(map), cfg, ty)?
+                            }
                             (MapLength, [map]) => {
                                 json!(self.world.collection_len(place!(map))?)
                             }
@@ -2207,7 +2210,7 @@ impl Driver<'_> {
                             Layout::Array(_) | Layout::FixedArray(..) => {
                                 index(val!(key)).map(Projection::Index)
                             }
-                            Layout::Map(_) | Layout::RegistryMap(..) => {
+                            Layout::Map(..) => {
                                 Ok(Projection::Key(key!(src, key)))
                             }
                             _ => unreachable!(),
@@ -2808,6 +2811,10 @@ impl Driver<'_> {
                             store!(dst, Slot::Location(self.world.project_key(place!(src), step)?));
                         }
                     }
+                    KeyPlace(dst, src, key) => {
+                        let key = key!(src, key);
+                        store!(dst, Slot::Location(self.world.key_place(place!(src), key)?));
+                    }
                     Read(dst, src) if FAST && !TRACE && self.hot.frame_locals[frame.func][*src] => {
                         if matches!(*regs.get(*src), Slot::Empty) { return Err(Fault::InvalidLocation); }
                         self.copied += regs.get(*src).bytes();
@@ -2838,7 +2845,7 @@ impl Driver<'_> {
                         } else if let Some(keys) = &self.hot.wide_pairs[frame.func][*dst] {
                             Slot::WidePair([words[0] as i64, words[1] as i64], keys.clone())
                         } else {
-                            regs.set(*dst, Slot::data(self.world.read_typed(place!(src), self.hot.symbols[frame.func][pc])?, &func.types[*dst]));
+                            regs.set(*dst, Slot::data(self.world.read_typed(place!(src), cfg, self.hot.symbols[frame.func][pc])?, &func.types[*dst]));
                             return Ok(());
                         };
                         self.world.copied += words.len() as u64 * 8;
@@ -2890,11 +2897,11 @@ impl Driver<'_> {
                     }
                     Read(dst, src) if FAST && !TRACE => {
                         let symbol = self.hot.symbols[frame.func][pc];
-                        if !func.suspendable && let Some(value) = self.world.frozen_read(place!(src), symbol) {
+                        if !func.suspendable && let Some(value) = self.world.frozen_read(place!(src), cfg, symbol) {
                             store!(dst, shared_row(value?, &func.types[*dst]));
                             return Ok(());
                         }
-                        store!(dst, Slot::data(self.world.read_typed(place!(src), symbol)?, &func.types[*dst]))
+                        store!(dst, Slot::data(self.world.read_typed(place!(src), cfg, symbol)?, &func.types[*dst]))
                     }
                     Read(dst, src) => store!(
                         dst,

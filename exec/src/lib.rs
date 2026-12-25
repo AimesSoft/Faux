@@ -7,6 +7,7 @@ pub mod check;
 pub mod count;
 pub mod exact;
 pub mod ir;
+pub mod key;
 pub mod live;
 pub mod model;
 pub mod number;

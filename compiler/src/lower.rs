@@ -1018,7 +1018,7 @@ impl<'a> Lower<'a> {
                 let (base, index) = self.checked.index(self.file, base, index);
                 let want = self.ty(place);
                 let table = self.place(base);
-                let key = self.expr(index);
+                let key = self.index_key(base, index);
                 let value = self.coerced(value, &want);
                 self.pos = stmt.pos;
                 self.emit(Instr::Put(table, key, value));
@@ -1355,6 +1355,14 @@ impl<'a> Lower<'a> {
         value
     }
 
+    /// `base[index]` 的下标：表的键按键类型接收，`K?` 的键可以直接写 `K` 的值。
+    fn index_key(&mut self, base: &'a Expr, index: &'a Expr) -> Slot {
+        match self.ty(base) {
+            Ty::Map(key, _) | Ty::OrderedMap(key, _) => self.coerced(index, &key),
+            _ => self.expr(index),
+        }
+    }
+
     /// 求值。返回的槽归这个表达式所有，里面是值，不是位置。
     fn expr(&mut self, expr: &'a Expr) -> Slot {
         let previous = std::mem::replace(&mut self.f.key, format!("e{}", expr.id.0));
@@ -1444,7 +1452,7 @@ impl<'a> Lower<'a> {
                 // 一个临时值的下标：先把它放进槽里。
                 _ => {
                     let whole = self.place(base);
-                    let index = self.expr(index);
+                    let index = self.index_key(base, index);
                     let (place, dst) = (self.slot(), self.slot());
                     self.pos = expr.pos;
                     self.emit(Instr::Index(place, whole, index));
@@ -1708,7 +1716,7 @@ impl<'a> Lower<'a> {
                 } else {
                     let (base, index) = self.checked.index(self.file, base, index);
                     let whole = self.place(base);
-                    let index = self.expr(index);
+                    let index = self.index_key(base, index);
                     self.pos = expr.pos;
                     self.emit(Instr::Index(dst, whole, index));
                 }

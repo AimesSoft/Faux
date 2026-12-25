@@ -526,15 +526,10 @@ impl<'a> Func<'a> {
             };
             let mut nested: Vec<&Id> = match shape {
                 Layout::Record(_) | Layout::Sum(_) => shape.member_types(),
-                Layout::Array(item) | Layout::Map(item) | Layout::FixedArray(item, _) => vec![item],
-                Layout::RegistryMap(key, item) => vec![key, item],
+                Layout::Array(item) | Layout::FixedArray(item, _) => vec![item],
+                Layout::Map(key, item) => vec![key, item],
                 _ => vec![],
             };
-            if let Layout::RegistryMap(key, _) = shape
-                && !matches!(layouts.get(key), Some(Layout::RegistryId(_)))
-            {
-                return false;
-            }
             nested.retain(|item| !seen.contains(*item));
             nested.into_iter().all(|item| walk(layouts, item, seen))
         }
@@ -575,9 +570,8 @@ impl<'a> Func<'a> {
                 Some(leaves)
             }
             Layout::Array(_)
-            | Layout::Map(_)
+            | Layout::Map(..)
             | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
             | Layout::SaveTicket => None,
         };
         open.pop();
@@ -1450,8 +1444,7 @@ impl<'a> Func<'a> {
                         shape,
                         Layout::Array(_)
                             | Layout::FixedArray(..)
-                            | Layout::Map(_)
-                            | Layout::RegistryMap(..)
+                            | Layout::Map(..)
                     ),
                     || format!("{place} 不是数组或表"),
                 )?;
@@ -1664,11 +1657,11 @@ impl<'a> Func<'a> {
     fn key<'s>(&self, shape: &'s Layout, map: ValueId, key: ValueId) -> Result<&'s Id, String> {
         let ty = self.ty(key)?;
         match shape {
-            Layout::Map(item) => {
+            Layout::Map(index, item) if self.layouts.get(index) == Some(&Layout::I32) => {
                 require(is_i32(ty), || format!("表键 {key} 应是 i32，类型是 {ty}"))?;
                 Ok(item)
             }
-            Layout::RegistryMap(registry, item) => {
+            Layout::Map(registry, item) => {
                 let expected = Type::Word(Scalar::Registry(registry.clone()));
                 require(*ty == expected, || {
                     format!("表键 {key} 应是 {expected}，类型是 {ty}")

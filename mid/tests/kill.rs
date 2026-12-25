@@ -144,8 +144,8 @@ fn projection(step: &Step<Dyn>) -> Projection {
         Step::Field(name) => Projection::Field(name.clone()),
         Step::Case(name) => Projection::Case(name.clone()),
         Step::Index(Dyn::Int(index)) => Projection::Index(*index as i32),
-        Step::Key(Dyn::Int(key)) => Projection::Key(*key as i32),
-        Step::Key(Dyn::Name(key)) => Projection::RegistryKey(key.clone()),
+        Step::Key(Dyn::Int(key)) => Projection::Key(key.to_string()),
+        Step::Key(Dyn::Name(key)) => Projection::Key(key.clone()),
         Step::Index(Dyn::Name(_)) => unreachable!(),
     }
 }
@@ -170,8 +170,7 @@ fn position(place: &Place) -> Pos {
             Projection::Field(name) => Step::Field(name.clone()),
             Projection::Case(name) => Step::Case(name.clone()),
             Projection::Index(index) => Step::Index(Dyn::Int(i64::from(*index))),
-            Projection::Key(key) => Step::Key(Dyn::Int(i64::from(*key))),
-            Projection::RegistryKey(key) => Step::Key(Dyn::Name(key.clone())),
+            Projection::Key(key) => Step::Key(key.parse().map_or_else(|_| Dyn::Name(key.clone()), Dyn::Int)),
         })
         .collect();
     Position {
@@ -201,17 +200,11 @@ fn walk(world: &mut World, cfg: &Config, place: Place, layout: &str, out: &mut V
         Layout::Array(item) | Layout::FixedArray(item, _) => (0..value.as_array().unwrap().len())
             .map(|index| (Projection::Index(index as i32), item.clone()))
             .collect(),
-        Layout::Map(item) => value
+        Layout::Map(_, item) => value
             .as_object()
             .unwrap()
             .keys()
-            .map(|key| (Projection::Key(key.parse().unwrap()), item.clone()))
-            .collect(),
-        Layout::RegistryMap(_, item) => value
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(|key| (Projection::RegistryKey(key.clone()), item.clone()))
+            .map(|key| (Projection::Key(key.clone()), item.clone()))
             .collect(),
         _ => vec![],
     };
@@ -229,7 +222,7 @@ fn walk(world: &mut World, cfg: &Config, place: Place, layout: &str, out: &mut V
 fn kinds(layout: &Layout) -> Vec<PlaceFact> {
     let mut kinds = vec![PlaceFact::Valid, PlaceFact::Val];
     match layout {
-        Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(_) | Layout::RegistryMap(..) => {
+        Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(..) => {
             kinds.push(PlaceFact::Len)
         }
         Layout::Sum(_) => kinds.push(PlaceFact::Tag),
@@ -687,7 +680,7 @@ fn put_on_an_existing_key_assigns() {
         &edit,
         |w, cfg| {
             let p = locate(w, &m);
-            w.put(&p, 1, "Inner", &json!({"n": 8, "xs": [5]}), cfg)
+            w.put(&p, "1".into(), "Inner", &json!({"n": 8, "xs": [5]}), cfg)
                 .unwrap()
         },
         &[
@@ -714,7 +707,7 @@ fn put_on_a_new_key_changes_the_length() {
         &edit,
         |w, cfg| {
             let p = locate(w, &m);
-            w.put(&p, 3, "Inner", &json!({"n": 3, "xs": []}), cfg)
+            w.put(&p, "3".into(), "Inner", &json!({"n": 3, "xs": []}), cfg)
                 .unwrap()
         },
         &[
@@ -740,7 +733,7 @@ fn put_on_a_registry_map() {
         &edit,
         |w, cfg| {
             let p = locate(w, &m);
-            w.put_registry_key(&p, "wood".into(), "Ints", &json!([9, 9]), cfg)
+            w.put(&p, "wood".into(), "Ints", &json!([9, 9]), cfg)
                 .unwrap()
         },
         &[
@@ -761,7 +754,7 @@ fn remove_kills_the_key_only() {
         &W::Remove(m.clone(), Dyn::Int(1)),
         |w, _| {
             let p = locate(w, &m);
-            w.remove(&p, 1).unwrap()
+            w.remove(&p, "1").unwrap()
         },
         &[
             valid(at(&res("table"), &[k(2)])),
@@ -776,7 +769,7 @@ fn remove_kills_the_key_only() {
         &W::Remove(s.clone(), Dyn::Name("iron".into())),
         |w, _| {
             let p = locate(w, &s);
-            w.take_registry_key(&p, "iron").unwrap();
+            w.take_key(&p, "iron").unwrap();
         },
         &[valid(at(&res("stock"), &[n("wood")]))],
     );

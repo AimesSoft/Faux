@@ -327,9 +327,8 @@ impl<'a> Lower<'a> {
         match &self.cfg.layouts[layout] {
             layout @ (Layout::Record(_) | Layout::Sum(_)) => layout.member_types().into_iter().all(|ty| self.flat(ty)),
             Layout::Array(_)
-            | Layout::Map(_)
+            | Layout::Map(..)
             | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
             | Layout::SaveTicket => false,
             _ => true,
         }
@@ -377,9 +376,8 @@ impl<'a> Lower<'a> {
                 Shape::Sum(arms, width)
             }
             Layout::Array(_)
-            | Layout::Map(_)
+            | Layout::Map(..)
             | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
             | Layout::SaveTicket => return Err(format!("{layout} 不平铺")),
             _ => Shape::Leaf(self.leaf(layout)),
         })
@@ -2096,7 +2094,7 @@ impl<'a> Lower<'a> {
                     unreachable!()
                 };
                 let item = match &self.cfg.layouts[layout] {
-                    Layout::Array(item) | Layout::Map(item) | Layout::RegistryMap(_, item) => item.clone(),
+                    Layout::Array(item) | Layout::Map(_, item) => item.clone(),
                     other => return Err(format!("{other:?} 不是容器")),
                 };
                 let item = self.canonical(values, &Ty::Value(item))?;
@@ -2258,7 +2256,7 @@ impl<'a> Lower<'a> {
         let Type::Place(_, layout) = &self.types[&place] else {
             unreachable!()
         };
-        let registry = matches!(self.cfg.layouts[layout], Layout::RegistryMap(..));
+        let registry = matches!(&self.cfg.layouts[layout], Layout::Map(key, _) if key != "i32");
         let key = self.reg(key);
         if registry { Step::Entry(key) } else { Step::Key(key) }
     }
@@ -2269,7 +2267,7 @@ impl<'a> Lower<'a> {
             unreachable!()
         };
         let ty = match &self.cfg.layouts[layout] {
-            Layout::RegistryMap(key, _) => Ty::Value(key.clone()),
+            Layout::Map(key, _) => Ty::Value(key.clone()),
             _ => Ty::Value("i32".into()),
         };
         self.canonical(&[key], &ty)

@@ -372,10 +372,6 @@ fn is_tuple_layout(layout_name: &str) -> bool {
     layout_name.starts_with("tuple<") && layout_name.ends_with('>')
 }
 
-fn registry_key(id: u32) -> rt::Key {
-    rt::Key::Int((id ^ (1 << 31)) as i32)
-}
-
 fn int_bounds(bits: u8, signed: bool) -> (i128, i128) {
     if signed {
         let half = 1i128 << (bits - 1);
@@ -521,68 +517,25 @@ pub fn encode_rt_value(
             }
             Ok(EncodedValue::Array { r#gen: 0, items: out })
         }
-        Layout::Map(item_ty) => {
+        Layout::Map(key_ty, item_ty) => {
             let rt::Value::Map(entries) = value else {
                 return Err(format!("布局 `{layout_name}` 期望映射值"));
             };
-            if is_set_layout(layout_name, item_ty, cfg) {
-                let mut items = Vec::with_capacity(entries.len());
-                for key in entries.keys() {
-                    let rt::Key::Int(num) = key else {
-                        return Err(format!("集合 `{layout_name}` 期望整数键"));
-                    };
-                    items.push(EncodedValue::Int(num.to_string()));
-                }
-                return Ok(EncodedValue::Set { r#gen: 0, items });
-            }
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, val) in entries {
-                let rt::Key::Int(num) = key else {
-                    return Err(format!("映射 `{layout_name}` 期望整数键"));
-                };
-                out.push((
-                    EncodedValue::Int(num.to_string()),
-                    encode_rt_value(cfg, runtime_ids, item_ty, val, meta)?,
-                ));
-            }
-            Ok(EncodedValue::Map { r#gen: 0, entries: out })
-        }
-        Layout::RegistryMap(key_ty, item_ty) => {
-            let rt::Value::Map(entries) = value else {
-                return Err(format!("布局 `{layout_name}` 期望注册表映射值"));
+            let key = |key: &rt::Key| {
+                let value = crate::key::load(cfg, runtime_ids, key_ty, key)
+                    .ok_or_else(|| format!("`{layout_name}` 的键与布局 `{key_ty}` 不符"))?;
+                encode_rt_value(cfg, runtime_ids, key_ty, &crate::runtime::pack(runtime_ids, &value, cfg, key_ty), meta)
             };
             if is_set_layout(layout_name, item_ty, cfg) {
-                let mut items = Vec::with_capacity(entries.len());
-                for key in entries.keys() {
-                    let entry_id = key
-                        .registry_id()
-                        .ok_or_else(|| format!("集合 `{layout_name}` 键不是注册表编号"))?;
-                    items.push(encode_rt_value(
-                        cfg,
-                        runtime_ids,
-                        key_ty,
-                        &rt::Value::Word(u64::from(entry_id)),
-                        meta,
-                    )?);
-                }
-                return Ok(EncodedValue::Set { r#gen: 0, items });
+                return Ok(EncodedValue::Set { r#gen: 0, items: entries.keys().map(key).collect::<Result<_, _>>()? });
             }
-            let mut out = Vec::with_capacity(entries.len());
-            for (key, val) in entries {
-                let entry_id = key
-                    .registry_id()
-                    .ok_or_else(|| format!("映射 `{layout_name}` 键不是注册表编号"))?;
-                let encoded_key = encode_rt_value(
-                    cfg,
-                    runtime_ids,
-                    key_ty,
-                    &rt::Value::Word(u64::from(entry_id)),
-                    meta,
-                )?;
-                let encoded_val = encode_rt_value(cfg, runtime_ids, item_ty, val, meta)?;
-                out.push((encoded_key, encoded_val));
-            }
-            Ok(EncodedValue::Map { r#gen: 0, entries: out })
+            Ok(EncodedValue::Map {
+                r#gen: 0,
+                entries: entries
+                    .iter()
+                    .map(|(name, value)| Ok((key(name)?, encode_rt_value(cfg, runtime_ids, item_ty, value, meta)?)))
+                    .collect::<Result<_, String>>()?,
+            })
         }
         Layout::Record(fields) => {
             // 1. unit
@@ -731,6 +684,10 @@ pub fn encode_rt_value(
 }
 
 /// 将 `EncodedValue` 按目标二档布局解码并严格校验为 `faux_runtime::Value`。
+fn store_key(cfg: &Config, ids: &rt::RuntimeIds, ty: &str, key: &rt::Value) -> rt::Key {
+    crate::key::store(cfg, ids, ty, &crate::runtime::unpack(ids, key, cfg, ty))
+}
+
 pub fn decode_rt_value(
     cfg: &Config,
     runtime_ids: &rt::RuntimeIds,
@@ -845,53 +802,12 @@ pub fn decode_rt_value(
             }
             _ => Err(format!("`{layout_name}` 期望数组")),
         },
-        Layout::Map(item_ty) => match encoded {
+        Layout::Map(key_ty, item_ty) => match encoded {
             EncodedValue::Map { r#gen, entries } => {
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for (k, v) in entries {
-                    let EncodedValue::Int(key_text) = k else {
-                        return Err(format!("`{layout_name}` 期望 i32 整数键"));
-                    };
-                    let key_word = decode_int_string(key_text, 32, true, layout_name)?;
-                    let key = rt::Key::Int(key_word as i32);
-                    let val = decode_rt_value(
-                        cfg,
-                        runtime_ids,
-                        item_ty,
-                        v,
-                        meta,
-                        warnings,
-                        max_tag,
-                    )?;
-                    if map.insert(key, val).is_some() {
-                        return Err(format!("Map `{layout_name}` 存档中存在重复键 `{key_text}`"));
-                    }
-                }
-                Ok(rt::Value::Map(map))
-            }
-            EncodedValue::Set { r#gen, items }
-                if item_ty == "unit" || is_empty_record_layout(cfg, item_ty) =>
-            {
-                *max_tag = (*max_tag).max(*r#gen);
-                let mut map = BTreeMap::new();
-                for item in items {
-                    let EncodedValue::Int(key_text) = item else {
-                        return Err(format!("`{layout_name}` 期望 i32 整数集合元素"));
-                    };
-                    let key_word = decode_int_string(key_text, 32, true, layout_name)?;
-                    map.insert(rt::Key::Int(key_word as i32), rt::Value::Record(BTreeMap::new()));
-                }
-                Ok(rt::Value::Map(map))
-            }
-            _ => Err(format!("`{layout_name}` 期望映射或集合")),
-        },
-        Layout::RegistryMap(key_ty, item_ty) => match encoded {
-            EncodedValue::Map { r#gen, entries } => {
-                *max_tag = (*max_tag).max(*r#gen);
-                let mut map = BTreeMap::new();
-                for (k, v) in entries {
-                    let rt::Value::Word(entry_id) = decode_rt_value(
+                    let key = decode_rt_value(
                         cfg,
                         runtime_ids,
                         key_ty,
@@ -899,11 +815,8 @@ pub fn decode_rt_value(
                         meta,
                         warnings,
                         max_tag,
-                    )?
-                    else {
-                        return Err(format!("`{layout_name}` 注册表键解码失败"));
-                    };
-                    let key = registry_key(entry_id as u32);
+                    )?;
+                    let key = store_key(cfg, runtime_ids, key_ty, &key);
                     let val = decode_rt_value(
                         cfg,
                         runtime_ids,
@@ -914,7 +827,7 @@ pub fn decode_rt_value(
                         max_tag,
                     )?;
                     if map.insert(key, val).is_some() {
-                        return Err(format!("Map `{layout_name}` 存档中存在重复注册表键"));
+                        return Err(format!("Map `{layout_name}` 存档中存在重复键"));
                     }
                 }
                 Ok(rt::Value::Map(map))
@@ -925,7 +838,7 @@ pub fn decode_rt_value(
                 *max_tag = (*max_tag).max(*r#gen);
                 let mut map = BTreeMap::new();
                 for item in items {
-                    let rt::Value::Word(entry_id) = decode_rt_value(
+                    let key = decode_rt_value(
                         cfg,
                         runtime_ids,
                         key_ty,
@@ -933,18 +846,15 @@ pub fn decode_rt_value(
                         meta,
                         warnings,
                         max_tag,
-                    )?
-                    else {
-                        return Err(format!("`{layout_name}` 集合元素解码失败"));
-                    };
+                    )?;
                     map.insert(
-                        registry_key(entry_id as u32),
+                        store_key(cfg, runtime_ids, key_ty, &key),
                         rt::Value::Record(BTreeMap::new()),
                     );
                 }
                 Ok(rt::Value::Map(map))
             }
-            _ => Err(format!("`{layout_name}` 期望注册表映射或集合")),
+            _ => Err(format!("`{layout_name}` 期望映射或集合")),
         },
         Layout::Record(fields) => {
             // 1. unit
@@ -1263,24 +1173,17 @@ fn pack_json_literal(
             }
             rt::Value::Array(out)
         }
-        Layout::Map(item) | Layout::RegistryMap(_, item) => {
+        Layout::Map(key_ty, item) => {
             let obj = value
                 .as_object()
                 .ok_or_else(|| format!("常量 `{ty}` 期望映射对象"))?;
             let mut out = BTreeMap::new();
             for (k, v) in obj {
-                let key = if matches!(layout, Layout::Map(_)) {
-                    rt::Key::Int(
-                        k.parse::<i32>()
-                            .map_err(|_| format!("常量映射 `{ty}` 键 `{k}` 不是合法 i32"))?,
-                    )
-                } else {
-                    let id = runtime_ids
-                        .entries
-                        .resolve(k)
-                        .ok_or_else(|| format!("常量映射 `{ty}` 找不到注册表键 `{k}`"))?;
-                    registry_key(id)
-                };
+                let key = cfg
+                    .keys()
+                    .parse(key_ty, k)
+                    .ok_or_else(|| format!("常量映射 `{ty}` 的键 `{k}` 不合布局 `{key_ty}`"))?;
+                let key = crate::key::store(cfg, runtime_ids, key_ty, &key);
                 out.insert(key, pack_json_literal(cfg, runtime_ids, item, v)?);
             }
             rt::Value::Map(out)

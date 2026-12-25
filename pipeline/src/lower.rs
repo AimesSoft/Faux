@@ -4,7 +4,7 @@ use crate::{
 };
 use faux::core as c;
 use faux_exec::number::{Number, NumericOp, Overflow};
-use faux_exec::{abi::*, ir::*};
+use faux_exec::{abi::*, ir::*, key::{self as table_key, Keys}};
 use faux_exec::{exact::Exact, number::Coefficient};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -13,20 +13,14 @@ pub(crate) type FallbackUse = (String, String, String, String);
 
 pub fn layout(ty: &c::Ty) -> Check<String> {
     if let Some((kind, key, item)) = map_parts(ty) {
-        if matches!(key,c::Ty::Prim{name} if name=="i32") {
-            return Ok(format!("{kind}<{}>", layout(item)?));
-        }
-        if registry_type(key).is_some() {
-            return Ok(format!("{kind}<{},{}>", layout(key)?, layout(item)?));
-        }
+        // 整数键是省略写法，名字里不写。
+        return Ok(match key_layout(key)?.as_str() {
+            "i32" => format!("{kind}<{}>", layout(item)?),
+            key => format!("{kind}<{key},{}>", layout(item)?),
+        });
     }
     if let Some(key) = set_item(ty) {
-        if matches!(key, c::Ty::Prim { name } if name == "i32") {
-            return Ok("set<i32>".into());
-        }
-        if registry_type(key).is_some() {
-            return Ok(format!("set<{}>", layout(key)?));
-        }
+        return Ok(format!("set<{}>", key_layout(key)?));
     }
     if let Some(items) = tuple_items(ty) {
         return Ok(format!(
@@ -75,6 +69,11 @@ pub fn layout(ty: &c::Ty) -> Check<String> {
         }
         _ => Err(format!("未支持布局：{ty:?}")),
     }
+}
+/// 表键的布局。函数值没有稳定的次序，不能作键；票据和世界快照由执行形检查器拒绝。
+fn key_layout(ty: &c::Ty) -> Check<String> {
+    if let c::Ty::Fn(_) = ty { return Err("函数类型不能作表或集合的键".into()); }
+    layout(ty)
 }
 fn map_parts(ty: &c::Ty) -> Option<(&str, &c::Ty, &c::Ty)> {
     let c::Ty::App { head, arg: item } = ty else {
@@ -213,10 +212,10 @@ fn ensure_extern_layout_deps(shape: &Layout, layouts: &mut Names<Layout>) {
                 ensure_prim_layout(ty, layouts);
             }
         }
-        Layout::Array(ty) | Layout::Map(ty) | Layout::FixedArray(ty, _) => {
+        Layout::Array(ty) | Layout::FixedArray(ty, _) => {
             ensure_prim_layout(ty, layouts);
         }
-        Layout::RegistryMap(key, ty) => {
+        Layout::Map(key, ty) => {
             ensure_prim_layout(key, layouts);
             ensure_prim_layout(ty, layouts);
         }
@@ -255,6 +254,7 @@ pub fn config(
         ("text".into(), Layout::Text),
         ("unit".into(), Layout::Record(Fields::new())),
     ]);
+    let mut order = Names::new();
     let mut resources = Names::new();
     let mut components = Names::new();
     for (id, rows) in tables {
@@ -297,6 +297,9 @@ pub fn config(
             {
                 Layout::Record(Fields::from([("$tag".into(), "i32".into())]))
             } else {
+                if !d.members.is_sorted_by(|left, right| left.name < right.name) {
+                    order.insert(id.clone(), d.members.iter().map(|member| member.name.clone()).collect());
+                }
                 Layout::Sum(
                     d.members
                         .iter()
@@ -332,7 +335,7 @@ pub fn config(
                 id.clone(),
                 (
                     add(&d.api.result, &mut layouts)?,
-                    transform(linked, tables, &d.api.result, &initial, false)?,
+                    transform(linked, tables, &d.api.result, &initial, None)?,
                 ),
             );
         }
@@ -344,6 +347,7 @@ pub fn config(
         session: "N4.1".into(),
         entry: "$idle".into(),
         layouts,
+        order,
         resources,
         components,
         installed: vec![],
@@ -362,19 +366,11 @@ fn add_layout(ty: &c::Ty, layouts: &mut Names<Layout>) -> Check<String> {
         }
     } else if let Some((_, key, item)) = map_parts(ty) {
         let item = add_layout(item, layouts)?;
-        let shape = if registry_type(key).is_some() {
-            Layout::RegistryMap(add_layout(key, layouts)?, item)
-        } else {
-            Layout::Map(item)
-        };
-        layouts.insert(id.clone(), shape);
+        let key = add_layout(key, layouts)?;
+        layouts.insert(id.clone(), Layout::Map(key, item));
     } else if let Some(key) = set_item(ty) {
-        let shape = if registry_type(key).is_some() {
-            Layout::RegistryMap(add_layout(key, layouts)?, "unit".into())
-        } else {
-            Layout::Map("unit".into())
-        };
-        layouts.insert(id.clone(), shape);
+        let key = add_layout(key, layouts)?;
+        layouts.insert(id.clone(), Layout::Map(key, "unit".into()));
     } else if let Some((item, size)) = fixed_array(ty) {
         let item = add_layout(item, layouts)?;
         layouts.insert(id.clone(), Layout::FixedArray(item, size));
@@ -610,10 +606,10 @@ pub fn transform(
     tables: &Tables,
     ty: &c::Ty,
     value: &Value,
-    dump: bool,
+    dump: Option<Keys>,
 ) -> Check<Value> {
     if let c::Ty::Fn(signature) = ty {
-        let (target, captures) = if dump {
+        let (target, captures) = if dump.is_some() {
             let object = value.as_object().filter(|object| object.len() == 1).ok_or("函数值布局错误")?;
             let (target, captures) = object.iter().next().unwrap();
             (target.clone(), captures)
@@ -631,85 +627,34 @@ pub fn transform(
             let value = captures.get(&slot.key).ok_or("函数值缺捕获槽")?;
             Ok((slot.key.clone(), transform(linked, tables, &slot.ty, value, dump)?))
         }).collect::<Check<serde_json::Map<_, _>>>()?;
-        return Ok(if dump { json!({"target":id.function_target(actuals),"captures":record}) } else { json!({target:record}) });
+        return Ok(if dump.is_some() { json!({"target":id.function_target(actuals),"captures":record}) } else { json!({target:record}) });
     }
-    if let Some((_, key_ty, item)) = map_parts(ty)
-        && let Some(registry) = registry_type(key_ty)
-    {
-        let rows = tables.get(&key(registry)).ok_or("表键的注册表不存在")?;
-        if dump {
-            let object = value.as_object().ok_or("表布局错误")?;
-            return Ok(json!(
-                rows.iter()
-                    .filter_map(|(name, _)| {
-                        object
-                            .get(name)
-                            .map(|value| Ok((name, transform(linked, tables, item, value, true)?)))
-                    })
-                    .collect::<Check<Vec<_>>>()?
-            ));
-        }
-        let mut object = serde_json::Map::new();
-        for pair in value.as_array().ok_or("表初值格式错误")? {
-            let [name, value] = pair.as_array().ok_or("表项不是键值对")?.as_slice() else {
-                return Err("表项不是键值对".into());
-            };
-            let name = name
-                .as_str()
-                .filter(|name| rows.get(name).is_some())
-                .ok_or("表键不是已登记的标识")?;
-            if object
-                .insert(
-                    name.to_owned(),
-                    transform(linked, tables, item, value, false)?,
-                )
-                .is_some()
-            {
-                return Err("表初值键重复".into());
-            }
-        }
-        return Ok(Value::Object(object));
-    }
-    if let Some(key_ty) = set_item(ty) {
-        layout(ty)?;
-        if let Some(registry) = registry_type(key_ty) {
-            let rows = tables.get(&key(registry)).ok_or("集合键的注册表不存在")?;
-            if dump {
-                let object = value.as_object().ok_or("集合布局错误")?;
-                return Ok(json!(
-                    rows.iter()
-                        .filter_map(|(name, _)| object.contains_key(name).then_some(name))
-                        .collect::<Vec<_>>()
-                ));
-            }
-            let mut object = serde_json::Map::new();
-            for item in value.as_array().ok_or("集合初值格式错误")? {
-                let name = item
-                    .as_str()
-                    .filter(|name| rows.get(name).is_some())
-                    .ok_or("集合键不是已登记的标识")?;
-                if object.insert(name.to_owned(), json!({})).is_some() {
-                    return Err("集合初值键重复".into());
-                }
-            }
-            return Ok(Value::Object(object));
-        }
-        if dump {
-            let mut keys = vec![];
-            for key in value.as_object().ok_or("集合布局错误")?.keys() {
-                keys.push(key.parse::<i32>().map_err(|_| "集合键不合法")?);
-            }
-            keys.sort();
-            return Ok(json!(keys));
+    let table = map_parts(ty).map(|(_, key, item)| (key, Some(item))).or_else(|| set_item(ty).map(|key| (key, None)));
+    if let Some((key_ty, item)) = table {
+        let key_layout = key_layout(key_ty)?;
+        if let Some(keys) = dump {
+            let rows = value.as_object().ok_or("表布局错误")?;
+            return Ok(Value::Array(keys.sorted(&key_layout, rows).iter().map(|key| {
+                let shown = transform(linked, tables, key_ty, key, dump)?;
+                Ok(match item {
+                    Some(item) => json!([shown, transform(linked, tables, item, &rows[&table_key::name(key)], dump)?]),
+                    None => shown,
+                })
+            }).collect::<Check<_>>()?));
         }
         let mut rows = serde_json::Map::new();
-        for item in value.as_array().ok_or("集合初值格式错误")? {
-            let key = item
-                .as_i64()
-                .and_then(|key| i32::try_from(key).ok())
-                .ok_or("集合键非 i32")?
-                .to_string();
-            rows.insert(key, json!({}));
+        for row in value.as_array().ok_or("表初值格式错误")? {
+            let (key, value) = match item {
+                Some(item) => {
+                    let [key, value] = row.as_array().ok_or("表项不是键值对")?.as_slice() else {
+                        return Err("表项不是键值对".into());
+                    };
+                    (key, transform(linked, tables, item, value, None)?)
+                }
+                None => (row, json!({})),
+            };
+            let key = transform(linked, tables, key_ty, key, None)?;
+            if rows.insert(table_key::name(&key), value).is_some() { return Err("表初值键重复".into()); }
         }
         return Ok(Value::Object(rows));
     }
@@ -725,20 +670,23 @@ pub fn transform(
                 .collect::<Check<_>>()?,
         ));
     }
-    if let Some(registry) = registry_type(ty) && !dump && let Some(index) = value.as_u64() {
-        // 没写初值的编号指向第一项。
+    if let Some(registry) = registry_type(ty) && dump.is_none() {
         let rows = tables.get(&key(registry)).ok_or("编号的注册表不存在")?;
+        let Some(index) = value.as_u64() else {
+            return value.as_str().filter(|name| rows.get(name).is_some()).map(|name| json!(name)).ok_or("编号不是已登记的标识".into());
+        };
+        // 没写初值的编号指向第一项。
         return rows.iter().nth(index as usize).map(|(name, _)| json!(name)).ok_or("注册表是空的，编号没有初值".into());
     }
     if let Some(number) = number(ty) {
-        return if dump {
+        return if dump.is_some() {
             Ok(number.to_dump(value))
         } else {
             number.from_literal(value).ok_or("数值初值超出布局".into())
         };
     }
     if let Some(items) = tuple_items(ty) {
-        return if dump {
+        return if dump.is_some() {
             Ok(json!(
                 items
                     .into_iter()
@@ -748,7 +696,7 @@ pub fn transform(
                         tables,
                         ty,
                         &value[index.to_string()],
-                        true
+                        dump
                     ))
                     .collect::<Check<Vec<_>>>()?
             ))
@@ -765,7 +713,7 @@ pub fn transform(
                     .map(|(index, (ty, val))| {
                         Ok((
                             index.to_string(),
-                            transform(linked, tables, ty, val, false)?,
+                            transform(linked, tables, ty, val, None)?,
                         ))
                     })
                     .collect::<Check<_>>()?,
@@ -781,7 +729,7 @@ pub fn transform(
                     .iter()
                     .any(|member| !matches!(&member.ty, c::Ty::Prim{name} if name == "unit"))
                 {
-                    let (tag, payload) = if dump {
+                    let (tag, payload) = if dump.is_some() {
                         value
                             .as_object()
                             .and_then(|map| map.iter().next())
@@ -800,13 +748,13 @@ pub fn transform(
                         .ok_or("未知变体")?;
                     let unit = matches!(&member.ty, c::Ty::Prim { name } if name == "unit");
                     let tuple = tuple_items(&member.ty).is_some();
-                    if dump {
+                    if dump.is_some() {
                         let args = if unit {
                             json!([])
                         } else if tuple {
-                            transform(linked, tables, &member.ty, payload, true)?
+                            transform(linked, tables, &member.ty, payload, dump)?
                         } else {
-                            json!([transform(linked, tables, &member.ty, payload, true)?])
+                            json!([transform(linked, tables, &member.ty, payload, dump)?])
                         };
                         return Ok(json!({tag:args}));
                     }
@@ -814,15 +762,15 @@ pub fn transform(
                     let data = if unit && args.is_empty() {
                         json!({})
                     } else if tuple {
-                        transform(linked, tables, &member.ty, payload, false)?
+                        transform(linked, tables, &member.ty, payload, None)?
                     } else if args.len() == 1 {
-                        transform(linked, tables, &member.ty, &args[0], false)?
+                        transform(linked, tables, &member.ty, &args[0], None)?
                     } else {
                         return Err("变体负载宽度不符".into());
                     };
                     return Ok(json!({tag:data}));
                 }
-                if dump {
+                if dump.is_some() {
                     let tag = value["$tag"]
                         .as_u64()
                         .and_then(|index| decl.members.get(index as usize))
@@ -850,16 +798,16 @@ pub fn transform(
         c::Ty::App { head, arg } if matches!(&**head,c::Ty::Prim{name} if name=="optional") => {
             if let Some(inner) = value.get("some") {
                 let data = transform(linked, tables, arg, inner, dump)?;
-                Ok(if dump { data } else { json!({"some":data}) })
-            } else if (!dump && value.is_null()) || (dump && value.get("none").is_some()) {
-                Ok(if dump {
+                Ok(if dump.is_some() { data } else { json!({"some":data}) })
+            } else if (dump.is_none() && value.is_null()) || (dump.is_some() && value.get("none").is_some()) {
+                Ok(if dump.is_some() {
                     Value::Null
                 } else {
                     json!({"none":{}})
                 })
-            } else if !dump {
+            } else if dump.is_none() {
                 // 声明里的初值直接写着里面的值。
-                Ok(json!({"some":transform(linked, tables, arg, value, false)?}))
+                Ok(json!({"some":transform(linked, tables, arg, value, None)?}))
             } else {
                 Err("可选值初值格式错误".into())
             }
@@ -874,36 +822,6 @@ pub fn transform(
                     .collect::<Check<_>>()?,
             ))
         }
-        c::Ty::App { arg, .. } if map_parts(ty).is_some() => {
-            layout(ty)?;
-            if dump {
-                let mut pairs = vec![];
-                for (key, val) in value.as_object().ok_or("表布局错误")? {
-                    pairs.push((
-                        key.parse::<i32>().map_err(|_| "表键不合法")?,
-                        transform(linked, tables, arg, val, true)?,
-                    ))
-                }
-                pairs.sort_by_key(|(key, _)| *key);
-                Ok(json!(pairs))
-            } else {
-                let mut rows = serde_json::Map::new();
-                for pair in value.as_array().ok_or("表初值格式错误")? {
-                    let [key, val] = pair.as_array().ok_or("表项不是键值对")?.as_slice()
-                    else {
-                        return Err("表项不是键值对".into());
-                    };
-                    rows.insert(
-                        key.as_i64()
-                            .and_then(|key| i32::try_from(key).ok())
-                            .ok_or("表键非 i32")?
-                            .to_string(),
-                        transform(linked, tables, arg, val, false)?,
-                    );
-                }
-                Ok(Value::Object(rows))
-            }
-        }
         _ => Ok(value.clone()),
     }
 }
@@ -913,6 +831,8 @@ struct Builder<'a> {
     return_adjustments: Vec<&'a c::Patch>,
     linked: &'a Linked,
     pool: &'a mut Config,
+    /// 走表键名单的游标，和它对应的表的位置。
+    tables_open: Names<String>,
     tables: &'a Tables,
     region: Region,
     source: String,
@@ -1144,7 +1064,7 @@ impl Builder<'_> {
                     _ => return Err("成员查询需要表位置".into()),
                 };
                 let item = match self.pool.layouts.get(&table_layout) {
-                    Some(Layout::Map(elem) | Layout::RegistryMap(_, elem)) => elem.clone(),
+                    Some(Layout::Map(_, elem)) => elem.clone(),
                     _ => return Err("成员查询需要表或集合布局".into()),
                 };
                 let optional = format!("optional<{item}>");
@@ -1239,7 +1159,7 @@ impl Builder<'_> {
             C::Field { .. } | C::Inside | C::Index => {
                 let base_node = node(nodes, child(0)?)?;
                 let layout = add_layout(&base_node.ty, &mut self.pool.layouts)?;
-                let indexed_map = matches!(self.pool.layouts[&layout], Layout::Map(_) | Layout::RegistryMap(..));
+                let indexed_map = matches!(self.pool.layouts[&layout], Layout::Map(..));
                 let base = self.expr(nodes, &base_node.key, env)?;
                 let projection = match &projected.op {
                     C::Field { name } => PlaceProjection::Field(name.clone()),
@@ -1880,7 +1800,7 @@ impl Builder<'_> {
                     .iter()
                     .map(|(name, value)| {
                         let value =
-                            transform(self.linked, self.tables, &decl.api.result, value, false)?;
+                            transform(self.linked, self.tables, &decl.api.result, value, None)?;
                         Ok(json!({"0":name,"1":value}))
                     })
                     .collect::<Check<_>>()?;
@@ -1906,6 +1826,20 @@ impl Builder<'_> {
                 };
                 let element = match &self.pool.layouts[&ty] {
                     Layout::Array(element) | Layout::FixedArray(element, _) => element.clone(),
+                    Layout::Map(key, _) => {
+                        // 打开时把键列出来，逐个走这份名单。
+                        let element = key.clone();
+                        let list = format!("array<{element}>");
+                        self.pool.layouts.insert(list.clone(), Layout::Array(element.clone()));
+                        let keys = self.temp(Ty::Value(list.clone()));
+                        self.emit(id, Op::Builtin(keys.clone(), Builtin::MapKeys, vec![base.clone()], false));
+                        let place = self.temp(Ty::ReadOnly(list));
+                        self.emit(id, Op::ReadOnlyLocal(place.clone(), keys));
+                        let dst = self.temp(Ty::ArrayCursor(element, false));
+                        self.emit(id, Op::OpenArray(dst.clone(), place, false));
+                        self.tables_open.insert(dst.clone(), base);
+                        return Ok(dst);
+                    }
                     _ => return Err("未支持非数组序列游标".into()),
                 };
                 let dst = self.temp(Ty::ArrayCursor(element, writable));
@@ -1920,6 +1854,12 @@ impl Builder<'_> {
                     } else {
                         Ty::ReadOnly(element)
                     });
+                    let table = self.tables_open.get(&cursor).cloned();
+                    if let Some(table) = &table {
+                        // 表的位置每次取行都要还在，走完的那一次也不例外。
+                        let live = self.temp(Ty::Value("i32".into()));
+                        self.emit(id, Op::Builtin(live, Builtin::MapLength, vec![table.clone()], false));
+                    }
                     let advance = self.region.steps.len();
                     self.emit(
                         id,
@@ -1927,7 +1867,10 @@ impl Builder<'_> {
                     );
                     let mut scope = env.clone();
                     let mut misses = vec![];
-                    self.bind_row_place(id, pattern, &dst, slots, &mut scope, &mut misses)?;
+                    match table {
+                        Some(table) => self.bind_table_row(id, pattern, &table, &dst, slots, &mut scope, &mut misses)?,
+                        None => self.bind_row_place(id, pattern, &dst, slots, &mut scope, &mut misses)?,
+                    }
                     let result = self.expr(nodes, get(1)?, &scope)?;
                     let skip = self.region.steps.len();
                     let falls = !self.returned();
@@ -2273,7 +2216,7 @@ impl Builder<'_> {
                     .value
                     .clone();
                 let ty = add_layout(&n.ty, &mut self.pool.layouts)?;
-                let value = transform(self.linked, self.tables, &n.ty, &initial, false)?;
+                let value = transform(self.linked, self.tables, &n.ty, &initial, None)?;
                 self.literal(id, &ty, value)
             }
             C::EntryId {
@@ -2308,7 +2251,7 @@ impl Builder<'_> {
                 } = &node(nodes, get(0)?)?.op
                 {
                     let value = rows.get(entry).ok_or("冻结注册表没有该项")?;
-                    let value = transform(self.linked, self.tables, &n.ty, value, false)?;
+                    let value = transform(self.linked, self.tables, &n.ty, value, None)?;
                     self.literal(id, &result, value)
                 } else {
                     let key = self.expr(nodes, get(0)?, env)?;
@@ -2317,7 +2260,7 @@ impl Builder<'_> {
                         .map(|(name, value)| {
                             Ok((
                                 name.clone(),
-                                transform(self.linked, self.tables, &n.ty, value, false)?,
+                                transform(self.linked, self.tables, &n.ty, value, None)?,
                             ))
                         })
                         .collect::<Check<_>>()?;
@@ -2778,7 +2721,7 @@ impl Builder<'_> {
                         continue;
                     }
                     let initial = &member.initial.as_ref().ok_or("构造字段缺默认值")?.value;
-                    let data = transform(self.linked, self.tables, &member.ty, initial, false)?;
+                    let data = transform(self.linked, self.tables, &member.ty, initial, None)?;
                     fields.insert(
                         member.name.clone(),
                         self.literal(id, &layout(&member.ty)?, data)?,
@@ -3549,6 +3492,35 @@ impl Builder<'_> {
             _ => Err("查询行模式需要对应宽度的元组".into()),
         }
     }
+    /// 表的一行：键在名单里的位置，和表里对应的值的位置。集合只有键。
+    #[allow(clippy::too_many_arguments)]
+    fn bind_table_row(
+        &mut self,
+        anchor: &str,
+        pattern: &c::Pattern,
+        table: &str,
+        key: &str,
+        slots: &[c::Slot],
+        env: &mut Env,
+        misses: &mut Vec<(usize, String)>,
+    ) -> Check<()> {
+        let (layout, writable) = self.row_place_type(table)?;
+        let Layout::Map(key_layout, item) = self.pool.layouts[&layout].clone() else { unreachable!() };
+        if layout.starts_with("set<") { return self.bind_row_place(anchor, pattern, key, slots, env, misses); }
+        let unused = match pattern {
+            c::Pattern::Any => return Ok(()),
+            c::Pattern::Tuple { items } => matches!(items.as_slice(), [_, c::Pattern::Any]),
+            _ => false,
+        };
+        let value = if unused { key.to_owned() } else {
+            let index = self.temp(Ty::Value(key_layout));
+            self.emit(anchor, Op::Read(index.clone(), key.into()));
+            let value = self.temp(if writable { Ty::Inout(item) } else { Ty::ReadOnly(item) });
+            self.emit(anchor, Op::KeyPlace(value.clone(), table.into(), index));
+            value
+        };
+        self.bind_query_row(anchor, pattern, &[key.to_owned(), value], slots, env, misses)
+    }
     fn bind_row_place(
         &mut self,
         anchor: &str,
@@ -3848,6 +3820,7 @@ pub fn lower(
                 linked,
                 tables,
                 pool: &mut pool,
+                tables_open: Names::new(),
                 region,
                 source,
                 ord: Names::new(),

@@ -1,5 +1,5 @@
 use crate::code::*;
-use faux_exec::abi::{Layout, QueryAccess, Ty};
+use faux_exec::{abi::{Layout, Names, QueryAccess, Ty}, key::Keys};
 use std::collections::{BTreeSet, VecDeque};
 
 pub(crate) fn fits(
@@ -27,11 +27,8 @@ pub(crate) fn fits(
         Layout::Record(fields) => value.as_object().is_some_and(|row| {
             row.len() == fields.len() && fields.iter().all(|(key, ty)| row.get(key).is_some_and(|cell| item_fits(cell, ty)))
         }),
-        Layout::Map(item) => value.as_object().is_some_and(|rows| rows.iter().all(|(key, row)|
-            key.parse::<i32>().is_ok_and(|num| num.to_string() == *key) && item_fits(row, item))),
-        Layout::RegistryMap(key, item) => value.as_object().is_some_and(|rows| {
-            matches!(layouts.get(key), Some(Layout::RegistryId(entries)) if rows.iter().all(|(key, row)| entries.contains(key) && item_fits(row, item)))
-        }),
+        Layout::Map(ty, item) => value.as_object().is_some_and(|rows| rows.iter().all(|(key, row)|
+            Keys::new(layouts, &Names::new()).parse(ty, key).is_some() && item_fits(row, item))),
         Layout::Sum(cases) => value.as_object().is_some_and(|row| row.len() == 1
             && row.iter().all(|(key, cell)| cases.get(key).is_some_and(|ty| item_fits(cell, ty)))),
     }
@@ -596,11 +593,7 @@ impl Code {
                         (MapRemove, [src, key]) => {
                             let item =
                                 match self.cfg.layouts.get(place(*src, true)?).ok_or_else(bad)? {
-                                    Layout::Map(item) => {
-                                        int(*key)?;
-                                        item
-                                    }
-                                    Layout::RegistryMap(ty, item) => {
+                                    Layout::Map(ty, item) => {
                                         expect(*key, &value(ty))?;
                                         item
                                     }
@@ -608,9 +601,15 @@ impl Code {
                                 };
                             optional(*dst, item)?
                         }
+                        (MapKeys, [map]) => {
+                            let Some(Layout::Map(key, _)) = self.cfg.layouts.get(place(*map, false)?) else { return Err(bad()) };
+                            let ty = destination()?;
+                            if !matches!(self.cfg.layouts.get(ty), Some(Layout::Array(item)) if item == key) { return Err(bad()); }
+                            value(ty)
+                        }
                         (MapLength, [map]) => {
                             match self.cfg.layouts.get(place(*map, false)?).ok_or_else(bad)? {
-                                Layout::Map(_) | Layout::RegistryMap(..) => value("i32"),
+                                Layout::Map(..) => value("i32"),
                                 _ => return Err(bad()),
                             }
                         }
@@ -864,7 +863,7 @@ impl Code {
                     *dst,
                     Ty::Inout(self.cfg.components.get(key).ok_or_else(bad)?.clone()),
                 )?,
-                Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _) => {
+                Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _) | KeyPlace(dst, src, _) => {
                     let shape = self.cfg.layouts.get(place(*src, false)?).ok_or_else(bad)?;
                     let item = match (op, shape) {
                         (Field(_, _, key), Layout::Record(fields)) => fields.get(key).ok_or_else(bad)?,
@@ -873,11 +872,7 @@ impl Code {
                             index(*key)?;
                             item
                         }
-                        (Key(_, _, key), Layout::Map(item)) => {
-                            int(*key)?;
-                            item
-                        }
-                        (Key(_, _, key), Layout::RegistryMap(key_ty, item)) => {
+                        (Key(_, _, key) | KeyPlace(_, _, key), Layout::Map(key_ty, item)) => {
                             expect(*key, &value(key_ty))?;
                             item
                         }
@@ -906,11 +901,7 @@ impl Code {
                             index(*key)?;
                             item
                         }
-                        (Project::Key(key), Layout::Map(item)) => {
-                            int(*key)?;
-                            item
-                        }
-                        (Project::Key(key), Layout::RegistryMap(key_ty, item)) => {
+                        (Project::Key(key), Layout::Map(key_ty, item)) => {
                             expect(*key, &value(key_ty))?;
                             item
                         }
@@ -940,12 +931,11 @@ impl Code {
                 Write(dst, src) => expect(*src, &value(place(*dst, true)?))?,
                 Put(dst, key, src) | Insert(dst, key, src) => {
                     let item = match (op, self.cfg.layouts.get(place(*dst, true)?)) {
-                        (Put(..), Some(Layout::Map(item)))
-                        | (Insert(..), Some(Layout::Array(item))) => {
+                        (Insert(..), Some(Layout::Array(item))) => {
                             int(*key)?;
                             item
                         }
-                        (Put(..), Some(Layout::RegistryMap(key_ty, item))) => {
+                        (Put(..), Some(Layout::Map(key_ty, item))) => {
                             expect(*key, &value(key_ty))?;
                             item
                         }
@@ -955,9 +945,8 @@ impl Code {
                 }
                 Remove(dst, key) | Erase(dst, key) => {
                     match (op, self.cfg.layouts.get(place(*dst, true)?)) {
-                        (Remove(..), Some(Layout::Map(_)))
-                        | (Erase(..), Some(Layout::Array(_))) => int(*key)?,
-                        (Remove(..), Some(Layout::RegistryMap(key_ty, _))) => {
+                        (Erase(..), Some(Layout::Array(_))) => int(*key)?,
+                        (Remove(..), Some(Layout::Map(key_ty, _))) => {
                             expect(*key, &value(key_ty))?
                         }
                         _ => return Err(bad()),
@@ -1019,11 +1008,7 @@ impl Code {
                             index(*key)?;
                             item
                         }
-                        Layout::Map(item) => {
-                            int(*key)?;
-                            item
-                        }
-                        Layout::RegistryMap(ty, item) => {
+                        Layout::Map(ty, item) => {
                             expect(*key, &value(ty))?;
                             item
                         }

@@ -860,6 +860,14 @@ impl Packed {
             _ => unreachable!(),
         })
     }
+    /// 表里的键，次序不定。
+    pub fn map_keys(&self, path: &[(Step, Witness)]) -> Result<Vec<Key>> {
+        Ok(match self.collection(path)?.0 {
+            Heap::Map(table) => table.index.iter().map(|(key, _)| key).collect(),
+            Heap::Set(keys) => keys.iter().cloned().collect(),
+            _ => unreachable!(),
+        })
+    }
     pub fn array_first(&self, path: &[(Step, Witness)]) -> Result<Option<Value>> {
         let (heap, shape) = self.collection(path)?;
         Ok(match heap {

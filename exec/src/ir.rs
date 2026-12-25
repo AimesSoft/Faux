@@ -92,6 +92,8 @@ pub enum Op {
     Case(Id, Id, Id),
     Index(Id, Id, Id),
     Key(Id, Id, Id),
+    /// 遍历的一行：表里这个键的位置。键已经不在时得到一个失效的位置，读写它才出故障。
+    KeyPlace(Id, Id, Id),
     Read(Id, Id),
     TryRead(Id, Id),
     Write(Id, Id),
@@ -198,6 +200,8 @@ pub enum Builtin {
     ArrayPop,
     MapRemove,
     MapLength,
+    /// 表里的键按键序列成数组。
+    MapKeys,
     Abs,
     Floor,
     Print,
@@ -258,6 +262,9 @@ pub struct Config {
     pub session: Id,
     pub entry: Id,
     pub layouts: Names<Layout>,
+    /// 声明次序不同于名字序的和型：按声明次序列出分支。键序取声明次序。
+    #[serde(default, skip_serializing_if = "Names::is_empty")]
+    pub order: Names<Vec<Id>>,
     pub resources: Names<(Id, Value)>,
     pub components: Names<Id>,
     pub installed: Vec<(u64, Id, Value)>,

@@ -2,6 +2,7 @@
 mod code;
 pub mod count;
 mod fits;
+pub mod key;
 pub mod load;
 mod lower;
 mod machine;

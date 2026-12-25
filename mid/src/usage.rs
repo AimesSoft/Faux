@@ -74,7 +74,8 @@ pub fn usage(op: &Op) -> Usage<'_> {
         | Less(dst, left, right)
         | ProbeIndex(dst, left, right)
         | Index(dst, left, right)
-        | Key(dst, left, right) => one(vec![left, right], vec![dst]),
+        | Key(dst, left, right)
+        | KeyPlace(dst, left, right) => one(vec![left, right], vec![dst]),
         Builtin(dst, _, args, _) | ExternCall(dst, _, args, _) => {
             one(args.iter().collect(), vec![dst])
         }

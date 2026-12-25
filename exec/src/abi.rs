@@ -5,6 +5,7 @@ pub type Id = String;
 pub type Names<T> = BTreeMap<Id, T>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "wire::Layout")]
 pub enum Layout {
     I32,
     I64,
@@ -12,7 +13,8 @@ pub enum Layout {
     Bool,
     Record(Fields),
     Array(Id),
-    Map(Id),
+    /// 键的布局和值的布局。集合是值为 `unit` 的表。
+    Map(Id, Id),
     Sum(Names<Id>),
     Number(crate::number::Number),
     FixedArray(Id, usize),
@@ -20,7 +22,45 @@ pub enum Layout {
     SaveTicket,
     Snapshot,
     RegistryId(Vec<Id>),
-    RegistryMap(Id, Id),
+}
+
+/// 早先的执行形把整数键的表写成 `{"Map":值}`，注册表键的写成 `{"RegistryMap":[键,值]}`。
+mod wire {
+    use super::{Fields, Id, Names};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    pub enum Layout {
+        I32, I64, Entity, Bool, Record(Fields), Array(Id), Map(Table), Sum(Names<Id>),
+        Number(crate::number::Number), FixedArray(Id, usize), Text, SaveTicket, Snapshot,
+        RegistryId(Vec<Id>), RegistryMap(Id, Id),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    pub enum Table { Keyed(Id, Id), Int(Id) }
+
+    impl From<Layout> for super::Layout {
+        fn from(layout: Layout) -> Self {
+            match layout {
+                Layout::I32 => Self::I32,
+                Layout::I64 => Self::I64,
+                Layout::Entity => Self::Entity,
+                Layout::Bool => Self::Bool,
+                Layout::Record(fields) => Self::Record(fields),
+                Layout::Array(item) => Self::Array(item),
+                Layout::Map(Table::Int(item)) => Self::Map("i32".into(), item),
+                Layout::Map(Table::Keyed(key, item)) | Layout::RegistryMap(key, item) => Self::Map(key, item),
+                Layout::Sum(arms) => Self::Sum(arms),
+                Layout::Number(number) => Self::Number(number),
+                Layout::FixedArray(item, size) => Self::FixedArray(item, size),
+                Layout::Text => Self::Text,
+                Layout::SaveTicket => Self::SaveTicket,
+                Layout::Snapshot => Self::Snapshot,
+                Layout::RegistryId(entries) => Self::RegistryId(entries),
+            }
+        }
+    }
 }
 
 impl Layout {

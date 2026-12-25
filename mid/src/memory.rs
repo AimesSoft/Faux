@@ -472,7 +472,7 @@ fn layout_at(layouts: &Names<Layout>, definitions: &Definitions, position: &Plac
             (Step::Field(field), Layout::Record(fields)) => fields[field].clone(),
             (Step::Case(arm), Layout::Sum(arms)) => arms[arm].clone(),
             (Step::Index(_), Layout::Array(item) | Layout::FixedArray(item, _)) => item.clone(),
-            (Step::Key(_), Layout::Map(item) | Layout::RegistryMap(_, item)) => item.clone(),
+            (Step::Key(_), Layout::Map(_, item)) => item.clone(),
             _ => unreachable!("投影与布局不符"),
         };
     }
@@ -548,8 +548,7 @@ pub(crate) fn flat_leaves(
         }
         Layout::Array(_)
         | Layout::FixedArray(..)
-        | Layout::Map(_)
-        | Layout::RegistryMap(..)
+        | Layout::Map(..)
         | Layout::SaveTicket => None,
         other => Some(vec![match other {
             Layout::I32 | Layout::I64 | Layout::Number(_) => Type::Word(crate::ir::Scalar::Number(

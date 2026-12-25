@@ -319,7 +319,7 @@ fn sample_value(program: &Program, layout: &str) -> Value {
                 .collect(),
         ),
         Layout::Array(_) => json!([]),
-        Layout::Map(_) => json!({}),
+        Layout::Map(..) => json!({}),
         Layout::Sum(cases) => {
             let (tag, payload) = cases.iter().next().unwrap();
             json!({ tag: sample_value(program, payload) })
@@ -328,7 +328,6 @@ fn sample_value(program: &Program, layout: &str) -> Value {
             Value::Array(vec![sample_value(program, element); *len])
         }
         Layout::RegistryId(values) => json!(values.first().unwrap()),
-        Layout::RegistryMap(..) => json!({}),
         Layout::I32 | Layout::I64 | Layout::Entity | Layout::Number(_) | Layout::Snapshot => {
             json!(0)
         }

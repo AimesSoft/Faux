@@ -2497,6 +2497,11 @@ impl Fast {
         let (side, path) = self.route(place);
         self.cell(place.root, side)?.has_key(path, key)
     }
+    /// 表里的键，次序不定。
+    pub fn map_keys(&self, place: &Place) -> Result<Vec<Key>> {
+        let (side, path) = self.route(place);
+        self.cell(place.root, side)?.map_keys(path)
+    }
     pub fn text(&self, place: &Place) -> Result<&str> {
         let (side, path) = self.route(place);
         let (page, index) = self.checked_cell(place.root, side)?;

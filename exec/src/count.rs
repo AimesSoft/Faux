@@ -281,7 +281,6 @@ fn push_place(shape: &mut String, place: &Place) {
             Projection::Case(_) => ".c",
             Projection::Index(_) => ".i",
             Projection::Key(_) => ".k",
-            Projection::RegistryKey(_) => ".r",
         });
     }
 }
@@ -314,6 +313,7 @@ pub fn each_place_input(op: &Op, mut visit: impl FnMut(&Id)) {
         | Case(_, src, _)
         | Index(_, src, _)
         | Key(_, src, _)
+        | KeyPlace(_, src, _)
         | Read(_, src)
         | TryRead(_, src)
         | TakeLocal(_, src)

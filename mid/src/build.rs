@@ -87,9 +87,8 @@ fn literal_leaves(program: &Program, layout: &str, value: &Value, out: &mut Vec<
             .all(|(field, ty)| literal_leaves(program, ty, &value[field], out)),
         Layout::Sum(_)
         | Layout::Array(_)
-        | Layout::Map(_)
+        | Layout::Map(..)
         | Layout::FixedArray(..)
-        | Layout::RegistryMap(..)
         | Layout::SaveTicket => false,
         _ => {
             out.push(value.clone());
@@ -397,6 +396,20 @@ impl<'a> Shape<'a> {
         self.world = states.into_iter().map(Option::unwrap_or_default).collect();
     }
 
+    /// 按键访问表而键不是一个编号字的操作：整数和注册表编号之外的键由运行时按规范编码
+    /// 处理，中端原样保留。
+    fn keyed_raw(&self, op: &ExecOp) -> bool {
+        let map = match op {
+            ExecOp::Key(_, map, _) | ExecOp::ProbeIndex(_, map, _) | ExecOp::Put(map, ..) | ExecOp::Remove(map, _) => map,
+            ExecOp::Builtin(_, Builtin::MapRemove, args, _) => &args[0],
+            _ => return false,
+        };
+        match &self.program.config.layouts[self.place_layout(map)] {
+            Layout::Map(key, _) => !matches!(self.program.config.layouts[key], Layout::I32 | Layout::RegistryId(_)),
+            _ => false,
+        }
+    }
+
     fn world_output(&self, op: &ExecOp, slot: &str, world: &BTreeSet<Id>) -> bool {
         if !matches!(
             self.types[slot],
@@ -411,6 +424,7 @@ impl<'a> Shape<'a> {
             | ExecOp::Case(_, src, _)
             | ExecOp::Index(_, src, _)
             | ExecOp::Key(_, src, _)
+            | ExecOp::KeyPlace(_, src, _)
             | ExecOp::BorrowRead(_, src)
             | ExecOp::IntegerRepr(_, src)
             | ExecOp::ProbePlace(_, src, ..)
@@ -684,9 +698,8 @@ impl<'a> Shape<'a> {
                     .collect()
             }
             Layout::Array(_)
-            | Layout::Map(_)
+            | Layout::Map(..)
             | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
             | Layout::SaveTicket => return None,
             _ => vec![Type::Word(self.scalar(layout))],
         })
@@ -1440,6 +1453,7 @@ impl<'a> Writer<'_, 'a> {
         let shape = self.shape;
         let step = &shape.region.steps[pc];
         let site = &step.site;
+        if shape.keyed_raw(&step.op) { return self.raw(open, pc); }
         let i32 = Number::integer(32, true, Overflow::Check);
         let i64 = Number::integer(64, true, Overflow::Check);
         let value = match &step.op {
@@ -1682,7 +1696,7 @@ impl<'a> Writer<'_, 'a> {
                 self.bounds(open, place, index, false),
                 Op::ProjIndex(place, index),
             ),
-            Layout::Map(child) | Layout::RegistryMap(_, child) => (
+            Layout::Map(_, child) => (
                 child,
                 self.pure(open, BOOL, Op::HasKey(place, index)),
                 Op::ProjKey(place, index),

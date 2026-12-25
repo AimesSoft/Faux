@@ -1,7 +1,8 @@
-use crate::code::{Code, Ins};
+use crate::{code::{Code, Ins}, key};
 use faux_exec::{
     abi::{Layout, Names, QueryAccess},
     ir::Config,
+    key::name,
     model::{Fault, Outcome, Place as CanonicalPlace, Projection as CanonicalProjection, Root as CanonicalRoot},
     number::Number,
 };
@@ -31,8 +32,7 @@ fn cell_count(value: &Value, ty: &str, layouts: &Names<Layout>) -> u64 {
         Layout::Array(item) | Layout::FixedArray(item, _) => {
             1 + value.as_array().unwrap().iter().map(|value| cell_count(value, item, layouts)).sum::<u64>()
         }
-        Layout::Map(item) => 1 + value.as_object().unwrap().values().map(|value| cell_count(value, item, layouts)).sum::<u64>(),
-        Layout::RegistryMap(_, item) => 1 + value.as_object().unwrap().values().map(|value| cell_count(value, item, layouts)).sum::<u64>(),
+        Layout::Map(_, item) => 1 + value.as_object().unwrap().values().map(|value| cell_count(value, item, layouts)).sum::<u64>(),
         _ => 1,
     }
 }
@@ -41,6 +41,15 @@ fn fault(error: rt::Fault) -> Fault {
         rt::Fault::InvalidLocation => Fault::InvalidLocation,
         rt::Fault::AlreadyInstalled => Fault::AlreadyInstalled,
         rt::Fault::ResumeMismatch => unreachable!(),
+    }
+}
+fn child_layout<'a>(layout: &'a Layout, step: &CanonicalProjection) -> &'a str {
+    match (layout, step) {
+        (Layout::Record(fields), CanonicalProjection::Field(field)) => &fields[field],
+        (Layout::Sum(cases), CanonicalProjection::Case(tag)) => &cases[tag],
+        (Layout::Array(item) | Layout::FixedArray(item, _), CanonicalProjection::Index(_)) => item,
+        (Layout::Map(_, item), CanonicalProjection::Key(_)) => item,
+        _ => unreachable!(),
     }
 }
 /// 平铺记录与世界里连续各格的对应。
@@ -52,12 +61,9 @@ pub(crate) struct Span {
     nodes: u64,
 }
 struct Symbols(Names<u32>, rt::RuntimeIds);
-fn registry_key(id: u32) -> rt::Key {
-    rt::Key::Int((id ^ (1 << 31)) as i32)
-}
 enum Decoder {
     Signed32, Signed64, Unsigned, Bool, Text, Ticket, Registry,
-    Array(u32), Map(u32, bool), Record(Vec<(String, u32)>), Sum(Vec<(u32, String, u32)>),
+    Array(u32), Map(u32, String), Record(Vec<(String, u32)>), Sum(Vec<(u32, String, u32)>),
 }
 impl Decoder {
     fn new(layout: &Layout, symbols: &Symbols) -> Self {
@@ -70,7 +76,7 @@ impl Decoder {
             Layout::RegistryId(_) => Self::Registry,
             Layout::SaveTicket => Self::Ticket,
             Layout::Array(item) | Layout::FixedArray(item, _) => Self::Array(symbols.id(item)),
-            Layout::Map(item) | Layout::RegistryMap(_, item) => Self::Map(symbols.id(item), matches!(layout, Layout::RegistryMap(..))),
+            Layout::Map(key, item) => Self::Map(symbols.id(item), key.clone()),
             // 运行时记录值按字段编号排序；分段编号下编号序不一定是名字序，这里按编号排好再与值对齐。
             Layout::Record(fields) => {
                 let mut fields: Vec<_> = fields.iter().map(|(name, item)| (name.clone(), symbols.id(item))).collect();
@@ -84,7 +90,7 @@ impl Decoder {
             }
         }
     }
-    fn decode(table: &[Option<Self>], ids: &rt::RuntimeIds, layout: u32, value: rt::Value) -> Value {
+    fn decode(table: &[Option<Self>], ids: &rt::RuntimeIds, cfg: &Config, layout: u32, value: rt::Value) -> Value {
         use rt::Value as R;
         match (table[layout as usize].as_ref().unwrap(), value) {
             (Self::Signed32, R::Word(bits)) => Value::from(bits as i32),
@@ -94,25 +100,126 @@ impl Decoder {
             (Self::Text, R::Text(text)) => Value::String(text),
             (Self::Registry, R::Word(bits)) => Value::from(ids.entries.identity(bits as u32).unwrap()),
             (Self::Ticket, R::Text(text)) => serde_json::from_str(&text).unwrap(),
-            (Self::Array(item), R::Array(items)) => Value::Array(items.into_iter().map(|value| Self::decode(table, ids, *item, value)).collect()),
-            (Self::Map(item, registry), R::Map(items)) => Value::Object(items.into_iter().map(|(key, value)| {
-                (Symbols::key_name(ids, &key, *registry), Self::decode(table, ids, *item, value))
+            (Self::Array(item), R::Array(items)) => Value::Array(items.into_iter().map(|value| Self::decode(table, ids, cfg, *item, value)).collect()),
+            (Self::Map(item, ty), R::Map(items)) => Value::Object(items.into_iter().map(|(key, value)| {
+                (name(&key::load(cfg, ids, ty, &key).unwrap()), Self::decode(table, ids, cfg, *item, value))
             }).collect()),
-            (Self::Record(fields), R::Record(values)) => Value::Object(fields.iter().zip(values.into_values()).map(|((key, item), value)| (key.clone(), Self::decode(table, ids, *item, value))).collect()),
+            (Self::Record(fields), R::Record(values)) => Value::Object(fields.iter().zip(values.into_values()).map(|((key, item), value)| (key.clone(), Self::decode(table, ids, cfg, *item, value))).collect()),
             (Self::Sum(cases), R::Case(tag, value)) => {
                 let index = cases.binary_search_by_key(&tag, |case| case.0).unwrap();
                 let (_, key, item) = &cases[index];
-                Value::Object([(key.clone(), Self::decode(table, ids, *item, *value))].into_iter().collect())
+                Value::Object([(key.clone(), Self::decode(table, ids, cfg, *item, *value))].into_iter().collect())
             }
             _ => unreachable!(),
         }
     }
 }
-impl Symbols {
-    fn key_name(ids: &rt::RuntimeIds, key: &rt::Key, registry: bool) -> String {
-        let rt::Key::Int(key) = key else { unreachable!() };
-        if registry { ids.entries.identity((*key as u32) ^ (1 << 31)).unwrap().to_owned() } else { key.to_string() }
+pub(crate) fn pack(ids: &rt::RuntimeIds, value: &Value, cfg: &Config, ty: &str) -> rt::Value {
+    use rt::Value as R;
+    match &cfg.layouts[ty] {
+        Layout::I32
+        | Layout::I64
+        | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => {
+            R::Word(value.as_i64().unwrap() as u64)
+        }
+        Layout::Entity | Layout::Snapshot | Layout::Number(_) => {
+            R::Word(value.as_u64().unwrap())
+        }
+        Layout::Text => R::Text(value.as_str().unwrap().to_owned()),
+        Layout::RegistryId(_) => R::Word(ids.entries.resolve(value.as_str().unwrap()).unwrap().into()),
+        Layout::SaveTicket => R::Text(value.to_string()),
+        Layout::Bool => R::Word(value.as_bool().unwrap() as u64),
+        Layout::Array(item) | Layout::FixedArray(item, _) => {
+            let items = value.as_array().unwrap().iter();
+            // 数值数组可能很长：布局只查一次。
+            R::Array(match &cfg.layouts[item] {
+                Layout::I32
+                | Layout::I64
+                | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => {
+                    items.map(|value| R::Word(value.as_i64().unwrap() as u64)).collect()
+                }
+                Layout::Number(_) => items.map(|value| R::Word(value.as_u64().unwrap())).collect(),
+                _ => items.map(|value| pack(ids, value, cfg, item)).collect(),
+            })
+        }
+        Layout::Map(key_ty, item) => R::Map(
+            value
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key::store(cfg, ids, key_ty, &cfg.keys().parse(key_ty, key).unwrap()),
+                        pack(ids, value, cfg, item),
+                    )
+                })
+                .collect(),
+        ),
+        Layout::Record(fields) => R::Record(
+            fields
+                .iter()
+                .map(|(key, item)| (ids.fields.resolve(key).unwrap(), pack(ids, &value[key], cfg, item)))
+                .collect(),
+        ),
+        Layout::Sum(fields) => {
+            let (key, value) = value.as_object().unwrap().iter().next().unwrap();
+            R::Case(ids.variants.resolve(key).unwrap(), Box::new(pack(ids, value, cfg, &fields[key])))
+        }
     }
+}
+pub(crate) fn unpack(ids: &rt::RuntimeIds, value: &rt::Value, cfg: &Config, ty: &str) -> Value {
+    use rt::Value as R;
+    match (&cfg.layouts[ty], value) {
+        (Layout::I32, R::Word(num)) => json!(*num as i32),
+        (
+            Layout::I64 | Layout::Number(Number::Fix),
+            R::Word(num),
+        ) => json!(*num as i64),
+        (
+            Layout::Number(Number::Integer { bits, signed: true, .. }),
+            R::Word(num),
+        ) => {
+            let shift = 64 - bits;
+            json!(((*num << shift) as i64) >> shift)
+        }
+        (Layout::Entity | Layout::Snapshot | Layout::Number(_), R::Word(num)) => json!(*num),
+        (Layout::Text, R::Text(text)) => json!(text),
+        (Layout::RegistryId(_), R::Word(bits)) => json!(ids.entries.identity(*bits as u32).unwrap()),
+        (Layout::SaveTicket, R::Text(text)) => serde_json::from_str(text).unwrap(),
+        (Layout::Bool, R::Word(num)) => json!(*num != 0),
+        (Layout::Array(item) | Layout::FixedArray(item, _), R::Array(values)) => Value::Array(
+            values
+                .iter()
+                .map(|val| unpack(ids, val, cfg, item))
+                .collect(),
+        ),
+        (Layout::Map(key_ty, item), R::Map(values)) => Value::Object(
+            values
+                .iter()
+                .map(|(key, val)| {
+                    let key = name(&key::load(cfg, ids, key_ty, key).unwrap());
+                    (key, unpack(ids, val, cfg, item))
+                })
+                .collect(),
+        ),
+        (Layout::Record(fields), R::Unit) if fields.is_empty() => json!({}),
+        (Layout::Record(fields), R::Record(values)) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| {
+                    (key.clone(), unpack(ids, &values[&ids.fields.resolve(key).unwrap()], cfg, item))
+                })
+                .collect(),
+        ),
+        (Layout::Sum(fields), R::Case(tag, val)) => {
+            let (key, item) = fields.get_key_value(ids.variants.identity(*tag).unwrap()).unwrap();
+            json!({key:unpack(ids, val,cfg,item)})
+        }
+        _ => unreachable!(),
+    }
+}
+
+impl Symbols {
     fn id(&self, key: &str) -> u32 {
         self.0[key]
     }
@@ -134,7 +241,7 @@ impl Symbols {
             Layout::Array(item) | Layout::FixedArray(item, _) => {
                 R::Array(Box::new(self.shape(cfg, item)))
             }
-            Layout::Map(item) | Layout::RegistryMap(_, item) => {
+            Layout::Map(_, item) => {
                 R::Map(Box::new(self.shape(cfg, item)))
             }
             Layout::Text | Layout::SaveTicket => R::Text,
@@ -153,112 +260,10 @@ impl Symbols {
         }
     }
     fn pack(&self, value: &Value, cfg: &Config, ty: &str) -> rt::Value {
-        use rt::Value as R;
-        match &cfg.layouts[ty] {
-            Layout::I32
-            | Layout::I64
-            | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => {
-                R::Word(value.as_i64().unwrap() as u64)
-            }
-            Layout::Entity | Layout::Snapshot | Layout::Number(_) => {
-                R::Word(value.as_u64().unwrap())
-            }
-            Layout::Text => R::Text(value.as_str().unwrap().to_owned()),
-            Layout::RegistryId(_) => R::Word(self.1.entries.resolve(value.as_str().unwrap()).unwrap().into()),
-            Layout::SaveTicket => R::Text(value.to_string()),
-            Layout::Bool => R::Word(value.as_bool().unwrap() as u64),
-            Layout::Array(item) | Layout::FixedArray(item, _) => {
-                let items = value.as_array().unwrap().iter();
-                // 数值数组可能很长：布局只查一次。
-                R::Array(match &cfg.layouts[item] {
-                    Layout::I32
-                    | Layout::I64
-                    | Layout::Number(Number::Fix | Number::Integer { signed: true, .. }) => {
-                        items.map(|value| R::Word(value.as_i64().unwrap() as u64)).collect()
-                    }
-                    Layout::Number(_) => items.map(|value| R::Word(value.as_u64().unwrap())).collect(),
-                    _ => items.map(|value| self.pack(value, cfg, item)).collect(),
-                })
-            }
-            Layout::Map(item) | Layout::RegistryMap(_, item) => R::Map(
-                value
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, value)| {
-                        (
-                            if matches!(cfg.layouts[ty], Layout::Map(_)) {
-                                rt::Key::Int(key.parse().unwrap())
-                            } else {
-                                registry_key(self.1.entries.resolve(key).unwrap())
-                            },
-                            self.pack(value, cfg, item),
-                        )
-                    })
-                    .collect(),
-            ),
-            Layout::Record(fields) => R::Record(
-                fields
-                    .iter()
-                    .map(|(key, item)| (self.1.fields.resolve(key).unwrap(), self.pack(&value[key], cfg, item)))
-                    .collect(),
-            ),
-            Layout::Sum(fields) => {
-                let (key, value) = value.as_object().unwrap().iter().next().unwrap();
-                R::Case(self.1.variants.resolve(key).unwrap(), Box::new(self.pack(value, cfg, &fields[key])))
-            }
-        }
+        pack(&self.1, value, cfg, ty)
     }
     fn unpack(&self, value: &rt::Value, cfg: &Config, ty: &str) -> Value {
-        use rt::Value as R;
-        match (&cfg.layouts[ty], value) {
-            (Layout::I32, R::Word(num)) => json!(*num as i32),
-            (
-                Layout::I64 | Layout::Number(Number::Fix),
-                R::Word(num),
-            ) => json!(*num as i64),
-            (
-                Layout::Number(Number::Integer { bits, signed: true, .. }),
-                R::Word(num),
-            ) => {
-                let shift = 64 - bits;
-                json!(((*num << shift) as i64) >> shift)
-            }
-            (Layout::Entity | Layout::Snapshot | Layout::Number(_), R::Word(num)) => json!(*num),
-            (Layout::Text, R::Text(text)) => json!(text),
-            (Layout::RegistryId(_), R::Word(bits)) => json!(self.1.entries.identity(*bits as u32).unwrap()),
-            (Layout::SaveTicket, R::Text(text)) => serde_json::from_str(text).unwrap(),
-            (Layout::Bool, R::Word(num)) => json!(*num != 0),
-            (Layout::Array(item) | Layout::FixedArray(item, _), R::Array(values)) => Value::Array(
-                values
-                    .iter()
-                    .map(|val| self.unpack(val, cfg, item))
-                    .collect(),
-            ),
-            (Layout::Map(item) | Layout::RegistryMap(_, item), R::Map(values)) => Value::Object(
-                values
-                    .iter()
-                    .map(|(key, val)| {
-                        let key = Self::key_name(&self.1, key, matches!(cfg.layouts[ty], Layout::RegistryMap(..)));
-                        (key, self.unpack(val, cfg, item))
-                    })
-                    .collect(),
-            ),
-            (Layout::Record(fields), R::Unit) if fields.is_empty() => json!({}),
-            (Layout::Record(fields), R::Record(values)) => Value::Object(
-                fields
-                    .iter()
-                    .map(|(key, item)| {
-                        (key.clone(), self.unpack(&values[&self.1.fields.resolve(key).unwrap()], cfg, item))
-                    })
-                    .collect(),
-            ),
-            (Layout::Sum(fields), R::Case(tag, val)) => {
-                let (key, item) = fields.get_key_value(self.1.variants.identity(*tag).unwrap()).unwrap();
-                json!({key:self.unpack(val,cfg,item)})
-            }
-            _ => unreachable!(),
-        }
+        unpack(&self.1, value, cfg, ty)
     }
     fn value_fits(&self, value: &rt::Value, cfg: &Config, ty: &str) -> bool {
         use rt::Value as R;
@@ -309,17 +314,9 @@ impl Symbols {
                         })
                     })
             }
-            (Layout::Map(item), R::Map(values)) => values
-                .iter()
-                .all(|(k, v)| matches!(k, rt::Key::Int(_)) && self.value_fits(v, cfg, item)),
-            (Layout::RegistryMap(key_ty, item), R::Map(values)) => {
-                matches!(cfg.layouts.get(key_ty), Some(Layout::RegistryId(entries)) if values.iter().all(|(k, v)| {
-                    k.registry_id()
-                        .and_then(|id| self.1.entries.identity(id))
-                        .is_some_and(|name| entries.iter().any(|e| e == name))
-                        && self.value_fits(v, cfg, item)
-                }))
-            }
+            (Layout::Map(key_ty, item), R::Map(values)) => values.iter().all(|(key, value)| {
+                key::load(cfg, &self.1, key_ty, key).is_some() && self.value_fits(value, cfg, item)
+            }),
             (Layout::Sum(cases), R::Case(tag, payload)) => {
                 self.1.variants.identity(*tag).is_some_and(|name| {
                     cases
@@ -480,7 +477,7 @@ mod tests {
         let root = world.entity_place(born, component).unwrap();
         let mut pos = root.clone();
         world.project_into(&root, field.clone(), &mut pos).unwrap();
-        assert_eq!(world.read_typed(&pos, world.id("i32")).unwrap(), json!(-7));
+        assert_eq!(world.read_typed(&pos, &code.cfg, world.id("i32")).unwrap(), json!(-7));
 
         world.begin();
         world.write_word(&resource, 41).unwrap();
@@ -949,18 +946,18 @@ impl World {
             .unwrap_or(u64::MAX)
     }
 
+    fn root_layout<'a>(&'a self, root: rt::Root, cfg: &'a Config) -> &'a str {
+        match root {
+            rt::Root::Resource(id) => &cfg.resources[self.runtime_ids().resources.identity(id).expect("资源根身份不存在")].0,
+            rt::Root::Component(_, id, _) => &cfg.components[self.runtime_ids().components.identity(id).expect("组件根身份不存在")],
+            rt::Root::Local(_, layout) => {
+                self.symbols.0.iter().find_map(|(name, id)| (*id == layout).then_some(name)).expect("局部根布局不存在")
+            }
+        }
+    }
+
     pub(crate) fn canonical_place(&self, place: &rt::Place, cfg: &Config) -> CanonicalPlace {
-        let mut current = match place.root {
-            rt::Root::Resource(id) => cfg.resources[
-                self.runtime_ids().resources.identity(id).expect("资源根身份不存在")
-            ].0.clone(),
-            rt::Root::Component(_, id, _) => cfg.components[
-                self.runtime_ids().components.identity(id).expect("组件根身份不存在")
-            ].clone(),
-            rt::Root::Local(_, layout) => self.symbols.0.iter().find_map(|(name, id)| {
-                (*id == layout).then_some(name.clone())
-            }).expect("局部根布局不存在"),
-        };
+        let mut current = self.root_layout(place.root, cfg);
         let path = place.path.iter().map(|(step, witness)| {
             let projection = match step {
                 rt::Step::Field(id) => CanonicalProjection::Field(
@@ -971,29 +968,16 @@ impl World {
                 ),
                 rt::Step::Index(index) => CanonicalProjection::Index(*index),
                 rt::Step::Key(key) => {
-                    if matches!(&cfg.layouts[current.as_str()], Layout::RegistryMap(..)) {
-                        let rt::Key::Int(id) = key else { unreachable!() };
-                        CanonicalProjection::RegistryKey(
-                            self.runtime_ids().entries.identity(rt::Key::Int(*id).registry_id().unwrap())
-                                .expect("注册表键身份不存在").into(),
-                        )
-                    } else {
-                        let rt::Key::Int(key) = key else { unreachable!() };
-                        CanonicalProjection::Key(*key)
-                    }
+                    let Layout::Map(ty, _) = &cfg.layouts[current] else { unreachable!() };
+                    CanonicalProjection::Key(name(&key::load(cfg, self.runtime_ids(), ty, key).expect("表键与布局不符")))
                 }
             };
-            current = match (&cfg.layouts[current.as_str()], &projection) {
-                (Layout::Record(fields), CanonicalProjection::Field(field)) => fields[field].clone(),
-                (Layout::Sum(cases), CanonicalProjection::Case(tag)) => cases[tag].clone(),
-                (Layout::Array(item) | Layout::FixedArray(item, _), CanonicalProjection::Index(_)) => item.clone(),
-                (Layout::Map(item), CanonicalProjection::Key(_))
-                | (Layout::RegistryMap(_, item), CanonicalProjection::Key(_) | CanonicalProjection::RegistryKey(_)) => item.clone(),
-                _ => unreachable!(),
-            };
+            current = child_layout(&cfg.layouts[current], &projection);
             let stamp = match step {
                 rt::Step::Case(_) => witness.0 + self.witness_offset() + 1,
                 rt::Step::Field(_) => 0,
+                // 遍历得到的失效行没有见证。
+                rt::Step::Key(_) if witness.1 == 0 => 0,
                 rt::Step::Index(_) | rt::Step::Key(_) => witness.1 + self.witness_offset() + 1,
             };
             (projection, stamp)
@@ -1001,9 +985,11 @@ impl World {
         CanonicalPlace { root: self.canonical_root(place.root), path }
     }
 
-    pub(crate) fn runtime_place(&self, place: &CanonicalPlace) -> rt::Place {
-        let path = place.path.iter().map(|(step, stamp)| {
-            let (step, witness) = match step {
+    pub(crate) fn runtime_place(&self, place: &CanonicalPlace, cfg: &Config) -> rt::Place {
+        let root = self.runtime_root(&place.root);
+        let mut current = self.root_layout(root, cfg);
+        let path = place.path.iter().map(|(projection, stamp)| {
+            let (step, witness) = match projection {
                 CanonicalProjection::Field(field) => (rt::Step::Field(self.runtime_ids().fields.resolve(field).unwrap()), (0, 0)),
                 CanonicalProjection::Case(tag) => (
                     rt::Step::Case(self.runtime_ids().variants.resolve(tag).unwrap()),
@@ -1013,26 +999,49 @@ impl World {
                     rt::Step::Index(*index),
                     (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范下标见证小于时钟偏移")),
                 ),
-                CanonicalProjection::Key(key) => (
-                    rt::Step::Key(rt::Key::Int(*key)),
-                    (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范键见证小于时钟偏移")),
-                ),
-                CanonicalProjection::RegistryKey(key) => (
-                    rt::Step::Key(rt::Key::registry(self.runtime_ids().entries.resolve(key).unwrap())),
-                    (0, stamp.checked_sub(self.witness_offset() + 1).expect("规范注册表键见证小于时钟偏移")),
-                ),
+                CanonicalProjection::Key(key) => {
+                    let Layout::Map(ty, _) = &cfg.layouts[current] else { unreachable!() };
+                    let key = key::store(cfg, self.runtime_ids(), ty, &cfg.keys().parse(ty, key).expect("表键与布局不符"));
+                    let entry = match stamp { 0 => 0, _ => stamp.checked_sub(self.witness_offset() + 1).expect("规范键见证小于时钟偏移") };
+                    (rt::Step::Key(key), (0, entry))
+                }
             };
+            current = child_layout(&cfg.layouts[current], projection);
             (step, witness)
         }).collect();
-        rt::Place { root: self.runtime_root(&place.root), path }
+        rt::Place { root, path }
     }
 
     pub(crate) fn component_id(&self, key: &str) -> u32 { self.runtime_ids().components.resolve(key).unwrap() }
     pub(crate) fn resource_id(&self, key: &str) -> u32 { self.runtime_ids().resources.resolve(key).unwrap() }
     pub(crate) fn field_id(&self, key: &str) -> u32 { self.runtime_ids().fields.resolve(key).unwrap() }
     pub(crate) fn variant_id(&self, key: &str) -> u32 { self.runtime_ids().variants.resolve(key).unwrap() }
-    pub(crate) fn registry_key(&self, key: &str) -> rt::Key {
-        registry_key(self.runtime_ids().entries.resolve(key).unwrap())
+    pub(crate) fn key(&self, key: &Value, cfg: &Config, ty: &str) -> rt::Key {
+        key::store(cfg, self.runtime_ids(), ty, key)
+    }
+    /// 表里的键，按键序。
+    pub(crate) fn map_keys(&mut self, place: &rt::Place, cfg: &Config, ty: &str) -> Outcome<Value> {
+        self.check(place);
+        let mut keys = self.data.map_keys(place).map_err(fault)?;
+        let ids = self.runtime_ids();
+        if let Layout::RegistryId(entries) = &cfg.layouts[ty] {
+            // 会话内编号的次序不是条目在注册表里的次序。
+            let present: BTreeSet<_> = keys.iter().filter_map(rt::Key::registry_id).collect();
+            return Ok(entries.iter().filter(|name| ids.entries.resolve(name).is_some_and(|id| present.contains(&id))).map(|name| json!(name)).collect());
+        }
+        keys.sort_unstable();
+        Ok(keys.iter().map(|key| key::load(cfg, ids, ty, key).unwrap()).collect())
+    }
+    /// 遍历的一行：键还在时是它的位置，不在时是一个失效的位置。
+    pub(crate) fn key_place(&mut self, place: &rt::Place, key: rt::Key) -> Outcome<rt::Place> {
+        match self.project_key(place, rt::Step::Key(key.clone())) {
+            Err(Fault::MissingKey) => {
+                let mut place = place.clone();
+                place.path.push((rt::Step::Key(key), (0, 0)));
+                Ok(place)
+            }
+            result => result,
+        }
     }
     /// 登记一个文本，返回放进载荷字的编号；只在本帧内有效。
     pub(crate) fn text_word(&mut self, text: Rc<Value>) -> u64 {
@@ -1192,12 +1201,12 @@ impl World {
         Some(place)
     }
     /// 整读常量行局部里的子值，同一处总是同一份；别的位置没有。
-    pub(crate) fn frozen_read(&mut self, place: &rt::Place, layout: u32) -> Option<Outcome<Rc<Value>>> {
+    pub(crate) fn frozen_read(&mut self, place: &rt::Place, cfg: &Config, layout: u32) -> Option<Outcome<Rc<Value>>> {
         let rt::Root::Local(identity @ FROZEN_LOCALS.., _) = place.root else { return None };
         if !place.path.iter().all(|(step, _)| matches!(step, rt::Step::Field(_))) { return None; }
         let key = (identity, place.path.clone());
         if let Some(value) = self.frozen.reads.get(&key) { return Some(Ok(value.clone())); }
-        Some(self.read_typed(place, layout).map(|value| {
+        Some(self.read_typed(place, cfg, layout).map(|value| {
             let value = Rc::new(value);
             self.frozen.places.insert(Rc::as_ptr(&value) as usize, (value.clone(), None));
             self.frozen.reads.insert(key, value.clone());
@@ -1755,13 +1764,13 @@ impl World {
         self.copied += payload(&val);
         Ok(val)
     }
-    pub(crate) fn read_typed(&mut self, place: &rt::Place, layout: u32) -> Outcome<Value> {
+    pub(crate) fn read_typed(&mut self, place: &rt::Place, cfg: &Config, layout: u32) -> Outcome<Value> {
         self.check(place);
         let raw = match self.load_linked_scalar(place) {
             Some(result) => rt::Value::Word(result.map_err(fault)?),
             None => self.data.read(place).map_err(fault)?,
         };
-        let value = Decoder::decode(&self.decoders, self.runtime_ids(), layout, raw);
+        let value = Decoder::decode(&self.decoders, self.runtime_ids(), cfg, layout, raw);
         self.copied += payload(&value);
         Ok(value)
     }

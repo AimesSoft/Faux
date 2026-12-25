@@ -137,6 +137,7 @@ pub(crate) enum Ins {
     Case(Reg, Reg, String),
     Index(Reg, Reg, Reg),
     Key(Reg, Reg, Reg),
+    KeyPlace(Reg, Reg, Reg),
     Read(Reg, Reg),
     TryRead(Reg, Reg),
     Write(Reg, Reg),
@@ -687,6 +688,7 @@ pub(crate) fn mentions(op: &Ins, each: &mut impl FnMut(Reg)) {
         | Less(dst, left, right)
         | Index(dst, left, right)
         | Key(dst, left, right)
+        | KeyPlace(dst, left, right)
         | Put(dst, left, right)
         | Insert(dst, left, right)
         | ProbeIndex(dst, left, right) => {
@@ -984,6 +986,7 @@ pub(crate) fn instruction(
         Case(dst, src, key) => Ins::Case(reg(dst), reg(src), key.clone()),
         Index(dst, src, key) => Ins::Index(reg(dst), reg(src), reg(key)),
         Key(dst, src, key) => Ins::Key(reg(dst), reg(src), reg(key)),
+        KeyPlace(dst, src, key) => Ins::KeyPlace(reg(dst), reg(src), reg(key)),
         Read(dst, src) => Ins::Read(reg(dst), reg(src)),
         TryRead(dst, src) => Ins::TryRead(reg(dst), reg(src)),
         Write(dst, src) => Ins::Write(reg(dst), reg(src)),

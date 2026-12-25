@@ -332,7 +332,7 @@ impl Loaded {
     /// 按装载后的声明转换资源、组件或事件，供外壳与参考执行器共用快照格式。
     pub fn dump_value(&self, id: &str, value: &Value) -> Check<Value> {
         let decl = self.linked.decls.get(id).ok_or("快照缺少声明")?;
-        lower::transform(&self.linked, &self.tables, &decl.api.result, value, true)
+        lower::transform(&self.linked, &self.tables, &decl.api.result, value, Some(self.program.config.keys()))
     }
 
     /// 注册表在数据阶段结束时冻结；含生成器和扩展产生的条目。
@@ -341,7 +341,7 @@ impl Loaded {
             let decl = &self.linked.decls[id];
             let object = rows.iter().map(|(name, value)| {
                 let value = lower::transform(
-                    &self.linked, &self.tables, &decl.api.result, value, false,
+                    &self.linked, &self.tables, &decl.api.result, value, None,
                 )?;
                 Ok((name.clone(), self.dump_value(id, &value)?))
             }).collect::<Check<serde_json::Map<_, _>>>()?;
@@ -653,7 +653,7 @@ impl Loaded {
                             &self.tables,
                             &decl.api.result,
                             data,
-                            false,
+                            None,
                         )
                         .ok()?;
                         Some(Event {
@@ -698,14 +698,14 @@ impl Loaded {
                                     path: vec![],
                                 })
                                 .map_err(|_| "资源根失效")?,
-                            true,
+                            Some(self.program.config.keys()),
                         )?,
                     );
                 }
             }
             let events = session.events.iter().map(|event| {
                 let decl = self.linked.decls.get(&event.layout).ok_or("事件缺声明")?;
-                Ok(json!({"type":decl.id.name,"data":lower::transform(&self.linked,&self.tables,&decl.api.result,&event.value,true)?}))
+                Ok(json!({"type":decl.id.name,"data":lower::transform(&self.linked,&self.tables,&decl.api.result,&event.value,Some(self.program.config.keys()))?}))
             }).collect::<Check<Vec<_>>>()?;
             let entities = session
                 .world
@@ -722,7 +722,7 @@ impl Loaded {
                                 &self.tables,
                                 &decl.api.result,
                                 &value,
-                                true,
+                                Some(self.program.config.keys()),
                             )?,
                         );
                     }

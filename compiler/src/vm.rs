@@ -963,7 +963,9 @@ impl Machine {
                     (Value::Set(_), Some(keys)) => keys.get(index).map(|key| vec![key.clone()]),
                     (Value::Map(_, map), Some(keys)) => keys.get(index).map(|key| {
                         let mut value = place.clone();
-                        value.path.push(Step::Key(key.clone(), tag, map.get(key).map(|(entry, _)| *entry)));
+                        // 这一行的键已经被删掉时，得到的是一个失效的位置，读写它才出故障。
+                        let entry = map.get(key).map_or(Tag(u64::MAX), |(entry, _)| *entry);
+                        value.path.push(Step::Key(key.clone(), tag, Some(entry)));
                         vec![key.clone(), Value::Place(value)]
                     }),
                     _ => None,

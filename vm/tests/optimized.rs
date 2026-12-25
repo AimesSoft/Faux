@@ -142,7 +142,7 @@ fn sample_value(program: &Program, layout: &str) -> Value {
             fields.iter().map(|(field, ty)| (field.clone(), sample_value(program, ty))).collect(),
         ),
         Layout::Array(_) => json!([]),
-        Layout::Map(_) | Layout::RegistryMap(..) => json!({}),
+        Layout::Map(..) => json!({}),
         Layout::Sum(cases) => {
             let (tag, payload) = cases.iter().next().unwrap();
             json!({ tag: sample_value(program, payload) })

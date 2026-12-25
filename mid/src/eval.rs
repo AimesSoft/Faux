@@ -28,6 +28,7 @@ use crate::ir::*;
 use faux_exec::{
     abi::{Id, Layout, Names, Ty},
     ir::{Op as ExecOp, Program, Site},
+    key,
     model::{Body, Cell, Fault, Outcome, Place, Projection, Root, World},
     number::{Number, NumericOp, Overflow},
     reference::{
@@ -539,9 +540,8 @@ impl<'a> Machine<'a> {
                 shape.member_types().into_iter().all(|ty| self.flat(ty))
             }
             Layout::Array(_)
-            | Layout::Map(_)
+            | Layout::Map(..)
             | Layout::FixedArray(..)
-            | Layout::RegistryMap(..)
             | Layout::SaveTicket => false,
             _ => true,
         }
@@ -839,17 +839,11 @@ impl State {
 
     fn map_key(
         &self,
-        machine: &Machine,
-        layout: &Id,
         key: ValueId,
         site: Option<&Site>,
-    ) -> Result<Projection, Failure> {
+    ) -> Result<Id, Failure> {
         let key = self.word(key, site)?;
-        Ok(match &machine.layouts()[layout] {
-            Layout::Map(_) => Projection::Key(key.as_i64().unwrap() as i32),
-            Layout::RegistryMap(..) => Projection::RegistryKey(key.as_str().unwrap().into()),
-            _ => unreachable!("{layout} 不是表"),
-        })
+        Ok(key::name(&key))
     }
 
     // —— 帧与段 ——
@@ -1410,7 +1404,6 @@ impl State {
                 let len = match cell.body() {
                     Body::Array(items) => items.len(),
                     Body::Map(items) => items.len(),
-                    Body::RegistryMap(items) => items.len(),
                     other => unreachable!("求长度的格子不是数组或表：{other:?}"),
                 };
                 let value = json!(len);
@@ -1437,9 +1430,9 @@ impl State {
                 vec![Datum::Word(json!(self.world.entities().contains(&entity)))]
             }
             HasKey(map, key) => {
-                let key = self.map_key(machine, place_layout(ty(*map)), *key, site)?;
+                let key = self.map_key(*key, site)?;
                 let place = self.place(*map);
-                let exists = access(self.world.has_child(&place, &key), name, site)?;
+                let exists = access(self.world.has_child(&place, &Projection::Key(key)), name, site)?;
                 vec![Datum::Word(json!(exists))]
             }
             ArrayContains(array, values) => {
@@ -1464,7 +1457,7 @@ impl State {
                         Projection::Index(index)
                     }
                     ProjKey(_, key) => {
-                        self.map_key(machine, place_layout(ty(*base)), *key, site)?
+                        Projection::Key(self.map_key(*key, site)?)
                     }
                     _ => unreachable!(),
                 };
@@ -1540,21 +1533,15 @@ impl State {
             }
             Put(map, key, values) => {
                 let layout = place_layout(ty(*map));
-                let key = self.map_key(machine, layout, *key, site)?;
-                let (Layout::Map(item) | Layout::RegistryMap(_, item)) = &machine.layouts()[layout]
+                let key = self.map_key(*key, site)?;
+                let Layout::Map(_, item) = &machine.layouts()[layout]
                 else {
                     unreachable!()
                 };
                 let value = self.data(machine, item, values, site)?;
                 let place = self.place(*map);
                 let cfg = &machine.program.config;
-                let result = match key {
-                    Projection::Key(key) => self.world.put(&place, key, item, &value, cfg),
-                    Projection::RegistryKey(key) => {
-                        self.world.put_registry_key(&place, key, item, &value, cfg)
-                    }
-                    _ => unreachable!(),
-                };
+                let result = self.world.put(&place, key, item, &value, cfg);
                 access(result, name, site)?;
                 vec![]
             }
@@ -1565,15 +1552,9 @@ impl State {
                         self.world.pop(&place)
                     }
                     Remove(map, key) => {
-                        let key = self.map_key(machine, place_layout(ty(*map)), *key, site)?;
+                        let key = self.map_key(*key, site)?;
                         let place = self.place(*map);
-                        match key {
-                            Projection::Key(key) => self.world.take_key(&place, key),
-                            Projection::RegistryKey(key) => {
-                                self.world.take_registry_key(&place, &key)
-                            }
-                            _ => unreachable!(),
-                        }
+                        self.world.take_key(&place, &key)
                     }
                     _ => unreachable!(),
                 };
@@ -2495,7 +2476,7 @@ impl Pairing {
         self.witness(reference.stamp(), tested.stamp())?;
         match (reference.body(), tested.body()) {
             (Body::Scalar(a), Body::Scalar(b)) => same(a, b, "格子的值"),
-            (Body::Record(a), Body::Record(b)) | (Body::RegistryMap(a), Body::RegistryMap(b)) => {
+            (Body::Record(a), Body::Record(b)) => {
                 same(
                     &a.keys().collect::<Vec<_>>(),
                     &b.keys().collect(),

@@ -345,9 +345,8 @@ fn flatten(
         }
         Layout::Sum(_)
         | Layout::Array(_)
-        | Layout::Map(_)
+        | Layout::Map(..)
         | Layout::FixedArray(..)
-        | Layout::RegistryMap(..)
         | Layout::SaveTicket => None,
         _ => {
             out.push(value.clone());

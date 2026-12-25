@@ -51,7 +51,7 @@ fn put_rejects_array_value_to_scalar_without_changing_world() {
     let mut world = World::new(&cfg);
     let before = world.clone();
     let site = place("table");
-    assert_eq!(world.put(&site, 1, "i32", &json!(42), &cfg), Err(Fault::InvalidLocation));
+    assert_eq!(world.put(&site, "1".into(), "i32", &json!(42), &cfg), Err(Fault::InvalidLocation));
     assert_eq!(world, before);
 }
 
@@ -61,7 +61,7 @@ fn put_registry_rejects_array_value_to_scalar_without_changing_world() {
     let mut world = World::new(&cfg);
     let before = world.clone();
     let site = place("stock");
-    assert_eq!(world.put_registry_key(&site, "iron".into(), "i32", &json!(42), &cfg),
+    assert_eq!(world.put(&site, "iron".into(), "i32", &json!(42), &cfg),
         Err(Fault::InvalidLocation));
     assert_eq!(world, before);
 }
@@ -96,9 +96,9 @@ fn matching_writes_still_succeed() {
     assert_eq!(world.read(&site), Ok(json!(42)));
     assert_eq!(world.write(&site, "i32", &json!(43), &cfg), Ok(()));
     let root = place("table");
-    assert_eq!(world.put(&root, 1, "Ints", &json!([44]), &cfg), Ok(()));
+    assert_eq!(world.put(&root, "1".into(), "Ints", &json!([44]), &cfg), Ok(()));
     let root = place("stock");
-    assert_eq!(world.put_registry_key(&root, "iron".into(), "Ints", &json!([45]), &cfg), Ok(()));
+    assert_eq!(world.put(&root, "iron".into(), "Ints", &json!([45]), &cfg), Ok(()));
     let root = place("pair");
     let site = world.project(root, Projection::Field("left".into())).unwrap();
     assert_eq!(world.write(&site, "Ints", &json!([46]), &cfg), Ok(()));

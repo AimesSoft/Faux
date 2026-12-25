@@ -21,8 +21,8 @@ enum Shape {
     Array(Id, Option<usize>),
     /// 成员按名字排序。
     Record(Box<[(String, Id)]>),
-    Map(Id),
-    RegistryMap(Id, Id),
+    /// 键和值。
+    Map(Id, Id),
     /// 分支按名字排序。
     Sum(Box<[(String, Id)]>),
     /// 外壳不能构造的值，或会话里没有的布局。
@@ -63,8 +63,7 @@ impl Fits {
                 Layout::Array(item) => Shape::Array(id(item), None),
                 Layout::FixedArray(item, len) => Shape::Array(id(item), Some(*len)),
                 Layout::Record(fields) => Shape::Record(members(fields.iter().collect())),
-                Layout::Map(item) => Shape::Map(id(item)),
-                Layout::RegistryMap(key, item) => Shape::RegistryMap(id(key), id(item)),
+                Layout::Map(key, item) => Shape::Map(id(key), id(item)),
                 Layout::Sum(cases) => Shape::Sum(members(cases.iter().collect())),
             })
             .chain([Shape::Never])
@@ -92,6 +91,15 @@ impl Fits {
         self.names.binary_search(layout).is_ok_and(|id| self.shape(value, id as Id))
     }
 
+    /// 表键的名字，见 [`faux_exec::key::name`]。
+    fn key(&self, name: &str, id: Id) -> bool {
+        match &self.shapes[id as usize] {
+            Shape::Registry(entries) => member(entries, name),
+            Shape::Text => true,
+            _ => serde_json::from_str(name).is_ok_and(|key: Value| self.shape(&key, id) && faux_exec::key::name(&key) == name),
+        }
+    }
+
     fn shape(&self, value: &Value, id: Id) -> bool {
         match &self.shapes[id as usize] {
             Shape::I32 => value.as_i64().is_some_and(|number| i32::try_from(number).is_ok()),
@@ -113,14 +121,8 @@ impl Fits {
                         cell.is_some_and(|cell| self.shape(cell, *ty))
                     })
             }),
-            Shape::Map(item) => value.as_object().is_some_and(|rows| {
-                rows.iter().all(|(key, row)| {
-                    key.parse::<i32>().is_ok_and(|number| number.to_string() == *key) && self.shape(row, *item)
-                })
-            }),
-            Shape::RegistryMap(key, item) => value.as_object().is_some_and(|rows| {
-                matches!(&self.shapes[*key as usize], Shape::Registry(entries)
-                    if rows.iter().all(|(key, row)| member(entries, key) && self.shape(row, *item)))
+            Shape::Map(key, item) => value.as_object().is_some_and(|rows| {
+                rows.iter().all(|(name, row)| self.key(name, *key) && self.shape(row, *item))
             }),
             Shape::Sum(cases) => value.as_object().is_some_and(|row| {
                 row.len() == 1
@@ -151,7 +153,7 @@ mod tests {
             "kind": {"RegistryId": ["stone", "dirt", "air"]},
             "pair": {"Record": {"b": "i32", "a": "kind"}},
             "list": {"Array": "pair"}, "two": {"FixedArray": ["i32", 2]},
-            "map": {"Map": "bool"}, "table": {"RegistryMap": ["kind", "i64"]},
+            "map": {"Map": "bool"}, "named": {"Map": ["text", "bool"]}, "paired": {"Map": ["two", "i32"]}, "table": {"RegistryMap": ["kind", "i64"]},
             "sum": {"Sum": {"hit": "pair", "miss": "text"}}, "broken": {"Array": "gone"}
         }))
         .unwrap();
@@ -161,6 +163,7 @@ mod tests {
             json!(1), json!(-1), json!(3_000_000_000u64), json!(true), json!("dirt"), json!("lava"), json!(null), json!([]),
             pair.clone(), json!({"a": "lava", "b": 1}), json!({"a": "dirt"}), json!({"a": "dirt", "b": 1, "c": 2}),
             json!([pair]), json!([1, 2]), json!([1, 2, 3]), json!({"1": true}), json!({"01": true}), json!({"dirt": 5}),
+            json!({"[1,2]": 5}), json!({"[1, 2]": 5}), json!({"[1]": 5}),
             json!({"hit": pair}), json!({"miss": "x"}), json!({"none": "x"}), json!({"hit": pair, "miss": "x"}),
         ];
         for layout in layouts.keys().cloned().chain(["gone".to_owned()]) {
