@@ -1,9 +1,12 @@
 //! 任意键的表和集合：随机拼出的系统逐个执行，exec、字节码（原样与优化后）和原生会话的状态、
-//! 故障种类与位点都一致；跑完的世界存档后换一个会话读回来也一致。
+//! 故障种类与位点都一致；没有模组时还核对不带区域入口的两种镜像：封闭会话和共享世界的逐操作桥。
+//! 跑完的世界存档后换一个会话读回来也一致。
 
 use faux::{SourceFile, library::complete};
-use faux_exec::{model::{Place, Root}, reference::{FrameMeter, Session as Oracle}};
-use faux_native::aot::{AotModule, infer_domains};
+use faux_exec::{abi::{Binding, Domain, EntryKey, EntryKind, Meter, SessionPlan}, ir::Program,
+    model::{Place, Root}, reference::{FrameMeter, Session as Oracle}};
+use faux_native::{aot::{AotModule, AotSession, compile_image, infer_domains},
+    program::{Image, lower_all_native, lower_shared, run::{MixedTable, Session as Sealed}}};
 use faux_pipeline::{Script, load_modules};
 use std::fmt::Write;
 
@@ -181,6 +184,15 @@ fn body(source: &str, system: &str) -> String {
     source.split("\nsystem ").find(|text| text.starts_with(&format!("{name} "))).unwrap_or_default().to_owned()
 }
 
+/// 每个区域都绑定原生符号、没有区域入口的会话：表操作全部经逐操作桥执行。
+fn bridge_plan(program: &Program, image: &Image) -> SessionPlan {
+    let entries = image.symbols.iter().map(|(region, index)| (
+        EntryKey { region: region.clone(), instance: vec![], domain: Domain::Sim, kind: EntryKind::Call, meter: Meter::Base },
+        Binding::Signed(format!("region{index}")),
+    )).collect();
+    SessionPlan { session: program.config.session.clone(), entries }
+}
+
 fn check(seed: u64, patched: bool) {
     let (source, names) = program(seed, 60);
     if let Some(path) = std::env::var_os("KEYED_SOURCE") { std::fs::write(path, &source).unwrap(); }
@@ -202,6 +214,20 @@ fn check(seed: u64, patched: bool) {
     let plain = faux_vm::compile(&current.program).unwrap();
     let (optimized, _) = faux_vm::compile_optimized(&current.program, faux_vm::Passes::ALL, Default::default()).unwrap();
     let mut native = module.session(None).unwrap();
+    let mut roots = names.clone();
+    roots.push("base::setup".into());
+    let [mut bridged, sealed] = [lower_shared(&current.program, &roots, false).unwrap(), lower_all_native(&current.program, &roots).unwrap()];
+    bridged.attach_region_fields();
+    let [bridged_library, sealed_library] = [&bridged, &sealed].map(|image| {
+        compile_image(image, &dir, &image.symbols.values().copied().collect::<Vec<_>>(), true).unwrap().library
+    });
+    let table = MixedTable { program: &current.program, image: &bridged, library: bridged_library, sites: bridged.sites.clone().into() };
+    let mut bridge_code = faux_vm::compile(&current.program).unwrap();
+    bridge_code.set_base_ids(bridged.base_ids().unwrap().clone());
+    let mut bridge = (!patched).then(|| {
+        AotSession::from_mixed(unsafe { table.session(&bridge_code, &bridge_plan(&current.program, &bridged)) }.unwrap())
+    });
+    let mut closed = (!patched).then(|| unsafe { Sealed::new(&current.program, &sealed, &sealed_library) }.unwrap());
     let mut oracle = Oracle::new(&current.program).unwrap();
     let mut fast = [("字节码", plain.simulation()), ("优化字节码", optimized.simulation())];
     let mut dice = Dice(seed + 77);
@@ -227,11 +253,21 @@ fn check(seed: u64, patched: bool) {
             assert_eq!(session.resources(), resources, "{engine}资源不同：{}", context());
             assert_eq!(session.entities(), entities, "{engine}实体不同：{}", context());
         }
-        let actual = native.step(system, vec![], meter()).unwrap().err().map(|fault| (fault.kind, fault.site));
-        assert_eq!(actual, expected, "原生故障不同：{}", context());
-        let snapshot = native.snapshot();
-        for (resource, value) in &snapshot.resources { assert_eq!(*value, resources[resource], "原生资源 {resource} 不同：{}", context()); }
-        assert_eq!(snapshot.entities, entities, "原生实体不同：{}", context());
+        for (engine, session) in [("原生", Some(&mut native)), ("逐操作桥", bridge.as_mut())] {
+            let Some(session) = session else { continue };
+            let actual = session.step(system, vec![], meter()).unwrap().err().map(|fault| (fault.kind, fault.site));
+            assert_eq!(actual, expected, "{engine}故障不同：{}", context());
+            let snapshot = session.snapshot();
+            for (resource, value) in &snapshot.resources { assert_eq!(*value, resources[resource], "{engine}资源 {resource} 不同：{}", context()); }
+            assert_eq!(snapshot.entities, entities, "{engine}实体不同：{}", context());
+        }
+        if let Some(session) = &mut closed {
+            let input = session.prepare_inputs(&[]);
+            let actual = session.step_prepared(system, &input, meter().budget, meter().fuel).err().map(|fault| (fault.kind, fault.site));
+            assert_eq!(actual, expected, "封闭会话故障不同：{}", context());
+            for (resource, value) in &resources { assert_eq!(session.resource(resource), *value, "封闭会话资源 {resource} 不同：{}", context()); }
+            assert_eq!(session.entities(), entities, "封闭会话实体不同：{}", context());
+        }
         steps += 1;
         faults += usize::from(expected.is_some());
     }
@@ -256,7 +292,7 @@ fn check(seed: u64, patched: bool) {
         assert_eq!(loaded.resources(), fast[0].1.resources(), "{name} 读档后接着跑的资源不同：{}", body(&source, &system[0]));
         for (resource, value) in &reopened.snapshot().resources { assert_eq!(*value, loaded.resources()[resource], "{name} 原生读档后接着跑的资源不同"); }
     }
-    drop((native, reopened));
+    drop((native, reopened, bridge, closed));
     drop(module);
     std::fs::remove_dir_all(dir).unwrap();
 }
