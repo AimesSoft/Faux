@@ -26,7 +26,7 @@ append:5 - Return "u"
     let image = lower_shared_hosted(&program, &roots, true).unwrap();
     let ids = runtime_ids(&program);
     for name in &roots {
-        let legacy = hosted::Lowering::compile(&program, &ids, name, 0, false, false, false, &mut Default::default()).unwrap();
+        let legacy = hosted::Lowering::compile(&program, &ids, name, 0, false, false, false, false, &mut Default::default()).unwrap();
         let generated = image.hosted.iter().filter(|entry| entry.target == *name);
         assert!(generated.clone().next().is_some());
         for entry in generated.chain([&legacy]) {

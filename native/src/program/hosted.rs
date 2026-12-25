@@ -806,19 +806,26 @@ impl<'a> Emitter<'a> {
                         }
                     }).collect::<Lowered<BTreeMap<_, _>>>()?;
                     if self.guarded {
+                        let known = self.image.guards.len();
                         let index = match self.image.guards.iter().position(|(old, _)| old == callee) {
                             Some(index) => index,
                             None => {
                                 self.image.guards.push((callee.clone(), optimized::callee_fact(self.program, callee).ok_or("被调者没有 Callee 事实")?));
-                                self.image.guards.len() - 1
+                                known
                             }
                         };
-                        writeln!(body, "if (__builtin_expect(entry->guards[{index}] != 0, 0)) {{").unwrap();
+                        let mut patched = String::new();
                         let params = &callee_region.header.signature.params;
-                        self.interpret(body, params, &bindings, index, &val(&slots, dst)?, nested)?;
-                        writeln!(body, "}} else {{").unwrap();
+                        let lent = self.interpret(&mut patched, params, &bindings, index, &val(&slots, dst)?, nested).is_ok();
+                        if lent {
+                            writeln!(body, "if (__builtin_expect(entry->guards[{index}] != 0, 0)) {{\n{patched}}} else {{").unwrap();
+                        } else {
+                            // 实参借不出去的调用不留检查：被调者没被改过就是这个版本的前提。
+                            self.image.guards.truncate(known);
+                            self.image.inlined.insert(callee.clone());
+                        }
                         self.function(body, callee, bindings, &val(&slots, dst)?)?;
-                        writeln!(body, "}}").unwrap();
+                        if lent { writeln!(body, "}}").unwrap(); }
                     } else {
                         self.function(body, callee, bindings, &val(&slots, dst)?)?;
                     }

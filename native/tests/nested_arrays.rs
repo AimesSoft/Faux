@@ -149,31 +149,57 @@ fn program(seed: u64, systems: usize) -> (String, Vec<String>) {
     (source, names)
 }
 
+/// 模组给带位置参数的函数打的补丁：改参数本身、改参数所在的数组、多调一次、整段替换。
+const PATCHES: &[(&str, &[&str])] = &[
+    ("bump", &["before { host.r.cells.push(host.k) }", "after { host.r.label = \"p{host.k}\"; host.r.at.a += 1 }",
+        "around(r, k) { next(&r, k + 1); if k > 5 { next(&r, k) } }", "after { board.rows.push(row(2, host.k)); host.r.mark += 1 }"]),
+    ("grow", &["before { if host.k > 6 { host.cells.clear() } }", "replace(cells, k) { cells.push(k * 2) }"]),
+    ("trade", &["after { host.a += host.b }", "around(a, b) { next(&b, &a); a += 3 }", "before { if host.a == 4 { board.rows.clear() } }"]),
+    ("wipe", &["before { host.mark += 1 }", "replace(mark, k) { mark += k }"]),
+    ("shrink", &["after { host.cell += 2 }"]),
+    ("recycle", &["before { host.mark = 3 }", "after { out.n += i64(host.mark) }"]),
+    ("refill", &["before { host.cell *= 2 }"]),
+    ("total", &["map(t) { t + i64(host.cells.len()) }", "before { out.n += 1 }"]),
+];
+
+fn addon(seed: u64) -> String {
+    let mut dice = Dice(seed * 0x5851_F42D + 9);
+    let mut text = "module addon : sim\nuse base.*\nuse std.game.*\nuse std.list.*\n".to_owned();
+    for (number, (target, advice)) in PATCHES.iter().enumerate() {
+        if number as u64 != seed % PATCHES.len() as u64 && dice.roll(2) == 0 { continue; }
+        writeln!(text, "patch p{number} on {target} {{ {} }}", advice[dice.roll(advice.len() as u64) as usize]).unwrap();
+    }
+    text
+}
+
 /// 出错时只列当步系统的源码。
 fn body(source: &str, system: &str) -> String {
     let name = system.rsplit("::").next().unwrap();
     source.split("\nsystem ").find(|text| text.starts_with(&format!("{name} "))).unwrap_or_default().to_owned()
 }
 
-fn check(seed: u64) {
+fn check(seed: u64, patched: bool) {
     let (source, names) = program(seed, 40);
-    let name = format!("nested-{seed}");
+    let name = format!("nested-{seed}{}", if patched { "-patched" } else { "" });
     let dir = std::env::temp_dir().join(format!("faux-{name}-{}", std::process::id()));
     let base = complete(vec![SourceFile { path: "base.fx".into(), text: source.clone(), is_mod: false }]);
     let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
-    let artifacts = || faux::emit_artifacts(&base).unwrap_or_else(|errors| {
+    let mut all = base.clone();
+    if patched { all.push(SourceFile { path: "addon.fx".into(), text: addon(seed), is_mod: true }); }
+    let artifacts = |files: &[SourceFile]| faux::emit_artifacts(files).unwrap_or_else(|errors| {
         for error in &errors { eprintln!("{error}"); }
         for (n, line) in source.lines().enumerate().skip(30) { eprintln!("{} {line}", n + 1); }
+        eprintln!("{}", addon(seed));
         panic!("源码有错")
     });
-    let baseline = load_modules(artifacts(), base.len(), &script).unwrap();
-    let mut current = load_modules(artifacts(), base.len(), &script).unwrap();
+    let baseline = load_modules(artifacts(&base), base.len(), &script).unwrap();
+    let mut current = load_modules(artifacts(&all), base.len(), &script).unwrap();
     let domains = infer_domains(&current);
-    if std::env::var_os("NEST_SOURCE").is_some() { eprintln!("{source}"); }
+    if std::env::var_os("NEST_SOURCE").is_some() { eprintln!("{source}\n{}", addon(seed)); }
     let (module, _) = AotModule::compile_with_mods(&baseline, &mut current, None, &domains, &dir).unwrap();
     let hosted = module.hosted_entries();
     let missing: Vec<_> = names.iter().filter(|name| !hosted.contains(&name.as_str())).collect();
-    assert!(missing.is_empty(), "没走原生入口：{missing:?}");
+    assert!(missing.is_empty(), "{name} 没走原生入口：{missing:?}\n{}{}", body(&source, missing[0]), if patched { addon(seed) } else { String::new() });
     let mut native = module.session(None).unwrap();
     let mut oracle = Oracle::new(&current.program).unwrap();
     let mut dice = Dice(seed + 77);
@@ -203,11 +229,17 @@ fn check(seed: u64) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn random_programs_match_the_reference() {
+fn check_seeds(patched: bool) {
     let seeds: Vec<u64> = match std::env::var("NEST_SEED") {
         Ok(seed) => vec![seed.parse().unwrap()],
         Err(_) => (1..=6).collect(),
     };
-    std::thread::scope(|scope| for seed in seeds { scope.spawn(move || check(seed)); });
+    std::thread::scope(|scope| for seed in seeds { scope.spawn(move || check(seed, patched)); });
 }
+
+#[test]
+fn random_programs_match_the_reference() { check_seeds(false); }
+
+/// 被改的函数由解释器执行，调用它们的系统仍走原生入口。
+#[test]
+fn random_programs_with_patched_functions_match_the_reference() { check_seeds(true); }
