@@ -84,7 +84,8 @@ struct CliArgs {
     save_dir: Option<PathBuf>,
     load_save: Option<String>,
     fps_cursor: bool,
-    send_inputs: Vec<String>,
+    /// 哪一帧送入什么输入。
+    send_inputs: Vec<(u64, String)>,
 }
 
 const USAGE: &str = "用法：
@@ -110,7 +111,15 @@ const USAGE: &str = "用法：
         --scale <倍数>                  离屏模式一个逻辑像素占几个物理像素（默认 1，手机一般是 3）
         --gpu-times                     离屏模式最后把末帧连画许多遍，报告各绘制通道 GPU 毫秒数的中位数
         --shots <起始帧>:<间隔>         离屏模式沿途连拍，文件名在 --headless-png 后面加上帧号
-        --send-input <JSON>             离屏模式第 0 帧注入的 InputEvent（可重复）";
+        --send-input <[帧:]JSON>        离屏模式在某一帧（默认第 0 帧）注入的 InputEvent，如 30:{\"Key\":[\"KeyE\",true]}（可重复）";
+
+/// `帧:JSON`；不写帧号就是第 0 帧。JSON 对象不会以数字加冒号开头。
+fn timed_input(raw: String) -> (u64, String) {
+    match raw.split_once(':').and_then(|(frame, input)| Some((frame.parse().ok()?, input.to_owned()))) {
+        Some(timed) => timed,
+        None => (0, raw),
+    }
+}
 
 fn parse_args() -> Result<CliArgs, String> {
     parse_args_from(std::env::args().skip(1))
@@ -144,7 +153,10 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-h" | "--help" => return Err(USAGE.into()),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
             "--mod" => {
                 let p = args.next().ok_or("--mod 缺少文件路径")?;
                 cli.sources.push((p, true));
@@ -203,7 +215,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
             "--fps-cursor" => cli.fps_cursor = true,
             "--headless-png" => cli.headless_png = Some(PathBuf::from(args.next().ok_or("--headless-png 缺少路径")?)),
             "--sound-wav" => cli.sound_wav = Some(PathBuf::from(args.next().ok_or("--sound-wav 缺少路径")?)),
-            "--send-input" => cli.send_inputs.push(args.next().ok_or("--send-input 缺少 JSON 事件")?),
+            "--send-input" => cli.send_inputs.push(timed_input(args.next().ok_or("--send-input 缺少 JSON 事件")?)),
             other => cli.sources.push((other.into(), false)),
         }
     }
@@ -367,18 +379,17 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let mut last_frame_cmds = protocol::FrameCommands::default();
 
     let mut recorder = cli.sound_wav.as_ref().map(|_| sound::Recorder::default());
-    let empty_raw: &[String] = &[];
     for frame_idx in 0..total_frames {
         let prefix = if frame_idx == 0 {
             vec![HostInput::Resize(logical[0], logical[1])]
         } else {
             Vec::new()
         };
-        let raw_inputs = if frame_idx == 0 { cli.send_inputs.as_slice() } else { empty_raw };
+        let raw_inputs = cli.send_inputs.iter().filter(|(frame, _)| *frame == frame_idx).map(|(_, input)| input.clone()).collect::<Vec<_>>();
         let suffix = [HostInput::Tick(cli.step)];
 
         let t_step = Instant::now();
-        let outcome = host.step_headless_inputs(&prefix, raw_inputs, &suffix)?;
+        let outcome = host.step_headless_inputs(&prefix, &raw_inputs, &suffix)?;
         step_total_ns += t_step.elapsed().as_nanos();
 
         match outcome {

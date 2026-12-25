@@ -966,6 +966,8 @@ impl<'a> Resolver<'a> {
                 None if ctx.patch.is_some() && (name == "host" || name == "next") => {
                     self.error(ctx.file, expr.pos, format!("`{name}` 不能用在这里"))
                 }
+                None if name == "default" =>
+                    self.error(ctx.file, expr.pos, "`default` 只能写在模块变量的初值里；这里请写出值，结构体有默认值的字段可以省略"),
                 None => {
                     let mut modules: Vec<_> = self.out.symbols.iter()
                         .filter(|s| s.kind == SymKind::State && s.name == *name)
@@ -1167,6 +1169,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn missing_selector(&mut self, host: &Ctx, path: &Path, file: usize, pos: Pos) {
+        let name = path.join(".");
+        let message = if self.lookup_path(host, path) == Some(Target::Intrinsic) { runner_only(&name) }
+            else { format!("选择器里找不到 `{name}`") };
+        self.error(file, pos, message);
+    }
+
     /// 补丁。目标必须存在；落在目标的哪个节点上、`host.x` 是否成立，由后面的阶段核对。
     fn patch(&mut self, ctx: &mut Ctx, patch: &Patch, pos: Pos, decl: usize) {
         let patchable = [SymKind::Routine, SymKind::Const, SymKind::State, SymKind::Patch, SymKind::Generate];
@@ -1176,6 +1185,8 @@ impl<'a> Resolver<'a> {
             target => target,
         };
         match target {
+            Some(Target::Intrinsic) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
+            Some(Target::Sym(id)) if self.runner(&self.out.symbols[id.0]) => self.error(ctx.file, pos, runner_only(&patch.target.join("."))),
             Some(Target::Sym(id) | Target::Method(id)) if patchable.contains(&self.kind(id)) => {
                 // 选择器描述的是本体的代码，其中的名字按本体那个模块的视角查找。
                 self.out.patch_targets.insert((ctx.file, decl), id);
@@ -1189,7 +1200,7 @@ impl<'a> Resolver<'a> {
                     if let Some(selector) = self.named_selector(&host, path, wanted) {
                         self.out.selectors.insert((ctx.file, decl), selector);
                     } else {
-                        self.error(ctx.file, pos, format!("选择器里找不到 `{}`", path.join(".")));
+                        self.missing_selector(&host, path, ctx.file, pos);
                     }
                 }
                 if let Site::Structure(steps) = &patch.site {
@@ -1201,11 +1212,11 @@ impl<'a> Resolver<'a> {
                             "match" => SymKind::Enum,
                             _ => continue,
                         };
-                        let path = name.split('.').map(str::to_owned).collect();
+                        let path: Path = name.split('.').map(str::to_owned).collect();
                         if let Some(selector) = self.named_selector(&host, &path, wanted) {
                             selectors.insert(step.name.clone(), selector);
                         } else {
-                            self.error(ctx.file, pos, format!("选择器里找不到 `{name}`"));
+                            self.missing_selector(&host, &path, ctx.file, pos);
                         }
                     }
                     self.out.structural_selectors.insert((ctx.file, decl), selectors);
@@ -1270,4 +1281,8 @@ pub(crate) fn as_path(expr: &Expr) -> Option<Path> {
         }
         _ => None,
     }
+}
+
+fn runner_only(name: &str) -> String {
+    format!("`{name}` 由运行器直接执行，补丁包不住它；请给调用它的函数打补丁，或在调用它的语句上加标记再选那条语句")
 }

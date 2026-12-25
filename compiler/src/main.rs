@@ -25,6 +25,10 @@ fn main() -> ExitCode {
         println!("fauxc {}「涨潮」", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     if args.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
