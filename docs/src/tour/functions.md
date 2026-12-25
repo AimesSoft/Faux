@@ -1,6 +1,6 @@
 # 函数与传递方式
 
-本页介绍函数声明、参数默认值、类型上的函数、四种参数传递方式以及可选断言。
+本页介绍函数声明、参数默认值、类型上的函数、四种参数传递方式、函数值与匿名函数以及可选断言。
 
 ## 函数声明与默认值
 
@@ -95,6 +95,52 @@ fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
 - 类型严格匹配：按值传递时 `T` 可以自动抬升为 `T?`，但用 `&x` 交给 `ref` / `inout` 参数、或用 `move x` 交给 `own` 参数时，类型必须完全相同，因为被调者操作的是原槽本身。
 - 移交后失效：`move x` 之后不能再使用 `x`。在条件分支里，只要任意一支移交了 `x`，分支之后 `x` 都算已经移交；在循环体内不能 `move` 循环外面声明的变量。
 - 重叠检查：同一次调用中显式传入两个指向重叠位置的 `inout` 实参（例如 `transfer(&bag, &bag, "药水", 1)`）时，若两者是同一个变量、同一个字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入函数前检查（若补丁用 `next(...)` 换了实参，进入下游前会再检查一次）。位置的完整规则见 [位置与别名](places.md)。
+
+## 函数值与匿名函数
+
+函数可以作为值传递或保存。除了直接传入非泛型、有函数体的具名普通函数（例如 `double`），还可以就地写匿名函数：
+
+- 语法写作 `fn(参数列表) { 函数体 }`，例如 `fn(x: i32) { x * 10 }`、`fn(acc: i32, x: i32) { acc + x }`。参数必须写明类型（也可以写 `ref`、`inout`、`own` 传递方式），不能带默认值；返回类型通常可以省略由函数体或上下文推导，也可以显式写成 `fn(x: i32) -> i32 { x * 10 }`。
+- 匿名函数可以捕获外层局部变量，捕获的是创建那一刻的值快照；不能修改捕获到的外层变量，也不能捕获位置（`ref` / `inout` 参数或 `alias`）、票据（`unique struct`）或不逃逸的函数值，也不能在体内写 `yield`。
+- 作为形参类型时写作 `fn(参数类型列表) -> 返回类型`（无返回值时省略 `-> 返回类型`，参数类型前可带 `ref` / `inout` / `own`，例如 `fn(ref i32) -> i32`）。调用函数值时按位置传参，不能写参数名。
+- 默认的函数类型是纯函数（不能读写会话状态）；若需要读写模拟状态，写作 `sim fn(...) -> ...`。
+
+引入 `std.list.*` 后，数组的 `map`、`filter`、`fold`、`find`、`count`、`sort_by` 等方法都通过函数值形参接收回调。
+
+不带 `escaping` 的函数类型（如形参 `f: fn(i32) -> i32`）是不逃逸的：在函数体内只能直接调用它，或者继续传给另一个不逃逸的形参，不能把它存进局部变量、数组或结构体字段，也不能返回。如果函数值需要活过当前调用——例如存进结构体字段、放进数组或模块状态，或者作为返回值返回——类型前必须加上 `escaping`（例如 `escaping fn(i32) -> i32` 或 `escaping sim fn(i32) -> i32`）。
+
+```fx
+// fn_values.fx
+module demo.fn_values : sim
+use std.list.*
+
+struct Handler {
+    run: escaping fn(i32) -> i32
+}
+
+fn double(x: i32) -> i32 { x * 2 }
+
+fn apply(x: i32, f: fn(i32) -> i32) -> i32 {
+    f(x)
+}
+
+fn make_adder(bias: i32) -> escaping fn(i32) -> i32 {
+    fn(x: i32) { x + bias }
+}
+
+fn demo() -> i32 {
+    let xs: [i32] = [1, 2, 3]
+    let scaled = xs.map(fn(x: i32) { x * 10 })
+    let total = scaled.fold(0, fn(acc: i32, x: i32) { acc + x })
+
+    let a = apply(4, double)
+    let h1 = Handler { run: double }
+    let h2 = Handler { run: make_adder(5) }
+    total + a + h1.run(3) + h2.run(3)
+}
+```
+
+直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 `xs.map(fn(x: i32) { x * 10 })` 和 `apply(4, double)`）；单独绑定到 `let` 的函数值默认带有 `escaping`，因此可以直接存进 `Handler.run` 字段，但不能再直接传给不逃逸的 `fn(...)` 形参。运行 `fauxc run fn_values.fx --call demo.fn_values.demo --frames 0` 返回 `82`（`60 + 8 + 6 + 8`）。
 
 ## 可选断言：`pure`、`touches`、`nosuspend`
 

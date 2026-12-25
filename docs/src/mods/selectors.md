@@ -1,6 +1,6 @@
 # 选择器与宿主变量
 
-本页介绍如何用 `at` 选择器定位函数体内部的单个节点、用 `#名` 与 `#名:` 标记表达式或语句锚点、用 `host.` 访问宿主作用域里的变量，以及选择器在编译、加载与本体升级时的绑定机制。
+本页介绍如何用 `at` 选择器定位函数体内部的单个节点（包括调用、锚点、结构路径）、用 `#名` 与 `#名:` 标记表达式或语句锚点、用 `host.` 访问宿主作用域里的变量，以及选择器在编译、加载与本体升级时的绑定机制。
 
 ## 选中函数体内部的一处
 
@@ -8,11 +8,12 @@
 
 | 选择器写法 | 选中的节点 |
 | :--- | :--- |
-| `at call f` 或 `at call f[2]` | 函数体内对 `f` 的那次调用（内层施用节点，实参已求值）；不写序号时要求恰好匹配一处 |
+| `at call f` 或 `at call f[2]` | 函数体内对 `f` 的那次调用（内层施用节点，实参已求值）；方法调用写上类型名，如 `at call V.twice`；不写序号时要求恰好匹配一处 |
 | `at #名` | 按 `#名`（表达式锚点）或 `#名:`（语句锚点）所标节点自身种类绑定 |
 | `at expr #名` | 用 `#名` 标记的整棵表达式节点，或用 `#名:` 标记的整条语句节点 |
 | `at match 枚举名` | 函数体内匹配该枚举的 `match` 表达式（配合 `case` 增加分支） |
 | `at init 局部名` | 某个局部变量的初值表达式 |
+| `at 步骤 > 步骤 …` 或 `at .. > 步骤` | 从声明出发按语法结构一步步定位到单个节点，如 `at if > then > call max > arg 2`、`at .. > lit 5` |
 
 ## 本体与补丁示例
 
@@ -61,6 +62,10 @@ patch double_base on attack at expr #base {
 `at call` 选中调用的内层节点：进入补丁时，目标函数与实参都已求值完毕。不调用 `next` 不会撤销实参表达式已经产生的副作用；调用多次 `next` 也不会把实参表达式重新求一遍，而是把已求得的值与同一个逻辑位置交给下游（也可以按原签名显式改传实参）。
 
 `at call f` 对应补丁的参数列表由 `f` 的声明决定：按声明顺序逐个对应，类型取这次调用实际确定的具体类型，传递方式（按值、`ref`、`inout`、`own`）保持不变。写成 `x.f(...)` 形式的方法调用中，接收者 `x` 排在第一个参数位；调用处省略、使用了默认值的参数也包含在参数列表里。
+
+选中类型上的方法调用时，选择器里必须写上类型名，例如 `at call V.twice`；只写方法名 `twice` 会找不到目标。
+
+`spawn`、`destroy`、`emit` 由运行器直接执行，补丁包不住它们。无论是把它们直接作为 `on` 的目标，还是在函数体内写 `at call spawn`、`at call destroy`、`at call emit`，编译器都会报错。需要改写这样的地方，可以给调用它的函数打补丁，或者由本体在那条语句上加 `#名:` 标签，再通过 `at #名` 选中那条语句。
 
 如果函数体里多次调用同一个函数，可以用序号（从 `1` 起）选中特定一次：
 
@@ -157,6 +162,67 @@ patch around_record on execute at #record {
 记录后
 12
 ```
+
+### 结构路径选择器
+
+当本体没有预先留 `#名` 锚点，或者要精确选中某次调用的某个实参、某个分支里的字面量或表达式时，可以用结构路径选择器从目标声明出发一步步往里走。
+
+路径里的 `>` 表示“直接下一层”（不是大于号），`..` 表示跳过零层或多层（`..` 不能写在路径末尾）。对函数而言，如果第一步不写 `body` 或 `..`，路径会自动从函数体顶层开始匹配。例如 `at if > then > call max > arg 2` 选中顶层 `if` 的 `then` 分支里对 `max` 调用的第 2 个实参，`at .. > lit 5` 选中函数内任意深度的字面量 `5`。
+
+每一步可以是以下形式之一：
+
+- 带参数的步骤：`call 名字`（选方法调用时同样写上类型名，如 `call V.twice`）、`match 类型`、`let 名字`、`field 名字`、`init 名字`、`name 名字`、`arg 序号`（从 `1` 起的正整数）、`binary 运算符`（如 `binary +`、`binary ==`、`binary and`、`binary ??`）、`lit 值`（整数、小数、带负号的数值、字符串以及 `true`、`false`、`none`）。
+- 单词步骤：控制与语句节点 `if`、`then`、`else`、`cond`、`loop`（匹配 `for`、`while` 和 `loop`）、`body`、`return`、`fn`（匿名函数）、`block`、`assign`、`alias`、`guard`、`with`、`break`、`continue`、`yield`、`defer`、`start`、`define`、`default`（函数参数默认值），以及表达式节点 `array`、`tuple`、`record`、`update`、`index`、`unary`、`try`、`force`。
+
+如果同一层里出现多个相同步骤，在步后面写 `#序号`（从 `1` 起）区分，例如 `call max #2` 表示这一层的第二次 `max` 调用。
+
+路径必须恰好选中一处。如果命中 0 处或超过 1 处，编译器会报错；命中多处时，错误信息会列出所有候选节点各自的完整路径，直接从中抄一条写进 `at` 后面即可：
+
+```text
+选择器应当恰好选中一处，实际选中 2 处：body > if > then > lit 0；body > if > else > lit 0
+```
+
+下面的本体模块 `game.calc` 包含一个类型方法 `V.twice` 和两处 `max` 调用，模组 `calc_mod` 用结构路径选择器与方法调用选择器分别改写三处：
+
+```fx
+// calc.fx（本体）
+module game.calc : sim
+
+struct V { n: i32 }
+fn V.twice(self: V) -> i32 { self.n * 2 }
+
+fn score(v: V, bonus: bool) -> i32 {
+    if bonus {
+        max(v.twice(), 3) + max(1, 4)
+    } else {
+        5
+    }
+}
+
+fn demo() -> i32 {
+    score(V { n: 2 }, true) * 100 + score(V { n: 2 }, false)
+}
+```
+
+```fx
+// calc_mod.fx（模组）
+module calc_mod : sim
+use game.calc.{V, score}
+
+patch raise_second on score at if > then > binary + > call max #2 > arg 2 {
+    add 6
+}
+
+patch raise_fallback on score at .. > lit 5 {
+    add 2
+}
+
+patch boost_twice on score at call V.twice {
+    map(r) { r + 1 }
+}
+```
+
+不装模组运行 `fauxc run calc.fx --call game.calc.demo --frames 0` 返回 `805`；加上 `--mod calc_mod.fx` 后，`v.twice()` 变为 `5`、第二个 `max` 的第 2 个实参变为 `10`、`else` 里的 `5` 变为 `7`，返回 `1507`。
 
 ## 访问宿主变量：`host.`
 

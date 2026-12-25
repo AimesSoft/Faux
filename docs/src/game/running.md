@@ -116,4 +116,4 @@ fauxc run counter_save.fx \
 
 完整的命令行选项与 JSON 格式见 [编译器 `fauxc`](../reference/compiler.md)；如果想看一个完整游戏与多个模组协同运行的示范，见 [运行《潮庭》](playing-tidegarden.md)。
 
-接下来读什么：进入“写模组”一章，从 [第一个模组：纯内容包](../mods/first-mod.md) 开始。
+接下来读什么：[不开窗口测试游戏](testing.md)。
