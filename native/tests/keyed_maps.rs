@@ -310,3 +310,56 @@ fn random_keyed_programs_match_the_reference() { check_seeds(false); }
 
 #[test]
 fn random_keyed_programs_match_with_extended_key_types() { check_seeds(true); }
+
+/// 存档里容器的 `gen` 和数组项前面的编号是引擎内部的戳，比较前归零。
+fn without_stamps(save: &impl serde::Serialize) -> serde_json::Value {
+    fn clear(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (name, field) in fields {
+                    if name == "gen" { *field = 0.into(); }
+                    if name == "Array" { for item in field["items"].as_array_mut().unwrap() { item[0] = 0.into(); } }
+                    clear(field);
+                    // 注册表键在两边的书写次序不同；读回后都按键重新排。
+                    if let ("entries" | "items", Some(rows)) = (name.as_str(), field.as_array_mut())
+                        && rows.iter().all(|row| row[0]["Id"].is_object() || row["Id"].is_object()) { rows.sort_by_key(|row| row.to_string()); }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(clear),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(save).unwrap()["resources"].take();
+    clear(&mut value);
+    value.as_array_mut().unwrap().sort_by_key(|resource| resource["name"].to_string());
+    value
+}
+
+/// 解释器和字节码互读对方写的存档，各种键都不丢、不变，接着跑的结果也相同。
+#[test]
+fn saves_with_every_key_type_interchange_with_the_interpreter() {
+    let (mut source, _) = program(1, 0);
+    source = source.replace("system setup in p {", "system setup in p {\n    if out.n != 0 { return }\n    out.n = 1");
+    source.push_str("system walk in p {\n");
+    for kind in 0..KEYS.len() {
+        writeln!(source, "    for (k, v) in w{kind}.order {{ v += 3; mix(i64(v)); if w{kind}.held.has(k) {{ w{kind}.dict[k] += v }} }}").unwrap();
+    }
+    source.push_str("}\n");
+    let files = complete(vec![SourceFile { path: "base.fx".into(), text: source, is_mod: false }]);
+    let built = faux::build(&files).unwrap_or_else(|errors| panic!("{}", errors.iter().map(|error| format!("{error}\n")).collect::<String>()));
+    let mut interpreter = faux::run::Session::new(built.code, &[]).unwrap();
+    let script: Script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
+    let loaded = load_modules(faux::emit_artifacts(&files).unwrap(), files.len(), &script).unwrap();
+    let code = faux_vm::compile(&loaded.program).unwrap();
+    let mut fast = code.simulation();
+    fast.set_save_meta(faux_vm::save::SaveMeta { mods: vec![], unit_enums: loaded.unit_enums() });
+    let meter = || FrameMeter { budget: 1 << 22, fuel: 1 << 22 };
+    for _ in 0..3 {
+        assert!(interpreter.step(vec![]));
+        fast.step::<true>(loaded.systems(), vec![], meter()).unwrap().unwrap();
+        let (theirs, ours) = (interpreter.export_save().unwrap(), fast.export_save().unwrap());
+        assert_eq!(without_stamps(&theirs), without_stamps(&ours));
+        fast.import_save(&serde_json::from_value(serde_json::to_value(&theirs).unwrap()).unwrap()).unwrap();
+        interpreter.import_save(&serde_json::from_value(serde_json::to_value(&ours).unwrap()).unwrap()).unwrap();
+    }
+}
