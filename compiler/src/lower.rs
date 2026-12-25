@@ -1065,6 +1065,7 @@ impl<'a> Lower<'a> {
             StmtKind::For { pattern, iter, body } => {
                 let (source, shape) = self.source(iter);
                 let state = self.slot();
+                self.pos = stmt.pos;
                 self.emit(Instr::Iter(state, source));
                 let (top, done) = (self.label(), self.label());
                 self.mark(top);
@@ -1662,7 +1663,11 @@ impl<'a> Lower<'a> {
 
     fn probe_place(&mut self, expr: &'a Expr) -> Slot {
         let expr = peel(expr);
-        if self.is_place(expr) && self.host_of(expr).is_none() { self.project(expr) } else { self.place(expr) }
+        if !self.is_place(expr) || self.host_of(expr).is_some() { return self.place(expr); }
+        let previous = std::mem::replace(&mut self.f.key, format!("e{}", expr.id.0));
+        let dst = self.project(expr);
+        self.f.key = previous;
+        dst
     }
 
     fn project(&mut self, expr: &'a Expr) -> Slot {
@@ -1973,6 +1978,7 @@ impl<'a> Lower<'a> {
             let table = self.raw_place(base);
             let key = self.coerced(&args[0].value, &key_ty);
             let item = self.coerced(&args[1].value, &item_ty);
+            self.pos = call.pos;
             self.emit(Instr::InsertKey(dst, table, key, item));
             return dst;
         }

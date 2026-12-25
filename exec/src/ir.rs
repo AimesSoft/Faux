@@ -133,6 +133,25 @@ impl Op {
         !matches!(self, Self::Return(_) | Self::Jump(_) | Self::Back(_) | Self::Branch(..) | Self::Todo)
     }
 
+    /// 执行它之后，原来在的位置一定都还在。拿不准的都算会动。
+    pub fn keeps_places(&self) -> bool {
+        match self {
+            Self::Builtin(_, builtin, ..) => !matches!(
+                builtin,
+                Builtin::ArrayPush | Builtin::ArrayPop | Builtin::ArrayClear | Builtin::MapRemove
+            ),
+            Self::Int(..) | Self::Const(..) | Self::Adjust { .. } | Self::Add(..) | Self::Add64(..)
+                | Self::Arithmetic32(..) | Self::Numeric(..) | Self::Convert(..) | Self::Equal(..) | Self::Less(..)
+                | Self::Mark | Self::Charge(..) | Self::ChargeNext | Self::Snapshot(..) | Self::Emit(..) | Self::Events(..)
+                | Self::Start(..) | Self::Schedule(..) | Self::ProbeIndex(..) | Self::ProbeComponent(..)
+                | Self::ProbeComponentPlace(..) | Self::ProbePlace(..) | Self::RegistryLookup(..) | Self::Copy(..)
+                | Self::PackRecord(..) | Self::PackSum(..) | Self::IsCase(..) | Self::Local(..) | Self::ReadOnlyLocal(..)
+                | Self::BorrowRead(..) | Self::IntegerRepr(..) | Self::Resource(..) | Self::Component(..) | Self::Field(..)
+                | Self::Case(..) | Self::Index(..) | Self::Key(..) | Self::KeyPlace(..) | Self::Read(..) | Self::TryRead(..)
+                | Self::Jump(..) | Self::Branch(..) => true,
+            _ => false,
+        }
+    }
     pub fn can_fail(&self) -> bool {
         !matches!(
             self,

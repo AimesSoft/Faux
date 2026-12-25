@@ -520,8 +520,8 @@ impl Linker {
             let ty = region.header.slots.get(id).or_else(|| region.header.signature.params.iter()
                 .find(|(name, _)| name == id).map(|(_, ty)| ty)).unwrap();
             matches!(ty, Ty::Inout(layout) | Ty::ReadOnly(layout)
-                if matches!(&program.config.layouts[layout], Layout::RegistryMap(_, item)
-                    if program.config.layouts[item] == Layout::I32))
+                if matches!(&program.config.layouts[layout], Layout::Map(key, item)
+                    if matches!(program.config.layouts[key], Layout::RegistryId(_)) && program.config.layouts[item] == Layout::I32))
         };
         let mut targets = BTreeMap::new();
         let mut branches = Vec::new();

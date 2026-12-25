@@ -600,7 +600,7 @@ fn blank(layouts: &Names<Layout>, ty: &str) -> Check<Value> {
         Layout::Bool => json!(false),
         Layout::Text => json!(""),
         Layout::Array(_) => json!([]),
-        Layout::Map(_) | Layout::RegistryMap(..) => json!({}),
+        Layout::Map(..) => json!({}),
         Layout::FixedArray(item, size) => json!(vec![blank(layouts, item)?; *size]),
         Layout::Record(fields) => Value::Object(fields.iter().map(|(name, ty)| Ok((name.clone(), blank(layouts, ty)?))).collect::<Check<_>>()?),
         Layout::Sum(arms) => {
@@ -900,6 +900,7 @@ struct NodeExit {
     jumps: Vec<usize>,
 }
 struct LoopExit {
+    entry: usize,
     header: String,
     breaks: Vec<usize>,
     cleanup_depth: usize,
@@ -1108,6 +1109,41 @@ impl Builder<'_> {
     fn unit(&mut self, id: &str) -> Check<String> {
         self.literal(id, "unit", json!({}))
     }
+    /// 从定义到这里，`base` 指的位置有没有可能已经不在了。
+    fn may_be_stale(&self, base: &str) -> bool {
+        let looping = self.loops.last().map_or(0, |looping| looping.entry);
+        let mut base = base;
+        let mut disturbed = false;
+        for (at, step) in self.region.steps.iter().enumerate().rev() {
+            match &step.op {
+                Op::Resource(dst, _) | Op::Local(dst, _) | Op::ReadOnlyLocal(dst, _) if dst == base => return false,
+                Op::BorrowRead(dst, src) if dst == base => base = src,
+                Op::Component(dst, ..) | Op::Field(dst, ..) | Op::Case(dst, ..) | Op::Index(dst, ..) | Op::Key(dst, ..) if dst == base =>
+                    return disturbed || at < looping,
+                op => disturbed |= !op.keeps_places(),
+            }
+        }
+        // 参数传进来时是在的。
+        disturbed || !self.loops.is_empty()
+    }
+    /// 带 `?` 的下标和 `has` 只放过最后一步没有的情形；被查的容器自己不在了仍是故障。
+    fn require_base(&mut self, anchor: &str, base: &str, charge: bool) -> Check<()> {
+        if !self.may_be_stale(base) {
+            if charge {
+                self.emit_at(json!([self.source, anchor, self.path]).to_string(), |site| Op::Charge(site.clone()));
+            }
+            return Ok(());
+        }
+        let (Ty::Inout(ty) | Ty::ReadOnly(ty)) = self.slot(base)? else { return Err("探测需要位置".into()); };
+        let (kind, op): (String, fn(String, String, bool) -> Op) = match &self.pool.layouts[&ty] {
+            Layout::Map(..) => ("i32".into(), |dst, base, charge| Op::Builtin(dst, Builtin::MapLength, vec![base], charge)),
+            Layout::Array(_) => ("i32".into(), |dst, base, charge| Op::Builtin(dst, Builtin::ArrayLength, vec![base], charge)),
+            _ => (ty, |dst, base, _| Op::Read(dst, base)),
+        };
+        let dst = self.temp(Ty::Value(kind));
+        self.emit(anchor, op(dst, base.into(), charge));
+        Ok(())
+    }
     fn emit_collection_intrinsic(
         &mut self,
         id: &str,
@@ -1136,12 +1172,8 @@ impl Builder<'_> {
                         ("none".into(), "unit".into()),
                     ]))
                 });
-                if charge {
-                    self.emit_at(json!([self.source, id, self.path]).to_string(), |site| {
-                        Op::Charge(site.clone())
-                    });
-                }
                 let found = self.temp(Ty::Value(optional));
+                self.require_base(id, table, charge)?;
                 self.emit(id, Op::ProbeIndex(found.clone(), table.clone(), key.clone()));
                 self.emit(id, Op::IsCase(dst.into(), found, "some".into()));
                 Ok(true)
@@ -1154,13 +1186,9 @@ impl Builder<'_> {
                         ("none".into(), "unit".into()),
                     ]))
                 });
-                if charge {
-                    self.emit_at(json!([self.source, id, self.path]).to_string(), |site| {
-                        Op::Charge(site.clone())
-                    });
-                }
                 let probe = format!("{id}$setInsert");
                 let found = self.temp(Ty::Value(optional));
+                self.require_base(id, table, charge)?;
                 self.emit(&probe, Op::ProbeIndex(found.clone(), table.clone(), item.clone()));
                 let present = self.temp(Ty::Value("bool".into()));
                 self.emit(&probe, Op::IsCase(present.clone(), found, "some".into()));
@@ -1232,7 +1260,18 @@ impl Builder<'_> {
                     }
                     _ => unreachable!(),
                 };
-                Op::ProbePlace(dst.clone(), base, projection, String::new())
+                match projection {
+                    // 记录在，字段就在：先照常取字段，记录不在时由它报故障。
+                    PlaceProjection::Field(name) if self.may_be_stale(&base) => {
+                        let field = self.temp(self.slot(&dst)?);
+                        self.emit(id, Op::Field(field.clone(), base, name));
+                        Op::ProbePlace(dst.clone(), field, PlaceProjection::Identity, String::new())
+                    }
+                    projection => {
+                        self.require_base(id, &base, false)?;
+                        Op::ProbePlace(dst.clone(), base, projection, String::new())
+                    }
+                }
             }
             _ => {
                 let base = self.expr(nodes, id, env)?;
@@ -1702,6 +1741,7 @@ impl Builder<'_> {
                 self.emit(id, Op::Mark);
                 self.path.pop();
                 self.loops.push(LoopExit {
+                    entry,
                     header: self.label(entry),
                     breaks: vec![],
                     cleanup_depth: self.cleanups.len(),
@@ -2176,6 +2216,7 @@ impl Builder<'_> {
                         ])),
                     );
                     let dst = self.temp(Ty::Value(ty));
+                    self.require_base(&projected.key, &base, false)?;
                     self.emit(id, Op::ProbeIndex(dst.clone(), base, index));
                     return Ok(dst);
                 }
@@ -2214,6 +2255,7 @@ impl Builder<'_> {
                 });
                 let probe = format!("{id}$insertKey");
                 let found = self.temp(Ty::Value(optional));
+                self.require_base(id, &table, false)?;
                 self.emit(&probe, Op::ProbeIndex(found.clone(), table.clone(), index.clone()));
                 let present = self.temp(Ty::Value("bool".into()));
                 self.emit(&probe, Op::IsCase(present.clone(), found, "some".into()));

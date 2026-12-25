@@ -78,18 +78,22 @@ fn demo() -> i32 {
 - 读取 `m[k]`：键缺失时直接触发运行时故障；可能缺失的读取应写 `m[k]?`，返回 `V?`。
 - 取位置 `alias` 或 `&m[k]`：要求该键已经存在；可能缺失时应写 `if alias v = m[k]?` 或 `guard alias v = m[k]? else { ... }`。
 
-`Map` 与 `OrderedMap` 都提供三个方法：
+`Map` 与 `OrderedMap` 都提供四个方法：
 
+- `insert(key, value)`：键不存在时插入新项并返回 `true`，已存在时不改动原值、返回 `false`。
 - `has(key)`：查键是否存在，返回 `bool`。
 - `remove(key)`：删除该键并返回原值，未找到时返回 `none`。
 - `len()`：返回键值对数量（`i32`）。
+
+带 `?` 的下标与 `has` 只放过“键不存在”这一种情形；如果容器本身所在的位置已经失效，它们仍会触发位置失效故障，详见 [位置与别名](places.md)。
 
 ```fx
 module demo.maps_ex : sim
 
 fn demo() -> i32 {
     var stock: Map<Text, i32> = Map()
-    stock["apple"] = 3
+    let added = stock.insert("apple", 3)
+    let dup = stock.insert("apple", 99)
     stock["bread"] = 5
     let had = stock.has("apple")
     let took = stock.remove("apple") ?? 0
@@ -103,7 +107,7 @@ fn demo() -> i32 {
         sum += score
     }
     let removed = scores.remove("beta") ?? 0
-    if had { took + stock.len() + sum + removed + scores.len() } else { -1 }
+    if added and not dup and had { took + stock.len() + sum + removed + scores.len() } else { -1 }
 }
 ```
 
@@ -141,6 +145,48 @@ fn demo() -> i32 {
 ```
 
 运行 `fauxc run set_ex.fx --call demo.set_ex.demo --frames 0` 按元素顺序先打印 `fire`、再打印 `ice`，返回 `1`。
+
+## 什么可以作键
+
+`Map`、`OrderedMap` 的键和 `Set` 的元素不限于文本或整数。可以使用文本（`Text`）、`bool`、各种整数、定点数（`fix`）、浮点数（`f32`、`f64`）、枚举、结构、元组、可选值、数组、实体（`Entity`）和注册表编号（`Id<R>`），也可以互相嵌套组合，例如用 `Set<(i32, i32)>` 记录格子坐标。
+
+函数值、存档票据（`SaveTicket`）和世界快照（`WorldSnapshot`）不能作键，包含它们的类型也不行，编译器会直接报错。
+
+`OrderedMap` 和 `Set` 的遍历次序完全由键值决定，与插入先后无关：
+
+- 各类数值按大小排序。
+- `bool` 中 `false` 在 `true` 前。
+- 文本按 UTF-8 字节逐字节比较。
+- 结构和元组从第一个成员起逐个比较。
+- 枚举先按分支声明的先后排，同一分支再比较载荷。
+- 可选值中 `none` 在有值之前，都有值时再比较里面的值。
+- 数组逐项比较，前面各项都相同时较短的在前。
+- 实体按创建先后排序；注册表编号按条目在注册表里的先后排序。
+
+下面用 `(i32, i32)` 元组作网格坐标，分别放进 `OrderedMap` 和 `Set`：
+
+```fx
+module demo.grid_keys : sim
+
+fn demo() -> i32 {
+    var tiles: OrderedMap<(i32, i32), Text> = OrderedMap()
+    tiles[(1, 0)] = "wall"
+    tiles[(0, 2)] = "water"
+    tiles[(0, -1)] = "grass"
+
+    var visited: Set<(i32, i32)> = Set()
+    visited.insert((1, 0))
+    visited.insert((0, -1))
+
+    for ((x, y), kind) in tiles {
+        let mark = if visited.has((x, y)) { "*" } else { "" }
+        print(format(x) + "," + format(y) + ":" + kind + mark)
+    }
+    visited.len()
+}
+```
+
+运行 `fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0` 会按坐标次序依次打印 `0,-1:grass*`、`0,2:water`、`1,0:wall*`，返回 `2`。
 
 ## 值语义与传递方式
 
