@@ -10,3 +10,6 @@ mod surface;
 pub mod sound;
 pub mod tier2;
 pub use {pollster, wgpu};
+
+#[cfg(test)]
+mod services_tests;

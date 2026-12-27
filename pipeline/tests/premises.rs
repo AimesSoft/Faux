@@ -47,6 +47,7 @@ fn config() -> Config {
         entry: "main".into(),
         layouts,
         order: Names::new(),
+        transient: Default::default(),
         resources: Names::new(),
         components: Names::new(),
         installed: vec![],

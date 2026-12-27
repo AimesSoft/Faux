@@ -229,7 +229,7 @@ impl<'a> Lower<'a> {
         for (id, symbol) in res.symbols.iter().enumerate() {
             let id = SymId(id);
             match &program.files[symbol.file].1.decls[symbol.decl].kind {
-                DeclKind::State { param: Some((param, _)), .. } => {
+                DeclKind::State { transient, param: Some((param, _)), .. } => {
                     for (template, argument) in &self.checked.instances {
                         if *template != id { continue; }
                         let name = crate::core::Id::named(symbol.module.clone(), symbol.name.clone()).specialized(argument);
@@ -244,11 +244,13 @@ impl<'a> Lower<'a> {
                         let ty = crate::check::instantiate(&self.sigs.states[&id], &[(param.clone(), actual)]);
                         self.out.qualified_names.insert(root, format!("{}.{}", symbol.module, name.name));
                         self.out.resources.push((root, name.name, self.zero(&ty)));
+                        if *transient { self.out.transient.insert(root); }
                         self.out.state_types.insert(root, ty);
                         self.out.state_instances.push((id, argument.clone(), root));
                     }
                 }
-                DeclKind::State { param: None, .. } => {
+                DeclKind::State { transient, param: None, .. } => {
+                    if *transient { self.out.transient.insert(id); }
                     let ty = &self.sigs.states[&id];
                     self.out.qualified_names.insert(id, self.qualified(id));
                     self.out.state_types.insert(id, ty.clone());

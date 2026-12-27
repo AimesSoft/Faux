@@ -7,7 +7,7 @@ extern unique struct SaveTicket
 extern struct WorldSnapshot
 
 extern fn SaveSlot.custom(path: Text) -> SaveSlot
-/// 取下当前的全部状态，供存档使用。
+/// 捕获可持久化的状态。模块级 transient var 不写入存档。
 extern fn snapshot() -> WorldSnapshot
 extern fn save_ticket(slot: SaveSlot) -> SaveTicket
 /// 发出存档请求。请求在帧提交之后由外壳履行；槽与票对不上则不履行。

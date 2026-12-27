@@ -316,7 +316,7 @@ impl Context<'_> {
             },
             stage: self.res.phases.get(&(file, source.pos)).map(|sym| self.id(*sym)),
             after: vec![],
-            nosuspend: false,
+            transient: false, nosuspend: false,
         };
         for ((owner, pos), orders) in &self.res.orders {
             for &(after, other) in orders {
@@ -387,7 +387,8 @@ impl Context<'_> {
                 decl.kind = Kind::Registry;
                 decl.api.result = self.ty(&self.sigs.registries[&sym]);
             }
-            DeclKind::State { value, param, .. } => {
+            DeclKind::State { transient, value, param, .. } => {
+                decl.transient = *transient;
                 if let Some((name, _)) = param {
                     let bounds = self.res.bounds.get(&(file, source.pos)).cloned().unwrap_or_default();
                     decl.generics = core_generics(self.res, std::slice::from_ref(name), &HashMap::new(), &bounds);
@@ -1217,7 +1218,7 @@ impl Tree<'_> {
                     id: target.clone(), kind: Kind::Function, api, was: Option::None,
                     body: Some(Body { root: derived.nodes[root].key.clone(), nodes: derived.nodes }),
                     effects: Effects { read: *sim, write: *sim, suspend: false },
-                    nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
+                    transient: false, nosuspend: true, default_nodes: vec![], generics, assoc: Option::None, implementation: Option::None,
                     members: vec![], initial: Option::None, stage: Option::None, after: vec![],
                 };
                 let mut declarations = ctx.derived.borrow_mut();
@@ -2261,7 +2262,7 @@ pub(crate) fn artifacts(program: &Program, res: &Resolution, sigs: &Signatures, 
                     },
                     stage: None,
                     after: vec![],
-                    nosuspend: false,
+                    transient: false, nosuspend: false,
                 };
                 if !artifact.decls.iter().any(|decl| decl.id == stage) {
                     artifact.decls.push(decl.clone());
@@ -2559,6 +2560,6 @@ fn instance_root(pkg: &str, name: String, body: Body) -> Decl {
         id: Id::named(pkg.into(), name), kind: Kind::Entry, api: interface(unit()), was: None,
         default_nodes: vec![], generics: vec![], members: vec![], assoc: None, implementation: None,
         initial: None, body: Some(body), effects: Effects { read: false, write: false, suspend: false },
-        stage: None, after: vec![], nosuspend: false,
+        stage: None, after: vec![], transient: false, nosuspend: false,
     }
 }

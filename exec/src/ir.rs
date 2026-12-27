@@ -285,6 +285,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Names::is_empty")]
     pub order: Names<Vec<Id>>,
     pub resources: Names<(Id, Value)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub transient: std::collections::BTreeSet<Id>,
     pub components: Names<Id>,
     pub installed: Vec<(u64, Id, Value)>,
     pub before_resume: Option<Id>,

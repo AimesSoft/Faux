@@ -504,6 +504,8 @@ pub struct VariantFallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Decl {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transient: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

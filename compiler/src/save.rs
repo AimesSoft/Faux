@@ -821,6 +821,7 @@ pub fn capture_snapshot(
 ) -> Result<SaveData, String> {
     let mut resources = Vec::with_capacity(code.resources.len());
     for (id, _, _) in &code.resources {
+        if code.transient.contains(id) { continue; }
         let val = state
             .world
             .resources
@@ -885,6 +886,15 @@ pub fn restore_state(
     registries: &HashMap<SymId, Vec<(String, Value)>>,
     save: &SaveData,
 ) -> Result<(State, LoadReport), String> {
+    restore_with_defaults(code, registries, save, &BTreeMap::new())
+}
+
+pub(crate) fn restore_with_defaults(
+    code: &Program,
+    registries: &HashMap<SymId, Vec<(String, Value)>>,
+    save: &SaveData,
+    defaults: &BTreeMap<SymId, Value>,
+) -> Result<(State, LoadReport), String> {
     if save.version != SAVE_FORMAT_VERSION {
         return Err(format!(
             "不支持的存档版本：{}（当前仅支持版本 {}）",
@@ -912,6 +922,10 @@ pub fn restore_state(
             ));
             continue;
         };
+        if code.transient.contains(&sym) {
+            warnings.push(format!("忽略旧存档中的临时状态 `{}`", saved_res.name));
+            continue;
+        }
         if restored_resources.contains_key(&sym) {
             return Err(format!("存档中存在重复的资源 `{}`", saved_res.name));
         }
@@ -920,6 +934,10 @@ pub fn restore_state(
         restored_resources.insert(sym, val);
     }
     for (req_sym, _, _) in &code.resources {
+        if code.transient.contains(req_sym) {
+            let initial = defaults.get(req_sym).ok_or_else(|| format!("请用已初始化的会话恢复临时状态 `{}`", resource_name(code, *req_sym)))?;
+            restored_resources.insert(*req_sym, initial.clone());
+        }
         if !restored_resources.contains_key(req_sym) {
             return Err(format!(
                 "存档缺少当前程序所需的资源 `{}`",

@@ -231,7 +231,7 @@ impl Parser {
                 self.implementation(&mut decls)?;
             } else if matches!(self.tok(), Tok::Ident(w) if !matches!(w.as_str(),
                 "was" | "extern" | "struct" | "unique" | "fn" | "enum" | "interface" | "registry" |
-                "stage" | "define" | "generate" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
+                "stage" | "define" | "generate" | "transient" | "var" | "const" | "task" | "action" | "extend" | "patch")) {
                 applications.push((decls.len(), self.application()?));
             } else {
                 decls.push(self.decl()?);
@@ -342,6 +342,8 @@ impl Parser {
     fn decl(&mut self) -> Parse<Decl> {
         let pos = self.pos();
         let was = if self.eat("was") { Some(self.path()?) } else { None };
+        let transient = self.eat("transient");
+        if transient && !self.is("var") { return self.fail("`transient` 只能修饰模块级 `var`"); }
         let external = self.eat("extern");
         let word = self.name()?;
         let kind = match word.as_str() {
@@ -427,7 +429,7 @@ impl Parser {
                 let ty = self.type_()?;
                 self.expect("=")?;
                 let value = if self.eat("default") { None } else { Some(self.expr()?) };
-                DeclKind::State { name, param, ty, value }
+                DeclKind::State { name, transient, param, ty, value }
             }
             "const" => {
                 let name = self.name()?;

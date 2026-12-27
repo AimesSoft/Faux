@@ -46,6 +46,8 @@ enum Status {
 pub struct Session {
     segment_index: usize,
     machine: Machine,
+    transient_defaults: BTreeMap<SymId, Value>,
+    initial_tags: u64,
     status: Status,
     save_dir: Option<PathBuf>,
     /// 上一个提交的帧里发出的事件。
@@ -69,6 +71,8 @@ impl Session {
         }
         let mut session = Session {
             machine,
+            transient_defaults: BTreeMap::new(),
+            initial_tags: 0,
             segment_index: 0,
             status: Status::Ready,
             save_dir: None,
@@ -104,6 +108,11 @@ impl Session {
             let value = load(&mut session, task, *func)?;
             session.machine.state.world.resources.insert(*id, value);
         }
+        // 保存已求值的初值，重复读档不再执行初始化器或 setup。
+        for id in &code.transient {
+            session.transient_defaults.insert(*id, session.machine.state.world.resources[id].clone());
+        }
+        session.initial_tags = session.machine.state.world.tags;
         session.machine.events.clear();
         session.commit();
         Ok(session)
@@ -131,8 +140,12 @@ impl Session {
 
     /// 原子读档（R-6）：全部解码与校验通过后才替换会话状态并刷新表现层，任何失败都不改变当前会话。
     pub fn import_save(&mut self, save: &SaveData) -> Result<LoadReport, String> {
-        let (new_state, report) =
-            crate::save::restore_state(&self.machine.code, &self.machine.registries, save)?;
+        let (mut new_state, report) = crate::save::restore_with_defaults(
+            &self.machine.code, &self.machine.registries, save, &self.transient_defaults,
+        )?;
+        if !self.transient_defaults.is_empty() {
+            new_state.world.tags = new_state.world.tags.max(self.initial_tags);
+        }
         self.machine.state = new_state;
         self.machine.events.clear();
         self.machine.started.clear();

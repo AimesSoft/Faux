@@ -54,7 +54,7 @@ fn run() -> i32 {
 所有模块的顶层 `var` 一起构成当前会话的状态：
 
 - **随步提交与回滚**：宿主调用的入口在一步内执行（游戏框架中一帧是一步）。这一步里如果发生运行时故障，所有模块的状态写入会一并回滚到步首检查点。
-- **进入存档**：调用 `std.shell` 的 `snapshot()` 时，全部模块状态会连同结构字段一起捕获进快照。
+- 调用 `std.shell.snapshot()` 或宿主的快速存档时，普通 `var` 写入存档，`transient var` 只保存在当前会话。
 - **支持扩展与补丁**：模组可以用 `extend` 给承载状态的结构体类型增加字段（扩展目标是结构体类型名，而不是 `var` 的名字），也可以用 `patch` 调整状态根的初值，或者在函数补丁里直接读写状态。
 
 下面的模组为 `Counter` 扩展了一个字段，并把 `step` 的初值乘以 2：
@@ -73,6 +73,17 @@ patch faster on step {
 ```
 
 挂入 `double_step` 后运行 `demo.state.advance`：`step` 的初值变为 `2`，`primary.value` 变为 `2`，`backup.value` 变为 `12`，`advance()` 返回 `14`（不装模组时返回 `12`），且 `primary.tag` 与 `backup.tag` 均自动补齐为 `8`。
+
+## 临时状态
+
+```fx
+transient var held: bool = false
+var steps: i32 = 0
+```
+
+`held` 和 `steps` 都跨步保留，故障时一起回滚。保存时只写入 `steps`。在同一进程中读档也会把 `held` 恢复为装载时求得的初值 `false`，不会重新运行 `setup`。
+
+读旧档时，如果同名状态现在是 `transient`，加载器会跳过旧值并给出警告。反向修改时，旧档中缺少普通状态根仍会导致读档失败。
 
 ## 泛型状态
 

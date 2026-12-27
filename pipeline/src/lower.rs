@@ -272,6 +272,7 @@ pub fn config(
     ]);
     let mut order = Names::new();
     let mut resources = Names::new();
+    let mut transient = std::collections::BTreeSet::new();
     let mut components = Names::new();
     for (id, rows) in tables {
         layouts.insert(
@@ -337,6 +338,7 @@ pub fn config(
             layouts.insert(id.clone(), Layout::Record(fields));
         }
         if d.kind == c::Kind::Resource && d.generics.is_empty() {
+            if d.transient { transient.insert(id.clone()); }
             let mut initial = d.initial.as_ref().ok_or("资源缺初值")?.value.clone();
             for member in &d.members {
                 let object = initial.as_object_mut().ok_or("记录初值需要字段表")?;
@@ -365,6 +367,7 @@ pub fn config(
         layouts,
         order,
         resources,
+        transient,
         components,
         installed: vec![],
         before_resume: None,

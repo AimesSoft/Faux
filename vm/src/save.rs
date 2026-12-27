@@ -1261,7 +1261,7 @@ pub fn capture_world_with_dropped(
     // 1. 导出所有真实全局资源（跳过 `$literal:` 常量池伪资源）。
     let mut resources = Vec::new();
     for (res_name, (res_ty, _)) in &cfg.resources {
-        if res_name.starts_with("$literal:") {
+        if res_name.starts_with("$literal:") || cfg.transient.contains(res_name) {
             continue;
         }
         let res_id = runtime_ids
@@ -1396,6 +1396,10 @@ pub fn decode_world_for_restore(
             ));
             continue;
         };
+        if cfg.transient.contains(res_key) {
+            warnings.push(format!("忽略旧存档中的临时状态 `{}`", saved_res.name));
+            continue;
+        }
         if !restored_resource_keys.insert(res_key) {
             return Err(format!("存档中存在重复的资源 `{}`", saved_res.name));
         }
@@ -1417,7 +1421,7 @@ pub fn decode_world_for_restore(
     }
 
     for &req_name in &user_resource_names {
-        if !restored_resource_keys.contains(req_name) {
+        if !cfg.transient.contains(req_name) && !restored_resource_keys.contains(req_name) {
             return Err(format!(
                 "存档缺少当前程序所需的资源 `{}`",
                 to_dot_name(req_name)
@@ -1425,9 +1429,9 @@ pub fn decode_world_for_restore(
         }
     }
 
-    // 补齐 `$literal:` 常量池伪资源，防止读档后执行常量读取报 InvalidLocation。
+    // 从链接时的初值重建临时状态和常量池，不使用读档前的当前值。
     for (res_name, (res_ty, initial)) in &cfg.resources {
-        if !res_name.starts_with("$literal:") {
+        if !res_name.starts_with("$literal:") && !cfg.transient.contains(res_name) {
             continue;
         }
         let res_id = runtime_ids

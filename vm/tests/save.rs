@@ -655,6 +655,7 @@ fn rich_program() -> Program {
             entry: "game::setup".into(),
             layouts,
             order: Names::new(),
+            transient: Default::default(),
             resources,
             components,
             installed: vec![],

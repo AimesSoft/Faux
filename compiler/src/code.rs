@@ -203,6 +203,8 @@ pub struct Program {
     pub entry_keys: HashMap<SymId, Vec<String>>,
     /// 资源：名字，初始值。
     pub resources: Vec<(SymId, String, Value)>,
+    /// 参与事务，磁盘读档时按初始化结果重建。
+    pub transient: std::collections::HashSet<SymId>,
     pub state_types: HashMap<SymId, crate::types::Ty>,
     pub state_instances: Vec<(SymId, crate::core::Ty, SymId)>,
     pub resource_initializers: Vec<(SymId, usize)>,
