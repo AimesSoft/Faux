@@ -8,6 +8,10 @@ mod player;
 mod queue;
 mod record;
 mod request;
+mod sample;
+pub use sample::Sample;
+pub(crate) use sample::Bank;
+pub(crate) use request::{interp_commands, tier2_commands};
 // 逐样本、逐通道的循环按下标写，好让多个等长数组并排向量化。
 #[allow(clippy::needless_range_loop)]
 mod space;
@@ -30,12 +34,14 @@ pub const DRONES: usize = 16;
 pub(crate) type Block = [f32; BLOCK];
 
 /// `api/sound.fx` 里的一次调用。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Note { pitch: f32, loud: f32, seconds: f32, voice: i32, pan: f32, delay: f32 },
     Drone { slot: i32, pitch: f32, loud: f32, voice: i32, bright: f32 },
     Room { size: f32, echo: f32, damp: f32 },
     Master(f32),
+    Play { sample: std::sync::Arc<Sample>, slot: i32, loud: f32, rate: f32, pan: f32 },
+    Stop(i32),
 }
 
 impl Command {
@@ -72,6 +78,10 @@ impl Command {
                 echo: echo.clamp(0.0, 1.0),
                 damp: damp.clamp(0.0, 1.0),
             }),
+            Self::Play { sample, slot, loud, rate, pan } =>
+                (finite(&[loud, rate, pan]) && loud > 0.0 && rate > 0.0 && (0..sample::VOICES as i32).contains(&slot))
+                    .then(|| Self::Play { sample, slot, loud: loud.min(1.0), rate: rate.clamp(0.125, 8.0), pan: pan.clamp(-1.0, 1.0) }),
+            Self::Stop(slot) => (0..sample::VOICES as i32).contains(&slot).then_some(Self::Stop(slot)),
             Self::Master(loud) => loud.is_finite().then(|| Self::Master(loud.clamp(0.0, 1.0))),
         }
     }

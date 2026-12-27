@@ -72,7 +72,7 @@ fn look_grade(color: vec3<f32>, uv: vec2<f32>) -> vec3<f32>          // 泛光�
 
 ## 声音
 
-`wgpu.sound` 的声音全部实时合成，不读取音频文件。源文件里列上 [sound.fx](api/sound.fx)，在表现域里调用即可：
+`wgpu.sound` 提供实时合成和 Ogg Vorbis 采样播放。将 [sound.fx](api/sound.fx) 加入源文件列表，在表现域调用。
 
 ```fx
 module demo.chime : view
@@ -93,7 +93,7 @@ system ambience in render {
 - **复音与限幅**：最多同时响 48 个音符，另加 16 个持续音；再多时，最轻的音符先让位。总输出经过柔和的限幅，叠多少个音都不会破音。
 - **不合法的参数**：含非有限数、未知音色或槽位的调用不发声，也不影响其他声音。
 
-程序头一次发声时才打开音频设备，用不到声音的程序不碰它。没有设备或设备中途断开时照常运行，设备回来后接着响。桌面外壳用 `cpal` 输出，由默认打开的 `sound` 特性控制；在 Linux 上输出声音需要 ALSA 开发包，另用 `--features alsa` 编译。
+程序头一次发声时才打开音频设备，用不到声音的程序不碰它。没有设备或设备中途断开时照常运行，设备回来后接着响。桌面外壳用 `cpal` 输出，由默认打开的 `sound` 特性控制；在 Linux 上输出声音需要 ALSA 开发包，使用 `cargo build --locked --no-default-features --features window,alsa` 编译。
 
 `--headless-png` 同时加上 `--sound-wav <文件>`，会把这些帧的声音离线合成为 48 kHz、24 位立体声 WAV，不经过声卡。同样的程序在三种执行引擎下得到同样的样本。[examples/sound/](examples/sound/) 是一段由种子写出来的小曲，换一个种子就是另一首：
 
@@ -320,3 +320,16 @@ system exchange in update {
 票只在当前 `with` 块里有效。发送请求在整步提交后按顺序投递，失败的尝试不投递。接收端按入队顺序获取 `peer`、`channel`、`sequence`、`status` 和 `data`。序号从 1 开始，每个接收端单独计数。每条消息最多 65,536 字节，队列最多容纳 256 条消息，另留一个状态槽。状态 0 表示收到消息，1 表示载荷超限，2 表示未授权，3 表示对端队列已满，4 表示断开。状态槽也满时丢弃后续通知。
 
 无头回放可传 `--send-input '{"Channel":[1,7,1,0,[1,2,3]]}'`。回放只注入输入事件，不授予发送权限。
+
+### 采样播放
+
+```fx
+if not sample_cached("ui/click.ogg") {
+    let loaded = load_sample("ui/click.ogg")
+}
+play_sample("ui/click.ogg", 0, loud: 0.8, rate: 1.0, pan: 0.0)
+```
+
+路径相对于 `--asset-root`，嵌入式宿主在首次推进之前调用 `SessionHost::set_asset_root`。`load_sample` 返回是否加载成功。相同路径复用缓存，加载失败或尚未缓存的样本不发声。支持单声道和立体声，采样率 8–192 kHz。单个文件最多 16 MiB、30 秒，每个会话最多缓存 4,096 个文件和 64 MiB 解码数据。
+
+`play_sample` 每调用一次播放一遍。槽号为 0–63，同一槽只保留最后的播放。`stop_sample(slot)` 停止指定槽。音量范围 0–1，速率范围 0.125–8，声像范围 −1 至 1。读档时的重绘不重放声音。窗口和 `--sound-wav` 使用同一个混音器。

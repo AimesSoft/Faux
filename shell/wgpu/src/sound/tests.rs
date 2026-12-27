@@ -251,3 +251,81 @@ fn a_silent_program_never_opens_the_device() {
     }
     assert!(speaker.frame(&[note(440.0, 0.5, 0.1, 0)]).is_some());
 }
+
+#[test]
+fn sample_cache_playback_and_restore_are_consistent() {
+    // click.ogg 是 45 ms 衰减白噪声。三个后端使用相同的解码器和混音器。
+    let program = r#"
+module demo.click : view
+use std.game.*
+use wgpu.gfx.*
+use wgpu.sound.*
+system click in render {
+    if not sample_cached("click.ogg") {
+        let loaded = load_sample("click.ogg")
+    }
+    if sample_cached("click.ogg") {
+        play_sample("click.ogg", 5, 0.75, 1.5, -1.0)
+    }
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("faux-vorbis-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut expected = None;
+    for backend in [EngineBackend::Interp, EngineBackend::Vm, EngineBackend::Native] {
+        let mut host = host(program, backend);
+        host.set_asset_root(dir.clone());
+        host.set_save_dir(Some(dir.clone()));
+        let path = dir.join("click.ogg");
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Advanced { .. }));
+        assert!(host.collect_sound().is_empty());
+        std::fs::write(&path, include_bytes!("../../tests/click.ogg")).unwrap();
+        assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Advanced{view_errors,..} if view_errors.is_empty()));
+        let commands = host.collect_sound();
+        assert!(matches!(commands.as_slice(), [Command::Play {slot:5,..}]),"{backend}");
+        assert!(host.collect_sound().is_empty());
+        std::fs::remove_file(&path).unwrap();
+        host.step_host_inputs(&[]);
+        let again = host.collect_sound();
+        let [Command::Play{sample:a,..}] = &commands[..] else { unreachable!() };
+        let [Command::Play{sample:b,..}] = &again[..] else { panic!("cache miss") };
+        assert!(std::sync::Arc::ptr_eq(a,b));
+        let mut recorder = Recorder::default();
+        recorder.frame(&commands, 0.10);
+        let out = recorder.samples();
+        assert!(peak(out)>0.01);
+        assert!(out.iter().skip(1).step_by(2).all(|x| x.abs()<1e-5));
+        if let Some(first) = &expected {assert_eq!(out,first);} else { expected=Some(out.to_vec()); }
+        let mut speaker = Speaker::default();
+        let player = speaker.frame(&commands).unwrap();
+        let mut live = vec![0.0;out.len()];
+        player.render(&mut live, 2);
+        assert_eq!(&live[..],out);
+        let mut stopped = Recorder::default();
+        stopped.frame(&[commands[0].clone(), Command::Stop(5)],0.1);
+        assert_eq!(peak(stopped.samples()),0.0);
+        host.save_slot("test").unwrap();
+        host.step_host_inputs(&[]);
+        host.load_save("test").unwrap();
+        assert!(host.collect_sound().is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sample_paths_cannot_escape_the_asset_root() {
+    let mut bank = Bank::default();
+    let root = std::env::temp_dir().join(format!("faux-sample-path-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("public")).unwrap();
+    std::fs::write(root.join("outside.ogg"), include_bytes!("../../tests/click.ogg")).unwrap();
+    bank.set_root(Some(root.join("public")));
+    assert!(!bank.load("../outside.ogg"));
+    assert!(!bank.load(root.join("outside.ogg").to_str().unwrap()));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("outside.ogg"), root.join("public/link.ogg")).unwrap();
+        assert!(!bank.load("link.ogg"));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

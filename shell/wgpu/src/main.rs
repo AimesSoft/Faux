@@ -102,7 +102,7 @@ const USAGE: &str = "用法：
         --width <像素>                  窗口或输出宽度（默认 960）
         --height <像素>                 窗口或输出高度（默认 600）
         --pack <名称=目录>              初始化时只读挂载，可重复，按参数顺序枚举
-        --asset-root <目录>             资源根目录，贴图只能从这里面读（默认当前目录）
+        --asset-root <目录>             贴图和采样的资源根目录（默认当前目录）
         --save-dir <目录>               磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档，支持所有后端）
         --load-save <槽名或文件>        开局从槽名或存档文件恢复状态（支持所有后端）
         --fps-cursor                    启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
@@ -272,6 +272,7 @@ fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
         }
         host
     };
+    host.set_asset_root(cli.asset_root.clone());
     if let Some(target) = &cli.load_save {
         let report = host
             .load_save(target)

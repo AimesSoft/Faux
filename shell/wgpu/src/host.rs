@@ -80,6 +80,7 @@ pub struct SessionHost {
     render_cache: Arc<Mutex<RenderCacheState>>,
     packs: crate::assets::Packs,
     port: Option<crate::channel::Port>,
+    sound_pending: std::cell::Cell<bool>,
     inner: SessionBackend,
     printed_output: usize,
     printed_log: usize,
@@ -134,6 +135,7 @@ impl SessionHost {
             render_cache,
             packs,
             port: None,
+            sound_pending: std::cell::Cell::new(false),
             inner,
             printed_output: 0,
             printed_log: 0,
@@ -186,6 +188,7 @@ impl SessionHost {
             render_cache,
             packs,
             port: None,
+            sound_pending: std::cell::Cell::new(false),
             inner: SessionBackend::Tier2(tier2),
             printed_output: 0,
             printed_log: 0,
@@ -209,6 +212,7 @@ impl SessionHost {
     }
 
     fn after_commit(&mut self) {
+        self.sound_pending.set(true);
         if let Some(port) = self.port.as_mut() {
             port.acknowledge();
             match &self.inner {
@@ -268,12 +272,24 @@ impl SessionHost {
         frame
     }
 
-    /// 刚提交的一帧里的声音命令。每帧只取一次：故障时世界停在原处，再取会重复上一帧的音符。
+    pub fn set_asset_root(&mut self, root: PathBuf) {
+        self.render_cache.lock().unwrap_or_else(|e| e.into_inner()).samples.set_root(Some(root));
+    }
+
+    /// 只取一次新提交的表现请求。读档时重绘的画面不产生音频事件。
     pub fn collect_sound(&self) -> Vec<sound::Command> {
+        if self.is_faulted() || !self.sound_pending.replace(false) { return vec![]; }
+        let cache = self.render_cache.lock().unwrap_or_else(|e| e.into_inner());
         match &self.inner {
-            SessionBackend::Interp(session) => sound::from_requests(&session.overlay),
-            SessionBackend::Tier2(tier2) => sound::from_host_requests(tier2.host_requests()),
+            SessionBackend::Interp(session) => sound::interp_commands(&session.overlay, &cache.samples),
+            SessionBackend::Tier2(tier2) => sound::tier2_commands(tier2.host_requests(), &cache.samples),
         }
+    }
+
+    fn fresh_cache(&self) -> Arc<Mutex<RenderCacheState>> {
+        let mut cache = RenderCacheState::default();
+        cache.samples.set_root(self.render_cache.lock().unwrap_or_else(|e| e.into_inner()).samples.root());
+        Arc::new(Mutex::new(cache))
     }
 
     pub fn set_save_dir(&mut self, dir: Option<PathBuf>) {
@@ -299,6 +315,7 @@ impl SessionHost {
     pub fn load_save(&mut self, slot_or_path: &str) -> Result<LoadReport, String> {
         match &mut self.inner {
             SessionBackend::Interp(session) => {
+                let _cache_guard = RenderCacheScope::enter(&self.render_cache);
                 let target_path = Path::new(slot_or_path);
                 let is_slot_name = self.save_dir.is_some()
                     && !target_path.is_file()
@@ -316,6 +333,7 @@ impl SessionHost {
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
                 self.fault_banner = None;
+                self.sound_pending.set(false);
                 self.printed_output = session.output.len();
                 self.printed_log = session.log.len();
                 Ok(report)
@@ -327,6 +345,7 @@ impl SessionHost {
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
                 self.fault_banner = None;
+                self.sound_pending.set(false);
                 self.printed_output = tier2.output().len();
                 self.printed_log = tier2.log().len();
                 Ok(LoadReport {
@@ -561,7 +580,7 @@ impl SessionHost {
         if !next_disabled.iter().any(|p| p == &mod_path) {
             next_disabled.push(mod_path.clone());
         }
-        let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let new_cache = self.fresh_cache();
         let new_inner = Self::build_backend(
             &self.sources,
             &next_disabled,
@@ -575,6 +594,7 @@ impl SessionHost {
 
         self.disabled_mods = next_disabled;
         self.render_cache = new_cache;
+        self.sound_pending.set(false);
         self.inner = new_inner;
         self.printed_output = 0;
         self.printed_log = 0;
@@ -585,7 +605,7 @@ impl SessionHost {
     /// 使用当前启用的源码列表或预编译制品包目录重建会话。
     pub fn restart(&mut self) -> Result<(), String> {
         let _scope = self.packs.enter();
-        let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
+        let new_cache = self.fresh_cache();
         let new_inner = if let Some(bundle_dir) = &self.bundle_dir {
             let tier2 = Tier2Session::from_bundle(
                 bundle_dir,
@@ -607,6 +627,7 @@ impl SessionHost {
             )?
         };
         self.render_cache = new_cache;
+        self.sound_pending.set(false);
         self.inner = new_inner;
         self.printed_output = 0;
         self.printed_log = 0;

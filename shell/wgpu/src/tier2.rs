@@ -170,6 +170,12 @@ pub fn wgpu_extern_handler(
             }
             Ok(RtValue::Record(out))
         })()),
+        "wgpu.sound::load_sample" | "wgpu.sound::sample_cached" => {
+            let [RtValue::Text(path)] = args else { return Some(Err("音效接口需要相对路径".into())); };
+            let mut cache = render_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let ok = if name == "wgpu.sound::load_sample" { cache.samples.load(path) } else { cache.samples.get(path).is_some() };
+            Some(Ok(RtValue::Word(u64::from(ok))))
+        }
         "wgpu.gfx::texture_cached" => Some((|| {
             let [RtValue::Word(slot)] = args else {
                 return Err("texture_cached 需要 1 个 i32 参数".into());

@@ -11,7 +11,7 @@ const FRAME_NOTES: usize = 256;
 /// 落后超过这么多帧的音符不再补奏：设备停过一阵后，不会把积压的音符一起砸出来。
 const STALE: u32 = 90;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Item {
     /// 一帧开始，附帧号。
     Begin(u32),
@@ -38,7 +38,7 @@ pub(super) fn ring() -> (Control, Inbox) {
         write: AtomicUsize::new(0),
         newest: AtomicU32::new(0),
     });
-    let control = Control { ring: Arc::clone(&ring), room: None, master: None, batch: Vec::with_capacity(300) };
+    let control = Control { ring: Arc::clone(&ring), room: None, master: None, retained: vec![], batch: Vec::with_capacity(300) };
     (control, Inbox { ring, seen: 0 })
 }
 
@@ -48,6 +48,8 @@ pub struct Control {
     room: Option<Command>,
     master: Option<Command>,
     batch: Vec<Item>,
+    // 最后一份样本引用在控制线程释放。缓存清空时仍可能有待播或在播命令。
+    retained: Vec<Arc<super::Sample>>,
 }
 
 impl Control {
@@ -55,30 +57,39 @@ impl Control {
     pub fn frame(&mut self, commands: &[Command]) {
         let frame = self.ring.newest.load(Ordering::Relaxed).wrapping_add(1);
         self.batch.clear();
+        self.retained.retain(|s| Arc::strong_count(s) > 1);
         self.batch.push(Item::Begin(frame));
-        let mut drones = [None; DRONES];
-        for command in commands.iter().filter_map(|c| c.checked()) {
+        let mut drones: [Option<Command>; DRONES] = std::array::from_fn(|_| None);
+        for command in commands.iter().cloned().filter_map(Command::checked) {
             match command {
                 Command::Note { .. } if self.batch.len() <= FRAME_NOTES => self.batch.push(Item::Command(command)),
                 Command::Note { .. } => {}
+                Command::Play { ref sample, .. } if self.batch.len() <= FRAME_NOTES => {
+                    if !self.retained.iter().any(|s| Arc::ptr_eq(s, sample)) { self.retained.push(sample.clone()); }
+                    self.batch.push(Item::Command(command));
+                }
+                Command::Play { .. } => {}
+                Command::Stop(_) if self.batch.len() <= FRAME_NOTES + super::sample::VOICES => self.batch.push(Item::Command(command)),
+                Command::Stop(_) => {}
                 Command::Drone { slot, .. } => drones[slot as usize] = Some(command),
                 Command::Room { .. } => self.room = Some(command),
                 Command::Master(_) => self.master = Some(command),
             }
         }
         // 空间和总音量每帧重发，丢过帧也会自己对上。
-        let state = drones.into_iter().flatten().chain(self.room).chain(self.master);
+        let state = drones.into_iter().flatten().chain(self.room.clone()).chain(self.master.clone());
         self.batch.extend(state.map(Item::Command));
         self.batch.push(Item::End);
 
         let write = self.ring.write.load(Ordering::Relaxed);
         let used = write.wrapping_sub(self.ring.read.load(Ordering::Acquire));
         if SLOTS - used >= self.batch.len() {
-            for (i, item) in self.batch.iter().enumerate() {
+            let count = self.batch.len();
+            for (i, item) in self.batch.drain(..).enumerate() {
                 // 安全性：上面确认过这些槽位已被消费端让出，发布 `write` 以前对方不会读。
-                unsafe { *self.ring.slots[write.wrapping_add(i) % SLOTS].get() = *item };
+                unsafe { *self.ring.slots[write.wrapping_add(i) % SLOTS].get() = item };
             }
-            self.ring.write.store(write.wrapping_add(self.batch.len()), Ordering::Release);
+            self.ring.write.store(write.wrapping_add(count), Ordering::Release);
         }
         self.ring.newest.store(frame, Ordering::Release);
     }
@@ -97,11 +108,11 @@ impl Inbox {
                 return None;
             }
             // 安全性：`read` 与 `write` 之间的槽位已发布，且只有这一端读取。
-            let item = unsafe { *self.ring.slots[read % SLOTS].get() };
+            let item = unsafe { self.ring.slots[read % SLOTS].get().replace(Item::End) };
             self.ring.read.store(read.wrapping_add(1), Ordering::Release);
             match item {
                 Item::Begin(n) => self.seen = n,
-                Item::Command(Command::Note { .. })
+                Item::Command(Command::Note { .. } | Command::Play { .. })
                     if self.ring.newest.load(Ordering::Acquire).wrapping_sub(self.seen) > STALE =>
                 {
                     continue;

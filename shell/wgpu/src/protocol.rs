@@ -94,6 +94,7 @@ pub(crate) const RESERVED_SLOTS: i32 = i32::MIN + (1 << 20);
 pub struct RenderCacheState {
     meshes: HashMap<i32, i32>,
     textures: HashSet<i32>,
+    pub(crate) samples: crate::sound::Bank,
 }
 
 impl RenderCacheState {
@@ -171,6 +172,8 @@ pub const NATIVES: &[(&str, Native)] = &[
     ("wgpu.gfx.Color.mix", color_mix),
     ("std.channel.channel_available", crate::channel::interp_available),
     ("std.channel.channel_ticket", crate::channel::interp_ticket),
+    ("wgpu.sound.load_sample", |args| native_sample(args, true)),
+    ("wgpu.sound.sample_cached", |args| native_sample(args, false)),
     ("wgpu.gfx.texture_cached", native_texture_cached),
     ("std.assets.pack_count", |args| crate::assets::interp("pack_count", args)),
     ("std.assets.pack_name", |args| crate::assets::interp("pack_name", args)),
@@ -190,6 +193,16 @@ fn color_mix(args: &[Value]) -> Option<Value> {
         _ => 0.0,
     };
     Some(Value::Tuple(a.iter().zip(b).map(|(a, b)| Value::Float(Float(float(a) + (float(b) - float(a)) * ratio))).collect()))
+}
+
+fn native_sample(args: &[Value], load: bool) -> Option<Value> {
+    let [Value::Text(path)] = args else { return None; };
+    Some(Value::Bool(ACTIVE_RENDER_CACHE.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|cache| {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if load { cache.samples.load(path) } else { cache.samples.get(path).is_some() }
+        })
+    })))
 }
 
 fn native_texture_cached(args: &[Value]) -> Option<Value> {

@@ -1053,7 +1053,7 @@ fn shrink(image: image::RgbaImage) -> Vec<Vec<u8>> {
 
 /// 模组给的贴图路径只能指到资源根目录之内：须是相对路径、不含 `..`，
 /// 并且规范化（解开符号链接）之后仍在根目录下。
-fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+pub(crate) fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     for part in Path::new(path).components() {
         match part {
             Component::Normal(_) | Component::CurDir => {}

@@ -25,6 +25,7 @@ pub struct Synth {
 struct Core {
     rate: f32,
     tones: Box<[Tone]>,
+    samples: [Option<super::sample::Voice>; super::sample::VOICES],
     /// 还没到时间的音符，带剩余块数。
     waiting: Vec<(u32, Start)>,
     /// 每个持续音槽位对应的声部。
@@ -88,6 +89,7 @@ impl Core {
     fn new(rate: f32) -> Self {
         Self {
             rate,
+            samples: std::array::from_fn(|_| None),
             tones: (0..POOL).map(|_| Tone::new(rate)).collect(),
             waiting: Vec::with_capacity(WAITING),
             drones: [None; DRONES],
@@ -133,6 +135,10 @@ impl Core {
                 }
             }
             Item::Command(Command::Room { size, echo, damp }) => self.space.room(size, echo, damp),
+            Item::Command(Command::Play { sample, slot, loud, rate, pan }) => {
+                self.samples[slot as usize] = Some(super::sample::Voice::new(sample, self.rate, loud, rate, pan));
+            }
+            Item::Command(Command::Stop(slot)) => self.samples[slot as usize] = None,
             Item::Command(Command::Master(loud)) => self.space.master(amplitude(loud)),
             Item::Begin(_) => {}
             Item::End => {
@@ -194,6 +200,12 @@ impl Core {
         self.begin();
         let mut bus = Bus { dry: [[0.0; BLOCK]; 2], wet: [[0.0; BLOCK]; 2] };
         let mut sounding = false;
+        for sample in &mut self.samples {
+            if let Some(voice) = sample {
+                sounding = true;
+                if !voice.mix(&mut bus) { *sample = None; }
+            }
+        }
         for tone in self.tones.iter_mut().filter(|t| t.life != Life::Free) {
             tone.render(&mut bus);
             sounding = true;
