@@ -2,10 +2,6 @@
 
 本页回答初次接触 Faux 时最常遇到的几个问题。更多背景与架构取舍见 [设计背景](design-background.md)。
 
-## 普通程序也需要实体、游戏循环或图形外壳吗
-
-不需要。比如仓库的 `examples/checkout/checkout.fx` 使用 `module checkout : any`，只有三个普通函数。用 `fauxc run examples/checkout/checkout.fx --call checkout.main --frames 0` 可以直接查看返回值。`--frames 0` 让参考解释器在入口调用完成后退出。这个程序也能使用[补丁和选择器](mods/selectors.md)。
-
 ## 没装模组时，程序会因为支持模组而变慢吗
 
 不会因为开放性额外付费。未安装模组时，本体运行独立编译的全速原生码：全内联、无补丁守卫、无额外间接分派跳转，入口表在加载期直接填入全速原生入口。它的对比基线是同语义（包含同样的整数溢出检查）、同后端编译的不支持模组的程序。

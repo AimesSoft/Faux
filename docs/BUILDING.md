@@ -22,8 +22,7 @@ Live preview while editing:
 
 The source lives in `docs/` on `main`. GitHub Pages serves the root of the
 `gh-pages` branch. That branch contains the contents of `docs/book/` and
-the generated `.nojekyll` file. Rebuild and republish when the manual or
-the example sources in `examples/checkout/` change.
+the generated `.nojekyll` file. Rebuild and republish when the manual changes.
 
 Before publishing, check the home page, a nested chapter, search and the
 404 page under `/Faux/`. The `site-url` in `book.toml` sets the base path for

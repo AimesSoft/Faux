@@ -4,10 +4,10 @@
 
 # 入门
 
-- [第一个补丁](quick-start.md)
+- [快速入门](quick-start.md)
 - [系统概览](overview.md)
 - [当前状态](status.md)
-- [从可扩展到可演化](evolution.md)
+- [版本兼容性](evolution.md)
 
 # 语言导览
 
