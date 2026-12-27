@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>第一个补丁 - Faux 文档</title>
+<title>快速入门 - Faux 文档</title>
 
 
 <meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-ac94376e.js",
+  searchIndex: "searchindex-06e5c41b.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-02b1f250.js"></script>
+<script src="toc-64ca4adf.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -96,65 +96,32 @@ window.FAUX_PAGE = {
       <div class="doc">
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
-<h1 id="第一个补丁"><a class="header" href="#第一个补丁">第一个补丁</a></h1>
-<p>你维护一个结算程序。新需求是订单满 100 免运费，单独查询运费时仍要报原价。下面先运行主程序，再给它装一个扩展。全过程只需要 Rust 工具链和 <a href="https://github.com/AimesSoft/Faux">Faux 仓库</a>。</p>
-<h2 id="编译命令行工具"><a class="header" href="#编译命令行工具">编译命令行工具</a></h2>
-<p>在仓库根目录执行以下命令。后面的命令也在同一目录下运行。</p>
+<h1 id="快速入门"><a class="header" href="#快速入门">快速入门</a></h1>
+<h2 id="构建编译器"><a class="header" href="#构建编译器">构建编译器</a></h2>
+<p>构建 <code>fauxc</code> 需要支持 Rust 2024 edition 的工具链。在<a href="https://github.com/AimesSoft/Faux">仓库</a>根目录执行以下命令。</p>
 <pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 </code></pre>
-<h2 id="运行主程序"><a class="header" href="#运行主程序">运行主程序</a></h2>
-<p>打开 <code>examples/checkout/checkout.fx</code>。<code>shipping</code> 收取 4 的基础运费，每件另加 1。<code>total</code> 把商品小计和运费相加。</p>
-<pre><code class="language-fx">module checkout : any
+<h2 id="运行程序"><a class="header" href="#运行程序">运行程序</a></h2>
+<p>在仓库根目录新建 <code>hello.fx</code>。</p>
+<pre><code class="language-fx">module hello : any
 
-fn shipping(items: i32) -&gt; i32 {
-    4 + items
-}
-
-fn total(subtotal: i32, items: i32) -&gt; i32 {
-    subtotal + shipping(items)
-}
-
-fn main() -&gt; i32 {
-    total(100, 2)
+fn main() {
+    print("Hello, world!")
 }
 </code></pre>
-<pre><code class="language-sh">./compiler/target/release/fauxc run examples/checkout/checkout.fx \
-  --call checkout.main --frames 0
+<pre><code class="language-sh">./compiler/target/release/fauxc run hello.fx --call hello.main --frames 0
 </code></pre>
-<p>在编译统计之后可以看到返回值 <strong>106</strong>。<code>--call</code> 指定入口函数，<code>--frames 0</code> 让程序在调用完成后退出。这个程序只用了默认引入的 <code>std.core</code>。</p>
-<h2 id="选中一次调用"><a class="header" href="#选中一次调用">选中一次调用</a></h2>
-<p>打开 <code>examples/checkout/free_shipping.fx</code>。扩展从 <code>checkout</code> 模块引入 <code>total</code>，把补丁目标限定在这个函数内部调用 <code>shipping</code> 的位置。</p>
-<pre><code class="language-fx">module free_shipping : any
-use checkout.total
-
-patch waive_shipping on total at call shipping {
-    around(items) -&gt; i32 {
-        if host.subtotal &gt;= 100 { 0 } else { next(items) }
-    }
-}
+<p><code>fauxc run</code> 检查源码并用参考解释器执行。<code>--call hello.main</code> 指定入口函数，<code>--frames 0</code> 表示入口返回后不再推进模拟帧。</p>
+<p>输出的最后三行如下。</p>
+<pre><code class="language-text">Hello, world!
+null
+运行到第 0 帧
 </code></pre>
-<p><code>shipping</code> 的参数里只有件数。扩展通过 <code>host.subtotal</code> 可以读取调用位置的订单小计。达到门槛时，它直接返回零运费。否则，<code>next(items)</code> 让计算继续。</p>
-<pre><code class="language-sh">./compiler/target/release/fauxc run examples/checkout/checkout.fx \
-  --mod examples/checkout/free_shipping.fx --call checkout.main --frames 0
-</code></pre>
-<p>这次返回 <strong>100</strong>。主程序没有改动，加载时多选了一个扩展。</p>
-<h2 id="试一试"><a class="header" href="#试一试">试一试</a></h2>
-<p>改动 <code>main</code> 里的表达式，分别运行带扩展和不带扩展的命令。</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>表达式</th><th style="text-align: right">只运行主程序</th><th style="text-align: right">加载扩展</th></tr>
-</thead>
-<tbody>
-<tr><td><code>total(99, 2)</code></td><td style="text-align: right">105</td><td style="text-align: right">105</td></tr>
-<tr><td><code>total(100, 2)</code></td><td style="text-align: right">106</td><td style="text-align: right">100</td></tr>
-<tr><td><code>total(101, 2)</code></td><td style="text-align: right">107</td><td style="text-align: right">101</td></tr>
-<tr><td><code>shipping(2)</code></td><td style="text-align: right">6</td><td style="text-align: right">6</td></tr>
-</tbody>
-</table>
-</div>
-<p>最后一行直接在 <code>main</code> 里询价，绕开了 <code>total</code> 里的调用位置。</p>
-<p>如果把运费计算直接写进 <code>total</code>，订单金额可以完全不变，扩展却找不到原来的调用。想看看工具如何报告这类变化，请继续读<a href="evolution.html">从可扩展到可演化</a>。更多选中代码的方式见<a href="mods/selectors.html">选择器</a>。</p>
+<p>第一行由 <code>print</code> 输出。<code>main</code> 没有返回值，命令行工具将其显示为 <code>null</code>。</p>
+<h2 id="模块与导入"><a class="header" href="#模块与导入">模块与导入</a></h2>
+<p>每个 <code>.fx</code> 文件定义一个模块。<code>module hello : any</code> 中的 <code>hello</code> 是模块名，<code>any</code> 表示该模块可供不同计算域调用，不能访问会话状态。</p>
+<p><code>print</code> 由默认引入的 <code>std.core</code> 声明。其他标准库模块用 <code>use</code> 导入。<code>fauxc</code> 根据导入声明自动加载对应的标准库源码。</p>
+<p>参见<a href="tour/modules.html">模块与域</a>、<a href="tour/functions.html">函数与传递方式</a>和<a href="reference/compiler.html">命令行参考</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

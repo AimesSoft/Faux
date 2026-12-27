@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-ac94376e.js",
+  searchIndex: "../searchindex-06e5c41b.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
 </script>
-<script src="../toc-02b1f250.js"></script>
+<script src="../toc-64ca4adf.js"></script>
 <script src="../theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -114,10 +114,9 @@ fauxc run [选项] &lt;源文件&gt;…                               检查并�
     --dump                         结束时以 JSON 打印整个状态
 fauxc --version                                          查看版本
 </code></pre>
-<p><code>compat</code> 需要在 <code>fauxc</code> 同目录下找到 <code>faux-pipeline</code>。从仓库根目录构建两个工具后，可以用 <code>examples/checkout/check.py</code> 复现<a href="../evolution.html">扩展兼容性检查</a>。</p>
+<p><code>compat</code> 依赖与 <code>fauxc</code> 位于同一目录的 <code>faux-pipeline</code>。在仓库根目录运行以下命令可将两个工具编译到 <code>compiler/target/release/</code>。报告格式见<a href="../evolution.html">版本兼容性</a>。</p>
 <pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
 cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pipeline --target-dir compiler/target
-python3 examples/checkout/check.py
 </code></pre>
 <p>因为名字解析、类型检查和补丁绑定需要同时看到被引用的模块，调用时应把本体和参与运行或检查的模组源文件一并传入。标准库模块会按 <code>use</code> 自动补上，不用写；写了也可以，以写出来的文件为准。不传参数时，<code>fauxc</code> 会向标准错误输出用法提示并返回非零退出码。</p>
 <h2 id="示例程序"><a class="header" href="#示例程序">示例程序</a></h2>

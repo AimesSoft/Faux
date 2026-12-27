@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-ac94376e.js",
+  searchIndex: "searchindex-06e5c41b.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-02b1f250.js"></script>
+<script src="toc-64ca4adf.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -97,46 +97,38 @@ window.FAUX_PAGE = {
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
 <h1 id="当前状态"><a class="header" href="#当前状态">当前状态</a></h1>
-<p>Faux 处于早期开发阶段，适合试用和评估。语言、工具链与分发格式仍会变化。</p>
-<h2 id="通用程序与扩展"><a class="header" href="#通用程序与扩展">通用程序与扩展</a></h2>
+<p>Faux 处于早期开发阶段。语言、标准库和制品格式尚未稳定。</p>
+<h2 id="编译器"><a class="header" href="#编译器">编译器</a></h2>
+<p><a href="reference/compiler.html"><code>fauxc</code></a> 支持名称解析、类型检查、补丁绑定、制品导出和参考解释执行。<code>api</code> 和 <code>compat</code> 用于<a href="evolution.html">版本兼容性检查</a>。</p>
 <ul>
-<li><strong>现在可用</strong>　普通模块用 <code>: any</code> 就能定义类型、函数和模块状态。扩展可以修改函数内部的表达式或为类型增加字段。仓库的 <code>examples/checkout/</code> 演示了只依赖 <code>std.core</code> 的程序和补丁。</li>
-<li><strong>框架边界</strong>　游戏程序按需引入 <code>std.game</code>。实体存储、系统调度与事件投递仍需编译器和运行时配合，暂时不能由普通库完整替换。</li>
-<li><strong>版本边界</strong>　可以对齐新旧制品，检查已有扩展受哪些改动影响。运行中切换版本、迁移状态和恢复旧任务仍在设计中。详见<a href="evolution.html">从可扩展到可演化</a>。</li>
+<li><code>extend</code> 可以为已有结构添加字段，为枚举添加变体。</li>
+<li><code>patch</code> 可以修改函数、调用或表达式。补丁在加载时织入。运行中的会话不能增删模组或迁移活动任务。</li>
+<li>数据阶段暂不支持调用泛型函数。</li>
+<li><code>case</code> 和数值修改补丁（<code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code>）的 <code>when</code> 条件只支持本模块的 <code>bool</code> 常量。</li>
 </ul>
-<h2 id="编译器与参考解释器"><a class="header" href="#编译器与参考解释器">编译器与参考解释器</a></h2>
-<p>参考解释器主要用于检查语言行为和对照其他执行引擎的结果。</p>
-<ul>
-<li>编译器 <code>fauxc</code>：完成类型检查、补丁织入与分发制品导出，并提供本体升级时的接口对齐（<code>fauxc api</code>）与模组兼容检查（<code>fauxc compat</code>），用法见 <a href="reference/compiler.html">编译器 <code>fauxc</code></a>。</li>
-<li>参考解释器：支持文档中的表层语言特性和 <code>std.game</code> 游戏框架，按阶段推进系统与可挂起任务，包含数据阶段构建、故障整帧回滚、模组燃料计量、外壳票据核对，以及带路径沙盒的磁盘存档读写（保留状态、实体稳定键与定时器）。</li>
-<li>外壳与示例：提供浏览器（WebAssembly）、苹果平台和基于 <code>wgpu</code> 的跨平台原生外壳。<code>shell/wgpu</code> 支持日夜与大气、近景阴影、点光源、泛光和分块网格，还支持平滑曲面和带骨骼的网格、程序自己用 WGSL 写的画风（表面、天空、描边、调色）、水平镜面倒影与实时合成的声音，并提供面向 iOS 与 macOS 的原生静态打包（<code>shell/wgpu/apple/</code>），应用铺满全屏、在 iOS 上按屏幕最高刷新率运行、触控按键避开安全区。仓库附带示范游戏《潮庭》及配套模组，以及 <code>examples/</code> 下的六个标准库程序和三个模组。一致性测试集位于 <code>conformance/</code>，构建和运行步骤见该目录的 <code>README.md</code>。</li>
-</ul>
-<h2 id="面向速度的实现"><a class="header" href="#面向速度的实现">面向速度的实现</a></h2>
-<p>除参考解释器外，Faux 提供基于原生代码与快速解释器的执行路径：</p>
-<ul>
-<li>原生代码：游戏本体可以提前编译为原生代码，支持 macOS、Windows、Linux 和苹果移动平台。可被打补丁本身不额外产生机器码开销，但生成的原生代码目前慢于手写的同类原生代码，仍在优化；可挂起的任务在原生代码里仍走较慢的路径。</li>
-<li>模组混合执行与装载缓存：模组除了改函数，也能给本体已登记的内容条目打补丁。装上模组后，没有受影响的函数继续执行原生代码；模组带来的代码和被它改动的函数由快速解释器执行，两者共用同一个运行状态，并能指出哪些函数因哪些补丁改由解释器执行。原生代码可以直接调用被模组改动过、由快速解释器执行的函数，返回后接着执行原生代码，因此改动一个小函数不会连带让调用它的函数也改由解释器执行；带 <code>ref</code> 或 <code>inout</code> 等位置参数的函数被改动时，调用它的函数同样继续执行原生代码。只改数据条目的模组几乎不增加每帧开销；改函数的模组，开销来自受影响的函数改由快速解释器执行。装载时先经过一个优化阶段（内联、常量折叠、去掉多余检查等），优化结果按内容缓存，再次装载更快。</li>
-<li>快速解释器：已能执行完整程序，速度比早期有大幅改善，但解释执行仍明显慢于原生代码。</li>
-<li>苹果移动平台：游戏本体静态链接为原生代码，模组在运行时作为数据装载并由快速解释器执行，不需要 JIT；已在真机上运行过。</li>
-<li>对照验证与存档：各执行方式的结果均与参考执行器逐帧对照，磁盘存档在各执行方式之间互通。</li>
-</ul>
-<h2 id="外部函数与标准库边界"><a class="header" href="#外部函数与标准库边界">外部函数与标准库边界</a></h2>
-<ul>
-<li>外壳在创建会话时登记有返回值的外部函数；有返回值却没有实现时调用报“运行时没有提供”的故障；无返回值、又无外壳实现的调用记成请求，在帧提交后交给外壳（<code>std.core.print</code>、<code>std.shell.write_save</code> 及表现域绘制调用均按此处理）。</li>
-<li>标准库（<code>std/</code>）除运行时、框架与外壳模块 <code>std.core</code>、<code>std.game</code>、<code>std.shell</code> 外，还包含一批用 Faux 写的常用模块（逐位运算、数学、数组、文本、散列、统计、向量、随机、噪声、格子、数据结构、寻路与视野、体素、地图生成、起名、缓动与弹簧、骨架与姿势、布料、颜色、字符画布、状态机、玩具箱）。工具按源码里的 <code>use</code> 自动补上用到的标准库模块，命令行不必手列 <code>std/</code> 下的文件。绘制、声音和输入接口不在标准库里，由各自外壳提供（例如 <code>wgpu</code> 外壳的 <code>wgpu.gfx</code>、<code>wgpu.sound</code> 与 <code>wgpu.input</code>）。</li>
-<li><code>wgpu</code> 外壳加载贴图时只接受资源根目录下的相对路径，拒绝绝对路径、含 <code>..</code> 的路径和经符号链接指向资源根目录之外的路径。</li>
-</ul>
-<h2 id="形式化验证与对照前端"><a class="header" href="#形式化验证与对照前端">形式化验证与对照前端</a></h2>
-<p>形式化验证与对照前端的工作目前暂停。既有内容包括用 Lean 4 对位置与编辑、静态织入、阶段交换和区域代价模型所做的机器检查证明，以及一份独立的核心形参考实现和对照前端。已证边界与尚未覆盖的部分见 <a href="verification.html">正确性验证</a>。</p>
-<h2 id="还没有什么"><a class="header" href="#还没有什么">还没有什么</a></h2>
-<ul>
-<li>会话进行中热换模组，以及已有状态和任务的迁移。</li>
-<li>跨进程保存挂起的任务（状态、实体稳定键与定时器的磁盘存档已支持）。</li>
-<li>着色器转译。</li>
-<li>数据阶段的代码还不能调用泛型函数。</li>
-<li>补丁的 <code>when</code> 若不是本模块的 <code>bool</code> 常量，还不能用在 <code>case</code> 和 <code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code> 这些数值修改上。</li>
-</ul>
-<p>接下来读什么：<a href="tour/values-and-variables.html">值与变量</a>。</p>
+<h2 id="执行后端"><a class="header" href="#执行后端">执行后端</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>实现</th><th>用途</th></tr>
+</thead>
+<tbody>
+<tr><td>参考解释器</td><td>执行源码，检查语言行为，为其他后端提供对照结果。</td></tr>
+<tr><td>字节码虚拟机</td><td>执行完整程序，或在混合执行时运行模组和受补丁影响的函数。</td></tr>
+<tr><td>LLVM 原生后端</td><td>提前编译本体，支持 macOS、Windows、Linux 和 Apple 移动平台。</td></tr>
+</tbody>
+</table>
+</div>
+<p>原生后端和虚拟机共享运行时。加载器根据补丁和类型布局选择可复用的原生代码，支持跨后端调用。可挂起任务的原生执行仍有性能限制。着色器转译尚未实现。</p>
+<h2 id="标准库与宿主"><a class="header" href="#标准库与宿主">标准库与宿主</a></h2>
+<p><code>std.core</code> 默认引入。文本、数组、数学、统计、随机、寻路等模块按需导入，详见<a href="reference/std.html">标准库</a>。</p>
+<p><code>std.game</code> 声明游戏框架接口。实体存储、系统调度和事件投递仍由运行时实现，暂不能由普通库替换。</p>
+<p>宿主在创建会话时注册外部函数。有返回值的外部函数缺少实现时，调用会产生运行时故障。没有返回值且未注册实现的调用会生成外部请求，随帧提交。</p>
+<h2 id="存档与平台"><a class="header" href="#存档与平台">存档与平台</a></h2>
+<p>磁盘存档保存模块状态、实体稳定键和定时器，支持跨后端读写。当前不支持通过磁盘存档跨进程恢复挂起任务。</p>
+<p>仓库包含浏览器（WebAssembly）、Apple 平台和 <code>wgpu</code> 宿主。<code>wgpu</code> 宿主提供绘制、音频和输入接口，限制资源路径在资源根目录内。Apple 移动平台支持静态链接原生本体，模组以数据形式加载。运行示例见<a href="game/playing-tidegarden.html">《潮庭》</a>。</p>
+<h2 id="验证"><a class="header" href="#验证">验证</a></h2>
+<p><a href="https://github.com/AimesSoft/Faux/tree/main/conformance">一致性测试集</a>用于比较各实现的可观察结果。Lean 4 核心语义、证明和对照前端的开发目前暂停。已验证的性质与覆盖范围见<a href="verification.html">正确性验证</a>。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>
@@ -148,7 +140,7 @@ window.FAUX_PAGE = {
           </a>
           <a class="pager-link pager-next" rel="next" href="evolution.html" data-path="evolution.html">
             <span class="pager-dir">下一篇</span>
-            <span class="pager-title">从可扩展到可演化</span>
+            <span class="pager-title">版本兼容性</span>
           </a>
         </nav>
         <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>

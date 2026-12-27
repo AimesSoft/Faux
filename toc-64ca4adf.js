@@ -13,10 +13,10 @@
   var RAW = [
     { name: "首页", path: "introduction.md", section: "" },
     { part: "入门" },
-    { name: "第一个补丁", path: "quick-start.md", section: "1." },
+    { name: "快速入门", path: "quick-start.md", section: "1." },
     { name: "系统概览", path: "overview.md", section: "2." },
     { name: "当前状态", path: "status.md", section: "3." },
-    { name: "从可扩展到可演化", path: "evolution.md", section: "4." },
+    { name: "版本兼容性", path: "evolution.md", section: "4." },
     { part: "语言导览" },
     { name: "值与变量", path: "tour/values-and-variables.md", section: "5." },
     { name: "内建类型", path: "tour/built-in-types.md", section: "6." },

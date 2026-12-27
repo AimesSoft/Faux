@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
-<title>从可扩展到可演化 - Faux 文档</title>
+<title>版本兼容性 - Faux 文档</title>
 
 
 <meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-ac94376e.js",
+  searchIndex: "searchindex-06e5c41b.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-02b1f250.js"></script>
+<script src="toc-64ca4adf.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -96,42 +96,33 @@ window.FAUX_PAGE = {
       <div class="doc">
         <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
         <div class="prose" id="prose">
-<h1 id="从可扩展到可演化"><a class="header" href="#从可扩展到可演化">从可扩展到可演化</a></h1>
-<p>给结算程序加一条免运费规则，考验的是它能不能被扩展。三个月后，作者重写了运费算法，老用户仍然装着这条规则，系统里还有没结算完的订单。这时需要回答三个不同的问题。</p>
-<ol>
-<li>扩展原来选中的那次调用还在吗？</li>
-<li>它与新版程序组合之后，是否仍然满足业务规则？</li>
-<li>新版能否接手旧版留下的状态和任务？</li>
-</ol>
-<p>Faux 已经能检查部分代码兼容性。业务规则仍需用例验证，运行中接手状态和任务属于后续设计。</p>
-<h2 id="今天可以检查什么"><a class="header" href="#今天可以检查什么">今天可以检查什么</a></h2>
-<p>仓库的 <code>examples/checkout/</code> 里有两份 Faux 源码。<code>checkout.fx</code> 在 <code>total</code> 中调用 <code>shipping(items)</code>，<code>free_shipping.fx</code> 用 <code>at call shipping</code> 选中这一次调用。当小计达到 100 时，补丁让运费变成 0。低于门槛时，<code>next(items)</code> 继续原来的计算。</p>
-<p>考虑对主程序做两次独立的修改。</p>
+<h1 id="版本兼容性"><a class="header" href="#版本兼容性">版本兼容性</a></h1>
+<p><code>fauxc compat</code> 检查按旧版本编译的模组能否用于新版本。检查的对象是编译制品，检查过程不执行应用程序。</p>
+<h2 id="版本记录"><a class="header" href="#版本记录">版本记录</a></h2>
+<p><code>fauxc emit</code> 为本体的声明和补丁目标记录标识符。<code>--base</code> 指定版本号，<code>--prior</code> 指定上一版的制品目录。生成新版制品时，编译器根据上一版的记录匹配声明、参数和锚点。</p>
+<pre><code class="language-sh">fauxc emit v1/app.fx --mod ext.fx --base 1 -o build/v1
+fauxc emit v2/app.fx --base 2 --prior build/v1 -o build/v2
+fauxc compat build/v1/app.json build/v2/app.json build/v1/ext.json
+</code></pre>
+<p>以上命令假定两版主程序的模块名均为 <code>app</code>，扩展模块名为 <code>ext</code>。最后一个参数使用按第一版编译的扩展制品。</p>
+<p><code>fauxc api</code> 可以单独为一个模块制品生成版本记录。命令参数见<a href="reference/compiler.html">编译器参考</a>。</p>
+<h2 id="报告格式"><a class="header" href="#报告格式">报告格式</a></h2>
+<p><code>compat</code> 输出 JSON 数组，每个模组对应一项。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>主程序的修改</th><th>对旧扩展的影响</th></tr>
+<tr><th>字段</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td>把 <code>shipping</code> 里的基础运费从 4 调到 5</td><td><code>total</code> 中的调用还在，旧补丁仍可组合。小计 99、两件商品时，结果随新运费从 105 改为 106。</td></tr>
-<tr><td>把 <code>total</code> 中的调用直接展开为 <code>subtotal + 4 + items</code></td><td>主程序单独运行时，示例订单的金额没变。旧补丁选中的调用已消失，兼容性报告会指出被删除的目标。</td></tr>
+<tr><td><code>module</code></td><td>模组名。</td></tr>
+<tr><td><code>shape</code></td><td>目标、签名和捕获变量等不兼容项。删除补丁所依赖的调用节点会在此处报告。</td></tr>
+<tr><td><code>composition</code></td><td>模组与新本体的加载和检查结果。<code>shape</code> 非空时跳过此项，值为 <code>null</code>。</td></tr>
+<tr><td><code>behavior</code></td><td>可能改变行为的接口变更，例如被 <code>around</code> 包围的函数增加了参数。</td></tr>
 </tbody>
 </table>
 </div>
-<p>这两次改动说明了检查的边界。即使旧扩展可以加载，仍然要验证计算结果。即使主程序给出一样的结果，已有扩展也可能失去作用位置。</p>
-<p><a href="reference/compiler.html">编译器</a>的 <code>emit --prior</code> 和 <code>api</code> 可以把新制品与上一版的声明和锚点对齐。<code>compat</code> 用旧本体、新本体和已有扩展生成报告。阅读报告时要看目标变化（<code>shape</code>）、组合检查（<code>composition</code>）和行为提示（<code>behavior</code>）。命令成功退出只说明报告生成成功。仓库中的 <code>examples/checkout/check.py</code> 可以复现上表的两种情况。</p>
-<h2 id="下一步设想在提交边界切换版本"><a class="header" href="#下一步设想在提交边界切换版本">下一步设想：在提交边界切换版本</a></h2>
-<p>以下是设计方向。当前版本尚未提供运行中安装补丁或自动迁移任务的接口。</p>
-<p>第一步可以把升级限制在两次事务之间。假设订单 A 已经开始结算，订单 B 还没有开始。订单 A 应当按同一套规则完成，订单 B 才使用新规则。一次升级需要满足几个条件。</p>
-<ul>
-<li><strong>准备</strong>　在隔离环境中组合新版本，检查扩展目标、类型、状态布局、权限与原生代码依赖，记录检查所依据的版本。</li>
-<li><strong>检查活动任务</strong>　如果旧任务仍持有将失效的位置，或恢复时需要已删除的代码，列出阻塞任务和原因。第一版可以等待任务完成或拒绝本次升级。</li>
-<li><strong>提交</strong>　在边界上重新确认当前版本和状态仍符合准备时的条件。一次切换代码和对应状态。准备失败或条件改变时，旧版本继续运行。</li>
-</ul>
-<p>取消待提交的升级和撤销已经发生的外部操作是两件事。试运行时应隔离发信、扣款等外部请求。<a href="tour/faults.html">事务回滚</a>无法收回外部系统已经执行的操作。</p>
-<h2 id="人和工具需要什么信息"><a class="header" href="#人和工具需要什么信息">人和工具需要什么信息</a></h2>
-<p>开发者和自动化工具都需要知道补丁选中了哪些节点、哪些函数会写某个字段、哪些原生版本需要失效，以及哪些任务还停留在旧版本。一个可行的起点是提供带版本标识的只读报告，把编译器掌握的依赖信息和运行时掌握的任务信息关联起来。查看报告、试运行与提交变更应分别授权。</p>
-<p>语义验证也可以从同一个小问题开始。对一笔给定的订单，在切换成功、升级被拒绝和执行发生故障三种情况下，分别检查程序的返回值、状态与对外请求。已有的 Lean 核心语义与对照测试提供了起点。当前证明覆盖的范围见<a href="verification.html">正确性验证</a>。</p>
+<p>命令成功退出表示报告已生成。判断单个模组能否加载，需要检查 <code>shape</code> 为空且 <code>composition</code> 为 <code>Ok</code>。多个模组分别通过检查，仍可能在同时加载时冲突。参见<a href="mods/ordering-and-conflicts.html">顺序与冲突</a>。</p>
+<p>兼容性检查不验证两版程序的行为等价性，也不迁移运行中的状态或任务。</p>
 
         </div>
         <script>FauxNav.enhance(document.getElementById('prose'));</script>

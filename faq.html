@@ -35,12 +35,12 @@ window.FAUX_PAGE = {
   root: "",
   isIndex: false,
   is404: false,
-  searchIndex: "searchindex-ac94376e.js",
+  searchIndex: "searchindex-06e5c41b.js",
   mermaid: "theme/vendor/mermaid-eefea253.min.js",
   hljs: "highlight-abc7f01d.js"
 };
 </script>
-<script src="toc-02b1f250.js"></script>
+<script src="toc-64ca4adf.js"></script>
 <script src="theme/fx-highlight-3718f6b8.js"></script>
 </head>
 <body class="">
@@ -98,8 +98,6 @@ window.FAUX_PAGE = {
         <div class="prose" id="prose">
 <h1 id="常见问题"><a class="header" href="#常见问题">常见问题</a></h1>
 <p>本页回答初次接触 Faux 时最常遇到的几个问题。更多背景与架构取舍见 <a href="design-background.html">设计背景</a>。</p>
-<h2 id="普通程序也需要实体游戏循环或图形外壳吗"><a class="header" href="#普通程序也需要实体游戏循环或图形外壳吗">普通程序也需要实体、游戏循环或图形外壳吗</a></h2>
-<p>不需要。比如仓库的 <code>examples/checkout/checkout.fx</code> 使用 <code>module checkout : any</code>，只有三个普通函数。用 <code>fauxc run examples/checkout/checkout.fx --call checkout.main --frames 0</code> 可以直接查看返回值。<code>--frames 0</code> 让参考解释器在入口调用完成后退出。这个程序也能使用<a href="mods/selectors.html">补丁和选择器</a>。</p>
 <h2 id="没装模组时程序会因为支持模组而变慢吗"><a class="header" href="#没装模组时程序会因为支持模组而变慢吗">没装模组时，程序会因为支持模组而变慢吗</a></h2>
 <p>不会因为开放性额外付费。未安装模组时，本体运行独立编译的全速原生码：全内联、无补丁守卫、无额外间接分派跳转，入口表在加载期直接填入全速原生入口。它的对比基线是同语义（包含同样的整数溢出检查）、同后端编译的不支持模组的程序。</p>
 <h2 id="装上模组之后哪些地方会变慢"><a class="header" href="#装上模组之后哪些地方会变慢">装上模组之后，哪些地方会变慢</a></h2>
