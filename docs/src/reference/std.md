@@ -2,9 +2,7 @@
 
 标准库放在 `std/` 里，每个文件是一个模块。`std.core` 自动引入到所有模块，其余模块写一行 `use` 即可使用（例如 `use std.random.*`）。`fauxc` 等工具会按源码里的 `use` 自动补上用到的标准库模块及其依赖，命令行不必列出 `std/` 下的文件；没有用到的模块不会装载，也不参与编译。如果命令行显式传入了某个标准库模块文件，则以传入的文件为准。
 
-除了 `std.core`、`std.game`、`std.shell` 中的运行时声明以及 `std.bits`、`std.text` 中的几个底层原语，其余二十二个模块全是用 Faux 写的普通代码，因此模组可以像修改本体代码那样给标准库打补丁。上手示例见 [用标准库写小程序](../tour/using-std.md)，仓库里的 `examples/` 与 `examples/mods/` 也提供了六个完整示范程序和三个模组。
-
-绘制和输入接口不在标准库里，而是由各自外壳声明并提供（例如 `shell/wgpu/api/` 下的 `wgpu.gfx` 与 `wgpu.input` 属于 `wgpu` 外壳）。
+`std.assets`、`std.channel` 和 `std.shell` 声明宿主接口。是否能使用这些接口取决于宿主提供的服务。`shell/wgpu` 的窗口输入、绘制和声音接口在 [api 目录](https://github.com/AimesSoft/Faux/tree/main/shell/wgpu/api) 中声明。
 
 ## `std.core`
 
@@ -190,6 +188,36 @@ extern fn pairs()
 - `query1`～`query4`：按列数筛选并迭代实体与组件，类型参数支持 `C`（只读）、`&C`（可写位置）、`C?`（可选列）与 `not C`（排除列，计入列数但不占元组项）。详见 [查询](../game/queries.md)。
 - `pairs(queryN::<...>())`：遍历查询结果中所有互异的实体对。
 
+## `std.assets`
+
+`shell/wgpu` 用 `--pack base=./data --pack extra=./overrides` 挂载两个只读目录。`--call` 指定的初始化函数可以读取固定内容。宿主按参数顺序分配从 0 开始的包号，同名路径分别保留。应用决定如何合并数据。
+
+| 函数 | 返回值 |
+| --- | --- |
+| `pack_count()` | 包数 |
+| `pack_name(i)`、`pack_digest(i)` | 包名、内容的 SHA-256 摘要 |
+| `path_count(i)`、`pack_path(i, j)` | 文件数、按 UTF-8 字节序排列的第 j 个相对路径 |
+| `read_text(i, path)` | `TextAsset`，含 `status` 和 `text` |
+| `read_bytes(i, path)` | `ByteAsset`，含 `status` 和 `bytes` |
+
+`status` 为 0 时读取成功。1 表示未找到，2 表示路径非法，3 表示文本编码错误，4 表示已离开初始化阶段。失败时返回空文本或空数组。路径用 `/` 分隔，不能包含空段、`.`、`..`、反斜线或盘符。目录中不能有符号链接。
+
+## `std.channel`
+
+在 `shell/wgpu` 中，宿主用 `Port::pair` 建立两个会话间的内存频道。默认没有可用的发送端点。
+
+```fx
+if channel_available(2, 7) {
+    with t = channel_ticket(2, 7) {
+        send_message(move t, [1, 2, 3])
+    }
+}
+```
+
+`ChannelTicket` 只能在 `with` 块中持有。整步成功提交后，宿主才按请求顺序发送。单条载荷上限为 65,536 字节。
+
+用 `inputs::<ChannelEvent>()` 接收输入。每个事件包含对端 `peer`、频道 `channel`、接收序号 `sequence`、状态 `status` 和字节数组 `data`。序号在接收端从 1 递增。状态 0 表示收到消息，1 表示消息过长，2 表示未授权，3 表示对端队列已满，4 表示断开。
+
 ## `std.shell`
 
 `std.shell` 声明外壳向模拟域（`sim`）提供的系统服务。模组拿不到这里没有声明的外部系统能力。
@@ -216,7 +244,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 ```
 
 - `SaveSlot.custom`：构造指向自定义路径的存档槽位值。
-- `snapshot`：取下当前的全部会话状态，返回 `WorldSnapshot` 供存档使用。
+- `snapshot` 返回可写入存档的 `WorldSnapshot`，跳过 [`transient var`](../tour/module-state.md#临时状态)。
 - `save_ticket`：向外壳申请绑定到指定槽位的存档票据，需配合 `with` 语句使用。
 - `write_save`：发出存档请求。请求在当前帧成功提交后由外壳履行；若槽位与票据绑定的授权不符，外壳拒绝履行。
 
