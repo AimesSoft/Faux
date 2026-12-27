@@ -1,5 +1,6 @@
 //! 窗口、离屏和静态链接的宿主共用同一套输入、绘制请求与渲染器。
 pub mod assets;
+pub mod channel;
 mod chunk;
 mod commands;
 mod font8x8;

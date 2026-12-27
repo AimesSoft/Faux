@@ -58,6 +58,8 @@ pub struct Session {
     pub output: Vec<String>,
     /// 表现域这一帧画的东西，以及表现域出的错。
     pub overlay: Vec<Request>,
+    /// 最近一次成功提交的模拟请求，供宿主处理。重试失败时不对外投递。
+    pub host_requests: Vec<Request>,
     pub view_errors: Vec<Record>,
 }
 
@@ -81,6 +83,7 @@ impl Session {
             log: vec![],
             output: vec![],
             overlay: vec![],
+            host_requests: vec![],
             view_errors: vec![],
         };
         session.machine.budget = BUDGET_PER_FRAME;
@@ -150,6 +153,7 @@ impl Session {
         self.machine.events.clear();
         self.machine.started.clear();
         self.machine.requests.clear();
+        self.host_requests.clear();
         self.machine.inputs.clear();
         self.machine.visible_events.clear();
         self.status = Status::Ready;
@@ -388,6 +392,7 @@ impl Session {
 
     /// 帧提交之后，外壳处理这一帧提出的请求。
     fn commit(&mut self) {
+        self.host_requests.clear();
         for request in std::mem::take(&mut self.machine.requests) {
             if let ("std.core.print", [Value::Text(line)]) = (request.name.as_str(), request.args.as_slice()) {
                 self.output.push(line.clone());
@@ -411,6 +416,8 @@ impl Session {
                     Some(Value::Text(issued)) => format!("第 {frame} 帧：拒绝存档。票是发给「{issued}」的，请求写的是「{slot}」"),
                     _ => format!("第 {frame} 帧：拒绝存档。没有有效的票"),
                 });
+            } else if request.name != "std.core.print" {
+                self.host_requests.push(request);
             }
         }
     }

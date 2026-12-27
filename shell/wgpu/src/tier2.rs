@@ -95,6 +95,7 @@ pub fn wgpu_extern_handler(
         ids.fields.resolve("3"),
     ];
     Arc::new(move |name: &str, args: &[RtValue]| match name {
+        name if name.starts_with("std.channel::") => crate::channel::tier2(name, args),
         name if name.starts_with("std.assets::") => crate::assets::tier2(name, args),
         "wgpu.gfx::Color.rgb" => Some((|| {
             let [Some(f0), Some(f1), Some(f2), Some(f3)] = lanes else {
@@ -305,8 +306,12 @@ fn pack_variant_payload(
 
 /// 将 9 种强类型 `HostInput` 精确编码为第二档 `faux_exec::reference::Event`（校验 `Layout::Sum` 与 Q32.32 `fix` 编码）。
 pub fn encode_tier2_input(meta: &Tier2Meta, input: &HostInput) -> Result<Event, String> {
+    if let HostInput::Channel(ev) = input {
+        return Ok(Event { layout: "std.channel::ChannelEvent".into(), value: ev.json()? });
+    }
     let (layout_name, cases) = find_input_event_layout(meta)?;
     let (variant, fields) = match input {
+        HostInput::Channel(_) => unreachable!(),
         HostInput::Key(code, down) => ("Key", vec![json!(code), json!(down)]),
         HostInput::PointerDelta(dx, dy) => (
             "PointerDelta",
@@ -404,6 +409,17 @@ pub fn parse_host_input_json(raw: &str) -> Result<HostInput, String> {
             need_f64(y, "3")?,
         )),
         ("Tick", [dt]) => Ok(HostInput::Tick(need_f64(dt, "0")?)),
+        ("Channel", [peer, channel, seq, status, data]) => {
+            let data = data.as_array().ok_or("Channel.data 需要字节数组")?;
+            if data.len() > crate::channel::MAX_BYTES { return Err("频道载荷超限".into()); }
+            let bytes = data.iter().map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok())
+                .ok_or("Channel.data 字节超出范围")).collect::<Result<_,_>>()?;
+            Ok(HostInput::Channel(crate::channel::ChannelEvent {
+                peer: need_i32(peer,"peer")?, channel: need_i32(channel,"channel")?,
+                sequence: seq.as_i64().ok_or("Channel.sequence 需要整数")?,
+                status: need_i32(status,"status")?, data: bytes,
+            }))
+        }
         ("Resize", [w, h]) => Ok(HostInput::Resize(
             need_i32(w, "0")?,
             need_i32(h, "1")?,

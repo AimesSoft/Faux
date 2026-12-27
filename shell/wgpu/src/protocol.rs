@@ -19,6 +19,7 @@ pub enum HostInput {
     Touch(i32, i32, f64, f64),
     Tick(f64),
     Resize(i32, i32),
+    Channel(crate::channel::ChannelEvent),
 }
 
 /// 过滤键盘或 IME 输入中的控制字符；若结果为空则返回 `None`。
@@ -51,6 +52,7 @@ fn enum_variant(name: &str, args: Vec<Json>) -> Json {
 /// 通过 `faux::run::Json` 结构化构造 `wgpu.input.InputEvent`，避免手拼 JSON 字符串带来的转义问题。
 pub fn encode_input(session: &Session, input: &HostInput) -> Result<Value, String> {
     let json = match input {
+        HostInput::Channel(ev) => return session.input("std.channel.ChannelEvent", &ev.json()?.to_string()),
         HostInput::Key(code, down) => {
             enum_variant("Key", vec![Json::Text(code.clone()), Json::Bool(*down)])
         }
@@ -167,6 +169,8 @@ pub const NATIVES: &[(&str, Native)] = &[
     ("wgpu.gfx.Color.rgb", |args| Some(Value::Tuple([args, &[Value::Float(Float(1.0))]].concat()))),
     ("wgpu.gfx.Color.rgba", |args| Some(Value::Tuple(args.to_vec()))),
     ("wgpu.gfx.Color.mix", color_mix),
+    ("std.channel.channel_available", crate::channel::interp_available),
+    ("std.channel.channel_ticket", crate::channel::interp_ticket),
     ("wgpu.gfx.texture_cached", native_texture_cached),
     ("std.assets.pack_count", |args| crate::assets::interp("pack_count", args)),
     ("std.assets.pack_name", |args| crate::assets::interp("pack_name", args)),

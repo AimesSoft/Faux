@@ -296,3 +296,27 @@ fn setup() {
 `pack_name(i)` 和 `pack_digest(i)` 返回包名与内容的 SHA-256，`path_count(i)` 和 `pack_path(i, j)` 枚举包内文件。宿主可通过 `Packs::manifest()` 记录有序摘要。每个文件按路径和内容的顺序计入摘要，每段前为其小端 u64 字节数。
 
 `read_text` 与 `read_bytes` 分别返回 `text` 和 `bytes`，另有 `status`。0 表示成功，1 表示未找到，2 表示非法路径，3 表示非 UTF-8，4 表示已离开初始化阶段。失败时数据为空。重新启动当前会话会复用原始内容，更换文件后需重新挂载。
+
+## 会话间消息
+
+宿主用 `channel::Port::pair(1, 2, [7])` 创建内存回环，把两个端点分别交给两次 `SessionHost::set_port(Some(port))`。两端都只能向对方的频道 7 发送。默认没有端点。`revoke_channel(7)` 可收回本端的发送权限。
+
+```fx
+module example.messages : sim
+use std.game.*
+use std.channel.*
+
+phase update
+system exchange in update {
+    for ev in inputs::<ChannelEvent>() {
+        print(format(ev.sequence))
+    }
+    if channel_available(2, 7) {
+        with t = channel_ticket(2, 7) { send_message(move t, [1, 2, 3]) }
+    }
+}
+```
+
+票只在当前 `with` 块里有效。发送请求在整步提交后按顺序投递，失败的尝试不投递。接收端按入队顺序获取 `peer`、`channel`、`sequence`、`status` 和 `data`。序号从 1 开始，每个接收端单独计数。每条消息最多 65,536 字节，队列最多容纳 256 条消息，另留一个状态槽。状态 0 表示收到消息，1 表示载荷超限，2 表示未授权，3 表示对端队列已满，4 表示断开。状态槽也满时丢弃后续通知。
+
+无头回放可传 `--send-input '{"Channel":[1,7,1,0,[1,2,3]]}'`。回放只注入输入事件，不授予发送权限。

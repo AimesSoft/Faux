@@ -179,3 +179,83 @@ system show in update { print(result + ":" + format(read_text(0, "r.json").statu
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn channels_are_ordered_and_only_send_after_commit() {
+    let send = r#"
+module test.sender : sim
+use std.game.*
+use std.channel.*
+phase update
+system tick in update {
+    let enabled = channel_available(2, 7)
+    print(format(enabled))
+    if enabled {
+        with t = channel_ticket(2, 7) { send_message(move t, [1, 2, 255]) }
+        with t = channel_ticket(2, 7) { send_message(move t, [3, 4, 5]) }
+    }
+}
+"#;
+    let recv = r#"
+module test.receiver : sim
+use std.game.*
+use std.channel.*
+phase update
+system tick in update {
+    for ev in inputs::<ChannelEvent>() {
+        if ev.status == 0 {
+            print(format(ev.peer) + "/" + format(ev.channel) + "/" + format(ev.sequence) + "/" + format(ev.data[2]))
+        }
+    }
+}
+"#;
+    let dir = temp("channels");
+    for backend in BACKENDS {
+        let start = |src: &str| {
+            SessionHost::start_with_backend(vec![source(src)], None, backend, Some(dir.clone()))
+                .unwrap()
+        };
+        let mut a = start(send);
+        let mut b = start(recv);
+        assert_eq!(step(&mut a), ["false"]);
+        let (left, right) = crate::channel::Port::pair(1, 2, [7]);
+        a.set_port(Some(left)).unwrap();
+        b.set_port(Some(right)).unwrap();
+        assert_eq!(step(&mut a), ["true"]);
+        assert_eq!(step(&mut b), ["1/7/1/255", "1/7/2/5"]);
+        assert!(step(&mut b).is_empty());
+        let replay = b
+            .step_headless_inputs(
+                &[],
+                &[r#"{"Channel":[1,7,1,0,[1,2,255]]}"#.to_string()],
+                &[],
+            )
+            .unwrap();
+        assert!(matches!(replay,StepOutcome::Advanced{new_output,..} if new_output==["1/7/1/255"]));
+        let bad = send
+            .replace("phase update", "phase update\nvar zero: i32 = 0")
+            .replace(
+                "    }\n}",
+                "        if channel_available(2, 9) { print(format(1 / zero)) }\n    }\n}",
+            );
+        let mut bad = start(&bad);
+        let (left, right) = crate::channel::Port::pair(1, 2, [7, 9]);
+        bad.set_port(Some(left)).unwrap();
+        b.set_port(Some(right)).unwrap();
+        assert!(matches!(bad.step_host_inputs(&[]), StepOutcome::Faulted(_)));
+        assert!(step(&mut b).is_empty());
+        assert!(matches!(
+            bad.retry(),
+            crate::host::RetryOutcome::StillFaulted(_)
+        ));
+        assert!(step(&mut b).is_empty());
+        assert!(bad.revoke_channel(9));
+        assert!(matches!(
+            bad.retry(),
+            crate::host::RetryOutcome::Recovered { .. }
+        ));
+        assert_eq!(step(&mut b), ["1/7/1/255", "1/7/2/5"]);
+        assert!(step(&mut b).is_empty());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -7,6 +7,9 @@ pub fn wgpu_load_options() -> LoadOptions {
         ["0", "1", "2", "3"].map(|lane| (lane.into(), "f64".into())),
     ));
     LoadOptions {
-        extern_layouts: [("wgpu.gfx::Color".into(), color)].into(),
+        extern_layouts: [
+            ("wgpu.gfx::Color".into(), color),
+            ("std.channel::ChannelTicket".into(), Layout::Text),
+        ].into(),
     }
 }

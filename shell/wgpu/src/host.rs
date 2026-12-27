@@ -79,6 +79,7 @@ pub struct SessionHost {
     save_dir: Option<PathBuf>,
     render_cache: Arc<Mutex<RenderCacheState>>,
     packs: crate::assets::Packs,
+    port: Option<crate::channel::Port>,
     inner: SessionBackend,
     printed_output: usize,
     printed_log: usize,
@@ -132,6 +133,7 @@ impl SessionHost {
             save_dir,
             render_cache,
             packs,
+            port: None,
             inner,
             printed_output: 0,
             printed_log: 0,
@@ -183,11 +185,37 @@ impl SessionHost {
             save_dir,
             render_cache,
             packs,
+            port: None,
             inner: SessionBackend::Tier2(tier2),
             printed_output: 0,
             printed_log: 0,
             fault_banner: None,
         })
+    }
+
+    pub fn set_port(&mut self, port: Option<crate::channel::Port>) -> Result<(), String> {
+        if self.is_faulted() { return Err("故障重试期间不能更换频道".into()); }
+        self.port = port;
+        Ok(())
+    }
+
+    /// 可以在故障时收回发送权限，保留原始输入和现有队列。
+    pub fn revoke_channel(&mut self, channel: i32) -> bool {
+        self.port.as_mut().is_some_and(|port| port.revoke(channel))
+    }
+
+    fn message_inputs(&mut self) -> Vec<HostInput> {
+        self.port.as_mut().map(|port| port.inputs()).unwrap_or_default()
+    }
+
+    fn after_commit(&mut self) {
+        if let Some(port) = self.port.as_mut() {
+            port.acknowledge();
+            match &self.inner {
+                SessionBackend::Interp(s) => port.interp(&s.host_requests),
+                SessionBackend::Tier2(s) => port.tier2(s.host_requests()),
+            }
+        }
     }
 
     pub fn backend(&self) -> EngineBackend {
@@ -329,10 +357,14 @@ impl SessionHost {
         if self.fault_banner.is_some() {
             return StepOutcome::AlreadyFaulted;
         }
+        let _grant = crate::channel::Scope::enter(self.port.as_ref());
+        let incoming = self.message_inputs();
         let ok = match &mut self.inner {
             SessionBackend::Interp(session) => {
                 let _cache_guard = RenderCacheScope::enter(&self.render_cache);
-                session.step(inputs)
+                let mut decoded: Vec<_> = incoming.iter().filter_map(|input| protocol::encode_input(session, input).ok()).collect();
+                decoded.extend(inputs);
+                session.step(decoded)
             }
             SessionBackend::Tier2(tier2) => {
                 if !inputs.is_empty() {
@@ -353,10 +385,11 @@ impl SessionHost {
                     self.fault_banner = Some(banner.clone());
                     return StepOutcome::Faulted(banner);
                 }
-                tier2.step(Vec::new())
+                tier2.step(incoming.iter().filter_map(|e| tier2.encode_host_input(e).ok()).collect())
             }
         };
         if ok {
+            self.after_commit();
             let (new_output, new_log, view_errors) = self.take_incremental();
             StepOutcome::Advanced { new_output, new_log, view_errors }
         } else {
@@ -371,10 +404,12 @@ impl SessionHost {
         if self.fault_banner.is_some() {
             return StepOutcome::AlreadyFaulted;
         }
+        let _grant = crate::channel::Scope::enter(self.port.as_ref());
+        let incoming = self.message_inputs();
         let ok = match &mut self.inner {
             SessionBackend::Interp(session) => {
                 let mut decoded = Vec::with_capacity(inputs.len());
-                for input in inputs {
+                for input in incoming.iter().chain(inputs) {
                     if let Ok(v) = protocol::encode_input(session, input) {
                         decoded.push(v);
                     }
@@ -384,7 +419,7 @@ impl SessionHost {
             }
             SessionBackend::Tier2(tier2) => {
                 let mut events = Vec::with_capacity(inputs.len());
-                for input in inputs {
+                for input in incoming.iter().chain(inputs) {
                     if let Ok(ev) = tier2.encode_host_input(input) {
                         events.push(ev);
                     }
@@ -393,6 +428,7 @@ impl SessionHost {
             }
         };
         if ok {
+            self.after_commit();
             let (new_output, new_log, view_errors) = self.take_incremental();
             StepOutcome::Advanced { new_output, new_log, view_errors }
         } else {
@@ -412,19 +448,22 @@ impl SessionHost {
         if self.fault_banner.is_some() {
             return Ok(StepOutcome::AlreadyFaulted);
         }
+        let _grant = crate::channel::Scope::enter(self.port.as_ref());
+        let incoming = self.message_inputs();
         let ok = match &mut self.inner {
             SessionBackend::Interp(session) => {
                 let mut decoded = Vec::with_capacity(
                     prefix_inputs.len() + raw_json_inputs.len() + suffix_inputs.len(),
                 );
-                for input in prefix_inputs {
+                for input in incoming.iter().chain(prefix_inputs) {
                     if let Ok(v) = protocol::encode_input(session, input) {
                         decoded.push(v);
                     }
                 }
                 for raw in raw_json_inputs {
-                    let ev = session
-                        .input("InputEvent", raw)
+                    let ev = if let Ok(input @ HostInput::Channel(_)) = parse_host_input_json(raw) {
+                        protocol::encode_input(session, &input)
+                    } else { session.input("InputEvent", raw) }
                         .map_err(|e| format!("无效的 --send-input `{raw}`: {e}"))?;
                     decoded.push(ev);
                 }
@@ -440,7 +479,7 @@ impl SessionHost {
                 let mut events = Vec::with_capacity(
                     prefix_inputs.len() + raw_json_inputs.len() + suffix_inputs.len(),
                 );
-                for input in prefix_inputs {
+                for input in incoming.iter().chain(prefix_inputs) {
                     if let Ok(ev) = tier2.encode_host_input(input) {
                         events.push(ev);
                     }
@@ -462,6 +501,7 @@ impl SessionHost {
             }
         };
         if ok {
+            self.after_commit();
             let (new_output, new_log, view_errors) = self.take_incremental();
             Ok(StepOutcome::Advanced { new_output, new_log, view_errors })
         } else {
@@ -476,6 +516,7 @@ impl SessionHost {
         let Some(prev) = self.fault_banner.clone() else {
             return RetryOutcome::NotFaulted;
         };
+        let _grant = crate::channel::Scope::enter(self.port.as_ref());
         let recovered = match &mut self.inner {
             SessionBackend::Interp(session) => {
                 let _cache_guard = RenderCacheScope::enter(&self.render_cache);
@@ -485,6 +526,7 @@ impl SessionHost {
         };
         if recovered {
             self.fault_banner = None;
+            self.after_commit();
             let (new_output, new_log, view_errors) = self.take_incremental();
             RetryOutcome::Recovered { new_output, new_log, view_errors }
         } else {
