@@ -49,8 +49,14 @@ enum { N3_OK, N3_INVALID_LOCATION, N3_ALREADY_INSTALLED, N3_RESUME_MISMATCH, N3_
    同一页的绑定共用一个脏位；仅通过内联函数写字槽，不直接修改描述符和见证。 */
 typedef struct { const uint64_t *stamps; uint64_t *words, *before; size_t stride; } N3RegionPage;
 typedef struct { size_t page; uint64_t number; uint32_t component; size_t offset; } N3RegionField;
+/* rows 只覆盖前 births 个出生号。超出前缀的实体按当前存活目录查找。 */
+typedef uint32_t (*N3SlotLookup)(const void *, uint64_t);
+static inline uint32_t n3_slot(const uint32_t *rows, size_t births, const void *sparse, N3SlotLookup lookup, uint64_t born) {
+    return born - 1 < births ? rows[born - 1] : (lookup ? lookup(sparse, born) : 0);
+}
 typedef struct { const N3RegionPage *pages; const N3RegionField *fields; size_t count;
-    uint64_t *dirty, *budget, *fuel; const uint32_t *rows; size_t births; } N3RegionContext;
+    uint64_t *dirty, *budget, *fuel; const uint32_t *rows; size_t births;
+    const void *sparse; N3SlotLookup lookup; } N3RegionContext;
 typedef uint32_t (*N3RegionEntry)(const N3RegionContext *, void *);
 typedef struct N3RegionPlan N3RegionPlan;
 N3RegionPlan *n3_v1_region_plan_new(void);
@@ -67,8 +73,8 @@ typedef struct { size_t field; uint64_t install; uint32_t row; } N3RegionWord;
 static inline uint32_t n3_region_bind_word(const N3RegionContext *ctx, size_t slot, N3Root root, N3RegionWord *out) {
     if (slot >= ctx->count || root.kind != N3_COMPONENT || !root.install) return N3_INVALID_LOCATION;
     const N3RegionField *field = ctx->fields + slot;
-    if (root.id != field->component || root.born - 1 >= ctx->births) return N3_INVALID_LOCATION;
-    uint32_t row = ctx->rows[root.born - 1];
+    if (root.id != field->component) return N3_INVALID_LOCATION;
+    uint32_t row = n3_slot(ctx->rows, ctx->births, ctx->sparse, ctx->lookup, root.born);
     if (!row || row / 64 != field->number) return N3_INVALID_LOCATION;
     row %= 64;
     if (ctx->pages[field->page].stamps[row] != root.install) return N3_INVALID_LOCATION;
@@ -260,6 +266,8 @@ struct N3RegionContextV2 {
        每个回调返回之前重写本字段。只有 n3_region_v2_array_push 前增一次取号；
        不得另存号码或自行改写，回调后从 ctx 重读。 */
     uint64_t *witness;
+    const void *sparse;
+    N3SlotLookup lookup;
 };
 typedef uint32_t (*N3RegionEntryV2)(const N3RegionContextV2 *, void *);
 typedef uint32_t (*N3RegionHostV2)(N3World *, N3RegionCursorSlotV2 *, uint64_t *budget, uint64_t *fuel,
@@ -308,7 +316,7 @@ extern uint64_t n3_descriptor_loads;
 #define N3_DESCRIPTOR_LOAD() ((void)0)
 #endif
 static inline N3RegionEntityV2 n3_region_v2_entity(const N3RegionContextV2 *ctx, uint64_t born) {
-    N3RegionEntityV2 result = {born, born - 1 < ctx->births ? ctx->rows[born - 1] : 0};
+    N3RegionEntityV2 result = {born, n3_slot(ctx->rows, ctx->births, ctx->sparse, ctx->lookup, born)};
     return result;
 }
 static inline const N3RegionPageV2 *n3_region_v2_page(const N3RegionContextV2 *ctx, size_t column, uint32_t slot) {

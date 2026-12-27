@@ -360,7 +360,7 @@ impl<'a> Simulation<'a> {
                     events.extend(self.driver.world.pending_events(&self.driver.code.cfg));
                 }
                 self.root_events = Some(events);
-                self.driver.world.commit();
+                self.driver.world.commit(sleeping.is_some() || !self.sleeping.is_empty());
                 let mut launches = std::mem::take(&mut self.driver.launches);
                 for (due, launch) in launches.drain(..) {
                     if let Some(due) = due {
@@ -520,7 +520,7 @@ impl<'a> Simulation<'a> {
             self.driver.segment += 1;
         }
         self.driver.inputs.clear();
-        self.driver.world.commit();
+        self.driver.world.commit(!self.next_sleeping.is_empty());
         self.root_events = None;
         timers.retain_mut(|(due, launch)| {
             if *due > self.frame { return true; }

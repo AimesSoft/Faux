@@ -156,6 +156,8 @@ pub struct RegionContextV2 {
     /// 世界的见证计数器。经世界的原始指针做字段投影取得，入口初次刷新之后和每个回调
     /// 返回之前重写：运行时在其间借过整个世界，旧的派生地址不能沿用。
     witness: *mut Serial,
+    sparse: *const c_void,
+    lookup: slots::Lookup,
 }
 
 static PAGE_CALLBACKS: RegionCallbacksV2 = RegionCallbacksV2 { backup: backup_page, host: None,
@@ -493,7 +495,7 @@ impl Fast {
             budget, fuel, callback_data: ptr::from_mut(&mut state).cast(), fault, candidates: ptr::null(),
             candidate_words: 0, next: ptr::null_mut(), required: ptr::null(), without: ptr::null(), optional: ptr::null(),
             required_count: 0, without_count: 0, optional_count: 0, recheck: 0, callbacks, arrays: ptr::null(),
-            witness: ptr::null_mut() };
+            witness: ptr::null_mut(), sparse: ptr::null(), lookup: slots::lookup };
         let context = &raw mut context;
         // 同步调用期间只发布裸指针；入口返回前，原始世界、计划和帧槽不会被外部再借用。
         unsafe {
@@ -644,6 +646,7 @@ impl RegionState<'_> {
         ctx.slots = world.slots.owners.len();
         ctx.rows = world.slots.rows.as_ptr();
         ctx.births = world.slots.rows.len();
+        ctx.sparse = world.slots.overflow();
         self.slot_epoch = Some(cache.slot_epoch);
         unsafe { self.publish_witness(context); }
         true
@@ -793,6 +796,7 @@ impl RegionState<'_> {
             context.slots = world.slots.owners.len();
             context.rows = world.slots.rows.as_ptr();
             context.births = world.slots.rows.len();
+            context.sparse = world.slots.overflow();
             self.slot_epoch = Some(cache.slot_epoch);
         }
         if let Some(cursor) = cursor {

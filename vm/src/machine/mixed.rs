@@ -1171,7 +1171,7 @@ impl MixedFrame<'_, '_> {
         } else {
             self.session.kickoff_events.clear();
         }
-        driver.world.commit();
+        driver.world.commit(driver.dropped_tasks != 0);
         driver.event_pending = false;
         driver.snapshots.clear();
         driver.active_timers.clear();

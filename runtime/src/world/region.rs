@@ -31,6 +31,8 @@ pub struct RegionContext {
     fuel: *mut u64,
     rows: *const u32,
     births: usize,
+    sparse: *const c_void,
+    lookup: slots::Lookup,
 }
 
 /// 返回值原样交还调度器；无论是否故障，首次写备份都归入当前事务。
@@ -91,7 +93,8 @@ impl Fast {
             pages[*index].before = scratch.wrapping_add(range.start);
         }
         let context = RegionContext { pages: pages.as_ptr(), fields: bindings.as_ptr(), count: fields.len(),
-            dirty: dirty.as_mut_ptr(), budget, fuel, rows: self.slots.rows.as_ptr(), births: self.slots.rows.len() };
+            dirty: dirty.as_mut_ptr(), budget, fuel, rows: self.slots.rows.as_ptr(), births: self.slots.rows.len(),
+            sparse: self.slots.overflow(), lookup: slots::lookup };
         let result = entry(&context, data);
         for (index, key, before) in pending {
             if dirty[index / 64] & (1 << (index % 64)) == 0 { continue; }

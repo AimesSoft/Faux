@@ -442,9 +442,6 @@ fn field_access(fun: &mut Fun, context: &Val, data: &Val, binding: &Val, store: 
     let install = read(fun, data, 16, WORD);
     invalid(fun, "eq", &install, &word(0));
     let born = read(fun, data, 8, WORD);
-    let birth_index = fun.bin("sub", &born, &word(1));
-    let births = read(fun, context, 56, WORD);
-    invalid(fun, "uge", &birth_index, &births);
     let fields = read(fun, context, 8, PTR);
     let field_offset = fun.bin("shl", binding, &word(5));
     let field = fun
@@ -454,10 +451,7 @@ fn field_access(fun: &mut Fun, context: &Val, data: &Val, binding: &Val, store: 
     let field_component = read(fun, &field, 16, U32);
     let root_component = read(fun, data, 24, U32);
     invalid(fun, "ne", &field_component, &root_component);
-    let rows = read(fun, context, 48, PTR);
-    let row_offset = fun.bin("shl", &birth_index, &word(2));
-    let row_cell = fun.byte_offset(&rows, &row_offset, U32);
-    let row = fun.read(&row_cell);
+    let row = fun.call("n6_region_slot", &Sig(U32, vec![PTR, WORD]), &[context, &born]);
     invalid(fun, "eq", &row, &int(32, 0));
     let row = fun.cast("zext", &row, WORD);
     let page_number = fun.bin("lshr", &row, &word(6));
@@ -517,6 +511,28 @@ fn field_access(fun: &mut Fun, context: &Val, data: &Val, binding: &Val, store: 
 pub fn field_image() -> String {
     let mut module = Module::default();
     module.declare("memcpy", Sig(PTR, vec![PTR, PTR, WORD]));
+    // 与 n3_slot 同步。前缀内直接取行，较大的出生号交给当前世界解析。
+    let mut slot = Fun::new("n6_region_slot", Sig(U32, vec![PTR, WORD]));
+    let context = slot.arg(0);
+    let born = slot.arg(1);
+    let index = slot.bin("sub", &born, &word(1));
+    let births = read(&mut slot, &context, 56, WORD);
+    let dense = slot.cmp("ult", &index, &births);
+    let direct = slot.block();
+    let overflow = slot.block();
+    slot.branch(&dense, direct, overflow);
+    slot.enter(direct);
+    let rows = read(&mut slot, &context, 48, PTR);
+    let offset = slot.bin("shl", &index, &word(2));
+    let cell = slot.byte_offset(&rows, &offset, U32);
+    let row = slot.read(&cell);
+    slot.ret(&row);
+    slot.enter(overflow);
+    let sparse = read(&mut slot, &context, 64, PTR);
+    let lookup = read(&mut slot, &context, 72, PTR);
+    let row = slot.indirect(&lookup, &Sig(U32, vec![PTR, WORD]), &[&sparse, &born]);
+    slot.ret(&row);
+    module.add(slot);
     for (name, store) in [("n6_region_load", false), ("n6_region_store", true)] {
         let mut fun = Fun::new(name, Sig(U32, vec![PTR, PTR]));
         let context = fun.arg(0);

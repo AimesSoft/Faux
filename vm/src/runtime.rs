@@ -356,6 +356,7 @@ pub(crate) struct EntityDirectory<'a> {
     serial: &'a mut u64,
     names: &'a mut BTreeMap<u64, u64>,
     inserted: &'a mut Vec<u64>,
+    retired: &'a mut Vec<u64>,
 }
 
 impl EntityDirectory<'_> {
@@ -376,14 +377,17 @@ impl EntityDirectory<'_> {
         let id = fast.spawn();
         *self.direct_entities &= *self.born == id;
         Rc::make_mut(self.entities).insert(*self.born, id);
-        self.names.insert(id, *self.born);
-        self.inserted.push(id);
+        if !*self.direct_entities {
+            self.names.insert(id, *self.born);
+            self.inserted.push(id);
+        }
         Ok(*self.born)
     }
     pub(crate) fn destroy(&mut self, fast: &mut rt::Fast, entity: u64) {
         if let Some(id) = self.entities.get(&entity).copied() {
             self.invalidate();
             fast.destroy(id).unwrap();
+            if !*self.direct_entities { self.retired.push(id); }
             Rc::make_mut(self.entities).remove(&entity);
         }
     }
@@ -451,6 +455,49 @@ pub struct BoundWordPlan(rt::FieldSpan);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_churn_releases_names_and_keeps_stale_roots_invalid() {
+        let code = crate::compile_text(include_str!("../loads/query.exec")).unwrap();
+        let mut world = World::new(&code);
+        let key = world.component_id("Motion");
+        let motion = json!({"pos": 3, "speed": 1});
+        for _ in 0..2048 {
+            world.begin();
+            let born = world.spawn_entity().unwrap();
+            world.attach(born, "Motion", &motion, &code.cfg).unwrap();
+            let old = world.entity_place(born, key).unwrap();
+            world.destroy_entity(born);
+            let canonical = world.canonical_root(old.root);
+            world.commit(false);
+            assert_eq!(world.runtime_root(&canonical), old.root);
+            assert!(world.names.is_empty());
+            assert!(world.data.entity_slot(born).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_private_row_rollback_and_retirement() {
+        let code = crate::compile_text(include_str!("../loads/query.exec")).unwrap();
+        let mut world = World::new(&code);
+        let key = world.component_id("Motion");
+        world.begin();
+        world.install(71, "Motion", &json!({"pos": 7, "speed": 1}), &code.cfg).unwrap();
+        let id = world.runtime_entity(71);
+        let row = rt::Place { root: world.data.component(id, key).unwrap(), path: vec![] };
+        world.commit(false);
+        world.begin();
+        world.destroy_row(&row).unwrap();
+        world.rollback();
+        assert_eq!(world.data.component(id, key).unwrap(), row.root);
+        world.begin();
+        world.destroy_row(&row).unwrap();
+        world.commit(true);
+        assert_eq!(world.logical_entity(id), 71);
+        world.begin();
+        world.commit(false);
+        assert!(world.names.is_empty() && world.data.live_entities().is_empty());
+    }
 
     #[test]
     fn first_component_install_keeps_canonical_zero() {
@@ -675,6 +722,9 @@ pub struct World {
     rows: Vec<(Option<u64>, Rc<Vec<rt::BoundComponent>>)>,
     query_entities: Vec<(u64, u64)>,
     inserted: Vec<u64>,
+    // 旧行指令和预装实体可能有不同的逻辑编号。帧内仍有游标借用映射，提交后再回收。
+    retired: Vec<u64>,
+    pending_retired: Vec<u64>,
     pub(crate) copied: u64,
     /// 整条写记录时排格用的缓冲。
     cells: Vec<u64>,
@@ -691,6 +741,7 @@ impl World {
             serial: &mut self.serial,
             names: &mut self.names,
             inserted: &mut self.inserted,
+            retired: &mut self.retired,
         })
     }
     pub(crate) fn native_data(&mut self) -> &mut rt::Fast { &mut self.data }
@@ -879,6 +930,8 @@ impl World {
             local_root_undo: vec![],
             checkpoint: None,
             inserted: vec![],
+            retired: vec![],
+            pending_retired: vec![],
             copied: 0,
             cells: vec![],
             witnesses: 0,
@@ -930,14 +983,11 @@ impl World {
     }
 
     fn logical_entity(&self, runtime: u64) -> u64 {
-        self.entities
-            .iter()
-            .find_map(|(&logical, &data)| (data == runtime).then_some(logical))
-            .or_else(|| self.names.get(&runtime).copied())
-            .expect("运行时实体号不存在")
+        self.names.get(&runtime).copied().unwrap_or(runtime)
     }
 
     fn runtime_entity(&self, logical: u64) -> u64 {
+        if self.direct_entities && logical <= self.born { return logical; }
         self.fixed
             .get(&logical)
             .or_else(|| self.entities.get(&logical))
@@ -1126,8 +1176,18 @@ impl World {
             })
             .collect()
     }
-    pub fn commit(&mut self) {
+    pub fn commit(&mut self, suspended: bool) {
         self.data.finish(false);
+        // 挂起帧中的旧位置仍须能按原逻辑编号编解码。无挂起帧后再丢弃异号映射。
+        if suspended {
+            self.pending_retired.append(&mut self.retired);
+        } else {
+            for id in self.pending_retired.drain(..).chain(self.retired.drain(..)) {
+                if self.names.get(&id).is_some_and(|logical| self.fixed.get(logical) != Some(&id)) {
+                    self.names.remove(&id);
+                }
+            }
+        }
         self.checkpoint.take();
         self.local_root_undo.clear();
         self.inserted.clear()
@@ -1145,6 +1205,7 @@ impl World {
             }
         }
         (self.serial, self.born, self.entities, self.direct_entities) = (serial, born, entities, direct_entities);
+        self.retired.clear();
         for id in self.inserted.drain(..) {
             self.names.remove(&id);
         }
@@ -1503,12 +1564,15 @@ impl World {
             return Err(Fault::InvalidLocation);
         }
         self.witnesses += 1;
-        if self.names.contains_key(&born) {
-            self.data.detach_root(place.root)
+        let logical = self.logical_entity(born);
+        if self.fixed.get(&logical) == Some(&born) || self.entities.get(&logical) == Some(&born) {
+            // 预装行或显式实体还有独立的生命周期，DestroyRow 只能卸载指定组件。
+            self.data.detach_root(place.root).map_err(fault)?;
         } else {
-            self.data.destroy_root(place.root)
+            // 旧 Spawn 为单个组件分配的私有行没有独立的实体身份。
+            self.data.destroy_root(place.root).map_err(fault)?;
+            self.retired.push(born);
         }
-        .map_err(fault)?;
         self.invalidate_entities();
         Ok(())
     }
@@ -2042,6 +2106,8 @@ impl World {
         self.local_root_undo.clear();
         self.checkpoint = None;
         self.inserted.clear();
+        self.retired.clear();
+        self.pending_retired.clear();
         self.invalidate_entities();
         Ok(())
     }

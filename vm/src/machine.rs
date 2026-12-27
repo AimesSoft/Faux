@@ -1455,7 +1455,7 @@ impl Driver<'_> {
         if !TRACE {
             self.batch_payload.flat_undo += self.world.native_read().flat_undo_bytes() as u64;
         }
-        self.world.commit();
+        self.world.commit(!next.is_empty() || !self.suspended.is_empty());
         self.snapshots.clear();
         if TRACE {
             self.trace.push(format!("commit {}", self.frame));
