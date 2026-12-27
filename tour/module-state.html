@@ -35,7 +35,7 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-06e5c41b.js",
+  searchIndex: "../searchindex-bc5d5ed4.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
@@ -139,7 +139,7 @@ fn run() -&gt; i32 {
 <p>所有模块的顶层 <code>var</code> 一起构成当前会话的状态：</p>
 <ul>
 <li><strong>随步提交与回滚</strong>：宿主调用的入口在一步内执行（游戏框架中一帧是一步）。这一步里如果发生运行时故障，所有模块的状态写入会一并回滚到步首检查点。</li>
-<li><strong>进入存档</strong>：调用 <code>std.shell</code> 的 <code>snapshot()</code> 时，全部模块状态会连同结构字段一起捕获进快照。</li>
+<li>调用 <code>std.shell.snapshot()</code> 或宿主的快速存档时，普通 <code>var</code> 写入存档，<code>transient var</code> 只保存在当前会话。</li>
 <li><strong>支持扩展与补丁</strong>：模组可以用 <code>extend</code> 给承载状态的结构体类型增加字段（扩展目标是结构体类型名，而不是 <code>var</code> 的名字），也可以用 <code>patch</code> 调整状态根的初值，或者在函数补丁里直接读写状态。</li>
 </ul>
 <p>下面的模组为 <code>Counter</code> 扩展了一个字段，并把 <code>step</code> 的初值乘以 2：</p>
@@ -155,6 +155,12 @@ patch faster on step {
 }
 </code></pre>
 <p>挂入 <code>double_step</code> 后运行 <code>demo.state.advance</code>：<code>step</code> 的初值变为 <code>2</code>，<code>primary.value</code> 变为 <code>2</code>，<code>backup.value</code> 变为 <code>12</code>，<code>advance()</code> 返回 <code>14</code>（不装模组时返回 <code>12</code>），且 <code>primary.tag</code> 与 <code>backup.tag</code> 均自动补齐为 <code>8</code>。</p>
+<h2 id="临时状态"><a class="header" href="#临时状态">临时状态</a></h2>
+<pre><code class="language-fx">transient var held: bool = false
+var steps: i32 = 0
+</code></pre>
+<p><code>held</code> 和 <code>steps</code> 都跨步保留，故障时一起回滚。保存时只写入 <code>steps</code>。在同一进程中读档也会把 <code>held</code> 恢复为装载时求得的初值 <code>false</code>，不会重新运行 <code>setup</code>。</p>
+<p>读旧档时，如果同名状态现在是 <code>transient</code>，加载器会跳过旧值并给出警告。反向修改时，旧档中缺少普通状态根仍会导致读档失败。</p>
 <h2 id="泛型状态"><a class="header" href="#泛型状态">泛型状态</a></h2>
 <p>模块级 <code>var</code> 可以带类型形参，必要时加上接口约束：</p>
 <pre><code class="language-fx">module demo.generic_state : sim

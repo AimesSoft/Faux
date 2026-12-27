@@ -35,7 +35,7 @@ window.FAUX_PAGE = {
   root: "../",
   isIndex: false,
   is404: false,
-  searchIndex: "../searchindex-06e5c41b.js",
+  searchIndex: "../searchindex-bc5d5ed4.js",
   mermaid: "../theme/vendor/mermaid-eefea253.min.js",
   hljs: "../highlight-abc7f01d.js"
 };
@@ -98,8 +98,7 @@ window.FAUX_PAGE = {
         <div class="prose" id="prose">
 <h1 id="标准库"><a class="header" href="#标准库">标准库</a></h1>
 <p>标准库放在 <code>std/</code> 里，每个文件是一个模块。<code>std.core</code> 自动引入到所有模块，其余模块写一行 <code>use</code> 即可使用（例如 <code>use std.random.*</code>）。<code>fauxc</code> 等工具会按源码里的 <code>use</code> 自动补上用到的标准库模块及其依赖，命令行不必列出 <code>std/</code> 下的文件；没有用到的模块不会装载，也不参与编译。如果命令行显式传入了某个标准库模块文件，则以传入的文件为准。</p>
-<p>除了 <code>std.core</code>、<code>std.game</code>、<code>std.shell</code> 中的运行时声明以及 <code>std.bits</code>、<code>std.text</code> 中的几个底层原语，其余二十二个模块全是用 Faux 写的普通代码，因此模组可以像修改本体代码那样给标准库打补丁。上手示例见 <a href="../tour/using-std.html">用标准库写小程序</a>，仓库里的 <code>examples/</code> 与 <code>examples/mods/</code> 也提供了六个完整示范程序和三个模组。</p>
-<p>绘制和输入接口不在标准库里，而是由各自外壳声明并提供（例如 <code>shell/wgpu/api/</code> 下的 <code>wgpu.gfx</code> 与 <code>wgpu.input</code> 属于 <code>wgpu</code> 外壳）。</p>
+<p><code>std.assets</code>、<code>std.channel</code> 和 <code>std.shell</code> 声明宿主接口。是否能使用这些接口取决于宿主提供的服务。<code>shell/wgpu</code> 的窗口输入、绘制和声音接口在 <a href="https://github.com/AimesSoft/Faux/tree/main/shell/wgpu/api">api 目录</a> 中声明。</p>
 <h2 id="stdcore"><a class="header" href="#stdcore"><code>std.core</code></a></h2>
 <p><code>std.core</code> 由运行时提供实现，适用于各个计算域（<code>module std.core : any</code>）。</p>
 <h3 id="类型下标接口"><a class="header" href="#类型下标接口">类型下标接口</a></h3>
@@ -262,6 +261,33 @@ extern fn pairs()
 <li><code>query1</code>～<code>query4</code>：按列数筛选并迭代实体与组件，类型参数支持 <code>C</code>（只读）、<code>&amp;C</code>（可写位置）、<code>C?</code>（可选列）与 <code>not C</code>（排除列，计入列数但不占元组项）。详见 <a href="../game/queries.html">查询</a>。</li>
 <li><code>pairs(queryN::&lt;...&gt;())</code>：遍历查询结果中所有互异的实体对。</li>
 </ul>
+<h2 id="stdassets"><a class="header" href="#stdassets"><code>std.assets</code></a></h2>
+<p><code>shell/wgpu</code> 用 <code>--pack base=./data --pack extra=./overrides</code> 挂载两个只读目录。<code>--call</code> 指定的初始化函数可以读取固定内容。宿主按参数顺序分配从 0 开始的包号，同名路径分别保留。应用决定如何合并数据。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>函数</th><th>返回值</th></tr>
+</thead>
+<tbody>
+<tr><td><code>pack_count()</code></td><td>包数</td></tr>
+<tr><td><code>pack_name(i)</code>、<code>pack_digest(i)</code></td><td>包名、内容的 SHA-256 摘要</td></tr>
+<tr><td><code>path_count(i)</code>、<code>pack_path(i, j)</code></td><td>文件数、按 UTF-8 字节序排列的第 j 个相对路径</td></tr>
+<tr><td><code>read_text(i, path)</code></td><td><code>TextAsset</code>，含 <code>status</code> 和 <code>text</code></td></tr>
+<tr><td><code>read_bytes(i, path)</code></td><td><code>ByteAsset</code>，含 <code>status</code> 和 <code>bytes</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>status</code> 为 0 时读取成功。1 表示未找到，2 表示路径非法，3 表示文本编码错误，4 表示已离开初始化阶段。失败时返回空文本或空数组。路径用 <code>/</code> 分隔，不能包含空段、<code>.</code>、<code>..</code>、反斜线或盘符。目录中不能有符号链接。</p>
+<h2 id="stdchannel"><a class="header" href="#stdchannel"><code>std.channel</code></a></h2>
+<p>在 <code>shell/wgpu</code> 中，宿主用 <code>Port::pair</code> 建立两个会话间的内存频道。默认没有可用的发送端点。</p>
+<pre><code class="language-fx">if channel_available(2, 7) {
+    with t = channel_ticket(2, 7) {
+        send_message(move t, [1, 2, 3])
+    }
+}
+</code></pre>
+<p><code>ChannelTicket</code> 只能在 <code>with</code> 块中持有。整步成功提交后，宿主才按请求顺序发送。单条载荷上限为 65,536 字节。</p>
+<p>用 <code>inputs::&lt;ChannelEvent&gt;()</code> 接收输入。每个事件包含对端 <code>peer</code>、频道 <code>channel</code>、接收序号 <code>sequence</code>、状态 <code>status</code> 和字节数组 <code>data</code>。序号在接收端从 1 递增。状态 0 表示收到消息，1 表示消息过长，2 表示未授权，3 表示对端队列已满，4 表示断开。</p>
 <h2 id="stdshell"><a class="header" href="#stdshell"><code>std.shell</code></a></h2>
 <p><code>std.shell</code> 声明外壳向模拟域（<code>sim</code>）提供的系统服务。模组拿不到这里没有声明的外部系统能力。</p>
 <h3 id="类型"><a class="header" href="#类型">类型</a></h3>
@@ -282,7 +308,7 @@ extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapsho
 </code></pre>
 <ul>
 <li><code>SaveSlot.custom</code>：构造指向自定义路径的存档槽位值。</li>
-<li><code>snapshot</code>：取下当前的全部会话状态，返回 <code>WorldSnapshot</code> 供存档使用。</li>
+<li><code>snapshot</code> 返回可写入存档的 <code>WorldSnapshot</code>，跳过 <a href="../tour/module-state.html#临时状态"><code>transient var</code></a>。</li>
 <li><code>save_ticket</code>：向外壳申请绑定到指定槽位的存档票据，需配合 <code>with</code> 语句使用。</li>
 <li><code>write_save</code>：发出存档请求。请求在当前帧成功提交后由外壳履行；若槽位与票据绑定的授权不符，外壳拒绝履行。</li>
 </ul>
