@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 236" width="1200" height="236" role="img" aria-labelledby="title desc">
+  <title id="title">Faux</title>
+  <desc id="desc">The Faux wordmark between two sets of branching and rejoining paths.</desc>
+  <defs>
+    <linearGradient id="ink" x1="0" x2="1" y1="0" y2=".4">
+      <stop stop-color="#151d35"/>
+      <stop offset=".55" stop-color="#10192e"/>
+      <stop offset="1" stop-color="#12283a"/>
+    </linearGradient>
+    <pattern id="paper" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r=".85" fill="#9aacd6" opacity=".23"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="236" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="236" fill="url(#ink)"/>
+    <rect width="1200" height="236" fill="url(#paper)"/>
+    <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <!-- Loading an extension redirects one path while its neighbours carry on. -->
+      <g stroke="#536990" stroke-width="2">
+        <path d="M-5 50H84C135 50 150 118 206 118H423 M-5 186H184C245 186 249 118 310 118"/>
+        <path d="M777 118H974C1031 118 1034 50 1094 50H1205 M915 118C977 118 978 186 1038 186H1205"/>
+      </g>
+      <g stroke="#a2acf9" stroke-width="4">
+        <path d="M-5 118H65C132 118 127 186 191 186H227C284 186 284 118 343 118H421"/>
+        <path d="M779 118H903C963 118 960 50 1020 50H1056C1110 50 1114 118 1174 118H1205"/>
+      </g>
+      <g stroke="#52e0c9" stroke-width="5">
+        <path d="M-5 118H156C217 118 214 50 275 50H291C356 50 347 118 414 118H422"/>
+        <path d="M778 118H782C846 118 842 186 905 186H921C980 186 981 118 1043 118H1205"/>
+      </g>
+      <g stroke-width="4" fill="#10192e">
+        <g stroke="#a2acf9"><circle cx="65" cy="118" r="7"/><circle cx="192" cy="186" r="7"/>
+          <circle cx="1056" cy="50" r="7"/><circle cx="1174" cy="118" r="7"/></g>
+        <g stroke="#52e0c9"><circle cx="156" cy="118" r="7"/><circle cx="283" cy="50" r="7"/>
+          <circle cx="913" cy="186" r="7"/><circle cx="1043" cy="118" r="7"/></g>
+      </g>
+      <g fill="#52e0c9">
+        <circle cx="422" cy="118" r="8"/><circle cx="778" cy="118" r="8"/>
+      </g>
+      <!-- Same wordmark as docs/theme/index.hbs. -->
+      <g transform="translate(465.9 50.2) scale(6.04)" stroke="#f8faff" stroke-width="2.3">
+        <path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/>
+        <circle cx="15.2" cy="14.5" r="4.5"/>
+        <path d="M19.7 10V19 M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5 M32.5 10V19 M36.1 10L43.5 19M43.5 10L36.1 19"/>
+        <path stroke="#52e0c9" d="M0.9 10H8.6"/>
+      </g>
+    </g>
+  </g>
+</svg>

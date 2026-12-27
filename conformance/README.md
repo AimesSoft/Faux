@@ -4,10 +4,17 @@
 
 ## 运行方式
 
-驱动脚本可从任意工作目录调用，不会自动编译或修改被测实现。在仓库根目录运行：
+驱动脚本不会自动编译被测实现。完整测试包含多次操作同一会话的用例，需要 `fauxc` 和 `faux-web` 导出的会话动态库。以 Linux 为例，在仓库根目录运行下面的命令。
 
 ```sh
-python3 conformance/run.py
+cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
+cargo build --locked --release --manifest-path compiler/Cargo.toml -p faux-web
+python3 conformance/run.py --session-lib compiler/target/release/libfaux_web.so
+```
+
+macOS 上将库文件名换成 `libfaux_web.dylib`，Windows 上换成 `faux_web.dll`。只跑不涉及 `control.json` 的用例时，构建 `fauxc` 即可。也可以指定其他实现和会话驱动。
+
+```sh
 python3 conformance/run.py 'queries/*'
 python3 conformance/run.py --fauxc /path/to/another/fauxc --session-driver /path/to/session-adapter
 ```

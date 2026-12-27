@@ -1,12 +1,15 @@
 [book]
 title = "Faux 文档"
 language = "zh-CN"
+description = "Faux 是一门面向内生可扩展性与持续演化的通用编程语言。"
 src = "src"
 
 [build]
 build-dir = "book"
 
 [output.html]
+site-url = "/Faux/"
+git-repository-url = "https://github.com/AimesSoft/Faux"
 # Layout, styles and scripts live in theme/ (see BUILDING.md).
 no-section-label = true
 additional-js = ["theme/fx-highlight.js", "theme/vendor/mermaid.min.js"]

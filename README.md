@@ -1,134 +1,105 @@
-# Faux
+<h1 align="center">
+  <img src="docs/assets/faux.svg" width="100%" alt="Faux">
+</h1>
 
-Faux 是一门支持在任意内部位置打补丁的编程语言。主程序（本体）提前编译为原生代码，模组以带类型的制品分发；在 iOS、游戏主机这类禁止运行时生成机器码的设备上，模组由解释器执行，同时仍能改写本体未预留回调的内部逻辑。不装模组时，本体直接执行原生代码，可被打补丁这件事本身不额外产生机器码开销；装上模组后，每一处变慢都能指到某个补丁具体破坏了哪条前提事实。游戏是它最主要的用途。
+<p align="center"><strong>Faux 是一门面向内生可扩展性与持续演化的通用编程语言。</strong></p>
 
-## 当前状态
+<p align="center">Faux is a general-purpose programming language for building intrinsically extensible and continuously evolvable software.</p>
 
-Faux 处于早期开发阶段，语言设计和工具链仍在变动，目前适合试用与评估，不适合用于生产项目。现在可以用它编写、检查并运行完整的本体程序与模组（仓库附带示范游戏《潮庭》和配套模组）。游戏本体可以提前编译为原生代码，支持 macOS、Windows、Linux 和苹果移动平台；装上模组后，没有受影响的函数继续执行原生代码，模组带来的代码和被它改动的函数由解释器执行，不需要 JIT。
+<p align="center">
+  <a href="README.en.md">English</a> ·
+  <a href="https://aimessoft.github.io/Faux/">在线文档</a> ·
+  <a href="examples/README.md">示例</a> ·
+  <a href="docs/src/status.md">当前状态</a> ·
+  <a href="docs/src/evolution.md">演化路线</a>
+</p>
 
-原生代码目前慢于手写的同类原生代码，仍在优化；解释执行明显慢于原生代码。功能上还没有会话进行中热换模组、跨进程保存挂起的任务和着色器转译。详细的功能范围与当前限制见 [docs/src/status.md](docs/src/status.md)。
+你写了一个结算函数。半年后，有人想在订单满 100 时免运费。原来的函数里只有一次普通的 `shipping(items)` 调用，没有给这条规则预留回调。
 
-## 代码示例
+在 Faux 里，这一次调用就可以成为扩展点。扩展和主程序用同一门语言编写。编译器检查扩展能看到哪些变量、参数和返回值是否匹配。加载器把选定的扩展与主程序组合起来，再开始运行。
 
-本体定义组件 `Health` 和扣血函数 `damage`（`combat.fx`）：
+> **早期开发中**　今天可以编写、组合和检查扩展，比较新旧版本对已有扩展的影响。运行中升级程序、迁移状态与挂起任务仍是设计目标。详见[当前能力与限制](docs/src/status.md)。
+
+## 给一次调用加上新规则
+
+主程序 [`checkout.fx`](examples/checkout/checkout.fx) 按件数计算运费。两件商品的运费是 6。
 
 ```fx
-module combat : sim
-use std.game.*
+module checkout : any
 
-struct Health { hp: i32 }
-impl Component for Health {}
-
-fn damage(target: Entity, amount: i32) {
-    guard alias health = target[Health]? else { return }
-    health.hp = max(0, health.hp - amount)
+fn shipping(items: i32) -> i32 {
+    4 + items
 }
 
-fn demo() -> i32 {
-    let hero = spawn(Health { hp: 20 })
-    damage(hero, 10)
-    if let h = hero[Health]? { h.hp } else { 0 }
+fn total(subtotal: i32, items: i32) -> i32 {
+    subtotal + shipping(items)
+}
+
+fn main() -> i32 {
+    total(100, 2)
 }
 ```
 
-模组在不改动本体源码的前提下，为 `Health` 增加带默认值的护盾字段，并用 `around` 包裹 `damage` 吸收部分伤害（`shield.fx`）：
+扩展 [`free_shipping.fx`](examples/checkout/free_shipping.fx) 只选中 `total` 里对 `shipping` 的调用。
 
 ```fx
-module shield_mod : sim
-use combat.{Health, damage}
+module free_shipping : any
+use checkout.total
 
-extend Health { shield: i32 = 4 }
-
-patch absorb on damage {
-    around(target, amount) {
-        guard alias health = target[Health]? else { return next(target, amount) }
-        let blocked = min(health.shield, amount)
-        health.shield -= blocked
-        next(target, amount - blocked)
+patch waive_shipping on total at call shipping {
+    around(items) -> i32 {
+        if host.subtotal >= 100 { 0 } else { next(items) }
     }
 }
 ```
 
-分别在无模组和挂入 `shield.fx` 时运行 `combat.demo`（下面省略了前面的编译检查摘要，只保留输出末尾的返回值与帧号）：
+`shipping` 只接收件数。补丁可以通过 `host.subtotal` 读取调用处的订单金额，低于门槛时用 `next(items)` 继续原来的计算。其他地方调用 `shipping` 的行为保持不变。
+
+### 在本地运行
+
+安装 Rust 工具链后，在仓库根目录执行以下命令。
 
 ```sh
-./compiler/target/release/fauxc run combat.fx --call combat.demo --frames 0
+cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
+
+./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+  --call checkout.main --frames 0
+
+./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+  --mod examples/checkout/free_shipping.fx --call checkout.main --frames 0
 ```
 
-```text
-10
-运行到第 0 帧
-```
+两次调用分别返回 **106** 和 **100**。`--frames 0` 表示调用入口后立即退出。这个程序只依赖自动引入的 `std.core`。试着把小计改为 `99`，两次都会得到 `105`。还可以[运行兼容性检查](examples/checkout/)，看看把这次调用直接展开后，旧补丁会怎样。
+
+## 扩展如何跟上程序的变化
+
+| 问题 | Faux 提供的机制 |
+| --- | --- |
+| 只改函数内部的一处计算，怎样找到它？ | [选择器与宿主变量](docs/src/mods/selectors.md)把补丁绑定到语法节点和作用域里的名字。 |
+| 新需求需要多存一个字段怎么办？ | [类型扩展](docs/src/mods/extending-types.md)与代码补丁可以一起分发，加载时合并检查。 |
+| 主程序重构后，旧扩展还适用吗？ | [`fauxc api` 与 `fauxc compat`](docs/src/reference/compiler.md)记录声明和锚点的版本关系，报告兼容性问题。 |
+| 扩展执行失败，前面的写入怎么办？ | [事务与故障](docs/src/tour/faults.md)规定一个模拟步内的回滚范围和提交时机。 |
+| 加载扩展后，哪些代码还能用原生版本？ | [混合执行](docs/src/overview.md)核对预编译代码依赖的条件，符合条件的入口继续运行原生代码，其余可交给 VM。 |
+
+## 从普通程序到完整应用
+
+- [计算器](conformance/general/calculator)用模块状态保存寄存器，扩展添加字段并改变递增规则。
+- [标准库示例](examples/README.md)展示文本、统计、随机、路径和体素计算，也可以直接给标准库函数写补丁。
+- [《潮庭》](docs/src/game/playing-tidegarden.md)把这些机制放进完整游戏，展示多个扩展、可挂起任务和原生代码协作。游戏程序按需引入 [`std.game`](std/game.fx)。[语言与框架分层](lang/语言与框架.md)说明框架和运行器各自负责什么。
+
+## 深入实现
+
+| 方向 | 入口 |
+| --- | --- |
+| 语言与工具 | [编译器](compiler/) · [标准库](std/) · [编辑器与文档工具](tools/) · [设计稿](lang/) |
+| 编译与执行 | [加载管线](pipeline/) · [执行形](exec/) · [中间层](mid/) · [运行时](runtime/) · [字节码 VM](vm/) · [原生后端](native/) |
+| 语义与验证 | [规范](spec/README.md) · [Lean 核心语义](formal/) · [对照前端](formal-front/) · [代价模型](formal-cost/) · [已验证的范围](docs/src/verification.md) |
+| 测试与性能 | [一致性测试](conformance/) · [随机测试](fuzz/) · [基准](bench/) · [解释器实验](asmlab/) · [区域版本实验](regionlab/) |
+| 应用与宿主 | [示范游戏](demo/) · [跨平台外壳](shell/) · [文档构建](docs/BUILDING.md) |
+
+构建 `fauxc` 后，可以用 Python 3 跑通用语言用例。完整测试还需要[构建会话动态库](conformance/README.md)。[构建文档](docs/BUILDING.md)需要 mdBook 和 mdbook-mermaid。
 
 ```sh
-./compiler/target/release/fauxc run combat.fx --mod shield.fx --call combat.demo --frames 0
-```
-
-```text
-14
-运行到第 0 帧
-```
-
-## 构建与试用
-
-编译命令行工具 `fauxc`（需要 Rust 工具链）：
-
-```sh
-cd compiler
-cargo build --release
-```
-
-运行一致性测试（在仓库根目录执行，需要 Python 3）：
-
-```sh
-python3 conformance/run.py
-```
-
-在浏览器里运行示范游戏《潮庭》（需要 Node.js 及 Rust 的 `wasm32-unknown-unknown` 目标）：
-
-```sh
-rustup target add wasm32-unknown-unknown
-cd demo/view
-npm install
-npm run build
-```
-
-构建完成后在浏览器打开 `demo/view/index.html`。
-
-构建使用者文档站（需要 `mdbook` 与 `mdbook-mermaid`）：
-
-```sh
+python3 conformance/run.py 'general/*'
 mdbook build docs
 ```
-
-## 目录说明
-
-- `compiler/`：用 Rust 实现的编译器 `fauxc`（前端检查、合并补丁、字节码与导出分发制品）、参考解释器、运行器与 WebAssembly 封装。
-- `std/`：标准库，含 `std.core`、`std.game`、`std.shell` 以及一批用 Faux 写的常用模块（数学、文本、随机、噪声、寻路、体素、地图生成、骨架、布料、字符画布等），工具按 `use` 自动补齐。
-- `examples/`：使用标准库编写的六个示范程序、三个模组及对应的真实运行输出。
-- `pipeline/`：装载管线，把分发制品链接、冻结静态数据、合并补丁，并转换成各后端共用的内部表示。
-- `exec/`：各后端共用的内部执行表示，规定操作、顺序、故障和计费规则，附带一个安全解释器作对照。
-- `runtime/`：供快速解释器和原生后端共用的运行时，负责世界存储、带失效检查的位置与整帧回滚，提供 Rust 和 C 接口。
-- `vm/`：面向无 JIT 设备的快速字节码解释器与校验器。
-- `native/`：基于 LLVM IR 的原生代码后端与逐帧对照验证驱动。
-- `asmlab/`：解释器核心的实验与生成器；`asmlab/portable/` 由一份处理段描述生成 arm64 和 x86-64 的解释器核心，快速解释器以 `portable` 特性构建时使用它。
-- `regionlab/`：函数内原生代码与解释器按区域混合执行的边界耗时与体积实验。
-- `formal/`：Lean 4 核心语义证明与可执行分发制品参考实现。
-- `formal-cost/`：用 Lean 4 证明的区域版本代价模型。
-- `formal-front/`：用 Lean 4 编写的独立对照前端。
-- `conformance/`：跨引擎一致性测试用例与测试驱动。
-- `fuzz/`：随机性质测试、语法变异测试、空模组差分缩小与多模组语义回归驱动。
-- `bench/`：参考解释器与 Rust、LuaJIT、Node 的性能基线与热点剖面。
-- `shell/`：原生宿主外壳（`shell/apple/` 为《潮庭》的 macOS / iOS 工程，`shell/wgpu/` 为基于 `wgpu` 的跨平台原生 GPU 外壳及其接口 `wgpu.gfx`、`wgpu.input`，`shell/wgpu/apple/` 提供面向 iOS / macOS 的原生 Metal 打包与触控配置）。
-- `tools/`：VS Code 扩展、tree-sitter 文法与参考文档生成器 `fauxdoc`。
-- `spec/`：按编号整理的语义与运行政策参考规范。
-- `lang/`：表层语法、分发制品格式与原生/解释器执行架构的设计稿。
-- `docs/`：面向使用者的 mdBook 文档站。
-- `demo/`：示范游戏《潮庭》本体、8 个模组以及浏览器表现层。
-
-## 文档入口
-
-- 使用者文档：[docs/src/introduction.md](docs/src/introduction.md)
-- 当前状态：[docs/src/status.md](docs/src/status.md)
-- 语义规范：[spec/README.md](spec/README.md)
-- 设计稿：[lang/语言设计.md](lang/语言设计.md)、[lang/中间表示与执行.md](lang/中间表示与执行.md)、[lang/核心形.md](lang/核心形.md)

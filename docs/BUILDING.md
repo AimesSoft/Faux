@@ -1,9 +1,11 @@
 # Building the docs
 
-Needs mdBook 0.5.x and mdbook-mermaid:
+[Read the published manual](https://aimessoft.github.io/Faux/).
 
-    cargo install mdbook --version 0.5.4
-    cargo install mdbook-mermaid
+The site uses mdBook 0.5.x and mdbook-mermaid. To reproduce the published build, install the following versions.
+
+    cargo install mdbook --version 0.5.4 --locked
+    cargo install mdbook-mermaid --version 0.17.1 --locked
 
 Build (from the repo root):
 
@@ -15,6 +17,17 @@ Nothing is fetched from the network.
 Live preview while editing:
 
     mdbook serve docs --open
+
+## Publishing on GitHub Pages
+
+The source lives in `docs/` on `main`. GitHub Pages serves the root of the
+`gh-pages` branch. That branch contains the contents of `docs/book/` and
+the generated `.nojekyll` file. Rebuild and republish when the manual or
+the example sources in `examples/checkout/` change.
+
+Before publishing, check the home page, a nested chapter, search and the
+404 page under `/Faux/`. The `site-url` in `book.toml` sets the base path for
+404 links. Update it if the project is hosted at a different path.
 
 ## Where things are
 
