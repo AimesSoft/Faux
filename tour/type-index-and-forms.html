@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>类型下标与声明形式 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/type-index-and-forms.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="类型下标与声明形式"><a class="header" href="#类型下标与声明形式">类型下标与声明形式</a></h1>
+<p>本页介绍两项供通用程序与库使用的机制：按类型取下标（<code>TypeIndex</code>），以及由模块导出的声明形式（<code>form</code>）与可缺席注册表引用（<code>R.x?</code>）。</p>
+<h2 id="按类型取下标typeindex"><a class="header" href="#按类型取下标typeindex">按类型取下标：<code>TypeIndex</code></a></h2>
+<p><code>std.core</code> 自动引入以下接口：</p>
+<pre><code class="language-fx">interface TypeIndex&lt;T&gt; {
+    type Store: Index&lt;Self&gt;
+    alias store: Store
+}
+</code></pre>
+<p>其中 <code>type Store</code> 是按 <code>Self</code> 取下标的容器类型，<code>alias store</code> 是关联位置。关联位置不是函数：实现里只能写一条静态位置路径——一个模块状态根（可以是泛型状态根的实例）加上零个或多个字段投影，不能包含函数调用或运行期表达式。</p>
+<p>当下标里写的是类型 <code>T</code>、被取下标的值类型为 <code>S</code> 时，检查器解析 <code>S: TypeIndex&lt;T&gt;</code>，把 <code>x[T]</code> 展开为 <code>store[x]</code>。如果方括号里的名字在当前作用域里既能解析成类型又能解析成值，检查器直接报错，不作猜测。</p>
+<p>由此展开后的读写、可选探测（<code>x[T]?</code>）、<code>alias</code>、<code>&amp;</code>、赋值插入、见证失效和补丁选择器，全部沿用底层容器下标本来的规则，不另立新规则。</p>
+<p>下面的例子用泛型状态与 <code>TypeIndex</code> 为整数编号挂载按类型分开的属性表：</p>
+<pre><code class="language-fx">module demo.type_index : sim
+
+interface Attr {}
+struct Weight { grams: i32 }
+struct Label { text: Text }
+impl Attr for Weight {}
+impl Attr for Label {}
+
+var table&lt;T: Attr&gt;: Map&lt;i32, T&gt; = Map()
+
+impl&lt;T: Attr&gt; TypeIndex&lt;T&gt; for i32 {
+    type Store = Map&lt;i32, T&gt;
+    alias store = table&lt;T&gt;
+}
+
+fn add_grams(w: inout Weight, delta: i32) {
+    w.grams += delta
+}
+
+fn demo() -&gt; i32 {
+    let k = 7
+    k[Weight] = Weight { grams: 40 }
+    k[Label] = Label { text: "矿石" }
+    guard alias w = k[Weight]? else { return 0 }
+    add_grams(&amp;w, 15)
+    // k[Weight] 与 table&lt;Weight&gt;[k] 指向同一个表项槽位
+    table&lt;Weight&gt;[k].grams
+}
+</code></pre>
+<p>运行 <code>fauxc run type_index.fx --call demo.type_index.demo --frames 0</code> 返回 <code>55</code>。删除表项后再插回同键时，既有 <code>alias</code> 会沿 <code>Map</code> 的安装序号规则失效。</p>
+<p>关联位置也可以指向具名状态根内的某个字段，例如：</p>
+<pre><code class="language-fx">module demo.field_index : sim
+
+struct Grid { cells: Map&lt;Text, i32&gt; }
+struct Score {}
+var grid: Grid = default
+
+impl TypeIndex&lt;Score&gt; for Text {
+    type Store = Map&lt;Text, i32&gt;
+    alias store = grid.cells
+}
+
+fn demo() -&gt; i32 {
+    let cell = "A1"
+    cell[Score] = 9
+    cell[Score]? ?? 0
+}
+</code></pre>
+<h2 id="声明形式form"><a class="header" href="#声明形式form">声明形式：<code>form</code></a></h2>
+<p>模块定义了记录类型和对应的注册表（<code>registry</code>）后，可以用 <code>form</code> 导出一种专用的声明写法，供本模块和引入它的其他模块登记条目。</p>
+<p><code>form 形式名 for 注册表 { 子句关键字: 字段名, ... }</code> 只列出子句关键字到记录字段的对应关系：</p>
+<ul>
+<li>不写 <code>body</code> 时，声明不带参数表和块，只展开成一条注册表登记 <code>define 注册表.名字 = 记录 { ... }</code>。</li>
+<li>写 <code>body: 字段名</code>（对应字段必须为函数类型）时，声明带函数体块（可按字段的函数类型带参数与返回类型），展开为一个同名函数 <code>fn 名字(...) { ... }</code> 加上一条 <code>define</code> 登记，函数的名字、节点身份和补丁寻址方式与直接写 <code>fn</code> 完全相同。</li>
+<li>子句的值是数据阶段表达式，类型与对应字段一致。当字段类型是 <code>Id&lt;R&gt;</code> 或 <code>[Id&lt;R&gt;]</code> 时，裸名字 <code>x</code> 自动指代 <code>R.x</code>。</li>
+<li>当字段类型是列表 <code>[Id&lt;R&gt;]</code> 时，子句里可以写 <code>optional x</code>：若条目 <code>x</code> 未登记（例如所属模组未安装），该项被忽略，不放进列表；不写 <code>optional</code> 时条目缺失会报装载错误。</li>
+</ul>
+<p>下面的例子包含两个模块：接口模块 <code>ops.api</code> 声明分组与命令两个注册表和对应的声明形式，应用模块 <code>ops.app</code> 引入并使用它们：</p>
+<pre><code class="language-fx">// ops_api.fx
+module ops.api : sim
+
+struct Group {
+    priority: i32
+}
+registry Groups: Group
+form group for Groups {
+    rank: priority
+}
+
+struct Command {
+    run: escaping sim fn(i32) -&gt; i32
+    group: Id&lt;Groups&gt;
+    deps: [Id&lt;Commands&gt;]
+}
+registry Commands: Command
+form command for Commands {
+    body: run
+    in: group
+    needs: deps
+}
+</code></pre>
+<pre><code class="language-fx">// ops_app.fx
+module ops.app : sim
+use ops.api.{Groups, Commands, group, command}
+
+group edit rank 10
+
+command inc(x: i32) -&gt; i32 in edit {
+    x + 1
+}
+
+command double_after(x: i32) -&gt; i32 in edit needs optional missing, inc {
+    x * 2
+}
+
+fn demo() -&gt; i32 {
+    if let key = Commands.double_after? {
+        if let _ = Commands.missing? { return -1 }
+        return Commands[key].run(6)
+    }
+    0
+}
+</code></pre>
+<p>其中 <code>group edit rank 10</code> 等价于 <code>define ops.api.Groups.edit = ops.api.Group { priority: 10 }</code>；<code>command double_after(...) ...</code> 等价于声明函数 <code>fn double_after(x: i32) -&gt; i32 { x * 2 }</code> 并登记 <code>ops.api.Commands.double_after</code>，由于 <code>missing</code> 未登记，其 <code>deps</code> 字段只保留 <code>[Commands.inc]</code>。运行 <code>fauxc run ops_api.fx ops_app.fx --call ops.app.demo --frames 0</code> 返回 <code>12</code>。</p>
+<p>其他模块（包括模组）引入 <code>ops.api.command</code> 后，可以直接用 <code>command</code> 登记新条目，也可以用普通的 <code>patch ... on double_after</code> 改写既有命令的函数体。</p>
+<h2 id="可缺席的注册表引用rx"><a class="header" href="#可缺席的注册表引用rx">可缺席的注册表引用：<code>R.x?</code></a></h2>
+<p>在任意表达式里都可以写 <code>R.x?</code>（如上面 <code>ops.app</code> 中的 <code>Commands.double_after?</code> 和 <code>Commands.missing?</code>）：</p>
+<ul>
+<li>条目 <code>x</code> 在注册表 <code>R</code> 中存在时，得到它的编号（<code>Id&lt;R&gt;</code>）；</li>
+<li>条目不存在（例如所属模组未装载）时，得到 <code>none</code>；</li>
+<li>整体类型为 <code>Id&lt;R&gt;?</code>。</li>
+</ul>
+<p>不加 <code>?</code> 直接写 <code>R.x</code> 时，条目必须存在，否则是装载错误。需要留意的是，知道某个键存在并不允许数据阶段生成器绕过因果可见性提前读取该项的内容（见 <a href="../game/data-stages.html">数据阶段</a>）。</p>
+<h2 id="与宏的区别"><a class="header" href="#与宏的区别">与宏的区别</a></h2>
+<p>声明形式只能按语言固定的规则展开为“一条注册表条目”或“一个同名函数加一条注册表条目”，导出模块只负责给出子句与字段的映射。它不能生成任意代码，因此不会破坏语法节点身份、词法卫生性或补丁的选择器定位。</p>
+<p>接下来读什么：<a href="faults.html">故障与可选值</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/module-state.html" data-path="tour/module-state.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">模块状态</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/faults.html" data-path="tour/faults.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">故障与可选值</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

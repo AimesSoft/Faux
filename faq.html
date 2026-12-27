@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>常见问题 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "faq.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="常见问题"><a class="header" href="#常见问题">常见问题</a></h1>
+<p>本页回答初次接触 Faux 时最常遇到的几个问题。更多背景与架构取舍见 <a href="design-background.html">设计背景</a>。</p>
+<h2 id="普通程序也需要实体游戏循环或图形外壳吗"><a class="header" href="#普通程序也需要实体游戏循环或图形外壳吗">普通程序也需要实体、游戏循环或图形外壳吗</a></h2>
+<p>不需要。比如仓库的 <code>examples/checkout/checkout.fx</code> 使用 <code>module checkout : any</code>，只有三个普通函数。用 <code>fauxc run examples/checkout/checkout.fx --call checkout.main --frames 0</code> 可以直接查看返回值。<code>--frames 0</code> 让参考解释器在入口调用完成后退出。这个程序也能使用<a href="mods/selectors.html">补丁和选择器</a>。</p>
+<h2 id="没装模组时程序会因为支持模组而变慢吗"><a class="header" href="#没装模组时程序会因为支持模组而变慢吗">没装模组时，程序会因为支持模组而变慢吗</a></h2>
+<p>不会因为开放性额外付费。未安装模组时，本体运行独立编译的全速原生码：全内联、无补丁守卫、无额外间接分派跳转，入口表在加载期直接填入全速原生入口。它的对比基线是同语义（包含同样的整数溢出检查）、同后端编译的不支持模组的程序。</p>
+<h2 id="装上模组之后哪些地方会变慢"><a class="header" href="#装上模组之后哪些地方会变慢">装上模组之后，哪些地方会变慢</a></h2>
+<p>加载器根据织入结果核对每个原生候选版本依赖的前提事实（例如某被调者未被改、结构布局未变、调用不挂起）。未受牵连的函数继续跑全速原生码；补丁落在函数边界或具名锚点时，切换到对应的预编原生版本，未受牵连的下游依然回到全速原生。只有补丁落在函数体内其他无名内部位置时，该所在函数才改由无 JIT 字节码解释器执行（不为每个节点预编版本，避免代码体积大幅膨胀）。</p>
+<p>在不支持 JIT 的设备上，如果一个不在热门预编分发清单里的模组，在高频串行标量内循环里写了大量逻辑，或迫使热函数整体回退解释器且无法下沉 GPU，这一段代码仍会慢于原生或桌面 JIT。</p>
+<h2 id="模组把程序搞崩了或写进死循环会怎样"><a class="header" href="#模组把程序搞崩了或写进死循环会怎样">模组把程序搞崩了或写进死循环会怎样</a></h2>
+<p>模拟域（<code>sim</code>）出现首个运行时故障（如整数除零或访问失效位置）时，本帧立即中止，将本帧全部系统的写入、位置见证历史、随机数推进与出箱事件整帧回滚到上一提交点，停机并交出包含补丁链与操作所属包的完整故障记录。运行时不自动重试、不自动禁用模组、不原地跳过故障点，由外壳提供重试、在恢复分支修正或移除模组迁移等显式选择。若是表现域（<code>view</code>）模组出错，只终止该表现系统并丢弃其当帧输出，不影响模拟。</p>
+<p>遇到死循环时，系统按固定事件表（调用（含 <code>next</code>）、启动任务、循环回头、生成实体，各计一个单位）计量确定性燃料：单机默认的局部模式计量模组代码、从模组代码里调出去的调用以及模组启动的任务，此外外壳对整帧设有一个不分谁的总上限，超过即放弃这一帧并回退到上一提交点；锁步联机与公开服采用全帧燃料模式，各端在同一个事件前一致停机。</p>
+<h2 id="模组能不能偷偷读本地文件或联网"><a class="header" href="#模组能不能偷偷读本地文件或联网">模组能不能偷偷读本地文件或联网</a></h2>
+<p>不能。Faux 没有全局隐式权限，也没有“按调用者所在包放行”的机制。外部系统能力必须通过外壳在 <code>with</code> 块里签发的不可复制票据发出请求；即便恶意模组包裹了持有票据的本体函数并篡改了路径参数（见 <a href="mods/permissions.html">权限边界</a>），外壳在帧提交后履行请求时仍会对照票据绑定的授权与最终请求参数，不符即拒绝写入。</p>
+<h2 id="跨平台联机怎么保证手机主机和桌面结果一致"><a class="header" href="#跨平台联机怎么保证手机主机和桌面结果一致">跨平台联机怎么保证手机、主机和桌面结果一致</a></h2>
+<p>跨平台一致建立在一整套确定性规则之上：程序身份锁定本体与模组包内容、有序清单、冻结数据、织入结果与运行政策；模拟域采用唯一串行参考历史、确定性求值顺序、软件数学库、统一 NaN、显式宽度整数与逻辑出生身份；联机局采用全帧确定性燃料而非墙钟超时；各执行引擎对齐的是提交状态（含活位置解析关系）、已提交请求序列、挂起恢复与首个故障，而不是底层内存字节布局。</p>
+<h2 id="本体更新之后旧模组会全部失效吗"><a class="header" href="#本体更新之后旧模组会全部失效吗">本体更新之后，旧模组会全部失效吗</a></h2>
+<p>选择器和 <code>host.</code> 在编译模组时对着本体未织入、未折叠的语法表示解析成持久节点编号和槽记录，加载期按编号核对，不按行号或文本相似度猜测（见 <a href="mods/selectors.html">选择器与宿主变量</a>）。本体别处重构、新增同名调用或套外层同名局部变量，不会造成错绑；如果本体把一个原节点拆成了两步不同含义的计算，加载器会报迁移歧义或前提不符，明确提示更新模组，而不是静默改错地方。</p>
+<h2 id="gpu-在这套系统里扮演什么角色"><a class="header" href="#gpu-在这套系统里扮演什么角色">GPU 在这套系统里扮演什么角色</a></h2>
+<p>GPU 是缩小无 JIT 设备与原生性能差距的手段之一。在 iOS 上，虽然禁止动态生成 CPU 机器码，但图形驱动允许运行时编译着色器，因此加载期可以把符合条件的批量计算或渲染转译到 GPU 原生执行。需要注意两条边界：第一，GPU 计算若要影响模拟状态，必须与确定性批量操作在数值、写冲突和归约顺序上等价；第二，各游戏主机平台是否允许运行时编译来自模组的着色器尚未逐一核实。</p>
+<h2 id="为什么没有-class异常和宏"><a class="header" href="#为什么没有-class异常和宏">为什么没有 <code>class</code>、异常和宏</a></h2>
+<ul>
+<li>没有 <code>class</code>（引用类）与用户可观测析构：避免引用环、运行时独占性崩溃、引用计数优化改变析构时机破坏确定性，以及跨版本存档的指针序列化难题。对象图用值、实体句柄、组件与表现层对象池表达。</li>
+<li>没有 <code>try / catch</code> 异常：可预期缺失用 <code>T?</code> 显式处理；真正的运行时故障若被局部吞掉，会在多模组交错的模拟帧里留下半成品脏状态。</li>
+<li>没有宏：保证编译与加载期安全、可复现，并确保被补丁寻址的语法节点有稳定身份；框架需要的专用声明写法由规则固定的声明形式（<code>form</code>）提供，派生功能改由读取只读类型结构描述的普通泛型函数提供。</li>
+</ul>
+<p>接下来读什么：<a href="design-background.html">设计背景</a> 或 <a href="verification.html">正确性验证</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="glossary.html" data-path="glossary.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">术语表</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="design-background.html" data-path="design-background.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">设计背景</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

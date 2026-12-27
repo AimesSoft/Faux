@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>游戏框架、实体与组件 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "game/world-and-entities.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="游戏框架实体与组件"><a class="header" href="#游戏框架实体与组件">游戏框架、实体与组件</a></h1>
+<p>本页说明游戏框架 <code>std.game</code> 与语言本身的分工、如何引入游戏框架，以及实体（<code>Entity</code>）、组件（<code>Component</code>）与模块状态的基本用法。</p>
+<h2 id="游戏框架是一个标准库stdgame"><a class="header" href="#游戏框架是一个标准库stdgame">游戏框架是一个标准库：<code>std.game</code></a></h2>
+<p>Faux 是一门通用语言，实体、组件、查询、阶段、系统与事件都不是语言内建语法，而是由标准库 <code>std.game</code> 提供的游戏框架。写游戏逻辑时，在模块开头显式引入它：</p>
+<pre><code class="language-fx">module game.world_ex : sim
+use std.game.*
+</code></pre>
+<p>不引入 <code>std.game</code> 时，不能使用 <code>phase</code>、<code>system</code>、<code>Entity</code>、<code>Component</code>、<code>Event</code> 等游戏框架声明，这些名字在普通模块里只是一般标识符。</p>
+<p>语言与游戏框架各自负责的边界如下：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">层次</th><th style="text-align: left">负责的内容</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">语言</td><td style="text-align: left">值与类型、泛型与接口、模块级 <code>var</code> 状态根（含泛型状态）、位置与 <code>alias</code> / <code>&amp;</code>、事务步与故障回滚、协程（<code>task</code> / <code>yield</code>）、数据阶段与注册表、声明形式（<code>form</code>）、类型下标（<code>TypeIndex</code>）、补丁与类型扩展、权限票据、计算域与外部声明</td></tr>
+<tr><td style="text-align: left">游戏框架（<code>std.game</code>）与标准运行器</td><td style="text-align: left">实体句柄 <code>Entity</code> 及其出生、销毁和逻辑出生身份；组件与事件标记接口（<code>Component</code>、<code>Event</code>）；泛型组件表 <code>components&lt;T&gt;</code> 及其 <code>TypeIndex</code> 实现；<code>phase</code> 与 <code>system</code> 声明形式和按帧调度；实体查询（<code>query1</code>～<code>query4</code>、<code>pairs</code>）、输入读取（<code>inputs</code>）与事件投递（<code>emit</code>、<code>events</code>）</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="组件与模块状态"><a class="header" href="#组件与模块状态">组件与模块状态</a></h2>
+<p>在 <code>std.game</code> 中，组件就是一个实现空接口 <code>Component</code> 的普通结构体；整个会话共享的单份状态直接用语言自身的模块级 <code>var</code> 声明（见 <a href="../tour/module-state.html">模块状态</a>）：</p>
+<pre><code class="language-fx">module game.world_ex : sim
+use std.game.*
+
+struct Position { x: i32, y: i32 }
+impl Component for Position {}
+struct Health { hp: i32 }
+impl Component for Health {}
+struct Shield { amount: i32 }
+impl Component for Shield {}
+
+struct ClockState { tick: i32 }
+var clock: ClockState = default
+var score: i32 = 0
+
+phase logic
+
+system advance_clock in logic {
+    clock.tick += 1
+}
+</code></pre>
+<p>模块状态按普通模块成员解析，直接写 <code>clock.tick</code> 即可读写（跨模块时通过 <code>use</code> 或全名访问）。在表现域（<code>view</code>）里同样可以直接读取这些模块状态与实体组件，但读到的是上一帧已提交的只读模拟快照（见 <a href="sim-and-view.html">模拟域与表现域</a>）。</p>
+<h2 id="生成销毁与增删组件"><a class="header" href="#生成销毁与增删组件">生成、销毁与增删组件</a></h2>
+<p><code>std.game</code> 提供以下实体与组件操作：</p>
+<ul>
+<li><code>spawn(...)</code>：创建一个带初始组件的实体并返回它的 <code>Entity</code> 句柄（无参数调用 <code>spawn()</code> 创建不带组件的空实体）。</li>
+<li><code>id[Shield] = Shield { amount: 25 }</code>：安装或覆盖组件。<code>std.game</code> 为 <code>Entity</code> 实现了 <code>TypeIndex&lt;T&gt;</code>，把 <code>id[C]</code> 映射到泛型组件表 <code>components&lt;C&gt;[id]</code>，因此用下标赋值即完成安装或覆盖。</li>
+<li><code>id[Health]</code> 与 <code>id[Health]?</code>：读取组件值或可选值；配合 <code>alias health = id[Health]?</code> 取得可写位置（见 <a href="../tour/places.html">位置与别名</a>）。</li>
+<li><code>id.has::&lt;Shield&gt;()</code>：检查实体当前是否装有 <code>Shield</code> 组件。</li>
+<li><code>id.remove::&lt;Shield&gt;()</code>：从实体上移除 <code>Shield</code> 组件。</li>
+<li><code>destroy(id)</code>：销毁实体。</li>
+</ul>
+<pre><code class="language-fx">fn spawn_hero(x: i32, y: i32, with_shield: bool) -&gt; Entity {
+    let id = spawn(
+        Position { x: x, y: y },
+        Health { hp: 100 },
+    )
+    if with_shield {
+        id[Shield] = Shield { amount: 25 }
+    }
+    id
+}
+
+fn strip_shield(id: Entity) {
+    if id.has::&lt;Shield&gt;() {
+        id.remove::&lt;Shield&gt;()
+    }
+}
+
+fn hurt(id: Entity, amount: i32) {
+    guard alias health = id[Health]? else { return }
+    health.hp = max(0, health.hp - amount)
+    if health.hp == 0 {
+        destroy(id)
+    }
+}
+</code></pre>
+<p>实体在生成那一刻就获得唯一且不可变的逻辑出生身份（由帧号、执行段身份与段内生成序号组成），不会暴露底层物理槽号，也不在段末改号。比较、排序、作为 Map 键、写入事件或写入存档时使用的都是同一个身份；实体销毁后，即使底层物理存储复用了槽位，旧句柄也不会复活。</p>
+<p>组件的别名失效沿用底层映射的安装序号规则：覆盖已装组件的值时，已有 <code>alias</code> 保持有效；把组件移除再重新安装会得到新的安装序号，旧 <code>alias</code> 永久失效，不会复活。</p>
+<h2 id="段内立即自见"><a class="header" href="#段内立即自见">段内立即自见</a></h2>
+<p>在同一个执行段（一个系统或任务从启动到返回或挂起）内，<code>spawn</code>、<code>destroy</code>、组件增删与模块状态修改立即对本段后续代码生效：刚生成的实体立刻可以按句柄读取或被新开的查询找到，刚销毁的实体立刻进入逻辑死亡状态。</p>
+<p>接下来读什么：<a href="queries.html">查询</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/using-std.html" data-path="tour/using-std.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">用标准库写小程序</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../game/queries.html" data-path="game/queries.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">查询</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

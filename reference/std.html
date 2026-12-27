@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>标准库 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "reference/std.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="标准库"><a class="header" href="#标准库">标准库</a></h1>
+<p>标准库放在 <code>std/</code> 里，每个文件是一个模块。<code>std.core</code> 自动引入到所有模块，其余模块写一行 <code>use</code> 即可使用（例如 <code>use std.random.*</code>）。<code>fauxc</code> 等工具会按源码里的 <code>use</code> 自动补上用到的标准库模块及其依赖，命令行不必列出 <code>std/</code> 下的文件；没有用到的模块不会装载，也不参与编译。如果命令行显式传入了某个标准库模块文件，则以传入的文件为准。</p>
+<p>除了 <code>std.core</code>、<code>std.game</code>、<code>std.shell</code> 中的运行时声明以及 <code>std.bits</code>、<code>std.text</code> 中的几个底层原语，其余二十二个模块全是用 Faux 写的普通代码，因此模组可以像修改本体代码那样给标准库打补丁。上手示例见 <a href="../tour/using-std.html">用标准库写小程序</a>，仓库里的 <code>examples/</code> 与 <code>examples/mods/</code> 也提供了六个完整示范程序和三个模组。</p>
+<p>绘制和输入接口不在标准库里，而是由各自外壳声明并提供（例如 <code>shell/wgpu/api/</code> 下的 <code>wgpu.gfx</code> 与 <code>wgpu.input</code> 属于 <code>wgpu</code> 外壳）。</p>
+<h2 id="stdcore"><a class="header" href="#stdcore"><code>std.core</code></a></h2>
+<p><code>std.core</code> 由运行时提供实现，适用于各个计算域（<code>module std.core : any</code>）。</p>
+<h3 id="类型下标接口"><a class="header" href="#类型下标接口">类型下标接口</a></h3>
+<pre><code class="language-fx">interface TypeIndex&lt;T&gt; {
+    type Store: Index&lt;Self&gt;
+    alias store: Store
+}
+</code></pre>
+<ul>
+<li><code>TypeIndex&lt;T&gt;</code>：按类型 <code>T</code> 选定一个静态容器（关联位置 <code>alias store</code>），再以接收者作为下标键。详见 <a href="../tour/type-index-and-forms.html">类型下标与声明形式</a>。</li>
+</ul>
+<h3 id="数值与比较"><a class="header" href="#数值与比较">数值与比较</a></h3>
+<pre><code class="language-fx">extern fn abs&lt;T&gt;(x: T) -&gt; T
+extern fn min&lt;T&gt;(a: T, b: T) -&gt; T
+extern fn max&lt;T&gt;(a: T, b: T) -&gt; T
+extern fn clamp&lt;T&gt;(x: T, low: T, high: T) -&gt; T
+extern fn floor(x: fix) -&gt; fix
+extern fn sin_turns(turns: fix) -&gt; fix
+extern fn cos_turns(turns: fix) -&gt; fix
+</code></pre>
+<ul>
+<li><code>abs</code>、<code>min</code>、<code>max</code>、<code>clamp</code>：求绝对值、较小值、较大值，以及将数值限制在 <code>[low, high]</code> 区间内。</li>
+<li><code>floor</code>：对 32.32 定点数向下取整。</li>
+<li><code>sin_turns</code>、<code>cos_turns</code>：以“圈”为单位的正弦与余弦（<code>1.0</code> 代表一整圈）。在模拟域中，结果在所有平台上逐位一致。</li>
+</ul>
+<h3 id="文本格式化与输出"><a class="header" href="#文本格式化与输出">文本格式化与输出</a></h3>
+<pre><code class="language-fx">extern fn format&lt;T&gt;(value: T, digits: i32 = 0) -&gt; Text
+extern fn print(line: Text)
+</code></pre>
+<ul>
+<li><code>format</code>：将数值转为文本；可选参数 <code>digits</code> 指定小数位数，默认为 <code>0</code>。</li>
+<li><code>print</code>：发出一条文本输出请求。<code>print</code> 遵循外部请求的提交时机：
+<ul>
+<li>在 <code>sim</code> 帧内调用时，不会立刻打印，而在当前帧成功提交之后交给外壳；若本帧触发故障回滚，该帧的 <code>print</code> 全部作废。</li>
+<li>在装载期（数据阶段和常量求值）调用时，在装载成功后交给外壳。</li>
+<li>在 <code>view</code> 系统内调用时，在该表现系统无故障完成后进入输出；若该表现系统出错，当帧输出丢弃。</li>
+<li>状态快照（<code>--dump</code>）和浏览器入口以 <code>output</code> 数组给出已提交的输出；<code>fauxc run</code> 会直接逐行打印这些输出（带 <code>--call f</code> 时也会打印 <code>f</code> 的返回值）。</li>
+</ul>
+</li>
+</ul>
+<pre><code class="language-fx">module demo.print_ex : sim
+use std.game.*
+
+phase logic
+
+system greet in logic {
+    print("第 0 帧已提交：" + format(42))
+}
+</code></pre>
+<p>运行 <code>fauxc run print_ex.fx --frames 1</code> 会在帧提交后打印 <code>第 0 帧已提交：42</code>。</p>
+<h3 id="数组操作"><a class="header" href="#数组操作">数组操作</a></h3>
+<pre><code class="language-fx">extern fn Array.len&lt;T&gt;(self: ref [T]) -&gt; i32
+extern fn Array.first&lt;T&gt;(self: ref [T]) -&gt; T?
+extern fn Array.push&lt;T&gt;(self: inout [T], item: T)
+extern fn Array.pop&lt;T&gt;(self: inout [T]) -&gt; T?
+extern fn Array.clear&lt;T&gt;(self: inout [T])
+extern fn Array.contains&lt;T&gt;(self: ref [T], item: T) -&gt; bool
+</code></pre>
+<ul>
+<li><code>Array.len</code>：返回数组当前元素个数（<code>i32</code>）。</li>
+<li><code>Array.first</code>：返回数组的第一个元素；数组为空时返回 <code>none</code>。</li>
+<li><code>Array.push</code>：在数组末尾追加一个元素。</li>
+<li><code>Array.pop</code>：移除并返回数组末尾元素；数组为空时返回 <code>none</code>。</li>
+<li><code>Array.clear</code>：清空数组。</li>
+<li><code>Array.contains</code>：检查数组中是否包含指定元素。</li>
+</ul>
+<h3 id="映射操作map-与-orderedmap"><a class="header" href="#映射操作map-与-orderedmap">映射操作（<code>Map</code> 与 <code>OrderedMap</code>）</a></h3>
+<pre><code class="language-fx">extern fn Map.has&lt;K, V&gt;(self: ref Map&lt;K, V&gt;, key: K) -&gt; bool
+extern fn Map.remove&lt;K, V&gt;(self: inout Map&lt;K, V&gt;, key: K) -&gt; V?
+extern fn Map.len&lt;K, V&gt;(self: ref Map&lt;K, V&gt;) -&gt; i32
+
+extern fn OrderedMap.has&lt;K, V&gt;(self: ref OrderedMap&lt;K, V&gt;, key: K) -&gt; bool
+extern fn OrderedMap.remove&lt;K, V&gt;(self: inout OrderedMap&lt;K, V&gt;, key: K) -&gt; V?
+extern fn OrderedMap.len&lt;K, V&gt;(self: ref OrderedMap&lt;K, V&gt;) -&gt; i32
+</code></pre>
+<ul>
+<li><code>has(key)</code>：检查键是否存在。</li>
+<li><code>remove(key)</code>：删除指定键并返回原值；键不存在时返回 <code>none</code>。</li>
+<li><code>len()</code>：返回当前键值对数量（<code>i32</code>）。</li>
+</ul>
+<h3 id="集合操作set"><a class="header" href="#集合操作set">集合操作（<code>Set</code>）</a></h3>
+<pre><code class="language-fx">extern fn Set.insert&lt;T&gt;(self: inout Set&lt;T&gt;, item: T) -&gt; bool
+extern fn Set.remove&lt;T&gt;(self: inout Set&lt;T&gt;, item: T) -&gt; bool
+extern fn Set.has&lt;T&gt;(self: ref Set&lt;T&gt;, item: T) -&gt; bool
+extern fn Set.len&lt;T&gt;(self: ref Set&lt;T&gt;) -&gt; i32
+</code></pre>
+<ul>
+<li><code>Set.insert</code>：插入元素；插入新项时返回 <code>true</code>，已有该项时返回 <code>false</code>。</li>
+<li><code>Set.remove</code>：删除元素；删掉已有项时返回 <code>true</code>，不存在时返回 <code>false</code>。</li>
+<li><code>Set.has</code>：检查元素是否在集合中。</li>
+<li><code>Set.len</code>：返回当前元素数量（<code>i32</code>）。</li>
+</ul>
+<h2 id="stdgame"><a class="header" href="#stdgame"><code>std.game</code></a></h2>
+<p><code>std.game</code> 提供游戏框架的实体、组件、事件、查询以及 <code>phase</code> / <code>system</code> 声明形式（<code>module std.game : sim</code>），由标准运行器连接底层列存储、调度与出箱投递。使用它的模块需显式引入 <code>use std.game.*</code>（表现域模块也可以引入 <code>std.game</code> 以声明表现阶段与系统并只读查询状态与事件）。</p>
+<h3 id="实体组件与事件"><a class="header" href="#实体组件与事件">实体、组件与事件</a></h3>
+<pre><code class="language-fx">extern struct Entity
+interface Component {}
+interface Event {}
+
+var components&lt;T: Component&gt;: Map&lt;Entity, T&gt; = Map()
+impl&lt;T: Component&gt; TypeIndex&lt;T&gt; for Entity {
+    type Store = Map&lt;Entity, T&gt;
+    alias store = components&lt;T&gt;
+}
+</code></pre>
+<ul>
+<li><code>Entity</code>：带逻辑出生身份的实体句柄。</li>
+<li><code>Component</code>：组件标记接口。声明组件时写 <code>struct C { ... }</code> 与 <code>impl Component for C {}</code>。</li>
+<li><code>Event</code>：事件标记接口。声明事件时写 <code>struct E { ... }</code> 与 <code>impl Event for E {}</code>。</li>
+<li><code>components&lt;T&gt;</code> 与 <code>TypeIndex&lt;T&gt; for Entity</code>：每种组件对应一份独立存储，使 <code>id[C]</code>、<code>id[C]?</code>、<code>id[C] = value</code>、<code>alias</code> 与 <code>&amp;</code> 直接映射到 <code>components&lt;C&gt;[id]</code>。</li>
+<li>实体上还提供 <code>id.has::&lt;C&gt;()</code>（检查是否装有组件 <code>C</code>）与 <code>id.remove::&lt;C&gt;()</code>（移除组件 <code>C</code>）。</li>
+</ul>
+<h3 id="阶段与系统声明形式"><a class="header" href="#阶段与系统声明形式">阶段与系统声明形式</a></h3>
+<pre><code class="language-fx">struct Phase {
+    after: [Id&lt;Phases&gt;]
+    before: [Id&lt;Phases&gt;]
+}
+registry Phases: Phase
+form phase for Phases {
+    after: after
+    before: before
+}
+
+struct System {
+    run: sim fn()
+    phase: Id&lt;Phases&gt;
+    after: [Id&lt;Systems&gt;]
+    before: [Id&lt;Systems&gt;]
+}
+registry Systems: System
+form system for Systems {
+    body: run
+    in: phase
+    after: after
+    before: before
+}
+</code></pre>
+<ul>
+<li><code>phase</code>：向 <code>Phases</code> 注册表登记帧阶段，支持 <code>after</code> 与 <code>before</code> 子句（列表项可加 <code>optional</code>）。</li>
+<li><code>system</code>：生成同名函数并向 <code>Systems</code> 注册表登记每帧运行的系统，支持 <code>in</code>、<code>after</code> 与 <code>before</code> 子句（列表项可加 <code>optional</code>）。详见 <a href="../game/systems-and-phases.html">系统与阶段</a>。</li>
+</ul>
+<h3 id="实体事件输入与查询操作"><a class="header" href="#实体事件输入与查询操作">实体、事件、输入与查询操作</a></h3>
+<pre><code class="language-fx">extern fn spawn() -&gt; Entity
+extern fn destroy(entity: Entity)
+extern fn emit&lt;T: Event&gt;(value: T)
+extern fn events&lt;T: Event&gt;() -&gt; [T]
+extern fn inputs&lt;T&gt;() -&gt; [T]
+extern fn query1&lt;A: Component&gt;()
+extern fn query2&lt;A: Component, B: Component&gt;()
+extern fn query3&lt;A: Component, B: Component, C: Component&gt;()
+extern fn query4&lt;A: Component, B: Component, C: Component, D: Component&gt;()
+extern fn pairs()
+</code></pre>
+<ul>
+<li><code>spawn(...)</code>：创建一个带零个或多个初始组件的实体并返回其 <code>Entity</code> 句柄。</li>
+<li><code>destroy(entity)</code>：销毁指定实体。</li>
+<li><code>emit(value)</code>：发出事件值并暂存到当前执行段的私有出箱，段结束或挂起后公开。</li>
+<li><code>events::&lt;T&gt;()</code>：在 <code>for</code> 循环中读取当前可见的 <code>T</code> 类型事件只读副本。</li>
+<li><code>inputs::&lt;T&gt;()</code>：在 <code>for</code> 循环中读取本帧外壳送入的 <code>T</code> 类型有序输入。</li>
+<li><code>query1</code>～<code>query4</code>：按列数筛选并迭代实体与组件，类型参数支持 <code>C</code>（只读）、<code>&amp;C</code>（可写位置）、<code>C?</code>（可选列）与 <code>not C</code>（排除列，计入列数但不占元组项）。详见 <a href="../game/queries.html">查询</a>。</li>
+<li><code>pairs(queryN::&lt;...&gt;())</code>：遍历查询结果中所有互异的实体对。</li>
+</ul>
+<h2 id="stdshell"><a class="header" href="#stdshell"><code>std.shell</code></a></h2>
+<p><code>std.shell</code> 声明外壳向模拟域（<code>sim</code>）提供的系统服务。模组拿不到这里没有声明的外部系统能力。</p>
+<h3 id="类型"><a class="header" href="#类型">类型</a></h3>
+<pre><code class="language-fx">extern struct SaveSlot
+extern unique struct SaveTicket
+extern struct WorldSnapshot
+</code></pre>
+<ul>
+<li><code>SaveSlot</code>：存档槽位标识。</li>
+<li><code>SaveTicket</code>：外壳针对某一个存档槽签发的不可复制权限票据（<code>unique struct</code>），只能在 <code>with</code> 块内持有并通过 <code>own</code> / <code>move</code> 向下传递。</li>
+<li><code>WorldSnapshot</code>：用于写入存档的会话状态快照。</li>
+</ul>
+<h3 id="快照与存档操作"><a class="header" href="#快照与存档操作">快照与存档操作</a></h3>
+<pre><code class="language-fx">extern fn SaveSlot.custom(path: Text) -&gt; SaveSlot
+extern fn snapshot() -&gt; WorldSnapshot
+extern fn save_ticket(slot: SaveSlot) -&gt; SaveTicket
+extern fn write_save(ticket: own SaveTicket, slot: SaveSlot, state: WorldSnapshot)
+</code></pre>
+<ul>
+<li><code>SaveSlot.custom</code>：构造指向自定义路径的存档槽位值。</li>
+<li><code>snapshot</code>：取下当前的全部会话状态，返回 <code>WorldSnapshot</code> 供存档使用。</li>
+<li><code>save_ticket</code>：向外壳申请绑定到指定槽位的存档票据，需配合 <code>with</code> 语句使用。</li>
+<li><code>write_save</code>：发出存档请求。请求在当前帧成功提交后由外壳履行；若槽位与票据绑定的授权不符，外壳拒绝履行。</li>
+</ul>
+<h2 id="用-faux-写的模块"><a class="header" href="#用-faux-写的模块">用 Faux 写的模块</a></h2>
+<p>下面二十二个模块都声明在 <code>: any</code> 域，可以在所有计算域里使用。涉及小数的计算一律用定点数（<code>fix</code>），结果在各平台上逐位相同。每节只列出最常用的类型与函数，完整实现和逐项注释请直接查看 <code>std/</code> 下对应的 <code>.fx</code> 源文件。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">模块</th><th style="text-align: left">用途</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><a href="#stdbits"><code>std.bits</code></a></td><td style="text-align: left">整数的逐位运算，以及定点数与底层 64 位整数的互换</td></tr>
+<tr><td style="text-align: left"><a href="#stdmath"><code>std.math</code></a></td><td style="text-align: left">整数取整除法、平方根、次幂、指数与对数、插值与角度</td></tr>
+<tr><td style="text-align: left"><a href="#stdlist"><code>std.list</code></a></td><td style="text-align: left">数组的构造、查找、映射、筛选、折叠、切片、稳定排序与二分查找</td></tr>
+<tr><td style="text-align: left"><a href="#stdtext"><code>std.text</code></a></td><td style="text-align: left">按 Unicode 码点计数的文本切片、查找、分割、连接、对齐与解析数字</td></tr>
+<tr><td style="text-align: left"><a href="#stdhash"><code>std.hash</code></a></td><td style="text-align: left">整数、坐标与文本的确定性 32 位散列</td></tr>
+<tr><td style="text-align: left"><a href="#stdstats"><code>std.stats</code></a></td><td style="text-align: left">数组与流式数据的均值、方差、标准差、分位数与直方图</td></tr>
+<tr><td style="text-align: left"><a href="#stdvec"><code>std.vec</code></a></td><td style="text-align: left">二维与三维的定点数向量（<code>Vec2</code>、<code>Vec3</code>）和整数格点（<code>Int2</code>、<code>Int3</code>）</td></tr>
+<tr><td style="text-align: left"><a href="#stdrandom"><code>std.random</code></a></td><td style="text-align: left">由种子决定的随机数、按权重挑项、洗牌、抽签袋与骰子</td></tr>
+<tr><td style="text-align: left"><a href="#stdnoise"><code>std.noise</code></a></td><td style="text-align: left">二维与三维的值噪声、梯度噪声、分形叠加、山脊与细胞噪声</td></tr>
+<tr><td style="text-align: left"><a href="#stdgrid"><code>std.grid</code></a></td><td style="text-align: left">平面格子的坐标与下标换算、邻格与栅格直线</td></tr>
+<tr><td style="text-align: left"><a href="#stdcollections"><code>std.collections</code></a></td><td style="text-align: left">优先队列（小根堆）、环形队列与并查集</td></tr>
+<tr><td style="text-align: left"><a href="#stdpath"><code>std.path</code></a></td><td style="text-align: left">广度优先灌水、连通区域编号、带权寻路与对称视野</td></tr>
+<tr><td style="text-align: left"><a href="#stdvoxel"><code>std.voxel</code></a></td><td style="text-align: left">方块世界的区块换算、坐标打包、整数盒子、视线步进与轴向碰撞</td></tr>
+<tr><td style="text-align: left"><a href="#stdworldgen"><code>std.worldgen</code></a></td><td style="text-align: left">洞穴、迷宫、岛屿高度图与均匀撒点</td></tr>
+<tr><td style="text-align: left"><a href="#stdnames"><code>std.names</code></a></td><td style="text-align: left">按音节规则拼名字，或从样例列表学习并生成新名字</td></tr>
+<tr><td style="text-align: left"><a href="#stdmotion"><code>std.motion</code></a></td><td style="text-align: left">缓动曲线、补间、隐式弹簧、指数追随、冷却与节拍</td></tr>
+<tr><td style="text-align: left"><a href="#stdrig"><code>std.rig</code></a></td><td style="text-align: left">骨骼朝向与位置、两节肢体弯折、骨骼对齐与蒙皮矩阵</td></tr>
+<tr><td style="text-align: left"><a href="#stdcloth"><code>std.cloth</code></a></td><td style="text-align: left">挂在骨骼上的飘带与布料模拟、身体避让与缝合</td></tr>
+<tr><td style="text-align: left"><a href="#stdcolor"><code>std.color</code></a></td><td style="text-align: left">定点数 RGB 与 HSV 互转、十六进制读写、混合、染色与渐变</td></tr>
+<tr><td style="text-align: left"><a href="#stdcanvas"><code>std.canvas</code></a></td><td style="text-align: left">字符画布、绘图原语、进度条、小型折线图与对齐表格</td></tr>
+<tr><td style="text-align: left"><a href="#stdmachine"><code>std.machine</code></a></td><td style="text-align: left">用规则表描述的有限状态机与可达状态分析</td></tr>
+<tr><td style="text-align: left"><a href="#stdtoys"><code>std.toys</code></a></td><td style="text-align: left">生命游戏、一维元胞自动机、字符重写系统与海龟作图</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="stdbits"><a class="header" href="#stdbits"><code>std.bits</code></a></h3>
+<p>提供全部有符号与无符号整数（实现 <code>Bits</code> 接口）的逐位运算，以及定点数 <code>fix</code> 与其底层 <code>i64</code>（即乘以 2 的 32 次方）之间的互换。这些函数由运行时提供，对全部输入均有定义且不会故障。</p>
+<ul>
+<li><code>extern fn bit_and&lt;T: Bits&gt;(a: T, b: T) -&gt; T</code>：逐位与；负数按二进制补码处理，结果总在原类型范围内。</li>
+<li><code>extern fn bit_or&lt;T: Bits&gt;(a: T, b: T) -&gt; T</code>：逐位或。</li>
+<li><code>extern fn bit_xor&lt;T: Bits&gt;(a: T, b: T) -&gt; T</code>：逐位异或。</li>
+<li><code>extern fn fix_to_bits(x: fix) -&gt; i64</code>：取出 <code>fix</code> 底层的 64 位整数表示。</li>
+<li><code>extern fn fix_from_bits(bits: i64) -&gt; fix</code>：按底层 64 位整数还原为 <code>fix</code>。</li>
+</ul>
+<pre><code class="language-fx">module demo.bits_ex : any
+use std.bits.*
+
+fn main() {
+    let flags = bit_or(1, 4)
+    let bits = fix_to_bits(1.5)
+    print(format(bit_and(flags, 5)) + ", " + format(fix_from_bits(bits &gt;&gt; 1), 2))
+}
+</code></pre>
+<p>运行 <code>fauxc run bits_ex.fx --call demo.bits_ex.main --frames 0</code> 输出 <code>5, 0.75</code>。</p>
+<h3 id="stdmath"><a class="header" href="#stdmath"><code>std.math</code></a></h3>
+<p>提供整数与定点数的常用数学函数。角度一律以“圈”为单位：<code>0.25</code> 表示直角，<code>1.0</code> 是一整圈。</p>
+<ul>
+<li><code>fn div_floor(a: i32, b: i32) -&gt; i32</code>：向下取整的整数除法，<code>div_floor(-7, 2)</code> 为 <code>-4</code>；适合格子坐标换算。</li>
+<li><code>fn wrap(a: i32, n: i32) -&gt; i32</code>：总落在 <code>0..n</code> 里的余数，<code>wrap(-1, 8)</code> 为 <code>7</code>；<code>n</code> 应为正数。</li>
+<li><code>fn cell_of(x: fix) -&gt; i32</code>：向下取整到所在整数格，区别于向零取整的 <code>i32(x)</code>。</li>
+<li><code>fn ceil(x: fix) -&gt; fix</code>、<code>fn round(x: fix) -&gt; fix</code>、<code>fn fract(x: fix) -&gt; fix</code>：向上取整、四舍五入与小数部分。</li>
+<li><code>fn lerp(a: fix, b: fix, t: fix) -&gt; fix</code>、<code>fn unlerp(a: fix, b: fix, x: fix) -&gt; fix</code>、<code>fn smoothstep(low: fix, high: fix, x: fix) -&gt; fix</code>：线性插值、反插值与平滑过渡。</li>
+<li><code>fn sqrt(x: fix) -&gt; fix</code>、<code>fn pow(x: fix, times: i32) -&gt; fix</code>、<code>fn exp2(x: fix) -&gt; fix</code>、<code>fn log2(x: fix) -&gt; fix</code>：平方根、整数次幂、以 2 为底的指数与对数。</li>
+<li><code>fn angle_of(x: fix, y: fix) -&gt; fix</code>、<code>fn turn_between(from: fix, to: fix) -&gt; fix</code>：向量方向角（范围 <code>(-0.5, 0.5]</code> 圈）与两角之间的最短转角。</li>
+</ul>
+<pre><code class="language-fx">module demo.math_ex : any
+use std.math.*
+
+fn main() {
+    let step = div_floor(-7, 2)
+    let mid = lerp(10.0, 20.0, 0.25)
+    let deg = angle_of(0.0, 1.0)
+    print(format(step) + ", " + format(mid, 2) + ", " + format(sqrt(2.0), 3) + ", " + format(deg, 2))
+}
+</code></pre>
+<p>运行 <code>fauxc run math_ex.fx --call demo.math_ex.main --frames 0</code> 输出 <code>-4, 12.50, 1.414, 0.25</code>。</p>
+<h3 id="stdlist"><a class="header" href="#stdlist"><code>std.list</code></a></h3>
+<p>扩展数组的常用构造与方法。命名呈动词形式的（如 <code>sort</code>、<code>reverse</code>、<code>swap_remove</code>）通过 <code>inout</code> 就地修改原数组，其余返回新数组或统计结果。</p>
+<ul>
+<li><code>fn numbers(low: i32, high: i32) -&gt; [i32]</code>、<code>fn filled&lt;T&gt;(count: i32, item: T) -&gt; [T]</code>：构造连续整数数组或定长重复数组。</li>
+<li><code>fn Array.find&lt;T&gt;(self: ref [T], good: fn(T) -&gt; bool) -&gt; i32?</code>、<code>fn Array.best&lt;T, S&gt;(self: ref [T], score: fn(T) -&gt; S) -&gt; i32?</code>：按条件找首个下标，或找得分最高的下标。</li>
+<li><code>fn Array.any&lt;T&gt;(self: ref [T], good: fn(T) -&gt; bool) -&gt; bool</code>、<code>fn Array.all&lt;T&gt;(self: ref [T], good: fn(T) -&gt; bool) -&gt; bool</code>、<code>fn Array.count&lt;T&gt;(self: ref [T], good: fn(T) -&gt; bool) -&gt; i32</code>：存在性、全称判断与计数。</li>
+<li><code>fn Array.map&lt;T, U&gt;(self: ref [T], f: fn(T) -&gt; U) -&gt; [U]</code>、<code>fn Array.filter&lt;T&gt;(self: ref [T], keep: fn(T) -&gt; bool) -&gt; [T]</code>、<code>fn Array.fold&lt;T, A&gt;(self: ref [T], first: A, step: fn(A, T) -&gt; A) -&gt; A</code>：映射、筛选与折叠。</li>
+<li><code>fn Array.slice&lt;T&gt;(self: ref [T], from: i32, to: i32) -&gt; [T]</code>、<code>fn Array.unique&lt;T&gt;(self: ref [T]) -&gt; [T]</code>：截段（越界按边界截断）与保序去重。</li>
+<li><code>fn Array.sort&lt;T&gt;(self: inout [T])</code>、<code>fn Array.sort_by&lt;T&gt;(self: inout [T], before: fn(T, T) -&gt; bool)</code>：稳定的归并排序。</li>
+<li><code>fn Array.lower_bound&lt;T&gt;(self: ref [T], item: T) -&gt; i32</code>：在已升序数组中二分查找第一个不小于 <code>item</code> 的位置。</li>
+<li><code>fn Array.reverse&lt;T&gt;(self: inout [T])</code>、<code>fn Array.swap_remove&lt;T&gt;(self: inout [T], at: i32) -&gt; T</code>：就地翻转，或用末项补位来常数时间移除元素。</li>
+</ul>
+<pre><code class="language-fx">module demo.list_ex : any
+use std.list.*
+
+fn main() {
+    var xs = [5, 2, 8, 2, 1]
+    xs.sort()
+    let big = xs.filter(fn(x: i32) { x &gt;= 2 }).unique()
+    let sum = big.fold(0, fn(acc: i32, x: i32) { acc + x })
+    print(format(big.len()) + ", " + format(sum) + ", " + format(xs.lower_bound(5)))
+}
+</code></pre>
+<p>运行 <code>fauxc run list_ex.fx --call demo.list_ex.main --frames 0</code> 输出 <code>3, 15, 3</code>。</p>
+<h3 id="stdtext"><a class="header" href="#stdtext"><code>std.text</code></a></h3>
+<p>按字符（Unicode 码点）操作文本，例如 <code>"潮汐".len()</code> 为 <code>2</code>。底层的 <code>Text.codes</code> 与 <code>text_from_codes</code> 由运行时提供，其余方法均基于码点数组写成；需要反复按位置读取字符时，可先取出 <code>codes()</code> 在数组上处理。</p>
+<ul>
+<li><code>extern fn Text.codes(self: Text) -&gt; [i32]</code>、<code>extern fn text_from_codes(codes: [i32]) -&gt; Text</code>：文本与 Unicode 码点数组互转；非法码点会替换为替代字符 <code>U+FFFD</code>。</li>
+<li><code>fn Text.len(self: Text) -&gt; i32</code>、<code>fn Text.slice(self: Text, from: i32, to: i32) -&gt; Text</code>：字符数与切片。</li>
+<li><code>fn Text.find(self: Text, part: Text) -&gt; i32?</code>、<code>fn Text.starts_with(self: Text, part: Text) -&gt; bool</code>、<code>fn Text.ends_with(self: Text, part: Text) -&gt; bool</code>：查找子串与前后缀判断。</li>
+<li><code>fn Text.split(self: Text, mark: Text) -&gt; [Text]</code>、<code>fn Array.join(self: ref [Text], glue: Text) -&gt; Text</code>、<code>fn Text.replace(self: Text, old: Text, new: Text) -&gt; Text</code>：分割、连接与替换。</li>
+<li><code>fn Text.trim(self: Text) -&gt; Text</code>、<code>fn Text.upper(self: Text) -&gt; Text</code>、<code>fn Text.lower(self: Text) -&gt; Text</code>、<code>fn Text.repeat(self: Text, times: i32) -&gt; Text</code>：去首尾空白、英文字母大小写转换与重复。</li>
+<li><code>fn Text.width(self: Text) -&gt; i32</code>、<code>fn Text.pad_left(self: Text, width: i32) -&gt; Text</code>、<code>fn Text.pad_right(self: Text, width: i32) -&gt; Text</code>、<code>fn Text.center(self: Text, width: i32) -&gt; Text</code>：等宽显示宽度（汉字与全角符号计两格）与补空格对齐。</li>
+<li><code>fn Text.to_int(self: Text) -&gt; i32?</code>、<code>fn Text.to_fix(self: Text) -&gt; fix?</code>：解析十进制整数与小数，格式不合法或越界返回 <code>none</code>。</li>
+</ul>
+<pre><code class="language-fx">module demo.text_ex : any
+use std.text.*
+
+fn main() {
+    let raw = "  潮汐, 42, 3.5  "
+    let parts = raw.trim().split(",")
+    let n = parts[1].trim().to_int() ?? 0
+    let x = parts[2].trim().to_fix() ?? 0.0
+    print(parts[0] + " 字数=" + format(parts[0].len()) + " 宽度=" + format(parts[0].width())
+        + " 合计=" + format(fix(n) + x, 1))
+}
+</code></pre>
+<p>运行 <code>fauxc run text_ex.fx --call demo.text_ex.main --frames 0</code> 输出 <code>潮汐 字数=2 宽度=4 合计=45.5</code>。</p>
+<h3 id="stdhash"><a class="header" href="#stdhash"><code>std.hash</code></a></h3>
+<p>把整数、坐标或文本确定性地打散为 <code>0..4294967296</code> 范围内的 32 位散列值（存放在 <code>i64</code> 中）。相同种子与输入永远得到相同结果，适合按坐标直接生成地形或事件，不依赖访问次序。</p>
+<ul>
+<li><code>fn seeded(seed: i32) -&gt; i64</code>、<code>fn mix(state: i64, value: i64) -&gt; i64</code>、<code>fn finish(state: i64) -&gt; i64</code>：流式散列三步接口，可依次揉入任意多个数。</li>
+<li><code>fn hash(seed: i32, x: i32) -&gt; i64</code>、<code>fn hash2(seed: i32, x: i32, y: i32) -&gt; i64</code>、<code>fn hash3(seed: i32, x: i32, y: i32, z: i32) -&gt; i64</code>：一维至三维整数坐标散列。</li>
+<li><code>fn hash_text(seed: i32, text: Text) -&gt; i64</code>、<code>fn seed_from(text: Text) -&gt; i32</code>：文本散列，以及将名称转为随机种子。</li>
+<li><code>fn fraction(hashed: i64) -&gt; fix</code>：把 32 位散列值映射为 <code>[0, 1)</code> 区间内的定点数。</li>
+</ul>
+<pre><code class="language-fx">module demo.hash_ex : any
+use std.hash.*
+
+fn main() {
+    let seed = seed_from("北岸")
+    let h = hash2(seed, 3, 7)
+    print(format(seed) + ", " + format(fraction(h), 4))
+}
+</code></pre>
+<p>运行 <code>fauxc run hash_ex.fx --call demo.hash_ex.main --frames 0</code> 输出 <code>1297669941, 0.8495</code>。</p>
+<h3 id="stdstats"><a class="header" href="#stdstats"><code>std.stats</code></a></h3>
+<p>计算定点数数组的汇总统计，并提供不保留历史样本的增量统计结构 <code>Tally</code>。空数组的各项统计结果均为 <code>0.0</code>。</p>
+<ul>
+<li><code>fn total(xs: ref [fix]) -&gt; fix</code>、<code>fn mean(xs: ref [fix]) -&gt; fix</code>、<code>fn variance(xs: ref [fix]) -&gt; fix</code>、<code>fn deviation(xs: ref [fix]) -&gt; fix</code>：总和、平均数、方差与标准差。</li>
+<li><code>fn quantile(xs: ref [fix], share: fix) -&gt; fix</code>：按比例 <code>share</code>（0 到 1）取分位数，例如 <code>0.5</code> 为中位数。</li>
+<li><code>fn histogram(xs: ref [fix], low: fix, high: fix, bins: i32) -&gt; [i32]</code>：把区间均分为 <code>bins</code> 份并统计落入每份的个数。</li>
+<li><code>struct Tally { count: i32 = 0, mean: fix = 0.0, spread: fix = 0.0, low: fix = 0.0, high: fix = 0.0 }</code>、<code>fn tally() -&gt; Tally</code>、<code>fn Tally.add(self: inout Tally, x: fix)</code>、<code>fn Tally.deviation(self: ref Tally) -&gt; fix</code>：边收数据边更新计数、最值、均值与标准差。</li>
+</ul>
+<pre><code class="language-fx">module demo.stats_ex : any
+use std.stats.*
+
+fn main() {
+    let samples: [fix] = [10.0, 12.0, 14.0, 20.0, 24.0]
+    var t = tally()
+    for x in samples { t.add(x) }
+    print("平均=" + format(mean(&amp;samples), 1)
+        + " 中位=" + format(quantile(&amp;samples, 0.5), 1)
+        + " 标准差=" + format(t.deviation(), 2))
+}
+</code></pre>
+<p>运行 <code>fauxc run stats_ex.fx --call demo.stats_ex.main --frames 0</code> 输出 <code>平均=16.0 中位=14.0 标准差=5.22</code>。</p>
+<h3 id="stdvec"><a class="header" href="#stdvec"><code>std.vec</code></a></h3>
+<p>提供二维与三维的定点数向量（<code>Vec2</code>、<code>Vec3</code>）和整数坐标（<code>Int2</code>、<code>Int3</code>）。求长度与归一化时先按最大分量缩放，大坐标也不易越界。</p>
+<ul>
+<li><code>struct Vec2 { x: fix, y: fix }</code>、<code>struct Vec3 { x: fix, y: fix, z: fix }</code>、<code>struct Int2 { x: i32, y: i32 }</code>、<code>struct Int3 { x: i32, y: i32, z: i32 }</code>：配套构造函数为 <code>vec2</code>、<code>vec3</code>、<code>int2</code>、<code>int3</code>。</li>
+<li><code>fn Vec2.plus(self: Vec2, other: Vec2) -&gt; Vec2</code>、<code>minus</code>、<code>times</code>、<code>dot</code>、<code>cross</code>、<code>length</code>、<code>distance</code>、<code>normalized</code>、<code>lerp</code>：<code>Vec2</code> 与 <code>Vec3</code> 均提供全套运算。</li>
+<li><code>fn Vec2.rotated(self: Vec2, turns: fix) -&gt; Vec2</code>、<code>fn Vec2.angle(self: Vec2) -&gt; fix</code>、<code>fn Vec2.cell(self: Vec2) -&gt; Int2</code>：按圈旋转、求方向角与取所在格子。</li>
+<li><code>fn facing(yaw: fix, pitch: fix) -&gt; Vec3</code>：按水平转角与俯仰角（y 轴朝上）生成三维视线方向。</li>
+<li><code>fn Int2.steps(self: Int2, other: Int2) -&gt; i32</code>、<code>fn Int2.king_steps(self: Int2, other: Int2) -&gt; i32</code>、<code>fn Int2.center(self: Int2) -&gt; Vec2</code>：曼哈顿距离、切比雪夫距离与格中心点（<code>Int3</code> 亦提供 <code>steps</code> 与 <code>center</code>）。</li>
+</ul>
+<pre><code class="language-fx">module demo.vec_ex : any
+use std.vec.*
+
+fn main() {
+    let a = vec2(3.0, 4.0)
+    let turned = vec2(1.0, 0.0).rotated(0.25)
+    let steps = int2(0, 0).steps(int2(3, -2))
+    print(format(a.length(), 1) + ", (" + format(turned.x, 1) + "," + format(turned.y, 1) + "), " + format(steps))
+}
+</code></pre>
+<p>运行 <code>fauxc run vec_ex.fx --call demo.vec_ex.main --frames 0</code> 输出 <code>5.0, (0.0,1.0), 5</code>。</p>
+<h3 id="stdrandom"><a class="header" href="#stdrandom"><code>std.random</code></a></h3>
+<p>由种子完全决定的伪随机数、集合抽取、不放回抽签袋与骰子表达式。<code>Rng</code> 是普通值，放进模块状态（<code>var</code>）就自动随帧提交、回滚与存档；不同子系统可用 <code>fork</code> 分出互不干扰的分支。</p>
+<ul>
+<li><code>struct Rng { seed: i32, drawn: i64 = 0 }</code>、<code>fn rng(seed: i32) -&gt; Rng</code>、<code>fn Rng.fork(self: ref Rng, label: Text) -&gt; Rng</code>：创建或按标签分叉随机数流。</li>
+<li><code>fn Rng.below(self: inout Rng, n: i32) -&gt; i32</code>、<code>fn Rng.between(self: inout Rng, low: i32, high: i32) -&gt; i32</code>：生成 <code>[0, n)</code> 或 <code>[low, high]</code> 内的随机整数。</li>
+<li><code>fn Rng.unit(self: inout Rng) -&gt; fix</code>、<code>fn Rng.within(self: inout Rng, low: fix, high: fix) -&gt; fix</code>、<code>fn Rng.chance(self: inout Rng, share: fix) -&gt; bool</code>、<code>fn Rng.normal(self: inout Rng, middle: fix, spread: fix) -&gt; fix</code>：均匀小数、概率判定与正态分布。</li>
+<li><code>fn Array.pick&lt;T&gt;(self: ref [T], r: inout Rng) -&gt; T?</code>、<code>fn Array.weighted(self: ref [i32], r: inout Rng) -&gt; i32?</code>、<code>fn Array.shuffle&lt;T&gt;(self: inout [T], r: inout Rng)</code>、<code>fn Array.sample&lt;T&gt;(self: ref [T], r: inout Rng, count: i32) -&gt; [T]</code>：等权挑一项、按权重挑下标、就地洗牌与不重复抽样。</li>
+<li><code>struct Bag { counts: [i32], rest: [i32] }</code>、<code>fn bag(counts: [i32]) -&gt; Bag</code>、<code>fn Bag.draw(self: inout Bag, r: inout Rng) -&gt; i32?</code>：按配额装袋，抽空自动补满。</li>
+<li><code>fn dice(text: Text) -&gt; Dice?</code>、<code>fn Rng.roll(self: inout Rng, dice: Dice) -&gt; i32</code>：解析并掷出如 <code>"d20"</code>、<code>"3d6+2"</code>、<code>"4d6k3"</code>、<code>"2d8-1"</code> 的骰子写法。</li>
+</ul>
+<pre><code class="language-fx">module demo.random_ex : any
+use std.random.*
+
+fn main() {
+    var r = rng(7)
+    if let kind = dice("3d6+2") { print("掷出 " + format(r.roll(kind))) }
+    print(["麦酒", "苹果汁", "热汤"].pick(&amp;r) ?? "打烊了")
+}
+</code></pre>
+<p>运行 <code>fauxc run random_ex.fx --call demo.random_ex.main --frames 0</code> 输出两行：<code>掷出 11</code> 与 <code>苹果汁</code>。</p>
+<h3 id="stdnoise"><a class="header" href="#stdnoise"><code>std.noise</code></a></h3>
+<p>提供连续、可按任意坐标直接求值的二维与三维程序化噪声，用于地形、洞穴、云层与群系划分。坐标每走 <code>1.0</code> 大约起伏一次，使用时通常先把世界坐标乘以较小的频率系数。</p>
+<ul>
+<li><code>fn value2(seed: i32, x: fix, y: fix) -&gt; fix</code>、<code>fn value3(seed: i32, x: fix, y: fix, z: fix) -&gt; fix</code>：二维与三维值噪声，范围 <code>[-1, 1)</code>，计算便宜。</li>
+<li><code>fn gradient2(seed: i32, x: fix, y: fix) -&gt; fix</code>、<code>fn gradient3(seed: i32, x: fix, y: fix, z: fix) -&gt; fix</code>：二维与三维梯度噪声，范围 <code>[-1, 1]</code>，起伏更匀称。</li>
+<li><code>fn fractal2(seed: i32, x: fix, y: fix, octaves: i32) -&gt; fix</code>、<code>fn fractal3(seed: i32, x: fix, y: fix, z: fix, octaves: i32) -&gt; fix</code>：多层梯度噪声分形叠加，每层频率翻倍、权重减半。</li>
+<li><code>fn ridged2(seed: i32, x: fix, y: fix, octaves: i32) -&gt; fix</code>：山脊噪声，范围 <code>[0, 1]</code>，接近 <code>1</code> 处形成山梁。</li>
+<li><code>struct Cellular { near: fix, next: fix, id: i64 }</code>、<code>fn cellular2(seed: i32, x: fix, y: fix) -&gt; Cellular</code>：二维细胞噪声，给出到最近与次近特征点的距离及所属格散列，<code>next - near</code> 接近 <code>0</code> 处为区域交界。</li>
+</ul>
+<pre><code class="language-fx">module demo.noise_ex : any
+use std.noise.*
+
+fn main() {
+    let h = fractal2(42, 0.6, 0.8, 4)
+    let r = ridged2(42, 0.6, 0.8, 3)
+    let c = cellular2(42, 1.4, 2.2)
+    print(format(h, 3) + ", " + format(r, 3) + ", 边距=" + format(c.next - c.near, 3))
+}
+</code></pre>
+<p>运行 <code>fauxc run noise_ex.fx --call demo.noise_ex.main --frames 0</code> 输出 <code>-0.168, 0.626, 边距=0.468</code>。</p>
+<h3 id="stdgrid"><a class="header" href="#stdgrid"><code>std.grid</code></a></h3>
+<p>配合一维平铺数组使用平面格子地图：<code>Area</code> 只保存宽高，负责坐标与下标换算以及界内邻格遍历。</p>
+<ul>
+<li><code>struct Area { w: i32, h: i32 }</code>：平面区域尺寸。</li>
+<li><code>fn Area.count(self: Area) -&gt; i32</code>、<code>fn Area.has(self: Area, x: i32, y: i32) -&gt; bool</code>：总格数与越界判断。</li>
+<li><code>fn Area.index(self: Area, x: i32, y: i32) -&gt; i32</code>、<code>fn Area.at(self: Area, index: i32) -&gt; Int2</code>：二维坐标与一维下标互转。</li>
+<li><code>fn four_ways() -&gt; [Int2]</code>、<code>fn eight_ways() -&gt; [Int2]</code>、<code>fn Area.near(self: Area, index: i32, ways: ref [Int2]) -&gt; [i32]</code>：四方向、八方向偏移，以及返回界内相邻格下标。</li>
+<li><code>fn line(from: Int2, to: Int2) -&gt; [Int2]</code>：两点之间直线经过的格子序列（含两端）。</li>
+</ul>
+<pre><code class="language-fx">module demo.grid_ex : any
+use std.grid.*
+use std.vec.*
+
+fn main() {
+    let area = Area { w: 5, h: 4 }
+    let ways = four_ways()
+    let neighbors = area.near(area.index(0, 0), &amp;ways)
+    let cells = line(int2(0, 0), int2(4, 2))
+    print("邻格=" + format(neighbors.len()) + " 直线格数=" + format(cells.len()))
+}
+</code></pre>
+<p>运行 <code>fauxc run grid_ex.fx --call demo.grid_ex.main --frames 0</code> 输出 <code>邻格=2 直线格数=5</code>。</p>
+<h3 id="stdcollections"><a class="header" href="#stdcollections"><code>std.collections</code></a></h3>
+<p>提供优先队列、环形队列与并查集。因为 Faux 目前没有泛型结构体，环形队列只负责管理槽位次序，实际元素放在调用方自己的数组里；优先队列则直接作为 <code>[(i32, T)]</code> 数组上的方法提供。</p>
+<ul>
+<li><code>fn Array.heap_push&lt;T&gt;(self: inout [(i32, T)], priority: i32, item: T)</code>、<code>fn Array.heap_pop&lt;T&gt;(self: inout [(i32, T)]) -&gt; (i32, T)?</code>：小根堆入队与弹出优先级最小的一项。</li>
+<li><code>struct Ring { size: i32, head: i32 = 0, count: i32 = 0 }</code>、<code>fn ring(size: i32) -&gt; Ring</code>、<code>fn Ring.slot(self: Ring, i: i32) -&gt; i32</code>：定长环形缓冲（兼作双端队列），配套 <code>push_back</code>、<code>push_front</code>、<code>pop_front</code>、<code>pop_back</code> 与 <code>is_full</code>。</li>
+<li><code>struct Groups { above: [i32], sizes: [i32], count: i32 }</code>、<code>fn groups(count: i32) -&gt; Groups</code>、<code>fn Groups.join(self: inout Groups, a: i32, b: i32) -&gt; bool</code>、<code>fn Groups.same(self: inout Groups, a: i32, b: i32) -&gt; bool</code>、<code>fn Groups.leader(self: inout Groups, i: i32) -&gt; i32</code>、<code>fn Groups.size_of(self: inout Groups, i: i32) -&gt; i32</code>：按大小合并且路径压缩的并查集。</li>
+</ul>
+<pre><code class="language-fx">module demo.collections_ex : any
+use std.collections.*
+
+fn main() {
+    var jobs: [(i32, Text)] = []
+    jobs.heap_push(3, "晚")
+    jobs.heap_push(1, "先")
+    jobs.heap_push(2, "中")
+    var out = ""
+    while let (_, name) = jobs.heap_pop() { out = out + name }
+
+    var g = groups(4)
+    g.join(0, 1)
+    g.join(1, 2)
+    print(out + " 同组=" + (if g.same(0, 2) { "是" } else { "否" }) + " 组数=" + format(g.count))
+}
+</code></pre>
+<p>运行 <code>fauxc run collections_ex.fx --call demo.collections_ex.main --frames 0</code> 输出 <code>先中晚 同组=是 组数=2</code>。</p>
+<h3 id="stdpath"><a class="header" href="#stdpath"><code>std.path</code></a></h3>
+<p>在 <code>std.grid.Area</code> 平面格子上做灌水距离场、连通区域划分、带权最短路径与对称阴影投射视野。</p>
+<ul>
+<li><code>fn flood(area: Area, open: ref [bool], from: i32) -&gt; [i32]</code>：从 <code>from</code> 出发四方向走到每一格的最少步数，不可达为 <code>-1</code>。</li>
+<li><code>fn downhill(area: Area, steps: ref [i32], from: i32) -&gt; i32</code>：沿 <code>flood</code> 距离场向起点走一步，适合大批单位共享一张流场。</li>
+<li><code>fn regions(area: Area, open: ref [bool]) -&gt; [i32]</code>：为每个四连通空地区域从 <code>0</code> 起依次编号，阻挡格为 <code>-1</code>。</li>
+<li><code>fn find_path(area: Area, cost: ref [i32], from: i32, to: i32) -&gt; [i32]</code>：A* 寻路，返回含起终点的下标路径，无路时为空数组；<code>cost[i] &lt;= 0</code> 表示不可通行。</li>
+<li><code>fn sight(area: Area, clear: ref [bool], from: i32, radius: i32) -&gt; [bool]</code>：计算半径 <code>radius</code> 内的对称视野，阻挡格自身可见、其后不可见。</li>
+</ul>
+<pre><code class="language-fx">module demo.path_ex : any
+use std.grid.*
+use std.list.*
+use std.path.*
+
+fn main() {
+    let area = Area { w: 5, h: 3 }
+    var open = filled(area.count(), true)
+    open[area.index(2, 0)] = false
+    open[area.index(2, 1)] = false
+    let cost = open.map(fn(ok: bool) { if ok { 1 } else { 0 } })
+    let way = find_path(area, &amp;cost, area.index(0, 0), area.index(4, 0))
+    let seen = sight(area, &amp;open, area.index(0, 0), 4)
+    print("步数=" + format(way.len() - 1) + " 可见格=" + format(seen.count(fn(v: bool) { v })))
+}
+</code></pre>
+<p>运行 <code>fauxc run path_ex.fx --call demo.path_ex.main --frames 0</code> 输出 <code>步数=8 可见格=9</code>。</p>
+<h3 id="stdvoxel"><a class="header" href="#stdvoxel"><code>std.voxel</code></a></h3>
+<p>面向三维方块世界的几何与碰撞工具，涵盖 16×16×16 区块换算、21 位三坐标打包、半开整数盒、体素视线步进（DDA）以及轴分离滑动碰撞。</p>
+<ul>
+<li><code>fn chunk_of(block: Int3) -&gt; Int3</code>、<code>fn chunk_origin(chunk: Int3) -&gt; Int3</code>、<code>fn chunk_slot(block: Int3) -&gt; i32</code>：方块坐标、所属区块坐标与块内下标（<code>0..4096</code>）互换。</li>
+<li><code>fn pack(at: Int3) -&gt; i64</code>、<code>fn unpack(packed: i64) -&gt; Int3</code>：把三个 21 位有符号坐标压成一个 <code>i64</code> 用作键或排序。</li>
+<li><code>struct Box { low: Int3, high: Int3 }</code>：左闭右开整数盒，提供 <code>size</code>、<code>has</code>、<code>is_empty</code>、<code>meet</code>、<code>overlaps</code>。</li>
+<li><code>struct Ray</code>、<code>fn ray(origin: Vec3, direction: Vec3) -&gt; Ray</code>、<code>fn Ray.advance(self: inout Ray)</code>：逐个穿过射线经过的方块，<code>block</code> 为当前方块、<code>face</code> 为命中面法向、<code>distance</code> 为当前距离。</li>
+<li><code>struct Body { low: Vec3, high: Vec3 }</code>、<code>fn body(feet: Vec3, width: fix, height: fix) -&gt; Body</code>、<code>fn block_body(at: Int3) -&gt; Body</code>、<code>fn Body.blocks(self: Body, by: Vec3) -&gt; Box</code>、<code>fn Body.clip_x(self: Body, wall: Body, by: fix) -&gt; fix</code>（以及 <code>clip_y</code>、<code>clip_z</code>）：计算移动可能扫过的方块范围，并按 y、x、z 分轴裁剪移动量。</li>
+</ul>
+<pre><code class="language-fx">module demo.voxel_ex : any
+use std.vec.*
+use std.voxel.*
+
+fn main() {
+    let b = int3(-1, 5, 17)
+    let c = chunk_of(b)
+    var r = ray(vec3(0.5, 0.5, 0.5), vec3(1.0, 0.0, 0.0))
+    for _ in 0..3 { r.advance() }
+    let player = body(vec3(0.5, 1.0, 0.5), 0.6, 1.8)
+    let floor_blk = block_body(int3(0, 0, 0))
+    let fall = player.clip_y(floor_blk, -2.0)
+    print("区块=(" + format(c.x) + "," + format(c.y) + "," + format(c.z) + ") 命中x="
+        + format(r.block.x) + " 落距=" + format(fall, 1))
+}
+</code></pre>
+<p>运行 <code>fauxc run voxel_ex.fx --call demo.voxel_ex.main --frames 0</code> 输出 <code>区块=(-1,0,1) 命中x=3 落距=0.0</code>。</p>
+<h3 id="stdworldgen"><a class="header" href="#stdworldgen"><code>std.worldgen</code></a></h3>
+<p>按种子生成洞穴、迷宫、岛屿高度图以及泊松盘均匀撒点，所有结果完全由种子决定。</p>
+<ul>
+<li><code>fn cave(seed: i32, area: Area, rock: fix) -&gt; [bool]</code>、<code>fn smooth_cave(area: Area, open: ref [bool]) -&gt; [bool]</code>：细胞自动机洞穴生成与单步平滑（<code>true</code> 为空地，<code>rock</code> 约 <code>0.45</code> 时较自然）。</li>
+<li><code>fn keep_largest(area: Area, open: ref [bool]) -&gt; [bool]</code>：只保留最大一片连通空地，其余填死。</li>
+<li><code>fn maze(seed: i32, area: Area) -&gt; [bool]</code>：深度优先迷宫，<code>area</code> 的宽和高应为奇数。</li>
+<li><code>fn scatter(seed: i32, width: fix, height: fix, gap: fix) -&gt; [Vec2]</code>：在矩形区域内均匀撒点，任意两点间距不小于 <code>gap</code>。</li>
+<li><code>fn island(seed: i32, area: Area) -&gt; [fix]</code>：生成 <code>[-1, 1]</code> 范围的岛屿高度图，<code>0</code> 为海面。</li>
+</ul>
+<pre><code class="language-fx">module demo.worldgen_ex : any
+use std.grid.*
+use std.list.*
+use std.worldgen.*
+
+fn main() {
+    let area = Area { w: 21, h: 11 }
+    let rough = cave(7, area, 0.45)
+    let open = keep_largest(area, &amp;rough)
+    let spots = scatter(7, 20.0, 10.0, 4.0)
+    print("洞穴空地=" + format(open.count(fn(ok: bool) { ok })) + " 撒点=" + format(spots.len()))
+}
+</code></pre>
+<p>运行 <code>fauxc run worldgen_ex.fx --call demo.worldgen_ex.main --frames 0</code> 输出 <code>洞穴空地=82 撒点=9</code>。</p>
+<h3 id="stdnames"><a class="header" href="#stdnames"><code>std.names</code></a></h3>
+<p>按音节表组合风格一致的名字，或从一组现成样例学习相邻字符的二阶转移规律并生成类似新词。</p>
+<ul>
+<li><code>struct NameStyle { starts: [Text], middles: [Text], ends: [Text], longest: i32 = 1 }</code>：定义开头、中间、结尾音节表与中间音节上限。</li>
+<li><code>fn elven() -&gt; NameStyle</code>、<code>fn dwarven() -&gt; NameStyle</code>、<code>fn chinese_place() -&gt; NameStyle</code>：三套内置音节表，模组可对其打补丁以改变整个世界的命名风格。</li>
+<li><code>fn NameStyle.make(self: ref NameStyle, r: inout Rng) -&gt; Text</code>、<code>fn NameStyle.many(self: ref NameStyle, r: inout Rng, count: i32) -&gt; [Text]</code>：生成一个或一批互不重复的名字。</li>
+<li><code>fn learn(examples: [Text]) -&gt; Voice</code>、<code>fn Voice.make(self: ref Voice, r: inout Rng, longest: i32) -&gt; Text</code>：从样例文本学习字符衔接规律并生成长度不超过 <code>longest</code> 的新词。</li>
+</ul>
+<pre><code class="language-fx">module demo.names_ex : any
+use std.names.*
+use std.random.*
+use std.text.*
+
+fn main() {
+    var r = rng(5)
+    let places = chinese_place().many(&amp;r, 3)
+    print(places.join("、"))
+}
+</code></pre>
+<p>运行 <code>fauxc run names_ex.fx --call demo.names_ex.main --frames 0</code> 输出 <code>鹤洲、寒台、听台</code>。</p>
+<h3 id="stdmotion"><a class="header" href="#stdmotion"><code>std.motion</code></a></h3>
+<p>提供缓动曲线、定长补间、隐式阻尼弹簧、帧率无关指数追随、冷却计时与固定节拍。时间单位由调用方决定（秒或帧数均可）。</p>
+<ul>
+<li><code>enum Ease { Linear, Quad, Cubic, Sine, Expo, Back, Elastic, Bounce }</code>、<code>fn ease_in(kind: Ease, t: fix) -&gt; fix</code>、<code>fn ease_out(kind: Ease, t: fix) -&gt; fix</code>、<code>fn ease_in_out(kind: Ease, t: fix) -&gt; fix</code>：把 <code>[0, 1]</code> 进度映射为缓动曲线。</li>
+<li><code>fn tween(from: fix, to: fix, length: fix, kind: Ease) -&gt; Tween</code>、<code>fn Tween.step(self: inout Tween, time: fix) -&gt; fix</code>、<code>fn Tween.is_done(self: ref Tween) -&gt; bool</code>：在固定时长内从 <code>from</code> 平滑过渡到 <code>to</code>。</li>
+<li><code>fn spring(value: fix, tempo: fix, damping: fix) -&gt; Spring</code>、<code>fn Spring.step(self: inout Spring, time: fix) -&gt; fix</code>、<code>fn Spring.kick(self: inout Spring, speed: fix)</code>：隐式积分弹簧，步长较大也不会发散。</li>
+<li><code>fn chase(x: fix, target: fix, half_life: fix, time: fix) -&gt; fix</code>：按半衰期指数趋近目标，与步长拆分无关。</li>
+<li><code>fn cooldown(length: i32) -&gt; Cooldown</code>（配套 <code>tick</code>、<code>is_ready</code>、<code>use_up</code>）与 <code>fn beat(every: i32) -&gt; Beat</code>（配套 <code>tick</code>）：冷却与周期节拍器。</li>
+</ul>
+<pre><code class="language-fx">module demo.motion_ex : any
+use std.motion.*
+
+fn main() {
+    var tw = tween(0.0, 100.0, 1.0, Ease.Quad)
+    let half = tw.step(0.5)
+    var cd = cooldown(2)
+    let a = cd.use_up()
+    let b = cd.use_up()
+    cd.tick()
+    cd.tick()
+    let c = cd.use_up()
+    print("半程=" + format(half, 1) + " 冷却=" + (if a and not b and c { "正常" } else { "异常" }))
+}
+</code></pre>
+<p>运行 <code>fauxc run motion_ex.fx --call demo.motion_ex.main --frames 0</code> 输出 <code>半程=75.0 冷却=正常</code>。</p>
+<h3 id="stdrig"><a class="header" href="#stdrig"><code>std.rig</code></a></h3>
+<p>处理骨骼的朝向、位置与两节肢体弯折。约定角色面朝 <code>-z</code>、右手一侧是 <code>+x</code>、头顶是 <code>+y</code>，角度一律以“圈”为单位。</p>
+<ul>
+<li><code>struct Place { x: Vec3, y: Vec3, z: Vec3, at: Vec3 }</code>、<code>fn place(at: Vec3) -&gt; Place</code>、<code>fn turned(yaw: fix, pitch: fix = 0.0, roll: fix = 0.0) -&gt; Place</code>：<code>Place</code> 是一个朝向加一个位置（<code>x</code>、<code>y</code>、<code>z</code> 为互相垂直的单位轴），用于把绑定姿势下的点搬到现在的位置；<code>place</code> 只平移不旋转，<code>turned</code> 在原点先向右歪 <code>roll</code>、再向前俯 <code>pitch</code>、最后向左转 <code>yaw</code>。</li>
+<li><code>fn Place.turn(self: Place, v: Vec3) -&gt; Vec3</code>、<code>fn Place.put(self: Place, p: Vec3) -&gt; Vec3</code>：<code>turn</code> 只旋转方向，<code>put</code> 旋转并平移一个点。</li>
+<li><code>fn Place.after(self: Place, other: Place) -&gt; Place</code>、<code>fn Place.undo(self: Place) -&gt; Place</code>、<code>fn Place.pinned(self: Place, joint: Vec3, at: Vec3) -&gt; Place</code>：<code>a.after(b)</code> 是先做 <code>b</code> 再做 <code>a</code>（例如身体位置 <code>.after</code> 骨头位置得到骨头在世界里的位置）；<code>undo</code> 是反过来做，把搬过去的点搬回原处；<code>pinned</code> 朝向不变、调整位置，让绑定姿势下在 <code>joint</code> 的关节正好落在 <code>at</code>。</li>
+<li><code>fn facing_along(along: Vec3, hint: Vec3) -&gt; Place</code>、<code>fn swing(from: Place, to: Place) -&gt; Place</code>、<code>fn shortest_arc(from: Vec3, to: Vec3) -&gt; Place</code>、<code>fn Place.blend(self: Place, other: Place, t: fix) -&gt; Place</code>：<code>facing_along</code> 以 <code>along</code> 为 y 轴、x 轴尽量朝 <code>hint</code> 构造朝向；<code>swing</code> 求从朝向 <code>from</code> 到 <code>to</code> 的转动；<code>shortest_arc</code> 求两个单位方向之间的最短转动；<code>blend</code> 在差得不远的两个朝向和位置之间插值。</li>
+<li><code>struct Bent { middle: Vec3, tip: Vec3 }</code>、<code>fn reach(root: Vec3, target: Vec3, first: fix, second: fix, pole: Vec3) -&gt; Bent</code>：从 <code>root</code> 伸向 <code>target</code> 计算两节肢体（长 <code>first</code>、<code>second</code>）的中间关节与末端位置，关节朝 <code>pole</code> 一侧弯；目标够不到就尽量伸直，不会拉长。</li>
+<li><code>fn limb(rest_from: Vec3, rest_to: Vec3, rest_out: Vec3, from: Vec3, to: Vec3, out: Vec3) -&gt; Place</code>：把绑定姿势下从 <code>rest_from</code> 到 <code>rest_to</code> 的一节搬到现在的两个端点 <code>from</code>、<code>to</code> 上，<code>rest_out</code> 与 <code>out</code> 分别指定前后姿势里这一节正面的朝向。</li>
+<li><code>fn Array.matrices(self: ref [Place]) -&gt; [f32]</code>：把每块骨头排成 12 个 <code>f32</code>（按行排列的 3×4 矩阵），即 <code>draw_skinned</code> 要的矩阵。</li>
+</ul>
+<pre><code class="language-fx">module demo.rig_ex : any
+use std.rig.*
+use std.vec.*
+
+fn main() {
+    let hip = vec3(0.0, 1.0, 0.0)
+    let knee = vec3(0.0, 0.5, 0.0)
+    let pole = vec3(0.0, 0.0, -1.0)
+    let bent = reach(hip, vec3(0.0, 0.2, 0.0), 0.5, 0.5, pole)
+    let thigh = limb(hip, knee, pole, hip, bent.middle, pole)
+    let body = place(vec3(2.0, 0.0, 0.0)).after(turned(0.25))
+    let world_thigh = body.after(thigh)
+    let at = world_thigh.put(knee)
+    let mats = [body, world_thigh].matrices()
+    print("膝盖=(" + format(at.x, 2) + "," + format(at.y, 2) + "," + format(at.z, 2)
+        + ") 矩阵数=" + format(mats.len()))
+}
+</code></pre>
+<p>运行 <code>fauxc run rig_ex.fx --call demo.rig_ex.main --frames 0</code> 输出 <code>膝盖=(1.70,0.60,0.00) 矩阵数=24</code>。</p>
+<h3 id="stdcloth"><a class="header" href="#stdcloth"><code>std.cloth</code></a></h3>
+<p>模拟挂在骨骼上的头发、斗篷、飘带、尾巴与链条。每一条由一串间距不变的珠子组成，头一颗钉在骨头上，其余的有惯性、会下坠、被风吹，也会往原形回弹，并可绕开身体与地面。</p>
+<ul>
+<li><code>struct Strand { bone: i32, points: [Vec3], stiff: fix = 0.2, drag: fix = 3.4, collides: bool = true, ignore: [i32] = [] }</code>：描述一条珠串；<code>points</code> 是绑定姿势下各珠子的位置，头一颗钉在 <code>bone</code> 指定的骨头上，<code>stiff</code> 是每 1/60 秒向原形靠回的比例（<code>0</code> 为软绳，接近 <code>1</code> 较硬，越往末端越软），<code>drag</code> 是每秒损失的速度倍数，<code>collides</code> 与 <code>ignore</code> 控制是否绕开身体及不用绕开的骨头编号。</li>
+<li><code>struct Capsule { bone: i32, a: Vec3, b: Vec3, ra: fix, rb: fix }</code>、<code>struct Seam { left: i32, right: i32 }</code>：<code>Capsule</code> 是绑在 <code>bone</code> 上、绑定姿势下从 <code>a</code> 到 <code>b</code>（两端半径分别为 <code>ra</code>、<code>rb</code>）的圆棒障碍；<code>Seam</code> 按挂上的编号把两条相邻珠串一颗对一颗缝成一片。</li>
+<li><code>struct Cloth</code>、<code>fn cloth(solids: [Capsule] = []) -&gt; Cloth</code>、<code>fn Cloth.hang(self: inout Cloth, strand: Strand) -&gt; i32</code>：<code>cloth</code> 建一个空的 <code>Cloth</code>，<code>solids</code> 是挡住它的身体；<code>hang</code> 挂上一条 <code>Strand</code> 并返回它是第几条（从 <code>0</code> 起）。<code>Cloth</code> 的 <code>seams: [Seam] = []</code> 按这个编号把两条缝成一片，<code>floor: fix? = none</code> 是可选的地面高度；其余字段（珠子、上一步的位置等）是内部状态，由各方法维护，直接照着用即可。</li>
+<li><code>fn Cloth.step(self: inout Cloth, bones: ref [Place], time: fix, weight: fix, wind: fn(Vec3) -&gt; Vec3)</code>：向前推进 <code>time</code> 秒；<code>bones</code> 是每块骨头现在的位置，珠子就在那个坐标系里（通常是世界坐标），<code>weight</code> 是向下的重力加速度，<code>wind</code> 按位置给出风的加速度。调用时应先把 <code>bones</code> 放进一个变量再写成 <code>&amp;bones</code>；<code>wind</code> 直接写在实参里，或者传一个有名字的函数，先存进 <code>let</code> 的函数值目前不能传。</li>
+<li><code>fn Cloth.settle(self: inout Cloth, bones: ref [Place])</code>：立刻回到绑定形状并停住不动，用在瞬移之后，避免整条布从旧位置甩过来。</li>
+<li><code>fn Cloth.places(self: ref Cloth, bones: ref [Place]) -&gt; [Place]</code>：给每两颗相邻珠子之间算出一块骨头，按挂上去的次序排列，可直接接在角色骨骼后面转为矩阵；<code>bones</code> 与 <code>step</code> 时传入的相同。</li>
+</ul>
+<pre><code class="language-fx">module demo.cloth_ex : any
+use std.cloth.*
+use std.rig.*
+use std.vec.*
+
+fn main() {
+    var ribbon = cloth()
+    let id = ribbon.hang(Strand {
+        bone: 0,
+        points: [
+            vec3(0.0, 0.0, 0.0), vec3(0.0, -0.2, 0.0),
+            vec3(0.0, -0.4, 0.0), vec3(0.0, -0.6, 0.0),
+        ],
+        stiff: 0.05,
+    })
+    let bones = [place(vec3(0.0, 1.0, 0.0))]
+    for _ in 0..30 {
+        ribbon.step(&amp;bones, 0.02, 9.8, fn(at: Vec3) { vec3(8.0, 0.0, 0.0) })
+    }
+    let joints = ribbon.places(&amp;bones)
+    let tip = joints[2].put(vec3(0.0, -0.6, 0.0))
+    print("编号=" + format(id) + " 骨节=" + format(joints.len())
+        + " 末端=(" + format(tip.x, 2) + "," + format(tip.y, 2) + ")")
+}
+</code></pre>
+<p>运行 <code>fauxc run cloth_ex.fx --call demo.cloth_ex.main --frames 0</code> 输出 <code>编号=0 骨节=3 末端=(0.19,0.43)</code>。</p>
+<h3 id="stdcolor"><a class="header" href="#stdcolor"><code>std.color</code></a></h3>
+<p>用 <code>0..1</code> 定点数表示颜色，支持 RGB 与 HSV 互转、十六进制读写、线性混合、相乘染色、感知亮度与多点渐变，在模拟域同样确定。</p>
+<ul>
+<li><code>struct Rgb { r: fix, g: fix, b: fix }</code>、<code>fn rgb(r: fix, g: fix, b: fix) -&gt; Rgb</code>、<code>fn hex(text: Text) -&gt; Rgb?</code>、<code>fn Rgb.to_hex(self: Rgb) -&gt; Text</code>、<code>fn Rgb.pack(self: Rgb) -&gt; i32</code>：构造、十六进制互转与打包为 <code>0xRRGGBB</code>。</li>
+<li><code>struct Hsv { h: fix, s: fix, v: fix }</code>、<code>fn hsv(h: fix, s: fix, v: fix) -&gt; Rgb</code>、<code>fn Rgb.to_hsv(self: Rgb) -&gt; Hsv</code>：色相（以圈为单位）与 RGB 互转。</li>
+<li><code>fn Rgb.mix(self: Rgb, other: Rgb, t: fix) -&gt; Rgb</code>、<code>fn Rgb.tint(self: Rgb, other: Rgb) -&gt; Rgb</code>、<code>fn Rgb.brightness(self: Rgb) -&gt; fix</code>：混合、相乘染色与人眼感知亮度。</li>
+<li><code>fn Array.gradient(self: ref [Rgb], t: fix) -&gt; Rgb</code>、<code>fn distinct(i: i32) -&gt; Rgb</code>：沿色带平滑取色，或按黄金角生成彼此区分的调色板颜色。</li>
+</ul>
+<pre><code class="language-fx">module demo.color_ex : any
+use std.color.*
+
+fn main() {
+    guard let sea = hex("#1e6496") else { return }
+    guard let sand = hex("#e6cf99") else { return }
+    let shore = sea.mix(sand, 0.5)
+    print(shore.to_hex() + " 亮度=" + format(shore.brightness(), 2))
+}
+</code></pre>
+<p>运行 <code>fauxc run color_ex.fx --call demo.color_ex.main --frames 0</code> 输出 <code>#829997 亮度=0.58</code>。</p>
+<h3 id="stdcanvas"><a class="header" href="#stdcanvas"><code>std.canvas</code></a></h3>
+<p>面向终端与日志的字符画布、灰度字符、小型折线图、进度条与自动按显示宽度对齐的表格，中英文混排也能对齐。</p>
+<ul>
+<li><code>struct Canvas { area: Area, cells: [i32] }</code>、<code>fn canvas(w: i32, h: i32) -&gt; Canvas</code>：创建以空格填满的字符画布，越界笔画自动忽略。</li>
+<li><code>fn Canvas.dot(self: inout Canvas, x: i32, y: i32, mark: Text)</code>、<code>write</code>、<code>line</code>、<code>fill</code>、<code>frame</code>、<code>circle</code>：点、文字、直线、填充矩形、边框与圆圈。</li>
+<li><code>fn Canvas.lines(self: ref Canvas) -&gt; [Text]</code>、<code>fn Canvas.show(self: ref Canvas)</code>：去行尾空格后导出文本行，或直接逐行 <code>print</code>。</li>
+<li><code>fn shade(t: fix) -&gt; Text</code>、<code>fn one_of(marks: Text, t: fix) -&gt; Text</code>：把 <code>[0, 1]</code> 映射为由浅到深的字符。</li>
+<li><code>fn sparkline(xs: ref [fix]) -&gt; Text</code>、<code>fn bar(share: fix, width: i32) -&gt; Text</code>、<code>fn table(rows: ref [[Text]]) -&gt; [Text]</code>：单行折线图、进度条与带分隔线的表格。</li>
+</ul>
+<pre><code class="language-fx">module demo.canvas_ex : any
+use std.canvas.*
+
+fn main() {
+    let curve: [fix] = [1.0, 3.0, 6.0, 4.0, 8.0]
+    let rows = [["项目", "进度"], ["体力", bar(0.7, 10)], ["趋势", sparkline(&amp;curve)]]
+    for line in table(&amp;rows) { print(line) }
+}
+</code></pre>
+<p>运行 <code>fauxc run canvas_ex.fx --call demo.canvas_ex.main --frames 0</code> 输出：</p>
+<pre><code class="language-text">项目 │ 进度
+─────┼───────────
+体力 │ ███████░░░
+趋势 │ ▁▃▆▄█
+</code></pre>
+<h3 id="stdmachine"><a class="header" href="#stdmachine"><code>std.machine</code></a></h3>
+<p>用 <code>(当前状态, 事件, 下一状态)</code> 三元组数组描述有限状态机，状态与事件使用调用方自己的枚举。规则按表内顺序匹配，未命中则保持原状态。</p>
+<ul>
+<li><code>fn Array.after&lt;S, E&gt;(self: ref [(S, E, S)], state: S, event: E) -&gt; S</code>：查询 <code>state</code> 收到 <code>event</code> 后的下一状态。</li>
+<li><code>fn Array.reachable&lt;S, E&gt;(self: ref [(S, E, S)], state: S) -&gt; [S]</code>：列出从 <code>state</code> 出发能到达的全部状态（含自身），便于检查孤立状态。</li>
+</ul>
+<pre><code class="language-fx">module demo.machine_ex : any
+use std.machine.*
+
+enum Door { Closed, Open, Locked }
+enum Act { Push, Pull, Lock }
+
+fn main() {
+    let rules = [
+        (Door.Closed, Act.Push, Door.Open),
+        (Door.Open, Act.Pull, Door.Closed),
+        (Door.Closed, Act.Lock, Door.Locked),
+    ]
+    let s1 = rules.after(Door.Closed, Act.Push)
+    let seen = rules.reachable(Door.Closed)
+    print("开门后=" + (if s1 == Door.Open { "开" } else { "关" }) + " 可达数=" + format(seen.len()))
+}
+</code></pre>
+<p>运行 <code>fauxc run machine_ex.fx --call demo.machine_ex.main --frames 0</code> 输出 <code>开门后=开 可达数=3</code>。</p>
+<h3 id="stdtoys"><a class="header" href="#stdtoys"><code>std.toys</code></a></h3>
+<p>收录几类规则简单而结果丰富的生成算法：康威生命游戏、一维初等元胞自动机、字符重写（L-system）与海龟作图。</p>
+<ul>
+<li><code>fn life(area: Area, cells: ref [bool]) -&gt; [bool]</code>、<code>fn lives_on(alive: bool, around: i32) -&gt; bool</code>：环形边界生命游戏的单步演化与生死判定；给 <code>lives_on</code> 打补丁即可换用其他规则。</li>
+<li><code>fn rule_step(rule: i32, cells: ref [bool]) -&gt; [bool]</code>：一维元胞自动机单步推进，<code>rule</code> 取 <code>0..255</code>（如 30、90、110）。</li>
+<li><code>fn grow(seed: Text, rules: [(Text, Text)], rounds: i32) -&gt; Text</code>：按字符替换规则迭代生长文本。</li>
+<li><code>fn turtle(program: Text, turn: fix) -&gt; [(Vec2, Vec2)]</code>：按 <code>F</code>（前进并画线）、<code>f</code>（只走不画）、<code>+</code>/<code>-</code>（左右转 <code>turn</code> 圈）、<code>[</code>/<code>]</code>（入栈与回退位置朝向）生成线段列表。</li>
+</ul>
+<pre><code class="language-fx">module demo.toys_ex : any
+use std.toys.*
+use std.text.*
+
+fn main() {
+    let text = grow("A", [("A", "AB"), ("B", "A")], 5)
+    let strokes = turtle("F+F-F", 0.25)
+    print(text + " 长度=" + format(text.len()) + " 线段=" + format(strokes.len()))
+}
+</code></pre>
+<p>运行 <code>fauxc run toys_ex.fx --call demo.toys_ex.main --frames 0</code> 输出 <code>ABAABABAABAAB 长度=13 线段=3</code>。</p>
+<h2 id="更多示例与模组"><a class="header" href="#更多示例与模组">更多示例与模组</a></h2>
+<p>仓库的 <code>examples/</code> 目录下有洞穴找路、噪声岛屿、起名字、骰子分布、字符生长植物和体素瞭望六个完整程序，以及 <code>examples/mods/</code> 下的三个模组，均可直接运行：</p>
+<pre><code class="language-sh">fauxc run examples/cave.fx --call cave.main --frames 0
+fauxc run examples/cave.fx --mod examples/mods/wide_caves.fx --call cave.main --frames 0
+</code></pre>
+<p>第二条命令挂载的模组只改了 <code>std.worldgen.smooth_cave</code> 里的一个数字，示范程序本身没有修改，画出的洞穴却明显更宽敞。更详细的上手演示见 <a href="../tour/using-std.html">用标准库写小程序</a>。</p>
+<p>接下来读什么：<a href="compiler.html">编译器 <code>fauxc</code></a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../game/playing-tidegarden.html" data-path="game/playing-tidegarden.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">运行《潮庭》</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../reference/compiler.html" data-path="reference/compiler.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">编译器 fauxc</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

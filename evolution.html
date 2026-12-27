@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>从可扩展到可演化 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "evolution.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="从可扩展到可演化"><a class="header" href="#从可扩展到可演化">从可扩展到可演化</a></h1>
+<p>给结算程序加一条免运费规则，考验的是它能不能被扩展。三个月后，作者重写了运费算法，老用户仍然装着这条规则，系统里还有没结算完的订单。这时需要回答三个不同的问题。</p>
+<ol>
+<li>扩展原来选中的那次调用还在吗？</li>
+<li>它与新版程序组合之后，是否仍然满足业务规则？</li>
+<li>新版能否接手旧版留下的状态和任务？</li>
+</ol>
+<p>Faux 已经能检查部分代码兼容性。业务规则仍需用例验证，运行中接手状态和任务属于后续设计。</p>
+<h2 id="今天可以检查什么"><a class="header" href="#今天可以检查什么">今天可以检查什么</a></h2>
+<p>仓库的 <code>examples/checkout/</code> 里有两份 Faux 源码。<code>checkout.fx</code> 在 <code>total</code> 中调用 <code>shipping(items)</code>，<code>free_shipping.fx</code> 用 <code>at call shipping</code> 选中这一次调用。当小计达到 100 时，补丁让运费变成 0。低于门槛时，<code>next(items)</code> 继续原来的计算。</p>
+<p>考虑对主程序做两次独立的修改。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>主程序的修改</th><th>对旧扩展的影响</th></tr>
+</thead>
+<tbody>
+<tr><td>把 <code>shipping</code> 里的基础运费从 4 调到 5</td><td><code>total</code> 中的调用还在，旧补丁仍可组合。小计 99、两件商品时，结果随新运费从 105 改为 106。</td></tr>
+<tr><td>把 <code>total</code> 中的调用直接展开为 <code>subtotal + 4 + items</code></td><td>主程序单独运行时，示例订单的金额没变。旧补丁选中的调用已消失，兼容性报告会指出被删除的目标。</td></tr>
+</tbody>
+</table>
+</div>
+<p>这两次改动说明了检查的边界。即使旧扩展可以加载，仍然要验证计算结果。即使主程序给出一样的结果，已有扩展也可能失去作用位置。</p>
+<p><a href="reference/compiler.html">编译器</a>的 <code>emit --prior</code> 和 <code>api</code> 可以把新制品与上一版的声明和锚点对齐。<code>compat</code> 用旧本体、新本体和已有扩展生成报告。阅读报告时要看目标变化（<code>shape</code>）、组合检查（<code>composition</code>）和行为提示（<code>behavior</code>）。命令成功退出只说明报告生成成功。仓库中的 <code>examples/checkout/check.py</code> 可以复现上表的两种情况。</p>
+<h2 id="下一步设想在提交边界切换版本"><a class="header" href="#下一步设想在提交边界切换版本">下一步设想：在提交边界切换版本</a></h2>
+<p>以下是设计方向。当前版本尚未提供运行中安装补丁或自动迁移任务的接口。</p>
+<p>第一步可以把升级限制在两次事务之间。假设订单 A 已经开始结算，订单 B 还没有开始。订单 A 应当按同一套规则完成，订单 B 才使用新规则。一次升级需要满足几个条件。</p>
+<ul>
+<li><strong>准备</strong>　在隔离环境中组合新版本，检查扩展目标、类型、状态布局、权限与原生代码依赖，记录检查所依据的版本。</li>
+<li><strong>检查活动任务</strong>　如果旧任务仍持有将失效的位置，或恢复时需要已删除的代码，列出阻塞任务和原因。第一版可以等待任务完成或拒绝本次升级。</li>
+<li><strong>提交</strong>　在边界上重新确认当前版本和状态仍符合准备时的条件。一次切换代码和对应状态。准备失败或条件改变时，旧版本继续运行。</li>
+</ul>
+<p>取消待提交的升级和撤销已经发生的外部操作是两件事。试运行时应隔离发信、扣款等外部请求。<a href="tour/faults.html">事务回滚</a>无法收回外部系统已经执行的操作。</p>
+<h2 id="人和工具需要什么信息"><a class="header" href="#人和工具需要什么信息">人和工具需要什么信息</a></h2>
+<p>开发者和自动化工具都需要知道补丁选中了哪些节点、哪些函数会写某个字段、哪些原生版本需要失效，以及哪些任务还停留在旧版本。一个可行的起点是提供带版本标识的只读报告，把编译器掌握的依赖信息和运行时掌握的任务信息关联起来。查看报告、试运行与提交变更应分别授权。</p>
+<p>语义验证也可以从同一个小问题开始。对一笔给定的订单，在切换成功、升级被拒绝和执行发生故障三种情况下，分别检查程序的返回值、状态与对外请求。已有的 Lean 核心语义与对照测试提供了起点。当前证明覆盖的范围见<a href="verification.html">正确性验证</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="status.html" data-path="status.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">当前状态</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="tour/values-and-variables.html" data-path="tour/values-and-variables.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">值与变量</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

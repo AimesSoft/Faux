@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>函数与传递方式 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/functions.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="函数与传递方式"><a class="header" href="#函数与传递方式">函数与传递方式</a></h1>
+<p>本页介绍函数声明、参数默认值、类型上的函数、四种参数传递方式、函数值与匿名函数以及可选断言。</p>
+<h2 id="函数声明与默认值"><a class="header" href="#函数声明与默认值">函数声明与默认值</a></h2>
+<p>函数用 <code>fn</code> 声明，参数和返回值都必须显式写类型；没有返回值时省略 <code>-&gt; 类型</code>。代码块最后一个表达式的值就是返回值，提前返回用 <code>return</code>。</p>
+<pre><code class="language-fx">module demo.functions : sim
+
+struct Point { x: i32, y: i32 }
+
+fn manhattan(a: Point, b: Point) -&gt; i32 pure {
+    abs(a.x - b.x) + abs(a.y - b.y)
+}
+</code></pre>
+<p>Faux 不支持按参数类型重载：同一个模块里，一个名字唯一对应一个函数，确保补丁和选择器能无歧义地寻址。</p>
+<p>参数可以带默认值；调用时可以按位置传参，也可以用 <code>参数名: 值</code> 具名传参：</p>
+<pre><code class="language-fx">fn clamp_score(value: i32, high: i32 = 100) -&gt; i32 {
+    clamp(value, 0, high)
+}
+
+fn demo_defaults() -&gt; i32 {
+    let a = clamp_score(120)           // 使用默认值 high = 100，得到 100
+    let b = clamp_score(120, high: 50) // 具名传参，得到 50
+    a + b
+}
+</code></pre>
+<h2 id="类型上的函数"><a class="header" href="#类型上的函数">类型上的函数</a></h2>
+<p>属于某个类型的函数写作 <code>fn 类型名.函数名(...)</code>。当第一个参数名为 <code>self</code> 时，可以用点号调用（例如 <code>p.move_by(3, 4)</code>、<code>items.push(1)</code>）；声明在整数、定点数、浮点数、布尔和 <code>Text</code> 上的方法同样支持点号调用（例如引入 <code>std.text.*</code> 后的 <code>"潮汐".len()</code>）。第一个参数不是 <code>self</code> 时按类型名调用（例如 <code>SaveSlot.custom("slot1")</code>）：</p>
+<pre><code class="language-fx">fn Point.move_by(self: inout Point, dx: i32, dy: i32) {
+    self.x += dx
+    self.y += dy
+}
+
+fn demo_method() -&gt; Point {
+    var p = Point { x: 1, y: 2 }
+    p.move_by(3, 4)
+    p
+}
+</code></pre>
+<h2 id="四种参数传递方式"><a class="header" href="#四种参数传递方式">四种参数传递方式</a></h2>
+<p>Faux 把参数传递给函数的方式明确分成四种，声明处和调用处都要写出对应标记：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">参数声明</th><th style="text-align: left">调用写法</th><th style="text-align: left">含义</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>x: T</code></td><td style="text-align: left"><code>f(v)</code></td><td style="text-align: left">默认方式：求值时取一份值快照</td></tr>
+<tr><td style="text-align: left"><code>x: ref T</code></td><td style="text-align: left"><code>f(&amp;p)</code></td><td style="text-align: left">只读位置：指向原处但不允许修改，避免拷贝大集合</td></tr>
+<tr><td style="text-align: left"><code>x: inout T</code></td><td style="text-align: left"><code>f(&amp;p)</code></td><td style="text-align: left">可写位置：函数内的修改直接作用于原槽</td></tr>
+<tr><td style="text-align: left"><code>x: own T</code></td><td style="text-align: left"><code>f(move v)</code></td><td style="text-align: left">所有权转移：把值或不可复制资源移交给被调者，调用方此后不再持有</td></tr>
+</tbody>
+</table>
+</div>
+<p>以下是三种非默认传递方式的完整示例：</p>
+<pre><code class="language-fx">use std.shell
+use std.shell.{SaveSlot, SaveTicket, snapshot}
+
+// 只读位置：检查背包库存时不复制 Map
+fn has_item(items: ref Map&lt;Text, i32&gt;, name: Text, need: i32) -&gt; bool {
+    (items[name]? ?? 0) &gt;= need
+}
+
+// 可写位置：直接修改背包里的数量
+fn add_item(items: inout Map&lt;Text, i32&gt;, name: Text, count: i32) {
+    items[name] = (items[name]? ?? 0) + count
+}
+
+fn transfer(from: inout Map&lt;Text, i32&gt;, to: inout Map&lt;Text, i32&gt;, name: Text, count: i32) -&gt; bool {
+    guard let have = from[name]?, have &gt;= count else { return false }
+    from[name] = have - count
+    add_item(&amp;to, name, count)
+    true
+}
+
+// 所有权转移：把不可复制的存档票据向下移交
+fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
+    shell.write_save(move ticket, slot, snapshot())
+}
+</code></pre>
+<p>使用位置传递与所有权移交时，有四条由编译器和运行器共同保障的规则：</p>
+<ul>
+<li>语法位置：<code>&amp;</code> 和 <code>move</code> 只能直接写在函数调用的实参前面，不能作为普通表达式单独出现。</li>
+<li>类型严格匹配：按值传递时 <code>T</code> 可以自动抬升为 <code>T?</code>，但用 <code>&amp;x</code> 交给 <code>ref</code> / <code>inout</code> 参数、或用 <code>move x</code> 交给 <code>own</code> 参数时，类型必须完全相同，因为被调者操作的是原槽本身。</li>
+<li>移交后失效：<code>move x</code> 之后不能再使用 <code>x</code>。在条件分支里，只要任意一支移交了 <code>x</code>，分支之后 <code>x</code> 都算已经移交；在循环体内不能 <code>move</code> 循环外面声明的变量。</li>
+<li>重叠检查：同一次调用中显式传入两个指向重叠位置的 <code>inout</code> 实参（例如 <code>transfer(&amp;bag, &amp;bag, "药水", 1)</code>）时，若两者是同一个变量、同一个字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入函数前检查（若补丁用 <code>next(...)</code> 换了实参，进入下游前会再检查一次）。位置的完整规则见 <a href="places.html">位置与别名</a>。</li>
+</ul>
+<h2 id="函数值与匿名函数"><a class="header" href="#函数值与匿名函数">函数值与匿名函数</a></h2>
+<p>函数可以作为值传递或保存。除了直接传入非泛型、有函数体的具名普通函数（例如 <code>double</code>），还可以就地写匿名函数：</p>
+<ul>
+<li>语法写作 <code>fn(参数列表) { 函数体 }</code>，例如 <code>fn(x: i32) { x * 10 }</code>、<code>fn(acc: i32, x: i32) { acc + x }</code>。参数必须写明类型（也可以写 <code>ref</code>、<code>inout</code>、<code>own</code> 传递方式），不能带默认值；返回类型通常可以省略由函数体或上下文推导，也可以显式写成 <code>fn(x: i32) -&gt; i32 { x * 10 }</code>。</li>
+<li>匿名函数可以捕获外层局部变量，捕获的是创建那一刻的值快照；不能修改捕获到的外层变量，也不能捕获位置（<code>ref</code> / <code>inout</code> 参数或 <code>alias</code>）、票据（<code>unique struct</code>）或不逃逸的函数值，也不能在体内写 <code>yield</code>。</li>
+<li>作为形参类型时写作 <code>fn(参数类型列表) -&gt; 返回类型</code>（无返回值时省略 <code>-&gt; 返回类型</code>，参数类型前可带 <code>ref</code> / <code>inout</code> / <code>own</code>，例如 <code>fn(ref i32) -&gt; i32</code>）。调用函数值时按位置传参，不能写参数名。</li>
+<li>默认的函数类型是纯函数（不能读写会话状态）；若需要读写模拟状态，写作 <code>sim fn(...) -&gt; ...</code>。</li>
+</ul>
+<p>引入 <code>std.list.*</code> 后，数组的 <code>map</code>、<code>filter</code>、<code>fold</code>、<code>find</code>、<code>count</code>、<code>sort_by</code> 等方法都通过函数值形参接收回调。</p>
+<p>不带 <code>escaping</code> 的函数类型（如形参 <code>f: fn(i32) -&gt; i32</code>）是不逃逸的：在函数体内只能直接调用它，或者继续传给另一个不逃逸的形参，不能把它存进局部变量、数组或结构体字段，也不能返回。如果函数值需要活过当前调用——例如存进结构体字段、放进数组或模块状态，或者作为返回值返回——类型前必须加上 <code>escaping</code>（例如 <code>escaping fn(i32) -&gt; i32</code> 或 <code>escaping sim fn(i32) -&gt; i32</code>）。</p>
+<pre><code class="language-fx">// fn_values.fx
+module demo.fn_values : sim
+use std.list.*
+
+struct Handler {
+    run: escaping fn(i32) -&gt; i32
+}
+
+fn double(x: i32) -&gt; i32 { x * 2 }
+
+fn apply(x: i32, f: fn(i32) -&gt; i32) -&gt; i32 {
+    f(x)
+}
+
+fn make_adder(bias: i32) -&gt; escaping fn(i32) -&gt; i32 {
+    fn(x: i32) { x + bias }
+}
+
+fn demo() -&gt; i32 {
+    let xs: [i32] = [1, 2, 3]
+    let scaled = xs.map(fn(x: i32) { x * 10 })
+    let total = scaled.fold(0, fn(acc: i32, x: i32) { acc + x })
+
+    let a = apply(4, double)
+    let h1 = Handler { run: double }
+    let h2 = Handler { run: make_adder(5) }
+    total + a + h1.run(3) + h2.run(3)
+}
+</code></pre>
+<p>直接写在实参位置上的匿名函数或具名函数会自动匹配不逃逸的形参（如 <code>xs.map(fn(x: i32) { x * 10 })</code> 和 <code>apply(4, double)</code>）；单独绑定到 <code>let</code> 的函数值默认带有 <code>escaping</code>，既可以存进 <code>Handler.run</code> 字段，也可以传给不逃逸的 <code>fn(...)</code> 形参；反过来，不逃逸的函数值不能用在需要 <code>escaping</code> 的地方。运行 <code>fauxc run fn_values.fx --call demo.fn_values.demo --frames 0</code> 返回 <code>82</code>（<code>60 + 8 + 6 + 8</code>）。</p>
+<h2 id="可选断言puretouchesnosuspend"><a class="header" href="#可选断言puretouchesnosuspend">可选断言：<code>pure</code>、<code>touches</code>、<code>nosuspend</code></a></h2>
+<p>一个函数读写了哪些状态、会不会挂起、是不是纯计算，由编译器从函数体自动推导，不强制手写。作者可以把其中几项写成签名末尾的断言让编译器检查：</p>
+<ul>
+<li><code>pure</code>：断言这段源码自身不读写会话状态也不发效果（如上面的 <code>manhattan</code>）。</li>
+<li><code>touches ...</code>：断言这段源码自身只接触列出的状态，例如 <code>fn advance_clock() touches clock { clock.tick += 1 }</code>。</li>
+<li><code>nosuspend</code>：标记必须当场同步返回的外部回调边界。</li>
+</ul>
+<p><code>pure</code> 和 <code>touches</code> 只约束这段源码自己，不阻止模组补丁往里加入新的读写；当补丁打破这一事实时，失效的是依赖该前提的预编原生版本，而不是拒绝模组。<code>nosuspend</code> 则是硬边界：如果模组向其下游注入了 <code>yield</code> 并沿调用链传播到此处，加载时会报错并给出完整路径。</p>
+<p>接下来读什么：<a href="control-flow.html">控制流</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/built-in-types.html" data-path="tour/built-in-types.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">内建类型</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/control-flow.html" data-path="tour/control-flow.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">控制流</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

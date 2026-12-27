@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "introduction.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="is-home">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="faux-文档"><a class="header" href="#faux-文档">Faux 文档</a></h1>
+<p>Faux 是一门面向内生可扩展性与持续演化的通用编程语言。</p>
+<p>假设一个结算函数调用了 <code>shipping(items)</code>。即使作者当时没有预留回调，扩展也能选中这一次调用，读到结算函数里的订单金额，决定是否免运费。主程序和扩展都写在 <code>.fx</code> 文件里，编译器检查它们之间的类型与作用域关系。</p>
+<p><a href="quick-start.html">运行第一个补丁</a>　·　<a href="status.html">当前状态</a>　·　<a href="evolution.html">从可扩展到可演化</a></p>
+<h2 id="从哪里开始"><a class="header" href="#从哪里开始">从哪里开始</a></h2>
+<ul>
+<li><strong>第一次写 Faux</strong>　从<a href="tour/values-and-variables.html">值与变量</a>开始，读到<a href="tour/using-std.html">用标准库写小程序</a>。普通程序可以用 <code>module … : any</code>，无需引入游戏框架。</li>
+<li><strong>修改已有程序</strong>　文档里把主程序称为“本体”，把独立分发的扩展包称为“模组”。从<a href="mods/first-mod.html">第一个模组</a>开始，或直接查看<a href="mods/selectors.html">如何选中一次调用</a>。</li>
+<li><strong>理解一个版本如何影响下一个版本</strong>　读<a href="evolution.html">从可扩展到可演化</a>，再查阅<a href="reference/compiler.html">编译器命令</a>。</li>
+<li><strong>了解执行方式</strong>　读<a href="overview.html">系统概览</a>、<a href="design-background.html">设计背景</a>与<a href="verification.html">正确性验证</a>。</li>
+<li><strong>开发游戏</strong>　从<a href="game/world-and-entities.html">游戏框架、实体与组件</a>开始，或在命令行和浏览器里<a href="game/playing-tidegarden.html">运行《潮庭》</a>。</li>
+</ul>
+<h2 id="关于示例"><a class="header" href="#关于示例">关于示例</a></h2>
+<p>仓库里的 <code>examples/checkout/</code> 包含结算程序和免运费补丁。<code>examples/</code> 还提供六个标准库示例程序以及三个直接扩展标准库的模组。书中的示例使用英文标识符，注释与示例文本使用中文。</p>
+<p>查阅<a href="reference/std.html">标准库</a>、<a href="glossary.html">术语表</a>和<a href="faq.html">常见问题</a>可以快速定位具体概念。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-next" rel="next" href="quick-start.html" data-path="quick-start.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">第一个补丁</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

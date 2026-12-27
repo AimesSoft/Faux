@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>系统与阶段 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "game/systems-and-phases.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="系统与阶段"><a class="header" href="#系统与阶段">系统与阶段</a></h1>
+<p>本页介绍如何用 <code>std.game</code> 导出的声明形式 <code>phase</code> 与 <code>system</code> 划分一帧的执行阶段、声明每帧运行的逻辑，以及先后约束如何决定串行执行顺序。</p>
+<h2 id="声明阶段phase"><a class="header" href="#声明阶段phase">声明阶段：<code>phase</code></a></h2>
+<p><code>phase</code> 和 <code>system</code> 是 <code>std.game</code> 导出的两种声明形式，分别把条目登记到 <code>Phases</code> 和 <code>Systems</code> 注册表（声明形式的一般规则见 <a href="../tour/type-index-and-forms.html">类型下标与声明形式</a>）。模块必须先 <code>use std.game.*</code> 才能使用它们。</p>
+<p>游戏每帧按固定次序推进各个子系统，例如先消费玩家输入，再运行核心逻辑，最后做清理结算。阶段用 <code>phase</code> 声明，并用 <code>after</code> 或 <code>before</code> 排定顺序：</p>
+<pre><code class="language-fx">module game.systems_ex : sim
+use std.game.*
+
+struct ClockState { tick: i32 }
+var clock: ClockState = default
+struct Health { hp: i32, max_hp: i32 }
+impl Component for Health {}
+
+phase input
+phase logic after input
+phase cleanup after logic
+</code></pre>
+<p>表现域模块引入 <code>std.game</code> 后同样可以声明自己的阶段，例如渲染模块可以声明 <code>phase overlay</code> 供表现层叠加绘制使用。</p>
+<h2 id="声明系统system"><a class="header" href="#声明系统system">声明系统：<code>system</code></a></h2>
+<p>系统用 <code>system 名字 in 阶段</code> 声明，不接受参数也没有返回值。展开后它就是一个同名无参函数加上 <code>Systems</code> 注册表里的一条登记，因此补丁照常按函数名寻址。同阶段内的系统用 <code>before</code>、<code>after</code> 或 <code>after optional</code> 排定相对顺序：</p>
+<pre><code class="language-fx">system advance_clock in logic touches clock {
+    clock.tick += 1
+}
+
+system regen in logic after advance_clock {
+    for (_, health) in query1::&lt;&amp;Health&gt;() {
+        health.hp = min(health.max_hp, health.hp + 1)
+    }
+}
+</code></pre>
+<p>模组引入 <code>std.game</code> 后可以把新系统插进本体已有的阶段和系统之间，例如在 <code>logic</code> 阶段中 <code>regen</code> 之前插入一个低血量加速回复系统：</p>
+<pre><code class="language-fx">module extra_regen : sim
+use std.game.*
+use game.systems_ex.*
+
+system boost in logic before regen {
+    for (_, health) in query1::&lt;&amp;Health&gt;() {
+        if health.hp &lt; health.max_hp / 2 {
+            health.hp += 2
+        }
+    }
+}
+</code></pre>
+<p>全语言所有的先后约束遵循同一条规则：<code>before X</code> 与 <code>after X</code> 要求目标 <code>X</code> 存在，否则是加载错误；写成 <code>before optional X</code> 或 <code>after optional X</code> 时，才允许 <code>X</code> 所属的模组缺席。在场约束形成环时加载报错。</p>
+<p>系统也可以在签名后附带可选断言 <code>touches ...</code>（如上面的 <code>touches clock</code>），让编译器核验本系统源码自己接触的模块状态或组件；未写时编译器会自动推导（见 <a href="../tour/functions.html">函数与传递方式</a>）。</p>
+<h2 id="串行参考顺序与并行优化"><a class="header" href="#串行参考顺序与并行优化">串行参考顺序与并行优化</a></h2>
+<p>每一帧首先固定本帧有序的外部输入，然后按声明的阶段顺序、阶段内系统的偏序以及稳定平局键，确定出一条唯一的串行运行历史。</p>
+<p>同阶段内没有偏序关系的两个系统，如果彼此读写不冲突且不影响随机流、出生序号和事件次序，运行时可以并行执行；但并行调度必须与这条串行参考历史产生完全一致的提交状态、任务历史、效果序列和首个故障。</p>
+<p>接下来读什么：<a href="events.html">事件与持久动作</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../game/queries.html" data-path="game/queries.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">查询</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../game/events.html" data-path="game/events.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">事件与持久动作</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

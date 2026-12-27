@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>位置与别名 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/places.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="位置与别名"><a class="header" href="#位置与别名">位置与别名</a></h1>
+<p>本页介绍 Faux 最核心、也最容易与常见语言混淆的概念：位置（逻辑位置）、<code>alias</code> 与 <code>&amp;</code> 的分工，以及位置何时保持有效、何时会失效。</p>
+<h2 id="拿位置还是拿副本alias-与-let"><a class="header" href="#拿位置还是拿副本alias-与-let">拿位置还是拿副本：<code>alias</code> 与 <code>let</code></a></h2>
+<p>在 Faux 里，没有裸指针，也不能把引用存进结构体、数组或闭包。要就地修改模块状态或容器中的元素，必须明确拿到它的位置，而不是值的副本。</p>
+<p>语言用两个不同的关键字来区分这两件事：</p>
+<ul>
+<li><code>let</code> 取出的是值的副本。后续修改它（若是 <code>var</code>）不会反映回原来的状态或容器。</li>
+<li><code>alias</code> 给位置起另一个名字。之后读这个名字是读原处，给它赋值也是直接写回原处，而不是让这个名字改指别处。</li>
+</ul>
+<p>对照下面两段代码：</p>
+<pre><code class="language-fx">module demo.places : sim
+
+struct Account { balance: i32, fee: i32 }
+var accounts: Map&lt;Text, Account&gt; = Map()
+
+// 错误示范：想扣款却写了 let（拿到的是副本）
+fn charge_wrong(owner: Text, amount: i32) {
+    guard let acc = accounts[owner]? else { return }
+    // acc 只是拷贝，即使改成 var，修改它的 balance 也不会影响 accounts 里的记录
+    let _ = acc.balance - amount
+}
+
+// 正确写法：用 alias 拿到表项的位置
+fn charge(owner: Text, amount: i32) {
+    guard alias acc = accounts[owner]? else { return }
+    let total = amount + acc.fee
+    acc.balance = max(0, acc.balance - total)
+    if acc.balance == 0 {
+        accounts.remove(owner)
+    }
+}
+</code></pre>
+<p>同样，对模块状态的槽位赋值时，<code>alias</code> 也是直接写回原槽：</p>
+<pre><code class="language-fx">struct Counter { value: i32 }
+var counter: Counter = default
+
+fn next_id() -&gt; i32 {
+    alias value = counter.value
+    value += 1
+    value
+}
+</code></pre>
+<p>在 <code>if</code> 和 <code>guard</code> 条件里，同样用 <code>alias</code> 绑定可能缺失的位置：</p>
+<pre><code class="language-fx">fn refund_if_present(owner: Text, bonus: i32) {
+    if alias acc = accounts[owner]? {
+        acc.balance += bonus
+    }
+}
+</code></pre>
+<p>需要注意 <code>?</code> 与 <code>alias</code> 的区别：单独写 <code>e?</code> 得到的是一个可选值（<code>T?</code>），而不是位置。要拿到可能不存在的位置，必须写在条件语句里，即 <code>if alias x = e?</code> 或 <code>guard alias x = e? else { ... }</code>；不带条件的普通 <code>alias</code> 右边不能以 <code>?</code> 结尾。表达式前加上 <code>#名</code> 标记不改变这些规则。</p>
+<h2 id="-的用途"><a class="header" href="#-的用途"><code>&amp;</code> 的用途</a></h2>
+<p><code>&amp;</code> 只能直接写在函数调用的实参前面，把位置交给接收 <code>inout T</code> 或 <code>ref T</code> 参数的被调者，例如 <code>add_item(&amp;bag.items, "药水", 1)</code>。如果 <code>&amp;</code> 后面已经是 <code>alias</code> 绑定的名字或 <code>inout</code> / <code>ref</code> 参数，这是一次裸转发，不触发有效性检查。不能用 <code>&amp;</code> 给局部变量起别名，也不能让它单独出现在其他表达式中。</p>
+<h2 id="位置不是指针且允许环境重入"><a class="header" href="#位置不是指针且允许环境重入">位置不是指针，且允许环境重入</a></h2>
+<p>与 Rust 的 <code>&amp;mut</code> 不同，Faux 里的位置不会在作用域内锁死整个会话状态——在模组深度改写程序时，被调函数上的补丁常常会经模块状态修改外层正在借用的记录。</p>
+<p>假设 <code>charge</code> 在开头用 <code>alias acc = accounts[owner]?</code> 持有了某个账户表项的位置，随后调用了另一个函数 <code>fee_of(owner)</code>。如果某个模组给 <code>fee_of</code> 打了补丁，在里面经 <code>accounts</code> 提前扣了同一账户的余额：</p>
+<ul>
+<li>这个重入写入当场可见，没有退出函数时把旧副本覆盖回去的问题。</li>
+<li>但如果补丁直接删掉了 <code>accounts</code> 里的这个键，<code>acc</code> 指向的那次存在就终结了；接下来 <code>acc.balance -= total</code> 真正试图读写时，会确定性触发位置失效故障，不会写到错误对象或悬空内存上。</li>
+</ul>
+<p>只有同一次函数调用中显式传入两个重叠的可写 <code>inout</code> 实参时才会触发重叠检查：若两者指向同一个变量、字段或存在包含关系，编译期直接拒绝；涉及数组或表下标时留到运行期进入被调者前检查（如果补丁用 <code>next(...)</code> 换了实参，进入下游前会再检查一次），重叠时触发实参重叠故障。</p>
+<h2 id="位置何时有效何时失效"><a class="header" href="#位置何时有效何时失效">位置何时有效，何时失效</a></h2>
+<p>位置语义上记录的是“从哪里出发、沿什么路径走”以及路径上每一步的存在见证。下标在形成位置时求值一次；取字段和下标时，父位置必须存在；真正读写时沿整条路径再找一遍并核对每一步的见证。唯一的原则是：路径上每一步捕获的存在必须自形成以来连续延续；只要某一步断过一次（例如表项删掉再插回获得新的安装序号），即使后面值变回一模一样，旧位置也不会复活。</p>
+<p>给 <code>Map</code> 的下标赋值时，如果键尚不存在会自动插入；其余所有写入（包括数组下标赋值）都要求目标位置已经存在。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">场景</th><th style="text-align: left">对已有位置的影响</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">结构体或元组整体赋新值</td><td style="text-align: left">固定字段位置延续，指向新值的同名字段</td></tr>
+<tr><td style="text-align: left">枚举整体赋新值</td><td style="text-align: left">写入前后为同一个变体 tag 时负载位置延续；换到别的 tag 再换回原 tag，旧负载位置永久失效</td></tr>
+<tr><td style="text-align: left">数组改写单个元素、扩容、尾部 <code>push</code></td><td style="text-align: left">原有前缀元素的位置延续有效</td></tr>
+<tr><td style="text-align: left">数组在下标 <code>k</code> 插入或删除</td><td style="text-align: left">下标 <code>&lt; k</code> 的位置延续；下标 <code>≥ k</code> 的位置失效</td></tr>
+<tr><td style="text-align: left">数组整体赋值（哪怕赋回等值副本）、排序、清空</td><td style="text-align: left">全部旧元素位置失效</td></tr>
+<tr><td style="text-align: left">Map 改写已有键的值、内部重排</td><td style="text-align: left">键项位置延续</td></tr>
+<tr><td style="text-align: left">Map 删键再插同键、整体替换 Map</td><td style="text-align: left">旧键项位置失效</td></tr>
+</tbody>
+</table>
+</div>
+<p>用 <code>TypeIndex</code> 把类型下标映射到 <code>Map</code> 等容器的库（例如 <code>std.game</code> 的实体组件，见 <a href="type-index-and-forms.html">类型下标与声明形式</a>）直接继承底层容器的延续与失效规则。</p>
+<p>几条需要注意的边界行为：</p>
+<ul>
+<li>延迟检查：把一个已经失效的位置原样转发给一个不访问它的函数不会报错；只要新形成子投影、读（哪怕读出的值未使用）或写，就会立刻触发故障。</li>
+<li>容器本身失效：带 <code>?</code> 的下标和 <code>has</code> 只放过“这个键或下标不存在”这一种情形。如果被查的容器自己已经不在了（例如别名 <code>b</code> 指着某个数组元素里的映射，而那个元素已被删掉），<code>b.has(k)</code>、<code>b[k]?</code>、<code>if alias v = b[k]?</code> 都是运行时故障 <code>InvalidLocation</code>，和 <code>b.len()</code> 一样，不会当成“没有”。</li>
+<li>复合赋值顺序：对 <code>a[i] += rhs()</code>，先形成左边的位置并读出旧值，再求 <code>rhs()</code>，最后重验该位置并写入“旧值 + 右值”。若 <code>a[i]</code> 原来是 <code>10</code>，<code>rhs()</code> 期间某补丁把 <code>a[i]</code> 改成了 <code>40</code> 并返回 <code>2</code>，最终写入 <code>12</code>；若 <code>rhs()</code> 删除了该元素，最终写入时触发位置失效故障。</li>
+<li>不可逃逸：位置是有作用域的二等值，不能存入结构体、数组或模块状态，不能作为函数返回值，也不能被逃逸闭包捕获。</li>
+</ul>
+<p>接下来读什么：<a href="collections.html">集合</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/structs-and-enums.html" data-path="tour/structs-and-enums.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">结构与枚举</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/collections.html" data-path="tour/collections.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">集合</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

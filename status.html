@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>当前状态 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "status.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="当前状态"><a class="header" href="#当前状态">当前状态</a></h1>
+<p>Faux 处于早期开发阶段，适合试用和评估。语言、工具链与分发格式仍会变化。</p>
+<h2 id="通用程序与扩展"><a class="header" href="#通用程序与扩展">通用程序与扩展</a></h2>
+<ul>
+<li><strong>现在可用</strong>　普通模块用 <code>: any</code> 就能定义类型、函数和模块状态。扩展可以修改函数内部的表达式或为类型增加字段。仓库的 <code>examples/checkout/</code> 演示了只依赖 <code>std.core</code> 的程序和补丁。</li>
+<li><strong>框架边界</strong>　游戏程序按需引入 <code>std.game</code>。实体存储、系统调度与事件投递仍需编译器和运行时配合，暂时不能由普通库完整替换。</li>
+<li><strong>版本边界</strong>　可以对齐新旧制品，检查已有扩展受哪些改动影响。运行中切换版本、迁移状态和恢复旧任务仍在设计中。详见<a href="evolution.html">从可扩展到可演化</a>。</li>
+</ul>
+<h2 id="编译器与参考解释器"><a class="header" href="#编译器与参考解释器">编译器与参考解释器</a></h2>
+<p>参考解释器主要用于检查语言行为和对照其他执行引擎的结果。</p>
+<ul>
+<li>编译器 <code>fauxc</code>：完成类型检查、补丁织入与分发制品导出，并提供本体升级时的接口对齐（<code>fauxc api</code>）与模组兼容检查（<code>fauxc compat</code>），用法见 <a href="reference/compiler.html">编译器 <code>fauxc</code></a>。</li>
+<li>参考解释器：支持文档中的表层语言特性和 <code>std.game</code> 游戏框架，按阶段推进系统与可挂起任务，包含数据阶段构建、故障整帧回滚、模组燃料计量、外壳票据核对，以及带路径沙盒的磁盘存档读写（保留状态、实体稳定键与定时器）。</li>
+<li>外壳与示例：提供浏览器（WebAssembly）、苹果平台和基于 <code>wgpu</code> 的跨平台原生外壳。<code>shell/wgpu</code> 支持日夜与大气、近景阴影、点光源、泛光和分块网格，还支持平滑曲面和带骨骼的网格、程序自己用 WGSL 写的画风（表面、天空、描边、调色）、水平镜面倒影与实时合成的声音，并提供面向 iOS 与 macOS 的原生静态打包（<code>shell/wgpu/apple/</code>），应用铺满全屏、在 iOS 上按屏幕最高刷新率运行、触控按键避开安全区。仓库附带示范游戏《潮庭》及配套模组，以及 <code>examples/</code> 下的六个标准库程序和三个模组。一致性测试集位于 <code>conformance/</code>，构建和运行步骤见该目录的 <code>README.md</code>。</li>
+</ul>
+<h2 id="面向速度的实现"><a class="header" href="#面向速度的实现">面向速度的实现</a></h2>
+<p>除参考解释器外，Faux 提供基于原生代码与快速解释器的执行路径：</p>
+<ul>
+<li>原生代码：游戏本体可以提前编译为原生代码，支持 macOS、Windows、Linux 和苹果移动平台。可被打补丁本身不额外产生机器码开销，但生成的原生代码目前慢于手写的同类原生代码，仍在优化；可挂起的任务在原生代码里仍走较慢的路径。</li>
+<li>模组混合执行与装载缓存：模组除了改函数，也能给本体已登记的内容条目打补丁。装上模组后，没有受影响的函数继续执行原生代码；模组带来的代码和被它改动的函数由快速解释器执行，两者共用同一个运行状态，并能指出哪些函数因哪些补丁改由解释器执行。原生代码可以直接调用被模组改动过、由快速解释器执行的函数，返回后接着执行原生代码，因此改动一个小函数不会连带让调用它的函数也改由解释器执行；带 <code>ref</code> 或 <code>inout</code> 等位置参数的函数被改动时，调用它的函数同样继续执行原生代码。只改数据条目的模组几乎不增加每帧开销；改函数的模组，开销来自受影响的函数改由快速解释器执行。装载时先经过一个优化阶段（内联、常量折叠、去掉多余检查等），优化结果按内容缓存，再次装载更快。</li>
+<li>快速解释器：已能执行完整程序，速度比早期有大幅改善，但解释执行仍明显慢于原生代码。</li>
+<li>苹果移动平台：游戏本体静态链接为原生代码，模组在运行时作为数据装载并由快速解释器执行，不需要 JIT；已在真机上运行过。</li>
+<li>对照验证与存档：各执行方式的结果均与参考执行器逐帧对照，磁盘存档在各执行方式之间互通。</li>
+</ul>
+<h2 id="外部函数与标准库边界"><a class="header" href="#外部函数与标准库边界">外部函数与标准库边界</a></h2>
+<ul>
+<li>外壳在创建会话时登记有返回值的外部函数；有返回值却没有实现时调用报“运行时没有提供”的故障；无返回值、又无外壳实现的调用记成请求，在帧提交后交给外壳（<code>std.core.print</code>、<code>std.shell.write_save</code> 及表现域绘制调用均按此处理）。</li>
+<li>标准库（<code>std/</code>）除运行时、框架与外壳模块 <code>std.core</code>、<code>std.game</code>、<code>std.shell</code> 外，还包含一批用 Faux 写的常用模块（逐位运算、数学、数组、文本、散列、统计、向量、随机、噪声、格子、数据结构、寻路与视野、体素、地图生成、起名、缓动与弹簧、骨架与姿势、布料、颜色、字符画布、状态机、玩具箱）。工具按源码里的 <code>use</code> 自动补上用到的标准库模块，命令行不必手列 <code>std/</code> 下的文件。绘制、声音和输入接口不在标准库里，由各自外壳提供（例如 <code>wgpu</code> 外壳的 <code>wgpu.gfx</code>、<code>wgpu.sound</code> 与 <code>wgpu.input</code>）。</li>
+<li><code>wgpu</code> 外壳加载贴图时只接受资源根目录下的相对路径，拒绝绝对路径、含 <code>..</code> 的路径和经符号链接指向资源根目录之外的路径。</li>
+</ul>
+<h2 id="形式化验证与对照前端"><a class="header" href="#形式化验证与对照前端">形式化验证与对照前端</a></h2>
+<p>形式化验证与对照前端的工作目前暂停。既有内容包括用 Lean 4 对位置与编辑、静态织入、阶段交换和区域代价模型所做的机器检查证明，以及一份独立的核心形参考实现和对照前端。已证边界与尚未覆盖的部分见 <a href="verification.html">正确性验证</a>。</p>
+<h2 id="还没有什么"><a class="header" href="#还没有什么">还没有什么</a></h2>
+<ul>
+<li>会话进行中热换模组，以及已有状态和任务的迁移。</li>
+<li>跨进程保存挂起的任务（状态、实体稳定键与定时器的磁盘存档已支持）。</li>
+<li>着色器转译。</li>
+<li>数据阶段的代码还不能调用泛型函数。</li>
+<li>补丁的 <code>when</code> 若不是本模块的 <code>bool</code> 常量，还不能用在 <code>case</code> 和 <code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code> 这些数值修改上。</li>
+</ul>
+<p>接下来读什么：<a href="tour/values-and-variables.html">值与变量</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="overview.html" data-path="overview.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">系统概览</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="evolution.html" data-path="evolution.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">从可扩展到可演化</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

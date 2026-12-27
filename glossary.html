@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>术语表 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "glossary.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="术语表"><a class="header" href="#术语表">术语表</a></h1>
+<p>本页列出 Faux 文档中常用的核心术语。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">术语</th><th style="text-align: left">含义</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">提前编译（AOT）</td><td style="text-align: left">在程序发布或安装前将源码直接编译为目标平台原生机器码的方式。</td></tr>
+<tr><td style="text-align: left">即时编译（JIT）</td><td style="text-align: left">在程序运行期间动态生成并执行机器码的方式；iOS 与多数游戏主机在系统层禁止此类操作。</td></tr>
+<tr><td style="text-align: left">模拟域（<code>sim</code>）</td><td style="text-align: left">承载核心规则与状态的计算域，要求严格确定性，全部状态是值。</td></tr>
+<tr><td style="text-align: left">表现域（<code>view</code>）</td><td style="text-align: left">承载渲染、界面与音效的计算域，只读上一帧已提交的模拟快照，允许平台差异，不能直接回写模拟状态。</td></tr>
+<tr><td style="text-align: left">GPU 域（<code>gpu</code>）</td><td style="text-align: left">在加载期转译为平台着色器执行的计算域。</td></tr>
+<tr><td style="text-align: left">模块状态（状态根）</td><td style="text-align: left">模块顶层用 <code>var</code> 声明的会话状态（含按类型参数分别保存的泛型状态），随步提交与回滚、进入存档，其类型可被 <code>extend</code> 扩展、初值可被 <code>patch</code> 修改。</td></tr>
+<tr><td style="text-align: left">类型下标（<code>TypeIndex</code>）</td><td style="text-align: left"><code>std.core</code> 定义的接口，把按类型取下标的写法 <code>x[T]</code> 映射到某个静态状态容器的普通下标，继承该容器的读写、借用与失效规则。</td></tr>
+<tr><td style="text-align: left">声明形式（<code>form</code>）</td><td style="text-align: left">模块用 <code>form … for 注册表</code> 导出的声明写法，固定展开为一条注册表条目（及可选的一个同名函数），不生成任意代码。</td></tr>
+<tr><td style="text-align: left">位置（逻辑位置）</td><td style="text-align: left">用 <code>alias</code> 绑定或用 <code>&amp;</code> 传递的有作用域读写入口，记录从根出发的投影路径与存在见证，不是物理内存地址，也不能存入结构或闭包。</td></tr>
+<tr><td style="text-align: left">存在见证</td><td style="text-align: left">标识某次字段、枚举分支或容器成员“这一次存在”的内部记号；任一步见证断开后，对应位置永久失效、不再复活。</td></tr>
+<tr><td style="text-align: left">二等值（有作用域的值）</td><td style="text-align: left">只能在当前词法作用域内使用或向下传递、不能存入结构体/容器/组件也不能被逃逸闭包捕获的值，包括位置、<code>next</code> 与权限票据。</td></tr>
+<tr><td style="text-align: left">补丁（<code>patch</code>）</td><td style="text-align: left">模组对本体或其他模组声明施加的改写单元，具有稳定路径名，按先后约束与稳定平局序组合。</td></tr>
+<tr><td style="text-align: left">选择器</td><td style="text-align: left">补丁中用于定位函数体内部目标节点的写法（如 <code>at call</code>、<code>at expr #名</code>、<code>at #名</code>、<code>at match</code>、<code>at init</code>），在编译模组时解析为持久节点编号。</td></tr>
+<tr><td style="text-align: left">具名锚点</td><td style="text-align: left">本体作者用 <code>#名</code> 标记表达式、用 <code>#名:</code> 标记语句所给出的稳定寻址点，承诺跨版本保持。</td></tr>
+<tr><td style="text-align: left">织入</td><td style="text-align: left">加载期把开放类型扩展（<code>extend</code>）与全部补丁合并进程序表示、生成一份封闭普通程序的静态变换过程。</td></tr>
+<tr><td style="text-align: left">下游（<code>next</code>）</td><td style="text-align: left">在 <code>around</code> 补丁体中执行被包住的剩余补丁链与原逻辑的词法入口，可调用零次、一次或多次，不是控制栈续体。</td></tr>
+<tr><td style="text-align: left">可交换修改</td><td style="text-align: left">专用于数值平衡的 <code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code> 补丁形式，按固定合成公式计算，结果与模组顺序无关。</td></tr>
+<tr><td style="text-align: left">顺序敏感组合</td><td style="text-align: left">两个补丁各自合法且无硬冲突，但先后次序不同会导致不同结果的组合（例如“无敌免伤”与“伤害分摊”同时挂在扣血函数上）。</td></tr>
+<tr><td style="text-align: left">数据阶段与注册表（<code>registry</code>）</td><td style="text-align: left">加载期在程序运行前按依赖 DAG 执行的构造流程，用 <code>define</code> 和 <code>generate</code> 收集静态内容表，冻结后按确定键序分配内容编号 <code>Id&lt;T&gt;</code>。</td></tr>
+<tr><td style="text-align: left">阶段（<code>phase</code>）与系统（<code>system</code>）</td><td style="text-align: left">标准库 <code>std.game</code> 导出的两种声明形式，分别向 <code>Phases</code> 和 <code>Systems</code> 注册表登记帧阶段与每帧运行的执行单元。</td></tr>
+<tr><td style="text-align: left">执行段与出箱</td><td style="text-align: left">一个到期动作、系统或任务从启动或恢复到返回或 <code>yield</code> 的一段执行；段内状态修改立即可见，内部事件与新任务暂存段私有出箱，段结束或挂起时公开；公开的事件对本帧后续段与下一帧发布者位置及之前的段可见。</td></tr>
+<tr><td style="text-align: left">任务（<code>task</code>）与挂起（<code>yield</code>）</td><td style="text-align: left">可跨多帧执行的协程单元；<code>yield</code> 将挂起点到任务根的续体连同活跃资源和位置见证一次移交给调度器，至多恢复一次。</td></tr>
+<tr><td style="text-align: left">持久动作（<code>action</code>）</td><td style="text-align: left">带有稳定行为标识和显式载荷、可安全写入存档的延时或异步回调，用 <code>schedule</code> 预约执行。</td></tr>
+<tr><td style="text-align: left">运行时故障（<code>trap</code>）</td><td style="text-align: left">违背基本前提的运行错误（如整数溢出、整数除零、访问失效位置、实参重叠、燃料耗尽、调用无实现的有返回值外部函数）；模拟域中不可捕获，首个故障触发整帧回滚与停机。</td></tr>
+<tr><td style="text-align: left">燃料</td><td style="text-align: left">按固定事件表（调用（含 <code>next</code>）、启动任务、循环回头、生成实体）计量的确定性预算，配合外壳的整帧上限约束死循环。</td></tr>
+<tr><td style="text-align: left">外壳</td><td style="text-align: left">位于语言之外的宿主运行时与平台层，负责会话管理、加载织入、登记有返回值外部函数、供给输入、签发与核验票据、提交后履行外部请求、故障恢复与脱困。</td></tr>
+<tr><td style="text-align: left">票据（权限票据）</td><td style="text-align: left">外壳签发、绑定主体与授权范围的不可复制二等值，通过 <code>with</code> 块取得并经 <code>own</code>/<code>move</code> 向下传递。</td></tr>
+<tr><td style="text-align: left">程序身份</td><td style="text-align: left">唯一决定一次会话确定性行为的标识，涵盖语义版本、本体与包内容、有序模组清单、影响模拟的配置、冻结数据、织入结果与运行政策。</td></tr>
+</tbody>
+</table>
+</div>
+<p>接下来读什么：<a href="faq.html">常见问题</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="reference/compiler.html" data-path="reference/compiler.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">编译器 fauxc</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="faq.html" data-path="faq.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">常见问题</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

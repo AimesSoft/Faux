@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>第一个模组：纯内容包 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/first-mod.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="第一个模组纯内容包"><a class="header" href="#第一个模组纯内容包">第一个模组：纯内容包</a></h1>
+<p>本页通过两个纯内容模组介绍如何不改写任何运行期代码就扩展游戏内容，以及模组之间如何在数据阶段协作。</p>
+<h2 id="本体声明注册表与基础内容"><a class="header" href="#本体声明注册表与基础内容">本体：声明注册表与基础内容</a></h2>
+<p>假设游戏本体在 <code>game.items</code> 中定义了物品与批量打包两个注册表，并登记了三种基础物品：</p>
+<pre><code class="language-fx">module game.items : sim
+
+struct ItemDef {
+    name: Text
+    price: i32
+}
+
+struct BundleDef {
+    item: Id&lt;Items&gt;
+    count: i32
+    price: i32
+}
+
+registry Items: ItemDef
+registry Bundles: BundleDef
+
+stage content
+
+define Items.apple = ItemDef { name: "苹果", price: 4 }
+define Items.bread = ItemDef { name: "面包", price: 6 }
+define Items.elixir = ItemDef { name: "灵药", price: 50 }
+</code></pre>
+<h2 id="只加内容的模组"><a class="header" href="#只加内容的模组">只加内容的模组</a></h2>
+<p>如果只需要往游戏里加入新物品，不需要写函数或补丁，直接在模块顶层用 <code>define</code> 往本体声明好的注册表里登记即可：</p>
+<pre><code class="language-fx">module extra_food : sim
+use game.items.*
+
+define Items.cheese = ItemDef { name: "奶酪", price: 8 }
+define Items.honey = ItemDef { name: "蜂蜜", price: 10 }
+</code></pre>
+<p>模块顶层的 <code>define</code> 自动归入游戏声明的第一个数据阶段（这里是 <code>content</code>）。加载期数据阶段结束后，这些条目与本体内容合并冻结成只读表，本体遍历 <code>Items</code> 的代码都会自动识别它们，运行期不会引入额外的解释代码。</p>
+<h2 id="基于别的模组产出再生成"><a class="header" href="#基于别的模组产出再生成">基于别的模组产出再生成</a></h2>
+<p>模组常常需要批量加工场上已有的内容，例如“给每一种平价物品（价格不超过 10）生成 5 个一捆的批发条目”，并且装了其他内容包时自动覆盖它们新增的物品：</p>
+<pre><code class="language-fx">module bulk_pack : sim
+use game.items.*
+
+generate packs in content after optional extra_food.content {
+    for (id, def) in Items {
+        guard def.price &lt;= 10 else { continue }
+        define Bundles[id.name + "_pack"] = BundleDef {
+            item: id
+            count: 5
+            price: def.price * 4
+        }
+    }
+}
+</code></pre>
+<p>这里用到了三条数据阶段规则（详见 <a href="../game/data-stages.html">数据阶段</a>）：</p>
+<ul>
+<li><code>after optional extra_food.content</code> 里的 <code>extra_food.content</code> 指 <code>extra_food</code> 模块在 <code>content</code> 阶段的全部贡献。写了 <code>optional</code> 后，没装 <code>extra_food</code> 时忽略这条边，只处理本体的苹果和面包；同时装上 <code>extra_food</code> 时排在它后面，一并为奶酪和蜂蜜生成打包条目。</li>
+<li>如果写成 <code>after extra_food.content</code>（不加 <code>optional</code>），则表示硬依赖：<code>extra_food</code> 缺席时加载直接报错。</li>
+<li>生成器在同一阶段内只看见上一阶段快照加上显式前驱闭包的产出，看不见无关兄弟模组碰巧先跑完的结果。</li>
+</ul>
+<p><code>bulk_pack</code> 没有引用 <code>extra_food</code> 里任何具体条目的名字或源码，只通过共享的注册表结构完成了联动。</p>
+<p>接下来读什么：<a href="patches.html">补丁基础</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../game/testing.html" data-path="game/testing.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">不开窗口测试游戏</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/patches.html" data-path="mods/patches.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">补丁基础</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>顺序与冲突 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/ordering-and-conflicts.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="顺序与冲突"><a class="header" href="#顺序与冲突">顺序与冲突</a></h1>
+<p>本页说明多个补丁同时落在同一节点上时如何叠成调用链、先后约束怎么写，以及顺序敏感组合与硬性加载冲突的区别。</p>
+<h2 id="同一节点上的叠加顺序"><a class="header" href="#同一节点上的叠加顺序">同一节点上的叠加顺序</a></h2>
+<p>多个补丁命中同一个节点时，排序居前者处于外层——它先进入、后退出，并决定是否以及如何经 <code>next</code> 进入内层补丁。排序遵循三条规则：</p>
+<ol>
+<li>显式先后约束优先：在补丁体内用 <code>order before 目标</code>（排在目标外层，先于目标进入）或 <code>order after 目标</code>（排在目标内层，后于目标进入）指定相对次序。全语言所有的先后约束（系统、数据生成器、补丁）遵循同一条规则：不写 <code>optional</code> 时要求目标存在，否则加载报错；写成 <code>order after optional link_mod.split_damage</code> 时，目标所属模组未安装则忽略这条约束。在场约束成环属于加载错误。</li>
+<li>默认层序：未被显式约束定序的并列补丁按模组列表的顺序叠放，列表里靠前的模组在外层。</li>
+<li>层次固定：对于一次调用，从外到内的固定层次依次是：包住整个表达式的补丁（<code>at expr</code>） → 求实参 → 包住调用那一步的补丁（<code>at call</code>） → 被调函数边界上的补丁 → 函数体。排序约束只在同一层内部生效，不能颠倒各层关系。另外，向 <code>match</code> 添加的 <code>case</code> 分支固定排在原有分支之后。</li>
+</ol>
+<h2 id="顺序敏感案例无敌盾与伤害分摊"><a class="header" href="#顺序敏感案例无敌盾与伤害分摊">顺序敏感案例：无敌盾与伤害分摊</a></h2>
+<p>并非所有互相影响的两个补丁都是错误。先看一个极小的本体模块 <code>game.combat</code>：</p>
+<pre><code class="language-fx">module game.combat : sim
+use std.game.*
+
+struct Health { hp: i32, invincible: bool }
+impl Component for Health {}
+struct Partner { other: Entity }
+impl Component for Partner {}
+
+fn damage(target: Entity, amount: i32) {
+    guard alias health = target[Health]? else { return }
+    health.hp = max(0, health.hp - amount)
+}
+</code></pre>
+<p>现在两个模组都挂在 <code>damage</code> 的函数边界上——一个让无敌角色免疫伤害，另一个把一半伤害分摊给同伴：</p>
+<pre><code class="language-fx">// 模组一：处于无敌状态时直接返回，不调用 next
+module shield_mod : sim
+use game.combat.{Health, damage}
+
+patch block_invincible on damage {
+    around(target, amount) {
+        if let health = target[Health]?, health.invincible { return }
+        next(target, amount)
+    }
+}
+</code></pre>
+<pre><code class="language-fx">// 模组二：有同伴时把一半伤害转给同伴，剩余一半交给下游
+module link_mod : sim
+use game.combat.{Partner, damage}
+
+patch split_damage on damage {
+    around(target, amount) {
+        guard amount &gt; 1, let link = target[Partner]? else { return next(target, amount) }
+        let shared = amount / 2
+        damage(link.other, shared)
+        next(target, amount - shared)
+    }
+}
+</code></pre>
+<p>假设角色甲（20 血、无敌）与同伴乙（20 血、非无敌）绑定，现在对甲调用 <code>damage(a, 10)</code>。模组列表的先后顺序会产生不同的结果：</p>
+<ul>
+<li><code>shield_mod</code> 排在前（<code>block_invincible</code> 在外层）：<code>block_invincible</code> 发现甲处于无敌状态后直接 <code>return</code>，根本不进入 <code>split_damage</code>。结果：甲和乙的血量都保持 <code>20</code>。</li>
+<li><code>link_mod</code> 排在前（<code>split_damage</code> 在外层）：<code>split_damage</code> 先调用 <code>damage(b, 5)</code> 把 5 点伤害分给了乙，再把剩余 5 点经 <code>next</code> 交给 <code>block_invincible</code> 免除。结果：甲的血量保持 <code>20</code>，乙的血量降为 <code>15</code>。</li>
+</ul>
+<p>这种双方各自合法、但结果随排序变化的组合称为顺序敏感组合。它们不会阻断加载，而是交由玩家或整合包作者决定排序；如果模组作者希望固定相对次序（例如让无敌始终先于伤害分摊生效），可以在补丁里加上显式约束：</p>
+<pre><code class="language-fx">patch block_invincible on damage {
+    order before optional link_mod.split_damage
+    around(target, amount) {
+        if let health = target[Health]?, health.invincible { return }
+        next(target, amount)
+    }
+}
+</code></pre>
+<h2 id="哪些冲突会在加载期直接报错"><a class="header" href="#哪些冲突会在加载期直接报错">哪些冲突会在加载期直接报错</a></h2>
+<p>与顺序敏感不同，以下类型层或结构层冲突不能靠模组列表顺序静默裁决，会在加载期直接拒绝并报告具体位置：</p>
+<ul>
+<li>补丁、系统或数据生成器的在场先后约束形成环。</li>
+<li>选择器未命中、命中数与预期不符、本体升级后迁移存在歧义，或捕获的宿主槽类型不匹配。</li>
+<li>新增的 <code>case</code> 分支已被原有分支覆盖，或补丁与被包节点的签名、出口规则不符。</li>
+<li>补丁注入的挂起传播到了标有 <code>nosuspend</code> 的同步外部边界。</li>
+</ul>
+<p>接下来读什么：<a href="suspending.html">注入挂起</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../mods/adjustments.html" data-path="mods/adjustments.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">可交换的数值修改</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/suspending.html" data-path="mods/suspending.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">注入挂起</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

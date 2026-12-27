@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>任务与挂起 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "game/tasks.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="任务与挂起"><a class="header" href="#任务与挂起">任务与挂起</a></h1>
+<p>本页介绍用于跨多帧持续行为的任务（<code>task</code>）、启动方式（<code>start</code>）以及挂起（<code>yield</code>）的精确语义。</p>
+<h2 id="声明与启动任务"><a class="header" href="#声明与启动任务">声明与启动任务</a></h2>
+<p>需要跨越多个游戏帧的逻辑（如巡逻 AI、持续施法或引导动作）用 <code>task</code> 声明，在内部用 <code>yield</code> 暂停并让出控制权，外部用 <code>start</code> 启动。</p>
+<p>下面是一个守卫来回巡逻的完整示例：</p>
+<pre><code class="language-fx">module game.tasks_ex : sim
+use std.game.*
+
+struct Patrol { pos: i32, dir: i32, limit: i32 }
+impl Component for Patrol {}
+
+fn step_patrol(p: inout Patrol) {
+    p.pos += p.dir
+    if p.pos &gt;= p.limit or p.pos &lt;= 0 {
+        p.dir = -p.dir
+    }
+}
+
+task patrol(id: Entity) {
+    loop {
+        guard alias p = id[Patrol]? else { return }
+        step_patrol(&amp;p)
+        yield #step
+    }
+}
+
+fn spawn_guard() {
+    let id = spawn(Patrol { pos: 0, dir: 1, limit: 3 })
+    start patrol(id)
+}
+</code></pre>
+<p>和 <code>emit</code> 一样，<code>start</code> 新投递的任务先进入本段私有出箱，待本段正常结束或挂起后才按入队序发布；本帧新启动的任务排在已有就绪任务之后，也会在本帧走完它的第一段（不抢占当前执行段），而执行 <code>yield</code> 之后最早在下一帧继续。</p>
+<h2 id="yield-保存什么不保存什么"><a class="header" href="#yield-保存什么不保存什么"><code>yield</code> 保存什么、不保存什么</a></h2>
+<ul>
+<li><code>yield</code> 保存从当前挂起点一直到最近任务根的完整续体，包括程序点、调用栈、已经求值的操作数、正在执行的补丁与 <code>next</code> 层、活跃局部变量、逻辑位置及其存在见证、查询候选与游标，以及燃料计量归属。</li>
+<li><code>yield</code> 不保存旧执行段的出箱，也不把旧帧事务冻结带到下一帧。挂起本身会结束当前执行段并发布本段出箱；恢复时，续体在当前帧的新执行段里从 <code>yield</code> 之后继续运行，不会重算挂起前的实参，也不会重复执行挂起前的写入。</li>
+<li>无特别声明的 <code>yield</code> 最早在下一帧就绪，防止单个任务在同一帧内反复 <code>yield</code> 无限入队。</li>
+<li>任务续体至多恢复一次，避免把持有不可复制资源的调用栈复制出两份。</li>
+</ul>
+<h2 id="具名挂起点与恢复后的位置重验"><a class="header" href="#具名挂起点与恢复后的位置重验">具名挂起点与恢复后的位置重验</a></h2>
+<p>在 <code>yield</code> 后加一个稳定标签（如上面的 <code>yield #step</code>），可以在存档中明确标识这个挂起位置。</p>
+<p>如果在挂起跨帧期间，任务之前借出的某个实体被销毁或组件被移除，恢复那一刻本身不会扫描所有位置并立刻报错；只有恢复之后的代码真正对该位置形成新投影、读取或写入时，才会触发位置失效故障。如果恢复后的代码不再使用那个位置，任务可以正常结束。因此，对跨帧期间可能消失的目标，推荐在恢复后用 <code>guard alias p = id[Patrol]? else { return }</code> 重新做可失败绑定。</p>
+<p>即使一个普通函数原本不含 <code>yield</code>，模组也可以向其内部注入 <code>yield</code>，挂起会自动沿调用链传播到任务根。详见 <a href="../mods/suspending.html">注入挂起</a>。</p>
+<p>接下来读什么：<a href="data-stages.html">数据阶段</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../game/events.html" data-path="game/events.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">事件与持久动作</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../game/data-stages.html" data-path="game/data-stages.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">数据阶段</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

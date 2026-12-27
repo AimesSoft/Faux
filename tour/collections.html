@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>集合 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/collections.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="集合"><a class="header" href="#集合">集合</a></h1>
+<p>本页介绍 Faux 的内建集合类型：动态数组、定长数组、<code>Map</code>、<code>OrderedMap</code> 与 <code>Set</code>，以及它们在值语义和确定性方面的约定。</p>
+<h2 id="数组t-与-t-n"><a class="header" href="#数组t-与-t-n">数组：<code>[T]</code> 与 <code>[T; N]</code></a></h2>
+<p>动态数组写作 <code>[T]</code>，字面量用方括号表示：</p>
+<pre><code class="language-fx">module demo.collections : sim
+
+fn collect_even(limit: i32) -&gt; [i32] {
+    var result: [i32] = []
+    for i in 0..limit {
+        if i % 2 == 0 { result.push(i) }
+    }
+    move result
+}
+</code></pre>
+<p>长度固定的数组写作 <code>[T; N]</code>，适合棋盘、固定槽位这类定长连续数据。定长数组可以直接用数组字面量构造（包括嵌套的二维数组字面量）；字面量里给出的元素个数必须与类型里的长度一致，不一致会报编译错误：</p>
+<pre><code class="language-fx">struct Board {
+    cells: [i32; 16]
+    rows: [[i32; 2]; 2] = [[1, 2], [3, 4]]
+}
+var board: Board = default
+
+fn clear_board() {
+    for i in 0..16 {
+        board.cells[i] = 0
+    }
+}
+
+fn pair_sum() -&gt; fix {
+    let b: [fix; 2] = [0.5, 1.5]
+    b[0] + b[1]
+}
+</code></pre>
+<p>数组使用方括号下标访问，例如 <code>board.cells[i]</code>。无论是读取还是赋值，下标越界都会直接触发运行时故障；数组下标赋值不会自动扩容或插入元素。</p>
+<p>动态数组在 <code>std.core</code> 中提供以下基础操作（引入 <code>std.list.*</code> 还可获得 <code>map</code>、<code>filter</code>、<code>fold</code>、<code>sort</code>、<code>slice</code>、<code>find</code>、<code>unique</code>、<code>lower_bound</code> 等常用方法，优先队列、环形缓冲与并查集见 <code>std.collections</code>，完整说明见 <a href="../reference/std.html">标准库</a>）：</p>
+<ul>
+<li><code>len()</code>：返回元素个数（<code>i32</code>）。</li>
+<li><code>first()</code>：返回第一个元素，空数组返回 <code>none</code>。</li>
+<li><code>push(item)</code>：在末尾追加元素。</li>
+<li><code>pop()</code>：取走并返回末尾元素，空数组返回 <code>none</code>。</li>
+<li><code>clear()</code>：清空数组。</li>
+<li><code>contains(item)</code>：检查数组是否包含该元素。</li>
+</ul>
+<pre><code class="language-fx">module demo.array_ops : sim
+
+fn demo() -&gt; i32 {
+    var xs: [i32] = [10, 20, 30]
+    let has20 = xs.contains(20)
+    let tail = xs.pop() ?? 0
+    let count = xs.len()
+    xs.clear()
+    if has20 { tail + count + xs.len() } else { -1 }
+}
+</code></pre>
+<p>运行 <code>fauxc run array_ops.fx --call demo.array_ops.demo --frames 0</code> 返回 <code>32</code>（<code>30 + 2 + 0</code>）。</p>
+<h2 id="mapk-v-与-orderedmapk-v"><a class="header" href="#mapk-v-与-orderedmapk-v"><code>Map&lt;K, V&gt;</code> 与 <code>OrderedMap&lt;K, V&gt;</code></a></h2>
+<p>为了避免不同实现下哈希桶顺序造成遍历结果分叉，映射分成两种类型：</p>
+<ul>
+<li><code>Map&lt;K, V&gt;</code>：只能按键查找、写入、查询和删除，不能直接用 <code>for</code> 遍历（编译器拒绝）；需要遍历时改用 <code>OrderedMap&lt;K, V&gt;</code>。</li>
+<li><code>OrderedMap&lt;K, V&gt;</code>：承诺确定的键序，可直接用 <code>for (k, v) in ...</code> 遍历。</li>
+</ul>
+<p>构造空映射分别写作 <code>Map()</code> 和 <code>OrderedMap()</code>。两者的下标读写遵循三条规则：</p>
+<ul>
+<li>赋值 <code>m[k] = v</code>：键不存在时自动插入新项，键已存在时覆盖旧值。</li>
+<li>读取 <code>m[k]</code>：键缺失时直接触发运行时故障；可能缺失的读取应写 <code>m[k]?</code>，返回 <code>V?</code>。</li>
+<li>取位置 <code>alias</code> 或 <code>&amp;m[k]</code>：要求该键已经存在；可能缺失时应写 <code>if alias v = m[k]?</code> 或 <code>guard alias v = m[k]? else { ... }</code>。</li>
+</ul>
+<p><code>Map</code> 与 <code>OrderedMap</code> 都提供四个方法：</p>
+<ul>
+<li><code>insert(key, value)</code>：键不存在时插入新项并返回 <code>true</code>，已存在时不改动原值、返回 <code>false</code>。</li>
+<li><code>has(key)</code>：查键是否存在，返回 <code>bool</code>。</li>
+<li><code>remove(key)</code>：删除该键并返回原值，未找到时返回 <code>none</code>。</li>
+<li><code>len()</code>：返回键值对数量（<code>i32</code>）。</li>
+</ul>
+<p>带 <code>?</code> 的下标与 <code>has</code> 只放过“键不存在”这一种情形；如果容器本身所在的位置已经失效，它们仍会触发位置失效故障，详见 <a href="places.html">位置与别名</a>。</p>
+<pre><code class="language-fx">module demo.maps_ex : sim
+
+fn demo() -&gt; i32 {
+    var stock: Map&lt;Text, i32&gt; = Map()
+    let added = stock.insert("apple", 3)
+    let dup = stock.insert("apple", 99)
+    stock["bread"] = 5
+    let had = stock.has("apple")
+    let took = stock.remove("apple") ?? 0
+
+    var scores: OrderedMap&lt;Text, i32&gt; = OrderedMap()
+    scores["beta"] = 20
+    scores["alpha"] = 10
+    var sum = 0
+    for (name, score) in scores {
+        print(name + "=" + format(score))
+        sum += score
+    }
+    let removed = scores.remove("beta") ?? 0
+    if added and not dup and had { took + stock.len() + sum + removed + scores.len() } else { -1 }
+}
+</code></pre>
+<p>运行 <code>fauxc run maps_ex.fx --call demo.maps_ex.demo --frames 0</code> 会按确定键序先打印 <code>alpha=10</code>，再打印 <code>beta=20</code>，返回 <code>55</code>（<code>3 + 1 + 30 + 20 + 1</code>）。</p>
+<h2 id="集合sett"><a class="header" href="#集合sett">集合：<code>Set&lt;T&gt;</code></a></h2>
+<p><code>Set&lt;T&gt;</code> 保存不重复的元素，构造空集合写作 <code>Set()</code>。它提供四个方法：</p>
+<ul>
+<li><code>insert(item)</code>：插入元素；插入新项时返回 <code>true</code>，该项已存在时返回 <code>false</code>。</li>
+<li><code>remove(item)</code>：删除元素；删掉已有项时返回 <code>true</code>，该项不存在时返回 <code>false</code>。</li>
+<li><code>has(item)</code>：查询是否包含该元素，返回 <code>bool</code>。</li>
+<li><code>len()</code>：返回元素数量（<code>i32</code>）。</li>
+</ul>
+<p><code>Set&lt;T&gt;</code> 可以直接用 <code>for</code> 按元素顺序遍历，循环变量是只读的值：</p>
+<pre><code class="language-fx">module demo.set_ex : sim
+
+fn demo() -&gt; i32 {
+    var tags: Set&lt;Text&gt; = Set()
+    let a = tags.insert("ice")
+    let b = tags.insert("fire")
+    let dup = tags.insert("fire")
+    for tag in tags {
+        print(tag)
+    }
+    let removed = tags.remove("fire")
+    if a and b and not dup and removed and tags.has("ice") {
+        tags.len()
+    } else {
+        -1
+    }
+}
+</code></pre>
+<p>运行 <code>fauxc run set_ex.fx --call demo.set_ex.demo --frames 0</code> 按元素顺序先打印 <code>fire</code>、再打印 <code>ice</code>，返回 <code>1</code>。</p>
+<h2 id="什么可以作键"><a class="header" href="#什么可以作键">什么可以作键</a></h2>
+<p><code>Map</code>、<code>OrderedMap</code> 的键和 <code>Set</code> 的元素不限于文本或整数。可以使用文本（<code>Text</code>）、<code>bool</code>、各种整数、定点数（<code>fix</code>）、浮点数（<code>f32</code>、<code>f64</code>）、枚举、结构、元组、可选值、数组、实体（<code>Entity</code>）和注册表编号（<code>Id&lt;R&gt;</code>），也可以互相嵌套组合，例如用 <code>Set&lt;(i32, i32)&gt;</code> 记录格子坐标。</p>
+<p>函数值、存档票据（<code>SaveTicket</code>）和世界快照（<code>WorldSnapshot</code>）不能作键，包含它们的类型也不行，编译器会直接报错。</p>
+<p><code>OrderedMap</code> 和 <code>Set</code> 的遍历次序完全由键值决定，与插入先后无关：</p>
+<ul>
+<li>各类数值按大小排序。</li>
+<li><code>bool</code> 中 <code>false</code> 在 <code>true</code> 前。</li>
+<li>文本按 UTF-8 字节逐字节比较。</li>
+<li>结构和元组从第一个成员起逐个比较。</li>
+<li>枚举先按分支声明的先后排，同一分支再比较载荷。</li>
+<li>可选值中 <code>none</code> 在有值之前，都有值时再比较里面的值。</li>
+<li>数组逐项比较，前面各项都相同时较短的在前。</li>
+<li>实体按创建先后排序；注册表编号按条目在注册表里的先后排序。</li>
+</ul>
+<p>下面用 <code>(i32, i32)</code> 元组作网格坐标，分别放进 <code>OrderedMap</code> 和 <code>Set</code>：</p>
+<pre><code class="language-fx">module demo.grid_keys : sim
+
+fn demo() -&gt; i32 {
+    var tiles: OrderedMap&lt;(i32, i32), Text&gt; = OrderedMap()
+    tiles[(1, 0)] = "wall"
+    tiles[(0, 2)] = "water"
+    tiles[(0, -1)] = "grass"
+
+    var visited: Set&lt;(i32, i32)&gt; = Set()
+    visited.insert((1, 0))
+    visited.insert((0, -1))
+
+    for ((x, y), kind) in tiles {
+        let mark = if visited.has((x, y)) { "*" } else { "" }
+        print(format(x) + "," + format(y) + ":" + kind + mark)
+    }
+    visited.len()
+}
+</code></pre>
+<p>运行 <code>fauxc run grid_keys.fx --call demo.grid_keys.demo --frames 0</code> 会按坐标次序依次打印 <code>0,-1:grass*</code>、<code>0,2:water</code>、<code>1,0:wall*</code>，返回 <code>2</code>。</p>
+<h2 id="值语义与传递方式"><a class="header" href="#值语义与传递方式">值语义与传递方式</a></h2>
+<p>集合遵循值语义，同时避免大的集合被悄悄复制：动态数组 <code>[T]</code>、<code>Map</code>、<code>OrderedMap</code>、<code>Set</code> 从已有位置读出时只做共享，可以读、遍历、比较、传给按值参数或绑定给 <code>let</code>；要把已有集合保存到可独立修改或返回的地方（绑定给 <code>var</code>、写进字段或容器、作为函数返回值），需要显式写 <code>.clone()</code> 复制一份，或者用 <code>move</code> 把来源移交出去（如上面 <code>collect_even</code> 末尾的 <code>move result</code>）。定长数组 <code>[T; N]</code> 照常按值复制。</p>
+<p>只想读取或就地修改原容器时，应通过 <code>ref</code> / <code>inout</code> 传递位置，或用 <code>alias</code> 绑定位置。</p>
+<p>关于对数组和 Map 执行插删、覆盖、重排与整体替换时已有位置如何变化，见 <a href="places.html">位置与别名</a>。</p>
+<p>接下来读什么：<a href="modules.html">模块与域</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/places.html" data-path="tour/places.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">位置与别名</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/modules.html" data-path="tour/modules.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">模块与域</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

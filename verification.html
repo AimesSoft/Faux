@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>正确性验证 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "verification.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="正确性验证"><a class="header" href="#正确性验证">正确性验证</a></h1>
+<p>本页说明 Faux 截至 2026-11-29 的形式化证明、对照实现与差分测试情况：哪些性质已经机械检查，哪些部分仍在推进或尚未覆盖。</p>
+<h2 id="为什么做机器验证与多实现对照"><a class="header" href="#为什么做机器验证与多实现对照">为什么做机器验证与多实现对照</a></h2>
+<p>Faux 同时允许模组改写任意代码位置、借出指向世界的可写位置、向同步函数注入挂起，以及在故障时整帧回滚。这几项机制交织在一起时，靠肉眼排查容易遗漏微妙漏洞——例如旧位置是否会在值改回原样后意外复活、持有不可复制资源时挂起再回滚会不会把资源复制出两份。</p>
+<p>项目因此采用两条路线并行核验：用 Lean 4 证明核心性质并写一份独立的核心形参考实现和对照前端，同时在 Rust 侧用一致性测试集与逐帧差分校验各执行引擎。</p>
+<h2 id="核心语义证明formal"><a class="header" href="#核心语义证明formal">核心语义证明（<code>formal/</code>）</a></h2>
+<p><code>formal/</code> 中的 Lean 4 证明不依赖自定义公理或跳过证明的占位项，覆盖以下性质：</p>
+<ul>
+<li><strong>位置不复活与安全性</strong>：借用路径上任意一步断开后永远不会复活（即使后续值变回原样）；路径解析成功当且仅当每一步沿编辑历史连续延续；不保留完整编辑日志的局部令牌实现与保留完整历史的模型给出相同结果。</li>
+<li><strong>隔离性与重叠判定</strong>：写入一个位置不会影响不重叠位置读出的值；重叠判定对称且满足前缀蕴含重叠；等值数组整体赋回、枚举换分支再换回、结构体整体赋值、数组插删与尾追加、Map 删键再插等场景均已核验。</li>
+<li><strong>小步机器的保型、所有权与挂起</strong>：单步确定性、带不变量 <code>Inv</code> 的良型配置保持与进展（同时以反例证明缺少 <code>Inv</code> 时原陈述不成立）、可执行不可复制资源总数至多一、任务至多恢复一次与跨帧挂起恢复、来源追踪，以及故障回滚。</li>
+<li><strong>静态织入与阶段交换</strong>：绑定分组独立、打乱补丁列表不改结果、织入擦除与保型、直接调用层边界、<code>linear</code> 次数界、可交换数值修改的排列无关性、枚举回退重试、静态调用图上的挂起传播闭合，以及命名数据阶段内无因果依赖生成器的交换性。</li>
+</ul>
+<p>验证过程中得到了一条直接影响语言设计的结论：位置有效性检查只在“同一条历史”内部可靠；若把一条执行分支上形成的借用拿到另一条分支上解析，可能错误地解析成功。因为整帧回滚会制造分支，这直接证明了“位置不能逃逸作用域”和“回滚必须连同见证历史一起恢复”两条规则的必要性。</p>
+<h2 id="可执行核心形参考实现与前端对照"><a class="header" href="#可执行核心形参考实现与前端对照">可执行核心形参考实现与前端对照</a></h2>
+<ul>
+<li><strong>核心形参考实现（<code>formal/</code>）</strong>：<code>fauxcore</code> 用 Lean 4 直接装载并执行 <code>fauxc emit</code> 产出的核心形制品，与 Rust 参考解释器逐帧对照未发现 Rust 实现侧差异。核心形“织入不破坏类型检查”已证一部分，形式化工作目前暂停。</li>
+<li><strong>区域代价模型（<code>formal-cost/</code>）</strong>：用 Lean 4 证明区域版本选择的代价模型，包括“任何多项式个版本的方案都必有达不到理想代价的补丁组合”。</li>
+<li><strong>Lean 4 对照前端（<code>formal-front/</code>）</strong>：用 Lean 4 另写的一个前端，用来和 Rust 前端对照。在随机生成的程序上，两边对每个程序的接受或拒绝都一致，拒绝时报的是同一条规则、同一行；制品与运行行为的对照尚未开始。</li>
+<li><strong>一致性测试与后端对照（<code>conformance/</code>、<code>native/</code>、<code>vm/</code>、<code>asmlab/portable/</code>）</strong>：一致性测试在参考解释器上全部通过。完整示范游戏《潮庭》（含可挂起任务）以 <code>exec/</code> 安全解释器为裁判做逐帧对照：原生后端（<code>native/</code>）不装模组时在 arm64 与 x86-64 上均逐帧一致；快速解释器（<code>vm/</code>）单独运行示范游戏加模组时逐帧一致；原生代码与快速解释器共用一个世界混合执行时，只改数据的 <code>deepcurrent</code>、改代码的 <code>symbiosis</code> 与 <code>ebbtide</code>，以及全部模组一起装，这几组也都逐帧一致。<code>asmlab/portable/</code> 生成的解释器核心在 arm64 和 x86-64 上也均通过同一安全解释器裁判的对照。</li>
+</ul>
+<h2 id="尚未覆盖的部分"><a class="header" href="#尚未覆盖的部分">尚未覆盖的部分</a></h2>
+<p>以下内容尚未完成验证，不能视作已证明：</p>
+<ul>
+<li>核心形“织入不破坏类型检查”的完整定理（目前只证了一部分）。</li>
+<li>形式化中的小步补丁语言比表层语言更窄，尚未把常量折叠、模式编译、覆盖诊断和开放类型织入（W-1）全部接到小步机器。</li>
+<li>静态挂起闭合已证，但动态执行不穿过 <code>nosuspend</code> 同步边界所需的影子栈证明尚未完成。</li>
+<li><code>formal-front/</code> 与 Rust 前端的制品及运行行为对照尚未开始。</li>
+<li>现有证明面向抽象语义模型或核心形解释器，不自动证明 LLVM 原生代码后端（<code>native/</code>）、快速解释器（<code>vm/</code>）、共享运行时（<code>runtime/</code>）或生成解释器核心（<code>asmlab/portable/</code>）的底层实现无误；这些后端目前靠逐帧差分与契约测试核验。</li>
+</ul>
+<p>接下来读什么：<a href="status.html">当前状态</a> 或返回 <a href="introduction.html">首页</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="design-background.html" data-path="design-background.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">设计背景</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

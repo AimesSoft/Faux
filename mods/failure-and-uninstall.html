@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>故障与卸载迁移 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/failure-and-uninstall.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="故障与卸载迁移"><a class="header" href="#故障与卸载迁移">故障与卸载迁移</a></h1>
+<p>本页说明模组在运行期出错或死循环时会发生什么，以及玩家在中途卸载模组后，存档里的扩展字段、枚举变体与挂起任务如何安全处理。</p>
+<h2 id="模组出错整帧回滚与停机"><a class="header" href="#模组出错整帧回滚与停机">模组出错：整帧回滚与停机</a></h2>
+<p>先看一个极小的本体模块 <code>game.arena</code>：开局生成两名角色，每帧递增计时器，到第 3 帧把场上所有角色标记为非活跃：</p>
+<pre><code class="language-fx">module game.arena : sim
+use std.game.*
+
+struct Fighter { hp: i32, active: bool }
+impl Component for Fighter {}
+struct ClockState { tick: i32 }
+var clock: ClockState = default
+
+phase logic
+phase settle after logic
+
+system freeze_on_tick_3 in logic {
+    clock.tick += 1
+    if clock.tick == 3 {
+        for (_, f) in query1::&lt;&amp;Fighter&gt;() {
+            f.active = false
+        }
+    }
+}
+
+fn setup() {
+    let _ = spawn(Fighter { hp: 20, active: true })
+    let _ = spawn(Fighter { hp: 40, active: true })
+}
+</code></pre>
+<p>现在挂入一个带有缺陷的统计模组 <code>bad_stats</code>，它在 <code>settle</code> 阶段用总血量除以活跃人数，却忘记检查 <code>active == 0</code>：</p>
+<pre><code class="language-fx">module bad_stats : sim
+use std.game.*
+use game.arena.{Fighter, settle}
+
+struct StatsState { avg_hp: i32 }
+var stats: StatsState = default
+
+system calc_avg in settle {
+    var active = 0
+    var total = 0
+    for (_, f) in query1::&lt;Fighter&gt;() {
+        total += f.hp
+        if f.active { active += 1 }
+    }
+    stats.avg_hp = total / active
+}
+</code></pre>
+<p>第 0 帧和第 1 帧一切正常；到了第 2 帧，<code>freeze_on_tick_3</code> 先把所有角色的 <code>active</code> 设为 <code>false</code>，随后 <code>bad_stats.calc_avg</code> 执行 <code>total / active</code> 触发整数除零。运行 <code>fauxc run</code> 会在第 2 帧停下并报告：</p>
+<pre><code class="language-text">第 2 帧出了故障：整数除以零
+    在 bad_stats.fx:15:26（函数 bad_stats.calc_avg，模块 bad_stats，模组）
+    这一帧没有提交，状态停在帧首。
+运行到第 2 帧
+</code></pre>
+<p>发生模拟域故障时，运行器固定执行三步：</p>
+<ol>
+<li>整帧回滚：本帧里在 <code>settle</code> 之前已经运行完的 <code>freeze_on_tick_3</code> 对 <code>clock.tick</code> 和 <code>Fighter.active</code> 所做的全部修改一并撤销，会话退回第 2 帧帧首检查点。</li>
+<li>停机并记录证据：会话停在故障状态，向外壳交出故障记录（含帧号、出错文件与行列、函数名、模块名、是否属于模组以及故障原因）。</li>
+<li>显式决策而非静默自愈：运行时不自动重试（确定性必现错误重跑仍停在同一处），不自动停用出错模组（故障点所在包未必是根因），也不原地跳过这句除法。外壳向用户提供明确选择，例如原样重试、停用模组重新开局，或在恢复流程中调整状态与迁移存档。</li>
+</ol>
+<h2 id="模组诱发死循环时"><a class="header" href="#模组诱发死循环时">模组诱发死循环时</a></h2>
+<p>燃料按固定事件表计量：每次调用（含 <code>next</code>）、每次启动任务（<code>start</code>）、每次循环回头、每次生成实体（<code>spawn</code>）各计 1 个单位，分两种模式：</p>
+<ul>
+<li>局部模式（单机默认）：计量模组的代码、从模组代码里调出去的调用以及模组启动的任务。若模组在自己范围内死循环，燃料不够付时那一件事不发生，立即触发燃料耗尽故障并回滚整帧；此外外壳对整帧设有一个不分谁的总上限，超过就放弃这一帧并退回帧首。</li>
+<li>全帧模式（锁步联机与公开服）：只要装有任意模组，整帧模拟共享同一个帧燃料账户，连带被间接诱发的宿主死循环也会在各端同一个事件前确定性耗尽停机。</li>
+</ul>
+<h2 id="卸载模组后的存档迁移"><a class="header" href="#卸载模组后的存档迁移">卸载模组后的存档迁移</a></h2>
+<p>清理和回退策略在模组声明时就确定下来，并随存档保存，因此卸载模组后不需要原模组的代码仍在场：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">模组留下的内容</th><th style="text-align: left">卸载后的处理</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">扩展的结构或组件字段（如 <code>Hero.shield</code>）</td><td style="text-align: left">按声明策略处理，默认丢弃</td></tr>
+<tr><td style="text-align: left">新增的枚举变体（如 <code>State.Guard(amount)</code>）</td><td style="text-align: left">按声明时附带的纯转换 <code>else</code> 回退改写为旧变体（如 <code>State.Idle</code>）</td></tr>
+<tr><td style="text-align: left">停在模组注入挂起点上的任务（如 <code>yield #channel</code>）</td><td style="text-align: left">按启动时的原始参数从任务根（如 <code>behave</code>）重新开始；若任务根本身属于已卸载的模组，则取消该任务</td></tr>
+<tr><td style="text-align: left">模组新增的内容编号（<code>Id&lt;T&gt;</code>）与持久动作（<code>action</code>）</td><td style="text-align: left">编号按符号表重映射；缺失条目与缺失动作按声明的迁移或缺失策略处理</td></tr>
+</tbody>
+</table>
+</div>
+<p>接下来读什么：<a href="permissions.html">权限边界</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../mods/view-mods.html" data-path="mods/view-mods.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">表现域模组</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/permissions.html" data-path="mods/permissions.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">权限边界</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

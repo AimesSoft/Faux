@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>值与变量 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/values-and-variables.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="值与变量"><a class="header" href="#值与变量">值与变量</a></h1>
+<p>本页介绍 Faux 里的常量、变量声明、语句换行规则，以及值语义的基本观念。</p>
+<h2 id="常量与变量"><a class="header" href="#常量与变量">常量与变量</a></h2>
+<p>Faux 用三种关键字引入名字：<code>const</code> 定义模块级常量，<code>let</code> 绑定不可变的局部值，<code>var</code> 声明可变的槽（写在函数体内是局部变量，写在模块顶层则声明会话状态，见 <a href="module-state.html">模块状态</a>）。</p>
+<pre><code class="language-fx">module demo.values : sim
+
+const max_hp: i32 = 100
+const step_cost: i32 = 5
+
+fn remaining_hp(hits: i32) -&gt; i32 {
+    var hp = max_hp
+    for _ in 0..hits {
+        hp = max(0, hp - step_cost)
+    }
+    hp
+}
+</code></pre>
+<p>模块级 <code>const</code> 必须显式写出类型。函数体内的 <code>let</code> 和 <code>var</code> 可以从初值推导类型，必要时也可以手动标注（例如 <code>var nearest: i32? = none</code>）。</p>
+<p><code>let</code> 绑定的名字不能重新赋值；需要反复修改的变量（例如循环累加器或计数器）用 <code>var</code> 声明。</p>
+<p>变量在声明时必须给出初值，不能只写名字和类型而不初始化。普通的 <code>let</code> 和 <code>var</code> 只接受一定能对上的模式（单个名字、<code>_</code> 或由它们组成的元组，例如 <code>let (a, b) = pair()</code>）；可能对不上的模式（例如拆开可选值或匹配特定枚举变体）要写在 <code>if let</code>、<code>guard let</code> 或 <code>match</code> 里（见 <a href="control-flow.html">控制流</a>）。</p>
+<h2 id="一切状态都是值"><a class="header" href="#一切状态都是值">一切状态都是值</a></h2>
+<p>Faux 没有引用类（<code>class</code>）。结构体、枚举、数组和 Map 在逻辑上都是值：把一个变量的值赋给另一个变量后，两份数据在逻辑上互相独立，改其中一份不会悄悄改变另一份。</p>
+<p>如果要就地修改模块状态、集合元素或另一份变量的内部字段，不能把值拷给 <code>let</code>，而要显式取得指向那个槽的“位置”（用 <code>alias</code> 给位置起名字，或用 <code>&amp;</code> 把位置传给函数）。副本与位置的区别见 <a href="places.html">位置与别名</a>。</p>
+<h2 id="注释与换行规则"><a class="header" href="#注释与换行规则">注释与换行规则</a></h2>
+<p>单行注释使用 <code>//</code>，文档注释使用 <code>///</code>。</p>
+<p>语句以换行结束，不需要在行尾写分号；把两条短语句写在同一行时可以用 <code>;</code> 隔开。列表里的项之间必须用逗号或换行隔开。下面几种情况语句会自动延续到下一行：</p>
+<ul>
+<li>行尾是二元运算符、逗号，或处于尚未闭合的 <code>(</code>、<code>[</code> 内部。</li>
+<li>下一行以 <code>else</code>、<code>.</code> 或二元运算符开头（<code>-</code> 除外，因为它可以作为下一条语句的一元负号开头）。</li>
+</ul>
+<pre><code class="language-fx">struct Point { x: i32, y: i32 }
+
+fn shift(p: Point, dx: i32, dy: i32) -&gt; Point {
+    let moved = Point {
+        x: p.x + dx
+        y: p.y + dy
+    }
+    moved
+}
+</code></pre>
+<p>代码块（<code>{ ... }</code>）最后一个表达式的值就是这个块的值；如果函数有返回值，最后一行的表达式不需要写 <code>return</code>。</p>
+<h2 id="命名约定"><a class="header" href="#命名约定">命名约定</a></h2>
+<p>词法上标识符允许任何字母字符；本文档中的示例约定标识符用英文，注释与示例文本用中文。<code>next</code> 和 <code>host</code> 只在补丁体内部有特殊含义，在普通代码里是一般标识符。</p>
+<p>接下来读什么：<a href="built-in-types.html">内建类型</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../evolution.html" data-path="evolution.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">从可扩展到可演化</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/built-in-types.html" data-path="tour/built-in-types.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">内建类型</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>故障与可选值 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/faults.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="故障与可选值"><a class="header" href="#故障与可选值">故障与可选值</a></h1>
+<p>本页说明 Faux 如何区分“可预期的业务缺失”与“运行时故障（<code>trap</code>）”，以及两类情况各自的处理方式。</p>
+<h2 id="两类不同的失败"><a class="header" href="#两类不同的失败">两类不同的失败</a></h2>
+<p>在模拟逻辑里，很多“找不到”是正常状态的一部分：要找的键尚未写入、可选字段为空、目标记录刚被删除。这类可预期的缺失用可选类型 <code>T?</code> 通过普通返回值表达：</p>
+<pre><code class="language-fx">module demo.faults : sim
+
+struct Account { balance: i32 }
+var accounts: Map&lt;Text, Account&gt; = Map()
+
+// 账户可能尚未创建或余额不足，缺失时直接返回
+fn transfer(from: Text, to: Text, amount: i32) -&gt; bool {
+    guard alias src = accounts[from]?, src.balance &gt;= amount else { return false }
+    guard alias dst = accounts[to]? else { return false }
+    src.balance -= amount
+    dst.balance += amount
+    true
+}
+</code></pre>
+<p>另一类错误说明程序已经违背了基本前提，继续执行只会留下损坏的状态，称为运行时故障（<code>trap</code>）。会触发故障的常见情况包括：</p>
+<ul>
+<li>普通整数算术溢出或整数除零</li>
+<li>强制访问已经失效的逻辑位置（见 <a href="places.html">位置与别名</a>）</li>
+<li>同一次调用显式传入两个重叠的可写 <code>inout</code> 实参</li>
+<li>对缺失值（<code>none</code>）使用 <code>!</code> 强制解包</li>
+<li>数组下标越界或直接读取 <code>Map</code> 中不存在的键</li>
+<li>调用声明了返回值、但运行时和外壳都未提供实现的外部函数</li>
+<li>确定性燃料耗尽</li>
+</ul>
+<p>注意：浮点除零按 IEEE 规则产生无穷大或统一 NaN，不触发整数式的故障。</p>
+<h2 id="没有异常普通模拟代码不能捕获故障"><a class="header" href="#没有异常普通模拟代码不能捕获故障">没有异常，普通模拟代码不能捕获故障</a></h2>
+<p>Faux 没有 <code>try / catch</code> 异常机制。在模拟域（<code>sim</code>）中，普通代码不能捕获故障，也不能原地跳过出错语句继续执行。</p>
+<p>在多段逻辑、多模组交错运行的执行步里，故障发生前可能已经有一半状态被改写；吞掉故障或跳过一步会让后续代码在半成品状态上继续推进并破坏存档。</p>
+<h2 id="故障发生后会怎样"><a class="header" href="#故障发生后会怎样">故障发生后会怎样</a></h2>
+<ul>
+<li>模拟域（<code>sim</code>）故障：立即中止当前步（在游戏框架中即当前帧），将本步内此前全部执行段产生的状态写入、位置见证历史、出箱事件、新投递任务与待提交请求整体回滚到步首检查点，且不执行已登记的 <code>defer</code>。会话进入停机状态并保存完整故障记录（包含帧号、出错文件与行列、函数名、模块名、是否属于模组及故障原因），交由外壳让用户决定原样重试、调整模组列表重开或按恢复流程处理。</li>
+<li>表现域（<code>view</code>）故障：只终止出错的表现单元、丢弃它当帧尚未发布的绘制与界面输出并报告外壳，不会回滚也不会中断模拟。</li>
+<li>加载期故障：数据阶段或织入过程中发生任何错误，均直接拒绝本次加载，不发布半成品，也不替换当前会话。</li>
+</ul>
+<p>模组出错时的完整案例见 <a href="../mods/failure-and-uninstall.html">故障与卸载迁移</a>。</p>
+<p>接下来读什么：<a href="using-std.html">用标准库写小程序</a>，或进入“写游戏”一章，从 <a href="../game/world-and-entities.html">游戏框架、实体与组件</a> 开始。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/type-index-and-forms.html" data-path="tour/type-index-and-forms.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">类型下标与声明形式</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/using-std.html" data-path="tour/using-std.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">用标准库写小程序</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

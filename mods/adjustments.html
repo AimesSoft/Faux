@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>可交换的数值修改 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/adjustments.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="可交换的数值修改"><a class="header" href="#可交换的数值修改">可交换的数值修改</a></h1>
+<p>本页介绍专用于数值平衡的四种可交换修改：<code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code>，以及它们如何把多个模组的数值改动合成与加载顺序无关的一次计算。</p>
+<h2 id="为什么不直接用普通-around-改数值"><a class="header" href="#为什么不直接用普通-around-改数值">为什么不直接用普通 <code>around</code> 改数值</a></h2>
+<p>如果模组甲把血量加 5，模组乙把血量乘 2，两者都写普通 <code>around</code> 或 <code>map</code>：</p>
+<ul>
+<li>甲在外、乙在内时，先乘 2 再加 5：原值 12 变成 <code>12 * 2 + 5 = 29</code>。</li>
+<li>乙在外、甲在内时，先加 5 再乘 2：原值 12 变成 <code>(12 + 5) * 2 = 34</code>。</li>
+</ul>
+<p>更隐蔽的问题在于溢出检查：对 <code>i8</code> 最大值先加 1 再减 1，按普通整数运算会中途溢出报错，而先减 1 再加 1 却能通过。即使全是加法，普通补丁也不能凭直觉交换顺序。</p>
+<h2 id="本体与两个数值模组"><a class="header" href="#本体与两个数值模组">本体与两个数值模组</a></h2>
+<p>先看一个极小的本体规则模块 <code>game.rules</code>，定义了刷怪间隔常量和按波次计算敌人血量的函数：</p>
+<pre><code class="language-fx">module game.rules : sim
+
+const spawn_interval: i32 = 10
+
+fn enemy_hp(wave: i32) -&gt; i32 {
+    #hp (10 + wave * 2)
+}
+</code></pre>
+<p>现在两个彼此不知情的模组同时调整这些数值：</p>
+<pre><code class="language-fx">// 模组一：给每波敌人血量加 5
+module tough_enemies : sim
+use game.rules.enemy_hp
+
+patch extra_hp on enemy_hp at expr #hp {
+    add 5
+}
+</code></pre>
+<pre><code class="language-fx">// 模组二：缩短刷怪间隔上限，并把血量加 3 再翻倍
+module hard_mode : sim
+use game.rules.{spawn_interval, enemy_hp}
+
+patch faster_waves on spawn_interval {
+    at_most 4
+}
+
+patch scale_hp on enemy_hp at expr #hp {
+    add 3
+    scale 2
+}
+</code></pre>
+<p>同一个补丁里可以写多条修改（如 <code>scale_hp</code> 同时写了 <code>add 3</code> 和 <code>scale 2</code>），也可以直接落在常量上（如 <code>faster_waves on spawn_interval</code>）。<code>add</code>、<code>scale</code>、<code>at_least</code>、<code>at_most</code> 后面的数值必须是常量表达式（字面量、常量的名字以及它们的算术运算），这样多个模组的合并结果才能保证与加载顺序无关。</p>
+<h2 id="合成规则"><a class="header" href="#合成规则">合成规则</a></h2>
+<p>落在同一个节点上的全部可交换修改不会按模组顺序逐个求值，而是合并成一次固定次序的计算：</p>
+<ol>
+<li>将节点原值加上所有 <code>add</code> 的总和；</li>
+<li>乘以所有 <code>scale</code> 的乘积；</li>
+<li>与所有 <code>at_least</code> 中的最大值取较大者作为下限；</li>
+<li>与所有 <code>at_most</code> 中的最小值取较小者作为上限；</li>
+<li>中间过程按精确值计算，最后统一做一次目标整数类型的范围检查。</li>
+</ol>
+<p>以上面的第 1 波敌人为例（原值 <code>10 + 1 * 2 = 12</code>），同时安装 <code>tough_enemies</code>（<code>add 5</code>）和 <code>hard_mode</code>（<code>add 3</code>、<code>scale 2</code>）：无论哪个模组排在前面，<code>enemy_hp(1)</code> 的结果始终是 <code>(12 + 5 + 3) * 2 = 40</code>，<code>spawn_interval</code> 始终为 <code>4</code>。对 <code>i8</code> 最大值同时施加 <code>add 1</code> 与 <code>add -1</code> 时，按精确值合并为 <code>+0</code>，最后检查范围通过，不会因顺序不同而中途溢出。</p>
+<p>如果模组的数值改动无法表达为这四种形式（例如需要按实时血量或地图位置动态计算），再使用普通 <code>map</code> 或 <code>around</code>，并在需要时配合显式顺序约束（见下一页 <a href="ordering-and-conflicts.html">顺序与冲突</a>）。</p>
+<p>接下来读什么：<a href="ordering-and-conflicts.html">顺序与冲突</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../mods/extending-types.html" data-path="mods/extending-types.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">扩展结构与枚举</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/ordering-and-conflicts.html" data-path="mods/ordering-and-conflicts.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">顺序与冲突</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

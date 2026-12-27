@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>内建类型 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/built-in-types.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="内建类型"><a class="header" href="#内建类型">内建类型</a></h1>
+<p>本页介绍 Faux 的整数、溢出语义、定点数与浮点数、布尔、文本、元组以及可选类型。</p>
+<h2 id="整数与溢出检查"><a class="header" href="#整数与溢出检查">整数与溢出检查</a></h2>
+<p>Faux 的整数一律显式写出符号与位宽，没有随平台字长变化的默认整型：</p>
+<ul>
+<li>有符号整数：<code>i8</code>、<code>i16</code>、<code>i32</code>、<code>i64</code></li>
+<li>无符号整数：<code>u8</code>、<code>u16</code>、<code>u32</code>、<code>u64</code></li>
+</ul>
+<p>普通整数的算术运算默认带溢出检查：溢出和整数除零都会直接触发运行时故障，不会静默回绕出负数。这样能避免“类型合法但数值已经错乱”的数据继续污染程序状态。</p>
+<p>需要回绕或饱和语义时（例如伪随机数生成器或计分上限），使用包装类型 <code>Wrap&lt;T&gt;</code> 与 <code>Sat&lt;T&gt;</code>；它们不与普通整数静默混算，需要取回普通整数时访问 <code>.value</code>：</p>
+<pre><code class="language-fx">module demo.types : sim
+
+struct RngState { state: Wrap&lt;u64&gt; }
+var rng: RngState = default
+
+fn next_rand(limit: u32) -&gt; u32 {
+    alias state = rng.state
+    state = state * 6364136223846793005 + 1442695040888963407
+    u32((state &gt;&gt; 33).value % u64(limit))
+}
+</code></pre>
+<p>字面量的具体类型优先取自周围表达式的上下文，例如上面的 <code>6364136223846793005</code> 推导为 <code>Wrap&lt;u64&gt;</code>，<code>0.25</code> 在需要时推导为 <code>fix</code>。当上下文没有依据时，整数字面量默认为 <code>i32</code>；小数字面量在 <code>sim</code> 域默认为 <code>fix</code>，在 <code>view</code> 域默认为 <code>f32</code>，在 <code>any</code> 和 <code>gpu</code> 域则必须显式写出类型。</p>
+<h2 id="定点数与浮点数"><a class="header" href="#定点数与浮点数">定点数与浮点数</a></h2>
+<ul>
+<li><code>fix</code>：32.32 定点数，适合坐标步进、物理速率这类既要小数又要跨平台逐位一致的计算。</li>
+<li><code>f32</code>、<code>f64</code>：IEEE 浮点数。在模拟域（<code>sim</code>）中，浮点运算和三角函数按严格数值与软件数学库求值，NaN 统一化，浮点除零遵循 IEEE 规则而不触发整数式故障；在表现域（<code>view</code>）中允许宽松数值。</li>
+</ul>
+<pre><code class="language-fx">const walk_speed: fix = 0.25
+
+fn wave(turns: fix) -&gt; fix {
+    1.0 + 0.5 * sin_turns(turns)
+}
+</code></pre>
+<p>不同数值类型之间通过显式转换函数互转，如 <code>i32(x)</code>、<code>u32(n)</code>、<code>fix(x)</code>、<code>f32(x)</code>。整数的逐位运算（<code>bit_and</code>、<code>bit_or</code>、<code>bit_xor</code>）以及 <code>fix</code> 与其底层 <code>i64</code> 的互换（<code>fix_to_bits</code>、<code>fix_from_bits</code>）由 <code>std.bits</code> 提供；取整除法、平方根、指数对数、插值与角度计算见 <code>std.math</code>（详见 <a href="../reference/std.html">标准库</a>）。</p>
+<h2 id="布尔文本与元组"><a class="header" href="#布尔文本与元组">布尔、文本与元组</a></h2>
+<ul>
+<li>布尔类型 <code>bool</code>，字面量 <code>true</code>、<code>false</code>，逻辑运算写作 <code>and</code>、<code>or</code>、<code>not</code>。比较运算符不能链式连写（不能写 <code>0 &lt;= x &lt; 32</code>）。</li>
+<li>文本类型 <code>Text</code>，字面量用双引号包裹，支持 <code>\n</code>、<code>\t</code>、<code>\\</code>、<code>\"</code> 转义，可用 <code>+</code> 拼接，如 <code>"物品：" + name</code>。引入 <code>std.text.*</code> 后，可以直接在文本上用点号调用按 Unicode 码点计数的常用方法，如 <code>codes()</code>、<code>len()</code>、<code>slice</code>、<code>find</code>、<code>split</code>、<code>replace</code>、<code>trim</code>、<code>upper</code>、<code>lower</code>、<code>width</code>、<code>pad_left</code>、<code>pad_right</code>、<code>to_int</code> 与 <code>to_fix</code>（以及数组上的 <code>join</code> 和 <code>text_from_codes</code>）。</li>
+<li>元组写作 <code>(A, B)</code>，适合打包少量相关值（如坐标对、物品名与数量 <code>(Text, i32)</code> 或一次返回多个结果的函数）。</li>
+</ul>
+<h2 id="可选类型"><a class="header" href="#可选类型">可选类型</a></h2>
+<p>Faux 没有 <code>null</code>。可能缺失的值写作 <code>T?</code>，空值写作 <code>none</code>。需要 <code>T?</code> 的地方可以直接给出 <code>T</code> 值（自动包装成有值的可选值），但这条规则只对值成立；传递位置（<code>&amp;x</code> 给 <code>ref</code> / <code>inout</code> 参数）或移交所有权（<code>move x</code> 给 <code>own</code> 参数）时，类型必须完全一致。</p>
+<p>在映射查找、类型下标等可能缺失的操作后加 <code>?</code> 会得到可选值，用 <code>??</code> 提供默认值，用 <code>!</code> 表示断言目标必然存在（缺失则触发故障）：</p>
+<pre><code class="language-fx">struct Bag { items: Map&lt;Text, i32&gt;, equipped: Text? }
+
+fn add_item(items: inout Map&lt;Text, i32&gt;, name: Text, count: i32) {
+    items[name] = (items[name]? ?? 0) + count
+}
+</code></pre>
+<p>如何用 <code>if let</code> 和 <code>guard let</code> 拆开可选值见 <a href="control-flow.html">控制流</a>；可选值与故障的边界见 <a href="faults.html">故障与可选值</a>。</p>
+<p>接下来读什么：<a href="functions.html">函数与传递方式</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/values-and-variables.html" data-path="tour/values-and-variables.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">值与变量</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../tour/functions.html" data-path="tour/functions.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">函数与传递方式</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

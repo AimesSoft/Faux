@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>选择器与宿主变量 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/selectors.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="选择器与宿主变量"><a class="header" href="#选择器与宿主变量">选择器与宿主变量</a></h1>
+<p>本页介绍如何用 <code>at</code> 选择器定位函数体内部的单个节点（包括调用、锚点、结构路径）、用 <code>#名</code> 与 <code>#名:</code> 标记表达式或语句锚点、用 <code>host.</code> 访问宿主作用域里的变量，以及选择器在编译、加载与本体升级时的绑定机制。</p>
+<h2 id="选中函数体内部的一处"><a class="header" href="#选中函数体内部的一处">选中函数体内部的一处</a></h2>
+<p>在 <code>patch 名字 on 目标</code> 之后加上 <code>at 选择器</code>，就可以把补丁落在函数体内的某一个节点上，而不需要重写整个函数。支持的选择器包括：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">选择器写法</th><th style="text-align: left">选中的节点</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>at call f</code> 或 <code>at call f[2]</code></td><td style="text-align: left">函数体内对 <code>f</code> 的那次调用（内层施用节点，实参已求值）；方法调用写上类型名，如 <code>at call V.twice</code>；不写序号时要求恰好匹配一处</td></tr>
+<tr><td style="text-align: left"><code>at #名</code></td><td style="text-align: left">按 <code>#名</code>（表达式锚点）或 <code>#名:</code>（语句锚点）所标节点自身种类绑定</td></tr>
+<tr><td style="text-align: left"><code>at expr #名</code></td><td style="text-align: left">用 <code>#名</code> 标记的整棵表达式节点，或用 <code>#名:</code> 标记的整条语句节点</td></tr>
+<tr><td style="text-align: left"><code>at match 枚举名</code></td><td style="text-align: left">函数体内匹配该枚举的 <code>match</code> 表达式（配合 <code>case</code> 增加分支）</td></tr>
+<tr><td style="text-align: left"><code>at init 局部名</code></td><td style="text-align: left">某个局部变量的初值表达式</td></tr>
+<tr><td style="text-align: left"><code>at 步骤 &gt; 步骤 …</code> 或 <code>at .. &gt; 步骤</code></td><td style="text-align: left">从声明出发按语法结构一步步定位到单个节点，如 <code>at if &gt; then &gt; call max &gt; arg 2</code>、<code>at .. &gt; lit 5</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="本体与补丁示例"><a class="header" href="#本体与补丁示例">本体与补丁示例</a></h2>
+<p>先看一个极小的本体模块 <code>game.combat</code>：<code>attack</code> 内部调用了一次 <code>hit_bonus(level)</code>，并用 <code>#base</code> 标记了总伤害表达式：</p>
+<pre><code class="language-fx">module game.combat : sim
+use std.game.*
+
+struct Hero { hp: i32, power: i32 }
+impl Component for Hero {}
+
+fn hit_bonus(level: i32) -&gt; i32 {
+    level * 2
+}
+
+fn attack(attacker: Entity, target: Entity, level: i32) {
+    guard let hero = attacker[Hero]? else { return }
+    guard alias foe = target[Hero]? else { return }
+    let base = #base (hero.power + hit_bonus(level))
+    foe.hp = max(0, foe.hp - base)
+}
+</code></pre>
+<p>模组 <code>crit_mod</code> 分别用 <code>at call hit_bonus</code> 和 <code>at expr #base</code> 改写 <code>attack</code> 内部的两处计算：</p>
+<pre><code class="language-fx">module crit_mod : sim
+use game.combat.{attack, hit_bonus}
+
+// 包裹 attack 内部对 hit_bonus 的那次调用，并读取宿主局部变量 hero
+patch power_bonus on attack at call hit_bonus {
+    around(level) -&gt; i32 {
+        next(level) + host.hero.power
+    }
+}
+
+// 包裹 #base 标记的整个表达式，将结果翻倍
+patch double_base on attack at expr #base {
+    map(dmg) { dmg * 2 }
+}
+</code></pre>
+<h3 id="at-call-的求值时机与参数列表"><a class="header" href="#at-call-的求值时机与参数列表"><code>at call</code> 的求值时机与参数列表</a></h3>
+<p><code>at call</code> 选中调用的内层节点：进入补丁时，目标函数与实参都已求值完毕。不调用 <code>next</code> 不会撤销实参表达式已经产生的副作用；调用多次 <code>next</code> 也不会把实参表达式重新求一遍，而是把已求得的值与同一个逻辑位置交给下游（也可以按原签名显式改传实参）。</p>
+<p><code>at call f</code> 对应补丁的参数列表由 <code>f</code> 的声明决定：按声明顺序逐个对应，类型取这次调用实际确定的具体类型，传递方式（按值、<code>ref</code>、<code>inout</code>、<code>own</code>）保持不变。写成 <code>x.f(...)</code> 形式的方法调用中，接收者 <code>x</code> 排在第一个参数位；调用处省略、使用了默认值的参数也包含在参数列表里。</p>
+<p>选中类型上的方法调用时，选择器里必须写上类型名，例如 <code>at call V.twice</code>；只写方法名 <code>twice</code> 会找不到目标。</p>
+<p><code>spawn</code>、<code>destroy</code>、<code>emit</code> 由运行器直接执行，补丁包不住它们。无论是把它们直接作为 <code>on</code> 的目标，还是在函数体内写 <code>at call spawn</code>、<code>at call destroy</code>、<code>at call emit</code>，编译器都会报错。需要改写这样的地方，可以给调用它的函数打补丁，或者由本体在那条语句上加 <code>#名:</code> 标签，再通过 <code>at #名</code> 选中那条语句。</p>
+<p>如果函数体里多次调用同一个函数，可以用序号（从 <code>1</code> 起）选中特定一次：</p>
+<pre><code class="language-fx">// 本体
+module base : sim
+
+fn step(x: i32) -&gt; i32 { x + 1 }
+
+fn twice(x: i32) -&gt; i32 {
+    let a = step(x)
+    step(a)
+}
+</code></pre>
+<pre><code class="language-fx">// 模组：只改第二次调用 step
+module boost_mod : sim
+use base.twice
+
+patch boost_second on twice at call step[2] {
+    around(x) -&gt; i32 { next(x) * 10 }
+}
+</code></pre>
+<h3 id="表达式锚点名-与-at-expr-名"><a class="header" href="#表达式锚点名-与-at-expr-名">表达式锚点：<code>#名</code> 与 <code>at expr #名</code></a></h3>
+<p>本体作者可以在表达式前写 <code>#名</code> 给出一个承诺跨版本保持的稳定节点（要标记更大的表达式就加括号，如 <code>#base (a + b)</code>）。与 <code>at call</code> 不同，<code>at expr #名</code>（或 <code>at #名</code>）选中整棵外层表达式：<code>around</code> 里如果不调用 <code>next()</code>，原表达式及其所有子表达式都不会求值；调用两次 <code>next()</code> 则会从头求值两次。</p>
+<h3 id="语句标签名-与-at-名"><a class="header" href="#语句标签名-与-at-名">语句标签：<code>#名:</code> 与 <code>at #名</code></a></h3>
+<p>在语句前写 <code>#名:</code> 可以把整条语句标成具名节点。冒号区分语句标签（<code>#名: 语句</code>）与表达式标签（<code>#名 表达式</code>），换行不改变含义；同一个声明里锚点的名字不能重复。</p>
+<p>允许用 <code>#名:</code> 标记的语句包括：赋值、<code>let</code>、表达式语句、<code>if</code>、<code>for</code>、<code>while</code>、<code>loop</code> 和 <code>return</code>。</p>
+<p>用 <code>at #名</code>（或 <code>at expr #名</code>）选中语句节点时，遵循以下规则：</p>
+<ul>
+<li><code>next()</code> 执行整条被包语句，不交出值。</li>
+<li>可用的通知形式是 <code>before</code>、<code>after</code>、<code>around</code>、<code>replace</code>，均不接收参数，也不交出结果。</li>
+<li>被包住的 <code>let</code> 语句引入的名字在后面的语句中仍然可见；因此包住 <code>let</code> 语句的 <code>around</code> 和 <code>replace</code> 必须能证明每条正常路径恰好执行一次 <code>next()</code>，否则编译报错。如果只想改写 <code>let</code> 的初值而不包住整条语句，改用 <code>at init 名字</code>。</li>
+</ul>
+<p>下面的本体模块 <code>game.pipeline</code> 分别用 <code>#calc:</code> 标记了一条 <code>let</code> 语句、用 <code>#record:</code> 标记了一条表达式语句，模组 <code>trace_mod</code> 用 <code>at #calc</code> 和 <code>at #record</code> 在两处插桩：</p>
+<pre><code class="language-fx">// pipeline.fx（本体）
+module game.pipeline : sim
+
+struct TraceState { items: [Text] }
+var trace: TraceState = default
+
+fn execute(x: i32) -&gt; i32 {
+    #calc: let doubled = x * 2
+    #record: trace.items.push("值=" + format(doubled))
+    doubled
+}
+
+fn demo() -&gt; i32 {
+    let v = execute(6)
+    for line in trace.items {
+        print(line)
+    }
+    v
+}
+</code></pre>
+<pre><code class="language-fx">// trace_mod.fx（模组）
+module trace_mod : sim
+use game.pipeline.{trace, execute}
+
+patch around_calc on execute at #calc {
+    around() {
+        trace.items.push("准备计算")
+        next()
+    }
+}
+
+patch around_record on execute at #record {
+    before {
+        trace.items.push("记录前")
+    }
+    after {
+        trace.items.push("记录后")
+    }
+}
+</code></pre>
+<p>运行 <code>fauxc run pipeline.fx --mod trace_mod.fx --call game.pipeline.demo --frames 0</code>，输出为：</p>
+<pre><code class="language-text">准备计算
+记录前
+值=12
+记录后
+12
+</code></pre>
+<h3 id="结构路径选择器"><a class="header" href="#结构路径选择器">结构路径选择器</a></h3>
+<p>当本体没有预先留 <code>#名</code> 锚点，或者要精确选中某次调用的某个实参、某个分支里的字面量或表达式时，可以用结构路径选择器从目标声明出发一步步往里走。</p>
+<p>路径里的 <code>&gt;</code> 表示“直接下一层”（不是大于号），<code>..</code> 表示跳过零层或多层（<code>..</code> 不能写在路径末尾）。对函数而言，如果第一步不写 <code>body</code> 或 <code>..</code>，路径会自动从函数体顶层开始匹配。例如 <code>at if &gt; then &gt; call max &gt; arg 2</code> 选中顶层 <code>if</code> 的 <code>then</code> 分支里对 <code>max</code> 调用的第 2 个实参，<code>at .. &gt; lit 5</code> 选中函数内任意深度的字面量 <code>5</code>。</p>
+<p>每一步可以是以下形式之一：</p>
+<ul>
+<li>带参数的步骤：<code>call 名字</code>（选方法调用时同样写上类型名，如 <code>call V.twice</code>）、<code>match 类型</code>、<code>let 名字</code>、<code>field 名字</code>、<code>init 名字</code>、<code>name 名字</code>、<code>arg 序号</code>（从 <code>1</code> 起的正整数）、<code>binary 运算符</code>（如 <code>binary +</code>、<code>binary ==</code>、<code>binary and</code>、<code>binary ??</code>）、<code>lit 值</code>（整数、小数、带负号的数值、字符串以及 <code>true</code>、<code>false</code>、<code>none</code>）。</li>
+<li>单词步骤：控制与语句节点 <code>if</code>、<code>then</code>、<code>else</code>、<code>cond</code>、<code>loop</code>（匹配 <code>for</code>、<code>while</code> 和 <code>loop</code>）、<code>body</code>、<code>return</code>、<code>fn</code>（匿名函数）、<code>block</code>、<code>assign</code>、<code>alias</code>、<code>guard</code>、<code>with</code>、<code>break</code>、<code>continue</code>、<code>yield</code>、<code>defer</code>、<code>start</code>、<code>define</code>、<code>default</code>（函数参数默认值），以及表达式节点 <code>array</code>、<code>tuple</code>、<code>record</code>、<code>update</code>、<code>index</code>、<code>unary</code>、<code>try</code>、<code>force</code>。</li>
+</ul>
+<p>如果同一层里出现多个相同步骤，在步后面写 <code>#序号</code>（从 <code>1</code> 起）区分，例如 <code>call max #2</code> 表示这一层的第二次 <code>max</code> 调用。</p>
+<p>路径必须恰好选中一处。如果命中 0 处或超过 1 处，编译器会报错；命中多处时，错误信息会列出所有候选节点各自的完整路径，直接从中抄一条写进 <code>at</code> 后面即可：</p>
+<pre><code class="language-text">选择器应当恰好选中一处，实际选中 2 处：body &gt; if &gt; then &gt; lit 0；body &gt; if &gt; else &gt; lit 0
+</code></pre>
+<p>下面的本体模块 <code>game.calc</code> 包含一个类型方法 <code>V.twice</code> 和两处 <code>max</code> 调用，模组 <code>calc_mod</code> 用结构路径选择器与方法调用选择器分别改写三处：</p>
+<pre><code class="language-fx">// calc.fx（本体）
+module game.calc : sim
+
+struct V { n: i32 }
+fn V.twice(self: V) -&gt; i32 { self.n * 2 }
+
+fn score(v: V, bonus: bool) -&gt; i32 {
+    if bonus {
+        max(v.twice(), 3) + max(1, 4)
+    } else {
+        5
+    }
+}
+
+fn demo() -&gt; i32 {
+    score(V { n: 2 }, true) * 100 + score(V { n: 2 }, false)
+}
+</code></pre>
+<pre><code class="language-fx">// calc_mod.fx（模组）
+module calc_mod : sim
+use game.calc.{V, score}
+
+patch raise_second on score at if &gt; then &gt; binary + &gt; call max #2 &gt; arg 2 {
+    add 6
+}
+
+patch raise_fallback on score at .. &gt; lit 5 {
+    add 2
+}
+
+patch boost_twice on score at call V.twice {
+    map(r) { r + 1 }
+}
+</code></pre>
+<p>不装模组运行 <code>fauxc run calc.fx --call game.calc.demo --frames 0</code> 返回 <code>805</code>；加上 <code>--mod calc_mod.fx</code> 后，<code>v.twice()</code> 变为 <code>5</code>、第二个 <code>max</code> 的第 2 个实参变为 <code>10</code>、<code>else</code> 里的 <code>5</code> 变为 <code>7</code>，返回 <code>1507</code>。</p>
+<h2 id="访问宿主变量host"><a class="header" href="#访问宿主变量host">访问宿主变量：<code>host.</code></a></h2>
+<p>在补丁体内部访问被包位置上可见的宿主变量，必须带 <code>host.</code> 前缀：</p>
+<ul>
+<li>在函数体内补丁（如上面的 <code>power_bonus</code>）里，<code>host.hero</code> 引用该调用点上可见的宿主局部变量 <code>hero</code>。</li>
+<li>在函数边界补丁（例如 <code>map(r)</code>）里，<code>host.参数名</code> 引用被包函数的参数。</li>
+</ul>
+<p>强制使用 <code>host.</code> 前缀后，补丁自己声明的变量不会和宿主变量重名冲突。如果目标位置上并不存在这个宿主名字，编译器会直接报错。</p>
+<p>补丁体在织入后直接排进被包节点所在的函数里，与宿主共用变量槽：因此 <code>host.x</code> 就是宿主的那个变量本身，在补丁里写 <code>yield</code> 也与宿主自己写的没有区别。补丁可以读取、改写或按位置转发 <code>host.x</code>，但不能 <code>move host.x</code>；如果要接管宿主某个值的所有权，应当包住接收它的那次调用，从补丁的参数里获取。</p>
+<h2 id="绑定何时发生以及本体升级后会怎样"><a class="header" href="#绑定何时发生以及本体升级后会怎样">绑定何时发生，以及本体升级后会怎样</a></h2>
+<p>选择器和 <code>host.</code> 的查找不是在加载模组时临时搜索文本，而是分两步完成：</p>
+<ol>
+<li>编译模组时解析一次：对着模组针对的那个本体版本（在未织入其他模组、未做常量折叠的语法表示上）解析选择器和 <code>host.</code>。选择器里的名字按本体那个模块的视角查找，而不是按模组模块的 <code>use</code> 列表查找。解析结果——节点的持久编号、节点类型，以及 <code>host.</code> 用到的每个槽的类型和用法（读、写、取位置、消耗）——一起写入制品。</li>
+<li>加载模组时按编号核对：加载器直接按持久编号绑定并核对签名与槽记录。本体升级后，旧编号沿本体附带的迁移记录对应到新版本；对应不上或出现拆分歧义（例如本体把一处计算拆成了两步）时精确报错，不按行号或相似度猜测。因此本体别处新增了一次同名调用，或在外面多套了一层同名局部变量，都不会让旧模组悄悄改到别处。</li>
+</ol>
+<p>同样因为绑定总是在各自未织入的语法表示上进行，模组甲往某函数里插了一次 <code>step</code> 调用，不会变成模组乙眼里的“第二次调用”。</p>
+<p>接下来读什么：<a href="extending-types.html">扩展结构与枚举</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../mods/patches.html" data-path="mods/patches.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">补丁基础</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/extending-types.html" data-path="mods/extending-types.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">扩展结构与枚举</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

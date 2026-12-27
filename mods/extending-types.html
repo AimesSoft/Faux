@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>扩展结构与枚举 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "mods/extending-types.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="扩展结构与枚举"><a class="header" href="#扩展结构与枚举">扩展结构与枚举</a></h1>
+<p>本页介绍如何用 <code>extend</code> 给已有结构体或组件加字段，以及给已有枚举加变体和回退映射。</p>
+<h2 id="本体组件与状态枚举"><a class="header" href="#本体组件与状态枚举">本体：组件与状态枚举</a></h2>
+<p>先看一个极小的本体模块 <code>game.actor</code>：角色只有一个血量字段，状态只有 <code>Idle</code> 和 <code>Rest</code> 两种：</p>
+<pre><code class="language-fx">module game.actor : sim
+use std.game.*
+
+struct Hero { hp: i32 }
+impl Component for Hero {}
+enum State { Idle, Rest }
+
+fn act(hero: inout Hero, state: State) {
+    match state {
+        State.Idle =&gt; {}
+        State.Rest =&gt; { hero.hp += 5 }
+    }
+}
+</code></pre>
+<h2 id="给结构体或组件加字段"><a class="header" href="#给结构体或组件加字段">给结构体或组件加字段</a></h2>
+<p>用 <code>extend 类型名 { 字段: 类型 = 默认值 }</code> 可以向任意既有结构体（包括用作组件、事件或模块状态承载类型的结构体）添加新字段；扩展模块状态时，目标是承载该状态的结构体类型名，而不是 <code>var</code> 状态根的名字。扩展字段必须带默认值：</p>
+<pre><code class="language-fx">module guard_mod : sim
+use game.actor.{Hero, State, act}
+
+extend Hero { shield: i32 = 0 }
+</code></pre>
+<p>类型扩展在代码织入之前闭合：</p>
+<ul>
+<li>本体或其他模组里原本构造 <code>Hero { hp: 10 }</code> 的每一处代码，都会自动补齐 <code>shield: 0</code>，不需要修改原构造点。</li>
+<li>新增的 <code>shield</code> 此后就是 <code>Hero</code> 值本身的一部分，随它一同复制、离开原容器、比较相等和写入存档。</li>
+<li>模组随后可以像访问原生字段一样读写 <code>hero.shield</code>。</li>
+</ul>
+<h2 id="给枚举加变体与回退映射"><a class="header" href="#给枚举加变体与回退映射">给枚举加变体与回退映射</a></h2>
+<p>给已有枚举添加新变体同样使用 <code>extend</code>，并用 <code>else</code> 附带一个纯转换回退；接着可以用 <code>at match 枚举名</code> 加 <code>case</code> 分支给特定的 <code>match</code> 写出专门逻辑：</p>
+<pre><code class="language-fx">extend State { Guard(i32) else State.Idle }
+
+patch handle_guard on act at match State {
+    case State.Guard(amount) {
+        host.hero.shield += amount
+    }
+}
+</code></pre>
+<p>需要把新变体的负载转换给旧分支时，可以给负载起名字并在 <code>else</code> 中使用它。下面的例子把新增的 <code>Dash(speed)</code> 回退为双倍速度的 <code>Move</code>：</p>
+<pre><code class="language-fx">// 本体
+module game.move : sim
+
+enum MoveState { Idle, Move(i32) }
+
+fn speed_of(s: MoveState) -&gt; i32 {
+    match s {
+        MoveState.Idle =&gt; 0
+        MoveState.Move(n) =&gt; n
+    }
+}
+</code></pre>
+<pre><code class="language-fx">// 模组
+module dash_mod : sim
+use game.move.{MoveState, speed_of}
+
+extend MoveState { Dash(speed: i32) else MoveState.Move(speed * 2) }
+</code></pre>
+<p>调用 <code>speed_of(MoveState.Dash(4))</code> 时会借用 <code>MoveState.Move(8)</code> 的分支返回 <code>8</code>，但 <code>MoveState.Dash(4) == MoveState.Move(8)</code> 依然为 <code>false</code>。<code>else</code> 回退表达了两层含义：</p>
+<ol>
+<li>游戏中遇到没有专门处理新变体的穷尽 <code>match</code> 时，借用回退变体对应的分支去执行。</li>
+<li>回退只用来选分支和构造该分支所需的输入，不会改变值本身：它的真实 tag 依然是新变体，与回退变体比较不相等，存档里保存的也是新变体。</li>
+</ol>
+<p>执行 <code>match</code> 时遵循固定的求值顺序：被匹配的值只求值一次，依次尝试原有的各个分支，再尝试模组用 <code>case</code> 补充的分支；全都未命中时，才求值新变体声明的 <code>else</code> 回退，并用回退结果再比对一遍。</p>
+<p>因为模组用 <code>case</code> 加上的分支排在原有分支之后，它只能接住原有分支没有接住的情况；如果某个 <code>case</code> 的模式已经被原有分支全部覆盖，编译器会报错。</p>
+<p>因为 <code>else</code> 回退在模组卸载时还会用来把存档里残留的新变体改写为旧变体（见 <a href="failure-and-uninstall.html">故障与卸载迁移</a>），所以回退表达式必须是不依赖会话状态的纯转换。</p>
+<h2 id="内容种类优先用注册表"><a class="header" href="#内容种类优先用注册表">内容种类优先用注册表</a></h2>
+<p>要新增物品、方块、道具、配方这类内容条目时，应使用开放注册表（<code>registry</code> + <code>define</code>，见 <a href="first-mod.html">第一个模组：纯内容包</a>），而不是把大量内容塞进一个控制流枚举。<code>extend enum</code> 更适合数量有限、参与状态机分支的枚举（例如上面的 <code>State</code>）。</p>
+<p>接下来读什么：<a href="adjustments.html">可交换的数值修改</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../mods/selectors.html" data-path="mods/selectors.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">选择器与宿主变量</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../mods/adjustments.html" data-path="mods/adjustments.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">可交换的数值修改</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

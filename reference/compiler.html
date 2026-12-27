@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>编译器 fauxc - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "reference/compiler.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="编译器-fauxc"><a class="header" href="#编译器-fauxc">编译器 <code>fauxc</code></a></h1>
+<p>本页介绍命令行工具 <code>fauxc</code> 的检查模式、核心形导出模式（<code>emit</code>）与运行模式（<code>run</code>），以及各选项含义、输出格式、输入与状态导出 JSON 格式和错误报告方式。</p>
+<h2 id="命令用法"><a class="header" href="#命令用法">命令用法</a></h2>
+<p><code>fauxc</code> 提供检查、导出核心形分发制品（<code>emit</code>）、本体版本接口对齐（<code>api</code>）、模组兼容检查（<code>compat</code>）以及检查并用参考解释器运行（<code>run</code>）等模式：</p>
+<pre><code class="language-text">fauxc &lt;源文件&gt;…                                          检查
+fauxc emit &lt;源文件&gt;… [--mod 文件] [--base 版本] [--prior 旧本体目录] -o 目录  写出核心形
+fauxc api 制品.json --base 版本 [--prior 上一版.json] [--anchors 手工映射.json]
+fauxc compat 旧本体.json 新本体.json [模组.json…]
+fauxc run [选项] &lt;源文件&gt;…                               检查并运行
+    --mod &lt;文件&gt;                   这个文件属于模组（可以写多次）
+    --call &lt;函数&gt;                  开局先调用这个函数，如 game.setup
+    --frames &lt;帧数&gt;                推进多少帧（默认 60）
+    --input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;     在某一帧送入一条输入（可以写多次）
+    --save-dir &lt;目录&gt;              磁盘存档沙盒目录
+    --load-save &lt;槽名或文件路径&gt;   开局从槽名或存档文件恢复状态
+    --dump                         结束时以 JSON 打印整个状态
+fauxc --version                                          查看版本
+</code></pre>
+<p><code>compat</code> 需要在 <code>fauxc</code> 同目录下找到 <code>faux-pipeline</code>。从仓库根目录构建两个工具后，可以用 <code>examples/checkout/check.py</code> 复现<a href="../evolution.html">扩展兼容性检查</a>。</p>
+<pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
+cargo build --locked --release --manifest-path pipeline/Cargo.toml --bin faux-pipeline --target-dir compiler/target
+python3 examples/checkout/check.py
+</code></pre>
+<p>因为名字解析、类型检查和补丁绑定需要同时看到被引用的模块，调用时应把本体和参与运行或检查的模组源文件一并传入。标准库模块会按 <code>use</code> 自动补上，不用写；写了也可以，以写出来的文件为准。不传参数时，<code>fauxc</code> 会向标准错误输出用法提示并返回非零退出码。</p>
+<h2 id="示例程序"><a class="header" href="#示例程序">示例程序</a></h2>
+<p>本页下面的命令行输出都来自以下极小的示例程序 <code>game.fx</code> 和独立模组 <code>double_score.fx</code>：</p>
+<pre><code class="language-fx">// game.fx
+module game : sim
+use std.game.*
+use std.shell
+use std.shell.{SaveSlot, SaveTicket, snapshot}
+
+struct ScoreState { points: i32 }
+var score: ScoreState = default
+enum Command { Add(i32), Save(SaveSlot) }
+
+phase input
+phase logic after input
+
+fn add_points(n: i32) -&gt; i32 {
+    let gain = #gain (n + 1)
+    gain
+}
+
+fn write_save(ticket: own SaveTicket, slot: SaveSlot) {
+    shell.write_save(move ticket, slot, snapshot())
+}
+
+fn request_save(slot: SaveSlot) {
+    with ticket = shell.save_ticket(slot) {
+        write_save(move ticket, slot)
+    }
+}
+
+system run_commands in input {
+    for cmd in inputs::&lt;Command&gt;() {
+        match cmd {
+            Command.Add(n) =&gt; { score.points += add_points(n) }
+            Command.Save(slot) =&gt; request_save(slot)
+        }
+    }
+}
+
+system tick in logic {
+    score.points += add_points(1)
+}
+</code></pre>
+<pre><code class="language-fx">// double_score.fx（模组：把加分翻倍）
+module double_score : sim
+use game.add_points
+
+patch double_gain on add_points at expr #gain {
+    map(v) { v * 2 }
+}
+</code></pre>
+<h2 id="检查模式输出"><a class="header" href="#检查模式输出">检查模式输出</a></h2>
+<p>直接传入源文件时，<code>fauxc</code> 依次执行词法分析、语法分析、名字解析、类型检查、补丁绑定、织入与字节码生成。全部通过后打印统计摘要，并以退出码 <code>0</code> 结束：</p>
+<pre><code class="language-text">fauxc game.fx double_score.fx
+</code></pre>
+<pre><code class="language-text">5 个模块，63 个声明，148 处名字已解析
+类型：43 个表达式
+补丁：
+    double_score.double_gain → game.add_points（节点 13）
+签名：7 个结构，1 个枚举，44 个函数，0 个常量，2 个注册表
+指令：7 个函数，83 条；每帧 2 个系统
+</code></pre>
+<p>其中 <code>补丁：</code> 下列出每条补丁绑定的 <code>补丁模块.补丁名 → 目标模块.目标名</code>，括号内标明补丁落在整个声明边界还是函数体内的具体节点编号上。</p>
+<h2 id="导出核心形fauxc-emit"><a class="header" href="#导出核心形fauxc-emit">导出核心形：<code>fauxc emit</code></a></h2>
+<p><code>fauxc emit</code> 在通过前端检查后，为每个模块在 <code>-o</code> 指定的目录中写出 <code>&lt;模块名&gt;.json</code> 核心形制品（例如 <code>game.json</code>、<code>double_score.json</code>），供装载管线（<code>pipeline/</code>）和 Lean 4 核心形参考实现（<code>formal/</code>）消费：</p>
+<pre><code class="language-text">fauxc emit game.fx --mod double_score.fx -o out/core
+</code></pre>
+<p>未提供 <code>-o</code> 目录或编译检查未通过时，向标准错误输出原因并返回非零退出码。</p>
+<h2 id="运行模式fauxc-run"><a class="header" href="#运行模式fauxc-run">运行模式：<code>fauxc run</code></a></h2>
+<p><code>fauxc run</code> 在通过检查并生成字节码后，执行数据阶段装载、运行可选的开局函数，随后逐帧步进模拟与表现域系统。一帧内部的执行次序、出箱发布、回滚与燃料规则见 <a href="../game/running.html">一帧怎样运行</a>。</p>
+<h3 id="选项说明"><a class="header" href="#选项说明">选项说明</a></h3>
+<ul>
+<li><code>--mod &lt;文件&gt;</code>：将该源文件标记为模组并加入本次编译。可以重复出现多次；当两个补丁之间没有显式先后约束时，命令行中排在前面的模组在外层。被标记为模组的模块会在运行期计燃料，出错时故障记录也会标出它属于模组。</li>
+<li><code>--call &lt;函数&gt;</code>：在推进第 0 帧之前先调用一次指定的无参函数（使用全限定名，如 <code>game.setup</code>），作为一次单独提交的开局布置；调用成功后会打印该期间提交的 <code>print</code> 输出以及该函数的返回值（JSON 格式）。</li>
+<li><code>--frames &lt;帧数&gt;</code>：推进的帧数，省略时默认为 <code>60</code>。</li>
+<li><code>--input &lt;帧&gt;:&lt;类型&gt;:&lt;JSON&gt;</code>：在指定帧送入一条输入，可重复写多次。<code>&lt;帧&gt;</code> 从 <code>0</code> 开始，在推进该帧之前与当前帧号比对；<code>&lt;类型&gt;</code> 写类型名或 <code>模块.类型名</code>（如 <code>Command</code> 或 <code>game.Command</code>）；<code>&lt;JSON&gt;</code> 格式见下文。</li>
+<li><code>--save-dir &lt;目录&gt;</code>：指定磁盘存档沙盒目录，帧提交后履行存档请求时写入该目录下的 <code>.fauxsave.json</code> 文件。</li>
+<li><code>--load-save &lt;槽名或文件路径&gt;</code>：开局前从指定槽名（配合 <code>--save-dir</code>）或存档文件恢复会话状态。</li>
+<li><code>--dump</code>：运行结束后把当前完整会话状态以单行 JSON 打印到标准输出。</li>
+</ul>
+<h3 id="正常输出与故障输出"><a class="header" href="#正常输出与故障输出">正常输出与故障输出</a></h3>
+<p><code>fauxc run</code> 先打印与检查模式相同的编译摘要，随后按提交顺序打印 <code>std.core.print</code> 产生的已提交输出（装载期、<code>--call</code> 期间以及各已提交帧）与 <code>--call</code> 返回值，接着输出最终帧号，并逐行列出外壳处理记录（如存档结果）与表现域错误（如有）。例如运行 <code>game.fx</code> 并在第 2 帧送入存档指令：</p>
+<pre><code class="language-text">fauxc run game.fx \
+    --frames 5 --input '2:Command:{"Save":["slot1"]}'
+</code></pre>
+<p>末尾的运行输出为：</p>
+<pre><code class="language-text">运行到第 5 帧
+    第 2 帧：已存档到「slot1」
+</code></pre>
+<p>会话初始位于第 <code>0</code> 帧，<code>--input</code> 的帧号、外壳记录里的帧号和故障记录里的帧号都是那一帧开始时的帧号。如果挂入一个篡改存档槽位的模组（见 <a href="../mods/permissions.html">权限边界</a>），外壳会记录拒绝原因：</p>
+<pre><code class="language-text">运行到第 5 帧
+    第 2 帧：拒绝存档。票是发给「slot1」的，请求写的是「../../elsewhere」
+</code></pre>
+<p>模拟域中发生运行时故障时，整帧回滚并停止继续推进，随后打印故障位置与最终停住的帧号。例如某模组 <code>broken.fx</code> 在第 3 帧触发整数除零：</p>
+<pre><code class="language-text">第 3 帧出了故障：整数除以零
+    在 broken.fx:7:49（函数 broken.bad_avg，模块 broken，模组）
+    这一帧没有提交，状态停在帧首。
+运行到第 3 帧
+</code></pre>
+<p>编译失败、数据阶段装载失败或 <code>--call</code> 阶段出故障时，错误信息输出到标准错误并返回非零退出码；模拟推进期间触发的运行时故障会如上完整报告状态并以正常退出码结束。</p>
+<h2 id="--input-的-json-写法"><a class="header" href="#--input-的-json-写法"><code>--input</code> 的 JSON 写法</a></h2>
+<p><code>--input</code> 的第三段按目标 Faux 类型的结构解析 JSON：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">Faux 类型</th><th style="text-align: left">JSON 写法</th><th style="text-align: left">示例</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left">整数、<code>Wrap&lt;T&gt;</code>、<code>Sat&lt;T&gt;</code>、<code>fix</code>、<code>f32</code>、<code>f64</code></td><td style="text-align: left">数字</td><td style="text-align: left"><code>10</code>、<code>0.5</code></td></tr>
+<tr><td style="text-align: left"><code>bool</code>、<code>Text</code></td><td style="text-align: left">布尔或字符串</td><td style="text-align: left"><code>true</code>、<code>"slot1"</code></td></tr>
+<tr><td style="text-align: left"><code>Entity</code></td><td style="text-align: left">整数实体编号</td><td style="text-align: left"><code>12</code></td></tr>
+<tr><td style="text-align: left"><code>Id&lt;R&gt;</code>（注册表条目）</td><td style="text-align: left">条目名字符串</td><td style="text-align: left"><code>"apple"</code>、<code>"potion"</code></td></tr>
+<tr><td style="text-align: left"><code>T?</code>（可选值）</td><td style="text-align: left"><code>null</code> 或内部值</td><td style="text-align: left"><code>null</code>、<code>"apple"</code></td></tr>
+<tr><td style="text-align: left">数组 <code>[T]</code>、<code>[T; N]</code>、元组 <code>(A, B)</code></td><td style="text-align: left">JSON 数组</td><td style="text-align: left"><code>["apple", 2]</code></td></tr>
+<tr><td style="text-align: left">结构体</td><td style="text-align: left">JSON 对象（含全部字段）</td><td style="text-align: left"><code>{"x":10,"y":12}</code></td></tr>
+<tr><td style="text-align: left">无字段外部结构（如 <code>SaveSlot</code>）</td><td style="text-align: left">字符串</td><td style="text-align: left"><code>"slot1"</code></td></tr>
+<tr><td style="text-align: left">无负载枚举变体</td><td style="text-align: left">变体名字符串或空数组对象</td><td style="text-align: left"><code>"Idle"</code> 或 <code>{"Idle":[]}</code></td></tr>
+<tr><td style="text-align: left">带负载枚举变体</td><td style="text-align: left">单键对象 <code>{"变体名":[数据…]}</code></td><td style="text-align: left"><code>{"Save":["slot1"]}</code>、<code>{"Add":[10]}</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="--dump-的状态-json"><a class="header" href="#--dump-的状态-json"><code>--dump</code> 的状态 JSON</a></h2>
+<p>加上 <code>--dump</code> 后，结尾输出的 JSON 对象包含以下顶层字段：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th style="text-align: left">字段</th><th style="text-align: left">含义</th></tr>
+</thead>
+<tbody>
+<tr><td style="text-align: left"><code>frame</code></td><td style="text-align: left">当前已提交帧号</td></tr>
+<tr><td style="text-align: left"><code>fault</code></td><td style="text-align: left">若因故障停机则为故障记录对象（含 <code>kind</code>、<code>segment</code>、<code>semanticSite</code>、<code>message</code>、<code>module</code>、<code>file</code>、<code>line</code>、<code>col</code>、<code>function</code>、<code>frame</code>、<code>isMod</code>），否则为 <code>null</code></td></tr>
+<tr><td style="text-align: left"><code>resources</code></td><td style="text-align: left">各模块级 <code>var</code> 状态根的当前值，按状态根名索引</td></tr>
+<tr><td style="text-align: left"><code>entities</code></td><td style="text-align: left">全部存活实体数组，每项含 <code>id</code> 及各已安装组件的键值</td></tr>
+<tr><td style="text-align: left"><code>registries</code></td><td style="text-align: left">冻结后的各注册表内容，按注册表名与条目名嵌套</td></tr>
+<tr><td style="text-align: left"><code>events</code></td><td style="text-align: left">上一个已提交帧中公开的事件列表，每项含 <code>type</code> 与 <code>data</code></td></tr>
+<tr><td style="text-align: left"><code>overlay</code></td><td style="text-align: left">表现域系统在上一帧发出的绘制与面板请求列表，每项含 <code>call</code> 与 <code>args</code></td></tr>
+<tr><td style="text-align: left"><code>viewErrors</code></td><td style="text-align: left">表现域系统在上一帧触发的错误记录数组</td></tr>
+<tr><td style="text-align: left"><code>output</code></td><td style="text-align: left">已提交的 <code>std.core.print</code> 输出行数组</td></tr>
+<tr><td style="text-align: left"><code>log</code></td><td style="text-align: left">外壳处理外部请求（如存档）产生的日志数组</td></tr>
+<tr><td style="text-align: left"><code>tasks</code></td><td style="text-align: left">当前尚未结束、等待后续帧继续的任务数量</td></tr>
+<tr><td style="text-align: left"><code>mods</code></td><td style="text-align: left">本次运行的模组模块名列表</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="错误报告"><a class="header" href="#错误报告">错误报告</a></h2>
+<p>编译期任一阶段出错时，错误信息统一按 <code>路径:行:列: 原因</code> 输出到标准错误，程序返回非零退出码。可能报告的错误包括：</p>
+<ul>
+<li>词法错误：字符串未结束、不认识的转义字符、非法字符。</li>
+<li>语法错误：缺少预期符号或名字、语句未正常结束、不认识的声明关键字、不认识的选择器或补丁形式、<code>extern</code> 后未接 <code>fn</code> 或 <code>struct</code>、<code>at expr</code> 后未接 <code>#名</code>、<code>guard</code> 条件后缺少 <code>else</code>、同一声明内锚点名重复等。</li>
+<li>名字与绑定错误：模块或声明重复定义、导入的模块或符号不存在、找不到类型/名字/数据阶段/系统阶段、声明形式不认识或子句不符、枚举无此变体、模式中枚举变体未带枚举名、注册表无此条目或重复定义、对非枚举类型扩展变体、目标节点处不存在 <code>host.</code> 引用的局部变量、找不到可打补丁的目标、选择器里的名字在目标模块中找不到，以及选择器未恰好命中一处。</li>
+<li>类型、位置与所有权错误：变量声明缺少初值、模块级 <code>var</code> 初值读取会话状态、普通 <code>let</code>/<code>var</code> 使用了可能对不上的模式、类型不匹配（含按位置或所有权传参时 <code>T</code> 与 <code>T?</code> 不一致）、类型下标中的名字同时解析为类型和值、关联位置不是静态状态路径、写入不可写位置、<code>&amp;</code> 或 <code>move</code> 未直接写在实参前、不带条件的 <code>alias</code> 右侧以 <code>?</code> 结尾、同一次调用传入两个编译期可见的重叠 <code>inout</code> 实参、使用已 <code>move</code> 的变量、在循环内 <code>move</code> 循环外变量、复制 <code>unique struct</code> 值、对 <code>Map</code> 直接遍历，以及 <code>move host.x</code>。</li>
+<li>分支、出口与覆盖错误：循环外使用 <code>break</code> / <code>continue</code>、<code>guard</code> 的 <code>else</code> 块可能走到末尾、在 <code>defer</code> 块里写 <code>return</code> / <code>break</code> / <code>continue</code> / <code>yield</code>、在 <code>before</code> / <code>after</code> 补丁里使用 <code>return</code>、包住 <code>let</code> 语句的 <code>around</code> / <code>replace</code> 未能证明每条正常路径恰好执行一次 <code>next()</code>、<code>match</code> 未覆盖全部情况或存在无新情况的冗余分支、模组 <code>case</code> 分支未覆盖原分支未接住的情况。</li>
+<li>域与字面量错误：在 <code>view</code> 域修改模块状态或执行实体增删、组件增删、<code>emit</code>、<code>start</code>、<code>schedule</code>；在 <code>any</code> / <code>gpu</code> 域访问会话状态；在 <code>any</code> / <code>gpu</code> 域写未标注类型的小数字面量。</li>
+<li>补丁接口错误：补丁参数个数/类型/传递方式与目标节点不符、<code>next</code> 实参与目标节点不符、对赋值左侧或取位置一侧打补丁、可交换修改（<code>add</code> / <code>scale</code> / <code>at_least</code> / <code>at_most</code>）的量不是常量表达式、<code>when</code> 条件不是 <code>bool</code> 或改写世界、先后约束成环。</li>
+</ul>
+<p>名字解析与类型检查阶段若发现多处错误，会按文件和行列排序后全部列出，并在末尾汇总错误总数。</p>
+<p>接下来读什么：<a href="../glossary.html">术语表</a> 或 <a href="../game/playing-tidegarden.html">运行《潮庭》</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../reference/std.html" data-path="reference/std.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">标准库</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../glossary.html" data-path="glossary.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">术语表</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

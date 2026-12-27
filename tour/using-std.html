@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>用标准库写小程序 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "tour/using-std.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="用标准库写小程序"><a class="header" href="#用标准库写小程序">用标准库写小程序</a></h1>
+<p>读完前面的语言基础后，可以用 <code>std/</code> 里的模块直接写出能运行的程序。<code>std.core</code> 自动生效，其他模块在文件开头写 <code>use std.&lt;模块名&gt;.*</code> 就能使用，<code>fauxc</code> 会按 <code>use</code> 自动补齐用到的标准库文件，命令行不必手列 <code>std/</code> 下的路径。</p>
+<p>本页通过两个独立的小程序演示如何组合多个标准库模块，然后不改动程序本身，用模组直接改写标准库里的函数。各模块的常用函数签名见 <a href="../reference/std.html">标准库</a>。</p>
+<h2 id="冒险小队花名册"><a class="header" href="#冒险小队花名册">冒险小队花名册</a></h2>
+<p>下面的程序把 <code>std.names</code>、<code>std.random</code>、<code>std.stats</code>、<code>std.text</code> 和 <code>std.canvas</code> 拼在一起，为四名队员生成姓名和故乡，用 <code>4d6k3</code>（掷四个六面骰取较大的三个）掷出体魄与敏捷，统计全队均分与标准差，并用字符进度条排成对齐的表格。把它保存为 <code>roster.fx</code>：</p>
+<pre><code class="language-fx">module roster : any
+use std.canvas.*
+use std.names.*
+use std.random.*
+use std.stats.*
+use std.text.*
+
+fn main() {
+    var r = rng(42)
+    guard let stat_dice = dice("4d6k3") else { return }
+    let members = elven().many(&amp;r, 4)
+    let homes = chinese_place().many(&amp;r, 4)
+
+    var rows = [["姓名", "故乡", "体魄", "敏捷", "总评"]]
+    var team = tally()
+    for i in 0..4 {
+        let body = r.roll(stat_dice)
+        let agile = r.roll(stat_dice)
+        let avg = fix(body + agile) * 0.5
+        team.add(avg)
+        rows.push([
+            members[i],
+            homes[i],
+            format(body).pad_left(2),
+            format(agile).pad_left(2),
+            bar(avg / 18.0, 10),
+        ])
+    }
+    for line in table(&amp;rows) { print(line) }
+    print("全队均分 " + format(team.mean, 2) + "，标准差 " + format(team.deviation(), 2))
+}
+</code></pre>
+<p>这里有几点值得留意：</p>
+<ul>
+<li>模块声明在 <code>: any</code> 域，不涉及模拟帧，用 <code>--call roster.main --frames 0</code> 就能直接运行一次。</li>
+<li><code>rng(42)</code> 返回的 <code>Rng</code> 是普通值，传给 <code>many(&amp;r, 4)</code> 和 <code>r.roll(...)</code> 会推进同一条确定性随机流。</li>
+<li><code>table(&amp;rows)</code> 按中英文等宽显示宽度对齐列宽，汉字算两格，英文与数字算一格。</li>
+</ul>
+<p>直接运行：</p>
+<pre><code class="language-sh">fauxc run roster.fx --call roster.main --frames 0
+</code></pre>
+<p>省略前面的编译摘要与末尾的 <code>null</code> 和帧号，程序打印出：</p>
+<pre><code class="language-text">姓名     │ 故乡   │ 体魄 │ 敏捷 │ 总评
+─────────┼────────┼──────┼──────┼───────────
+Thalas   │ 鹤洲   │ 11   │ 14   │ ███████░░░
+Elaewyn  │ 松渡   │ 10   │ 13   │ ██████░░░░
+Melalas  │ 青霞洲 │ 13   │ 10   │ ██████░░░░
+Nimrilas │ 石洲   │ 10   │ 14   │ ███████░░░
+全队均分 11.88，标准差 0.41
+</code></pre>
+<h2 id="洞穴视野与找路"><a class="header" href="#洞穴视野与找路">洞穴视野与找路</a></h2>
+<p>第二个程序组合 <code>std.worldgen</code>、<code>std.grid</code>、<code>std.list</code>、<code>std.path</code> 和 <code>std.canvas</code>。它先用细胞自动机挖出一座洞穴并只保留最大的一片连通空地，再挑出入口 <code>@</code> 和距入口最远的深处 <code>$</code>，用 <code>find_path</code> 标出最短路线 <code>·</code>，同时用 <code>sight</code> 算出入口火把能照亮的格子 <code>.</code>。保存为 <code>torch.fx</code>：</p>
+<pre><code class="language-fx">module torch : any
+use std.canvas.*
+use std.grid.*
+use std.list.*
+use std.path.*
+use std.worldgen.*
+
+fn main() {
+    let area = Area { w: 46, h: 14 }
+    let rough = cave(2026, area, 0.45)
+    let open = keep_largest(area, &amp;rough)
+    guard let door = open.find(fn(free: bool) { free }) else { return }
+
+    let steps = flood(area, &amp;open, door)
+    guard let goal = steps.best(fn(count: i32) { count }) else { return }
+    let cost = open.map(fn(free: bool) { if free { 1 } else { 0 } })
+    let way = find_path(area, &amp;cost, door, goal)
+    let lit = sight(area, &amp;open, door, 7)
+
+    var pic = canvas(area.w, area.h)
+    for i in 0..area.count() {
+        let at = area.at(i)
+        if not open[i] { pic.dot(at.x, at.y, "#") }
+        else if lit[i] { pic.dot(at.x, at.y, ".") }
+    }
+    for i in way {
+        let at = area.at(i)
+        pic.dot(at.x, at.y, "·")
+    }
+    let start_at = area.at(door)
+    let end_at = area.at(goal)
+    pic.dot(start_at.x, start_at.y, "@")
+    pic.dot(end_at.x, end_at.y, "$")
+    pic.show()
+    print("空地 " + format(open.count(fn(free: bool) { free })) + " 格，火把照亮 "
+        + format(lit.count(fn(seen: bool) { seen })) + " 格，路长 " + format(way.len() - 1) + " 步")
+}
+</code></pre>
+<p>地图数据就是普通的平铺数组 <code>[bool]</code>，<code>Area</code> 负责在二维坐标和一维下标之间换算，<code>std.worldgen</code>、<code>std.path</code> 和 <code>std.canvas</code> 之间不需要做任何格式转换。运行它：</p>
+<pre><code class="language-sh">fauxc run torch.fx --call torch.main --frames 0
+</code></pre>
+<p>程序输出：</p>
+<pre><code class="language-text">##############################################
+####################@·.#######################
+###################..···################# ####
+##################.....·.#######  ###      ###
+##################.....···#####           ####
+#################........····            #####
+################.....##...  ·       ##  ######
+############### ....####.   ·       ##########
+###############   ..####    ·       ##########
+###############     ####    ········  ########
+###############      ##            ········###
+################          ###  ##         $###
+#####################    #########   ###  ####
+##############################################
+空地 197 格，火把照亮 66 格，路长 32 步
+</code></pre>
+<p>可以看到中央石柱在火把视野里投下了阴影，柱子后面的空地没有被 <code>.</code> 照亮。</p>
+<h2 id="用模组改写标准库"><a class="header" href="#用模组改写标准库">用模组改写标准库</a></h2>
+<p>除运行时与外壳声明外，<code>std/</code> 里的模块本身就是普通的 Faux 源码，编译时作为本体的一部分参与织入。模组不需要程序预先留出配置接口，可以直接给标准库里的函数、方法和内部表达式打补丁（补丁的完整规则见 <a href="../mods/patches.html">补丁基础</a> 与 <a href="../mods/selectors.html">选择器与宿主变量</a>）。</p>
+<h3 id="修改返回值和方法结果"><a class="header" href="#修改返回值和方法结果">修改返回值和方法结果</a></h3>
+<p>写一个模组 <code>harbor_guild.fx</code>，把 <code>std.names.chinese_place</code> 返回的地名后缀都换成海港风格，同时给 <code>std.random.Rng.roll</code> 兜底，让所有骰子结果不低于 <code>12</code>：</p>
+<pre><code class="language-fx">module harbor_guild : any
+use std.names.*
+use std.random.*
+
+patch coastal_homes on chinese_place {
+    map(style) { style with { ends: ["港", "屿"] } }
+}
+
+patch seasoned_rolls on Rng.roll {
+    map(total) { max(total, 12) }
+}
+</code></pre>
+<p><code>roster.fx</code> 一个字也不用改，挂上 <code>--mod harbor_guild.fx</code> 重新运行：</p>
+<pre><code class="language-sh">fauxc run roster.fx --mod harbor_guild.fx --call roster.main --frames 0
+</code></pre>
+<p>输出结果变为：</p>
+<pre><code class="language-text">姓名     │ 故乡   │ 体魄 │ 敏捷 │ 总评
+─────────┼────────┼──────┼──────┼───────────
+Thalas   │ 鹤屿   │ 12   │ 14   │ ███████░░░
+Elaewyn  │ 松港   │ 12   │ 13   │ ███████░░░
+Melalas  │ 青霞屿 │ 13   │ 12   │ ███████░░░
+Nimrilas │ 石屿   │ 12   │ 14   │ ███████░░░
+全队均分 12.75，标准差 0.25
+</code></pre>
+<h3 id="修改标准库函数内部的数字和参数"><a class="header" href="#修改标准库函数内部的数字和参数">修改标准库函数内部的数字和参数</a></h3>
+<p>模组也可以伸进标准库函数体内部。<code>std.worldgen.smooth_cave</code> 中用 <code>space &gt;= 5</code> 决定一格平滑后是空地还是岩壁。下面的模组 <code>bright_cavern.fx</code> 把这个字面量 <code>5</code> 减 <code>1</code>，让岩壁更容易塌开，同时用 <code>around</code> 包住 <code>std.path.sight</code>，把视野半径增加 <code>6</code>：</p>
+<pre><code class="language-fx">module bright_cavern : any
+use std.path.*
+use std.worldgen.*
+
+patch wide_walls on smooth_cave at .. &gt; lit 5 { add -1 }
+
+patch brighter_torch on sight {
+    around(area, clear, from, radius) {
+        next(area, &amp;clear, from, radius + 6)
+    }
+}
+</code></pre>
+<p>挂到 <code>torch.fx</code> 上运行：</p>
+<pre><code class="language-sh">fauxc run torch.fx --mod bright_cavern.fx --call torch.main --frames 0
+</code></pre>
+<p>输出变为：</p>
+<pre><code class="language-text">##############################################
+##@···....#####             #        ##     ##
+#....···...####                              #
+#......···...#                               #
+#........··········                          #
+#..............   ·                         ##
+#..............   ·                         ##
+######.........   ·                         ##
+#######.......    ·················         ##
+####### .....                     ·         ##
+####### .....                     ··········##
+######## ... #                             $##
+#########  #####                           ###
+##############################################
+空地 460 格，火把照亮 128 格，路长 51 步
+</code></pre>
+<p>洞穴变得宽阔得多，火把照亮的范围也随之扩大。</p>
+<h2 id="仓库里的更多例子"><a class="header" href="#仓库里的更多例子">仓库里的更多例子</a></h2>
+<p>仓库的 <code>examples/</code> 目录下还有六个独立程序和三个模组，分别演示洞穴寻路、掷骰统计、噪声岛屿种树、起名学习、字符重写植物与体素射线瞭望，旁边附带真实运行输出。按同样的方式就能直接运行，例如：</p>
+<pre><code class="language-sh">fauxc run examples/island.fx --call island.main --frames 0
+fauxc run examples/island.fx --mod examples/mods/high_tide.fx --call island.main --frames 0
+</code></pre>
+<p>接下来读什么：进入“写游戏”一章，从 <a href="../game/world-and-entities.html">游戏框架、实体与组件</a> 开始，或查阅 <a href="../reference/std.html">标准库</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../tour/faults.html" data-path="tour/faults.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">故障与可选值</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../game/world-and-entities.html" data-path="game/world-and-entities.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">游戏框架、实体与组件</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>

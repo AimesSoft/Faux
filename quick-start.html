@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>第一个补丁 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="css/variables-b587dd5e.css">
+<link rel="stylesheet" href="css/general-271fe4e5.css">
+<link rel="stylesheet" href="css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "quick-start.md",
+  root: "",
+  isIndex: false,
+  is404: false,
+  searchIndex: "searchindex-ac94376e.js",
+  mermaid: "theme/vendor/mermaid-eefea253.min.js",
+  hljs: "highlight-abc7f01d.js"
+};
+</script>
+<script src="toc-02b1f250.js"></script>
+<script src="theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="第一个补丁"><a class="header" href="#第一个补丁">第一个补丁</a></h1>
+<p>你维护一个结算程序。新需求是订单满 100 免运费，单独查询运费时仍要报原价。下面先运行主程序，再给它装一个扩展。全过程只需要 Rust 工具链和 <a href="https://github.com/AimesSoft/Faux">Faux 仓库</a>。</p>
+<h2 id="编译命令行工具"><a class="header" href="#编译命令行工具">编译命令行工具</a></h2>
+<p>在仓库根目录执行以下命令。后面的命令也在同一目录下运行。</p>
+<pre><code class="language-sh">cargo build --locked --release --manifest-path compiler/Cargo.toml --bin fauxc
+</code></pre>
+<h2 id="运行主程序"><a class="header" href="#运行主程序">运行主程序</a></h2>
+<p>打开 <code>examples/checkout/checkout.fx</code>。<code>shipping</code> 收取 4 的基础运费，每件另加 1。<code>total</code> 把商品小计和运费相加。</p>
+<pre><code class="language-fx">module checkout : any
+
+fn shipping(items: i32) -&gt; i32 {
+    4 + items
+}
+
+fn total(subtotal: i32, items: i32) -&gt; i32 {
+    subtotal + shipping(items)
+}
+
+fn main() -&gt; i32 {
+    total(100, 2)
+}
+</code></pre>
+<pre><code class="language-sh">./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+  --call checkout.main --frames 0
+</code></pre>
+<p>在编译统计之后可以看到返回值 <strong>106</strong>。<code>--call</code> 指定入口函数，<code>--frames 0</code> 让程序在调用完成后退出。这个程序只用了默认引入的 <code>std.core</code>。</p>
+<h2 id="选中一次调用"><a class="header" href="#选中一次调用">选中一次调用</a></h2>
+<p>打开 <code>examples/checkout/free_shipping.fx</code>。扩展从 <code>checkout</code> 模块引入 <code>total</code>，把补丁目标限定在这个函数内部调用 <code>shipping</code> 的位置。</p>
+<pre><code class="language-fx">module free_shipping : any
+use checkout.total
+
+patch waive_shipping on total at call shipping {
+    around(items) -&gt; i32 {
+        if host.subtotal &gt;= 100 { 0 } else { next(items) }
+    }
+}
+</code></pre>
+<p><code>shipping</code> 的参数里只有件数。扩展通过 <code>host.subtotal</code> 可以读取调用位置的订单小计。达到门槛时，它直接返回零运费。否则，<code>next(items)</code> 让计算继续。</p>
+<pre><code class="language-sh">./compiler/target/release/fauxc run examples/checkout/checkout.fx \
+  --mod examples/checkout/free_shipping.fx --call checkout.main --frames 0
+</code></pre>
+<p>这次返回 <strong>100</strong>。主程序没有改动，加载时多选了一个扩展。</p>
+<h2 id="试一试"><a class="header" href="#试一试">试一试</a></h2>
+<p>改动 <code>main</code> 里的表达式，分别运行带扩展和不带扩展的命令。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>表达式</th><th style="text-align: right">只运行主程序</th><th style="text-align: right">加载扩展</th></tr>
+</thead>
+<tbody>
+<tr><td><code>total(99, 2)</code></td><td style="text-align: right">105</td><td style="text-align: right">105</td></tr>
+<tr><td><code>total(100, 2)</code></td><td style="text-align: right">106</td><td style="text-align: right">100</td></tr>
+<tr><td><code>total(101, 2)</code></td><td style="text-align: right">107</td><td style="text-align: right">101</td></tr>
+<tr><td><code>shipping(2)</code></td><td style="text-align: right">6</td><td style="text-align: right">6</td></tr>
+</tbody>
+</table>
+</div>
+<p>最后一行直接在 <code>main</code> 里询价，绕开了 <code>total</code> 里的调用位置。</p>
+<p>如果把运费计算直接写进 <code>total</code>，订单金额可以完全不变，扩展却找不到原来的调用。想看看工具如何报告这类变化，请继续读<a href="evolution.html">从可扩展到可演化</a>。更多选中代码的方式见<a href="mods/selectors.html">选择器</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="introduction.html" data-path="introduction.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">首页</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="overview.html" data-path="overview.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">系统概览</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="book-dc4109ab.js"></script>
+</body>
+</html>

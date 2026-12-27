@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN" dir="ltr" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>事件与持久动作 - Faux 文档</title>
+
+
+<meta name="description" content="Faux 是一门面向内生可扩展性与持续演化的通用编程语言。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111823" media="(prefers-color-scheme: dark)">
+<script>
+/* Apply the saved or system colour scheme before anything paints. */
+(function () {
+  var d = document.documentElement, p = null;
+  try { p = localStorage.getItem('faux-theme'); } catch (e) {}
+  if (p !== 'light' && p !== 'dark') p = 'system';
+  var dark = p === 'dark' || (p === 'system' && window.matchMedia &&
+    matchMedia('(prefers-color-scheme: dark)').matches);
+  d.setAttribute('data-theme', dark ? 'dark' : 'light');
+  d.setAttribute('data-theme-pref', p);
+  d.classList.add('js');
+})();
+</script>
+<link rel="icon" href="../favicon-53c9ee20.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-6b3bfa2b.png" type="image/png" sizes="64x64">
+<link rel="stylesheet" href="../css/variables-b587dd5e.css">
+<link rel="stylesheet" href="../css/general-271fe4e5.css">
+<link rel="stylesheet" href="../css/chrome-f804f1ef.css">
+<script>
+window.FAUX_PAGE = {
+  path: "game/events.md",
+  root: "../",
+  isIndex: false,
+  is404: false,
+  searchIndex: "../searchindex-ac94376e.js",
+  mermaid: "../theme/vendor/mermaid-eefea253.min.js",
+  hljs: "../highlight-abc7f01d.js"
+};
+</script>
+<script src="../toc-02b1f250.js"></script>
+<script src="../theme/fx-highlight-3718f6b8.js"></script>
+</head>
+<body class="">
+<a class="skip-link" href="#content">跳到正文</a>
+
+<header class="topbar">
+  <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="打开目录">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg>
+  </button>
+  <a class="brand" href="../index.html" aria-label="Faux 文档首页">
+    <svg class="wordmark" viewBox="0 0 44.6 22" aria-hidden="true" focusable="false">
+      <g class="wm-ink"><path d="M4.2 19V7.8C4.2 5.2 5.8 3.6 8.2 3.6H9.2"/><circle cx="15.2" cy="14.5" r="4.5"/><path d="M19.7 10V19"/><path d="M23.5 10V14.5A4.5 4.5 0 0 0 32.5 14.5"/><path d="M32.5 10V19"/><path d="M36.1 10L43.5 19M43.5 10L36.1 19"/></g>
+      <path class="wm-thread" d="M0.9 10H8.6"/>
+    </svg>
+    <span class="brand-sub">文档</span>
+  </a>
+  <div class="topbar-tools">
+    <button type="button" class="search-trigger" id="search-open" aria-haspopup="dialog" aria-keyshortcuts="/ Control+K Meta+K">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <span class="search-trigger-label">搜索文档</span>
+      <kbd class="search-trigger-key" aria-hidden="true">/</kbd>
+    </button>
+    <button type="button" class="icon-btn theme-btn" id="theme-btn" popovertarget="theme-pop" aria-label="配色" aria-haspopup="true">
+      <svg class="i-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M4.7 15.3 6 14M14 6l1.3-1.3"/></svg>
+      <svg class="i-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4Z"/></svg>
+    </button>
+    <a class="icon-btn" href="https://github.com/AimesSoft/Faux" aria-label="源代码仓库">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4"/></svg>
+    </a>
+  </div>
+</header>
+
+<div class="theme-pop" id="theme-pop" popover>
+  <fieldset>
+    <legend>配色</legend>
+    <label><input type="radio" name="faux-theme" value="system"> 跟随系统</label>
+    <label><input type="radio" name="faux-theme" value="light"> 浅色</label>
+    <label><input type="radio" name="faux-theme" value="dark"> 深色</label>
+  </fieldset>
+</div>
+
+<div class="frame">
+  <nav class="sidebar" id="sidebar" aria-label="文档目录">
+    <div class="sidebar-scroll" id="sidebar-scroll">
+      <script>FauxNav.renderSidebar(document.getElementById('sidebar-scroll'));</script>
+      <noscript><iframe class="sidebar-frame" src="../toc.html" title="文档目录"></iframe></noscript>
+    </div>
+  </nav>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main" id="content" tabindex="-1">
+    <div class="doc-grid">
+      <div class="doc">
+        <div id="crumbs-slot"><script>FauxNav.renderCrumbs(document.getElementById('crumbs-slot'));</script></div>
+        <div class="prose" id="prose">
+<h1 id="事件与持久动作"><a class="header" href="#事件与持久动作">事件与持久动作</a></h1>
+<p>本页介绍系统间通信所用的事件（<code>Event</code>、<code>emit</code> 与 <code>events::&lt;T&gt;()</code> 的发布和可见规则），以及能跨帧、跨存档延迟执行的持久动作（<code>action</code> 与 <code>schedule</code>）。</p>
+<h2 id="事件与段私有出箱"><a class="header" href="#事件与段私有出箱">事件与段私有出箱</a></h2>
+<p>在 <code>std.game</code> 中，事件是实现了空接口 <code>Event</code> 的普通结构体，用 <code>emit(...)</code> 发出。下面的例子在实体血量归零时发出 <code>Defeated</code> 事件，同时预约 3 帧后发放金币奖励：</p>
+<pre><code class="language-fx">module game.events_ex : sim
+use std.game.*
+
+struct Health { hp: i32 }
+impl Component for Health {}
+struct WalletState { coins: i32 }
+var wallet: WalletState = default
+
+struct Defeated { entity: Entity }
+impl Event for Defeated {}
+
+action grant_reward(coins: i32) {
+    wallet.coins += coins
+}
+
+fn take_damage(target: Entity, amount: i32) {
+    guard alias health = target[Health]? else { return }
+    health.hp -= amount
+    if health.hp &lt;= 0 {
+        emit(Defeated { entity: target })
+        schedule(grant_reward(50), frames: 3)
+        destroy(target)
+    }
+}
+</code></pre>
+<p>事件与状态修改在段内的可见时机不同：</p>
+<ul>
+<li>模块状态、实体和组件的修改在本执行段内立即可见。</li>
+<li><code>emit</code> 发出的事件先按投递顺序暂存在本段的私有出箱里；本段内读 <code>events::&lt;T&gt;()</code> 看不到自己刚发出的事件，避免一边遍历事件一边往里追加引发重入。</li>
+<li>本段正常返回或 <code>yield</code> 挂起时，出箱按顺序公开。</li>
+<li>如果本段自身发生故障，出箱不公开；如果同帧后续段发生故障，本帧早先已公开的事件随整帧回滚一并撤销。</li>
+</ul>
+<h2 id="用-eventst-读取事件与可见规则"><a class="header" href="#用-eventst-读取事件与可见规则">用 <code>events::&lt;T&gt;()</code> 读取事件与可见规则</a></h2>
+<p>在 <code>sim</code> 和 <code>view</code> 里都用 <code>for e in events::&lt;T&gt;()</code> 读取事件类型 <code>T</code> 的只读副本。事件公开后能存活多长，由执行段在一帧里的位置决定：</p>
+<ul>
+<li>一帧内各执行段按实际执行的先后编号：依次是到期的持久动作、按阶段与约束排好的模拟系统、就绪任务（含本帧新启动的任务）。</li>
+<li>在 <code>sim</code> 里，某一段公开的事件对<strong>本帧排在发布者之后的段</strong>可见，对<strong>下一帧排在发布者位置及之前的段</strong>可见，随后消失。</li>
+<li>在 <code>view</code> 里，<code>for e in events::&lt;T&gt;()</code> 读到的是刚提交的那一帧公开的全部事件。</li>
+<li>外壳在帧提交后也能读到这一帧公开的全部事件；若本帧故障回滚，本帧公开的事件一并撤销。</li>
+</ul>
+<p>下面用三个顺序执行的模拟系统和一个表现系统演示这条规则（分别保存为 <code>events_vis.fx</code> 和 <code>events_hud.fx</code>）：</p>
+<pre><code class="language-fx">// events_vis.fx
+module game.events_vis : sim
+use std.game.*
+
+struct Alert { round: i32 }
+impl Event for Alert {}
+struct LogState {
+    early_seen: [i32]
+    sender_seen: [i32]
+    late_seen: [i32]
+    round: i32
+}
+var log: LogState = default
+
+phase first
+phase middle after first
+phase last after middle
+
+system early in first {
+    for e in events::&lt;Alert&gt;() {
+        log.early_seen.push(e.round)
+    }
+}
+
+system sender in middle {
+    log.round += 1
+    emit(Alert { round: log.round })
+    // 本段内看不到刚 emit 的事件；从下一帧起能看到上一帧自己在同一位置发出的事件
+    for e in events::&lt;Alert&gt;() {
+        log.sender_seen.push(e.round)
+    }
+}
+
+system late in last {
+    for e in events::&lt;Alert&gt;() {
+        log.late_seen.push(e.round)
+    }
+}
+</code></pre>
+<pre><code class="language-fx">// events_hud.fx
+module game.events_hud : view
+use std.game.*
+use game.events_vis.Alert
+
+phase overlay
+
+system show_alerts in overlay {
+    for e in events::&lt;Alert&gt;() {
+        print("收到警报，回合 " + format(e.round))
+    }
+}
+</code></pre>
+<p>运行 <code>fauxc run events_vis.fx events_hud.fx --frames 2 --dump</code>：</p>
+<ul>
+<li>第 0 帧：<code>early</code> 什么也没看到；<code>sender</code> 发出 <code>Alert { round: 1 }</code>，本段内读不到它，段末公开；<code>late</code> 排在 <code>sender</code> 之后，看到 <code>round: 1</code>；帧提交后 <code>show_alerts</code> 读到第 0 帧公开的事件并打印 <code>收到警报，回合 1</code>。</li>
+<li>第 1 帧：<code>early</code> 和 <code>sender</code> 排在上一帧发布者位置及之前，都看到第 0 帧的 <code>round: 1</code>；<code>sender</code> 发出 <code>Alert { round: 2 }</code> 并在段末公开；<code>late</code> 只看到本帧的 <code>round: 2</code>（第 0 帧的 <code>round: 1</code> 已经过期消失）；帧提交后 <code>show_alerts</code> 打印 <code>收到警报，回合 2</code>。</li>
+<li>最终 <code>log</code> 的状态为 <code>early_seen: [1]</code>、<code>sender_seen: [1]</code>、<code>late_seen: [1, 2]</code>。</li>
+</ul>
+<h2 id="持久动作action-与-schedule"><a class="header" href="#持久动作action-与-schedule">持久动作：<code>action</code> 与 <code>schedule</code></a></h2>
+<p>游戏与模拟程序经常需要延时回调，例如“击败敌人 3 帧后到账奖励”或“拆除建筑 500 帧后退还一半造价”。Faux 不自动持久化普通逃逸闭包，因为匿名闭包可能隐式捕获难以序列化或随版本变化的局部状态。跨帧、跨存档的延迟行为用具名的 <code>action</code> 声明，用 <code>schedule</code> 预约执行（如上面的 <code>grant_reward</code>）。</p>
+<p><code>action</code> 是带有稳定行为标识和显式载荷的持久动作。它像普通函数一样可以被补丁拦截；写入存档时保存的是行为标识和参数载荷，而不是字节码或栈帧，卸载对应模组时也能按显式策略清理。</p>
+<p>接下来读什么：<a href="tasks.html">任务与挂起</a>。</p>
+
+        </div>
+        <script>FauxNav.enhance(document.getElementById('prose'));</script>
+
+        <nav class="pager" aria-label="上一篇与下一篇">
+          <a class="pager-link pager-prev" rel="prev" href="../game/systems-and-phases.html" data-path="game/systems-and-phases.html">
+            <span class="pager-dir">上一篇</span>
+            <span class="pager-title">系统与阶段</span>
+          </a>
+          <a class="pager-link pager-next" rel="next" href="../game/tasks.html" data-path="game/tasks.html">
+            <span class="pager-dir">下一篇</span>
+            <span class="pager-title">任务与挂起</span>
+          </a>
+        </nav>
+        <script>FauxNav.enhancePager(document.querySelector('.pager'));</script>
+
+      </div>
+      <aside class="rail" id="rail" aria-label="本页内容"><script>FauxNav.renderRail(document.getElementById('rail'));</script></aside>
+    </div>
+  </main>
+</div>
+
+<dialog class="search" id="search" aria-label="搜索文档">
+  <div class="search-box">
+    <div class="search-field">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="M12.4 12.4 16.5 16.5"/></svg>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索标题、正文和代码" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list" aria-describedby="search-status">
+      <button type="button" class="search-close" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button>
+    </div>
+    <p class="search-status" id="search-status" role="status" aria-live="polite"></p>
+    <ul class="search-results" id="search-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="search-hint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 关闭</p>
+  </div>
+</dialog>
+
+<div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+<script src="../book-dc4109ab.js"></script>
+</body>
+</html>
