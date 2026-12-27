@@ -274,3 +274,25 @@ cd shell/wgpu
 ```
 
 传入空字符串 `""` 清除自定义后处理并恢复直通输出。
+
+## 只读资源包
+
+`--pack 名称=目录` 可重复指定。宿主在启动时读取目录，拒绝符号链接和非普通文件。`std.assets` 在 `--call` 入口按参数顺序枚举包，在包内按 UTF-8 相对路径排序。路径分隔符为 `/`，禁止空段、`.`、`..`、反斜线和盘符。
+
+```fx
+module example.data : sim
+use std.assets.*
+
+var recipe: Text = ""
+
+fn setup() {
+    for i in 0..pack_count() {
+        let file = read_text(i, "recipes/a.json")
+        if file.status == 0 { recipe = file.text }
+    }
+}
+```
+
+`pack_name(i)` 和 `pack_digest(i)` 返回包名与内容的 SHA-256，`path_count(i)` 和 `pack_path(i, j)` 枚举包内文件。宿主可通过 `Packs::manifest()` 记录有序摘要。每个文件按路径和内容的顺序计入摘要，每段前为其小端 u64 字节数。
+
+`read_text` 与 `read_bytes` 分别返回 `text` 和 `bytes`，另有 `status`。0 表示成功，1 表示未找到，2 表示非法路径，3 表示非 UTF-8，4 表示已离开初始化阶段。失败时数据为空。重新启动当前会话会复用原始内容，更换文件后需重新挂载。

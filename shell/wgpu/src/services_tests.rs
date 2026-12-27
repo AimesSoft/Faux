@@ -5,7 +5,11 @@ use std::{fs, path::PathBuf};
 const BACKENDS: [EngineBackend; 3] = [Interp, Vm, Native];
 
 fn source(text: &str) -> SourceEntry {
-    SourceEntry { path: "program.fx".into(), text: text.into(), is_mod: false }
+    SourceEntry {
+        path: "program.fx".into(),
+        text: text.into(),
+        is_mod: false,
+    }
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -16,7 +20,11 @@ fn temp(name: &str) -> PathBuf {
 
 fn step(host: &mut SessionHost) -> Vec<String> {
     match host.step_host_inputs(&[]) {
-        StepOutcome::Advanced { new_output, view_errors, .. } => {
+        StepOutcome::Advanced {
+            new_output,
+            view_errors,
+            ..
+        } => {
             assert!(view_errors.is_empty(), "{view_errors:?}");
             new_output
         }
@@ -45,7 +53,9 @@ system tick in update {
 "#;
     let dir = temp("transient");
     let start = |backend, text: &str| {
-        let mut host = SessionHost::start_with_backend(vec![source(text)], None, backend, Some(dir.clone())).unwrap();
+        let mut host =
+            SessionHost::start_with_backend(vec![source(text)], None, backend, Some(dir.clone()))
+                .unwrap();
         host.set_save_dir(Some(dir.clone()));
         host
     };
@@ -88,10 +98,84 @@ system tick in update {
 "#;
     let dir = temp("rollback");
     for backend in BACKENDS {
-        let mut host = SessionHost::start_with_backend(vec![source(program)], None, backend, Some(dir.clone())).unwrap();
+        let mut host = SessionHost::start_with_backend(
+            vec![source(program)],
+            None,
+            backend,
+            Some(dir.clone()),
+        )
+        .unwrap();
         assert_eq!(step(&mut host), ["1"]);
-        assert!(matches!(host.step_host_inputs(&[]), StepOutcome::Faulted(_)));
-        assert!(matches!(host.retry(), crate::host::RetryOutcome::StillFaulted(_)));
+        assert!(matches!(
+            host.step_host_inputs(&[]),
+            StepOutcome::Faulted(_)
+        ));
+        assert!(matches!(
+            host.retry(),
+            crate::host::RetryOutcome::StillFaulted(_)
+        ));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn asset_packs_are_ordered_immutable_and_setup_only() {
+    let program = r#"
+module test.reader : sim
+use std.game.*
+use std.assets.*
+phase update
+var result: Text = ""
+fn setup() {
+    result = pack_name(0) + ":" + pack_path(0, 0) + ":" + read_text(0, "r.json").text
+    result = result + ":" + pack_name(1) + ":" + read_text(1, "r.json").text
+    result = result + ":" + format(read_text(1, "missing").status)
+    result = result + ":" + format(read_text(1, "../r.json").status)
+    result = result + ":" + format(read_text(1, "bad").status)
+    result = result + ":" + format(read_bytes(1, "bad").bytes[0])
+}
+system show in update { print(result + ":" + format(read_text(0, "r.json").status)) }
+"#;
+    let dir = temp("packs");
+    let mut packs = crate::assets::Packs::default();
+    for name in ["base", "extra"] {
+        let folder = dir.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("r.json"),
+            if name == "base" { "10" } else { "20" },
+        )
+        .unwrap();
+        if name == "base" {
+            fs::write(folder.join("a.json"), "[]").unwrap();
+        } else {
+            fs::write(folder.join("bad"), [255]).unwrap();
+        }
+        packs.mount(name, &folder).unwrap();
+        fs::write(folder.join("r.json"), "999").unwrap();
+    }
+    assert_ne!(
+        packs.manifest().next().unwrap().1,
+        packs.manifest().last().unwrap().1
+    );
+    for backend in BACKENDS {
+        let mut host = SessionHost::start_with_packs(
+            vec![source(program)],
+            Some("test.reader.setup".into()),
+            backend,
+            Some(dir.clone()),
+            packs.clone(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(step(&mut host), ["base:a.json:10:extra:20:1:2:3:255:4"]);
+            host.restart().unwrap();
+        }
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("extra"), dir.join("base/link")).unwrap();
+        assert!(packs.mount("bad", &dir.join("base")).is_err());
     }
     fs::remove_dir_all(dir).unwrap();
 }

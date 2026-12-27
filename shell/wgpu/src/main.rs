@@ -80,6 +80,7 @@ struct CliArgs {
     scale: f32,
     gpu_times: bool,
     shots: Option<(u64, u64)>,
+    packs: faux_wgpu::assets::Packs,
     asset_root: PathBuf,
     save_dir: Option<PathBuf>,
     load_save: Option<String>,
@@ -100,6 +101,7 @@ const USAGE: &str = "用法：
         --title <标题>                  窗口标题（默认 Faux）
         --width <像素>                  窗口或输出宽度（默认 960）
         --height <像素>                 窗口或输出高度（默认 600）
+        --pack <名称=目录>              初始化时只读挂载，可重复，按参数顺序枚举
         --asset-root <目录>             资源根目录，贴图只能从这里面读（默认当前目录）
         --save-dir <目录>               磁盘存档沙盒目录（窗口模式启用 F5 存盘 / F9 读档，支持所有后端）
         --load-save <槽名或文件>        开局从槽名或存档文件恢复状态（支持所有后端）
@@ -145,6 +147,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
         scale: 1.,
         gpu_times: false,
         shots: None,
+        packs: Default::default(),
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         save_dir: None,
         load_save: None,
@@ -209,6 +212,11 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
                 let every = every.parse().ok().filter(|n| *n > 0).ok_or("无效 shots")?;
                 cli.shots = Some((from, every));
             }
+            "--pack" => {
+                let mount = args.next().ok_or("--pack 缺少 名称=目录")?;
+                let (name, path) = mount.split_once('=').ok_or("--pack 格式为 名称=目录")?;
+                cli.packs.mount(name, std::path::Path::new(path))?;
+            }
             "--asset-root" => cli.asset_root = PathBuf::from(args.next().ok_or("--asset-root 缺少路径")?),
             "--save-dir" => cli.save_dir = Some(PathBuf::from(args.next().ok_or("--save-dir 缺少目录路径")?)),
             "--load-save" => cli.load_save = Some(args.next().ok_or("--load-save 缺少槽名或文件路径")?),
@@ -246,27 +254,18 @@ fn read_source_entries(sources: &[(String, bool)]) -> Result<Vec<SourceEntry>, S
 
 fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
     let mut host = if let Some(bundle_dir) = &cli.aot_bundle {
-        if cli.load_save.is_some() && cli.setup.is_none() {
-            SessionHost::start_from_bundle_with_options(
-                bundle_dir.clone(),
-                cli.setup.clone(),
-                cli.save_dir.clone(),
-                true,
-            )?
-        } else {
-            SessionHost::start_from_bundle(
-                bundle_dir.clone(),
-                cli.setup.clone(),
-                cli.save_dir.clone(),
-            )?
-        }
+        SessionHost::start_bundle_with_packs(
+            bundle_dir.clone(), cli.setup.clone(), cli.save_dir.clone(),
+            cli.load_save.is_some() && cli.setup.is_none(), cli.packs.clone(),
+        )?
     } else {
         let entries = read_source_entries(&cli.sources)?;
-        let mut host = SessionHost::start_with_backend(
+        let mut host = SessionHost::start_with_packs(
             entries,
             cli.setup.clone(),
             cli.backend,
             cli.aot_cache.clone(),
+            cli.packs.clone(),
         )?;
         if let Some(dir) = &cli.save_dir {
             host.set_save_dir(Some(dir.clone()));

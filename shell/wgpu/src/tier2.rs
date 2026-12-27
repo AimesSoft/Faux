@@ -95,6 +95,7 @@ pub fn wgpu_extern_handler(
         ids.fields.resolve("3"),
     ];
     Arc::new(move |name: &str, args: &[RtValue]| match name {
+        name if name.starts_with("std.assets::") => crate::assets::tier2(name, args),
         "wgpu.gfx::Color.rgb" => Some((|| {
             let [Some(f0), Some(f1), Some(f2), Some(f3)] = lanes else {
                 return Err("缺少 wgpu.gfx::Color 字段布局".into());

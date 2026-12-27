@@ -78,6 +78,7 @@ pub struct SessionHost {
     disabled_mods: Vec<String>,
     save_dir: Option<PathBuf>,
     render_cache: Arc<Mutex<RenderCacheState>>,
+    packs: crate::assets::Packs,
     inner: SessionBackend,
     printed_output: usize,
     printed_log: usize,
@@ -98,6 +99,17 @@ impl SessionHost {
         backend: EngineBackend,
         aot_cache: Option<PathBuf>,
     ) -> Result<Self, String> {
+        Self::start_with_packs(sources, setup_call, backend, aot_cache, Default::default())
+    }
+
+    pub fn start_with_packs(
+        sources: Vec<SourceEntry>,
+        setup_call: Option<String>,
+        backend: EngineBackend,
+        aot_cache: Option<PathBuf>,
+        packs: crate::assets::Packs,
+    ) -> Result<Self, String> {
+        let _scope = packs.enter();
         let disabled_mods = Vec::new();
         let save_dir = None;
         let render_cache = Arc::new(Mutex::new(RenderCacheState::default()));
@@ -119,6 +131,7 @@ impl SessionHost {
             disabled_mods,
             save_dir,
             render_cache,
+            packs,
             inner,
             printed_output: 0,
             printed_log: 0,
@@ -141,6 +154,17 @@ impl SessionHost {
         save_dir: Option<PathBuf>,
         skip_setup_call: bool,
     ) -> Result<Self, String> {
+        Self::start_bundle_with_packs(bundle_dir, setup_call, save_dir, skip_setup_call, Default::default())
+    }
+
+    pub fn start_bundle_with_packs(
+        bundle_dir: PathBuf,
+        setup_call: Option<String>,
+        save_dir: Option<PathBuf>,
+        skip_setup_call: bool,
+        packs: crate::assets::Packs,
+    ) -> Result<Self, String> {
+        let _scope = packs.enter();
         let render_cache = Arc::new(Mutex::new(RenderCacheState::default()));
         let tier2 = Tier2Session::from_bundle(
             &bundle_dir,
@@ -158,6 +182,7 @@ impl SessionHost {
             disabled_mods: Vec::new(),
             save_dir,
             render_cache,
+            packs,
             inner: SessionBackend::Tier2(tier2),
             printed_output: 0,
             printed_log: 0,
@@ -489,6 +514,7 @@ impl SessionHost {
             return Err(format!("无法定位故障模组 `{}` 对应的源文件", banner.module));
         };
 
+        let _scope = self.packs.enter();
         let mut next_disabled = self.disabled_mods.clone();
         if !next_disabled.iter().any(|p| p == &mod_path) {
             next_disabled.push(mod_path.clone());
@@ -516,6 +542,7 @@ impl SessionHost {
 
     /// 使用当前启用的源码列表或预编译制品包目录重建会话。
     pub fn restart(&mut self) -> Result<(), String> {
+        let _scope = self.packs.enter();
         let new_cache = Arc::new(Mutex::new(RenderCacheState::default()));
         let new_inner = if let Some(bundle_dir) = &self.bundle_dir {
             let tier2 = Tier2Session::from_bundle(

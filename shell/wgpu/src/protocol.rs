@@ -168,6 +168,14 @@ pub const NATIVES: &[(&str, Native)] = &[
     ("wgpu.gfx.Color.rgba", |args| Some(Value::Tuple(args.to_vec()))),
     ("wgpu.gfx.Color.mix", color_mix),
     ("wgpu.gfx.texture_cached", native_texture_cached),
+    ("std.assets.pack_count", |args| crate::assets::interp("pack_count", args)),
+    ("std.assets.pack_name", |args| crate::assets::interp("pack_name", args)),
+    ("std.assets.pack_digest", |args| crate::assets::interp("pack_digest", args)),
+    ("std.assets.path_count", |args| crate::assets::interp("path_count", args)),
+    ("std.assets.pack_path", |args| crate::assets::interp("pack_path", args)),
+    ("std.assets.asset_status", |args| crate::assets::interp("asset_status", args)),
+    ("std.assets.asset_text", |args| crate::assets::interp("asset_text", args)),
+    ("std.assets.asset_bytes", |args| crate::assets::interp("asset_bytes", args)),
     ("wgpu.gfx.mesh_cached", native_mesh_cached),
 ];
 
