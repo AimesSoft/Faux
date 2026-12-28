@@ -488,6 +488,17 @@ impl<'a> Emitter<'a> {
         &self.program.config.layouts[id]
     }
 
+    /// 宿主查询的键编码。注册表编号、i32 和 i64 在运行时各有自己的存储顺序。
+    fn map_key(&self, layout: &str) -> Lowered<u32> {
+        let Layout::Map(key, _) = self.layout(layout) else { return Err("动态表的布局不是表".into()) };
+        match self.layout(key) {
+            Layout::RegistryId(_) => Ok(0),
+            Layout::I32 => Ok(1),
+            Layout::I64 => Ok(2),
+            _ => Err(format!("原生表查询不支持键布局 {key}")),
+        }
+    }
+
     /// 注册表键的表的值布局；别的键走解释执行。
     fn registry_map(&self, layout: &str) -> Lowered<String> {
         let Layout::Map(key, item) = self.layout(layout) else { return Err("动态表的布局不是表".into()) };
@@ -1436,12 +1447,12 @@ impl<'a> Emitter<'a> {
                         }
                         (Slot::Words(words), PlaceProjection::Field(name)) => Slot::Words(format!("({words} + {})", self.offset(layout(base), name)?)),
                         (Slot::World(place), PlaceProjection::Key(key)) => {
-                            self.registry_map(layout(base))?;
+                            let encoding = self.map_key(layout(base))?;
                             let path = intern(&mut self.image.paths, (place.kind, place.path.clone()));
-                            let [some, _] = self.optional_tags()?;
                             let probe = self.fresh("probe");
-                            writeln!(declared, "uint64_t {probe}[2];").unwrap();
-                            writeln!(body, "N6_HOST(4, {path}, {}, {}, {}[0], 0, {probe}, {site}, {ordinal}); if ({probe}[0] != {some}) goto {};", place.entity, place.install, val(&slots, key)?, target(end)).unwrap();
+                            let op = faux_runtime::REGION_MAP_HAS;
+                            writeln!(declared, "uint64_t {probe};").unwrap();
+                            writeln!(body, "N6_HOST({op}, {path}, {}, {}, {}[0], {encoding}, &{probe}, {site}, {ordinal}); if (!{probe}) goto {};", place.entity, place.install, val(&slots, key)?, target(end)).unwrap();
                             Slot::Key(Box::new(place), format!("{}[0]", val(&slots, key)?))
                         }
                         _ => return Err("该位置探测尚未支持".into()),

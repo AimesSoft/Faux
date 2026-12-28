@@ -59,3 +59,25 @@ system wide in p { u=u << 32 }
 "#, &["shifts","mask","bad","negative","wide"],
         &[("mask",true),("bad",false),("negative",false),("wide",false)]);
 }
+
+#[test]
+fn membership_probes_only_keys_even_for_nested_or_absent_values() {
+    check("has", r#"module t : sim
+use std.game.*
+phase p
+var rows:Map<i64,[i32]> = Map()
+var inner:OrderedMap<i32,Map<i32,i32>> = OrderedMap()
+var empty:Map<i32,i32?> = Map()
+var hits:i32=0
+system setup in p {
+    rows[-1]=[1,2,3]
+    inner[2]=Map()
+    empty[3]=none
+}
+fn probe(k:i64) -> bool { rows.has(k) and inner.has(2) and empty.has(3) }
+system check in p {
+    if probe(-1) { hits+=1 }
+    if probe(4294967295) or inner.has(-2) or empty.has(0) { hits+=2 }
+}
+"#, &["probe","check"], &[("check",true),("setup",true),("check",true)]);
+}

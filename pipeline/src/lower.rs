@@ -1172,17 +1172,16 @@ impl Builder<'_> {
                     Some(Layout::Map(_, elem)) => elem.clone(),
                     _ => return Err("成员查询需要表或集合布局".into()),
                 };
-                let optional = format!("optional<{item}>");
-                self.pool.layouts.entry(optional.clone()).or_insert_with(|| {
-                    Layout::Sum(Names::from([
-                        ("some".into(), item),
-                        ("none".into(), "unit".into()),
-                    ]))
-                });
-                let found = self.temp(Ty::Value(optional));
+                // 只探测位置。命中后也不读表项，否则嵌套集合会被整份复制。
                 self.require_base(id, table, charge)?;
-                self.emit(id, Op::ProbeIndex(found.clone(), table.clone(), key.clone()));
-                self.emit(id, Op::IsCase(dst.into(), found, "some".into()));
+                let place = self.temp(Ty::ReadOnly(item));
+                self.emit(id, Op::Const(dst.into(), json!(false)));
+                let probe = self.region.steps.len();
+                self.emit(id, Op::ProbePlace(place, table.clone(), PlaceProjection::Key(key.clone()), String::new()));
+                self.emit(id, Op::Const(dst.into(), json!(true)));
+                let join = self.region.steps.len();
+                self.emit(id, Op::Mark);
+                self.patch_probe_misses(vec![probe], join);
                 Ok(true)
             }
             ("Set.insert", [table, item]) => {

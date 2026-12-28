@@ -1312,7 +1312,7 @@ struct HostedEntry {
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; rt::REGION_TEXT_CONTAINS as usize + 1],
+    host_ops: [Cell<u64>; rt::REGION_MAP_HAS as usize + 1],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1919,7 +1919,7 @@ impl HostedFrame<'_> {
                         let handle = texts.intern(text);
                         unsafe { args.output.write(handle) };
                     }
-                    4 | 5 => {
+                    4 | 5 | rt::REGION_MAP_HAS => {
                         let (kind, path) = &lowering.paths[args.index];
                         let root = match *kind {
                             rt::Kind::Component(id) => rt::Root::Component(args.born, id, args.install),
@@ -1927,6 +1927,17 @@ impl HostedFrame<'_> {
                             rt::Kind::Local(_) => unreachable!("区域动态表不能位于局部槽"),
                         };
                         let field = path.iter().try_fold(rt::Place { root, path: vec![] }, |place, &id| world.project(&place, rt::Step::Field(id)));
+                        if operation == rt::REGION_MAP_HAS {
+                            let key = match args.value {
+                                0 => rt::Key::registry(args.key as u32),
+                                1 => rt::Key::Int(args.key as i32),
+                                2 => rt::Key::signed(args.key as i64),
+                                _ => unreachable!("未知键编码"),
+                            };
+                            let found = field.and_then(|p| world.has_key(&p, &key)).unwrap_or(false);
+                            unsafe { args.output.write(u64::from(found)) };
+                            return Ok(());
+                        }
                         let key = rt::Key::registry(args.key as u32);
                         if operation == 5 {
                             world.edit(&field.map_err(region_status)?, &rt::Edit::Put(key, rt::Value::Word(args.value))).map_err(region_status)?;
