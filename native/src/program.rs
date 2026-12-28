@@ -428,6 +428,13 @@ impl Image {
         }
     }
 
+    /// 当前选中的原生入口展开了哪些函数。这里记录静态关系，不推断运行次数。
+    pub(crate) fn hosted_inlines(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.shared.iter().flat_map(|shared| shared.enabled.iter()).flat_map(|(name, &index)| {
+            self.hosted[index].inlined.iter().map(move |callee| (name.as_str(), callee.as_str()))
+        })
+    }
+
     /// 共享世界镜像本会话挑中的入口用的是不是读表版。
     pub fn hosted_tabled(&self, name: &str) -> Option<bool> {
         let shared = self.shared.as_ref()?;

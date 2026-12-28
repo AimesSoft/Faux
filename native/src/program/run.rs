@@ -1441,6 +1441,7 @@ type PairCursor = (rt::Cursor, Option<(u64, rt::Cursor, rt::Cursor)>);
 struct HostedScratch {
     next: Option<Box<Self>>,
     params: Vec<u64>,
+    borrowed: Vec<(usize, rt::Place)>,
     result: Vec<u64>,
     dynamic_texts: Vec<String>,
     /// 帧内数组的字存储，按（区域内调用深度，缓冲号）分：深度 0 是段根自己的缓冲。同一深度同时只有
@@ -1486,6 +1487,7 @@ impl Drop for HostedFrame<'_> {
     fn drop(&mut self) {
         let Some(mut scratch) = self.scratch.take() else { return };
         scratch.dynamic_texts.clear();
+        scratch.borrowed.clear();
         scratch.next = self.session.pool.take();
         self.session.pool.set(Some(scratch));
     }
@@ -1765,7 +1767,7 @@ impl HostedFrame<'_> {
         let mut locations = access::Locations::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
-            let HostedScratch { storage, dynamic_texts, .. } =
+            let HostedScratch { storage, borrowed, dynamic_texts, .. } =
                 self.scratch.get_or_insert_with(|| session.take_scratch()).as_mut();
             let (root, activations) = queries.get_or_insert_with(|| (HostedActivation::default(), Vec::<HostedActivation>::new()));
             let args = unsafe { &*data.cast::<Operands>() };
@@ -1929,7 +1931,7 @@ impl HostedFrame<'_> {
                         unsafe { args.output.write(handle) };
                     }
                     rt::REGION_INSPECT | rt::REGION_EDIT => {
-                        locations.execute(args, lowering, world, structure, &mut texts)?;
+                        locations.execute(args, lowering, world, structure, &mut texts, borrowed)?;
                     }
                     4 | 5 | rt::REGION_MAP_HAS => {
                         let (kind, path) = &lowering.paths[args.index];

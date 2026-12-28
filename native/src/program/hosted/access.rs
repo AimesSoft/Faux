@@ -16,10 +16,11 @@ impl KeyKind {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Source {
     World(Kind, Vec<u32>),
     Bound(usize),
+    Parameter(usize),
     Local,
 }
 
@@ -40,6 +41,8 @@ pub(crate) enum Action {
     Key(KeyKind),
     Probe(KeyKind),
     Field(u32),
+    Index,
+    Disjoint(Source),
     Read(String),
     Write(String),
 }
@@ -70,7 +73,7 @@ impl Emitter<'_> {
         let (source, born, install) = match base {
             Slot::MapValue(_) => (Source::Local, "0".into(), "0".into()),
             Slot::World(p) => (Source::World(p.kind, p.path), p.entity, p.install),
-            Slot::Bound(id) => (Source::Bound(id), "0".into(), "0".into()),
+            Slot::Bound(source) => (source, "0".into(), "0".into()),
             _ => return Err("动态位置不支持该来源".into()),
         };
         let tag = match &action {
@@ -83,6 +86,6 @@ impl Emitter<'_> {
         let id = self.image.accesses.len();
         self.image.accesses.push(Access { source, action });
         writeln!(body, "N6_HOST_IN({tag}, {id}, {born}, {install}, {key}, call->depth, {output}, {input}, {site}, {ordinal});").unwrap();
-        Ok(Slot::Bound(id))
+        Ok(Slot::Bound(Source::Bound(id)))
     }
 }

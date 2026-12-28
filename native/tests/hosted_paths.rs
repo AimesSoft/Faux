@@ -31,6 +31,15 @@ fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
         if hosted.contains(&name) {
             assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
         }
+        if name.starts_with("vm_") {
+            assert!(module.interpreted_entries().contains_key(roots[0].as_str()));
+            if stats.ops != 0 {
+                assert!(stats.native_calls > 0, "{name} 没有从解释器进入原生代码 {stats:?} {actual:?}");
+                for callee in hosted {
+                    assert!(!stats.regions.contains_key(&format!("t::{callee}")), "{:?}", stats.regions);
+                }
+            }
+        }
         assert_eq!(expected.is_ok(), success, "{name}: {expected:?}");
         assert_eq!(actual.err(), expected.err(), "{name}");
         assert_eq!(native.snapshot().resources, vm.resources(), "{name}");
@@ -217,4 +226,90 @@ fn iteration_rechecks_positions_without_changing_the_key_snapshot() {
     case!("map-iterate-missing", false);
     case!("set-iterate", true);
     case!("array-iterate-gone", false);
+}
+
+#[test]
+fn borrowed_entries_and_inline_calls() {
+    let pass = include_str!("../../conformance/functions/pass-modes/host.fx");
+    check("pass", pass, &["s","bump"], &[("s",true)]);
+    // 有环的函数不会被 VM 在装载时内联。只循环一次，结果仍为 6。
+    let mixed = pass.replace("x += old + step", "for i in 0..1 { x += old + step }")
+        .replace("system s in p {", "task pause() { yield }\nsystem vm_s in p { start pause()");
+    check("pass-mixed", &mixed, &["bump"], &[("vm_s",true),("vm_s",true)]);
+    for (tag, source, success) in [
+        ("disjoint", include_str!("../../conformance/functions/disjoint/host.fx"), true),
+        ("overlap", include_str!("../../conformance/functions/runtime-overlap/host.fx"), false),
+    ] {
+        check(tag, source, &["bump"], &[("s",success)]);
+        let mixed = source.replace("a += 2; b += 3", "for j in 0..1 { a += 2; b += 3 }")
+            .replace("system s in p {", "task pause() { yield }\nsystem caller in p { start pause()");
+        check(&format!("{tag}-mixed"), &mixed, &["bump"], &[("caller",success)]);
+    }
+}
+
+#[test]
+fn vm_lends_array_and_record_to_native_entry() {
+    check("borrow", r#"module t : sim
+use std.game.*
+phase p
+struct Orb { cells:[f64], x:f64 }
+var orb:Orb=default
+var grid:[f64]=[]
+var sum:f64=0.0
+fn column(g:ref [f64], i:i32) -> f64 { var n:f64=0.0; for j in 0..1 { n=g[i] }; n }
+fn drift(o:inout Orb, by:f64) { for j in 0..1 { o.x+=by; o.cells[0]+=o.x } }
+fn read(o:ref Orb) -> f64 { var n:f64=0.0; for j in 0..1 { n=o.cells[0]+o.x }; n }
+fn stale(x:inout f64) { for j in 0..1 { grid.clear(); x+=1.0 } }
+task pause() { yield }
+system vm_step in p {
+    start pause()
+    grid=[2.0,4.0]
+    orb.cells=[3.0]
+    drift(&orb,column(&grid,1))
+    sum=read(&orb)
+}
+system vm_bound in p { start pause(); sum=column(&grid,-1) }
+system vm_lost in p { start pause(); stale(&grid[0]) }
+"#, &["column","drift","read","stale"], &[("vm_step",true),("vm_bound",false),("vm_lost",false),("vm_step",true)]);
+}
+
+#[test]
+fn borrowed_parameters_follow_the_selected_mod_session() {
+    use faux_native::aot::infer_domains;
+    let files = complete(vec![SourceFile {
+        path: "base.fx".into(),
+        text: include_str!("../../conformance/functions/pass-modes/host.fx").into(),
+        is_mod: false,
+    }]);
+    let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
+    let load = |sources: &[SourceFile]| {
+        faux_pipeline::load_modules(faux::emit_artifacts(sources).unwrap(), files.len(), &script).unwrap()
+    };
+    let base = load(&files);
+    let mut patched = files.clone();
+    patched.push(SourceFile {
+        path: "addon.fx".into(), is_mod: true,
+        text: "module addon : sim\nuse t.*\npatch extra on bump { after { host.x += 7 } }".into(),
+    });
+    let dir = std::env::temp_dir().join(format!("faux-hosted-mod-borrow-{}", std::process::id()));
+    for (sources, n) in [(&files, 6), (&patched, 13), (&files, 6)] {
+        let mut current = load(sources);
+        let domains = infer_domains(&current);
+        let (module, _) = AotModule::compile_with_mods(&base, &mut current, None, &domains, &dir).unwrap();
+        if n == 6 { assert!(module.hosted_entries().contains(&"t::bump")); }
+        let mut session = module.session(None).unwrap();
+        for _ in 0..2 {
+            session.step(current.systems(), vec![], FrameMeter { budget: 10000, fuel: 10000 }).unwrap().unwrap();
+            assert_eq!(session.snapshot().resources["t::out"]["n"], n);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn forwarding_two_writable_map_entries_compares_their_witnesses() {
+    let stale = include_str!("../../conformance/values/stale-forward/host.fx");
+    check("forward", stale, &["keep","s"], &[("s",true)]);
+    let same = stale.replace("table.remove(key)", "");
+    check("forward-same", &same, &["keep","s"], &[("s",false)]);
 }

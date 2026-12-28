@@ -490,7 +490,7 @@ impl MixedTable<'_> {
                             Rc::new(SharedHosted { index, compact, layouts: layouts.clone(), session: hosted_session.clone() })
                         }).clone()
                     });
-                let words = region.clone().map(|region| {
+                let words = region.clone().filter(|_| !linked.params.iter().any(|p| matches!(p, Operand::Place))).map(|region| {
                     let entry: MixedNativeWords = Rc::new(move |context, window| region.invoke_words(context, window));
                     entry
                 });
@@ -1119,10 +1119,12 @@ impl SharedHosted {
         if !context.direct_entities() {
             return linked.invoke(context, Window::Fresh(args), dispatch);
         }
-        let value = self.run(context, |codec, layouts, params, texts| {
-            for (layout, arg) in layouts.iter().zip(args) {
-                let MixedArgument::Value(value) = arg else { unreachable!("区域调用入口的实参须为值") };
-                codec.flatten(layout, &codec.to_value(layout, &value), params, texts);
+        let value = self.run(context, |codec, layouts, params, texts, borrowed| {
+            for (i, (layout, arg)) in layouts.iter().zip(args).enumerate() {
+                match arg {
+                    MixedArgument::Value(value) => codec.flatten(layout, &codec.to_value(layout, &value), params, texts),
+                    MixedArgument::Place(place) => borrowed.push((i, place)),
+                }
             }
         })?;
         let session = self.session.get().unwrap();
@@ -1132,15 +1134,16 @@ impl SharedHosted {
 
     /// 在共享世界上跑一次区域入口；`params` 按会话布局填实参字。
     fn run(&self, context: &mut MixedNativeContext<'_, '_>,
-        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &[String], &mut Vec<u64>, &mut TextPool<'_>)) -> Result<rt::Value, Failure>
+        params: impl FnOnce(&Codec<'_, &rt::RuntimeIds>, &[String], &mut Vec<u64>, &mut TextPool<'_>, &mut Vec<(usize, rt::Place)>)) -> Result<rt::Value, Failure>
     {
         let session = self.session.get().unwrap();
         let codec = self.layouts.codec(&session.ids);
         let mut frame = session.frame(self.index);
         {
             let layouts = &frame.entry.lowering.params;
-            let (words, mut texts) = frame.params();
-            params(&codec, layouts, words, &mut texts);
+            let HostedScratch { params: words, dynamic_texts, borrowed, .. } = frame.scratch.as_deref_mut().unwrap();
+            let mut texts = TextPool { session, dynamic: dynamic_texts };
+            params(&codec, layouts, words, &mut texts, borrowed);
         }
         self.execute(&mut context.region(), &codec, &mut frame, None)?;
         Ok(frame.result(&codec))
@@ -1381,12 +1384,13 @@ unsafe extern "C" fn bridge(
             let outcome = match linked.hosted.get().unwrap() {
                 Some(hosted) if call.context.direct_entities() => {
                     let values = &call.values;
-                    let outcome = hosted.run(call.context, |codec, layouts, params, texts| {
-                        for ((ty, word), layout) in linked.params.iter().zip(window).zip(layouts) {
+                    let places = &call.places;
+                    let outcome = hosted.run(call.context, |codec, layouts, params, texts, borrowed| {
+                        for (i, ((ty, word), layout)) in linked.params.iter().zip(window).zip(layouts).enumerate() {
                             match ty {
                                 Operand::Word(_) => params.push(*word),
                                 Operand::Composite(_) => codec.flatten(layout, &values[*word as usize], params, texts),
-                                Operand::Place => unreachable!("区域调用入口的实参须为值"),
+                                Operand::Place => borrowed.push((i, places[*word as usize].clone())),
                             }
                         }
                     });

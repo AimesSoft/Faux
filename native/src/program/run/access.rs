@@ -27,13 +27,26 @@ impl KeyKind {
 impl Locations {
     // 参数、结果指针由 access() 按已检查过的执行形布局传入，不能越过回调保存。
     pub(super) fn execute(&mut self, args: &Operands, lowering: &Lowering, world: &mut rt::Fast,
-        codec: &impl Structure, texts: &mut TextPool<'_>) -> Result<(), u32>
+        codec: &impl Structure, texts: &mut TextPool<'_>, borrowed: &[(usize, rt::Place)]) -> Result<(), u32>
     {
         let access = &lowering.accesses[args.index];
         let depth = args.value;
         let slot = (depth, args.index);
         let value = |id: Option<usize>| id.map(|i| self.values[&(depth, i)].clone())
             .unwrap_or_else(|| rt::Value::Map(BTreeMap::new()));
+        let bound = |source: &Source| -> Result<(bool, &rt::Place), u32> {
+            match source {
+                Source::Parameter(index) => {
+                    let (_, place) = borrowed.iter().find(|(i, _)| i == index).ok_or(1u32)?;
+                    Ok((false, place))
+                }
+                Source::Bound(id) => {
+                    let (local, place) = self.places.get(&(depth, *id)).ok_or(1u32)?;
+                    Ok((*local, place))
+                }
+                _ => unreachable!("位置尚未绑定"),
+            }
+        };
         let origin;
         let (local, base) = match &access.source {
             Source::World(kind, path) => {
@@ -45,10 +58,7 @@ impl Locations {
                 origin = locate(world, root, path, 0)?;
                 (false, &origin)
             }
-            Source::Bound(id) => {
-                let (local, place) = self.places.get(&(depth, *id)).ok_or(1u32)?;
-                (*local, place)
-            }
+            Source::Parameter(_) | Source::Bound(_) => bound(&access.source)?,
             Source::Local => {
                 let Action::Local(layout, src) = &access.action else { unreachable!() };
                 let locals = self.locals.get_or_insert_with(Default::default);
@@ -68,6 +78,12 @@ impl Locations {
                 return Ok(());
             }
         };
+        if let Action::Disjoint(other) = &access.action {
+            // 比较完整路径和见证。失效位置只有在实际读写时才报错。
+            let (other_local, other) = bound(other)?;
+            if local == other_local && base.overlaps(other) { return Err(21); } // N6_OVERLAPPING
+            return Ok(());
+        }
         let world = if local { self.locals.as_deref_mut().unwrap() } else { world };
         let key = |kind: &KeyKind| kind.decode(args.key, codec, texts);
         let write = |layout: &str, value: &rt::Value, texts: &mut TextPool<'_>| {
@@ -75,7 +91,7 @@ impl Locations {
             codec.flatten(layout, value, out, texts);
         };
         let location = match &access.action {
-            Action::Local(..) => unreachable!(),
+            Action::Local(..) | Action::Disjoint(_) => unreachable!(),
             Action::Snapshot => {
                 self.values.insert(slot, world.read(base).map_err(region_status)?);
                 return Ok(());
@@ -92,6 +108,11 @@ impl Locations {
             Action::Push(layout) => {
                 world.array_push(base, codec.unflatten(layout, args.input, texts)).map_err(region_status)?;
                 return Ok(());
+            }
+            Action::Index => {
+                let len = world.collection_len(base).map_err(region_status)?;
+                if args.key >= len as u64 { return Err(20); } // N6_OUT_OF_BOUNDS，包括负下标
+                world.project(base, rt::Step::Index(args.key as i32)).map_err(region_status)?
             }
             Action::Advance => {
                 let len = world.collection_len(base).map_err(region_status)?;

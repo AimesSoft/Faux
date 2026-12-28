@@ -16,7 +16,7 @@ enum Slot {
     Words(String),
     World(WorldPlace),
     /// 这次区域调用中按指令保存的运行时位置，含完整见证。
-    Bound(usize),
+    Bound(access::Source),
     /// 未建表的空字面量，或本次调用中一次读取得到的表值。
     MapValue(Option<usize>),
     /// 冻结表的一行：运行时键与各键对应的字面量行，字段投影按键分派。
@@ -279,16 +279,34 @@ impl Lowering {
         };
         let mut slots = BTreeMap::new();
         let mut body = String::new();
-        for (key, ty) in &region.header.signature.params {
-            let Ty::Value(layout) = ty else { return Err("区域调用入口的参数须为值".into()); };
-            let words = format!("(call->params + {})", emitter.image.param_words);
-            emitter.settle(&mut body, target, key, layout, &words, true)?;
-            slots.insert(key.clone(), Slot::Words(words));
-            emitter.image.param_words += emitter.width(layout)?;
+        let mut borrowed = vec![];
+        for (index, (key, ty)) in region.header.signature.params.iter().enumerate() {
+            let layout = match ty {
+                Ty::Value(layout) => {
+                    let words = format!("(call->params + {})", emitter.image.param_words);
+                    let detail = |e: String| format!("参数 {key}: value {layout}，{e}");
+                    emitter.settle(&mut body, target, key, layout, &words, true).map_err(detail)?;
+                    slots.insert(key.clone(), Slot::Words(words));
+                    emitter.image.param_words += emitter.width(layout).map_err(detail)?;
+                    layout
+                }
+                Ty::ReadOnly(layout) | Ty::Inout(layout) => {
+                    let mode = if matches!(ty, Ty::Inout(_)) { "inout" } else { "ref" };
+                    if !calls { return Err(format!("封闭入口无法传入参数 {key}: {mode} {layout}")); }
+                    // 共享会话另传带见证的位置。借用参数不占值窗口，也不要求整份载荷有固定字宽。
+                    borrowed.push(format!("{key}: {mode} {layout}"));
+                    slots.insert(key.clone(), Slot::Bound(access::Source::Parameter(index)));
+                    layout
+                }
+                _ => return Err(format!("区域入口不支持参数 {key}: {ty:?}")),
+            };
             emitter.image.params.push(layout.clone());
         }
         emitter.image.result_words = emitter.width(&region.header.signature.result)?;
-        emitter.function(&mut body, target, slots, "call->result").map_err(|error| format!("{} {error}", emitter.site))?;
+        emitter.function(&mut body, target, slots, "call->result").map_err(|error| {
+            let params = if borrowed.is_empty() { String::new() } else { format!("（借用参数 {}）", borrowed.join(", ")) };
+            format!("{} {error}{params}", emitter.site)
+        })?;
         let buf_epochs = if emitter.image.buffers.is_empty() {
             String::new()
         } else {
@@ -791,6 +809,10 @@ impl<'a> Emitter<'a> {
                         .collect::<Lowered<Vec<_>>>()?;
                     for (index, left) in exclusive.iter().enumerate() {
                         for right in &exclusive[..index] {
+                            if let (Slot::Bound(_), Slot::Bound(other)) = (&left.0, &right.0) {
+                                self.access(body, left.0.clone(), Action::Disjoint(other.clone()), "0", "NULL", "NULL", site, ordinal)?;
+                                continue;
+                            }
                             if self.handles && matches!((&left.0, &right.0), (Slot::Words(_) | Slot::Item(_), Slot::Words(_) | Slot::Item(_))) {
                                 if let Some(test) = self.overlap_items((&left.0, left.1), (&right.0, right.1)) {
                                     writeln!(body, "if ({test}) return {};", fault("N6_OVERLAPPING")).unwrap();
@@ -1025,6 +1047,13 @@ impl<'a> Emitter<'a> {
                     };
                     slots.insert(dst.clone(), place);
                 }
+                Index(dst, base, index) if matches!(get(slots, base)?, Slot::Bound(_)) => {
+                    let at = wide(self.number(layout(index))?, &format!("{}[0]", val(slots, index)?))?;
+                    let exact = self.fresh("index");
+                    writeln!(body, "const __int128 {exact} = {at}; if ({exact} < INT32_MIN || {exact} > INT32_MAX) return {};", fault("N6_OUT_OF_BOUNDS")).unwrap();
+                    let item = self.access(body, get(slots, base)?, Action::Index, &format!("(uint64_t){exact}"), "NULL", "NULL", site, ordinal)?;
+                    slots.insert(dst.clone(), item);
+                }
                 Index(dst, base, index) if self.nest(&get(&slots, base)?, layout(base)).is_some() => {
                     let nest = self.nest(&get(&slots, base)?, layout(base)).unwrap();
                     let at = wide(self.number(layout(index))?, &format!("{}[0]", val(&slots, index)?))?;
@@ -1099,7 +1128,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 Read(dst, src) | TakeLocal(dst, src) if matches!(self.layout(layout(dst)), Layout::Map(..)) => {
-                    let Slot::Bound(id) = self.access(body, get(slots, src)?, Action::Snapshot, "0", "NULL", "NULL", site, ordinal)? else { unreachable!() };
+                    let Slot::Bound(access::Source::Bound(id)) = self.access(body, get(slots, src)?, Action::Snapshot, "0", "NULL", "NULL", site, ordinal)? else { unreachable!() };
                     slots.insert(dst.clone(), Slot::MapValue(Some(id)));
                 }
                 TakeLocal(dst, src) => {
