@@ -126,6 +126,10 @@ impl Locations {
                 write(layout, &codec.sorted_keys(layout, items), texts);
                 return Ok(());
             }
+            Action::Discard(kind) => {
+                world.edit(base, &rt::Edit::Remove(key(kind))).map_err(region_status)?;
+                return Ok(());
+            }
             Action::Lookup(kind, layout) | Action::Remove(kind, layout) => {
                 let [some, none] = lowering.optional_tags.unwrap();
                 let found = if matches!(access.action, Action::Remove(..)) {

@@ -1950,6 +1950,13 @@ impl<'a> Emitter<'a> {
                             self.access(body, get(slots, map)?, Action::Keys(layout(dst).into()), "0", "NULL", &val(slots, dst)?, site, ordinal)?;
                             None
                         }
+                        (Intrinsic::MapRemove, [map, key]) if !slots.contains_key(dst) && self.facts(function).unused(dst) => {
+                            // 返回的旧值没有固定字布局，且后续没有读取它。
+                            let kind = self.map_key(layout(map))?;
+                            let word = kind.operand(&val(slots, key)?);
+                            self.access(body, get(slots, map)?, Action::Discard(kind), &word, "NULL", "NULL", site, ordinal)?;
+                            None
+                        }
                         (Intrinsic::MapRemove, [map, key]) => {
                             let kind = self.map_key(layout(map))?;
                             let word = kind.operand(&val(slots, key)?);

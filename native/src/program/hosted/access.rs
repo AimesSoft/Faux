@@ -35,6 +35,7 @@ pub(crate) enum Action {
     Push(String),
     Iterate(KeyKind),
     Remove(KeyKind, String),
+    Discard(KeyKind),
     Lookup(KeyKind, String),
     Put(KeyKind, String),
     PutMap(KeyKind, Option<usize>),
@@ -77,7 +78,7 @@ impl Emitter<'_> {
             _ => return Err("动态位置不支持该来源".into()),
         };
         let tag = match &action {
-            Action::Push(_) | Action::Write(_) | Action::Put(..) | Action::Remove(..) | Action::Replace(_) | Action::PutMap(..) => {
+            Action::Push(_) | Action::Write(_) | Action::Put(..) | Action::Remove(..) | Action::Discard(_) | Action::Replace(_) | Action::PutMap(..) => {
                 self.image.reads_arrays_only = false;
                 faux_runtime::REGION_EDIT
             }

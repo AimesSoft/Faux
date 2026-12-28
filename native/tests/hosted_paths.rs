@@ -221,6 +221,8 @@ fn iteration_rechecks_positions_without_changing_the_key_snapshot() {
         };
     }
     case!("map-iterate", true);
+    case!("map-iterate-gone", false);
+    case!("map-insert-stale", false);
     case!("map-iterate-removed", false);
     case!("map-iterate-removed-key", true);
     case!("map-iterate-missing", false);
