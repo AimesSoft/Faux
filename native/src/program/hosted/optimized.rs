@@ -1319,8 +1319,8 @@ impl OptimizedEmitter<'_> {
                     if policy == OnOverflow::Wrap {
                         canonical(number, &format!("(uint{bits}_t)(unsigned __int128){exact}"))
                     } else {
-                        let valid = format!("({exact_right} >= 0 && {exact_right} <= 127 && ({exact} >> {exact_right}) == {exact_left} && {exact} >= (__int128){low} && {exact} <= (__int128){high})");
-                        canonical(number, &format!("({valid} ? {exact} : (__int128){high})"))
+                        let valid = format!("({exact_right} >= 0 && {exact_right} <= 127 && ({exact} >> {count}) == {exact_left})");
+                        canonical(number, &format!("(!{valid} || {exact} > (__int128){high} ? (__int128){high} : {exact} < (__int128){low} ? (__int128){low} : {exact})"))
                     }
                 }
                 ArithOp::Shr => {

@@ -2185,6 +2185,22 @@ impl<'a> Emitter<'a> {
                             narrow(&format!("(({ty}){right} == -1 ? ({ty})(uint{bits}_t)(UINT64_C(0) - {left}) : ({ty})(({ty}){left} / ({ty}){right}))"))
                         }
                     }
+                    (Shl, _) => {
+                        // 参考机以 i128 移位。先在无符号字上掩码移位，避免负数和超宽移位的 C 未定义行为。
+                        let count = wide(self.number(rhs_layout)?, &right)?;
+                        let lhs = wide(number, &left)?;
+                        writeln!(body, "__int128 {value} = (__int128)((unsigned __int128){lhs} << ({count} & 127));").unwrap();
+                        if overflow != Overflow::Wrap {
+                            let invalid = format!("{count} < 0 || {count} > 127 || ({value} >> ({count} & 127)) != {lhs}");
+                            if overflow == Overflow::Check {
+                                writeln!(body, "if ({invalid}) return {};", fault("N6_OVERFLOW")).unwrap();
+                            } else {
+                                // i128 自身溢出按 fit(None, ...) 取上端点。
+                                writeln!(body, "if ({invalid}) {value} = (__int128)UINT64_MAX;").unwrap();
+                            }
+                        }
+                        self.fit(body, &value, bits, signed, overflow, fault)?
+                    }
                     (Shr, Overflow::Check | Overflow::Wrap) => {
                         let count = wide(self.number(rhs_layout)?, &right)?;
                         let exact = wide(number, &left)?;
