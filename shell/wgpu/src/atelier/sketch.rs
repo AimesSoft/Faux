@@ -126,7 +126,7 @@ fn extract(s: &str) -> Option<(String, Option<i32>)> {
         || ![
             "stamp(", "row(", "disc(", "line(", "rect(", "pixel(", "dyed(", "fit(", "costume(",
             "put(", "fill(", "orb(", "erase(", "mound(", "tile(", "plant(", "place(", "actor(",
-            "furnish(", "spring(", "magma(", "enlarge(", "crop(",
+            "furnish(", "spring(", "magma(", "enlarge(", "crop(", "shape(", "oval(", "outline(", "art_line(",
         ]
         .iter()
         .any(|s| body.contains(s))

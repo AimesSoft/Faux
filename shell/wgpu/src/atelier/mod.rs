@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 mod agent;
+mod search;
 mod bench;
 mod board;
 mod project;
@@ -470,6 +471,60 @@ mod tests {
         })
     }
     #[test]
+    fn sprite_path_and_outer_ink_run_as_faux() {
+        let r=demo(r#"fn build(){
+            canvas(256,24,28)
+            shape(rgb(247,174,86),"4,25 12,2 19,25")
+            oval(12,20,3,4,rgb(245,234,201))
+            outline(rgb(36,21,11))
+            plant(0,0,256)
+        }"#).unwrap();
+        let icon=r.effects.iter().find(|e|e.k=="paint").unwrap();
+        let image=crate::thumbnail::decode(&icon.s).unwrap().into_rgba8();
+        assert_eq!(image.get_pixel(12,1).0,[36,21,11,255]);
+        assert_eq!(image.get_pixel(12,2).0,[247,174,86,255]);
+        assert_eq!(image.get_pixel(12,20).0,[245,234,201,255]);
+        assert_eq!(image.get_pixel(0,0).0,[0;4]);
+    }
+    #[test]
+    fn full_size_local_image_survives_faux_and_does_not_overwrite_neighbours() {
+        let image = image::RgbaImage::from_fn(96, 96, |x,y| {
+            image::Rgba([(x*2) as u8, (y*2) as u8, (x*y) as u8, if x%7==0 {0} else {255}])
+        });
+        let art = crate::visual::indexed(&image, 96, 64).unwrap();
+        let src = art.manuscript();
+        assert!(src.len() < MAX_SOURCE);
+        let work = demo(&src).unwrap();
+        let icon = work.effects.iter().find(|e| e.k=="paint").unwrap();
+        assert_eq!(crate::thumbnail::decode(&icon.s).unwrap().into_rgba8(), art.image);
+        let mut job = Job {code: src, ..Job::default()};
+        let [x,z] = job.world.focus;
+        job.world.items[at(x,z).unwrap()] = 7;
+        assert!(evaluate(job).unwrap_err().contains("摆件"));
+    }
+    #[test]
+    fn indexed_rows_respect_canvas_limits_and_transparency() {
+        let work = demo(r#"fn build(){
+            canvas(256,4,1)
+            let hues="001122FAbcDe"
+            art_line(0,hues,".10.")
+            plant(0,0,256)
+        }"#).unwrap();
+        let icon = work.effects.iter().find(|e| e.k == "paint").unwrap();
+        let img = crate::thumbnail::decode(&icon.s).unwrap().into_rgba8();
+        assert_eq!(img.as_raw(), &[0,0,0,0, 250,188,222,255, 0,17,34,255, 0,0,0,0]);
+        let mut scene = Scene::default();
+        let op = |y| [44, y, 0, 0, 0, 0, 0, 0];
+        assert!(scene.op(op(0), "010203:0").is_err());
+        scene.op([10,256,4,2,0,0,0,0],"").unwrap();
+        for (y,row) in [(0,""),(0,"ffffff:"),(0,":."),(0,"ffffff:1"),(0,"zzzzzz:0"),(0,"白色:0"),
+                        (0,"ffffff:00☁"), (0,"ffffff:....."),(2,"ffffff:0"),(-1,"ffffff:0")] {
+            assert!(scene.op(op(y),row).is_err());
+        }
+        assert!(scene.op(op(1), &format!("{}:0","000000".repeat(65))).is_err());
+        scene.op(op(1), &format!("{}:-+","123abc".repeat(64))).unwrap();
+    }
+    #[test]
     fn genuine_faux_edits_detached_world() {
         let r =
             demo("fn build(){\n for x in -3..4 {put(x,0,1,5)}\n lamp(0,1,2)\n step(\"架桥\")\n}")
@@ -542,6 +597,33 @@ mod tests {
         assert_eq!(job.world.read(73, 0, -5, 0), 60);
         assert_eq!(job.world.read(77, 0, -5, 0), 166);
         assert_eq!(job.world.read(21, 0, 0, 0), 72);
+    }
+    #[test]
+    fn actor_hops_are_scoped_to_the_tapped_role() {
+        let mut job = Job {
+            code: r#"fn build(){
+                canvas(256,4,4)
+                pixel(2,2,1)
+                actor(0,1,2,-2,256)
+                actor(1,1,6,-2,256)
+            }
+            fn action(){
+                hop(1,-2,2)
+                hop_actor(0,3)
+                hop(1,-1,4)
+            }"#.into(),
+            ..Job::default()
+        };
+        let first = evaluate(job.clone()).unwrap();
+        for op in &first.effects { job.world.apply(op); }
+        job.state = first.state;
+        job.mode = 2;
+        job.world.tapped = Some(1);
+        let result = evaluate(job.clone()).unwrap();
+        let events: Vec<_> = result.effects.iter().map(|e| (e.k.as_str(),e.v)).collect();
+        assert_eq!(events, [("leap",34),("leap",3),("jump",at(1,-1).unwrap() as i32*32+4)]);
+        job.code = job.code.replace("hop_actor(0,3)", "hop_actor(2,3)");
+        assert!(evaluate(job).unwrap_err().contains("hop_actor"));
     }
     #[test]
     fn overlapping_actors_are_addressable() {

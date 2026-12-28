@@ -59,6 +59,7 @@ pub struct Network {
     pub key: PathBuf,
     pub prompt: String,
     pub http: ureq::Agent,
+    pub(super) search: search::Search,
     pub running: std::sync::Mutex<()>,
 }
 impl Network {
@@ -93,6 +94,7 @@ impl Network {
             key,
             prompt,
             http,
+            search: search::Search::default(),
             running: Default::default(),
         })
     }
@@ -269,6 +271,7 @@ impl Queue {
                 "beam" => (0..SIZE as i32 * 256).contains(&v),
                 "plaque" => (0..SIZE as i32).contains(&v) && e.s.len() <= 512,
                 "jump" => (0..AREA as i32 * 32).contains(&v),
+                "leap" => (0..32 * 32).contains(&v) && (1..=15).contains(&(v % 32)),
                 "actor" => {
                     (0..SIZE as i32 * 32).contains(&v)
                         && e.s.parse::<i32>().is_ok_and(|dress| {
@@ -813,7 +816,7 @@ impl Studio {
                     }
                 }
                 "retire" | "score" | "bubble" | "chime" | "bind" | "say" | "note" | "burst"
-                | "jump" | "scale" | "cell" | "prop" | "lamp" | "shelf" | "beam" | "plaque"
+                | "jump" | "leap" | "scale" | "cell" | "prop" | "lamp" | "shelf" | "beam" | "plaque"
                 | "fscale" | "visit" | "masonry" | "rule" => send(out, &e.k, &e.s, e.v),
                 _ => {}
             }

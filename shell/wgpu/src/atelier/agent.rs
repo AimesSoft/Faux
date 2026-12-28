@@ -196,6 +196,7 @@ pub(super) fn prove(
         return Err("有多张一模一样的图，动画实际不会变化。只在 build 里做一张，移除无用的逐帧重复。组合动物建议直接用 costume(id,动物编号,帽子编号,背饰编号,翅膀编号)，缺项填0。".into());
     }
     if strict
+        && !contract.is_some_and(|spec| spec["_referenceVerified"] == true)
         && !art.is_empty()
         && !result.used.iter().any(|id| (1..=255).contains(id))
         && !result.effects.iter().any(|op| {
@@ -770,7 +771,7 @@ impl Rework {
     }
     fn read(&self) -> Value {
         let mut v = self.summary();
-        v["source"] = json!(self.code);
+        v["source"] = json!(model_source(&self.code));
         v["requirements"] = self.requirements.clone();
         v
     }
@@ -831,6 +832,30 @@ fn relevant_pages<'a>(guides: &'a [studio::Example], text: &str) -> Vec<&'a stud
             true
         })
         .collect()
+}
+// Preserve the editable code around a locally imported bitmap, including the
+// placement and callbacks below it. Expanding 96 full rows would otherwise
+// hide those controls beyond the normal 4,000-character survey boundary.
+const LOCAL_ROWS: &str = "// 此处保留本地像素行。用 changes 只改其他行，配色与轮廓可用 swatch 查。";
+fn model_source(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains("art_line(") {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len().min(4096));
+    let mut folded = false;
+    for line in source.split_inclusive('\n') {
+        let row = line.trim();
+        if row.starts_with("art_line(") && row.ends_with("\")") {
+            if !folded {
+                let _ = writeln!(out, "    {LOCAL_ROWS}");
+            }
+            folded = true;
+        } else {
+            folded = false;
+            out.push_str(line);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 fn survey(ctx: &Context) -> Value {
     let p = &ctx.project;
@@ -894,7 +919,7 @@ fn survey(ctx: &Context) -> Value {
                 );
             }
             desc["pictureBindings"] = json!(p.bindings(piece.id as i32));
-            desc["source"] = json!(piece.source.chars().take(4000).collect::<String>());
+            desc["source"] = json!(model_source(&piece.source).chars().take(4000).collect::<String>());
         }
         library.push(desc);
     }
@@ -982,7 +1007,7 @@ fn inspect(ctx: &Context, ask: &Value) -> Value {
             let Some(p) = ctx.project.pieces.iter().find(|p| p.id as i32 == slot) else {
                 return json!({"error":"没有这份源稿"});
             };
-            json!({"slot":p.id,"name":p.title,"source":p.source,"age":p.tick,"active":p.active})
+            json!({"slot":p.id,"name":p.title,"source":model_source(&p.source),"age":p.tick,"active":p.active})
         }
         "swatch" => {
             let id = number(ask, "id", -1);
@@ -1180,6 +1205,8 @@ fn ask_flash(ctx: &Context, messages: &[Value]) -> Result<String, String> {
             ("reclaim(", "在分辨哪些东西可以收回"),
             ("stamp(", "正在拼手绘零件"),
             ("canvas(", "展开新的点阵画布"),
+            ("shape(", "正沿着外形勾像素轮廓"),
+            ("outline(", "给画好的边缘收一圈线"),
             ("fn update(", "给它写会自己运转的规则"),
             ("fn action(", "在设计点击后的反应"),
             ("fn build(", "开始写造物程序"),
@@ -1408,10 +1435,21 @@ fn request(ctx: &Context) -> Result<Status, String> {
     let net = ctx.network.as_ref().ok_or("未联网")?;
     ctx.stage(1, "在看岛上的地形和已有作品");
     let _guard = net.running.lock().unwrap_or_else(|e| e.into_inner());
+    let mut research = search::Research::default();
+    let can_search = search::enabled(&ctx.request);
+    let wants_search = can_search && search::required(&ctx.request);
+    let rules = if can_search {
+        search::RULES
+    } else {
+        "\n本信不开放 search，不可联网查资料，也不要声称做过查询。"
+    };
     let mut messages = vec![
-        json!({"role":"system","content":format!("{}{}",net.prompt,reference(ctx))}),
+        json!({"role":"system","content":format!("{}{}{}",net.prompt,reference(ctx),rules)}),
         json!({"role":"user","content":survey(ctx).to_string()}),
     ];
+    if wants_search {
+        messages.push(json!({"role":"user","content":"会长明确要求联网检索。先用 search 查本次信中的公开主题词，再按原要求回答或动手。没有明确的公开主题就用 talk 询问。"}));
+    }
     let mut last = String::new();
     let mut reads = 0;
     let mut candidate: Option<Draft> = None;
@@ -1428,7 +1466,7 @@ fn request(ctx: &Context) -> Result<Status, String> {
             return Err("已停止".into());
         }
         if turn == 3 {
-            messages.push(json!({"role":"user","content":"最后一轮，不再允许 look、read、swatch、try。请用 make 修好并交付，或直接 keep 已通过的 try。可直接使用匹配要求的 blueprint 加 changes。"}));
+            messages.push(json!({"role":"user","content":"最后一轮，不再允许 search、look、read、swatch、try。请用 make 修好并交付，或直接 keep 已通过的 try。可直接使用匹配要求的 blueprint 加 changes。"}));
         }
         let response = match ask_flash(ctx, &messages) {
             Ok(r) => r,
@@ -1447,10 +1485,26 @@ fn request(ctx: &Context) -> Result<Status, String> {
         let v = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
         let kind = string(&v, "tool");
         let report = string(&v, "report");
-        if kind == "talk" && !report.is_empty() {
-            return Ok(Status::Speak(shortened(report, 130)));
-        }
         messages.push(json!({"role":"assistant","content":response}));
+        if kind == "search" {
+            if turn == 3 {
+                if previous.is_some() { break; }
+                return Ok(Status::Speak("这封信没查完，能再告诉我一次要查的名字吗？".into()));
+            }
+            let evidence = research.consult(ctx, string(&v, "query"));
+            messages.push(json!({"role":"user","content":evidence}));
+            continue;
+        }
+        if wants_search && !research.attempted && turn == 0 {
+            messages.push(json!({"role":"user","content":"还没有进行实际查询，上一条没有执行。若信中有明确的公开主题，先用 search，只有主题不明或需要会长提供原图时才用 talk。"}));
+            continue;
+        }
+        if kind == "talk" && !report.is_empty() {
+            return Ok(Status::Speak(research.reply(report)));
+        }
+        if wants_search && !research.attempted {
+            return Ok(Status::Speak("还没查到资料。请在信里写清要查的事物名称吧。".into()));
+        }
         if matches!(kind, "read" | "look" | "swatch") && reads < 2 && turn < 3 {
             if kind == "read" && v["draft"] == true && ctx.project.unfinished.is_some() {
                 read_draft = true;
@@ -1474,6 +1528,7 @@ fn request(ctx: &Context) -> Result<Status, String> {
             if !report.is_empty() {
                 success.report = shortened(report, 94);
             }
+            research.cite(&mut success);
             ctx.stage(4, "复核好啦，就用这份原稿。");
             return Ok(Status::Complete(success));
         }
@@ -1577,6 +1632,13 @@ fn request(ctx: &Context) -> Result<Status, String> {
         if turn == 3 && matches!(kind, "read" | "swatch" | "look") && !last.is_empty() {
             break;
         }
+        let source = source.and_then(|code| {
+            if code.contains(LOCAL_ROWS) {
+                Err("原图的像素行只在本地保留。请在原作品上用 replace 和 changes 修改可见的其他行，不能把折叠注释作为 code。".to_string())
+            } else {
+                Ok(code)
+            }
+        });
         let check = if let Err(e) = source {
             Err(e)
         } else if let Ok(code) = source
@@ -1587,6 +1649,8 @@ fn request(ctx: &Context) -> Result<Status, String> {
             // The previous draft's tests still apply after a small change.
             // A new script starts a fresh contract. Never inherit the tool or code.
             let mut trial = v.clone();
+            // Only the host can attest to a real lookup, even after a retry.
+            trial["_referenceVerified"] = json!(research.verified());
             if prior {
                 for &key in CHECKS {
                     if trial.get(key).is_none()
@@ -1632,7 +1696,7 @@ fn request(ctx: &Context) -> Result<Status, String> {
             Err("没有可执行的代码。请用一份简短、完整的 JSON 交付 code 或用 talk 回应。".into())
         };
         match check {
-            Ok(d) => {
+            Ok(mut d) => {
                 let changed = d
                     .work
                     .effects
@@ -1653,6 +1717,7 @@ fn request(ctx: &Context) -> Result<Status, String> {
                         continue;
                     }
                     if kind == "make" {
+                        research.cite(&mut d);
                         return Ok(Status::Complete(d));
                     }
                     return Err("试做完成了，还没收到交付决定。".into());
@@ -1730,6 +1795,18 @@ fn request(ctx: &Context) -> Result<Status, String> {
 #[cfg(test)]
 mod repair_tests {
     use super::*;
+    #[test]
+    fn imported_rows_stay_local_and_the_callback_stays_editable() {
+        let img = image::RgbaImage::from_pixel(96,96,image::Rgba([1,2,3,255]));
+        let art = crate::visual::indexed(&img,96,64).unwrap();
+        let src = art.manuscript()+"fn action(){hop(0,0)}";
+        assert!(src.len()>9000);
+        let code = model_source(&src);
+        assert!(code.len()<500 && !code.contains("00000000"));
+        assert!(code.contains("plant(") && code.contains("fn action()"));
+        let patch = json!([{"old":"hop(0,0)","new":"hop(0,0,3)"}]);
+        assert_eq!(bench::patch(&src,&patch).unwrap(),art.manuscript()+"fn action(){hop(0,0,3)}");
+    }
     #[test]
     fn assigning_the_same_value_is_not_click_feedback() {
         let mut job=Job{code:"resource lamp_test{on:bool}\nfn build(){}\nfn action(){world.lamp_test.on=touched_x()==1}".into(),..Job::default()};

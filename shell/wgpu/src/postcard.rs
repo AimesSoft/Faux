@@ -98,6 +98,11 @@ fn inspect(raw: &[u8], tagged: bool) -> io::Result<Option<(usize, &str)>> {
     Err(bad())
 }
 
+pub(super) fn tagged(raw: &[u8]) -> bool {
+    const KEY: &[u8] = b"StarHarbor.Faux.";
+    raw.windows(KEY.len()).any(|s| s == KEY)
+}
+
 pub(super) fn recognized(path: &Path) -> bool {
     let mut header = [0u8; FIRST + 8 + LABEL.len()];
     File::open(path)
