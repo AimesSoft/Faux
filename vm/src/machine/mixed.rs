@@ -895,7 +895,7 @@ impl<'code> MixedSession<'code> {
             .refresh_after_restore(self.driver.code, &self.driver.world);
         self.driver.frame = decoded.frame;
         self.driver.segment = 0;
-        self.driver.serial = decoded.born.max(1);
+        self.driver.serial = faux_exec::reference::activation_seed(decoded.born);
         self.driver.inputs.clear();
         self.driver.visible_events = None;
         self.driver.event_pending = false;

@@ -3377,14 +3377,7 @@ impl Code {
             trace: vec![],
             frame: 0,
             segment: 0,
-            serial: self
-                .cfg
-                .installed
-                .iter()
-                .map(|(born, _, _)| *born)
-                .max()
-                .unwrap_or(1)
-                .max(1),
+            serial: faux_exec::reference::initial_serial(&self.cfg),
             budget: 0,
             fuel: 0,
             count: 0,

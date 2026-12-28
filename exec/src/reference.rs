@@ -73,14 +73,15 @@ pub type ExternFn = fn(&[Value]) -> Result<Value, String>;
 pub type ExternHandler =
     Arc<dyn Fn(&str, &[Value]) -> Option<Result<Value, String>> + Send + Sync>;
 
-fn initial_serial(config: &Config) -> u64 {
-    config
-        .installed
-        .iter()
-        .map(|(born, _, _)| *born)
-        .max()
-        .unwrap_or(1)
-        .max(1)
+/// 激活号和实体出生序号属于不同的名字空间。保留通常的起点，
+/// 但不能让高位实体编号在第一段执行前耗尽整个激活号空间。
+/// 出生序号仍由世界原样保存，Spawn 在扣费之后检查溢出。
+pub fn activation_seed(born: u64) -> u64 {
+    born.clamp(1, i64::MAX as u64)
+}
+
+pub fn initial_serial(config: &Config) -> u64 {
+    activation_seed(config.installed.iter().map(|(born, _, _)| *born).max().unwrap_or(1))
 }
 
 /// 无返回值外部调用（`unit`）未注册同步回调时，由执行器收集的通用宿主请求。
