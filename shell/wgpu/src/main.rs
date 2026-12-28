@@ -1,11 +1,20 @@
 //! Faux 跨平台原生 GPU 外壳（`faux-wgpu`）。
 //! 支持窗口交互运行（winit + wgpu）与无头 GPU 离屏渲染导出 PNG（`--headless-png`）。
 
+#![cfg_attr(all(target_os = "windows", feature = "player"), windows_subsystem = "windows")]
+
+mod atelier;
+mod desktop_files;
 mod font8x8;
+mod package;
 mod host;
 mod protocol;
 mod renderer;
+mod services;
+mod manuscript;
 mod tier2;
+mod thumbnail;
+mod voxel_batch;
 
 use host::{
     RetryOutcome, SessionHost, SourceEntry, StepOutcome, append_fault_overlay, format_fault_stderr,
@@ -82,8 +91,15 @@ struct CliArgs {
     asset_root: PathBuf,
     save_dir: Option<PathBuf>,
     load_save: Option<String>,
+    save_additions: Vec<Vec<String>>,
     fps_cursor: bool,
     send_inputs: Vec<String>,
+    desktop: bool,
+    replay: Option<PathBuf>,
+    atelier: Option<String>,
+    assistant_key: Option<PathBuf>,
+    assistant_prompt: Option<String>,
+    await_reply: bool,
 }
 
 const USAGE: &str = "用法：
@@ -104,10 +120,17 @@ const USAGE: &str = "用法：
         --fps-cursor                    启用第一人称光标锁定模式（点击锁定、ESC 解锁、再按 ESC 退出）
         --headless-png <文件>           不弹窗，用真实 GPU 离屏推进并导出 PNG
         --frames <帧数>                 离屏模式推进的帧数（默认 10）
+        --desktop                       由游戏处理 Esc、存读档、音频和窗口信号
+        --replay <JSON 文件>             逐帧注入 InputEvent，如 {\"3\":[{\"Key\":[\"Enter\",true]}]}
+        --save-additions <全名,...>  从启动初值迁移整组新增资源，可按版本顺序重复此参数
+        --atelier <资源名>               启用隔离的 Faux 创作工具与游戏内素材清单
+        --assistant-key-file <路径>      授权本机的对话服务，仅指定密钥文件路径
+        --assistant-prompt <资源名>     对话 JSON 协议及系统设定，相对资源目录
+        --await-reply                   离屏集成测试等待已授权的对话回复
         --send-input <JSON>             离屏模式第 0 帧注入的 InputEvent（可重复）";
 
 fn parse_args() -> Result<CliArgs, String> {
-    parse_args_from(std::env::args().skip(1))
+    package::player_args()
 }
 
 fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String> {
@@ -128,8 +151,10 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
         asset_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         save_dir: None,
         load_save: None,
+        save_additions: Vec::new(),
         fps_cursor: false,
         send_inputs: Vec::new(),
+        desktop: false, replay: None, atelier: None, assistant_key: None, assistant_prompt: None, await_reply:false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -168,7 +193,16 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
             "--frames" => cli.frames = args.next().ok_or("--frames 缺少数值")?.parse().map_err(|_| "无效 frames")?,
             "--asset-root" => cli.asset_root = PathBuf::from(args.next().ok_or("--asset-root 缺少路径")?),
             "--save-dir" => cli.save_dir = Some(PathBuf::from(args.next().ok_or("--save-dir 缺少目录路径")?)),
+            "--save-additions" => cli.save_additions.push(
+                args.next().ok_or("--save-additions 缺少新增资源列表")?.split(',').map(str::to_owned).collect()
+            ),
             "--load-save" => cli.load_save = Some(args.next().ok_or("--load-save 缺少槽名或文件路径")?),
+            "--desktop" => cli.desktop=true,
+            "--replay" => cli.replay=Some(PathBuf::from(args.next().ok_or("缺少回放路径")?)),
+            "--atelier" => cli.atelier=Some(args.next().ok_or("缺少创作工具清单")?),
+            "--assistant-key-file" => cli.assistant_key=Some(PathBuf::from(args.next().ok_or("缺少配置路径")?)),
+            "--assistant-prompt" => cli.assistant_prompt=Some(args.next().ok_or("缺少对话协议路径")?),
+            "--await-reply" => cli.await_reply=true,
             "--fps-cursor" => cli.fps_cursor = true,
             "--headless-png" => cli.headless_png = Some(PathBuf::from(args.next().ok_or("--headless-png 缺少路径")?)),
             "--send-input" => cli.send_inputs.push(args.next().ok_or("--send-input 缺少 JSON 事件")?),
@@ -195,6 +229,29 @@ fn read_source_entries(sources: &[(String, bool)]) -> Result<Vec<SourceEntry>, S
         entries.push(SourceEntry { path: path.clone(), text, is_mod: *is_mod });
     }
     Ok(entries)
+}
+
+fn send_thumbnail(gpu: &GpuRenderer, texture: &wgpu::Texture, request: (i32,(u32,u32)), out: &mut Vec<HostInput>) {
+    let (id,size)=request;
+    match gpu.thumbnail(texture,size) {
+        Ok(data) => out.push(HostInput::Service("thumbnail".into(),data,id)),
+        Err(e) => {
+            eprintln!("faux-wgpu: 游戏画面缩图失败 {e}");
+            out.push(services::message("thumbnail","",id));
+        }
+    }
+}
+
+fn store_photo(gpu: &GpuRenderer, texture: &wgpu::Texture, host: &SessionHost, out: &mut Vec<HostInput>) {
+    let saved = host.save_dir().ok_or_else(||"没有存档目录".to_owned())
+        .and_then(|root|gpu.take_photo(texture,root));
+    match saved {
+        Ok(name) => out.push(services::message("photo", &name, 1)),
+        Err(error) => {
+            eprintln!("faux-wgpu: 相片未写入 {error}");
+            out.push(services::message("photo", "", 0));
+        }
+    }
 }
 
 fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
@@ -226,6 +283,7 @@ fn load_host(cli: &CliArgs) -> Result<SessionHost, String> {
         }
         host
     };
+    host.save_additions(&cli.save_additions)?;
     if let Some(target) = &cli.load_save {
         let report = host
             .load_save(target)
@@ -269,6 +327,12 @@ fn request_adapter_with_fallback(
     })
 }
 
+fn initial_messages(cli:&CliArgs)->Vec<HostInput>{
+    if cli.desktop && cli.atelier.is_some() && cli.load_save.is_some(){
+        vec![services::message("loaded","",1)]
+    }else{Vec::new()}
+}
+
 fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let total_start = Instant::now();
     let mut host = load_host(cli)?;
@@ -280,6 +344,8 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
         .map_err(|e| format!("创建 GPU 设备失败: {e}"))?;
 
+    let info=adapter.get_info();
+    eprintln!("faux-wgpu: {} / {:?} / {:?}",info.name,info.backend,info.device_type);
     let mut gpu = GpuRenderer::new(
         device,
         queue,
@@ -296,18 +362,25 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
     let mut gpu_total_ns: u128 = 0;
     let mut last_frame_cmds = protocol::FrameCommands::default();
 
-    let empty_raw: &[String] = &[];
+    let mut desktop=services::Services::new(cli);
+    let replay:std::collections::BTreeMap<u64, Vec<serde_json::Value>>=if let Some(path)=&cli.replay {
+        serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?
+    } else { Default::default() };
+    let mut messages=initial_messages(cli);
     for frame_idx in 0..total_frames {
-        let prefix = if frame_idx == 0 {
+        let mut prefix = if frame_idx == 0 {
             vec![HostInput::Resize(cli.width as i32, cli.height as i32)]
         } else {
             Vec::new()
         };
-        let raw_inputs = if frame_idx == 0 { cli.send_inputs.as_slice() } else { empty_raw };
+        desktop.poll(&mut messages);
+        prefix.append(&mut messages);
+        let mut raw_inputs=if frame_idx==0 {cli.send_inputs.clone()} else {Vec::new()};
+        if let Some(events)=replay.get(&frame_idx){raw_inputs.extend(events.iter().map(ToString::to_string));}
         let suffix = [HostInput::Tick(0.05)];
 
         let t_step = Instant::now();
-        let outcome = host.step_headless_inputs(&prefix, raw_inputs, &suffix)?;
+        let outcome = host.step_headless_inputs(&prefix, &raw_inputs, &suffix)?;
         step_total_ns += t_step.elapsed().as_nanos();
 
         match outcome {
@@ -335,6 +408,17 @@ fn run_headless(cli: &CliArgs, out_path: &Path) -> Result<(), String> {
         gpu.device.poll(wgpu::Maintain::Poll);
         gpu_total_ns += t_gpu.elapsed().as_nanos();
 
+        if cli.desktop{
+            let changes=desktop.dispatch(cli, &mut host, &frame_cmds.signals, &mut messages);
+            if changes.reload{
+                gpu.clear_mesh_cache();
+                messages.push(HostInput::Resize(cli.width as i32,cli.height as i32));
+            }
+            if changes.photo {store_photo(&gpu,&offscreen_tex,&host,&mut messages);}
+            if let Some(request)=changes.thumbnail {send_thumbnail(&gpu,&offscreen_tex,request,&mut messages);}
+            if cli.await_reply { desktop.finish_request(&mut messages); }
+            if changes.exit {last_frame_cmds=frame_cmds; break;}
+        }
         last_frame_cmds = frame_cmds;
     }
 
@@ -392,19 +476,43 @@ struct WindowedApp {
     game_wants_lock: Option<bool>,
     minimized: bool,
     modifiers: ModifiersState,
+    services: services::Services,
+    preedit: bool,
+    replay: std::collections::BTreeMap<u64, Vec<HostInput>>,
+    playhead: u64,
+    bench: Option<Instant>,
+    frame_ms: Vec<f64>,
+    timings: [f64; 4],
+    drawn: u64,
+    finished: bool,
+    failed: bool,
 }
 
 impl WindowedApp {
     fn new(cli: CliArgs) -> Result<Self, String> {
         let host = load_host(&cli)?;
+        let services=services::Services::new(&cli);
+        let pending_inputs=initial_messages(&cli);
+        let mut replay = std::collections::BTreeMap::new();
+        if let Some(path)=&cli.replay{
+            let rows:std::collections::BTreeMap<u64, Vec<serde_json::Value>>=
+                serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            for (frame,row) in rows {
+                let inputs=row.into_iter().map(|ev|tier2::parse_host_input_json(&ev.to_string())).collect::<Result<Vec<_>,_>>()?;
+                replay.insert(frame,inputs);
+            }
+        }
         Ok(Self {
+            services,
+            preedit: false,
+            replay,playhead:0,bench:None,frame_ms:vec![],timings:[0.;4],drawn:0,finished:false,failed:false,
             cli,
             host,
             window: None,
             surface: None,
             surface_config: None,
             gpu: None,
-            pending_inputs: Vec::new(),
+            pending_inputs,
             last_frame: Instant::now(),
             last_cursor: None,
             dragging: false,
@@ -502,6 +610,15 @@ impl ApplicationHandler for WindowedApp {
         let attrs = Window::default_attributes()
             .with_title(self.cli.title.clone())
             .with_inner_size(LogicalSize::new(self.cli.width, self.cli.height));
+        let attrs=if self.cli.desktop {
+            attrs.with_min_inner_size(LogicalSize::new(840,540))
+        }else{attrs};
+        let attrs=if self.cli.replay.is_some(){attrs.with_active(false)}else{attrs};
+        let attrs=if self.cli.desktop && !cfg!(target_os="macos")
+            && let Ok(path)=renderer::asset_path(&self.cli.asset_root,"assets/ui/badge.png")
+            && let Ok(image)=image::open(path)
+            && let Ok(icon)=winit::window::Icon::from_rgba(image.to_rgba8().into_raw(),image.width(),image.height())
+        {attrs.with_window_icon(Some(icon))} else {attrs};
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         window.set_ime_allowed(true);
         let size = window.inner_size();
@@ -518,6 +635,10 @@ impl ApplicationHandler for WindowedApp {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .expect("create GPU device");
 
+        if self.cli.replay.is_some(){
+            let info=adapter.get_info();
+            eprintln!("faux-wgpu: {} / {:?} / {:?}, {phys_w}x{phys_h} ({lw}x{lh})",info.name,info.backend,info.device_type);
+        }
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -543,6 +664,7 @@ impl ApplicationHandler for WindowedApp {
         self.surface_config = Some(config);
         self.surface = Some(surface);
         self.window = Some(window);
+        if self.cli.replay.is_some() {eprintln!("faux-wgpu: 窗口与绘制管线已就绪");}
         self.last_frame = Instant::now();
         self.push_event(HostInput::Resize(lw, lh));
     }
@@ -565,12 +687,19 @@ impl ApplicationHandler for WindowedApp {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if self.finished {return;}
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.finished=true;
+                if self.cli.desktop {self.services.close(&self.host);}
+                event_loop.exit();
+            },
             WindowEvent::ModifiersChanged(new_modifiers) => {
                 self.modifiers = new_modifiers.state();
             }
             WindowEvent::Focused(false) => {
+                if self.cli.desktop { self.push_event(services::message("blur","",0)); }
+                self.preedit=false;
                 if self.cursor_locked {
                     self.unlock_cursor();
                 }
@@ -651,6 +780,7 @@ impl ApplicationHandler for WindowedApp {
                             },
                             KeyCode::KeyR => match self.host.retry() {
                                 RetryOutcome::Recovered { new_output, new_log, view_errors } => {
+                                    if self.cli.replay.is_some() && !view_errors.is_empty(){self.failed=true;}
                                     flush_step_logs(&new_output, &new_log, &view_errors);
                                     eprintln!("faux-wgpu: 原样重试成功，会话已恢复推进。");
                                 }
@@ -698,7 +828,27 @@ impl ApplicationHandler for WindowedApp {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if code == KeyCode::F5 && self.host.save_dir().is_some() {
+                    if self.cli.desktop && self.preedit && down {return;}
+                    let command=self.modifiers.super_key() || self.modifiers.control_key();
+                    if self.cli.desktop && down && command && matches!(code,KeyCode::KeyC|KeyCode::KeyX) && self.cli.replay.is_none() {
+                        self.services.allow_copy();
+                    }
+                    if self.cli.desktop && code==KeyCode::KeyV && command {
+                        if down && !event.repeat && self.cli.replay.is_none() && let Ok(mut board)=arboard::Clipboard::new()
+                            && let Ok(text)=board.get_text() {
+                            if self.cli.atelier.is_some() {
+                                if let Some(body)=manuscript::paste(&text) {
+                                    self.push_event(HostInput::Text(body));
+                                }else if !text.is_empty(){
+                                    self.push_event(services::message("folio.warn","粘贴的内容太长了。",0));
+                                }
+                            }else if let Some(clean)=filter_text_input(&text) {
+                                self.push_event(HostInput::Text(clean.chars().take(256).collect()));
+                            }
+                        }
+                        return;
+                    }
+                    if !self.cli.desktop && code == KeyCode::F5 && self.host.save_dir().is_some() {
                         if down && !event.repeat {
                             match self.host.save_slot("quicksave") {
                                 Ok(path) => {
@@ -711,13 +861,13 @@ impl ApplicationHandler for WindowedApp {
                         }
                         return;
                     }
-                    if code == KeyCode::F9 && self.host.save_dir().is_some() {
+                    if !self.cli.desktop && code == KeyCode::F9 && self.host.save_dir().is_some() {
                         if down && !event.repeat {
                             self.quick_load();
                         }
                         return;
                     }
-                    if code == KeyCode::Escape && down {
+                    if !self.cli.desktop && code == KeyCode::Escape && down {
                         if self.game_wants_lock == Some(false) {
                             self.push_event(HostInput::Key("Escape".into(), true));
                             return;
@@ -729,22 +879,37 @@ impl ApplicationHandler for WindowedApp {
                         event_loop.exit();
                         return;
                     }
+                    if self.cli.desktop && event.repeat && code==KeyCode::Backspace && down {
+                        self.push_event(HostInput::Key("Backspace".into(),false));
+                    }
                     self.push_event(HostInput::Key(format!("{code:?}"), down));
                 }
-                if down
+                if down && !(self.cli.desktop && (self.modifiers.super_key() || self.modifiers.control_key()))
                     && let Some(raw) = event.text.as_deref()
                     && let Some(text) = filter_text_input(raw)
                 {
                     self.push_event(HostInput::Text(text));
                 }
             }
+            WindowEvent::Ime(Ime::Preedit(text,_)) if self.cli.desktop=>{
+                self.preedit=!text.is_empty();
+                self.push_event(services::message("preedit",&text,0));
+            }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                self.preedit=false;
+                if self.cli.desktop {self.push_event(services::message("preedit","",0));}
                 if self.host.is_faulted() {
                     return;
                 }
                 if let Some(filtered) = filter_text_input(&text) {
                     self.push_event(HostInput::Text(filtered));
                 }
+            }
+            WindowEvent::DroppedFile(path) if self.cli.desktop
+                && self.cli.replay.is_none() && self.cli.send_inputs.is_empty()
+                && !self.cli.sources.iter().any(|(_, external)| *external)
+                && !self.host.is_faulted() => {
+                self.services.drop_photo(&path, &mut self.pending_inputs);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.host.is_faulted() {
@@ -757,6 +922,9 @@ impl ApplicationHandler for WindowedApp {
                 }
                 let idx = match button {
                     MouseButton::Left => {
+                        if self.cli.desktop && down && self.cli.replay.is_none() && self.cli.send_inputs.is_empty() {
+                            self.services.allow_reveal();
+                        }
                         if !self.cli.fps_cursor {
                             self.dragging = down;
                         }
@@ -817,14 +985,51 @@ impl ApplicationHandler for WindowedApp {
                     return;
                 }
                 let now = Instant::now();
+                if self.cli.replay.is_some() {
+                    let first=*self.bench.get_or_insert(now);
+                    if self.playhead>60 && self.frame_ms.len()<100000 {
+                        let gap = (now-self.last_frame).as_secs_f64()*1000.;
+                        if gap > 50. {
+                            let [sim, io, surface, end] = self.timings;
+                            eprintln!("faux-wgpu 回放帧 {}  {:.1}ms（模拟 {:.1}，服务 {:.1}，取帧 {:.1}，渲染提交 {:.1}，等待重绘 {:.1}）",
+                                self.playhead-1, gap, sim, io-sim, surface-io, end-surface, gap-end);
+                        }
+                        self.frame_ms.push(gap);
+                    }
+                    if self.playhead>=self.cli.frames || self.host.is_faulted() || self.failed{
+                        self.finished=true;
+                        self.failed |= self.host.is_faulted();
+                        let ms=first.elapsed().as_secs_f64()*1000./self.drawn.max(1) as f64;
+                        eprintln!("faux-wgpu 窗口回放：{} 帧，成功呈现 {} 次，平均 {ms:.2}ms/f",self.playhead,self.drawn);
+                        if !self.frame_ms.is_empty(){
+                            for (i, frames) in self.frame_ms.chunks_mut(240).enumerate(){
+                                frames.sort_by(f64::total_cmp);
+                                let n = frames.len();
+                                eprintln!("faux-wgpu 时间段 {}..{} p95={:.2} max={:.2}", 60+i*240,60+i*240+n,
+                                    frames[(n*95).div_ceil(100)-1],frames[n-1]);
+                            }
+                            self.frame_ms.sort_by(f64::total_cmp);
+                            let n=self.frame_ms.len();
+                            let p=|pct:usize|self.frame_ms[((n*pct).div_ceil(100)-1).min(n-1)];
+                            eprintln!("faux-wgpu 稳态 {n} 帧间隔 (ms)  p50={:.2}  p95={:.2}  p99={:.2}  max={:.2}  >25ms={}",p(50),p(95),p(99),p(100),self.frame_ms.iter().filter(|v|**v>25.).count());
+                        }
+                        self.services.close(&self.host);
+                        event_loop.exit();return;
+                    }
+                    self.pending_inputs.retain(|v|matches!(v,HostInput::Resize(..)|HostInput::Service(..)));
+                    if let Some(mut added)=self.replay.remove(&self.playhead){self.pending_inputs.append(&mut added);}
+                    self.playhead+=1;
+                }
                 let dt = (now - self.last_frame).as_secs_f64().clamp(0.001, 0.05);
                 self.last_frame = now;
 
                 if !self.host.is_faulted() {
+                    if self.cli.desktop{self.services.poll(&mut self.pending_inputs);}
                     let mut batch: Vec<HostInput> = self.pending_inputs.drain(..).collect();
-                    batch.push(HostInput::Tick(dt));
+                    batch.push(HostInput::Tick(if self.cli.replay.is_some(){0.05}else{dt}));
                     match self.host.step_host_inputs(&batch) {
                         StepOutcome::Advanced { new_output, new_log, view_errors } => {
+                            if self.cli.replay.is_some() && !view_errors.is_empty(){self.failed=true;}
                             flush_step_logs(&new_output, &new_log, &view_errors);
                         }
                         StepOutcome::Faulted(banner) => {
@@ -844,9 +1049,32 @@ impl ApplicationHandler for WindowedApp {
                 }
 
                 let mut frame_cmds = self.host.collect_frame();
+                if self.cli.replay.is_some(){self.timings[0]=now.elapsed().as_secs_f64()*1000.;}
+                let mut photograph = false;
+                let mut preview = None;
+                let mut invalidate_after_present=false;
                 if let Some(banner) = self.host.fault() {
                     let (lw, lh) = self.current_logical_dims();
                     append_fault_overlay(&mut frame_cmds, lw as f32, lh as f32, banner);
+                } else if self.cli.desktop {
+                    let changes=self.services.dispatch(&self.cli,&mut self.host,&frame_cmds.signals,&mut self.pending_inputs);
+                    if changes.exit{self.finished=true;event_loop.exit();return;}
+                    photograph=changes.photo;
+                    preview=changes.thumbnail;
+                    if let Some(window)=&self.window {
+                        if let Some(enabled)=changes.fullscreen{
+                            window.set_fullscreen(enabled.then_some(winit::window::Fullscreen::Borderless(None)));
+                        }
+                        if let Some((x,y))=changes.ime{
+                            window.set_ime_cursor_area(winit::dpi::LogicalPosition::new(x,y),LogicalSize::new(2,22));
+                        }
+                    }
+                    if changes.reload{
+                        // 这一帧的绘制指令仍然引用旧网格，提交之后再让下一帧换成新存档。
+                        invalidate_after_present=true;
+                        let (w,h)=self.current_logical_dims();
+                        self.push_event(HostInput::Resize(w,h));
+                    }
                 } else if self.cli.fps_cursor
                     && let Some(want) = frame_cmds.cursor_locked
                 {
@@ -864,33 +1092,64 @@ impl ApplicationHandler for WindowedApp {
                 if let (Some(surface), Some(cfg), Some(gpu)) =
                     (&self.surface, &self.surface_config, &mut self.gpu)
                 {
+                    if self.cli.replay.is_some(){self.timings[1]=now.elapsed().as_secs_f64()*1000.;}
+                    if photograph || preview.is_some() {
+                        let (image, target) = gpu.create_offscreen_target();
+                        gpu.render_to_view(&target, &frame_cmds, &self.cli.asset_root);
+                        if photograph {
+                            let sent=self.host.save_dir().ok_or_else(||"没有存档目录".to_owned())
+                                .and_then(|root|self.services.photo(root,gpu.photo_frame(&image)?));
+                            if let Err(e)=sent{
+                                eprintln!("faux-wgpu: 照片采集失败 {e}");
+                                self.pending_inputs.push(services::message("photo","",0));
+                            }
+                        }
+                        if let Some(request)=preview {send_thumbnail(gpu,&image,request,&mut self.pending_inputs);}
+                    }
                     match surface.get_current_texture() {
                         Ok(output) => {
+                            if self.cli.replay.is_some(){self.timings[2]=now.elapsed().as_secs_f64()*1000.;}
                             let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
                             gpu.render_to_view(&view, &frame_cmds, &self.cli.asset_root);
                             output.present();
+                            if self.cli.replay.is_some(){self.timings[3]=now.elapsed().as_secs_f64()*1000.;}
+                            self.drawn+=1;
                         }
                         Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
                             surface.configure(&gpu.device, cfg);
                         }
                         Err(err) => eprintln!("surface error: {err:?}"),
                     }
+                    if invalidate_after_present {gpu.clear_mesh_cache()}
                 }
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if !self.minimized
-            && let Some(w) = &self.window
-        {
-            w.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.finished || self.minimized {return;}
+        let Some(w)=self.window.as_ref() else{return};
+        let id=w.id();
+        w.request_redraw();
+        // 失焦的窗口在某些 Windows 桌面不发送 WM_PAINT。只在定帧回放时
+        // 为它保留一次重绘机会，使用同一窗口的交换链和正式的提交路径。
+        if self.cli.replay.is_some() {
+            // Keep the Windows fallback on a normal frame cadence even on
+            // remote desktops where a hidden swapchain never requests paint.
+            let interval=std::time::Duration::from_micros(if cfg!(windows) {16_667} else {75_000});
+            if self.last_frame.elapsed()>interval {
+                self.window_event(event_loop,id,WindowEvent::RedrawRequested);
+            }
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.last_frame+interval));
         }
     }
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|v| v == "--faux-studio-pipe") {
+        return atelier::worker_entry();
+    }
     let cli = match parse_args() {
         Ok(c) => c,
         Err(msg) => {
@@ -949,7 +1208,7 @@ fn main() -> ExitCode {
         eprintln!("窗口事件循环异常: {err}");
         return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+    if app.failed {ExitCode::FAILURE} else {ExitCode::SUCCESS}
 }
 
 #[cfg(test)]

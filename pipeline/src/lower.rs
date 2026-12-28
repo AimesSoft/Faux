@@ -511,6 +511,10 @@ fn builtin(id: &c::Id) -> Option<Builtin> {
     Some(match id.name.as_str() {
         "abs" => Builtin::Abs,
         "floor" => Builtin::Floor,
+        "text_len" => Builtin::TextLength,
+        "text_take" => Builtin::TextTake,
+        "text_drop" => Builtin::TextDrop,
+        "text_contains" => Builtin::TextContains,
         "format" => Builtin::Format,
         "min" => Builtin::Min,
         "max" => Builtin::Max,

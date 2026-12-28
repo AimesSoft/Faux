@@ -1422,6 +1422,26 @@ impl HostedEntry {
                         let eq = u64::from(texts.get(args.key) == texts.get(args.value));
                         unsafe { args.output.write(eq) };
                     }
+                    21 => {
+                        let len = texts.get(args.key).chars().count() as u64;
+                        unsafe { args.output.write(len) };
+                    }
+                    22 => {
+                        let n = (args.value as i32).max(0) as usize;
+                        let shortened = texts.get(args.key).chars().take(n).collect::<String>();
+                        let handle = texts.intern(shortened);
+                        unsafe { args.output.write(handle) };
+                    }
+                    24 => {
+                        let n = (args.value as i32).max(0) as usize;
+                        let shortened = texts.get(args.key).chars().skip(n).collect::<String>();
+                        let handle = texts.intern(shortened);
+                        unsafe { args.output.write(handle) };
+                    }
+                    23 => {
+                        let found = texts.get(args.key).contains(texts.get(args.value));
+                        unsafe { args.output.write(u64::from(found)) };
+                    }
                     18 => {
                         let left = texts.get(args.key);
                         let right = texts.get(args.value);
@@ -2087,6 +2107,23 @@ impl Context<'_> {
                                 json!({"call":"tidegarden.render.panel_text","args":[first,second]})
                             });
                             self.value(rt::Value::Record(BTreeMap::new()))
+                        }
+                        TextLength | TextTake | TextDrop | TextContains => {
+                            let rt::Value::Text(text) = self.raw(ty(src), left) else { unreachable!() };
+                            match kind {
+                                TextLength => text.chars().count() as u64,
+                                TextTake => self.value(rt::Value::Text(
+                                    text.chars().take((right as i32).max(0) as usize).collect()
+                                )),
+                                TextDrop => self.value(rt::Value::Text(
+                                    text.chars().skip((right as i32).max(0) as usize).collect()
+                                )),
+                                TextContains => {
+                                    let rt::Value::Text(part) = self.raw(ty(&args[1]), right) else { unreachable!() };
+                                    u64::from(text.contains(part.as_str()))
+                                }
+                                _ => unreachable!(),
+                            }
                         }
                         TextConcat => {
                             let rt::Value::Text(mut prefix) = self.raw(ty(src), left) else {

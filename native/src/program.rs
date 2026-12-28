@@ -339,6 +339,37 @@ struct SharedRegions {
     enabled: BTreeMap<String, usize>,
 }
 
+// Module::finish 在函数体之前按行输出外部声明。本体和读表版各自独立生成，
+// 拼接时只能保留一份相同的 LLVM 声明。只扫描两个前缀，避免逐行复制整个镜像。
+// 签名不同的同名声明仍交由 LLVM 报错。
+fn append_module(base: &mut String, next: &str) {
+    let shared = base
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("declare "))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    base.reserve(next.len());
+    let mut rest = next;
+    while rest.starts_with("declare ") {
+        let end = rest.find('\n').map_or(rest.len(), |index| index + 1);
+        let (line, tail) = rest.split_at(end);
+        if !shared.contains(line) {
+            base.push_str(line);
+        }
+        rest = tail;
+    }
+    base.push_str(rest);
+}
+
+#[test]
+fn shared_table_keeps_one_copy_of_numeric_intrinsics() {
+    let convert = "declare i128 @llvm.fptosi.sat.i128.f64(double)\n";
+    let rounding = "declare double @llvm.round.f64(double)\n";
+    let mut both = format!("{convert}define void @region0() {{ ret void }}\n");
+    append_module(&mut both, &format!("{convert}{rounding}define void @region1() {{ ret void }}\n"));
+    assert_eq!(both, format!("{convert}define void @region0() {{ ret void }}\n{rounding}define void @region1() {{ ret void }}\n"));
+}
+
 impl Image {
     pub fn hosted_source(&self) -> Option<(&'static str, String)> {
         (!self.hosted.is_empty()).then(|| (include_str!("../../runtime/include/n3.h"),
@@ -420,7 +451,7 @@ impl Image {
     pub fn append_table(&mut self, table: Image) {
         self.region_fields = table.region_fields;
         self.sites.extend(table.sites);
-        self.ll.push_str(&table.ll);
+        append_module(&mut self.ll, &table.ll);
     }
 
     /// 附加共享世界区域字段访问助手（供 `MixedTable` 链接 `n6_region_load`/`store`/`read4`）。
@@ -1389,6 +1420,10 @@ fn lower_plan(program: &Program, roots: &[String], prefix: &str, direct: bool, p
                             | crate::program::Builtin::IssueTicket
                             | crate::program::Builtin::WriteSave
                             | crate::program::Builtin::Print
+                            | crate::program::Builtin::TextLength
+                            | crate::program::Builtin::TextTake
+                            | crate::program::Builtin::TextDrop
+                            | crate::program::Builtin::TextContains
                             | crate::program::Builtin::TextConcat
                             | crate::program::Builtin::Format
                             | crate::program::Builtin::ColorRgb

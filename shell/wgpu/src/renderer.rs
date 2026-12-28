@@ -1,9 +1,11 @@
 //! 跨平台原生 GPU 渲染器（基于 wgpu + naga：macOS/iOS Metal、Windows DX12、Linux/Android Vulkan）。
 //! 支持 3D 深度缓冲渲染、2D 正交 HUD，以及由 Faux 模组动态提交的 WGSL 后处理管线。
 
+mod environment;
+mod comparison;
 use crate::font8x8;
 use crate::protocol::{
-    BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
+    BoxCmd, Draw2DCmd, FrameCommands, MeshUploadCmd, Projection, Rect2DCmd, Text2DCmd, WireframeBoxCmd,
 };
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -17,6 +19,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     light_dir: vec4<f32>,   // xyz = dir, w = intensity
     ambient: vec4<f32>,     // x = ambient, yzw = sky tint
+    clip_plane: vec4<f32>,  // signed distance before mirroring
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -28,6 +31,7 @@ struct VertexIn {
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) color: vec4<f32>,
+    @location(4) face_id: u32,
 };
 
 struct VertexOut {
@@ -35,6 +39,8 @@ struct VertexOut {
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) face_id: u32,
+    @location(4) plane_distance: f32,
 };
 
 @vertex
@@ -44,13 +50,14 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.normal = v.normal;
     out.uv = v.uv;
     out.color = v.color;
+    out.face_id = v.face_id;
+    out.plane_distance = dot(u.clip_plane,vec4f(v.pos,1.));
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn surface(in:VertexOut) -> vec4<f32> {
     let texel = textureSample(base_tex, base_sampler, in.uv);
-    if texel.a < 0.1 { discard; }
+    if texel.a < 0.1 || in.plane_distance < 0.0 { discard; }
     let n = normalize(in.normal);
     let l = normalize(u.light_dir.xyz);
     let axis_shade = select(
@@ -64,6 +71,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let shade = clamp(axis_shade * dir_factor * light_gain, 0.28, 1.04);
     let rgb = texel.rgb * in.color.rgb * shade;
     return vec4<f32>(rgb, texel.a * in.color.a);
+}
+
+@fragment fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    return surface(in);
+}
+// Optional G-buffer. 13 bits for a texture slot, 3 for the face, 8 each for U and V.
+// 8191 names the untextured fallback. No interpolation of the material field.
+struct Painted { @location(0) color: vec4f, @location(1) material:u32 }
+@fragment fn fs_painted(in:VertexOut) -> Painted {
+    let uv=vec2u(round(clamp(in.uv,vec2f(0.),vec2f(1.))*255.));
+    return Painted(surface(in),in.face_id|(uv.x<<16u)|(uv.y<<24u));
+}
+// 镂空像素和半透明贴花不会投下整片方形阴影。
+@fragment
+fn fs_shadow(in: VertexOut) {
+    if textureSample(base_tex,base_sampler,in.uv).a * in.color.a < .54 {discard;}
 }
 "#;
 
@@ -108,18 +131,21 @@ struct VertexIn {
     @location(0) pos: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) glyph: f32,
 };
 
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) glyph: f32,
 };
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip_pos = vec4<f32>(v.pos, 0.0, 1.0);
+    out.glyph = v.glyph;
     out.uv = v.uv;
     out.color = v.color;
     return out;
@@ -127,8 +153,21 @@ fn vs_main(v: VertexIn) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(base_tex, base_sampler, in.uv);
-    return texel * in.color;
+    // 只有按物理像素对齐的点阵字形需要计算笔画覆盖率。
+    // 每个方向的混合带宽度严格是一个屏幕像素，整倍缩放保持最近邻。
+    let src = in.uv * vec2f(textureDimensions(base_tex));
+    let span = clamp(fwidth(src), vec2f(.0001), vec2f(1.));
+    if in.glyph < .5 {
+        return textureSampleLevel(base_tex, base_sampler, in.uv, 0.) * in.color;
+    }
+    let origin = vec2i(floor(src - .5));
+    let coverage = clamp((fract(src - .5) - .5) / span + .5, vec2f(0.), vec2f(1.));
+    let top = mix(textureLoad(base_tex, origin, 0).a,
+                  textureLoad(base_tex, origin + vec2i(1,0), 0).a, coverage.x);
+    let bottom = mix(textureLoad(base_tex, origin + vec2i(0,1), 0).a,
+                     textureLoad(base_tex, origin + vec2i(1,1), 0).a, coverage.x);
+    let alpha = mix(top, bottom, coverage.y);
+    return vec4f(in.color.rgb, in.color.a * alpha * (1. + .13 * (1. - alpha)));
 }
 "#;
 
@@ -167,6 +206,7 @@ struct Uniforms3D {
     view_proj: [[f32; 4]; 4],
     light_dir: [f32; 4],
     ambient: [f32; 4],
+    clip_plane: [f32; 4],
 }
 
 #[repr(C)]
@@ -176,6 +216,7 @@ struct Vertex3D {
     normal: [f32; 3],
     uv: [f32; 2],
     color: [f32; 4],
+    face_id: u32,
 }
 
 #[repr(C)]
@@ -191,6 +232,7 @@ struct Vertex2D {
     pos: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+    glyph: f32,
 }
 
 struct CachedPost {
@@ -225,6 +267,7 @@ impl TranslucentFace {
     }
 }
 
+#[derive(Clone)]
 struct GpuStaticMesh {
     rev: i32,
     opaque_batches: Vec<(i32, wgpu::Buffer, u32)>,
@@ -236,6 +279,40 @@ struct BakedBoxes {
     translucent_faces: Vec<TranslucentFace>,
 }
 
+// 动态顶点每个通道只上传一次。切换贴图只需改变 draw 的范围，不重新创建缓冲。
+#[derive(Default)]
+struct BatchStream {
+    vertices: Option<wgpu::Buffer>,
+    bytes: Vec<u8>,
+    draws: Vec<(i32, std::ops::Range<u32>)>,
+}
+impl BatchStream {
+    fn upload<V: bytemuck::Pod>(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,
+                                label:&str,batches:Vec<(i32,Vec<V>)>) {
+        self.bytes.clear();
+        self.draws.clear();
+        let mut cursor=0;
+        for (slot,verts) in batches {
+            if verts.is_empty(){continue;}
+            let end=cursor+verts.len() as u32;
+            self.draws.push((slot,cursor..end));
+            self.bytes.extend_from_slice(bytemuck::cast_slice(&verts));
+            cursor=end;
+        }
+        let required=self.bytes.len() as u64;
+        if required==0{return;}
+        if self.vertices.as_ref().is_none_or(|b|b.size()<required) {
+            self.vertices=Some(device.create_buffer(&wgpu::BufferDescriptor{
+                label:Some(label),
+                size:required.next_power_of_two().min(device.limits().max_buffer_size),
+                usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation:false,
+            }));
+        }
+        queue.write_buffer(self.vertices.as_ref().unwrap(),0,&self.bytes);
+    }
+}
+
 pub struct GpuRenderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -245,6 +322,14 @@ pub struct GpuRenderer {
     logical_width: f32,
     logical_height: f32,
 
+    environment: Option<environment::Environment>,
+    failed_environment: Option<String>,
+    mirror_buf: wgpu::Buffer,
+    mirror_bg: wgpu::BindGroup,
+    mirror_pipeline: wgpu::RenderPipeline,
+    shadow_buf: wgpu::Buffer,
+    shadow_bg: wgpu::BindGroup,
+    shadow_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     uniform_bg: wgpu::BindGroup,
     tex_bgl: wgpu::BindGroupLayout,
@@ -252,6 +337,7 @@ pub struct GpuRenderer {
     sampler_linear: wgpu::Sampler,
 
     pipeline_3d: wgpu::RenderPipeline,
+    pipeline_painted: wgpu::RenderPipeline,
     pipeline_3d_translucent: wgpu::RenderPipeline,
     pipeline_3d_lines: wgpu::RenderPipeline,
     pipeline_2d: wgpu::RenderPipeline,
@@ -268,6 +354,10 @@ pub struct GpuRenderer {
     textures: HashMap<i32, wgpu::BindGroup>,
     loaded_paths: HashMap<i32, String>,
     cached_meshes: HashMap<i32, GpuStaticMesh>,
+    comparison: Option<comparison::ReferenceScene>,
+    dynamic_solid: BatchStream,
+    dynamic_alpha: BatchStream,
+    dynamic_ui: BatchStream,
 }
 
 impl GpuRenderer {
@@ -292,6 +382,7 @@ impl GpuRenderer {
                 view_proj: mat4_identity(),
                 light_dir: [0.4, 0.85, 0.35, 1.0],
                 ambient: [0.45, 0.5, 0.7, 1.0],
+                clip_plane: [0., 0., 0., 1.],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -316,6 +407,22 @@ impl GpuRenderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
         });
 
+        let mirror_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("faux_mirror_uniforms"), size: std::mem::size_of::<Uniforms3D>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let shadow_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("faux_shadow_uniforms"), size: std::mem::size_of::<Uniforms3D>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("faux_shadow_bg"), layout: &uniform_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: shadow_buf.as_entire_binding() }],
+        });
+        let mirror_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("faux_mirror_bg"), layout: &uniform_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: mirror_buf.as_entire_binding() }],
+        });
         let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("faux_tex_bgl"),
             entries: &[
@@ -361,7 +468,12 @@ impl GpuRenderer {
             bind_group_layouts: &[&uniform_bgl, &tex_bgl],
             push_constant_ranges: &[],
         });
-        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>| {
+        let make_pipeline_3d = |label: &str, depth_write_enabled: bool, cull_mode: Option<wgpu::Face>, depth_only:bool, painted:bool| {
+            let target=[Some(wgpu::ColorTargetState {
+                format: scene_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL,
+            }),Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::R32Uint, blend: None, write_mask: wgpu::ColorWrites::ALL,
+            })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout_3d),
@@ -376,19 +488,16 @@ impl GpuRenderer {
                             0 => Float32x3,
                             1 => Float32x3,
                             2 => Float32x2,
-                            3 => Float32x4
+                            3 => Float32x4,
+                            4 => Uint32
                         ],
                     }],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &mod_3d,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(if depth_only {"fs_shadow"} else if painted {"fs_painted"} else {"fs_main"}),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: scene_format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: if depth_only {&[]} else if painted {&target} else {&target[..1]},
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -408,8 +517,11 @@ impl GpuRenderer {
                 cache: None,
             })
         };
-        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back));
-        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None);
+        let shadow_pipeline = make_pipeline_3d("faux_shadow",true,None,true,false);
+        let mirror_pipeline = make_pipeline_3d("faux_mirror", true, Some(wgpu::Face::Front),false,false);
+        let pipeline_3d = make_pipeline_3d("faux_pipeline_3d", true, Some(wgpu::Face::Back),false,false);
+        let pipeline_painted=make_pipeline_3d("faux_painted",true,Some(wgpu::Face::Back),false,true);
+        let pipeline_3d_translucent = make_pipeline_3d("faux_pipeline_3d_translucent", false, None,false,false);
 
         let mod_line_3d = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("faux_shader_line_3d"),
@@ -484,7 +596,8 @@ impl GpuRenderer {
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x2,
                         1 => Float32x2,
-                        2 => Float32x4
+                        2 => Float32x4,
+                        3 => Float32
                     ],
                 }],
             },
@@ -529,7 +642,7 @@ impl GpuRenderer {
 
         let post_passthrough = Self::compile_post_pipeline(
             &device,
-            &post_bgl,
+            &[&post_bgl],
             target_format,
             "passthrough",
             SHADER_POST_PASSTHROUGH,
@@ -555,12 +668,16 @@ impl GpuRenderer {
             height,
             logical_width,
             logical_height,
+            mirror_buf, mirror_bg, mirror_pipeline,
+            shadow_buf, shadow_bg, shadow_pipeline,
+            environment: None, failed_environment: None,
             uniform_buf,
             uniform_bg,
             tex_bgl,
             sampler_nearest,
             sampler_linear,
             pipeline_3d,
+            pipeline_painted,
             pipeline_3d_translucent,
             pipeline_3d_lines,
             pipeline_2d,
@@ -575,12 +692,17 @@ impl GpuRenderer {
             textures,
             loaded_paths: HashMap::new(),
             cached_meshes: HashMap::new(),
+            comparison: None,
+            dynamic_solid: BatchStream::default(),
+            dynamic_alpha: BatchStream::default(),
+            dynamic_ui: BatchStream::default(),
         }
     }
 
     /// 清空已烘焙的常驻静态 3D 网格缓存（会话重开或读档时调用，避免同版本号命中旧世界网格）。
     pub fn clear_mesh_cache(&mut self) {
         self.cached_meshes.clear();
+        self.comparison=None;
     }
 
     pub fn resize(&mut self, width: u32, height: u32, logical_width: f32, logical_height: f32) {
@@ -622,7 +744,7 @@ impl GpuRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: scene_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -641,7 +763,7 @@ impl GpuRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -692,7 +814,7 @@ impl GpuRenderer {
 
     fn compile_post_pipeline(
         device: &wgpu::Device,
-        post_bgl: &wgpu::BindGroupLayout,
+        layouts: &[&wgpu::BindGroupLayout],
         target_format: wgpu::TextureFormat,
         label: &str,
         wgsl: &str,
@@ -704,7 +826,7 @@ impl GpuRenderer {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("faux_post_layout"),
-            bind_group_layouts: &[post_bgl],
+            bind_group_layouts: layouts,
             push_constant_ranges: &[],
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -740,14 +862,20 @@ impl GpuRenderer {
 
     fn sync_resources(&mut self, frame: &FrameCommands, asset_root: &Path) {
         for tex in &frame.textures {
-            if tex.slot == BUILTIN_FONT_SLOT || tex.slot == -1 {
+            if tex.slot == BUILTIN_FONT_SLOT || tex.slot == -1 || tex.slot == comparison::SLOT {
                 eprintln!("faux-wgpu: 贴图槽位 {} 为外壳保留槽位，已忽略", tex.slot);
                 continue;
             }
             if self.loaded_paths.get(&tex.slot).is_some_and(|p| p == &tex.path) {
                 continue;
             }
-            match asset_path(asset_root, &tex.path).and_then(|path| image::open(path).map_err(|err| err.to_string())) {
+            let inline = tex.path.starts_with(crate::thumbnail::PREFIX);
+            let result = if inline {
+                crate::thumbnail::decode(&tex.path)
+            } else {
+                asset_path(asset_root, &tex.path).and_then(|path| image::open(path).map_err(|err| err.to_string()))
+            };
+            match result {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let bg = Self::upload_rgba_texture(
@@ -763,7 +891,12 @@ impl GpuRenderer {
                     self.loaded_paths.insert(tex.slot, tex.path.clone());
                 }
                 Err(err) => {
-                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, tex.path);
+                    let hint = if inline { "内嵌缩图" } else { &tex.path };
+                    if inline {
+                        self.textures.remove(&tex.slot);
+                        self.loaded_paths.remove(&tex.slot);
+                    }
+                    eprintln!("faux-wgpu: 贴图加载失败 slot={} path={}: {err}", tex.slot, hint);
                 }
             }
         }
@@ -779,7 +912,7 @@ impl GpuRenderer {
                 if !already_ok && !already_failed {
                     match Self::compile_post_pipeline(
                         &self.device,
-                        &self.post_bgl,
+                        &[&self.post_bgl],
                         self.target_format,
                         &post.name,
                         &post.wgsl,
@@ -828,32 +961,39 @@ impl GpuRenderer {
     pub fn render_to_view(&mut self, target_view: &wgpu::TextureView, frame: &FrameCommands, asset_root: &Path) {
         self.sync_resources(frame, asset_root);
         self.upload_static_meshes(&frame.mesh_uploads);
+        let reveal=self.comparison_layer(target_view,frame,asset_root);
+        self.draw_layers(target_view,frame,asset_root,None,reveal);
+    }
 
+    fn draw_layers(&mut self, target_view:&wgpu::TextureView, frame:&FrameCommands, asset_root:&Path, capture:Option<&wgpu::Texture>, reveal:f32) {
         let aspect = self.width as f32 / self.height as f32;
         let view = mat4_look_fps(frame.camera.eye, frame.camera.yaw, frame.camera.pitch);
-        let proj = mat4_perspective(frame.camera.fov_deg.to_radians(), aspect, 0.1, 200.0);
+        let proj = match frame.camera.projection {
+            Projection::Perspective { fov_deg } => mat4_perspective(fov_deg.to_radians(), aspect, 0.1, 200.0),
+            Projection::Orthographic { height } => mat4_orthographic(height, aspect, 0.1, 200.0),
+        };
         let uniforms = Uniforms3D {
             view_proj: mat4_mul(proj, view),
             light_dir: [frame.light.dir[0], frame.light.dir[1], frame.light.dir[2], frame.light.intensity],
             ambient: [frame.light.ambient, frame.clear_color[0], frame.clear_color[1], frame.clear_color[2]],
+            clip_plane: [0., 0., 0., 1.],
         };
+        self.prepare_environment(frame.environment.as_ref(),frame.shadow_view,&frame.environment_data,asset_root,uniforms);
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
         // 仅在存在动态 3D 盒体时构建临时不透明批次，避免稳态全缓存帧的无用 HashMap 与空缓冲分配。
         let dyn_baked = bake_boxes(&frame.boxes);
-        let mut gpu_3d_opaque: Vec<(i32, wgpu::Buffer, u32)> =
-            Vec::with_capacity(dyn_baked.opaque_batches.len());
-        for (slot, verts) in dyn_baked.opaque_batches {
-            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("faux_batch_3d_opaque"),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            gpu_3d_opaque.push((slot, buf, verts.len() as u32));
-        }
+        self.dynamic_solid.upload(&self.device,&self.queue,"faux_opaque",dyn_baked.opaque_batches);
 
         // 半透明阶段：合并常驻静态网格的半透明面与动态半透明面，按距相机由远到近排序后合批上传。
-        let eye = frame.camera.eye;
+        let sort_key = |face: &TranslucentFace| match frame.camera.projection {
+            Projection::Perspective { .. } => face.dist_sq_to(frame.camera.eye),
+            Projection::Orthographic { .. } => {
+                // 正交相机的视线平行，按视空间 -Z 排序，省略所有面共有的相机平移量。
+                let [x, y, z] = face.center;
+                -(view[0][2] * x + view[1][2] * y + view[2][2] * z)
+            }
+        };
         let mut translucent_refs: Vec<(f32, &TranslucentFace)> = Vec::new();
         for mesh_id in &frame.draw_meshes {
             if let Some(mesh) = self.cached_meshes.get(mesh_id)
@@ -861,30 +1001,19 @@ impl GpuRenderer {
             {
                 translucent_refs.reserve(mesh.translucent_faces.len());
                 for face in &mesh.translucent_faces {
-                    translucent_refs.push((face.dist_sq_to(eye), face));
+                    translucent_refs.push((sort_key(face), face));
                 }
             }
         }
         if !dyn_baked.translucent_faces.is_empty() {
             translucent_refs.reserve(dyn_baked.translucent_faces.len());
             for face in &dyn_baked.translucent_faces {
-                translucent_refs.push((face.dist_sq_to(eye), face));
+                translucent_refs.push((sort_key(face), face));
             }
         }
-        let mut gpu_3d_translucent: Vec<(i32, wgpu::Buffer, u32)> = Vec::new();
-        if !translucent_refs.is_empty() {
-            translucent_refs.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let cpu_t_batches = build_translucent_batches(&translucent_refs);
-            gpu_3d_translucent.reserve(cpu_t_batches.len());
-            for (slot, verts) in cpu_t_batches {
-                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("faux_batch_3d_translucent"),
-                    contents: bytemuck::cast_slice(&verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                gpu_3d_translucent.push((slot, buf, verts.len() as u32));
-            }
-        }
+        translucent_refs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.dynamic_alpha.upload(&self.device,&self.queue,"faux_translucent",
+            build_translucent_batches(&translucent_refs));
 
         // 3D 线框盒批次（紧接在不透明与半透明盒体之后绘制，支持深度测试但不写深度）
         let gpu_3d_lines = if !frame.wireframes.is_empty() {
@@ -907,49 +1036,61 @@ impl GpuRenderer {
         };
 
         // 按真实提交顺序合批 2D 矩形与文本（相邻同贴图槽位自动合批，避免底层文字穿透盖在后提交遮罩之上）
-        let cpu_2d_batches = build_2d_batches(frame, self.logical_width, self.logical_height);
-        let mut gpu_2d: Vec<(i32, wgpu::Buffer, u32)> = Vec::with_capacity(cpu_2d_batches.len());
-        for (slot, verts) in cpu_2d_batches {
-            let label = if slot == BUILTIN_FONT_SLOT { "faux_batch_2d_text" } else { "faux_batch_2d" };
-            let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            gpu_2d.push((slot, buf, verts.len() as u32));
+        let mut cpu_2d_batches = build_2d_batches(frame, self.logical_width, self.logical_height);
+        if reveal>0.0 {
+            let mut verts=Vec::with_capacity(6);
+            let rect=Rect2DCmd{x:0.,y:0.,w:self.logical_width*reveal,h:self.logical_height,
+                color:[1.;4],tex:comparison::SLOT,uv:[0.,0.,reveal,1.]};
+            emit_rect_2d(&mut verts,&rect,self.logical_width,self.logical_height,0.);
+            if !verts.is_empty(){cpu_2d_batches.insert(0,(comparison::SLOT,verts));}
         }
+        self.dynamic_ui.upload(&self.device,&self.queue,"faux_hud",cpu_2d_batches);
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("faux_frame_encoder"),
         });
 
         // Pass 1: 3D 场景 + 深度缓冲渲染到离屏 scene_view（先常驻静态不透明、再动态不透明、后半透明、再 3D 线框）
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("faux_pass_3d"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.scene_view,
+        // 先画光源深度和镜像，最后画主相机，供环境着色器重建世界位置。
+        for stage in 0..3 {
+            let (out, depth, bg, pipeline) = match (&self.environment,stage) {
+                (Some(env), 0) if frame.shadow_view.is_some() => (&env.world,&env.shadow,&self.shadow_bg,&self.shadow_pipeline),
+                (Some(env), 1) => (&env.mirror,&self.depth_view,&self.mirror_bg,&self.mirror_pipeline),
+                (Some(env), 2) => (&env.world,&self.depth_view,&self.uniform_bg,&self.pipeline_painted),
+                (None, 2) => (&self.scene_view,&self.depth_view,&self.uniform_bg,&self.pipeline_3d),
+                _ => continue,
+            };
+            let colors=[Some(wgpu::RenderPassColorAttachment {
+                    view: out,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                        load: wgpu::LoadOp::Clear(if self.environment.is_some() { wgpu::Color::TRANSPARENT } else { wgpu::Color {
                             r: frame.clear_color[0] as f64,
                             g: frame.clear_color[1] as f64,
                             b: frame.clear_color[2] as f64,
                             a: 1.0,
-                        }),
+                        }}),
                         store: wgpu::StoreOp::Store,
                     },
-                })],
+                }),self.environment.as_ref().map(|env|wgpu::RenderPassColorAttachment{
+                    view:&env.material,
+                    resolve_target:None,
+                    ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store},
+                })];
+            let tagged=stage==2 && self.environment.is_some();
+            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(["faux_pass_shadow","faux_pass_mirror","faux_pass_3d"][stage]),
+                color_attachments: if stage==0 {&[]} else if tagged {&colors} else {&colors[..1]},
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline_3d);
-            pass.set_bind_group(0, &self.uniform_bg, &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bg, &[]);
             let mut last_opaque_slot: Option<i32> = None;
             for mesh_id in &frame.draw_meshes {
                 if let Some(mesh) = self.cached_meshes.get(mesh_id) {
@@ -964,39 +1105,65 @@ impl GpuRenderer {
                     }
                 }
             }
-            for (slot, buf, count) in &gpu_3d_opaque {
-                if last_opaque_slot != Some(*slot) {
-                    let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                    pass.set_bind_group(1, bg, &[]);
-                    last_opaque_slot = Some(*slot);
-                }
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..*count, 0..1);
-            }
-            if !gpu_3d_translucent.is_empty() {
-                pass.set_pipeline(&self.pipeline_3d_translucent);
-                pass.set_bind_group(0, &self.uniform_bg, &[]);
-                let mut last_t_slot: Option<i32> = None;
-                for (slot, buf, count) in &gpu_3d_translucent {
-                    if last_t_slot != Some(*slot) {
-                        let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                        pass.set_bind_group(1, bg, &[]);
-                        last_t_slot = Some(*slot);
+            if let Some(buf)=&self.dynamic_solid.vertices {
+                pass.set_vertex_buffer(0,buf.slice(..));
+                for (slot,range) in &self.dynamic_solid.draws {
+                    if last_opaque_slot!=Some(*slot) {
+                        let bg=self.textures.get(slot).unwrap_or_else(||&self.textures[&-1]);
+                        pass.set_bind_group(1,bg,&[]);
+                        last_opaque_slot=Some(*slot);
                     }
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..*count, 0..1);
+                    pass.draw(range.clone(),0..1);
                 }
             }
-            if let Some((buf, count)) = &gpu_3d_lines {
+            if stage==0 {continue;}
+            if tagged {
+                // Translucent faces are sorted and do not write depth or material IDs.
+                drop(pass);
+                if self.dynamic_alpha.vertices.is_none() && gpu_3d_lines.is_none(){continue;}
+                pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{
+                    label:Some("faux_surface_overlays"),
+                    color_attachments:&[Some(wgpu::RenderPassColorAttachment{
+                        view:out,resolve_target:None,
+                        ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store},
+                    })],
+                    depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
+                        view:depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}),stencil_ops:None,
+                    }),
+                    timestamp_writes:None,occlusion_query_set:None,
+                });
+            }
+            if let Some(buf)=&self.dynamic_alpha.vertices {
+                pass.set_pipeline(&self.pipeline_3d_translucent);
+                pass.set_bind_group(0,bg,&[]);
+                pass.set_vertex_buffer(0,buf.slice(..));
+                for (slot,range) in &self.dynamic_alpha.draws {
+                    let bg=self.textures.get(slot).unwrap_or_else(||&self.textures[&-1]);
+                    pass.set_bind_group(1,bg,&[]);
+                    pass.draw(range.clone(),0..1);
+                }
+            }
+            if stage==2 && let Some((buf, count)) = &gpu_3d_lines {
                 pass.set_pipeline(&self.pipeline_3d_lines);
-                pass.set_bind_group(0, &self.uniform_bg, &[]);
+                pass.set_bind_group(0, bg, &[]);
                 pass.set_vertex_buffer(0, buf.slice(..));
                 pass.draw(0..*count, 0..1);
             }
         }
 
+        if let Some(env) = &self.environment {
+            let atlas = self.textures.get(&frame.environment_texture).unwrap_or_else(|| &self.textures[&-1]);
+            env.composite(&mut encoder, &self.scene_view, atlas);
+        }
+
+        if let Some(dst)=capture {
+            encoder.copy_texture_to_texture(self.scene_tex.as_image_copy(),dst.as_image_copy(),dst.size());
+            self.queue.submit(Some(encoder.finish()));
+            return;
+        }
+
         // Pass 2: 2D HUD 叠加到 scene_view
-        if !gpu_2d.is_empty() {
+        if let Some(buf)=&self.dynamic_ui.vertices && !self.dynamic_ui.draws.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("faux_pass_2d"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1009,11 +1176,14 @@ impl GpuRenderer {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.pipeline_2d);
-            for (slot, buf, count) in &gpu_2d {
-                let bg = self.textures.get(slot).unwrap_or_else(|| &self.textures[&-1]);
-                pass.set_bind_group(0, bg, &[]);
-                pass.set_vertex_buffer(0, buf.slice(..));
-                pass.draw(0..*count, 0..1);
+            pass.set_vertex_buffer(0,buf.slice(..));
+            for (slot,range) in &self.dynamic_ui.draws {
+                let bg=if *slot==comparison::SLOT {
+                    let Some(layer)=self.comparison.as_ref().and_then(|c|c.layer.as_ref()) else{continue};
+                    &layer.binding
+                }else{self.textures.get(slot).unwrap_or_else(||&self.textures[&-1])};
+                pass.set_bind_group(0,bg,&[]);
+                pass.draw(range.clone(),0..1);
             }
         }
 
@@ -1055,8 +1225,11 @@ impl GpuRenderer {
         (tex, view)
     }
 
-    /// 将离屏渲染目标纹理回读并保存为 PNG。
-    pub fn readback_texture_to_png(&self, tex: &wgpu::Texture, out_path: &Path) -> Result<(), String> {
+    fn rgba_pixels(&self, tex: &wgpu::Texture) -> Result<Vec<u8>, String> {
+        use wgpu::TextureFormat::*;
+        if !matches!(tex.format(), Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb) {
+            return Err("照片暂不支持此交换链格式".into());
+        }
         let bytes_per_pixel = 4u32;
         let unpadded_bpr = self.width * bytes_per_pixel;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1109,7 +1282,26 @@ impl GpuRenderer {
         }
         drop(mapped);
         readback.unmap();
+        if matches!(tex.format(), Bgra8Unorm | Bgra8UnormSrgb) {
+            for px in pixels.chunks_exact_mut(4) { px.swap(0,2); }
+        }
+        Ok(pixels)
+    }
 
+    pub fn thumbnail(&self, tex: &wgpu::Texture, size: (u32,u32)) -> Result<String, String> {
+        crate::thumbnail::encode(&self.rgba_pixels(tex)?, self.width, self.height, size)
+    }
+
+    pub fn photo_frame(&self,tex:&wgpu::Texture)->Result<(Vec<u8>,u32,u32),String>{
+        Ok((self.rgba_pixels(tex)?,self.width,self.height))
+    }
+    pub fn take_photo(&self, tex: &wgpu::Texture, root: &Path) -> Result<String, String> {
+        let pixels = self.rgba_pixels(tex)?;
+        crate::desktop_files::save_photo(root, &pixels, self.width, self.height).map_err(|e| e.to_string())
+    }
+
+    pub fn readback_texture_to_png(&self, tex: &wgpu::Texture, out_path: &Path) -> Result<(), String> {
+        let pixels = self.rgba_pixels(tex)?;
         if let Some(parent) = out_path.parent() && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -1129,7 +1321,7 @@ impl GpuRenderer {
 
 /// 模组给的贴图路径只能指到资源根目录之内：须是相对路径、不含 `..`，
 /// 并且规范化（解开符号链接）之后仍在根目录下。
-fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+pub(crate) fn asset_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     for part in Path::new(path).components() {
         match part {
             Component::Normal(_) | Component::CurDir => {}
@@ -1223,7 +1415,7 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
             if (b.face_mask & (1 << idx)) == 0 {
                 continue;
             }
-            let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color };
+            let mk = |i: usize| Vertex3D { pos: c[i], normal, uv: uvs[i], color: b.color, face_id:(slot as u32).min(8191)|((idx as u32)<<13) };
             out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
         }
         return out;
@@ -1255,7 +1447,7 @@ fn box_face_vertices(b: &BoxCmd) -> Vec<(i32, [Vertex3D; 6])> {
             let r = rot.rotate(p);
             [r[0] + cx, r[1] + cy, r[2] + cz]
         });
-        let mk = |i: usize| Vertex3D { pos: world_corners[i], normal, uv: uvs[i], color: b.color };
+        let mk = |i: usize| Vertex3D { pos: world_corners[i], normal, uv: uvs[i], color: b.color, face_id:(slot as u32).min(8191)|((idx as u32)<<13) };
         out.push((slot, [mk(0), mk(1), mk(2), mk(0), mk(2), mk(3)]));
     }
     out
@@ -1340,14 +1532,14 @@ fn emit_wireframe_box_lines(cmd: &WireframeBoxCmd, out: &mut Vec<VertexLine3D>) 
     }
 }
 
-fn push_rect_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, r: &Rect2DCmd, vw: f32, vh: f32) {
+fn push_rect_2d_batch(batches: &mut Vec<(i32, Vec<Vertex2D>)>, r: &Rect2DCmd, vw: f32, vh: f32, glyph: f32) {
     let slot = r.tex;
     if batches.last().is_some_and(|(s, _)| *s == slot) {
         let (_, verts) = batches.last_mut().unwrap();
-        emit_rect_2d(verts, r, vw, vh);
+        emit_rect_2d(verts, r, vw, vh, glyph);
     } else {
         let mut verts = Vec::with_capacity(6);
-        emit_rect_2d(&mut verts, r, vw, vh);
+        emit_rect_2d(&mut verts, r, vw, vh, glyph);
         if !verts.is_empty() {
             batches.push((slot, verts));
         }
@@ -1374,13 +1566,14 @@ fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Ve
     if !frame.draw_2d.is_empty() {
         for item in &frame.draw_2d {
             match item {
-                Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh),
+                Draw2DCmd::Rect(r) => push_rect_2d_batch(&mut batches, r, vw, vh, 0.),
+                Draw2DCmd::Glyph(r) => push_rect_2d_batch(&mut batches, r, vw, vh, 1.),
                 Draw2DCmd::Text(t) => push_text_2d_batch(&mut batches, t, vw, vh),
             }
         }
     } else {
         for r in &frame.rects_2d {
-            push_rect_2d_batch(&mut batches, r, vw, vh);
+            push_rect_2d_batch(&mut batches, r, vw, vh, 0.);
         }
         for t in &frame.texts_2d {
             push_text_2d_batch(&mut batches, t, vw, vh);
@@ -1389,17 +1582,17 @@ fn build_2d_batches(frame: &FrameCommands, vw: f32, vh: f32) -> Vec<(i32, Vec<Ve
     batches
 }
 
-fn emit_rect_2d(out: &mut Vec<Vertex2D>, r: &Rect2DCmd, vw: f32, vh: f32) {
+fn emit_rect_2d(out: &mut Vec<Vertex2D>, r: &Rect2DCmd, vw: f32, vh: f32, glyph: f32) {
     let x0 = (r.x / vw) * 2.0 - 1.0;
     let x1 = ((r.x + r.w) / vw) * 2.0 - 1.0;
     let y0 = 1.0 - (r.y / vh) * 2.0;
     let y1 = 1.0 - ((r.y + r.h) / vh) * 2.0;
     let [u0, v0, u1, v1] = r.uv;
     let c = r.color;
-    let v0_v = Vertex2D { pos: [x0, y1], uv: [u0, v1], color: c };
-    let v1_v = Vertex2D { pos: [x1, y1], uv: [u1, v1], color: c };
-    let v2_v = Vertex2D { pos: [x1, y0], uv: [u1, v0], color: c };
-    let v3_v = Vertex2D { pos: [x0, y0], uv: [u0, v0], color: c };
+    let v0_v = Vertex2D { pos: [x0, y1], uv: [u0, v1], color: c, glyph };
+    let v1_v = Vertex2D { pos: [x1, y1], uv: [u1, v1], color: c, glyph };
+    let v2_v = Vertex2D { pos: [x1, y0], uv: [u1, v0], color: c, glyph };
+    let v3_v = Vertex2D { pos: [x0, y0], uv: [u0, v0], color: c, glyph };
     out.extend_from_slice(&[v0_v, v1_v, v2_v, v0_v, v2_v, v3_v]);
 }
 
@@ -1433,7 +1626,7 @@ fn emit_text_2d(out: &mut Vec<Vertex2D>, cmd: &Text2DCmd, vw: f32, vh: f32) {
                     tex: BUILTIN_FONT_SLOT,
                     uv: font8x8::glyph_uv(ch),
                 };
-                emit_rect_2d(out, &rect, vw, vh);
+                emit_rect_2d(out, &rect, vw, vh, 0.);
                 cx += char_w;
             }
         }
@@ -1465,6 +1658,18 @@ fn mat4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 
     ]
 }
 
+fn mat4_orthographic(height: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
+    let sy = 2.0 / height.max(0.001);
+    let nf = 1.0 / (near - far);
+    // 右手视空间看向 -Z，wgpu 的近远裁剪深度分别为 0 和 1。
+    [
+        [sy / aspect, 0.0, 0.0, 0.0],
+        [0.0, sy, 0.0, 0.0],
+        [0.0, 0.0, nf, 0.0],
+        [0.0, 0.0, near * nf, 1.0],
+    ]
+}
+
 fn mat4_look_fps(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
     let cp = pitch.cos();
     let sp = pitch.sin();
@@ -1490,6 +1695,19 @@ fn mat4_look_fps(eye: [f32; 3], yaw: f32, pitch: f32) -> [[f32; 4]; 4] {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn orthographic_keeps_screen_scale_and_maps_wgpu_depth() {
+        let m = mat4_orthographic(8.0, 1.5, 0.1, 200.0);
+        for (z, expected_depth) in [(-0.1, 0.0), (-200.0, 1.0)] {
+            let point = [6.0, -4.0, z, 1.0];
+            let clip: [f32; 4] = std::array::from_fn(|r| (0..4).map(|c| m[c][r] * point[c]).sum());
+            for (got, want) in clip.into_iter().zip([1.0, -1.0, expected_depth, 1.0]) {
+                assert!((got - want).abs() < 1e-6, "{clip:?}");
+            }
+        }
+        assert!(mat4_orthographic(0.0, 1.5, 0.1, 200.0)[1][1].is_finite());
+    }
 
     #[test]
     fn box_face_mask_emits_only_selected_faces() {

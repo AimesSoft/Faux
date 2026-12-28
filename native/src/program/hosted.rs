@@ -1151,6 +1151,17 @@ impl<'a> Emitter<'a> {
                             let lower_key = order_key(num, &lower);
                             Some(format!("({lower_key} > {high_key} ? {high}[0] : {lower})"))
                         }
+                        (Intrinsic::TextLength, [src]) => {
+                            let (src, out) = (val(&slots, src)?, val(&slots, dst)?);
+                            writeln!(body, "N6_HOST(21, 0, 0, 0, {src}[0], 0, {out}, {site}, {ordinal});").unwrap();
+                            None
+                        }
+                        (operation @ (Intrinsic::TextTake | Intrinsic::TextDrop | Intrinsic::TextContains), [left, right]) => {
+                            let tag = match operation { Intrinsic::TextTake => 22, Intrinsic::TextDrop => 24, _ => 23 };
+                            let (left, right, out) = (val(&slots, left)?, val(&slots, right)?, val(&slots, dst)?);
+                            writeln!(body, "N6_HOST({tag}, 0, 0, 0, {left}[0], {right}[0], {out}, {site}, {ordinal});").unwrap();
+                            None
+                        }
                         (Intrinsic::TextConcat, [left, right]) => {
                             let (left, right, dst_words) = (val(&slots, left)?, val(&slots, right)?, val(&slots, dst)?);
                             writeln!(body, "N6_HOST(18, 0, 0, 0, {left}[0], {right}[0], {dst_words}, {site}, {ordinal});").unwrap();

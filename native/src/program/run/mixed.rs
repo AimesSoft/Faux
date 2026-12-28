@@ -563,7 +563,7 @@ impl MixedTable<'_> {
                         StepPlan::MapRemove(MapKey::link(typed(&args[1])?)?)
                     }
                     Op::Builtin(_, Builtin::Floor | Builtin::SinTurns | Builtin::CosTurns | Builtin::Min | Builtin::Max | Builtin::Clamp, _, _) => StepPlan::Inline,
-                    Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs), args, _) => {
+                    Op::Builtin(dst, kind @ (Builtin::EntryName | Builtin::SaveSlot | Builtin::IssueTicket | Builtin::WriteSave | Builtin::Print | Builtin::TextLength | Builtin::TextTake | Builtin::TextDrop | Builtin::TextContains | Builtin::TextConcat | Builtin::Format | Builtin::PanelText | Builtin::FillCell | Builtin::ColorRgb | Builtin::ColorMix | Builtin::Abs), args, _) => {
                         let count = if *kind == Builtin::WriteSave { 2 } else { args.len() };
                         StepPlan::Host(*kind, args[..count].iter().map(|src| operand(src)).collect::<Result<_, _>>()?, layout_id(slot_type(region, dst)).into())
                     }
@@ -1410,6 +1410,10 @@ unsafe extern "C" fn bridge(
                     call.context.effect(MixedEffect::Save(text(&first), slot, snap));
                     json!({})
                 }
+                TextLength => json!(first.as_str().unwrap().chars().count() as i32),
+                TextTake => json!(first.as_str().unwrap().chars().take((right as i32).max(0) as usize).collect::<String>()),
+                TextDrop => json!(first.as_str().unwrap().chars().skip((right as i32).max(0) as usize).collect::<String>()),
+                TextContains => json!(first.as_str().unwrap().contains(decode(1, right).as_str().unwrap())),
                 TextConcat => json!(text(&first) + &text(&decode(1, right))),
                 Format => {
                     let number = match &args[0] { Operand::Word(layout) => Number::of(layout), _ => None };

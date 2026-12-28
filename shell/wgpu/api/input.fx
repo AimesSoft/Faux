@@ -21,3 +21,9 @@ enum InputEvent {
     /// 逻辑视口尺寸变化（宽度、高度，单位逻辑像素）。
     Resize(i32, i32)
 }
+
+// 回执单独分发，在键鼠输入前处理。已有程序可继续穷尽匹配 InputEvent。
+enum ServiceEvent {
+    /// 窗口服务的回执（通道、正文、整数参数）。
+    Service(Text, Text, i32)
+}

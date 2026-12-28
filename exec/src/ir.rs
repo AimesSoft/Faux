@@ -201,7 +201,11 @@ pub enum Builtin {
     ColorMix,
     FillCell,
     PanelText,
+    TextLength,
+    TextTake,
+    TextContains,
     EntryName,
+    TextDrop,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
