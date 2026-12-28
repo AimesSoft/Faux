@@ -425,6 +425,7 @@ impl History {
 pub struct Services {
     history: History,
     folio: crate::manuscript::Manuscript,
+    startup_image: Option<(u8, PathBuf)>,
     mixer: Option<Mixer>,
     audio_opened: bool,
     assistant: Option<Assistant>,
@@ -440,6 +441,11 @@ impl Services {
         Self {
             history: History::default(),
             folio: Default::default(),
+            // Allow initial preferences and a journal restore to settle before
+            // delivering a single explicit OS argument. Replays cannot name a file.
+            startup_image: cli.open_image.clone()
+                .filter(|_| cli.desktop && !cli.sources.iter().any(|(_, external)| *external))
+                .map(|path| (5, path)),
             mixer: None,
             audio_opened: false,
             assistant: if cli.atelier.is_none() {
@@ -490,6 +496,13 @@ impl Services {
         }
     }
     pub fn poll(&mut self, out: &mut Vec<HostInput>) {
+        if let Some((frames, path)) = self.startup_image.take() {
+            if frames > 0 {
+                self.startup_image = Some((frames-1, path));
+            } else {
+                self.drop_photo(&path, out);
+            }
+        }
         self.drain_save(out, false);
         self.drain_photo(out, false);
         if let Some(studio) = &mut self.studio {

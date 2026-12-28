@@ -4,6 +4,7 @@
 #![cfg_attr(all(target_os = "windows", feature = "player"), windows_subsystem = "windows")]
 
 mod atelier;
+mod visual;
 mod desktop_files;
 mod package;
 mod services;
@@ -97,6 +98,7 @@ struct CliArgs {
     send_inputs: Vec<(u64, String)>,
     desktop: bool,
     replay: Option<PathBuf>,
+    open_image: Option<PathBuf>,
     atelier: Option<String>,
     assistant_key: Option<PathBuf>,
     assistant_prompt: Option<String>,
@@ -124,6 +126,7 @@ const USAGE: &str = "用法：
         --sound-wav <文件>              离屏模式下把这些帧的声音离线合成为 WAV
         --frames <帧数>                 离屏模式推进的帧数（默认 10）
         --desktop                       由游戏处理 Esc、存读档、音频和窗口信号
+        --open-image <图片>               启动时预览玩家指定的图片或明信片，需要桌面工作室
         --replay <JSON 文件>             逐帧注入 InputEvent，如 {\"3\":[{\"Key\":[\"Enter\",true]}]}
         --save-additions <全名,...>  从启动初值迁移整组新增资源，可按版本顺序重复此参数
         --atelier <资源名>               启用隔离的 Faux 创作工具与游戏内素材清单
@@ -175,7 +178,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
         save_additions: Vec::new(),
         fps_cursor: false,
         send_inputs: Vec::new(),
-        desktop: false, replay: None, atelier: None, assistant_key: None, assistant_prompt: None, await_reply:false,
+        desktop: false, replay: None, open_image: None, atelier: None, assistant_key: None, assistant_prompt: None, await_reply:false,
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -247,6 +250,7 @@ fn parse_args_from(args: impl IntoIterator<Item = String>) -> Result<CliArgs, St
             ),
             "--load-save" => cli.load_save = Some(args.next().ok_or("--load-save 缺少槽名或文件路径")?),
             "--desktop" => cli.desktop=true,
+            "--open-image" => cli.open_image=Some(PathBuf::from(args.next().ok_or("缺少图片路径")?)),
             "--replay" => cli.replay=Some(PathBuf::from(args.next().ok_or("缺少回放路径")?)),
             "--atelier" => cli.atelier=Some(args.next().ok_or("缺少创作工具清单")?),
             "--assistant-key-file" => cli.assistant_key=Some(PathBuf::from(args.next().ok_or("缺少配置路径")?)),

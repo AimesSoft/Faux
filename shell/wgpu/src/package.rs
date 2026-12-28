@@ -101,7 +101,7 @@ fn parse_package(root: &Path, user: &Path, args: Vec<String>) -> Result<CliArgs,
     while let Some(s) = args.next() {
         match s.as_str() {
             "--mod" | "--width" | "--height" | "--present-mode" | "--save-dir" | "--replay"
-            | "--frames" | "--load-save" | "--send-input" | "--headless-png" => {
+            | "--open-image" | "--frames" | "--load-save" | "--send-input" | "--headless-png" => {
                 if s == "--mod" {
                     modded = true;
                 }

@@ -6,7 +6,7 @@ description = "Cross-platform native GPU shell (Metal / DX12 / Vulkan / WebGPU) 
 
 [features]
 default = ["window", "sound"]
-window = ["dep:winit", "dep:arboard", "dep:ureq", "dep:flate2"]
+window = ["dep:winit", "dep:arboard", "dep:ureq", "dep:flate2", "image/jpeg", "image/webp"]
 # 游戏发行版的循环音乐和环境声。普通窗口与静态库无需依赖音轨解码器。
 tracks = ["dep:rodio"]
 player = ["window", "tracks"]

@@ -1,5 +1,7 @@
 # Faux 原生 GPU 外壳（`shell/wgpu`）
 
+可选的 [桌面工作室](WORKSHOP.md) 支持隔离试做、像素画笔、本地图片导入和按需查阅公开资料。
+
 本目录提供一个不依赖浏览器的跨平台原生宿主外壳 `faux-wgpu`，基于 `wgpu`、`naga` 与 `winit` 构建。它向 Faux 程序提供自己的绘制接口 `wgpu.gfx` 与声音接口 `wgpu.sound`（表现域），以及输入接口 `wgpu.input`（模拟域），声明位于 `api/` 下，不属于 `std/` 标准库。
 
 在 iOS 和 macOS 上发静态链接的原生应用，见 [Apple 打包与触控配置](apple/README.md)。Apple 应用与桌面命令行共用本目录的渲染器。

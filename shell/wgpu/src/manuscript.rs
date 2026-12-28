@@ -107,7 +107,7 @@ pub struct Manuscript {
     // Opening a preview never replaces the current draft. After confirmation
     // use exactly the selected bytes, even if the file changes in the meantime.
     invitation: Option<(usize, String)>,
-    dropped: Option<postcard::Card>,
+    dropped: Option<(usize, postcard::Card)>,
     reveal_grant: Option<Instant>,
 }
 fn emit(out: &mut Vec<HostInput>, k: &str, t: &str, n: usize) {
@@ -120,17 +120,17 @@ impl Manuscript {
     pub fn allow_reveal(&mut self) {
         self.reveal_grant = Some(Instant::now());
     }
-    // Only a native file drop supplies this path. No game or script message
+    // Only a native file drop or launch argument supplies this path. No script
     // accepts a path to read. A new drop cannot swap an open invitation.
     pub fn drop_photo(&mut self, path: &Path, out: &mut Vec<HostInput>) {
         if self.dropped.is_some() {
             return;
         }
         self.dropped = read_dropped(path).ok();
-        if self.dropped.is_some() {
-            emit(out, "dropped", "", MAX_BOOKS)
+        if let Some((idx, _)) = &self.dropped {
+            emit(out, "dropped", "", *idx)
         } else {
-            warn(out, "请拖入带图纸的 PNG 明信片原文件。")
+            warn(out, "请拖入完整的明信片或 PNG、JPEG、WebP 图片，最大 8 MiB、4096 像素。")
         }
     }
     fn preview(&mut self, card: postcard::Card, index: usize, out: &mut Vec<HostInput>) {
@@ -472,11 +472,11 @@ impl Manuscript {
                 }
             }
             "collect" => {
-                if let Some(card) = self.dropped.take()
+                if let Some((idx, card)) = self.dropped.take()
                     && root.is_some()
                     && code == 1
                 {
-                    self.preview(card, MAX_BOOKS, out);
+                    self.preview(card, idx, out);
                 }
             }
             "folder" => {
@@ -529,10 +529,14 @@ impl Manuscript {
                     && root.is_some()
                     && idx == n
                 {
-                    self.open(&src, out);
-                    emit(out, "loaded", "", n);
+                    if idx == PICTURE_SLOT {
+                        emit(out, "picture", &src, idx);
+                    } else {
+                        self.open(&src, out);
+                        emit(out, "loaded", "", n);
+                    }
                 } else {
-                    warn(out, "请从图纸夹重新打开这张明信片。");
+                    warn(out, "请重新打开这张图片或明信片。");
                 }
             }
             _ => {}
@@ -554,18 +558,62 @@ fn folder(root: &Path) -> io::Result<PathBuf> {
     }
     Ok(dir)
 }
-fn read_dropped(path: &Path) -> io::Result<postcard::Card> {
-    if !is_card(path)
+const PICTURE_SLOT: usize = MAX_BOOKS + 1;
+const MAX_PICTURE: usize = 8 * 1024 * 1024;
+
+/// Only the native file drop or explicit launch argument supplies a path. A picture and a postcard
+/// follow different confirmation paths, chosen by the host, never by a title.
+fn read_dropped(path: &Path) -> io::Result<(usize, postcard::Card)> {
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp")
         || !fs::symlink_metadata(path)
-            .is_ok_and(|m| m.is_file() && !m.is_symlink() && m.len() <= postcard::MAX_FILE as u64)
+            .is_ok_and(|m| m.is_file() && !m.is_symlink() && m.len() <= MAX_PICTURE as u64)
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?
-        .take(postcard::MAX_FILE as u64 + 1)
+        .take(MAX_PICTURE as u64 + 1)
         .read_to_end(&mut bytes)?;
-    postcard::decode(&bytes)
+    if bytes.len() > MAX_PICTURE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Never fall back to a bitmap if a tagged card fails its integrity checks.
+    if postcard::tagged(&bytes) {
+        if !is_card(path) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        return postcard::decode(&bytes).map(|c| (MAX_BOOKS, c));
+    }
+    let raw = crate::visual::decode(&bytes, 4096).map_err(io::Error::other)?;
+    let drawing = crate::visual::indexed(&raw, 96, 64).map_err(io::Error::other)?;
+    let (w, h) = drawing.image.dimensions();
+    let source = drawing.manuscript();
+    if !fits(&source) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // Show the exact quantized sprite, scaled by an integer. The matte is
+    // only for the preview. It never becomes part of the transparent sprite.
+    let scale = (568 / w).min(336 / h).min(16);
+    let left = (640 - w * scale) / 2;
+    let top = (400 - h * scale) / 2;
+    let preview = image::RgbaImage::from_fn(640, 400, |x, y| {
+        if x >= left && y >= top
+            && let Some(p) = drawing.image.get_pixel_checked((x - left) / scale, (y - top) / scale)
+            && p[3] > 0
+        {
+            return *p;
+        }
+        if (x / 20 + y / 20) % 2 == 0 {
+            image::Rgba([185, 217, 207, 255])
+        } else {
+            image::Rgba([205, 231, 216, 255])
+        }
+    });
+    let front = crate::thumbnail::encode(preview.as_raw(), 640, 400, (640, 400))
+        .map_err(io::Error::other)?;
+    let title = format!("{w} × {h}  ·  {} 色", drawing.colors.len());
+    Ok((PICTURE_SLOT, postcard::Card { title, front, source }))
 }
 fn reveal_folder(root: &Path) -> io::Result<()> {
     let dir = folder(root)?;
@@ -710,6 +758,55 @@ mod tests {
         assert!(paste(&"我".repeat(9000)).is_none());
         edit.insert(&"\n".repeat(MAX_LINES), out);
         assert_eq!(edit.document.string(), "fn build(){\n    ");
+    }
+    #[test]
+    fn own_pictures_need_confirmation_and_never_supply_code_or_paths() {
+        use image::{Rgba, RgbaImage};
+        let root = std::env::temp_dir().join(format!("faux-picture-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let image = RgbaImage::from_fn(24, 18, |x, _| if x < 3 { Rgba([0;4]) } else { Rgba([24,79,163,255]) });
+        for extension in ["png", "jpg", "webp"] {
+            let file = root.join(format!("untrusted_name.{extension}"));
+            let art = image::DynamicImage::ImageRgba8(image.clone());
+            if extension == "jpg" {
+                art.to_rgb8().save(&file).unwrap();
+            } else {
+                art.save(&file).unwrap();
+            }
+            let (idx, card) = read_dropped(&file).unwrap();
+            assert_eq!(idx, PICTURE_SLOT);
+            assert!(card.source.contains("canvas(art,24,18)"));
+            assert!(!card.source.contains("untrusted_name"));
+            let preview = crate::thumbnail::decode(&card.front).unwrap();
+            assert_eq!((preview.width(),preview.height()), (640,400));
+            if extension != "jpg" {
+                assert!(card.source.contains("184FA3"));
+                assert!(card.source.contains("...000000"));
+            }
+            let mut folio = Manuscript::default();
+            let mut out = vec![];
+            folio.drop_photo(&file, &mut out);
+            folio.dispatch(Some(&root), "collect", "", 0, &mut out);
+            assert!(folio.invitation.is_none());
+            folio.drop_photo(&file, &mut out);
+            folio.dispatch(Some(&root), "collect", "", 1, &mut out);
+            assert!(folio.document.string().is_empty());
+            assert!(out.iter().all(|x| matches!(x,HostInput::Service(k,_,_) if k!="folio.picture" && k!="folio.run")));
+            fs::write(&file, b"fn build(){say(\"invalid\")}").unwrap();
+            folio.dispatch(Some(&root), "unseal", "", PICTURE_SLOT as i32, &mut out);
+            assert!(matches!(out.last(),Some(HostInput::Service(k,s,129)) if k=="folio.picture" && *s==card.source));
+            assert!(folio.document.string().is_empty());
+            assert!(read_dropped(&file).is_err());
+        }
+        let path = root.join("damaged.png");
+        let front = crate::thumbnail::encode(&[0;4],1,1,(640,400)).unwrap();
+        let mut bad = postcard::encode(&format!("图片\n{front}\nfn build(){{}}")).unwrap();
+        bad[72] ^= 1;
+        fs::write(&path,bad).unwrap();
+        assert!(read_dropped(&path).is_err());
+        fs::File::create(&path).unwrap().set_len(MAX_PICTURE as u64+1).unwrap();
+        assert!(read_dropped(&path).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn preview_and_physical_drop_are_read_only_until_unsealed() {

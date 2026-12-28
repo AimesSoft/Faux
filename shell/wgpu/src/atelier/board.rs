@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 pub const EDGE: usize = 48;
 pub const AREA: usize = EDGE * EDGE;
 pub const SIZE: usize = AREA * 32;
+#[path = "silhouette.rs"]
+mod silhouette;
 #[path = "volume.rs"]
 mod volume;
 pub use volume::negative;
@@ -837,6 +839,40 @@ impl Scene {
         self.emit(Effect::new(k, arg, s));
         Ok(())
     }
+    // Indexed rows use only ASCII and carry their own palette so a saved work
+    // can be edited, shared and replayed without consulting a path or a URL.
+    fn art_line(&mut self, y: i32, word: &str) -> Result<(), String> {
+        const BAD: &str = "art_line 需要 1 到 64 个六位 RGB 色值及 1 到 96 格像素。";
+        if word.len() > 481 || !word.is_ascii() {
+            return Err(BAD.into());
+        }
+        let (table, line) = word.split_once(':').ok_or(BAD)?;
+        if table.is_empty() || table.len() > 384 || table.len() % 6 != 0
+            || !table.bytes().all(|b| b.is_ascii_hexdigit())
+            || !(1..=96).contains(&line.len())
+        {
+            return Err(BAD.into());
+        }
+        self.effort(word.len())?;
+        let image = self.brush()?;
+        if !(0..image.height() as i32).contains(&y) || line.len() > image.width() as usize {
+            return Err("art_line 超出画布边界。".into());
+        }
+        let mut colors = [None; 128];
+        for (&key, rgb) in crate::visual::ALPHABET.iter().zip(table.as_bytes().chunks_exact(6)) {
+            let rgb = std::str::from_utf8(rgb).map_err(|_| BAD)?;
+            colors[key as usize] = Some(color(i32::from_str_radix(rgb, 16).map_err(|_| BAD)?));
+        }
+        if line.bytes().any(|b| b != b'.' && colors[b as usize].is_none()) {
+            return Err("art_line 的像素编号不在色表中。".into());
+        }
+        for (x, b) in line.bytes().enumerate() {
+            if let Some(px) = colors[b as usize] {
+                image.put_pixel(x as u32, y as u32, px);
+            }
+        }
+        Ok(())
+    }
     fn brush(&mut self) -> Result<&mut RgbaImage, String> {
         self.canvases
             .get_mut(&self.active)
@@ -1384,7 +1420,13 @@ impl Scene {
             }
             23 => {
                 let k = col(a, b)?;
-                if self.can_touch(k, false) {
+                // Older scripts use hop(actor_x(i), actor_z(i)) in action().
+                // Resolve a tapped actor before the prop directly below it.
+                if let Some(key) = self.world.tapped
+                    && self.world.players.get(&key).is_some_and(|(p, _)| *p / 32 == k as i32)
+                {
+                    self.emit(Effect::num("leap", key * 32 + c.clamp(1, 15)));
+                } else if self.can_touch(k, false) {
                     self.emit(Effect::num("jump", k as i32 * 32 + c.clamp(1, 15)));
                 }
             }
@@ -1485,6 +1527,16 @@ impl Scene {
             }
             40..=42 => self.area_tool([op, a, b, c, d, e, f, g])?,
             43 => self.develop(word)?,
+            44 => self.art_line(a, word)?,
+            45 => self.polygon(a, b, word)?,
+            46 => self.oval([a, b, c, d, e, f])?,
+            47 => self.outline(a)?,
+            48 => {
+                if !(0..32).contains(&a) || !self.world.players.contains_key(&a) {
+                    return Err("hop_actor 要用这件作品里已经出场的角色编号。".into());
+                }
+                self.emit(Effect::num("leap", a * 32 + b.clamp(1, 15)));
+            }
             34 => self.fixed_prop(a, b, c, d, e)?,
             35 => {
                 let pos = index(a, b, c).ok_or("陈列灯坐标越界")?;

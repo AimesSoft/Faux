@@ -195,6 +195,9 @@ fn line(x:i32,y:i32,x2:i32,y2:i32,col:i32){ink(12,x,y,x2,y2,col,0,0,"")}
 fn stamp(id:i32,x:i32,y:i32,flip:bool=false){ink(14,id,x,y,if flip {1} else {0},0,0,0,"")}
 fn row(x:i32,y:i32,pattern:Text){ink(15,x,y,0,0,0,0,0,pattern)}
 fn disc(x:i32,y:i32,r:i32,col:i32){ink(16,x,y,r,col,0,0,0,"")}
+fn shape(fill:i32,points:Text,edge:i32=-1){ink(45,fill,edge,0,0,0,0,0,points)}
+fn oval(x:i32,y:i32,rx:i32,ry:i32,col:i32,edge:i32=-1){ink(46,x,y,rx,ry,col,edge,0,"")}
+fn outline(col:i32){ink(47,col,0,0,0,0,0,0,"")}
 fn sprite(id:i32,x:i32,z:i32){plant(x,z,id)}
 fn rgb(r:i32,g:i32,b:i32)->i32 {65536*clamp(r,0,255)+256*clamp(g,0,255)+clamp(b,0,255)}
 fn note(x:i32,z:i32,text:Text){ink(17,x,z,0,0,0,0,0,text)}
@@ -225,6 +228,7 @@ fn mold(x:i32,y:i32,z:i32,x2:i32,y2:i32,z2:i32,contents:bool=true){
     ink(41,x,y,z,x2,y2,z2,if contents{1}else{0},"")
 }
 fn develop(film:Text){ink(43,0,0,0,0,0,0,0,film)}
+fn art_line(y:i32,palette:Text,pixels:Text){ink(44,y,0,0,0,0,0,0,palette+":"+pixels)}
 fn imprint(x:i32,y:i32,z:i32,turns:i32=0,mirror:bool=false,air:bool=false){
     ink(42,x,y,z,turns,if mirror{1}else{0},if air{1}else{0},0,"")
 }
@@ -232,6 +236,7 @@ fn imprint(x:i32,y:i32,z:i32,turns:i32=0,mirror:bool=false,air:bool=false){
 
 fn fit(id:i32,x:i32,y:i32,w:i32,h:i32){ink(22,id,x,y,w,h,0,0,"")}
 fn hop(x:i32,z:i32,height:i32=2){ink(23,x,z,height,0,0,0,0,"")}
+fn hop_actor(key:i32,height:i32=2){ink(48,key,height,0,0,0,0,0,"")}
 fn scale_at(x:i32,z:i32,percent:i32){ink(24,x,z,percent,0,0,0,0,"")}
 
 
