@@ -232,6 +232,9 @@ pub const REGION_TEXT_TAKE: u32 = 38;
 pub const REGION_TEXT_DROP: u32 = 39;
 pub const REGION_TEXT_CONTAINS: u32 = 40;
 pub const REGION_MAP_HAS: u32 = 41;
+// 带位置见证的只读访问和编辑；只有后者会使区域缓存失效。
+pub const REGION_INSPECT: u32 = 42;
+pub const REGION_EDIT: u32 = 43;
 
 /// 只读操作号：这些宿主操作不改变世界、游标和两本账，回调返回后无需重新发布任何描述符。
 /// 11 = 数组或表取长，41 = 表键存在性探测。
@@ -240,7 +243,7 @@ pub const REGION_MAP_HAS: u32 = 41;
 /// 的 `callback` 分派与 `n3.h` 的宿主回调说明）。37–40 只读文本。新增操作号时必须重新审一遍这里。
 /// 桥借过整个世界，所以即使不刷新，见证计数器的地址也要重新派生。
 pub fn region_v2_reads_only(operation: u32) -> bool {
-    matches!(operation, 11 | 17..=20 | 26 | 28 | 29 | 32 | REGION_TEXT_LEN | REGION_TEXT_TAKE | REGION_TEXT_DROP | REGION_TEXT_CONTAINS | REGION_MAP_HAS)
+    matches!(operation, 11 | 17..=20 | 26 | 28 | 29 | 32 | REGION_TEXT_LEN | REGION_TEXT_TAKE | REGION_TEXT_DROP | REGION_TEXT_CONTAINS | REGION_MAP_HAS | REGION_INSPECT)
 }
 
 #[cold]

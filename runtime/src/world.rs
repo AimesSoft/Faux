@@ -14,7 +14,7 @@ mod snapshot_tests;
 mod undo_tests;
 pub use slots::EntitySlot;
 pub use region::{RegionContext, RegionEntry};
-pub use region_v2::{REGION_TEXT_LEN, REGION_TEXT_TAKE, REGION_TEXT_DROP, REGION_TEXT_CONTAINS, REGION_MAP_HAS, region_v2_reads_only};
+pub use region_v2::{REGION_TEXT_LEN, REGION_TEXT_TAKE, REGION_TEXT_DROP, REGION_TEXT_CONTAINS, REGION_MAP_HAS, REGION_INSPECT, REGION_EDIT, region_v2_reads_only};
 pub use region_v2::{REGION_V2_FAULT, RegionArrayV2, RegionContextV2, RegionEntryV2, RegionFaultV2, RegionFieldV2, RegionPlanV2, RegionSumV2, region_v2_host};
 mod nested;
 mod windows;

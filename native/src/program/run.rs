@@ -1312,7 +1312,7 @@ struct HostedEntry {
     input_plan: Option<inputs::InputPlan>,
     input_column: usize,
     /// 各宿主操作的调用次数，供计量核对走向。
-    host_ops: [Cell<u64>; rt::REGION_MAP_HAS as usize + 1],
+    host_ops: [Cell<u64>; rt::REGION_EDIT as usize + 1],
 }
 
 /// 一次区域内激活（段根或经入口槽进入的、会开查询的被调者）的查询状态。
@@ -1400,6 +1400,8 @@ extern "C" fn interpreted_entry(context: *const rt::RegionContextV2, data: *mut 
 
 /// 链接一个改由解释器执行的被调者。
 type LinkCode<'a> = &'a dyn Fn(&str) -> Result<faux_vm::MixedCode, String>;
+
+mod access;
 
 struct HostedSession {
     plan: RefCell<rt::RegionPlanV2>,
@@ -1754,6 +1756,7 @@ impl HostedFrame<'_> {
         let mut fault = rt::RegionFaultV2::default();
         // 短调用通常没有宿主操作。首个回调才借缓冲组、初始化查询状态。
         let mut queries = None;
+        let mut locations = access::Locations::default();
         let callback = |world: &mut rt::Fast, cursor: &mut Option<rt::Cursor>, live_budget: &mut u64, _live_fuel: &mut u64,
             fault_out: &mut rt::RegionFaultV2, operation, data: *mut c_void| {
             let HostedScratch { storage, dynamic_texts, .. } =
@@ -1918,6 +1921,9 @@ impl HostedFrame<'_> {
                             .unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
                         let handle = texts.intern(text);
                         unsafe { args.output.write(handle) };
+                    }
+                    rt::REGION_INSPECT | rt::REGION_EDIT => {
+                        locations.execute(args, lowering, world, structure, &mut texts)?;
                     }
                     4 | 5 | rt::REGION_MAP_HAS => {
                         let (kind, path) = &lowering.paths[args.index];
@@ -2152,6 +2158,7 @@ impl HostedFrame<'_> {
             20 => Fault::OutOfBounds,
             21 => Fault::OverlappingInout,
             22 => Fault::HostError,
+            access::MISSING => Fault::MissingKey,
             _ => unreachable!("未知托管区域故障种类"),
         };
         let site = session.data.sites[fault.site as usize].clone();

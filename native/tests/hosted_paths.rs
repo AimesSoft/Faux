@@ -24,11 +24,17 @@ fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
         let roots = [format!("t::{name}")];
         let meter = || FrameMeter { budget: 1 << 22, fuel: 1 << 22 };
         let expected = vm.step::<true>(&roots, vec![], meter()).unwrap();
+        faux_vm::count::start();
         let actual = native.step(&roots, vec![], meter()).unwrap();
+        let stats = faux_vm::count::take();
+        // 以 --features faux-vm/count 运行时还检查循环体没有反复进入 VM。
+        if hosted.contains(&name) {
+            assert_eq!(stats.ops, 0, "{name} 执行了字节码 {:?}", stats.regions);
+        }
         assert_eq!(expected.is_ok(), success, "{name}: {expected:?}");
         assert_eq!(actual.err(), expected.err(), "{name}");
         assert_eq!(native.snapshot().resources, vm.resources(), "{name}");
-        if tag == "length" && name == "fill" {
+        if name == "fill" {
             let save = vm.export_save().unwrap();
             native = module.session(None).unwrap();
             native.import_save(&save).unwrap();
@@ -113,4 +119,46 @@ system abort in p { devices.remove(3); total=devices.len()/zero }
 system clear in p { devices.remove(3); ordered.remove(-1); pending.remove(8) }
 "#, &["mapCount","count"], &[("count",true),("fill",true),("count",true),
     ("abort",false),("count",true),("clear",true),("count",true)]);
+}
+
+#[test]
+fn signed_map_keys_and_field_witnesses() {
+    check("keys", r#"module t : sim
+use std.game.*
+phase p
+var kinds:Map<i32,i32> = Map()
+var cells:Map<i64,i32> = Map()
+struct Slot { count:i32, other:i32 }
+var slots:Map<i64,Slot> = Map()
+var total:i32=0
+fn kind(k:i32) -> i32 { kinds[k]? ?? 0 }
+fn putCell(k:i64,v:i32) { cells[k]=v }
+fn readCell(k:i64) -> i32 { cells[k]? ?? 0 }
+fn bump(k:i64) { slots[k].count+=1 }
+system fill in p {
+    kinds[-2147483648]=5
+    kinds[2147483647]=6
+    putCell(-9223372036854775808,1)
+    putCell(9223372036854775807,2)
+    putCell(1,3)
+    putCell(4294967297,4)
+    putCell(1,7)
+    slots[-3]=Slot {count:5,other:9}
+}
+system check in p {
+    total=kind(-2147483648)+kind(2147483647)+kind(-1)
+    total+=readCell(-9223372036854775808)+readCell(9223372036854775807)
+    for i in 0..128 { total+=readCell(1)+readCell(4294967297)+readCell(2) }
+    bump(-3)
+    if alias v=slots[-3]? { v.other+=v.count }
+}
+system missing in p { cells[-4]=33; bump(3) }
+system stale in p {
+    alias v=slots[-3]
+    slots.remove(-3)
+    slots[-3]=Slot {count:0,other:1}
+    v.count+=1
+}
+"#, &["kind","putCell","readCell","bump","fill","check","missing"],
+    &[("fill",true),("check",true),("missing",false),("stale",false),("check",true)]);
 }

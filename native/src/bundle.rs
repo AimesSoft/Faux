@@ -28,7 +28,12 @@ pub const BUNDLE_MANIFEST_FILE: &str = "bundle.json";
 /// AOT 预编译制品包 ABI 版本标识。v3 的托管入口按次接收调用数据，宿主操作包带入口编号；
 /// v4 的记录按声明顺序平铺；v5 的区域内调用经会话入口槽，调用数据带调用深度；
 /// v6 的数组值占一字，调用数据带帧内数组堆。
-pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v8";
+/// v9 增加宿主表操作与位置计划。新宿主仍能执行 v8 的入口，旧宿主不能识别新增操作号。
+pub const BUNDLE_ABI_VERSION: &str = "faux.aot.bundle.abi.v9";
+
+fn accepts_abi(version: &str) -> bool {
+    matches!(version, BUNDLE_ABI_VERSION | "faux.aot.bundle.abi.v8")
+}
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -228,7 +233,7 @@ impl AotModule {
                 manifest.format_version, BUNDLE_FORMAT_VERSION
             ));
         }
-        if manifest.abi_version != BUNDLE_ABI_VERSION {
+        if !accepts_abi(&manifest.abi_version) {
             return Err(format!(
                 "制品包 ABI 版本不匹配：`{}`（期望 `{}`）",
                 manifest.abi_version, BUNDLE_ABI_VERSION

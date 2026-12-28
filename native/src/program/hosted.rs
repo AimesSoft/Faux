@@ -15,6 +15,8 @@ struct WorldPlace {
 enum Slot {
     Words(String),
     World(WorldPlace),
+    /// 这次区域调用中按指令保存的运行时位置，含完整见证。
+    Bound(usize),
     /// 冻结表的一行：运行时键与各键对应的字面量行，字段投影按键分派。
     Table(String, Vec<(u64, serde_json::Value)>),
     Cursor(usize),
@@ -126,6 +128,8 @@ pub(super) struct Lowering {
     pub components: Vec<u32>,
     pub queries: Vec<faux_runtime::Query>,
     pub paths: Vec<(Kind, Vec<u32>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accesses: Vec<access::Access>,
     /// 经宿主做的世界操作：根种类、字段路径，以及数组追加、弹出的元素布局或整份读写的值布局。
     pub array_ops: Vec<(Kind, Vec<u32>, String)>,
     /// 嵌套数组元素里的平铺位置与字宽，装载时换算成元素内的格偏移。
@@ -207,6 +211,8 @@ struct Emitter<'a> {
 
 type Lowered<T> = Result<T, String>;
 
+pub(super) mod access;
+use access::Action;
 mod arrays;
 pub(super) mod guards;
 pub(super) mod nests;
@@ -262,7 +268,7 @@ impl Lowering {
             peeked: Default::default(),
             image: Self {
                 target: target.into(), root, symbol: symbol.clone(), source: String::new(), fields: vec![], components: vec![],
-                sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], array_ops: vec![], spans: vec![], installs: vec![],
+                sums: vec![], arrays: vec![], reads_arrays_only: true, queries: vec![], paths: vec![], accesses: vec![], array_ops: vec![], spans: vec![], installs: vec![],
                 formats: vec![], events: vec![], externs: vec![], calls: vec![], callee_facts: vec![], guards: vec![], buffers: vec![], inputs: None,
                 inlined: BTreeSet::new(), tabled, data: vec![], optional_tags: None,
                 params: vec![], param_words: 0, result: region.header.signature.result.clone(), result_words: 0,
@@ -486,24 +492,6 @@ impl<'a> Emitter<'a> {
     fn layout(&self, id: &str) -> &'a Layout {
         self.peeked.borrow_mut().insert(id.to_owned());
         &self.program.config.layouts[id]
-    }
-
-    /// 宿主查询的键编码。注册表编号、i32 和 i64 在运行时各有自己的存储顺序。
-    fn map_key(&self, layout: &str) -> Lowered<u32> {
-        let Layout::Map(key, _) = self.layout(layout) else { return Err("动态表的布局不是表".into()) };
-        match self.layout(key) {
-            Layout::RegistryId(_) => Ok(0),
-            Layout::I32 => Ok(1),
-            Layout::I64 => Ok(2),
-            _ => Err(format!("原生表查询不支持键布局 {key}")),
-        }
-    }
-
-    /// 注册表键的表的值布局；别的键走解释执行。
-    fn registry_map(&self, layout: &str) -> Lowered<String> {
-        let Layout::Map(key, item) = self.layout(layout) else { return Err("动态表的布局不是表".into()) };
-        if !matches!(self.layout(key), Layout::RegistryId(_)) { return Err("仅支持注册表键的动态表".into()); }
-        Ok(item.clone())
     }
 
     fn width(&self, layout: &str) -> Lowered<usize> {
@@ -980,6 +968,10 @@ impl<'a> Emitter<'a> {
                             }
                             Slot::World(place)
                         }
+                        place @ Slot::Bound(_) => {
+                            let field = self.ids.fields.resolve(name).ok_or("字段未编号")?;
+                            self.access(body, place, Action::Field(field), "0", "NULL", "NULL", site, ordinal)?
+                        }
                         Slot::Nest(nest) => Slot::Nest(self.nest_field(body, nest, name, nested)?),
                         Slot::Words(base_words) => Slot::Words(format!("({base_words} + {})", self.offset(layout(base), name)?)),
                         Slot::Element(array, element) if self.handles => {
@@ -1118,6 +1110,9 @@ impl<'a> Emitter<'a> {
                     let width = self.width(layout(src))?;
                     match get(&slots, src)? {
                         Slot::Words(src) => copy(body, &dst, &src, width),
+                        place @ Slot::Bound(_) => {
+                            self.access(body, place, Action::Read(layout(src).into()), "0", "NULL", &dst, site, ordinal)?;
+                        }
                         Slot::World(place) => self.read_world(body, &place, layout(src), &dst, site, ordinal)?,
                         Slot::Nest(nest) => self.nest_read(body, &nest, layout(src), &dst, nested)?,
                         Slot::Table(key, rows) => self.select(body, &key, &rows, layout(src), &dst)?,
@@ -1143,6 +1138,9 @@ impl<'a> Emitter<'a> {
                     let src_value = val(&slots, src)?;
                     let width = self.width(layout(src))?;
                     match get(&slots, dst)? {
+                        place @ Slot::Bound(_) => {
+                            self.access(body, place, Action::Write(layout(dst).into()), "0", &src_value, "NULL", site, ordinal)?;
+                        }
                         Slot::World(place) => self.write_world(body, &place, layout(dst), &src_value, site, ordinal)?,
                         Slot::Nest(nest) => self.nest_write(body, &nest, layout(dst), &src_value, nested)?,
                         Slot::Element(array, element) => {
@@ -1446,14 +1444,23 @@ impl<'a> Emitter<'a> {
                             Slot::World(child)
                         }
                         (Slot::Words(words), PlaceProjection::Field(name)) => Slot::Words(format!("({words} + {})", self.offset(layout(base), name)?)),
-                        (Slot::World(place), PlaceProjection::Key(key)) => {
-                            let encoding = self.map_key(layout(base))?;
+                        (Slot::World(place), PlaceProjection::Key(key)) if self.facts(function).unused(dst) => {
+                            let encoding = self.map_key(layout(base))? as u32;
                             let path = intern(&mut self.image.paths, (place.kind, place.path.clone()));
                             let probe = self.fresh("probe");
                             let op = faux_runtime::REGION_MAP_HAS;
                             writeln!(declared, "uint64_t {probe};").unwrap();
                             writeln!(body, "N6_HOST({op}, {path}, {}, {}, {}[0], {encoding}, &{probe}, {site}, {ordinal}); if (!{probe}) goto {};", place.entity, place.install, val(&slots, key)?, target(end)).unwrap();
                             Slot::Key(Box::new(place), format!("{}[0]", val(&slots, key)?))
+                        }
+                        (place, PlaceProjection::Key(key)) => {
+                            let present = self.fresh("present");
+                            writeln!(declared, "uint64_t {present};").unwrap();
+                            let kind = self.map_key(layout(base))?;
+                            let at = self.access(body, place, Action::Probe(kind), &format!("{}[0]", val(slots, key)?),
+                                "NULL", &format!("&{present}"), site, ordinal)?;
+                            writeln!(body, "if (!{present}) goto {};", target(end)).unwrap();
+                            at
                         }
                         _ => return Err("该位置探测尚未支持".into()),
                     };
@@ -1516,18 +1523,23 @@ impl<'a> Emitter<'a> {
                     let total = self.width(layout(dst))?;
                     self.element_or_none(body, declared, &get(&slots, base)?, layout(base), &at, &val(&slots, dst)?, total, nested)?;
                 }
+                Key(dst, base, key) => {
+                    let kind = self.map_key(layout(base))?;
+                    let at = self.access(body, get(slots, base)?, Action::Key(kind), &format!("{}[0]", val(slots, key)?),
+                        "NULL", "NULL", site, ordinal)?;
+                    slots.insert(dst.clone(), at);
+                }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
-                    let Slot::World(place) = get(&slots, base)? else { return Err("动态表必须位于世界".into()); };
-                    let item = self.registry_map(layout(base))?;
-                    if !matches!(self.layout(&item), Layout::I32) { return Err("仅支持 i32 动态表项".into()); }
-                    let path = intern(&mut self.image.paths, (place.kind, place.path));
-                    let key = val(&slots, key)?;
-                    let value = val(&slots, dst)?;
+                    let place = get(slots, base)?;
+                    let kind = self.map_key(layout(base))?;
+                    let key = format!("{}[0]", val(slots, key)?);
+                    let value = val(slots, dst)?;
+                    self.width(layout(dst))?;
                     if matches!(step.op, ProbeIndex(..)) {
                         self.optional_tags()?;
-                        writeln!(body, "N6_HOST(4, {path}, {}, {}, {key}[0], 0, {value}, {site}, {ordinal});", place.entity, place.install).unwrap();
+                        self.access(body, place, Action::Lookup(kind, layout(dst).into()), &key, "NULL", &value, site, ordinal)?;
                     } else {
-                        writeln!(body, "N6_HOST(5, {path}, {}, {}, {key}[0], {value}[0], NULL, {site}, {ordinal});", place.entity, place.install).unwrap();
+                        self.access(body, place, Action::Put(kind, layout(dst).into()), &key, &value, "NULL", site, ordinal)?;
                     }
                 }
                 Numeric(dst, op, left, right) => {

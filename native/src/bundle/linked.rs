@@ -80,7 +80,7 @@ impl StaticBundle {
         current: &mut Loaded,
         domains: &Names<Domain>,
     ) -> Result<Image, String> {
-        if self.format_version != BUNDLE_FORMAT_VERSION || self.abi_version != BUNDLE_ABI_VERSION {
+        if self.format_version != BUNDLE_FORMAT_VERSION || !super::accepts_abi(&self.abi_version) {
             return Err("静态制品格式或 ABI 版本不匹配".into());
         }
         let mut catalog: BTreeMap<_, _> = self.entries.into_iter().collect();

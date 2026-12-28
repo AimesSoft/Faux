@@ -50,6 +50,10 @@ fn mentions(value: serde_json::Value, slots: &faux_exec::abi::Names<Ty>, out: &m
 }
 
 impl Facts {
+    pub(super) fn unused(&self, slot: &str) -> bool {
+        self.mentions.get(slot).is_some_and(|steps| steps.len() == 1)
+    }
+
     pub fn of(region: &faux_exec::ir::Region) -> Self {
         let sites = region.steps.iter().enumerate().map(|(pc, step)| (step.site.clone(), pc)).collect::<BTreeMap<_, _>>();
         let next = region.steps.iter().enumerate().map(|(pc, step)| crate::program::successors(&step.op, pc, &sites)).collect::<Vec<_>>();
