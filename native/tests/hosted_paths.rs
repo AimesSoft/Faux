@@ -315,3 +315,42 @@ fn forwarding_two_writable_map_entries_compares_their_witnesses() {
     let same = stale.replace("table.remove(key)", "");
     check("forward-same", &same, &["keep","s"], &[("s",false)]);
 }
+
+#[test]
+fn numeric_patches_round_once_across_the_native_vm_boundary() {
+    use faux_native::aot::infer_domains;
+    let mut files = complete(vec![SourceFile {
+        path: "host.fx".into(), is_mod: false,
+        text: include_str!("../../conformance/patches/adjust-exact/host.fx").into(),
+    }]);
+    let hosts = files.len();
+    let script = serde_json::from_value(serde_json::json!({"frames": 1})).unwrap();
+    let load = |sources: &[SourceFile]| {
+        faux_pipeline::load_modules(faux::emit_artifacts(sources).unwrap(), hosts, &script).unwrap()
+    };
+    let base = load(&files);
+    for (path, text) in [
+        ("mod_1.fx", include_str!("../../conformance/patches/adjust-exact/mod_1.fx")),
+        ("mod_2.fx", include_str!("../../conformance/patches/adjust-exact/mod_2.fx")),
+    ] {
+        files.push(SourceFile { path: path.into(), is_mod: true, text: text.into() });
+    }
+    let mut current = load(&files);
+    let meter = || FrameMeter { budget: 10000, fuel: 10000 };
+    let expected = serde_json::json!({"single":true, "double":true, "fixed":true});
+    let code = faux_vm::compile(&current.program).unwrap();
+    let checked = faux_vm::verify(&current.program, &code.bytes()).unwrap();
+    let mut vm = checked.simulation();
+    vm.step::<true>(current.systems(), vec![], meter()).unwrap().unwrap();
+    assert_eq!(vm.resources()["t::out"], expected);
+    let dir = std::env::temp_dir().join(format!("faux-adjust-exact-{}", std::process::id()));
+    let domains = infer_domains(&current);
+    let (module, _) = AotModule::compile_with_mods(&base, &mut current, None, &domains, &dir).unwrap();
+    assert!(module.hosted_entries().contains(&"t::tick"));
+    let mut session = module.session(None).unwrap();
+    session.step(current.systems(), vec![], meter()).unwrap().unwrap();
+    assert_eq!(session.snapshot().resources["t::out"], expected);
+    drop(session);
+    drop(module);
+    std::fs::remove_dir_all(dir).unwrap();
+}

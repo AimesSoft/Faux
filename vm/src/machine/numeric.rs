@@ -16,7 +16,14 @@ pub(super) fn adjust(
         overflow,
     } = number
     else {
-        unreachable!()
+        // 浮点与定点补丁先按精确系数合并，最后一次舍入到目标布局。
+        let [Some(delta), Some(scale), floor, cap] = coefficients else { return Err(Fault::Overflow) };
+        let exact = |text: &String| text.parse().map_err(|_| Fault::Overflow);
+        return number.adjust_integer(
+            value, &exact(delta)?, &exact(scale)?,
+            floor.as_ref().map(exact).transpose()?,
+            cap.as_ref().map(exact).transpose()?,
+        );
     };
     let [delta, scale, floor, cap] = coefficients
         .each_ref()

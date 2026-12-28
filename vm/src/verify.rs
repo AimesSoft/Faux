@@ -713,14 +713,13 @@ impl Code {
                     let Ty::Value(ty) = read(*src)? else {
                         return Err(bad());
                     };
-                    if !matches!(
-                        faux_exec::number::Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?),
-                        Some(faux_exec::number::Number::Integer { .. })
-                    ) || coefficients[..2].iter().any(Option::is_none)
-                        || coefficients
-                            .iter()
-                            .flatten()
-                            .any(|text| text.parse::<num_bigint::BigInt>().is_err())
+                    use faux_exec::number::{Coefficient, Number};
+                    let number = Number::of(self.cfg.layouts.get(ty).ok_or_else(bad)?).ok_or_else(bad)?;
+                    if coefficients[..2].iter().any(Option::is_none)
+                        || coefficients.iter().flatten().any(|text| match number {
+                            Number::Integer { .. } => text.parse::<num_bigint::BigInt>().is_err(),
+                            _ => text.parse::<Coefficient>().is_err(),
+                        })
                     {
                         return Err(bad());
                     }
