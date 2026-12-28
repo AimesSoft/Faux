@@ -5,33 +5,51 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Check<T> = Result<T, String>;
 
+// Assign each local a dense number once per region. Initialization is a
+// must fact (intersection), possible aliases are may facts (union). Only
+// individual owned roots and their aliases need sparse storage.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Slots {
-    initialized: BTreeSet<Id>,
-    owned: BTreeSet<Id>,
-    borrowed: BTreeMap<Id, BTreeSet<Id>>,
+    initialized: Box<[u64]>,
+    owned: BTreeSet<usize>,
+    borrowed: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl Slots {
-    fn merge(&mut self, other: &Self) {
-        self.initialized.retain(|slot| other.initialized.contains(slot));
-        self.owned.retain(|slot| other.owned.contains(slot));
-        for (slot, roots) in &other.borrowed {
-            self.borrowed.entry(slot.clone()).or_default().extend(roots.iter().cloned());
-        }
-        self.borrowed.retain(|slot, roots| self.initialized.contains(slot) && !roots.is_empty());
+    fn has(&self, i: usize) -> bool {
+        self.initialized[i >> 6] & (1u64 << (i & 63)) != 0
     }
 
-    fn consume(&mut self, slot: &Id) {
-        self.initialized.remove(slot);
-        self.owned.remove(slot);
-        self.borrowed.retain(|alias, roots| {
-            if roots.contains(slot) {
-                self.initialized.remove(alias);
-                false
-            } else {
-                true
+    fn define(&mut self, i: usize) {
+        self.initialized[i >> 6] |= 1u64 << (i & 63);
+        self.owned.remove(&i);
+        self.borrowed.remove(&i);
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (bits, mask) in self.initialized.iter_mut().zip(&other.initialized) {
+            *bits &= mask;
+        }
+        self.owned.retain(|i| other.owned.contains(i));
+        for (&i, roots) in &other.borrowed {
+            if self.has(i) {
+                self.borrowed.entry(i).or_default().extend(roots);
             }
+        }
+        self.borrowed.retain(|&i, roots| {
+            self.initialized[i >> 6] & (1u64 << (i & 63)) != 0 && !roots.is_empty()
+        });
+    }
+
+    fn consume(&mut self, i: usize) {
+        self.initialized[i >> 6] &= !(1u64 << (i & 63));
+        self.owned.remove(&i);
+        self.borrowed.retain(|&alias, roots| {
+            if roots.contains(&i) {
+                self.initialized[alias >> 6] &= !(1u64 << (alias & 63));
+                return false;
+            }
+            true
         });
     }
 }
@@ -94,12 +112,6 @@ impl Region {
             .map(|(k, t)| (k.clone(), t.clone()))
             .chain(self.header.signature.params.clone())
             .collect()
-    }
-    pub(crate) fn target(&self, id: &str) -> Check<usize> {
-        self.steps
-            .iter()
-            .position(|s| s.site.to_string() == id)
-            .ok_or_else(|| format!("区域内没有目标 {id}"))
     }
 }
 
@@ -270,27 +282,35 @@ impl Program {
         require(!r.steps.is_empty(), "区域没有入口")?;
         let types = r.types();
         let cfg = &self.config;
-        let mut entries = vec![None; r.steps.len()];
-        entries[0] = Some(Slots {
-            initialized: r.header
-                .signature
-                .params
-                .iter()
-                .map(|(k, _)| k.clone())
-                .collect(),
+        // The verifier requires the exact canonical spelling of a target,
+        // including its region. Do not parse or normalize incoming jump keys.
+        let destinations: BTreeMap<_, _> = r.steps.iter().enumerate()
+            .map(|(pc, s)| (s.site.to_string(), pc)).collect();
+        let resolve = |name: &str| {
+            destinations.get(name).copied().ok_or_else(|| format!("区域内没有目标 {name}"))
+        };
+        let ids: BTreeMap<_, _> = types.keys().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+        let number = |key: &Id| ids[key.as_str()];
+        let mut initial = Slots {
+            initialized: vec![0; types.len().div_ceil(64)].into_boxed_slice(),
             ..Slots::default()
-        });
+        };
+        for (name, _) in &r.header.signature.params {
+            initial.define(number(name));
+        }
+        let mut entries = vec![None; r.steps.len()];
+        entries[0] = Some(initial);
         let mut work = VecDeque::from([0]);
         let mut graph = vec![vec![]; r.steps.len()];
         while let Some(pc) = work.pop_front() {
             let step = &r.steps[pc];
-            let before = entries[pc].clone().unwrap();
+            let before = entries[pc].as_ref().unwrap();
             let mut after = before.clone();
             let mut successors = vec![];
             let mut fall = true;
             let read = |id: &Id| -> Check<&Ty> {
                 require(
-                    before.initialized.contains(id),
+                    ids.get(id.as_str()).is_some_and(|&i| before.has(i)),
                     &format!("{} 读取未初始化的槽 {id}", step.site),
                 )?;
                 types.get(id).ok_or_else(|| format!("未知槽 {id}"))
@@ -306,9 +326,7 @@ impl Program {
                     types.get(id) == Some(&ty),
                     &format!("{} 的输出 {id} 类型不符", step.site),
                 )?;
-                after.initialized.insert(id.clone());
-                after.borrowed.remove(id);
-                after.owned.remove(id);
+                after.define(number(id));
                 Ok::<(), String>(())
             };
             let value = |id: &str| Ty::Value(id.into());
@@ -681,7 +699,7 @@ impl Program {
                     };
                     write(dst, result)?;
                     if *builtin == WriteSave {
-                        after.consume(&args[0]);
+                        after.consume(number(&args[0]));
                     }
                 }
                 ExternCall(dst, name, args, _) => {
@@ -724,7 +742,7 @@ impl Program {
                     expect(entity, value("entity"))?;
                     let layout = cfg.components.get(component).ok_or("组件不存在")?.clone();
                     if let ProbeComponentPlace(_, _, _, _, end) = &step.op {
-                        successors.push((r.target(end)?, before.clone()));
+                        successors.push((resolve(end)?, before.clone()));
                     }
                     write(
                         dst,
@@ -776,7 +794,7 @@ impl Program {
                     let Ty::ArrayCursor(element, writable) = read(cursor)? else {
                         return Err("取数组项需要数组游标".into());
                     };
-                    successors.push((r.target(end)?, before.clone()));
+                    successors.push((resolve(end)?, before.clone()));
                     write(
                         dst,
                         if *writable {
@@ -840,7 +858,7 @@ impl Program {
                     if let Some(dst) = dst {
                         write(dst, Ty::Value(layout.clone()))?;
                     }
-                    successors.push((r.target(end)?, before.clone()));
+                    successors.push((resolve(end)?, before.clone()));
                 }
                 AdvanceQuery(cursor, bindings, end) => {
                     let Ty::QueryCursor(terms, pairs) = read(cursor)? else {
@@ -876,7 +894,7 @@ impl Program {
                             write(binding, kind)?;
                         }
                     }
-                    successors.push((r.target(end)?, before.clone()));
+                    successors.push((resolve(end)?, before.clone()));
                 }
                 AdvanceEntity(dst, cursor) => {
                     require(
@@ -1071,17 +1089,17 @@ impl Program {
                         },
                     )?;
                     if ticket {
-                        after.consume(src);
+                        after.consume(number(src));
                     }
                 }
                 TakeLocal(dst, src) => {
                     let layout = place(src, true)?;
                     require(
-                        before.owned.contains(src),
+                        before.owned.contains(&number(src)),
                         "只能消耗整个局部槽",
                     )?;
                     write(dst, value(layout))?;
-                    after.consume(src);
+                    after.consume(number(src));
                 }
                 Resource(dst, key) => write(
                     dst,
@@ -1144,7 +1162,7 @@ impl Program {
                         Some(Ty::Inout(to)) if to == layout && matches!(read(src)?, Ty::Inout(_)) => Ty::Inout(to.clone()),
                         _ => return Err("探测位置的布局或权限不符".into()),
                     };
-                    successors.push((r.target(end)?, before.clone()));
+                    successors.push((resolve(end)?, before.clone()));
                     write(dst, kind)?;
                 }
                 Read(dst, src) | TryRead(dst, src) => {
@@ -1209,7 +1227,7 @@ impl Program {
                         return Err("取行需要游标".into());
                     };
                     write(dst, Ty::Inout(cfg.components[key].clone()))?;
-                    successors.push((r.target(end)?, before.clone()))
+                    successors.push((resolve(end)?, before.clone()))
                 }
                 Call(dst, _, args) | Next(dst, args) => {
                     let target = match &step.op {
@@ -1249,7 +1267,7 @@ impl Program {
                     write(dst, value(&sig.result))?;
                     for src in tickets {
                         if src != dst {
-                            after.consume(src);
+                            after.consume(number(src));
                         }
                     }
                 }
@@ -1260,31 +1278,32 @@ impl Program {
                     fall = false
                 }
                 Jump(key) | Back(key) => {
-                    successors.push((r.target(key)?, before.clone()));
+                    successors.push((resolve(key)?, before.clone()));
                     fall = false
                 }
                 Branch(test, yes, no) => {
                     expect(test, value("bool"))?;
                     for key in [yes, no] {
-                        successors.push((r.target(key)?, before.clone()))
+                        successors.push((resolve(key)?, before.clone()))
                     }
                     fall = false
                 }
             }
             match &step.op {
                 Local(dst, _) => {
+                    let dst = number(dst);
                     after.borrowed.retain(|_, roots| {
-                        roots.remove(dst);
+                        roots.remove(&dst);
                         !roots.is_empty()
                     });
-                    after.owned.insert(dst.clone());
-                    after.borrowed.insert(dst.clone(), BTreeSet::from([dst.clone()]));
+                    after.owned.insert(dst);
+                    after.borrowed.insert(dst, BTreeSet::from([dst]));
                 }
                 BorrowRead(dst, src) | IntegerRepr(dst, src) | Copy(dst, src)
                 | Field(dst, src, _) | Case(dst, src, _) | Index(dst, src, _) | Key(dst, src, _) | KeyPlace(dst, src, _)
                 | ProbePlace(dst, src, ..) | OpenArray(dst, src, _) | AdvanceArray(src, dst, _) => {
-                    if let Some(roots) = before.borrowed.get(src) {
-                        after.borrowed.insert(dst.clone(), roots.clone());
+                    if let Some(roots) = before.borrowed.get(&number(src)) {
+                        after.borrowed.insert(number(dst), roots.clone());
                     }
                 }
                 _ => {}
@@ -1309,7 +1328,7 @@ impl Program {
         }
         for (source, step) in r.steps.iter().enumerate() {
             if let Back(header) = &step.op {
-                let header = r.target(header)?;
+                let header = resolve(header)?;
                 let mut seen = BTreeSet::from([header]);
                 let mut pending = vec![0];
                 while let Some(block) = pending.pop() {
