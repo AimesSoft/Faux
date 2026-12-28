@@ -3232,3 +3232,34 @@ t:9 - Return "u"
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn hosted_checked_f64_to_i32_truncates_before_range_check() {
+    let mut program: Program = r#"{"session":"native.coords","entry":"cell","layouts":{"i32":"I32","f64":{"Number":"F64"},"bool":"Bool"},"resources":{"x":["f64",0],"out":["i32",42]},"components":{},"installed":[],"before_resume":null,"budget":32,"fuel":32}
+region cell {"signature":{"params":[],"result":"i32"},"slots":{"p":{"Inout":"f64"},"q":{"Inout":"i32"},"x":{"Value":"f64"},"n":{"Value":"i32"}},"owner":null,"lower":null}
+c:0 - Resource ["p","x"]
+c:1 ! Read ["x","p"]
+c:2 ! Convert ["n","x"]
+c:3 - Resource ["q","out"]
+c:4 ! Write ["q","n"]
+c:5 - Return "n"
+"#.parse().unwrap();
+    let roots = ["cell".into()];
+    let image = lower_all_native_hosted(&program, &roots, &roots).unwrap();
+    let (_, source) = image.hosted_source().unwrap();
+    assert!(!source.contains("n6_f64_to_i128_sat(trunc("));
+    let (library, dir) = compile(&image, "checked-f64-i32");
+    for x in [0.0_f64, -0.0, 0.75, -7.9, -2147483648.75, 2147483647.75,
+        -2147483649.0, 2147483648.0, f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN]
+    {
+        program.config.resources.get_mut("x").unwrap().1 = x.to_bits().into();
+        let mut native = unsafe { Session::new(&program, &image, &library).unwrap() };
+        let mut oracle = Oracle::new(&program).unwrap();
+        let expected = oracle.step(&roots, vec![], FrameMeter { budget: 32, fuel: 32 }).unwrap().map(|_| ());
+        assert_eq!(native.step(&roots, vec![], 32, 32), expected, "{x}");
+        let out = if expected.is_ok() { x as i32 } else { 42 };
+        assert_eq!(native.resource("out"), out, "{x}");
+    }
+    drop(library);
+    fs::remove_dir_all(dir).unwrap();
+}

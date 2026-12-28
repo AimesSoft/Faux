@@ -2228,6 +2228,15 @@ impl<'a> Emitter<'a> {
                 let d = float_double(source, &raw);
                 Ok(format!("(uint64_t)n6_f64_to_i64_sat(round({d} * 4294967296.0))"))
             }
+            // exec 先向零截断，NaN 转 0。开区间也接纳上下界外仍能截回 i32 的小数。
+            Number::Integer { bits: 32, signed: true, overflow: Overflow::Check }
+                if matches!(source, Number::F32 | Number::F64) =>
+            {
+                let d = self.fresh("narrow");
+                writeln!(body, "double {d} = {};", float_double(source, &raw)).unwrap();
+                writeln!(body, "if ({d} <= -2147483649.0 || {d} >= 2147483648.0) return {};", fault("N6_OVERFLOW")).unwrap();
+                Ok(format!("(isnan({d}) ? UINT64_C(0) : (uint64_t)(int64_t)(int32_t){d})"))
+            }
             Number::Integer { bits, signed, overflow } => {
                 let whole = self.fresh("whole");
                 let exact = match source {
