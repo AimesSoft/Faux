@@ -22,6 +22,7 @@
 //!
 //! 帧状态里的槽取规范活性分析的结果，包含恢复点的活槽及其追溯到的局部根。
 
+use faux_exec::live::suspending;
 use crate::{
     facts::{Facts, NoFacts, Record},
     ir::*,
@@ -128,28 +129,6 @@ pub fn function(program: &Program, id: &str) -> Function {
 /// 构形一个区域，并记录它取用的事实。
 pub fn function_with(program: &Program, id: &str, facts: &dyn Facts) -> (Function, Record) {
     Shape::new(program, &suspending(program), id).function_with(facts)
-}
-
-/// 可能挂起的区域：含 `Yield`，或调用、进入的下层可能挂起。
-fn suspending(program: &Program) -> BTreeSet<Id> {
-    let mut found = BTreeSet::new();
-    loop {
-        let before = found.len();
-        for (id, region) in &program.regions {
-            let suspends = region.steps.iter().any(|step| match &step.op {
-                ExecOp::Yield => true,
-                ExecOp::Call(_, callee, _) => found.contains(callee),
-                ExecOp::Next(..) => found.contains(region.header.lower.as_ref().unwrap()),
-                _ => false,
-            });
-            if suspends {
-                found.insert(id.clone());
-            }
-        }
-        if found.len() == before {
-            return found;
-        }
-    }
 }
 
 /// 构形时的变量：区域的一个槽，或参数窗口的一项。
@@ -329,7 +308,6 @@ impl<'a> Shape<'a> {
             source: BTreeMap::new(),
         };
         let steps = &region.steps;
-        let liveness = faux_exec::live::analyze(program, region);
         shape.edges = (0..steps.len())
             .map(|pc| shape.step_edges(pc, suspending))
             .collect();
@@ -342,9 +320,14 @@ impl<'a> Shape<'a> {
             })
             .collect();
         shape.removed = steps.iter().map(|step| shape.consumed(&step.op)).collect();
-        shape.saved = (0..steps.len())
-            .map(|pc| liveness.saved(pc).iter().cloned().collect())
-            .collect();
+        shape.saved = if suspending.contains(id) {
+            let liveness = faux_exec::live::analyze(program, region);
+            (0..steps.len())
+                .map(|pc| liveness.saved(pc).iter().cloned().collect())
+                .collect()
+        } else {
+            vec![vec![]; steps.len()]
+        };
         shape.analyze();
         shape.world_flow();
         shape.blocks();

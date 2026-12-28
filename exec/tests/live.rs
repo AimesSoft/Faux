@@ -136,6 +136,11 @@ fn saved_slots_only_appear_at_real_suspension_points() {
         for (id, region) in &program.regions {
             let live = faux_exec::live::analyze(&program, region);
             let can_suspend = suspending.contains(id);
+            assert_eq!(
+                can_suspend,
+                (0..region.steps.len()).any(|pc| live.suspends(pc)),
+                "{name} 的 {id}：区域挂起标记必须与逐指令的恢复入口完全一致"
+            );
             for pc in 0..region.steps.len() {
                 if live.saved(pc).is_empty() {
                     continue;

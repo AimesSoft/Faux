@@ -785,6 +785,8 @@ pub fn compile(source: &Program) -> Result<Code, String> {
 fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
     source.check()?;
     let entries: Names<_> = source.regions.keys().cloned().zip(0..).collect();
+    // 恢复表只需挂起点上的槽。普通函数不构造全区域的活跃槽和到达定义。
+    let suspending = faux_exec::live::suspending(source);
     let mut funcs = Vec::new();
     for (name, region) in &source.regions {
         let header = &region.header;
@@ -805,15 +807,16 @@ fn compile_inner(source: &Program, _canonical: bool) -> Result<Code, String> {
             .map(|step| step.site.to_string())
             .zip(0..)
             .collect();
-        let live = faux_exec::live::analyze(source, region);
         let mut resume_slots = vec![vec![]; region.steps.len()];
         let mut resume_points = vec![false; region.steps.len()];
-        let mut suspendable = false;
-        for pc in 0..region.steps.len() {
-            if live.suspends(pc) {
-                suspendable = true;
-                resume_points[pc + 1] = true;
-                resume_slots[pc + 1] = live.saved(pc).iter().cloned().collect();
+        let suspendable = suspending.contains(name);
+        if suspendable {
+            let live = faux_exec::live::analyze(source, region);
+            for pc in 0..region.steps.len() {
+                if live.suspends(pc) {
+                    resume_points[pc + 1] = true;
+                    resume_slots[pc + 1] = live.saved(pc).iter().cloned().collect();
+                }
             }
         }
         let mut function = Function {
