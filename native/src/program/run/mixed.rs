@@ -1221,6 +1221,9 @@ impl Structure for SharedStructure<'_, '_, '_, '_> {
     }
     fn births(&self) -> &[u64] { &[] }
     fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
+    fn shape(&self, layout: &str) -> rt::Layout { self.codec.shape(layout) }
+    fn sorted_keys(&self, array: &str, keys: Vec<rt::Key>) -> rt::Value { self.codec.sorted_keys(array, keys) }
+    fn key(&self, layout: &str, value: &rt::Value) -> rt::Key { self.codec.key(layout, value) }
     fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {
         let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
         self.codec.unflatten(layout, &mut words.iter().copied(), texts)

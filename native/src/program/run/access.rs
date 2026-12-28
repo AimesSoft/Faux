@@ -1,4 +1,4 @@
-//! 位置按同步调用深度和指令编号复用。元素保存最初投影的见证，后续访问不按键重新查找。
+//! 位置按同步调用深度和指令编号复用。表项保留第一次投影的见证，访问时不按键重绑。
 use super::*;
 use crate::program::hosted::{Lowering, Operands, access::{Action, KeyKind, Source}};
 
@@ -6,15 +6,20 @@ pub(super) const MISSING: u32 = 25;
 
 #[derive(Default)]
 pub(super) struct Locations {
-    places: BTreeMap<(u64, usize), rt::Place>,
+    places: BTreeMap<(u64, usize), (bool, rt::Place)>,
+    // 帧内的表复用运行时的表实现。根和见证单独编号，退出区域时整批释放。
+    locals: Option<Box<rt::Fast>>,
+    roots: BTreeMap<(usize, u64, usize), rt::Place>,
+    values: BTreeMap<(u64, usize), rt::Value>,
 }
 
 impl KeyKind {
-    pub(in crate::program) fn decode(self, word: u64) -> rt::Key {
+    fn decode(&self, word: u64, codec: &impl Structure, texts: &TextPool<'_>) -> rt::Key {
         match self {
             Self::Registry => rt::Key::registry(word as u32),
             Self::I32 => rt::Key::Int(word as i32),
             Self::I64 => rt::Key::signed(word as i64),
+            Self::Value(layout) => codec.key(layout, &codec.unflatten(layout, word as *const u64, texts)),
         }
     }
 }
@@ -26,8 +31,11 @@ impl Locations {
     {
         let access = &lowering.accesses[args.index];
         let depth = args.value;
+        let slot = (depth, args.index);
+        let value = |id: Option<usize>| id.map(|i| self.values[&(depth, i)].clone())
+            .unwrap_or_else(|| rt::Value::Map(BTreeMap::new()));
         let origin;
-        let base = match &access.source {
+        let (local, base) = match &access.source {
             Source::World(kind, path) => {
                 let root = match *kind {
                     rt::Kind::Resource(id) => rt::Root::Resource(id),
@@ -35,54 +43,120 @@ impl Locations {
                     rt::Kind::Local(_) => unreachable!(),
                 };
                 origin = locate(world, root, path, 0)?;
-                &origin
+                (false, &origin)
             }
-            Source::Bound(id) => self.places.get(&(depth, *id)).ok_or(1u32)?,
+            Source::Bound(id) => {
+                let (local, place) = self.places.get(&(depth, *id)).ok_or(1u32)?;
+                (*local, place)
+            }
+            Source::Local => {
+                let Action::Local(layout, src) = &access.action else { unreachable!() };
+                let locals = self.locals.get_or_insert_with(Default::default);
+                let root = (args.entry, depth, args.index);
+                let data = value(*src);
+                let place = if let Some(place) = self.roots.get(&root) {
+                    locals.edit(place, &rt::Edit::Write(data)).map_err(region_status)?;
+                    place.clone()
+                } else {
+                    let id = self.roots.len() as u32;
+                    locals.declare(rt::Kind::Resource(id), &rt::Declaration { base: codec.shape(layout), extensions: vec![] });
+                    let place = locals.resource(id, &data);
+                    self.roots.insert(root, place.clone());
+                    place
+                };
+                self.places.insert(slot, (true, place));
+                return Ok(());
+            }
         };
-        let mut write = |layout: &str, value: &rt::Value| {
+        let world = if local { self.locals.as_deref_mut().unwrap() } else { world };
+        let key = |kind: &KeyKind| kind.decode(args.key, codec, texts);
+        let write = |layout: &str, value: &rt::Value, texts: &mut TextPool<'_>| {
             let out = unsafe { std::slice::from_raw_parts_mut(args.output, codec.words(layout)) };
             codec.flatten(layout, value, out, texts);
         };
         let location = match &access.action {
-            Action::Lookup(kind, layout) => {
+            Action::Local(..) => unreachable!(),
+            Action::Snapshot => {
+                self.values.insert(slot, world.read(base).map_err(region_status)?);
+                return Ok(());
+            }
+            Action::Replace(src) => {
+                world.edit(base, &rt::Edit::Write(value(*src))).map_err(region_status)?;
+                return Ok(());
+            }
+            Action::Length => {
+                let n = world.collection_len(base).map_err(region_status)?;
+                unsafe { args.output.write(n as u64) };
+                return Ok(());
+            }
+            Action::Push(layout) => {
+                world.array_push(base, codec.unflatten(layout, args.input, texts)).map_err(region_status)?;
+                return Ok(());
+            }
+            Action::Advance => {
+                let len = world.collection_len(base).map_err(region_status)?;
+                let more = args.key < len as u64;
+                unsafe { args.output.write(u64::from(more)) };
+                if !more { return Ok(()) }
+                world.project(base, rt::Step::Index(args.key as i32)).map_err(region_status)?
+            }
+            Action::Keys(layout) => {
+                let items = world.map_keys(base).map_err(region_status)?;
+                write(layout, &codec.sorted_keys(layout, items), texts);
+                return Ok(());
+            }
+            Action::Lookup(kind, layout) | Action::Remove(kind, layout) => {
                 let [some, none] = lowering.optional_tags.unwrap();
-                let key = kind.decode(args.key);
-                let result = match world.project(base, rt::Step::Key(key)) {
-                    Ok(at) => rt::Value::Case(some, Box::new(world.read(&at).map_err(region_status)?)),
-                    Err(rt::Fault::InvalidLocation) => rt::Value::Case(none, Box::new(rt::Value::Record(BTreeMap::new()))),
-                    Err(error) => return Err(region_status(error)),
+                let found = if matches!(access.action, Action::Remove(..)) {
+                    world.edit(base, &rt::Edit::Remove(key(kind))).map_err(region_status)?
+                } else {
+                    match world.project(base, rt::Step::Key(key(kind))) {
+                        Ok(at) => Some(world.read(&at).map_err(region_status)?),
+                        Err(rt::Fault::InvalidLocation) => None,
+                        Err(error) => return Err(region_status(error)),
+                    }
                 };
-                write(layout, &result);
+                let result = match found {
+                    Some(item) => rt::Value::Case(some, Box::new(item)),
+                    None => rt::Value::Case(none, Box::new(rt::Value::Record(BTreeMap::new()))),
+                };
+                write(layout, &result, texts);
                 return Ok(());
             }
             Action::Put(kind, layout) => {
-                let value = codec.unflatten(layout, args.input, texts);
-                world.edit(base, &rt::Edit::Put(kind.decode(args.key), value)).map_err(region_status)?;
+                let item = codec.unflatten(layout, args.input, texts);
+                world.edit(base, &rt::Edit::Put(key(kind), item)).map_err(region_status)?;
+                return Ok(());
+            }
+            Action::PutMap(kind, src) => {
+                world.edit(base, &rt::Edit::Put(key(kind), value(*src))).map_err(region_status)?;
                 return Ok(());
             }
             Action::Key(kind) => {
-                world.project(base, rt::Step::Key(kind.decode(args.key))).map_err(|e| {
+                world.project(base, rt::Step::Key(key(kind))).map_err(|e| {
                     if e == rt::Fault::InvalidLocation && world.check_place(base).is_ok() { MISSING } else { region_status(e) }
                 })?
             }
+            // 遍历冻结键序，缺键留失效位置；直到访问该行时才报错。
+            Action::Iterate(kind) => world.key_place(base, key(kind)).map_err(region_status)?,
             Action::Probe(kind) => {
-                let projected = world.project(base, rt::Step::Key(kind.decode(args.key)));
+                let projected = world.project(base, rt::Step::Key(key(kind)));
                 unsafe { args.output.write(u64::from(projected.is_ok())) };
                 let Ok(place) = projected else { return Ok(()) };
                 place
             }
             Action::Field(id) => world.project(base, rt::Step::Field(*id)).map_err(region_status)?,
             Action::Read(layout) => {
-                write(layout, &world.read(base).map_err(region_status)?);
+                write(layout, &world.read(base).map_err(region_status)?, texts);
                 return Ok(());
             }
             Action::Write(layout) => {
-                let value = codec.unflatten(layout, args.input, texts);
-                world.edit(base, &rt::Edit::Write(value)).map_err(region_status)?;
+                let item = codec.unflatten(layout, args.input, texts);
+                world.edit(base, &rt::Edit::Write(item)).map_err(region_status)?;
                 return Ok(());
             }
         };
-        self.places.insert((depth, args.index), location);
+        self.places.insert(slot, (local, location));
         Ok(())
     }
 }

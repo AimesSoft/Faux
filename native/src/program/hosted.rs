@@ -17,6 +17,8 @@ enum Slot {
     World(WorldPlace),
     /// 这次区域调用中按指令保存的运行时位置，含完整见证。
     Bound(usize),
+    /// 未建表的空字面量，或本次调用中一次读取得到的表值。
+    MapValue(Option<usize>),
     /// 冻结表的一行：运行时键与各键对应的字面量行，字段投影按键分派。
     Table(String, Vec<(u64, serde_json::Value)>),
     Cursor(usize),
@@ -842,6 +844,10 @@ impl<'a> Emitter<'a> {
                     writeln!(body, "{}[0] = entry->tables[{table}][0];", val(&slots, dst)?).unwrap();
                 }
                 Int(dst, number) => writeln!(body, "{}[0] = UINT64_C({});", val(&slots, dst)?, i64::from(*number) as u64).unwrap(),
+                Const(dst, constant) if matches!(self.layout(layout(dst)), Layout::Map(..)) => {
+                    if !constant.as_object().is_some_and(|items| items.is_empty()) { return Err("表字面量必须为空".into()); }
+                    slots.insert(dst.clone(), Slot::MapValue(None));
+                }
                 Const(dst, constant) => {
                     // 常量按会话布局平铺；定长值烘成立即数（读表版取字表），动态数组直接建帧内缓冲。
                     if self.width(layout(dst)).is_ok() {
@@ -892,6 +898,11 @@ impl<'a> Emitter<'a> {
                             let target = self.buffer(layout(src))?;
                             writeln!(body, "N6_COPY_BUFFER({target}, {source}, {}, {site}, {ordinal});", self.image.buffers[target]).unwrap();
                             Slot::Buffer(target)
+                        }
+                        Slot::MapValue(value) => {
+                            self.consulted.borrow_mut().insert(layout(src).into());
+                            self.access(body, Slot::MapValue(value), Action::Local(layout(src).into(), value),
+                                "0", "NULL", "NULL", site, ordinal)?
                         }
                         _ => return Err("局部初始化需要固定值或冻结表行".into()),
                     };
@@ -1087,6 +1098,10 @@ impl<'a> Emitter<'a> {
                         self.share(body, layout(src), &output)?;
                     }
                 }
+                Read(dst, src) | TakeLocal(dst, src) if matches!(self.layout(layout(dst)), Layout::Map(..)) => {
+                    let Slot::Bound(id) = self.access(body, get(slots, src)?, Action::Snapshot, "0", "NULL", "NULL", site, ordinal)? else { unreachable!() };
+                    slots.insert(dst.clone(), Slot::MapValue(Some(id)));
+                }
                 TakeLocal(dst, src) => {
                     let Slot::Words(words) = get(&slots, src)? else { return Err("只能取走局部值".into()) };
                     copy(body, &val(&slots, dst)?, &words, self.width(layout(src))?);
@@ -1133,6 +1148,10 @@ impl<'a> Emitter<'a> {
                         }
                         _ => return Err("该位置不能读成固定值".into()),
                     }
+                }
+                Write(dst, src) if matches!(self.layout(layout(dst)), Layout::Map(..)) => {
+                    let Slot::MapValue(value) = get(slots, src)? else { return Err("表赋值缺少值".into()) };
+                    self.access(body, get(slots, dst)?, Action::Replace(value), "0", "NULL", "NULL", site, ordinal)?;
                 }
                 Write(dst, src) => {
                     let src_value = val(&slots, src)?;
@@ -1444,8 +1463,9 @@ impl<'a> Emitter<'a> {
                             Slot::World(child)
                         }
                         (Slot::Words(words), PlaceProjection::Field(name)) => Slot::Words(format!("({words} + {})", self.offset(layout(base), name)?)),
-                        (Slot::World(place), PlaceProjection::Key(key)) if self.facts(function).unused(dst) => {
-                            let encoding = self.map_key(layout(base))? as u32;
+                        (Slot::World(place), PlaceProjection::Key(key)) if self.facts(function).unused(dst)
+                            && let Some(encoding) = self.map_key(layout(base))?.encoding() =>
+                        {
                             let path = intern(&mut self.image.paths, (place.kind, place.path.clone()));
                             let probe = self.fresh("probe");
                             let op = faux_runtime::REGION_MAP_HAS;
@@ -1457,7 +1477,8 @@ impl<'a> Emitter<'a> {
                             let present = self.fresh("present");
                             writeln!(declared, "uint64_t {present};").unwrap();
                             let kind = self.map_key(layout(base))?;
-                            let at = self.access(body, place, Action::Probe(kind), &format!("{}[0]", val(slots, key)?),
+                            let word = kind.operand(&val(slots, key)?);
+                            let at = self.access(body, place, Action::Probe(kind), &word,
                                 "NULL", &format!("&{present}"), site, ordinal)?;
                             writeln!(body, "if (!{present}) goto {};", target(end)).unwrap();
                             at
@@ -1465,6 +1486,22 @@ impl<'a> Emitter<'a> {
                         _ => return Err("该位置探测尚未支持".into()),
                     };
                     slots.insert(dst.clone(), output);
+                }
+                OpenArray(dst, base, _) if matches!(get(slots, base)?, Slot::Bound(_)) => {
+                    let pos = self.fresh("bound_at");
+                    writeln!(declared, "uint64_t {pos};").unwrap();
+                    let holder = get(slots, base)?;
+                    self.access(body, holder.clone(), Action::Length, "0", "NULL", &format!("&{pos}"), site, ordinal)?;
+                    writeln!(body, "{pos} = 0;").unwrap();
+                    slots.insert(dst.clone(), Slot::Walk(Box::new(holder), pos, layout(base).into()));
+                }
+                AdvanceArray(cursor, dst, end) if matches!(get(slots, cursor)?, Slot::Walk(ref holder, ..) if matches!(**holder, Slot::Bound(_))) => {
+                    let Slot::Walk(holder, pos, _) = get(slots, cursor)? else { unreachable!() };
+                    let more = self.fresh("more");
+                    writeln!(declared, "uint64_t {more};").unwrap();
+                    let at = self.access(body, *holder, Action::Advance, &pos, "NULL", &format!("&{more}"), site, ordinal)?;
+                    writeln!(body, "if (!{more}) goto {}; ++{pos};", target(end)).unwrap();
+                    slots.insert(dst.clone(), at);
                 }
                 OpenArray(dst, base, _) if self.handles && matches!(get(&slots, base)?, Slot::Words(_) | Slot::Item(_)) => {
                     let holder = get(&slots, base)?;
@@ -1523,16 +1560,22 @@ impl<'a> Emitter<'a> {
                     let total = self.width(layout(dst))?;
                     self.element_or_none(body, declared, &get(&slots, base)?, layout(base), &at, &val(&slots, dst)?, total, nested)?;
                 }
-                Key(dst, base, key) => {
+                Key(dst, base, key) | KeyPlace(dst, base, key) => {
                     let kind = self.map_key(layout(base))?;
-                    let at = self.access(body, get(slots, base)?, Action::Key(kind), &format!("{}[0]", val(slots, key)?),
+                    let word = kind.operand(&val(slots, key)?);
+                    let action = if matches!(step.op, KeyPlace(..)) { Action::Iterate(kind) } else { Action::Key(kind) };
+                    let at = self.access(body, get(slots, base)?, action, &word,
                         "NULL", "NULL", site, ordinal)?;
                     slots.insert(dst.clone(), at);
                 }
                 ProbeIndex(dst, base, key) | Put(base, key, dst) => {
                     let place = get(slots, base)?;
                     let kind = self.map_key(layout(base))?;
-                    let key = format!("{}[0]", val(slots, key)?);
+                    let key = kind.operand(&val(slots, key)?);
+                    if let Slot::MapValue(value) = get(slots, dst)? {
+                        self.access(body, place, Action::PutMap(kind, value), &key, "NULL", "NULL", site, ordinal)?;
+                        return Ok(());
+                    }
                     let value = val(slots, dst)?;
                     self.width(layout(dst))?;
                     if matches!(step.op, ProbeIndex(..)) {
@@ -1788,6 +1831,10 @@ impl<'a> Emitter<'a> {
                         }
                         (Intrinsic::ArrayPush, [array, src]) => {
                             match get(&slots, array)? {
+                                at @ Slot::Bound(_) => {
+                                    self.width(layout(src))?;
+                                    self.access(body, at, Action::Push(layout(src).into()), "0", &val(slots, src)?, "NULL", site, ordinal)?;
+                                }
                                 Slot::Buffer(buffer) => {
                                     let width = self.image.buffers[buffer];
                                     writeln!(body, "N6_RESERVE({buffer}, call->buffers[{buffer}].len + 1, {site}, {ordinal});").unwrap();
@@ -1868,6 +1915,24 @@ impl<'a> Emitter<'a> {
                             let len = self.nest_len(body, declared, &nest, nests::Site { site, ordinal, lost: &lost });
                             writeln!(body, "if ({len} > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
                             Some(format!("(uint32_t){len}"))
+                        }
+                        (Intrinsic::MapKeys, [map]) => {
+                            self.width(layout(dst))?;
+                            self.access(body, get(slots, map)?, Action::Keys(layout(dst).into()), "0", "NULL", &val(slots, dst)?, site, ordinal)?;
+                            None
+                        }
+                        (Intrinsic::MapRemove, [map, key]) => {
+                            let kind = self.map_key(layout(map))?;
+                            let word = kind.operand(&val(slots, key)?);
+                            self.width(layout(dst))?;
+                            self.optional_tags()?;
+                            self.access(body, get(slots, map)?, Action::Remove(kind, layout(dst).into()),
+                                &word, "NULL", &val(slots, dst)?, site, ordinal)?;
+                            None
+                        }
+                        (Intrinsic::MapLength | Intrinsic::ArrayLength, [map]) if matches!(get(slots, map)?, Slot::Bound(_)) => {
+                            self.access(body, get(slots, map)?, Action::Length, "0", "NULL", &val(slots, dst)?, site, ordinal)?;
+                            None
                         }
                         (Intrinsic::MapLength, [map]) => {
                             let Slot::World(place) = get(slots, map)? else { return Err("区域表取长需要世界位置".into()) };

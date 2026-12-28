@@ -559,7 +559,7 @@ impl OptimizedEmitter<'_> {
             Slot::Input(position) => {
                 writeln!(body, "{name}.kind = N6_PHI_INPUT; {name}.a = {position};").unwrap();
             }
-            Slot::Bound(_) => unreachable!("动态位置不跨优化形块边界"),
+            Slot::Bound(_) | Slot::MapValue(_) => unreachable!("动态位置不跨优化形块边界"),
             Slot::Key(place, key) => {
                 let (kind, id) = kind_code(place.kind);
                 writeln!(body, "{name}.kind = N6_PHI_KEY; {name}.a = {kind}; {name}.b = {id}; {name}.c = {}; {name}.words = {}; {name}.meta = {key}; {name}.path_len = {};",
@@ -1824,7 +1824,7 @@ fn phi_meta(slot: Slot, rows: &mut Vec<Vec<(u64, Value)>>, frozen: &mut Vec<Vec<
         Slot::TableRef { function, pc, path, .. } => PhiMeta::TableRef { function, pc, path: intern(paths, path) },
         Slot::FrozenRef(_, function, pc) => PhiMeta::FrozenRef { function, pc },
         Slot::Input(_) => PhiMeta::Input,
-        Slot::Bound(_) => return Err("动态位置跨块需要执行形发射".into()),
+        Slot::Bound(_) | Slot::MapValue(_) => return Err("动态位置跨块需要执行形发射".into()),
         Slot::Key(place, _) => PhiMeta::Key { kind: place.kind, path: place.path },
         Slot::ArrayCursor(array, _) => PhiMeta::ArrayCursor(array),
         Slot::ElementField(..) | Slot::Item(_) | Slot::Walk(..) | Slot::Nest(_) | Slot::NestCursor(..) => unreachable!("优化形的数组值只有帧内缓冲"),

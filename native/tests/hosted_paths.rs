@@ -117,7 +117,7 @@ system fill in p {
 }
 system abort in p { devices.remove(3); total=devices.len()/zero }
 system clear in p { devices.remove(3); ordered.remove(-1); pending.remove(8) }
-"#, &["mapCount","count"], &[("count",true),("fill",true),("count",true),
+"#, &["mapCount","count","fill","abort","clear"], &[("count",true),("fill",true),("count",true),
     ("abort",false),("count",true),("clear",true),("count",true)]);
 }
 
@@ -159,6 +159,62 @@ system stale in p {
     slots[-3]=Slot {count:0,other:1}
     v.count+=1
 }
-"#, &["kind","putCell","readCell","bump","fill","check","missing"],
+"#, &["kind","putCell","readCell","bump","fill","check","missing","stale"],
     &[("fill",true),("check",true),("missing",false),("stale",false),("check",true)]);
+}
+
+#[test]
+fn local_collections_removal_and_key_order() {
+    check("pending", r#"module t : sim
+use std.game.*
+phase p
+var timers:OrderedMap<i64,i32> = OrderedMap()
+var pending:Set<i64> = Set()
+var result:i32=0
+fn expired(now:i32) -> i32 {
+    var count=0
+    for (_,due) in timers { if due<=now { count+=1 } }
+    count
+}
+fn take(k:i64) -> i32 { timers.remove(k) ?? -1 }
+fn dequeue(k:i64) -> bool { pending.remove(k) }
+fn firstVisit(k:i64) -> bool {
+    var seen:Set<i64> = Set()
+    let _=seen.insert(k)
+    seen.insert(k)
+}
+system collect in p {
+    result=expired(0)
+    timers[7]=3
+    timers[-1]=4
+    pending.insert(7)
+    var due:[i64]=[]
+    for (k,v) in timers {
+        if v<=4 {due.push(k)}
+        timers[8]=1
+    }
+    for k in due { result=result*10+take(k) }
+    result+=take(-1)
+    if dequeue(7) { result+=1 }
+    if dequeue(7) or firstVisit(7) { result+=1000 }
+    pending=Set()
+    timers=OrderedMap()
+}
+"#, &["expired","take","dequeue","firstVisit","collect"], &[("collect",true),("collect",true)]);
+}
+
+#[test]
+fn iteration_rechecks_positions_without_changing_the_key_snapshot() {
+    macro_rules! case {
+        ($case:literal, $ok:literal) => {
+            check($case, include_str!(concat!("../../conformance/values/", $case, "/host.fx")),
+                &["s"], &[("s", $ok)]);
+        };
+    }
+    case!("map-iterate", true);
+    case!("map-iterate-removed", false);
+    case!("map-iterate-removed-key", true);
+    case!("map-iterate-missing", false);
+    case!("set-iterate", true);
+    case!("array-iterate-gone", false);
 }

@@ -1190,6 +1190,9 @@ trait Structure {
     /// 区域内逻辑号与物理行的对照表（见 `n6_row`）；空表表示两者相同。
     fn births(&self) -> &[u64];
     fn words(&self, layout: &str) -> usize;
+    fn shape(&self, layout: &str) -> rt::Layout;
+    fn sorted_keys(&self, array: &str, keys: Vec<rt::Key>) -> rt::Value;
+    fn key(&self, layout: &str, value: &rt::Value) -> rt::Key;
     fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value;
     fn flatten(&self, layout: &str, value: &rt::Value, out: &mut [u64], texts: &mut TextPool<'_>);
     fn format_word(&self, layout: &str, word: u64, digits: u64, budget: u64) -> Result<String, u32>;
@@ -1236,6 +1239,9 @@ impl Structure for SealedStructure<'_, '_> {
     }
     fn births(&self) -> &[u64] { &self.births.0 }
     fn words(&self, layout: &str) -> usize { self.codec.words(layout) }
+    fn shape(&self, layout: &str) -> rt::Layout { self.codec.shape(layout) }
+    fn sorted_keys(&self, array: &str, keys: Vec<rt::Key>) -> rt::Value { self.codec.sorted_keys(array, keys) }
+    fn key(&self, layout: &str, value: &rt::Value) -> rt::Key { self.codec.key(layout, value) }
     fn unflatten(&self, layout: &str, words: *const u64, texts: &TextPool<'_>) -> rt::Value {
         let words = unsafe { std::slice::from_raw_parts(words, self.codec.words(layout)) };
         self.codec.unflatten(layout, &mut words.iter().copied(), texts)

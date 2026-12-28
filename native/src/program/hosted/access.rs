@@ -2,20 +2,41 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[repr(u32)]
-pub(crate) enum KeyKind { Registry = 0, I32 = 1, I64 = 2 }
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum KeyKind { Registry, I32, I64, Value(String) }
+
+impl KeyKind {
+    pub(super) fn encoding(&self) -> Option<u32> {
+        match self { Self::Registry => Some(0), Self::I32 => Some(1), Self::I64 => Some(2), Self::Value(_) => None }
+    }
+
+    pub(super) fn operand(&self, words: &str) -> String {
+        if matches!(self, Self::Value(_)) { format!("(uint64_t)(uintptr_t){words}") }
+        else { format!("{words}[0]") }
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Source {
     World(Kind, Vec<u32>),
     Bound(usize),
+    Local,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum Action {
+    Local(String, Option<usize>),
+    Snapshot,
+    Replace(Option<usize>),
+    Keys(String),
+    Length,
+    Advance,
+    Push(String),
+    Iterate(KeyKind),
+    Remove(KeyKind, String),
     Lookup(KeyKind, String),
     Put(KeyKind, String),
+    PutMap(KeyKind, Option<usize>),
     Key(KeyKind),
     Probe(KeyKind),
     Field(u32),
@@ -36,7 +57,10 @@ impl Emitter<'_> {
             Layout::RegistryId(_) => Ok(KeyKind::Registry),
             Layout::I32 => Ok(KeyKind::I32),
             Layout::I64 => Ok(KeyKind::I64),
-            _ => Err(format!("原生表操作不支持键布局 {key}")),
+            _ => {
+                self.width(key)?;
+                Ok(KeyKind::Value(key.clone()))
+            }
         }
     }
 
@@ -44,12 +68,13 @@ impl Emitter<'_> {
         key: &str, input: &str, output: &str, site: usize, ordinal: u32) -> Lowered<Slot>
     {
         let (source, born, install) = match base {
+            Slot::MapValue(_) => (Source::Local, "0".into(), "0".into()),
             Slot::World(p) => (Source::World(p.kind, p.path), p.entity, p.install),
             Slot::Bound(id) => (Source::Bound(id), "0".into(), "0".into()),
             _ => return Err("动态位置不支持该来源".into()),
         };
         let tag = match &action {
-            Action::Write(_) | Action::Put(..) => {
+            Action::Push(_) | Action::Write(_) | Action::Put(..) | Action::Remove(..) | Action::Replace(_) | Action::PutMap(..) => {
                 self.image.reads_arrays_only = false;
                 faux_runtime::REGION_EDIT
             }
