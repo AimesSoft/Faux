@@ -1857,6 +1857,13 @@ impl<'a> Emitter<'a> {
                             writeln!(body, "if ({len} > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();
                             Some(format!("(uint32_t){len}"))
                         }
+                        (Intrinsic::MapLength, [map]) => {
+                            let Slot::World(place) = get(slots, map)? else { return Err("区域表取长需要世界位置".into()) };
+                            let path = intern(&mut self.image.paths, (place.kind, place.path));
+                            let out = val(slots, dst)?;
+                            writeln!(body, "N6_HOST(11, {path}, {}, {}, 0, 0, {out}, {site}, {ordinal});", place.entity, place.install).unwrap();
+                            None
+                        }
                         (Intrinsic::ArrayLength, [array]) => match get(&slots, array)? {
                             Slot::Buffer(buffer) => {
                                 writeln!(body, "if (call->buffers[{buffer}].len > INT32_MAX) return {};", fault("N6_OVERFLOW")).unwrap();

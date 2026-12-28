@@ -1067,7 +1067,15 @@ impl OptimizedEmitter<'_> {
                     Slot::Buffer(buffer) => format!("call->buffers[{buffer}].len"),
                     Slot::World(world) => {
                         let parent = self.place_layout_of(*value, env)?;
-                        let (Layout::Array(_) | Layout::FixedArray(..) | Layout::Map(..)) = self.legacy.layout(&parent) else { return Err("Len 的父位置不是集合".into()) };
+                        if matches!(self.legacy.layout(&parent), Layout::Map(..)) {
+                            let path = intern(&mut self.legacy.image.paths, (world.kind, world.path.clone()));
+                            let len = self.legacy.fresh("length");
+                            let (site, ordinal) = self.site(at.cloned());
+                            writeln!(self.declared, "uint64_t {len};").unwrap();
+                            writeln!(self.body, "N6_HOST(11, {path}, {}, {}, 0, 0, &{len}, {site}, {ordinal});", world.entity, world.install).unwrap();
+                            return Ok(vec![self.scalar(&names[0], &len)]);
+                        }
+                        let (Layout::Array(_) | Layout::FixedArray(..)) = self.legacy.layout(&parent) else { return Err("Len 的父位置不是集合".into()) };
                         let Kind::Resource(resource) = world.kind else { return Err("Len 仅支持资源集合".into()) };
                         let array = self.legacy.array(resource, &world.path, &parent)?;
                         let len = self.legacy.fresh("len");

@@ -28,6 +28,11 @@ fn check(tag: &str, source: &str, hosted: &[&str], steps: &[(&str, bool)]) {
         assert_eq!(expected.is_ok(), success, "{name}: {expected:?}");
         assert_eq!(actual.err(), expected.err(), "{name}");
         assert_eq!(native.snapshot().resources, vm.resources(), "{name}");
+        if tag == "length" && name == "fill" {
+            let save = vm.export_save().unwrap();
+            native = module.session(None).unwrap();
+            native.import_save(&save).unwrap();
+        }
     }
     drop(native);
     drop(module);
@@ -80,4 +85,32 @@ system check in p {
     if probe(4294967295) or inner.has(-2) or empty.has(0) { hits+=2 }
 }
 "#, &["probe","check"], &[("check",true),("setup",true),("check",true)]);
+}
+
+#[test]
+fn length_tracks_edits_rollback_and_reload() {
+    check("length", r#"module t : sim
+use std.game.*
+phase p
+var devices:Map<i64,i32> = Map()
+var ordered:OrderedMap<i32,i32> = OrderedMap()
+var pending:Set<i64> = Set()
+var total:i32=0
+var zero:i32=0
+fn mapCount(v:i32) -> i32 {
+    var n=0
+    for i in 0..v { if devices.len()>i%128 {n+=1} }
+    n
+}
+system count in p { total=mapCount(4096)+ordered.len()+pending.len() }
+system fill in p {
+    for i in 0..64 { devices[i64(i)]=i }
+    devices[3]=2
+    ordered[-1]=1
+    pending.insert(8)
+}
+system abort in p { devices.remove(3); total=devices.len()/zero }
+system clear in p { devices.remove(3); ordered.remove(-1); pending.remove(8) }
+"#, &["mapCount","count"], &[("count",true),("fill",true),("count",true),
+    ("abort",false),("count",true),("clear",true),("count",true)]);
 }
